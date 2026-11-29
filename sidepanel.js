@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.112-live';
+const CURRENT_VERSION_TAG = 'v4.9.113-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1679,6 +1679,15 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.brnNamePicked) && typeof brnNamePicked !== 'undefined') {
         try { brnNamePicked.clear(); for (const [k, v] of s.brnNamePicked) if (k) brnNamePicked.set(String(k), v); } catch (_) {}
       }
+      // (v4.9.113) Restore the saved AI spellings and the manual-AI
+      // picks with the portal picks, so a reopen re-offers the AI
+      // spelling and respects the manual pick without re-checking.
+      if (Array.isArray(s.brnNameAi) && typeof brnNameAi !== 'undefined') {
+        try { brnNameAi.clear(); for (const [k, v] of s.brnNameAi) if (k) brnNameAi.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.brnNameManualAi) && typeof brnNameManualAi !== 'undefined') {
+        try { brnNameManualAi.clear(); for (const [k, v] of s.brnNameManualAi) if (k) brnNameManualAi.set(String(k), v); } catch (_) {}
+      }
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true);
         renderExtractedCards(state.lastExtracted);
@@ -2625,10 +2634,18 @@ function setBrnVerdict(cardEl, brn, verdict, reason) {
 // the card (own, father, mother) against the BDRIS response, EXACT —
 // character for character, only whitespace is trimmed/collapsed. A
 // ু/ূ difference (মুসকান নুর vs মুসকান নূর) IS a mismatch: the point
-// is to catch exactly these portal spellings so they can be corrected
-// online. A wrong BRN + DOB already comes back "No Record Found", so
-// the name check only ever runs on a SUCCESS — and NID has no name
-// check at all, by the user's call.
+// is to catch exactly these portal spellings — the portal is the
+// authority, so its spelling is applied to the card on a mismatch
+// (v4.9.113), with the AI spelling saved as a manual pick.
+// (v4.9.113) The three English names are checked too, but
+// case-insensitively — the certificate prints them in capitals and
+// the portal sends title case. A wrong BRN + DOB already comes back
+// "No Record Found", so the name check only ever runs on a SUCCESS —
+// and NID has no name check at all, by the user's call. (v4.9.113) The three English names are checked too, but
+// case-insensitively — the certificate prints them in capitals and
+// the portal sends title case. A wrong BRN + DOB already comes back
+// "No Record Found", so the name check only ever runs on a SUCCESS —
+// and NID has no name check at all, by the user's call.
 const brnNameNotes = new Map();
 // (v4.9.107) The portal spellings behind a name check, and which
 // names the user picked the portal spelling for — both ride with the
@@ -2636,8 +2653,20 @@ const brnNameNotes = new Map();
 // dropdowns and the picked lines without re-checking.
 const brnPortalData = new Map();
 const brnNamePicked = new Map();
-const BRN_NAME_FIELDS = { 'নাম': 'name_bn', 'বাবার নাম': 'father_name_bn', 'মায়ের নাম': 'mother_name_bn' };
-const BRN_PORTAL_FIELDS = { 'নাম': 'name_bangla', 'বাবার নাম': 'father_bangla', 'মায়ের নাম': 'mother_bangla' };
+// (v4.9.113) The AI spellings saved before an auto-apply overwrote
+// them — the dropdown's AI option reads from here, never from the
+// record (which now holds the portal spelling). BRN key → { who:
+// spelling }.
+const brnNameAi = new Map();
+// (v4.9.113) Names the user manually picked the AI spelling for —
+// a later re-check never re-applies these while the spellings
+// stand. BRN key → [{ who, card, portal }] with the spellings as
+// they were at pick time.
+const brnNameManualAi = new Map();
+const BRN_NAME_FIELDS = { 'নাম': 'name_bn', 'বাবার নাম': 'father_name_bn', 'মায়ের নাম': 'mother_name_bn', 'নাম (EN)': 'name_en', 'বাবার নাম (EN)': 'father_name_en', 'মায়ের নাম (EN)': 'mother_name_en' };
+const BRN_PORTAL_FIELDS = { 'নাম': 'name_bangla', 'বাবার নাম': 'father_bangla', 'মায়ের নাম': 'mother_bangla', 'নাম (EN)': 'name_english', 'বাবার নাম (EN)': 'father_english', 'মায়ের নাম (EN)': 'mother_english' };
+// (v4.9.113) All six names the check covers, in display order.
+const BRN_NAME_WHOS = ['নাম', 'বাবার নাম', 'মায়ের নাম', 'নাম (EN)', 'বাবার নাম (EN)', 'মায়ের নাম (EN)'];
 function brnNameKey(s) {
   // (v4.9.108) The same visible glyph can be different code points
   // (ো as one code point vs ে + া), and the AI text or the BDRIS
@@ -2651,24 +2680,95 @@ function brnNameKey(s) {
   // they still flag — that is the point of the exact check.
   return String(s || '').replace(/[\u200B\uFEFF]/g, '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
+function brnNameKeyEn(s) {
+  // (v4.9.113) English names compare case-insensitively: the
+  // certificate prints English names in capitals and the portal
+  // sends title case, so an exact compare would flag every name.
+  // Same invisible-difference protection as brnNameKey, then lower.
+  return brnNameKey(s).toLowerCase();
+}
+function brnNameKeyFor(who) {
+  return String(who || '').indexOf('(EN)') >= 0 ? brnNameKeyEn : brnNameKey;
+}
 function compareBrnNames(record, portal) {
   if (!record || !portal) return [];
   const pairs = [
-    { who: 'নাম', portal: portal.name_bangla, card: record.name_bn },
-    { who: 'বাবার নাম', portal: portal.father_bangla, card: record.father_name_bn },
-    { who: 'মায়ের নাম', portal: portal.mother_bangla, card: record.mother_name_bn },
+    { who: 'নাম', portal: portal.name_bangla, card: record.name_bn, key: brnNameKey },
+    { who: 'বাবার নাম', portal: portal.father_bangla, card: record.father_name_bn, key: brnNameKey },
+    { who: 'মায়ের নাম', portal: portal.mother_bangla, card: record.mother_name_bn, key: brnNameKey },
+    { who: 'নাম (EN)', portal: portal.name_english, card: record.name_en, key: brnNameKeyEn },
+    { who: 'বাবার নাম (EN)', portal: portal.father_english, card: record.father_name_en, key: brnNameKeyEn },
+    { who: 'মায়ের নাম (EN)', portal: portal.mother_english, card: record.mother_name_en, key: brnNameKeyEn },
   ];
   const out = [];
   for (const p of pairs) {
-    const a = brnNameKey(p.portal);
-    const b = brnNameKey(p.card);
+    const a = p.key(p.portal);
+    const b = p.key(p.card);
     if (!a || !b) continue; // nothing to compare on this name
-    if (a !== b) out.push({ who: p.who, portal: a });
+    // The note shows the portal spelling as printed (case kept).
+    if (a !== b) out.push({ who: p.who, portal: brnNameKey(p.portal) });
   }
   return out;
 }
 function brnNameNoteText(mismatches) {
   return (mismatches || []).map((m) => m.who + ' মেলেনি — পোর্টালে ‘' + m.portal + '’').join('\n');
+}
+function brnNameManualAiValid(record, portal, key) {
+  // (v4.9.113) A manual-AI pick stands only while neither spelling
+  // has changed since the pick — a hand edit to the panel name, or
+  // a different portal spelling on a fresh check, ends it.
+  const list = (key && brnNameManualAi.get(key)) || [];
+  return list.filter((e) => {
+    const f = BRN_NAME_FIELDS[e.who]; const pf = BRN_PORTAL_FIELDS[e.who];
+    if (!f || !pf) return false;
+    const k = brnNameKeyFor(e.who);
+    return k(record ? record[f] : '') === k(e.card) && k(portal[pf]) === k(e.portal);
+  });
+}
+function setBrnNameField(cardEl, record, field, value) {
+  // Write one name onto the card through its own input handler
+  // (Banglish / gender refresh run as on a hand edit); the direct
+  // record write is the backstop for when there is no input
+  // (headless) or no input event (test sandbox).
+  let input = null;
+  if (cardEl && cardEl.querySelector) input = cardEl.querySelector('input[data-field="' + field + '"]');
+  if (input) {
+    input.value = value;
+    try { if (typeof Event !== 'undefined' && input.dispatchEvent) input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+  }
+  record[field] = value;
+  if (typeof syncJsonOutput === 'function') { try { syncJsonOutput(); } catch (_) {} }
+}
+function applyBrnPortalSpellings(record, cardEl, brn, portal) {
+  // (v4.9.113) Fresh mismatch: the BDRIS portal is the authority,
+  // so its spelling is APPLIED to the card (not just displayed) —
+  // a display-only preselection would leave the wrong AI spelling
+  // on the form while showing the portal one. The original AI
+  // spelling is saved first (brnNameAi) so the dropdown can still
+  // offer it as the manual alternative. Names with a live manual-AI
+  // pick are never re-applied. Runs only from applyBrnNameCheck —
+  // never on restore or on re-render.
+  const key = String(brn || '').replace(/\s+/g, '');
+  if (!record || !portal || !key) return;
+  const manual = brnNameManualAiValid(record, portal, key);
+  const mismatches = compareBrnNames(record, portal);
+  if (!mismatches.length) return;
+  let ai = brnNameAi.get(key) || {};
+  let picked = brnNamePicked.get(key) || [];
+  let changed = false;
+  for (const m of mismatches) {
+    if (manual.some((e) => e.who === m.who)) continue;
+    const f = BRN_NAME_FIELDS[m.who];
+    if (!f) continue;
+    ai[m.who] = brnNameKey(record[f]);
+    setBrnNameField(cardEl, record, f, m.portal);
+    if (!picked.includes(m.who)) picked = picked.concat([m.who]);
+    changed = true;
+  }
+  if (!changed) return;
+  brnNameAi.set(key, ai);
+  brnNamePicked.set(key, picked);
+  if (typeof saveSessionState === 'function') saveSessionState();
 }
 function setBrnNameNote(cardEl, brn, noteText) {
   const key = String(brn || '').replace(/\s+/g, '');
@@ -2686,35 +2786,43 @@ function applyBrnNameCheck(record, cardEl, brn, out) {
   if (!out || out.verdict !== 'correct') return;
   const key = String(brn || '').replace(/\s+/g, '');
   if (key && out.data) {
-    brnPortalData.set(key, { name_bangla: out.data.name_bangla, father_bangla: out.data.father_bangla, mother_bangla: out.data.mother_bangla });
+    brnPortalData.set(key, { name_bangla: out.data.name_bangla, father_bangla: out.data.father_bangla, mother_bangla: out.data.mother_bangla, name_english: out.data.name_english, father_english: out.data.father_english, mother_english: out.data.mother_english });
+    // (v4.9.113) Fresh check: apply the portal spellings before the
+    // note is computed, so an applied name shows no mismatch — only
+    // a manual-AI pick still flags.
+    applyBrnPortalSpellings(record, cardEl, brn, out.data);
     if (typeof saveSessionState === 'function') saveSessionState();
   }
   setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, out.data)));
   renderBrnNamePickers(cardEl, brn, record);
 }
-// (v4.9.107) Per-name picker: when the AI-extracted Bangla name is
-// wrong and the portal is right, the user picks the portal spelling
-// from a dropdown instead of retyping it. One dropdown per mismatched
-// name (own / father / mother), each with the two spellings — the
-// card one (AI) and the portal one (server). Picking the portal
-// spelling writes it onto the card (through the name input's own
-// handler, so Banglish / gender refresh run as on a hand edit) and
-// clears that name's note line; picking the card spelling back
-// restores it. A match stays silent — no dropdown, no line — by the
-// user's call. The green line marks a name picked to the portal
-// spelling since the last check; a re-check clears it (the name now
-// simply matches).
+// (v4.9.107, v4.9.113) Per-name picker: the BDRIS portal spelling
+// is the authority — on a fresh mismatch it is APPLIED to the card
+// (auto-apply in applyBrnPortalSpellings) and preselected in the
+// dropdown; the AI spelling is offered only as a manual pick. One
+// dropdown per corrected name (own / father / mother, Bangla +
+// English), each with the two spellings — the portal one (server)
+// and the AI one (saved before the overwrite, from brnNameAi).
+// Picking the AI spelling writes it back onto the card (through the
+// name input's own handler, so Banglish / gender refresh run as on
+// a hand edit), records a manual-AI pick, and brings that name's
+// note line back; a later re-check never re-applies a name with a
+// live manual-AI pick. Picking the portal spelling again re-applies
+// it and clears the manual pick. A match stays silent — no
+// dropdown, no line — by the user's call. The green line marks a
+// name holding the portal spelling; the dropdown stays under the
+// row so the AI spelling stays one pick away.
 function clearElChildren(el) {
   if (!el || !el.children) return;
   for (const c of [...el.children]) { if (typeof c.remove === 'function') c.remove(); }
 }
 function clearBrnNamePickers(cardEl, brn) {
   const key = String(brn || '').replace(/\s+/g, '');
-  if (key) { brnPortalData.delete(key); brnNamePicked.delete(key); }
+  if (key) { brnPortalData.delete(key); brnNamePicked.delete(key); brnNameAi.delete(key); brnNameManualAi.delete(key); }
   if (cardEl && cardEl.querySelector) {
     // (v4.9.109) One picker row per name, under that name's own
-    // field row — drop all three rows, not one grouped box.
-    for (const who of ['নাম', 'বাবার নাম', 'মায়ের নাম']) {
+    // field row — drop all six rows, not one grouped box.
+    for (const who of BRN_NAME_WHOS) {
       const row = cardEl.querySelector('[data-brn-name-picker-row="' + who + '"]');
       if (row && typeof row.remove === 'function') row.remove();
     }
@@ -2740,16 +2848,27 @@ function renderBrnNamePickers(rootEl, brn, record) {
   let picked = brnNamePicked.get(key) || [];
   const kept = picked.filter((who) => {
     const f = BRN_NAME_FIELDS[who]; const pf = BRN_PORTAL_FIELDS[who];
-    return f && pf && brnNameKey(record ? record[f] : '') && brnNameKey(record[f]) === brnNameKey(portal[pf]);
+    const k = brnNameKeyFor(who);
+    return f && pf && k(record ? record[f] : '') && k(record[f]) === k(portal[pf]);
   });
   if (kept.length !== picked.length) {
     if (kept.length) brnNamePicked.set(key, kept); else brnNamePicked.delete(key);
     picked = kept;
   }
+  // (v4.9.113) Manual-AI picks: keep only the ones whose spellings
+  // have not changed since the pick — a hand edit to the panel name,
+  // or a different portal spelling on a fresh check, ends the pick
+  // (the next check may auto-apply again).
+  let manualAi = brnNameManualAiValid(record, portal, key);
+  const storedManual = brnNameManualAi.get(key) || [];
+  if (manualAi.length !== storedManual.length) {
+    if (manualAi.length) brnNameManualAi.set(key, manualAi); else brnNameManualAi.delete(key);
+    if (typeof saveSessionState === 'function') saveSessionState();
+  }
   const mismatches = compareBrnNames(record, portal);
   // One row per name, rebuilt from scratch (the rows are small; a
   // rebuild keeps the options in step with hand edits to the names).
-  for (const who of ['নাম', 'বাবার নাম', 'মায়ের নাম']) {
+  for (const who of BRN_NAME_WHOS) {
     const field = BRN_NAME_FIELDS[who];
     const m = mismatches.find((x) => x.who === who);
     const isPicked = !m && picked.includes(who);
@@ -2777,43 +2896,55 @@ function renderBrnNamePickers(rootEl, brn, record) {
     const slot = row.querySelector('[data-brn-name-picker-slot="1"]');
     if (!slot) continue;
     clearElChildren(slot);
-    if (m) {
+    // (v4.9.113) The dropdown stays under the row whenever the name
+    // was corrected — portal selected for a portal pick, AI selected
+    // for a manual-AI pick — so the other spelling stays one pick
+    // away. The AI option reads the SAVED AI spelling (brnNameAi)
+    // when the record already holds the portal spelling; on a live
+    // mismatch the record itself still holds the AI spelling.
+    const portalVal = m ? m.portal : brnNameKey(portal[BRN_PORTAL_FIELDS[who]]);
+    const aiVal = m ? brnNameKey(record[field]) : (((brnNameAi.get(key) || {})[who]) || brnNameKey(record[field]));
+    {
       const sel = document.createElement('select');
-      sel.dataset.brnNamePicker = m.who;
+      sel.dataset.brnNamePicker = who;
       sel.style.cssText = 'flex:1; min-width:0; font-size:11px; padding:2px 4px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); width:100%;';
-      const cardVal = brnNameKey(record[field]);
       const optCard = document.createElement('option');
-      optCard.value = cardVal;
-      optCard.textContent = cardVal + ' — card';
+      optCard.value = aiVal;
+      optCard.textContent = aiVal + ' — card';
       const optPortal = document.createElement('option');
-      optPortal.value = m.portal;
-      optPortal.textContent = m.portal + ' — portal';
+      optPortal.value = portalVal;
+      optPortal.textContent = portalVal + ' — portal';
       sel.appendChild(optCard);
       sel.appendChild(optPortal);
-      sel.value = cardVal;
+      // The select always shows what is on the card: the portal
+      // spelling for a portal pick, the AI spelling otherwise. The
+      // match runs through the name's key function — for English
+      // names the restored record is upper case while the portal
+      // spelling is title case, and an exact match would leave the
+      // dropdown blank.
+      const curKey = brnNameKeyFor(who)(record[field]);
+      sel.value = brnNameKeyFor(who)(portalVal) === curKey ? portalVal : (brnNameKeyFor(who)(aiVal) === curKey ? aiVal : brnNameKey(record[field]));
       sel.addEventListener('change', () => {
         const pickedVal = sel.value;
-        const isPortal = brnNameKey(pickedVal) === brnNameKey(m.portal);
-        // Update the name through its own input handler when there is
-        // one (Banglish / gender refresh run as on a hand edit); the
-        // direct record write below is the backstop for when there is
-        // no input (headless) or no input event (test sandbox).
-        let input = null;
-        if (typeof sel.closest === 'function') {
-          const cardEl = sel.closest('.record-card');
-          if (cardEl) input = cardEl.querySelector('input[data-field="' + field + '"]');
-        }
-        if (!input && card.querySelector) input = card.querySelector('input[data-field="' + field + '"]');
-        if (input) {
-          input.value = pickedVal;
-          try { if (typeof Event !== 'undefined' && input.dispatchEvent) input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
-        }
-        record[field] = pickedVal;
-        if (typeof syncJsonOutput === 'function') { try { syncJsonOutput(); } catch (_) {} }
-        // Track the pick so the green line shows until the next check.
+        if (!pickedVal) return;
+        const isPortal = brnNameKeyFor(who)(pickedVal) === brnNameKeyFor(who)(portalVal);
+        setBrnNameField(card, record, field, pickedVal);
+        // Track the pick: a portal pick records the correction (and
+        // clears any manual-AI pick); an AI pick records the manual
+        // choice (and clears the portal pick) so a later re-check
+        // never re-applies it while the spellings stand.
         const cur = brnNamePicked.get(key) || [];
-        if (isPortal) { if (!cur.includes(m.who)) brnNamePicked.set(key, cur.concat([m.who])); }
-        else brnNamePicked.set(key, cur.filter((w) => w !== m.who));
+        const man = brnNameManualAi.get(key) || [];
+        if (isPortal) {
+          if (!cur.includes(who)) brnNamePicked.set(key, cur.concat([who]));
+          brnNameManualAi.set(key, man.filter((e) => e.who !== who));
+          if ((brnNameManualAi.get(key) || []).length === 0) brnNameManualAi.delete(key);
+        } else {
+          brnNamePicked.set(key, cur.filter((w) => w !== who));
+          const rest = man.filter((e) => e.who !== who);
+          rest.push({ who: who, card: pickedVal, portal: portalVal });
+          brnNameManualAi.set(key, rest);
+        }
         if ((brnNamePicked.get(key) || []).length === 0) brnNamePicked.delete(key);
         if (typeof saveSessionState === 'function') saveSessionState();
         // Recompute the note + the pickers from the new names.
@@ -2821,7 +2952,8 @@ function renderBrnNamePickers(rootEl, brn, record) {
         renderBrnNamePickers(card, brn, record);
       });
       slot.appendChild(sel);
-    } else {
+    }
+    if (isPicked) {
       const line = document.createElement('div');
       line.dataset.brnNamePicked = '1';
       line.style.cssText = 'font-size:11px; font-weight:600; color:#059669;';
@@ -3200,6 +3332,11 @@ function saveSessionState() {
       // dropdowns and the picked lines without re-checking.
       brnPortalData: (typeof brnPortalData !== 'undefined') ? [...brnPortalData.entries()] : [],
       brnNamePicked: (typeof brnNamePicked !== 'undefined') ? [...brnNamePicked.entries()] : [],
+      // (v4.9.113) The saved AI spellings and the manual-AI picks
+      // ride with the portal picks, so a reopen re-offers the AI
+      // spelling and respects the manual pick without re-checking.
+      brnNameAi: (typeof brnNameAi !== 'undefined') ? [...brnNameAi.entries()] : [],
+      brnNameManualAi: (typeof brnNameManualAi !== 'undefined') ? [...brnNameManualAi.entries()] : [],
     };
     window.parent.postMessage({ action: 'FC_SAVE_SESSION', sessionData: payload }, '*');
   } catch (e) {}
