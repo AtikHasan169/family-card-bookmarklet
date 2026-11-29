@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.111-live';
+const CURRENT_VERSION_TAG = 'v4.9.112-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1302,6 +1302,7 @@ function initApp() {
 
     if ($('apiProviderSelect')) $('apiProviderSelect').value = localStorage.getItem(STORAGE_PROVIDER) || 'google';
     if ($('customBaseUrl')) $('customBaseUrl').value = localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app';
+    if ($('checkProxyInput')) $('checkProxyInput').value = localStorage.getItem('fc_pro_check_proxy') || '';
     if ($('customBearerToken')) $('customBearerToken').value = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
     if ($('customThinkingMode')) $('customThinkingMode').value = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
   } catch (err) {}
@@ -1385,6 +1386,15 @@ function initApp() {
   if ($('customBaseUrl')) $('customBaseUrl').addEventListener('input', e => {
     localStorage.setItem(STORAGE_CUSTOM_URL, e.target.value.trim());
     fetchCustomApiModels();
+  });
+  // (v4.9.112) NID/BRN check proxy address: typing a new address
+  // re-points every check URL at once (the health memos are cleared
+  // so the next probe hits the new host instead of the old answer).
+  if ($('checkProxyInput')) $('checkProxyInput').addEventListener('input', e => {
+    checkProxyBase = (e.target.value || '').trim();
+    try { localStorage.setItem('fc_pro_check_proxy', checkProxyBase); } catch (_) {}
+    nidCheckAvailablePromise = null;
+    brnCheckAvailablePromise = null;
   });
   if ($('customBearerToken')) $('customBearerToken').addEventListener('input', e => {
     localStorage.setItem(STORAGE_CUSTOM_BEARER, e.target.value.trim());
@@ -2081,16 +2091,27 @@ function inferDocType(idStr, explicitType) {
 }
 
 // NID check (v4.9.98): validate a member's NID + DOB against the real
-// NID portal through the dummy site's same-origin proxy (/__nid__/).
-// On the live site (bhata.gov.bd / GitHub Pages origin) /__nid__/health
-// 404s, so nidCheckAvailable() stays false and no NID-check UI ever
-// shows there — zero behaviour change outside the dummy. No token is
-// involved: the proxy holds the NID-site session server-side, the panel
-// only passes the NID, DOB and a captcha answer. Verdicts live in the
-// module-level nidCheckVerdicts Map keyed by cleaned NID, so they
-// survive card re-renders; a stored verdict is re-shown when a card
-// is rebuilt. Block ends at the end marker below (tests extract this
-// whole block by marker).
+// NID portal through a proxy. Empty proxy address = the same-origin
+// proxy (/__nid__/, the dummy); a set address = that host's /api/nid/*
+// endpoints (the teal deployment), so the check works on the live site
+// too. No token is involved: the proxy holds the NID-site session
+// server-side, the panel only passes the NID, DOB and a captcha answer.
+// Verdicts live in the module-level nidCheckVerdicts Map keyed by
+// cleaned NID, so they survive card re-renders; a stored verdict is
+// re-shown when a card is rebuilt. Block ends at the end marker below
+// (tests extract this whole block by marker).
+// (v4.9.112) Proxy address for the NID/BRN check, remembered on the
+// device (localStorage fc_pro_check_proxy), set in the Settings drawer.
+// One helper builds every check URL so no call site keeps a hardcoded
+// path: empty base = relative /__nid__/ + /__brn__/ (dummy), set base
+// = <base>/api/nid/* + <base>/api/brn/* (teal), trailing slash stripped.
+let checkProxyBase = '';
+try { checkProxyBase = (localStorage.getItem('fc_pro_check_proxy') || '').trim(); } catch (_) {}
+function checkProxyUrl(kind, action) {
+  const base = String(checkProxyBase || '').replace(/\/+$/, '');
+  if (!base) return '/__' + kind + '__/' + action;
+  return base + '/api/' + kind + '/' + action;
+}
 const nidCheckVerdicts = new Map();
 let nidCheckAvailablePromise = null;
 function nidCheckAvailable() {
@@ -2106,7 +2127,7 @@ function nidCheckAvailable() {
         const timer = setTimeout(() => ctrl.abort(), 3000);
         let res = null;
         try {
-          res = await fetch('/__nid__/health', { cache: 'no-store', signal: ctrl.signal });
+          res = await fetch(checkProxyUrl('nid', 'health'), { cache: 'no-store', signal: ctrl.signal });
         } finally {
           clearTimeout(timer);
         }
@@ -2177,7 +2198,7 @@ async function nidCheckPost(url, body) {
   }
 }
 async function startNidCheck(nid, dob) {
-  const r = await nidCheckPost('/__nid__/start');
+  const r = await nidCheckPost(checkProxyUrl('nid', 'start'));
   if (r.timedOut) return { ok: false, reason: 'check timed out — try again' };
   if (!r.httpOk || !r.payload || r.payload.ok !== true) {
     const code = r.payload && r.payload.code;
@@ -2187,7 +2208,7 @@ async function startNidCheck(nid, dob) {
   return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '', captchaGuess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '' };
 }
 async function validateNidCheck(sessionId, nid, dob, captcha) {
-  const r = await nidCheckPost('/__nid__/validate', { session_id: sessionId, nid, day: dob.day, month: dob.month, year: dob.year, captcha });
+  const r = await nidCheckPost(checkProxyUrl('nid', 'validate'), { session_id: sessionId, nid, day: dob.day, month: dob.month, year: dob.year, captcha });
   if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
   return classifyNidCheckResult({
     httpOk: r.httpOk,
@@ -2425,7 +2446,7 @@ function identityCheckTrackFinish(results, landing) {
 // (v4.9.99) The Check NID button moved to the card header, beside
 // প্রধান করুন — the NID row keeps only the verdict span, so the row
 // stays clean. The span stays hidden until the setting is on and
-// /__nid__/health answers, so the live site never shows it.
+// the configured proxy answers health.
 function wrapNidInputWithVerdict(inputEl, targetObj) {
   const wrap = document.createElement('div');
   // (v4.9.104) flex-wrap so the BRN name note (flex-basis:100%)
@@ -2482,15 +2503,16 @@ function wrapNidInputWithVerdict(inputEl, targetObj) {
 // --- end NID check (v4.9.98) ---
 
 // BRN check (v4.9.100): validate a member's BRN + DOB against the real
-// BDRIS birth register through the dummy site's same-origin proxy
-// (/__brn__/). Same shape as the NID check above: the proxy holds the
-// BDRIS session server-side; the panel only passes the BRN, DOB and a
-// captcha answer. Differences from the NID flow: the BDRIS captcha is
-// a GIF maths problem ("35 + 20 = ?") — the proxy OCRs it and solves
-// the maths, so captcha_guess is the ANSWER (55), and the manual box
-// asks for the answer, not the question; BirthDate is sent as
-// YYYY-MM-DD (the site rejects DD/MM/YYYY). On the live site
-// /__brn__/health 404s, so nothing shows there. Verdicts live in the
+// BDRIS birth register through a proxy (same helper as the NID check:
+// empty proxy address = same-origin /__brn__/, the dummy; a set address
+// = that host's /api/brn/* endpoints, the teal deployment, so the check
+// works on the live site too). Same shape as the NID check above: the
+// proxy holds the BDRIS session server-side; the panel only passes the
+// BRN, DOB and a captcha answer. Differences from the NID flow: the
+// BDRIS captcha is a GIF maths problem ("35 + 20 = ?") — the proxy OCRs
+// it and solves the maths, so captcha_guess is the ANSWER (55), and the
+// manual box asks for the answer, not the question; BirthDate is sent as
+// YYYY-MM-DD (the site rejects DD/MM/YYYY). Verdicts live in the
 // module-level brnCheckVerdicts Map keyed by cleaned BRN; the verdict
 // span is the same [data-nid-verdict] span the NID check uses (one
 // card is either NID or BRN). Reuses nidCheckPost, parseNidDob and
@@ -2507,7 +2529,7 @@ function brnCheckAvailable() {
         const timer = setTimeout(() => ctrl.abort(), 3000);
         let res = null;
         try {
-          res = await fetch('/__brn__/health', { cache: 'no-store', signal: ctrl.signal });
+          res = await fetch(checkProxyUrl('brn', 'health'), { cache: 'no-store', signal: ctrl.signal });
         } finally {
           clearTimeout(timer);
         }
@@ -2541,7 +2563,7 @@ function classifyBrnCheckResult(input) {
   return { verdict: 'unverifiable', reason: 'no result from BDRIS site' };
 }
 async function startBrnCheck(brn, dob) {
-  const r = await nidCheckPost('/__brn__/start');
+  const r = await nidCheckPost(checkProxyUrl('brn', 'start'));
   if (r.timedOut) return { ok: false, reason: 'check timed out — try again' };
   if (!r.httpOk || !r.payload || r.payload.ok !== true) {
     const code = r.payload && r.payload.code;
@@ -2551,7 +2573,7 @@ async function startBrnCheck(brn, dob) {
   return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '', captchaGuess: r.payload.captcha_guess || '', captchaQuestion: r.payload.captcha_question || '', ocrError: r.payload.ocr_error || '' };
 }
 async function validateBrnCheck(sessionId, brn, dob, captcha) {
-  const r = await nidCheckPost('/__brn__/validate', { session_id: sessionId, brn, day: dob.day, month: dob.month, year: dob.year, captcha });
+  const r = await nidCheckPost(checkProxyUrl('brn', 'validate'), { session_id: sessionId, brn, day: dob.day, month: dob.month, year: dob.year, captcha });
   if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
   const out = classifyBrnCheckResult({
     httpOk: r.httpOk,
@@ -5240,7 +5262,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange)
     // NID check (v4.9.99): the NID row keeps only the verdict span —
     // the Check NID button moved to the card header, beside
     // প্রধান করুন. The verdict stays hidden until the setting is on
-    // and /__nid__/health answers, so the live site never shows it.
+    // and the configured proxy answers health.
     return wrapNidInputWithVerdict(inputEl, targetObj);
   }
   return inputEl;
@@ -9741,8 +9763,8 @@ function renderExtractedCards(data) {
     // card header, beside প্রধান করুন on member cards (same right-end
     // spot on the head card) — the NID/BRN row stays clean. Person
     // cards only, never the household card; it only appears when the
-    // check setting is on and the dummy proxy answers the matching
-    // /__nid__/health or /__brn__/health. The label follows the
+    // check setting is on and the configured proxy answers the matching
+    // health probe. The label follows the
     // card's Doc Type (Check NID / Check BRN) and the click dispatches
     // on the Doc Type at click time, so a card flipped to BRN by
     // typing a 17-digit number still checks the right way.

@@ -447,7 +447,7 @@
     <div class="nav-right">
       <button type="button" class="btn btn-xs btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates" style="font-size:10.5px; padding:3px 8px; background:#eef2ff; color:#4f46e5; border-color:#c7d2fe;">Update</button>
       <button type="button" class="btn btn-xs" id="banglishToggleBtn" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing" style="font-size:10.5px; padding:3px 8px;">Banglish: On</button>
-      <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked" style="font-size:10.5px; padding:3px 8px;">NID/BRN যাচাই: Off</button>
+      <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first" style="font-size:10.5px; padding:3px 8px;">NID/BRN যাচাই: Off</button>
       <div class="conn-pill" id="connStatus">
         <span class="conn-dot"></span>
         <span id="connText">Checking...</span>
@@ -519,6 +519,12 @@
             <option value="custom">Custom Gemini Version...</option>
           </select>
           <input id="customModelInput" type="text" placeholder="e.g. gemini-2.5-pro-preview" autocomplete="off" spellcheck="false" style="display:none; margin-top:6px;">
+        </div>
+
+        <div>
+          <div class="field-label"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>NID/BRN যাচাই — Proxy Address</span></div>
+          <input id="checkProxyInput" type="text" placeholder="https://geminiwebapi-teal.vercel.app" autocomplete="off" spellcheck="false" title="Address of the server that answers /api/nid/* and /api/brn/* — paste your teal deployment address. Leave empty to use the same-site proxy (dummy only).">
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;">Empty = same-site proxy (dummy only). On the live site, paste your teal address above so the Check buttons appear.</div>
         </div>
 
         <div class="settings-divider">
