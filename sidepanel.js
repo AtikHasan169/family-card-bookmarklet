@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.116-live';
+const CURRENT_VERSION_TAG = 'v4.9.118-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -366,6 +366,24 @@ const PMT_DIESEL_OPTIONS = [
   { id: 601, label: '২১-২৫ কেজি' },
   { id: 602, label: '২৬-৩০ কেজি' }
 ];
+// Remittance (Q29, v4.9.118): the site's Yes/No options.
+const PMT_REMITTANCE_OPTIONS = [
+  { id: 275, label: 'হ্যা' },
+  { id: 276, label: 'না' }
+];
+// Abroad counts (program fields 139/140/141, v4.9.118): the site's
+// 0–6 options, value_bn '০'..'৬'. The record holds the COUNT (0–6,
+// as the pull resolves it); the fill converts to the value id
+// (male 688 + count, female 695 + count, hijra 702 + count).
+const PMT_ABROAD_COUNT_OPTIONS = [
+  { id: 0, label: '০' },
+  { id: 1, label: '১' },
+  { id: 2, label: '২' },
+  { id: 3, label: '৩' },
+  { id: 4, label: '৪' },
+  { id: 5, label: '৫' },
+  { id: 6, label: '৬' }
+];
 const PMT_FLOOR_OPTIONS = [
   { id: 537, label: 'ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)' },
   { id: 538, label: 'টাইলস/মোজাইক' },
@@ -442,9 +460,10 @@ const PMT_ASSET_DEFAULT_IDS = [559, 563, 435, 591];
 // User-confirmed defaults for the leftover picks (2026-11-22):
 // kitchen Yes (a separate kitchen is common), dining No (a dining
 // room is uncommon), land 0.50 acre or less (most common), diesel
-// 0 kg, LPG 0 kg when the fuel is not LPG. Occupation and rooms
-// have no default — picked by hand.
-const PMT_PICK_DEFAULTS = { kitchen: 297, dining: 292, land: 405, diesel: 596, lpg: 590, ownership: 572 };
+// 0 kg, LPG 0 kg when the fuel is not LPG, remittance No (most
+// families receive none; Yes opens the abroad counts). Occupation
+// and rooms have no default — picked by hand.
+const PMT_PICK_DEFAULTS = { kitchen: 297, dining: 292, land: 405, diesel: 596, lpg: 590, ownership: 572, remittance: 276 };
 // PMT scores, non-zero options only (from getApplicationPageData).
 // The running total is the sum of the picked answers' scores:
 // -95 (poorest) to +237 (best-off). It is NOT the government's
@@ -588,6 +607,7 @@ function resolveHeadPmtPicks(rawHead, prevHead, stickyCombo, fuelId, importedAss
     pmt_occupation: pick('pmt_occupation', 22, undefined),
     pmt_lpg: pick('pmt_lpg', 579, Number(fuelId) === 556 ? undefined : PMT_PICK_DEFAULTS.lpg),
     pmt_diesel: pick('pmt_diesel', 595, PMT_PICK_DEFAULTS.diesel),
+    pmt_remittance: pick('pmt_remittance', 29, PMT_PICK_DEFAULTS.remittance),
     pmt_assets: pickMulti('pmt_assets', 47, importedAssets, PMT_ASSET_DEFAULT_IDS)
   };
   // Combo + the three material picks.
@@ -644,6 +664,7 @@ function pmtOverridesFromHead(head) {
   set(25, h.pmt_land);
   set(571, h.pmt_ownership);
   set(22, h.pmt_occupation);
+  set(29, h.pmt_remittance);
   set(500, h.no_of_room);
   set(579, h.pmt_lpg);
   set(595, h.pmt_diesel);
@@ -764,9 +785,10 @@ function computePmtScoreTotal(data) {
       if (Number.isFinite(spEdu) && PMT_EDU_SCORE[spEdu]) total += PMT_EDU_SCORE[spEdu][1];
     }
   }
-  // Remittance (override only — the panel never picks Yes; No scores 0).
-  const rem = overrideIds(29);
-  if (rem && rem.length) total += scoreOf(29, rem[0]);
+  // Remittance (Q29, v4.9.118): override, else the head card's
+  // pick, else the pulled answer, else No 276 (scores 0); Yes 275
+  // scores +9.
+  total += scoreOf(29, pickId(29, 'pmt_remittance', PMT_PICK_DEFAULTS.remittance));
   // Latrine (preset sanitary +7 unless overridden) + assets (the
   // head card's pick, else the preset fan/bed/mobile/tubewell =
   // +14 from the mobile, unless overridden).
@@ -881,6 +903,10 @@ const HOUSEHOLD_FIELDS = [
   { key: 'no_of_room', label: 'খানায় মোট রুম/কক্ষ সংখ্যা', type: 'pmt_option_select', options: PMT_ROOMS_OPTIONS },
   { key: 'pmt_lpg', label: 'খানায় রান্নার জ্বালানির প্রধান উপকরণ এলপিজি গ্যাস হলে প্রতিমাসে এলপিজি গ্যাস ব্যবহারের পরিমান', type: 'pmt_option_select', options: PMT_LPG_OPTIONS },
   { key: 'pmt_diesel', label: 'কৃষি কাজে ডিজেল ব্যবহার হলে তার মাসিক আনুমানিক পরিমাণ', type: 'pmt_option_select', options: PMT_DIESEL_OPTIONS },
+  { key: 'pmt_remittance', label: 'গত ২ বছরে আপনার খানা বিদেশে অবস্থানরত কারো নিকট হতে কোন অর্থ গ্রহণ করেছে কি?', type: 'pmt_option_select', options: PMT_REMITTANCE_OPTIONS },
+  { key: 'program_abroad_male', label: 'বিদেশে বসবাসরত পরিবারের পুরুষ সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
+  { key: 'program_abroad_female', label: 'বিদেশে বসবাসরত পরিবারের মহিলা সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
+  { key: 'program_abroad_hijra', label: 'বিদেশে বসবাসরত পরিবারের হিজড়া সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
   { key: 'pmt_assets', label: 'খানার মালিকানাধীন নিম্নের পরিসম্পদ গুলোর কোনটি আছে ? (একাধিক উত্তর হতে পারে)', type: 'pmt_assets_multi' },
   { key: 'pmt_score_total', label: 'PMT স্কোর', type: 'pmt_score' },
   // (v38) All-tabs pull: the rest of the form, organised in sections
@@ -920,9 +946,6 @@ const HOUSEHOLD_FIELDS = [
   { key: 'program_male', label: 'Male Members (পুরুষ)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
   { key: 'program_female', label: 'Female Members (নারী)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
   { key: 'program_hijra', label: 'Hijra Members (হিজড়া)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
-  { key: 'program_abroad_male', label: 'Abroad — Male (বিদেশে পুরুষ)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
-  { key: 'program_abroad_female', label: 'Abroad — Female (বিদেশে নারী)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
-  { key: 'program_abroad_hijra', label: 'Abroad — Hijra (বিদেশে হিজড়া)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
   { key: 'spouse_name_bn', label: 'Spouse (BN)', section: 'অতিরিক্ত তথ্য (General)' },
   { key: 'spouse_name_en', label: 'Spouse (EN)', section: 'অতিরিক্ত তথ্য (General)' },
   { key: 'identification_mark', label: 'ID Mark (শনাক্তকরণ চিহ্ন)', section: 'অতিরিক্ত তথ্য (General)' },
@@ -2299,6 +2322,16 @@ async function checkSingleNid(record, cardEl) {
     return { verdict: 'unverifiable', reason: 'DOB needed' };
   }
   const nid = chk.value;
+  // (v4.9.117) Manual tap on a member with a stored verdict just
+  // shows that verdict — no new captcha, no fresh start call. The
+  // batch already skips verdicted members (v4.9.103); the manual tap
+  // forced a fresh check until now. A failed ('couldn't verify')
+  // verdict still re-checks: there is nothing good stored.
+  const storedNid = nidCheckVerdicts.get(nid);
+  if (storedNid && (storedNid.verdict === 'correct' || storedNid.verdict === 'mismatch' || storedNid.verdict === 'not_found')) {
+    setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
+    return { verdict: storedNid.verdict, reason: storedNid.reason };
+  }
   setNidVerdict(cardEl, nid, 'checking', '');
   const start = await startNidCheck(nid, dob);
   if (!start.ok) {
@@ -2348,7 +2381,8 @@ async function runNidBatchCheck(data, findCard) {
     // (v4.9.103) Already verdicted (restored from the saved session) —
     // do not re-check: the card already shows it, and a transient
     // NID-site failure must not overwrite a good verdict. A manual
-    // Check tap still forces a fresh check (checkSingleNid has no skip).
+    // Check tap shows the stored verdict too (v4.9.117) — no fresh
+    // check for a stored correct/mismatch/not_found.
     if (nidCheckVerdicts.has(nid)) return null;
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked while the captcha is
@@ -3157,6 +3191,22 @@ async function checkSingleBrn(record, cardEl) {
     return { verdict: 'unverifiable', reason: 'DOB needed' };
   }
   const brn = chk.value;
+  // (v4.9.117) Manual tap on a member with a stored verdict just
+  // shows that verdict — no new captcha, no fresh start call (same
+  // rule as the NID tap). A failed ('couldn't verify') verdict still
+  // re-checks. A stored correct verdict re-paints the BRN name note
+  // + pickers from the saved session data, exactly as a restored
+  // card shows them.
+  const storedBrn = brnCheckVerdicts.get(brn);
+  if (storedBrn && (storedBrn.verdict === 'correct' || storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found')) {
+    setBrnVerdict(cardEl, brn, storedBrn.verdict, storedBrn.reason);
+    if (storedBrn.verdict === 'correct') {
+      const storedNote = (typeof brnNameNotes !== 'undefined') ? brnNameNotes.get(brn) : null;
+      if (storedNote) setBrnNameNote(cardEl, brn, storedNote);
+      if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, brn, record);
+    }
+    return { verdict: storedBrn.verdict, reason: storedBrn.reason };
+  }
   setBrnVerdict(cardEl, brn, 'checking', '');
   const start = await startBrnCheck(brn, dob);
   if (!start.ok) {
@@ -3204,7 +3254,8 @@ async function runBrnBatchCheck(data, findCard) {
     if (!dob) return null;
     const brn = chk.value;
     // (v4.9.103) Already verdicted — do not re-check (see the NID
-    // batch; a manual Check BRN tap still forces a fresh check).
+    // batch; a manual Check BRN tap shows the stored verdict too,
+    // v4.9.117).
     if (brnCheckVerdicts.has(brn)) return null;
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked (same as the NID batch).
@@ -4253,6 +4304,21 @@ function recalculateHouseholdSummary(data) {
   const prevProgFields = (prevDefaults.program_fields && typeof prevDefaults.program_fields === 'object') ? { ...prevDefaults.program_fields } : {};
   const headMfs = Number(data.head && data.head.mfs_provider_id) || 0;
   if (headMfs) prevProgFields['138'] = headMfs; else delete prevProgFields['138'];
+  // Abroad counts (v4.9.118): program fields 139/140/141 take the
+  // head record's counts (value id = base + count) while Q29 is Yes;
+  // No fills 0 for all three. The record keeps a hand-picked count
+  // when switching back to No, so Yes again restores it.
+  const remittanceId = Number(data.head && data.head.pmt_remittance);
+  const abroadCount = (key) => { const n = Number(data.head && data.head[key]); return Number.isFinite(n) ? Math.min(6, Math.max(0, n)) : 0; };
+  if (remittanceId === 275) {
+    prevProgFields['139'] = 688 + abroadCount('program_abroad_male');
+    prevProgFields['140'] = 695 + abroadCount('program_abroad_female');
+    prevProgFields['141'] = 702 + abroadCount('program_abroad_hijra');
+  } else {
+    prevProgFields['139'] = 688;
+    prevProgFields['140'] = 695;
+    prevProgFields['141'] = 702;
+  }
   // PMT leftover picks (v4.9.69, assets v4.9.72): the head card's picks
   // flow into form_defaults.pmt — the injector's existing override
   // path. Preserved pmt entries for questions the panel does not own
@@ -5056,6 +5122,17 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj[f.key] = v === '' ? undefined : Number(v);
+      // Remittance (v4.9.118): Yes reveals the abroad-count rows;
+      // No hides them again (the picked counts stay on the record,
+      // so Yes again restores them).
+      if (f.key === 'pmt_remittance' && cardContainer) {
+        const show = Number(targetObj.pmt_remittance) === 275;
+        ['program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'].forEach((k) => {
+          const s = cardContainer.querySelector(`select[data-field="${k}"]`);
+          const row = s ? s.closest('.record-row') : null;
+          if (row) row.style.display = show ? '' : 'none';
+        });
+      }
       // Rooms (Q500, v4.9.72): the info row shows the Bangla numeral
       // (no_of_room_name), so keep it in step with the picked option.
       if (f.key === 'no_of_room') {
@@ -9478,7 +9555,7 @@ function livelihoodForHeadProfession(professionId) {
 // resolveHeadPmtPicks.
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
-  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_lpg', 'pmt_diesel', 'pmt_assets', 'home_combo', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
+  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'home_combo', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
@@ -9782,7 +9859,8 @@ function blankFormData() {
       is_currently_student: 0,
       is_ssnp_covered: 0, facilities_ids: [],
       is_dss_training_or_financial_benefit: 0,
-      pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572,
+      pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276,
+      program_abroad_male: 0, program_abroad_female: 0, program_abroad_hijra: 0,
       pmt_assets: [559, 563, 435, 591],
       home_combo: sticky === null ? undefined : sticky,
       pmt_floor: comboParts ? comboParts.floor : undefined,
@@ -10210,6 +10288,12 @@ function renderExtractedCards(data) {
       // show when the home combination is "other" — a combo pick sets
       // all three, so the separate rows would just repeat it.
       if ((f.key === 'pmt_floor' || f.key === 'pmt_wall' || f.key === 'pmt_roof') && targetObj.home_combo !== HOME_COMBO_OTHER) {
+        r.style.display = 'none';
+      }
+      // Remittance (v4.9.118): the abroad-count rows only show when
+      // the household receives remittance (Q29 = Yes 275) — No fills
+      // all three counts as 0, so the rows would just repeat it.
+      if ((f.key === 'program_abroad_male' || f.key === 'program_abroad_female' || f.key === 'program_abroad_hijra') && Number(targetObj.pmt_remittance) !== 275) {
         r.style.display = 'none';
       }
     });
