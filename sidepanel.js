@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.97-live';
+const CURRENT_VERSION_TAG = 'v4.9.111-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1138,6 +1138,12 @@ try { perspectiveEnabled = localStorage.getItem('fc_pro_perspective') === '1'; }
 // field blank, so it can be typed by hand (New Form).
 let banglishEnabled = true;
 try { banglishEnabled = localStorage.getItem('fc_pro_banglish') !== '0'; } catch (_) {}
+// NID check toggle (v4.9.99): OFF by default, remembered across
+// sessions. On = the Check NID button shows beside প্রধান করুন and
+// extracted NIDs are auto-checked after extraction; off = no button,
+// no auto-check, no probe of the dummy proxy at all.
+let nidCheckEnabled = false;
+try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catch (_) {}
 // Burst capture (v4.9.76): on by default, remembered across sessions.
 // On = one Capture tap takes BURST_SHOTS shots and the picker lets the
 // user choose one; off = one Capture tap takes a single photo straight
@@ -1567,6 +1573,25 @@ function initApp() {
     setStatus(banglishEnabled ? 'Banglish on — typing Bangla fills the English name.' : 'Banglish off — English names stay blank for hand-typing.', 'ok');
   });
 
+  // NID/BRN check toggle (v4.9.99, v4.9.100): off by default. Turning
+  // it on shows the Check NID / Check BRN button beside প্রধান করুন
+  // and runs the auto-check on the data already on screen; turning it
+  // off hides the button and stops the auto-check. Remembered across
+  // sessions.
+  const nidCheckToggleBtn = $('nidCheckToggleBtn');
+  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN যাচাই: On' : 'NID/BRN যাচাই: Off'; };
+  paintNidCheckBtn();
+  if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
+    nidCheckEnabled = !nidCheckEnabled;
+    try { localStorage.setItem('fc_pro_nid_check', nidCheckEnabled ? '1' : '0'); } catch (_) {}
+    nidCheckAvailablePromise = null;
+    brnCheckAvailablePromise = null;
+    paintNidCheckBtn();
+    if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
+    setStatus(nidCheckEnabled ? 'NID/BRN check on — extracted NIDs and BRNs are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN check off — nothing is checked.', 'ok');
+    if (nidCheckEnabled && state.lastExtracted) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); }
+  });
+
   ['headDropZone', 'otherDropZone'].forEach(id => {
     const zone = $(id);
     if (!zone) return;
@@ -1617,11 +1642,43 @@ function handleIncomingMessages(e) {
       if (typeof s.manualNewForm === 'boolean') state.manualNewForm = s.manualNewForm;
       renderPreviews('head');
       renderPreviews('other');
+      // (v4.9.103) Restore the NID/BRN check verdicts BEFORE the
+      // cards render, so the wrappers re-show them — a reload wiped
+      // the in-memory Maps, and without this every restored card came
+      // back blank even for NIDs already checked. Runs even when
+      // lastExtracted is already set (the verdicts ride with the
+      // session, not the render).
+      if (Array.isArray(s.nidVerdicts) && typeof nidCheckVerdicts !== 'undefined') {
+        try { nidCheckVerdicts.clear(); for (const [k, v] of s.nidVerdicts) if (k) nidCheckVerdicts.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.brnVerdicts) && typeof brnCheckVerdicts !== 'undefined') {
+        try { brnCheckVerdicts.clear(); for (const [k, v] of s.brnVerdicts) if (k) brnCheckVerdicts.set(String(k), v); } catch (_) {}
+      }
+      // (v4.9.104) Restore the BRN name notes with the verdicts, so
+      // the wrappers re-show them — same in-memory-Map problem as
+      // the verdicts had.
+      if (Array.isArray(s.brnNameNotes) && typeof brnNameNotes !== 'undefined') {
+        try { brnNameNotes.clear(); for (const [k, v] of s.brnNameNotes) if (k) brnNameNotes.set(String(k), v); } catch (_) {}
+      }
+      // (v4.9.107) Restore the portal spellings and the picked names
+      // with the notes, so the wrappers rebuild the dropdowns and
+      // the picked lines — same in-memory-Map problem.
+      if (Array.isArray(s.brnPortalData) && typeof brnPortalData !== 'undefined') {
+        try { brnPortalData.clear(); for (const [k, v] of s.brnPortalData) if (k) brnPortalData.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.brnNamePicked) && typeof brnNamePicked !== 'undefined') {
+        try { brnNamePicked.clear(); for (const [k, v] of s.brnNamePicked) if (k) brnNamePicked.set(String(k), v); } catch (_) {}
+      }
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true);
         renderExtractedCards(state.lastExtracted);
         $('autofillBtn').disabled = false;
         setStatus('Restored previous session data automatically!', 'ok');
+        // (v4.9.103) The restored family was never checked in THIS
+        // page — re-run the batches for the members who have no stored
+        // verdict yet (the batches skip the ones already verdicted, so
+        // a good verdict is never overwritten by a transient failure).
+        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); }
       }
       // (v4.9.83) After lastExtracted is restored: the Form Photos
       // gate reads it, so a photo-less restored record still opens it.
@@ -2023,6 +2080,895 @@ function inferDocType(idStr, explicitType) {
   return 'NID';
 }
 
+// NID check (v4.9.98): validate a member's NID + DOB against the real
+// NID portal through the dummy site's same-origin proxy (/__nid__/).
+// On the live site (bhata.gov.bd / GitHub Pages origin) /__nid__/health
+// 404s, so nidCheckAvailable() stays false and no NID-check UI ever
+// shows there — zero behaviour change outside the dummy. No token is
+// involved: the proxy holds the NID-site session server-side, the panel
+// only passes the NID, DOB and a captcha answer. Verdicts live in the
+// module-level nidCheckVerdicts Map keyed by cleaned NID, so they
+// survive card re-renders; a stored verdict is re-shown when a card
+// is rebuilt. Block ends at the end marker below (tests extract this
+// whole block by marker).
+const nidCheckVerdicts = new Map();
+let nidCheckAvailablePromise = null;
+function nidCheckAvailable() {
+  // (v4.9.99) Setting off = no probe at all: no fetch, no button,
+  // no auto-check. The memo is only set by a real probe. The
+  // typeof-guard keeps this block runnable standalone (tests extract
+  // it by marker, without the toggle's let declaration).
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return Promise.resolve(false);
+  if (!nidCheckAvailablePromise) {
+    nidCheckAvailablePromise = (async () => {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3000);
+        let res = null;
+        try {
+          res = await fetch('/__nid__/health', { cache: 'no-store', signal: ctrl.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!res || !res.ok) return false;
+        const body = await res.json().catch(() => null);
+        return !!(body && body.ok === true);
+      } catch (_) {
+        return false;
+      }
+    })();
+  }
+  return nidCheckAvailablePromise;
+}
+function parseNidDob(rawDob) {
+  const clean = toEnglishDigits(String(rawDob || '')).replace(/\[.*?\]/g, '').trim();
+  if (!clean) return null;
+  let dd = null, mm = null, yyyy = null;
+  const dmy = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmy) { dd = Number(dmy[1]); mm = Number(dmy[2]); yyyy = Number(dmy[3]); }
+  else {
+    const ymd = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (!ymd) return null;
+    yyyy = Number(ymd[1]); mm = Number(ymd[2]); dd = Number(ymd[3]);
+  }
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yyyy < 1900 || yyyy > 2099) return null;
+  return { day: dd, month: mm, year: yyyy };
+}
+function classifyNidCheckResult(input) {
+  const inp = input || {};
+  const result = inp.result || null;
+  const errText = String(inp.error || (result && (result.error || result.message)) || '');
+  if (result && result.status === 'SUCCESS') return { verdict: 'correct', reason: '' };
+  if (/captcha/i.test(errText)) return { verdict: 'unverifiable', reason: 'captcha misread — try again' };
+  if (inp.httpOk === false) return { verdict: 'unverifiable', reason: 'network error' };
+  const code = String(inp.error || '').toLowerCase();
+  if (code === 'bad_session' || code === 'nid_unreachable' || code.indexOf('nid_unreachable') !== -1) return { verdict: 'unverifiable', reason: 'NID site unreachable' };
+  if (result && (result.status || result.error || result.message)) return { verdict: 'mismatch', reason: 'NID/DOB do not match' };
+  if (errText) return { verdict: 'mismatch', reason: errText };
+  return { verdict: 'unverifiable', reason: 'no result from NID site' };
+}
+// (v4.9.105) A check must ALWAYS answer: the panel used to wait on
+// the proxy with no timeout at all, so a stalled upstream (NID home
+// 30s + captcha 30s + OCR 90s, or a stalled mobile connection that
+// never settles) left the card on "Checking…" for minutes with no
+// verdict. 60s covers a slow-but-working network with margin; past
+// it the check lands "timed out — try again" and the user can retry.
+let NID_CHECK_TIMEOUT_MS = 60000;
+async function nidCheckPost(url, body) {
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), NID_CHECK_TIMEOUT_MS) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    const payload = await res.json().catch(() => null);
+    return { httpOk: !!res.ok, status: res.status, payload };
+  } catch (_) {
+    // An abort is a timeout, not a network error — the user needs to
+    // know the check timed out (and can be retried), not that the
+    // network is down.
+    if (ctrl && ctrl.signal.aborted) return { httpOk: false, status: 0, payload: null, timedOut: true };
+    return { httpOk: false, status: 0, payload: null };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function startNidCheck(nid, dob) {
+  const r = await nidCheckPost('/__nid__/start');
+  if (r.timedOut) return { ok: false, reason: 'check timed out — try again' };
+  if (!r.httpOk || !r.payload || r.payload.ok !== true) {
+    const code = r.payload && r.payload.code;
+    if (code === 'nid_unreachable') return { ok: false, reason: 'NID site unreachable' };
+    return { ok: false, reason: (r.payload && r.payload.error) || (r.httpOk ? 'could not start NID check' : 'network error') };
+  }
+  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '', captchaGuess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '' };
+}
+async function validateNidCheck(sessionId, nid, dob, captcha) {
+  const r = await nidCheckPost('/__nid__/validate', { session_id: sessionId, nid, day: dob.day, month: dob.month, year: dob.year, captcha });
+  if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
+  return classifyNidCheckResult({
+    httpOk: r.httpOk,
+    result: r.payload && r.payload.result,
+    error: (r.payload && (r.payload.error || r.payload.code)) || (!r.httpOk ? 'HTTP ' + (r.status || '') : ''),
+  });
+}
+function nidVerdictText(verdict, reason) {
+  if (verdict === 'checking') return 'Checking…';
+  if (verdict === 'correct') return '✓ NID correct';
+  if (verdict === 'mismatch') return '✗ NID/DOB mismatch';
+  return '⚠ Couldn\'t verify — ' + (reason || 'try again');
+}
+function setNidVerdict(cardEl, nid, verdict, reason) {
+  const key = String(nid || '').replace(/\s+/g, '');
+  if (verdict !== 'checking' && key) {
+    nidCheckVerdicts.set(key, { verdict, reason: reason || '' });
+    // (v4.9.103) A final verdict is saved into the session at once, so
+    // a close + reopen restores it instead of showing a blank card.
+    // typeof-guard: this block also runs standalone in tests, where
+    // saveSessionState does not exist.
+    if (typeof saveSessionState === 'function') saveSessionState();
+  }
+  if (!cardEl || !cardEl.querySelector) return;
+  // (v4.9.103) The header "Checking…" beside the Check button mirrors
+  // the running state; it hides on the final verdict (the verdict by
+  // the number stays).
+  const statusEl = cardEl.querySelector('[data-check-status="1"]');
+  if (statusEl) {
+    statusEl.style.display = verdict === 'checking' ? '' : 'none';
+    if (verdict === 'checking') statusEl.textContent = 'Checking…';
+  }
+  const span = cardEl.querySelector('[data-nid-verdict="1"]');
+  if (!span) return;
+  span.textContent = nidVerdictText(verdict, reason);
+  span.style.color = verdict === 'correct' ? '#059669' : (verdict === 'mismatch' ? '#dc2626' : (verdict === 'checking' ? 'var(--muted)' : '#d97706'));
+}
+function findNidCardForRecord(record, isHead, idx) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return null;
+  const cards = document.querySelectorAll('.record-card');
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (!c || !c.dataset) continue;
+    if (isHead && c.dataset.head) return c;
+    if (!isHead && c.dataset.memberIdx !== undefined && Number(c.dataset.memberIdx) === idx) return c;
+  }
+  return null;
+}
+async function checkSingleNid(record, cardEl) {
+  if (!record) return { verdict: 'unverifiable', reason: 'no record' };
+  if (String(record.doc_type || '').toUpperCase().trim() === 'BRN') {
+    setNidVerdict(cardEl, '', 'unverifiable', 'birth certificate, not NID');
+    return { verdict: 'unverifiable', reason: 'birth certificate, not NID' };
+  }
+  const idKey = ('nid' in record) ? 'nid' : 'nid_or_brn';
+  const chk = checkIdNumber(record[idKey], record.dob, record.doc_type);
+  if (!chk.value) {
+    setNidVerdict(cardEl, '', 'unverifiable', 'NID needed');
+    return { verdict: 'unverifiable', reason: 'NID needed' };
+  }
+  const dob = parseNidDob(record.dob);
+  if (!dob) {
+    setNidVerdict(cardEl, chk.value, 'unverifiable', 'DOB needed');
+    return { verdict: 'unverifiable', reason: 'DOB needed' };
+  }
+  const nid = chk.value;
+  setNidVerdict(cardEl, nid, 'checking', '');
+  const start = await startNidCheck(nid, dob);
+  if (!start.ok) {
+    setNidVerdict(cardEl, nid, 'unverifiable', start.reason);
+    return { verdict: 'unverifiable', reason: start.reason };
+  }
+  // (v4.9.106) A manual tap validates on its own when the OCR read
+  // the captcha — before this it always showed the box and waited, so
+  // a user who just waited saw "Checking…" forever with no verdict.
+  // The box is only for when there is no guess to validate with. A
+  // session gets exactly one validate (the proxy consumes it), so a
+  // misread guess is NOT followed by the box on the dead session —
+  // the verdict says so and a fresh tap starts a new session.
+  if (start.captchaGuess) {
+    const out = await validateNidCheck(start.sessionId, nid, dob, start.captchaGuess);
+    setNidVerdict(cardEl, nid, out.verdict, out.reason);
+    return out;
+  }
+  if (!cardEl || !cardEl.appendChild) {
+    const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
+    setNidVerdict(cardEl, nid, 'unverifiable', reason);
+    return { verdict: 'unverifiable', reason };
+  }
+  const oldBox = cardEl.querySelector('[data-nid-captcha-box="1"]');
+  if (oldBox && oldBox.remove) oldBox.remove();
+  const box = document.createElement('div');
+  box.dataset.nidCaptchaBox = '1';
+  box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
+  // (v4.9.106) The box only opens when there was no guess — say what
+  // to do, or the user waits on "Checking…" forever.
+  const hint = document.createElement('div');
+  hint.textContent = start.ocrError === 'no_token'
+    ? 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the characters you see and tap Submit.'
+    : 'Couldn\'t read this captcha automatically — type the characters you see and tap Submit.';
+  hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
+  box.appendChild(hint);
+  const img = document.createElement('img');
+  img.setAttribute('alt', 'NID captcha');
+  img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
+  if (start.captchaImage) img.src = start.captchaImage;
+  const capInput = document.createElement('input');
+  capInput.type = 'text';
+  capInput.dataset.nidCaptchaInput = '1';
+  capInput.value = start.captchaGuess || '';
+  capInput.placeholder = 'Captcha';
+  capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'button';
+  submitBtn.dataset.nidCaptchaSubmit = '1';
+  submitBtn.textContent = 'Submit';
+  submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
+  submitBtn.addEventListener('click', () => {
+    const typed = String(capInput.value || '').trim();
+    box._nidValidatePromise = (async () => {
+      if (!typed) {
+        setNidVerdict(cardEl, nid, 'unverifiable', 'captcha needed');
+        return { verdict: 'unverifiable', reason: 'captcha needed' };
+      }
+      setNidVerdict(cardEl, nid, 'checking', '');
+      const out = await validateNidCheck(start.sessionId, nid, dob, typed);
+      setNidVerdict(cardEl, nid, out.verdict, out.reason);
+      return out;
+    })();
+  });
+  box.appendChild(img);
+  box.appendChild(capInput);
+  box.appendChild(submitBtn);
+  cardEl.appendChild(box);
+  return { verdict: 'checking', reason: 'captcha shown' };
+}
+async function runNidBatchCheck(data, findCard) {
+  // (v4.9.99) Setting off = no auto-check; the landing is not even
+  // marked done, so turning the setting on later still checks.
+  // typeof-guard: see nidCheckAvailable.
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
+  const st = (typeof state !== 'undefined') ? state : null;
+  const landing = st ? (st._nidAutoCheckLanding || 0) : 0;
+  if (st && st._nidAutoCheckDoneLanding === landing) return [];
+  if (st) st._nidAutoCheckDoneLanding = landing;
+  if (!(await nidCheckAvailable())) return [];
+  const people = [];
+  if (data && data.head) people.push({ record: data.head, isHead: true, idx: 0 });
+  if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  let started = 0;
+  const jobs = people.map(async (p) => {
+    const rec = p.record;
+    if (String(rec.doc_type || '').toUpperCase().trim() === 'BRN') return null;
+    const idKey = ('nid' in rec) ? 'nid' : 'nid_or_brn';
+    const chk = checkIdNumber(rec[idKey], rec.dob, rec.doc_type);
+    if (!chk.ok || !chk.value) return null;
+    const dob = parseNidDob(rec.dob);
+    if (!dob) return null;
+    const nid = chk.value;
+    // (v4.9.103) Already verdicted (restored from the saved session) —
+    // do not re-check: the card already shows it, and a transient
+    // NID-site failure must not overwrite a good verdict. A manual
+    // Check tap still forces a fresh check (checkSingleNid has no skip).
+    if (nidCheckVerdicts.has(nid)) return null;
+    const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
+    // (v4.9.101) Show the card is being checked while the captcha is
+    // being read — before this the batch went straight from blank to
+    // the final verdict and nothing said a check was running.
+    setNidVerdict(cardEl, nid, 'checking', '');
+    started++;
+    const start = await startNidCheck(nid, dob);
+    if (!start.ok) {
+      setNidVerdict(cardEl, nid, 'unverifiable', start.reason);
+      return { nid, verdict: 'unverifiable', reason: start.reason };
+    }
+    if (!start.captchaGuess) {
+      const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
+      setNidVerdict(cardEl, nid, 'unverifiable', reason);
+      return { nid, verdict: 'unverifiable', reason };
+    }
+    const out = await validateNidCheck(start.sessionId, nid, dob, start.captchaGuess);
+    setNidVerdict(cardEl, nid, out.verdict, out.reason);
+    return { nid, verdict: out.verdict, reason: out.reason };
+  });
+  identityCheckTrackStart(started, landing);
+  const results = await Promise.all(jobs);
+  const checked = results.filter(Boolean);
+  if (started > 0) identityCheckTrackFinish(checked, landing);
+  return checked;
+}
+// (v4.9.102) Shared status-line tracker for both identity batches.
+// The NID and BRN batches run independently and concurrently, so they
+// share one count through `state`: while any check runs the top status
+// says "Checking NIDs/BRNs… n of m done", and when the last one lands
+// it shows one summary ("Identity check done: 2 correct, 1
+// mismatch"). Keyed by extraction landing, so a new landing starts a
+// fresh count instead of mixing with a still-running old batch.
+// typeof-guards keep this block runnable standalone (tests extract it
+// by marker, without setStatus).
+function identityCheckTrackStart(count, landing) {
+  const st = (typeof state !== 'undefined') ? state : null;
+  if (!st || !count) return;
+  if (!st._identityCheck || st._identityCheck.landing !== landing) {
+    st._identityCheck = { landing, running: 0, total: 0, correct: 0, mismatch: 0, unverifiable: 0 };
+  }
+  const t = st._identityCheck;
+  t.running += count;
+  t.total += count;
+  if (typeof setStatus === 'function') setStatus('Checking NIDs/BRNs… ' + (t.total - t.running) + ' of ' + t.total + ' done', 'ok');
+}
+function identityCheckTrackFinish(results, landing) {
+  const st = (typeof state !== 'undefined') ? state : null;
+  if (!st || !st._identityCheck || st._identityCheck.landing !== landing) return;
+  const t = st._identityCheck;
+  for (const r of (results || [])) {
+    if (!r) continue;
+    if (r.verdict === 'correct') t.correct++;
+    else if (r.verdict === 'mismatch' || r.verdict === 'not_found') t.mismatch++;
+    else t.unverifiable++;
+    t.running--;
+  }
+  if (t.running > 0) {
+    if (typeof setStatus === 'function') setStatus('Checking NIDs/BRNs… ' + (t.total - t.running) + ' of ' + t.total + ' done', 'ok');
+    return;
+  }
+  if (typeof setStatus === 'function') {
+    const parts = [];
+    if (t.correct) parts.push(t.correct + ' correct');
+    if (t.mismatch) parts.push(t.mismatch + ' mismatch');
+    if (t.unverifiable) parts.push(t.unverifiable + ' couldn\'t verify');
+    setStatus('Identity check done: ' + (parts.join(', ') || 'nothing to check'), 'ok');
+  }
+  st._identityCheck = null;
+}
+// (v4.9.99) The Check NID button moved to the card header, beside
+// প্রধান করুন — the NID row keeps only the verdict span, so the row
+// stays clean. The span stays hidden until the setting is on and
+// /__nid__/health answers, so the live site never shows it.
+function wrapNidInputWithVerdict(inputEl, targetObj) {
+  const wrap = document.createElement('div');
+  // (v4.9.104) flex-wrap so the BRN name note (flex-basis:100%)
+  // drops to its own line under the input row.
+  wrap.style.cssText = 'display:flex; flex-wrap:wrap; align-items:center; gap:4px; width:100%; min-width:0;';
+  inputEl.style.flex = '1 1 auto';
+  inputEl.style.minWidth = '0';
+  inputEl.style.width = 'auto';
+  wrap.appendChild(inputEl);
+  const verdict = document.createElement('span');
+  verdict.dataset.nidVerdict = '1';
+  verdict.style.cssText = 'font-size:11px; font-weight:600; white-space:nowrap; display:none;';
+  verdict.style.display = 'none';
+  const idKey = inputEl.getAttribute ? (inputEl.getAttribute('data-field') || 'nid') : 'nid';
+  // (v4.9.100) A BRN card reads its stored verdict from the BRN map
+  // with BRN wording; an NID card reads the NID map. typeof-guards
+  // keep this block runnable standalone (tests extract it by marker).
+  const isBrnCard = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
+  const verdictsMap = isBrnCard
+    ? (typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null)
+    : nidCheckVerdicts;
+  const verdictTextFn = isBrnCard
+    ? (typeof brnVerdictText === 'function' ? brnVerdictText : nidVerdictText)
+    : nidVerdictText;
+  const stored = verdictsMap ? verdictsMap.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '')) : null;
+  if (stored) {
+    verdict.textContent = verdictTextFn(stored.verdict, stored.reason);
+    verdict.style.color = stored.verdict === 'correct' ? '#059669' : ((stored.verdict === 'mismatch' || stored.verdict === 'not_found') ? '#dc2626' : '#d97706');
+  }
+  wrap.appendChild(verdict);
+  // (v4.9.104) BRN-only name note: a small Bangla line under the
+  // BRN row, shown when the BRN+DOB is correct but an AI-extracted
+  // Bangla name (own / father / mother) differs from the BDRIS
+  // response. Created for every card (hidden by default); only the
+  // BRN path ever fills it — NID has no name check.
+  const nameNote = document.createElement('div');
+  nameNote.dataset.brnNameNote = '1';
+  nameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
+  nameNote.style.display = 'none';
+  if (isBrnCard && typeof brnNameNotes !== 'undefined') {
+    const storedNote = brnNameNotes.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, ''));
+    if (storedNote) { nameNote.textContent = storedNote; nameNote.style.display = ''; }
+  }
+  wrap.appendChild(nameNote);
+  const availFn = isBrnCard
+    ? (typeof brnCheckAvailable === 'function' ? brnCheckAvailable : null)
+    : nidCheckAvailable;
+  if (availFn) availFn().then((ok) => {
+    if (!ok) return;
+    verdict.style.display = '';
+  });
+  return wrap;
+}
+// --- end NID check (v4.9.98) ---
+
+// BRN check (v4.9.100): validate a member's BRN + DOB against the real
+// BDRIS birth register through the dummy site's same-origin proxy
+// (/__brn__/). Same shape as the NID check above: the proxy holds the
+// BDRIS session server-side; the panel only passes the BRN, DOB and a
+// captcha answer. Differences from the NID flow: the BDRIS captcha is
+// a GIF maths problem ("35 + 20 = ?") — the proxy OCRs it and solves
+// the maths, so captcha_guess is the ANSWER (55), and the manual box
+// asks for the answer, not the question; BirthDate is sent as
+// YYYY-MM-DD (the site rejects DD/MM/YYYY). On the live site
+// /__brn__/health 404s, so nothing shows there. Verdicts live in the
+// module-level brnCheckVerdicts Map keyed by cleaned BRN; the verdict
+// span is the same [data-nid-verdict] span the NID check uses (one
+// card is either NID or BRN). Reuses nidCheckPost, parseNidDob and
+// findNidCardForRecord from the NID block. Block ends at the end
+// marker below (tests extract this whole block by marker).
+const brnCheckVerdicts = new Map();
+let brnCheckAvailablePromise = null;
+function brnCheckAvailable() {
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return Promise.resolve(false);
+  if (!brnCheckAvailablePromise) {
+    brnCheckAvailablePromise = (async () => {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3000);
+        let res = null;
+        try {
+          res = await fetch('/__brn__/health', { cache: 'no-store', signal: ctrl.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!res || !res.ok) return false;
+        const body = await res.json().catch(() => null);
+        return !!(body && body.ok === true);
+      } catch (_) {
+        return false;
+      }
+    })();
+  }
+  return brnCheckAvailablePromise;
+}
+function classifyBrnCheckResult(input) {
+  const inp = input || {};
+  const result = inp.result || null;
+  const errText = String(inp.error || (result && (result.error || result.message)) || '');
+  // (v4.9.104) A wrong BRN + DOB comes back as "No Record Found" —
+  // say so plainly instead of the generic mismatch. (The "Record not
+  // found or wrong Captcha answer." message is different: it also
+  // fires on a misread captcha, so it stays on the captcha branch
+  // below and is never called not-found.)
+  if (/no record found/i.test(errText)) return { verdict: 'not_found', reason: '' };
+  if (result && result.status === 'SUCCESS') return { verdict: 'correct', reason: '' };
+  if (/captcha/i.test(errText)) return { verdict: 'unverifiable', reason: 'captcha misread — try again' };
+  if (inp.httpOk === false) return { verdict: 'unverifiable', reason: 'network error' };
+  const code = String(inp.error || '').toLowerCase();
+  if (code === 'bad_session' || code === 'brn_unreachable' || code.indexOf('brn_unreachable') !== -1) return { verdict: 'unverifiable', reason: 'BDRIS site unreachable' };
+  if (result && (result.status || result.error || result.message)) return { verdict: 'mismatch', reason: 'BRN/DOB do not match' };
+  if (errText) return { verdict: 'mismatch', reason: errText };
+  return { verdict: 'unverifiable', reason: 'no result from BDRIS site' };
+}
+async function startBrnCheck(brn, dob) {
+  const r = await nidCheckPost('/__brn__/start');
+  if (r.timedOut) return { ok: false, reason: 'check timed out — try again' };
+  if (!r.httpOk || !r.payload || r.payload.ok !== true) {
+    const code = r.payload && r.payload.code;
+    if (code === 'brn_unreachable') return { ok: false, reason: 'BDRIS site unreachable' };
+    return { ok: false, reason: (r.payload && r.payload.error) || (r.httpOk ? 'could not start BRN check' : 'network error') };
+  }
+  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '', captchaGuess: r.payload.captcha_guess || '', captchaQuestion: r.payload.captcha_question || '', ocrError: r.payload.ocr_error || '' };
+}
+async function validateBrnCheck(sessionId, brn, dob, captcha) {
+  const r = await nidCheckPost('/__brn__/validate', { session_id: sessionId, brn, day: dob.day, month: dob.month, year: dob.year, captcha });
+  if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
+  const out = classifyBrnCheckResult({
+    httpOk: r.httpOk,
+    result: r.payload && r.payload.result,
+    error: (r.payload && (r.payload.error || r.payload.code)) || (!r.httpOk ? 'HTTP ' + (r.status || '') : ''),
+  });
+  // (v4.9.104) The BRN-only name check needs the BDRIS record: the
+  // portal's Bangla names, compared exactly with the AI-extracted
+  // names on the card. Attached only on a SUCCESS.
+  if (out.verdict === 'correct' && r.payload && r.payload.result) out.data = r.payload.result.data || null;
+  return out;
+}
+function brnVerdictText(verdict, reason) {
+  if (verdict === 'checking') return 'Checking…';
+  if (verdict === 'correct') return '✓ BRN correct';
+  if (verdict === 'mismatch') return '✗ BRN/DOB mismatch';
+  if (verdict === 'not_found') return '✗ Not found';
+  return '⚠ Couldn\'t verify — ' + (reason || 'try again');
+}
+function setBrnVerdict(cardEl, brn, verdict, reason) {
+  const key = String(brn || '').replace(/\s+/g, '');
+  if (verdict !== 'checking' && key) {
+    brnCheckVerdicts.set(key, { verdict, reason: reason || '' });
+    // (v4.9.103) Save a final verdict into the session at once (see
+    // setNidVerdict).
+    if (typeof saveSessionState === 'function') saveSessionState();
+  }
+  // (v4.9.104) A name note only belongs to a correct BRN+DOB — a
+  // fresh check or any other verdict clears the stale one.
+  if (verdict !== 'correct' && typeof setBrnNameNote === 'function') setBrnNameNote(cardEl, brn, '');
+  // (v4.9.107) The pickers go with the note: a fresh check drops the
+  // stale portal data and pickers, and the next correct check brings
+  // fresh ones.
+  if (verdict !== 'correct' && typeof clearBrnNamePickers === 'function') clearBrnNamePickers(cardEl, brn);
+  if (!cardEl || !cardEl.querySelector) return;
+  // (v4.9.103) The header "Checking…" beside the Check button (same
+  // span as the NID side — one card is either NID or BRN).
+  const statusEl = cardEl.querySelector('[data-check-status="1"]');
+  if (statusEl) {
+    statusEl.style.display = verdict === 'checking' ? '' : 'none';
+    if (verdict === 'checking') statusEl.textContent = 'Checking…';
+  }
+  const span = cardEl.querySelector('[data-nid-verdict="1"]');
+  if (!span) return;
+  span.textContent = brnVerdictText(verdict, reason);
+  span.style.color = verdict === 'correct' ? '#059669' : ((verdict === 'mismatch' || verdict === 'not_found') ? '#dc2626' : (verdict === 'checking' ? 'var(--muted)' : '#d97706'));
+}
+// (v4.9.104) BRN-only name check: the AI-extracted Bangla names on
+// the card (own, father, mother) against the BDRIS response, EXACT —
+// character for character, only whitespace is trimmed/collapsed. A
+// ু/ূ difference (মুসকান নুর vs মুসকান নূর) IS a mismatch: the point
+// is to catch exactly these portal spellings so they can be corrected
+// online. A wrong BRN + DOB already comes back "No Record Found", so
+// the name check only ever runs on a SUCCESS — and NID has no name
+// check at all, by the user's call.
+const brnNameNotes = new Map();
+// (v4.9.107) The portal spellings behind a name check, and which
+// names the user picked the portal spelling for — both ride with the
+// verdicts in the saved session, so a close + reopen keeps the
+// dropdowns and the picked lines without re-checking.
+const brnPortalData = new Map();
+const brnNamePicked = new Map();
+const BRN_NAME_FIELDS = { 'নাম': 'name_bn', 'বাবার নাম': 'father_name_bn', 'মায়ের নাম': 'mother_name_bn' };
+const BRN_PORTAL_FIELDS = { 'নাম': 'name_bangla', 'বাবার নাম': 'father_bangla', 'মায়ের নাম': 'mother_bangla' };
+function brnNameKey(s) {
+  // (v4.9.108) The same visible glyph can be different code points
+  // (ো as one code point vs ে + া), and the AI text or the BDRIS
+  // HTML can carry an invisible zero-width space — both look
+  // identical on screen but are different strings, so an exact
+  // compare flagged names that are really the same (the user's
+  // Muskan screenshot: father and mother looked identical yet
+  // "mismatched"). NFC merges the equivalent spellings and the
+  // zero-width space is dropped; real spelling differences (ু/ূ,
+  // ি/ী) are distinct code points with no canonical equivalent, so
+  // they still flag — that is the point of the exact check.
+  return String(s || '').replace(/[\u200B\uFEFF]/g, '').normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+function compareBrnNames(record, portal) {
+  if (!record || !portal) return [];
+  const pairs = [
+    { who: 'নাম', portal: portal.name_bangla, card: record.name_bn },
+    { who: 'বাবার নাম', portal: portal.father_bangla, card: record.father_name_bn },
+    { who: 'মায়ের নাম', portal: portal.mother_bangla, card: record.mother_name_bn },
+  ];
+  const out = [];
+  for (const p of pairs) {
+    const a = brnNameKey(p.portal);
+    const b = brnNameKey(p.card);
+    if (!a || !b) continue; // nothing to compare on this name
+    if (a !== b) out.push({ who: p.who, portal: a });
+  }
+  return out;
+}
+function brnNameNoteText(mismatches) {
+  return (mismatches || []).map((m) => m.who + ' মেলেনি — পোর্টালে ‘' + m.portal + '’').join('\n');
+}
+function setBrnNameNote(cardEl, brn, noteText) {
+  const key = String(brn || '').replace(/\s+/g, '');
+  if (key) {
+    if (noteText) brnNameNotes.set(key, noteText); else brnNameNotes.delete(key);
+    if (typeof saveSessionState === 'function') saveSessionState();
+  }
+  if (!cardEl || !cardEl.querySelector) return;
+  const note = cardEl.querySelector('[data-brn-name-note="1"]');
+  if (!note) return;
+  if (noteText) { note.textContent = noteText; note.style.display = ''; }
+  else { note.textContent = ''; note.style.display = 'none'; }
+}
+function applyBrnNameCheck(record, cardEl, brn, out) {
+  if (!out || out.verdict !== 'correct') return;
+  const key = String(brn || '').replace(/\s+/g, '');
+  if (key && out.data) {
+    brnPortalData.set(key, { name_bangla: out.data.name_bangla, father_bangla: out.data.father_bangla, mother_bangla: out.data.mother_bangla });
+    if (typeof saveSessionState === 'function') saveSessionState();
+  }
+  setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, out.data)));
+  renderBrnNamePickers(cardEl, brn, record);
+}
+// (v4.9.107) Per-name picker: when the AI-extracted Bangla name is
+// wrong and the portal is right, the user picks the portal spelling
+// from a dropdown instead of retyping it. One dropdown per mismatched
+// name (own / father / mother), each with the two spellings — the
+// card one (AI) and the portal one (server). Picking the portal
+// spelling writes it onto the card (through the name input's own
+// handler, so Banglish / gender refresh run as on a hand edit) and
+// clears that name's note line; picking the card spelling back
+// restores it. A match stays silent — no dropdown, no line — by the
+// user's call. The green line marks a name picked to the portal
+// spelling since the last check; a re-check clears it (the name now
+// simply matches).
+function clearElChildren(el) {
+  if (!el || !el.children) return;
+  for (const c of [...el.children]) { if (typeof c.remove === 'function') c.remove(); }
+}
+function clearBrnNamePickers(cardEl, brn) {
+  const key = String(brn || '').replace(/\s+/g, '');
+  if (key) { brnPortalData.delete(key); brnNamePicked.delete(key); }
+  if (cardEl && cardEl.querySelector) {
+    // (v4.9.109) One picker row per name, under that name's own
+    // field row — drop all three rows, not one grouped box.
+    for (const who of ['নাম', 'বাবার নাম', 'মায়ের নাম']) {
+      const row = cardEl.querySelector('[data-brn-name-picker-row="' + who + '"]');
+      if (row && typeof row.remove === 'function') row.remove();
+    }
+  }
+  if (typeof saveSessionState === 'function') saveSessionState();
+}
+function renderBrnNamePickers(rootEl, brn, record) {
+  // (v4.9.109) One dropdown per mismatched name, under that name's
+  // own field row on the card — not grouped in one place under the
+  // BRN row. rootEl may be the card itself or a child of it (the NID
+  // wrap); during card build the wrap is not yet attached, so the
+  // build calls this again once the card exists (see buildEditableCard).
+  const card = (rootEl && rootEl.classList && typeof rootEl.classList.contains === 'function' && rootEl.classList.contains('record-card')) ? rootEl
+    : (rootEl && typeof rootEl.closest === 'function' ? rootEl.closest('.record-card') : null);
+  if (!card || !card.querySelector) return;
+  const key = String(brn || '').replace(/\s+/g, '');
+  const portal = key ? brnPortalData.get(key) : null;
+  // No portal data (never checked, or a fresh check cleared it) —
+  // nothing to pick from: drop every picker row on this card.
+  if (!portal) { clearBrnNamePickers(card, brn); return; }
+  // Drop picked marks whose name no longer equals the portal
+  // spelling (hand-edited away after the pick).
+  let picked = brnNamePicked.get(key) || [];
+  const kept = picked.filter((who) => {
+    const f = BRN_NAME_FIELDS[who]; const pf = BRN_PORTAL_FIELDS[who];
+    return f && pf && brnNameKey(record ? record[f] : '') && brnNameKey(record[f]) === brnNameKey(portal[pf]);
+  });
+  if (kept.length !== picked.length) {
+    if (kept.length) brnNamePicked.set(key, kept); else brnNamePicked.delete(key);
+    picked = kept;
+  }
+  const mismatches = compareBrnNames(record, portal);
+  // One row per name, rebuilt from scratch (the rows are small; a
+  // rebuild keeps the options in step with hand edits to the names).
+  for (const who of ['নাম', 'বাবার নাম', 'মায়ের নাম']) {
+    const field = BRN_NAME_FIELDS[who];
+    const m = mismatches.find((x) => x.who === who);
+    const isPicked = !m && picked.includes(who);
+    let row = card.querySelector('[data-brn-name-picker-row="' + who + '"]');
+    if (!m && !isPicked) { if (row && typeof row.remove === 'function') row.remove(); continue; }
+    if (!row) {
+      // Insert a row right under that name's own field row.
+      const input = card.querySelector('input[data-field="' + field + '"]');
+      const fieldRow = input && typeof input.closest === 'function' ? input.closest('.record-row') : (input && input.parentElement);
+      if (!fieldRow || !fieldRow.parentNode) continue; // no such name on this card
+      row = document.createElement('div');
+      row.className = 'record-row';
+      row.style.gridTemplateColumns = '105px 1fr auto';
+      row.dataset.brnNamePickerRow = who;
+      const lab = document.createElement('span');
+      lab.className = 'row-key';
+      lab.textContent = who + ' — বেছে নিন';
+      const slot = document.createElement('div');
+      slot.dataset.brnNamePickerSlot = '1';
+      const spacer = document.createElement('span');
+      row.append(lab, slot, spacer);
+      if (typeof fieldRow.parentNode.insertBefore === 'function') fieldRow.parentNode.insertBefore(row, fieldRow.nextSibling || null);
+      else if (typeof fieldRow.parentNode.appendChild === 'function') fieldRow.parentNode.appendChild(row);
+    }
+    const slot = row.querySelector('[data-brn-name-picker-slot="1"]');
+    if (!slot) continue;
+    clearElChildren(slot);
+    if (m) {
+      const sel = document.createElement('select');
+      sel.dataset.brnNamePicker = m.who;
+      sel.style.cssText = 'flex:1; min-width:0; font-size:11px; padding:2px 4px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); width:100%;';
+      const cardVal = brnNameKey(record[field]);
+      const optCard = document.createElement('option');
+      optCard.value = cardVal;
+      optCard.textContent = cardVal + ' — card';
+      const optPortal = document.createElement('option');
+      optPortal.value = m.portal;
+      optPortal.textContent = m.portal + ' — portal';
+      sel.appendChild(optCard);
+      sel.appendChild(optPortal);
+      sel.value = cardVal;
+      sel.addEventListener('change', () => {
+        const pickedVal = sel.value;
+        const isPortal = brnNameKey(pickedVal) === brnNameKey(m.portal);
+        // Update the name through its own input handler when there is
+        // one (Banglish / gender refresh run as on a hand edit); the
+        // direct record write below is the backstop for when there is
+        // no input (headless) or no input event (test sandbox).
+        let input = null;
+        if (typeof sel.closest === 'function') {
+          const cardEl = sel.closest('.record-card');
+          if (cardEl) input = cardEl.querySelector('input[data-field="' + field + '"]');
+        }
+        if (!input && card.querySelector) input = card.querySelector('input[data-field="' + field + '"]');
+        if (input) {
+          input.value = pickedVal;
+          try { if (typeof Event !== 'undefined' && input.dispatchEvent) input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+        }
+        record[field] = pickedVal;
+        if (typeof syncJsonOutput === 'function') { try { syncJsonOutput(); } catch (_) {} }
+        // Track the pick so the green line shows until the next check.
+        const cur = brnNamePicked.get(key) || [];
+        if (isPortal) { if (!cur.includes(m.who)) brnNamePicked.set(key, cur.concat([m.who])); }
+        else brnNamePicked.set(key, cur.filter((w) => w !== m.who));
+        if ((brnNamePicked.get(key) || []).length === 0) brnNamePicked.delete(key);
+        if (typeof saveSessionState === 'function') saveSessionState();
+        // Recompute the note + the pickers from the new names.
+        setBrnNameNote(card, brn, brnNameNoteText(compareBrnNames(record, portal)));
+        renderBrnNamePickers(card, brn, record);
+      });
+      slot.appendChild(sel);
+    } else {
+      const line = document.createElement('div');
+      line.dataset.brnNamePicked = '1';
+      line.style.cssText = 'font-size:11px; font-weight:600; color:#059669;';
+      line.textContent = '✓ ' + who + ' — portal spelling used';
+      slot.appendChild(line);
+    }
+    row.style.display = '';
+  }
+}
+function solveBrnMathCaptcha(text) {
+  // (v4.9.110) Count a BRN maths captcha answer automatically, in
+  // both shapes BDRIS uses: "2+2=?" and bare "2+2". The server
+  // solves the OCR text the same way; this one is for the manual box
+  // — the user types the question they see and the panel counts the
+  // answer, for + or -. Returns the answer, or '' when it is not
+  // maths (a plain typed answer passes through unchanged).
+  let t = String(text || '');
+  try { if (typeof toEnglishDigits === 'function') t = toEnglishDigits(t); } catch (_) {}
+  const m = t.match(/^\s*(\d+)\s*([+\-\u2212x*\u00d7\u00f7/])\s*(\d+)\s*(?:=\s*\??)?\s*$/);
+  if (!m) return '';
+  const a = parseInt(m[1], 10), op = m[2], b = parseInt(m[3], 10);
+  if (op === '+') return String(a + b);
+  if (op === '-' || op === '\u2212') return String(a - b);
+  if (op === 'x' || op === '*' || op === '\u00d7') return String(a * b);
+  if ((op === '/' || op === '\u00f7') && b !== 0 && a % b === 0) return String(a / b);
+  return '';
+}
+async function checkSingleBrn(record, cardEl) {
+  if (!record) return { verdict: 'unverifiable', reason: 'no record' };
+  if (String(record.doc_type || '').toUpperCase().trim() !== 'BRN') {
+    setBrnVerdict(cardEl, '', 'unverifiable', 'not a birth certificate');
+    return { verdict: 'unverifiable', reason: 'not a birth certificate' };
+  }
+  const idKey = ('nid' in record) ? 'nid' : 'nid_or_brn';
+  const chk = checkIdNumber(record[idKey], record.dob, record.doc_type);
+  if (!chk.value) {
+    setBrnVerdict(cardEl, '', 'unverifiable', 'BRN needed');
+    return { verdict: 'unverifiable', reason: 'BRN needed' };
+  }
+  const dob = parseNidDob(record.dob);
+  if (!dob) {
+    setBrnVerdict(cardEl, chk.value, 'unverifiable', 'DOB needed');
+    return { verdict: 'unverifiable', reason: 'DOB needed' };
+  }
+  const brn = chk.value;
+  setBrnVerdict(cardEl, brn, 'checking', '');
+  const start = await startBrnCheck(brn, dob);
+  if (!start.ok) {
+    setBrnVerdict(cardEl, brn, 'unverifiable', start.reason);
+    return { verdict: 'unverifiable', reason: start.reason };
+  }
+  // (v4.9.106) Same as the NID tap: validate on its own when the OCR
+  // solved the maths captcha; the box is only for when there is no
+  // answer to validate with (see checkSingleNid).
+  if (start.captchaGuess) {
+    const out = await validateBrnCheck(start.sessionId, brn, dob, start.captchaGuess);
+    setBrnVerdict(cardEl, brn, out.verdict, out.reason);
+    applyBrnNameCheck(record, cardEl, brn, out);
+    return out;
+  }
+  if (!cardEl || !cardEl.appendChild) {
+    const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
+    setBrnVerdict(cardEl, brn, 'unverifiable', reason);
+    return { verdict: 'unverifiable', reason };
+  }
+  const oldBox = cardEl.querySelector('[data-brn-captcha-box="1"]');
+  if (oldBox && oldBox.remove) oldBox.remove();
+  const box = document.createElement('div');
+  box.dataset.brnCaptchaBox = '1';
+  box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
+  // (v4.9.106) The box only opens when there was no answer — say what
+  // to do, or the user waits on "Checking…" forever.
+  const hint = document.createElement('div');
+  hint.textContent = start.ocrError === 'no_token'
+    ? 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.'
+    : 'Couldn\'t read this captcha automatically — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.';
+  hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
+  box.appendChild(hint);
+  const img = document.createElement('img');
+  img.setAttribute('alt', 'BRN captcha');
+  img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
+  if (start.captchaImage) img.src = start.captchaImage;
+  const capInput = document.createElement('input');
+  capInput.type = 'text';
+  capInput.dataset.brnCaptchaInput = '1';
+  capInput.value = start.captchaGuess || '';
+  capInput.placeholder = 'Answer or 2+2';
+  capInput.title = 'Type the answer — or the question itself, like 2+2, and the panel counts it';
+  capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'button';
+  submitBtn.dataset.brnCaptchaSubmit = '1';
+  submitBtn.textContent = 'Submit';
+  submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
+  submitBtn.addEventListener('click', () => {
+    const typed = String(capInput.value || '').trim();
+    // (v4.9.110) A typed question is counted first — "2+2" submits
+    // as "4"; a plain typed answer passes through unchanged.
+    const answer = (typeof solveBrnMathCaptcha === 'function' ? solveBrnMathCaptcha(typed) : '') || typed;
+    box._brnValidatePromise = (async () => {
+      if (!typed) {
+        setBrnVerdict(cardEl, brn, 'unverifiable', 'captcha needed');
+        return { verdict: 'unverifiable', reason: 'captcha needed' };
+      }
+      setBrnVerdict(cardEl, brn, 'checking', '');
+      const out = await validateBrnCheck(start.sessionId, brn, dob, answer);
+      setBrnVerdict(cardEl, brn, out.verdict, out.reason);
+      applyBrnNameCheck(record, cardEl, brn, out);
+      return out;
+    })();
+  });
+  box.appendChild(img);
+  box.appendChild(capInput);
+  box.appendChild(submitBtn);
+  cardEl.appendChild(box);
+  return { verdict: 'checking', reason: 'captcha shown' };
+}
+async function runBrnBatchCheck(data, findCard) {
+  // Same once-per-landing rule as runNidBatchCheck, with its own done
+  // marker so the two batches run independently.
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
+  const st = (typeof state !== 'undefined') ? state : null;
+  const landing = st ? (st._nidAutoCheckLanding || 0) : 0;
+  if (st && st._brnAutoCheckDoneLanding === landing) return [];
+  if (st) st._brnAutoCheckDoneLanding = landing;
+  if (!(await brnCheckAvailable())) return [];
+  const people = [];
+  if (data && data.head) people.push({ record: data.head, isHead: true, idx: 0 });
+  if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  let started = 0;
+  const jobs = people.map(async (p) => {
+    const rec = p.record;
+    if (String(rec.doc_type || '').toUpperCase().trim() !== 'BRN') return null;
+    const idKey = ('nid' in rec) ? 'nid' : 'nid_or_brn';
+    const chk = checkIdNumber(rec[idKey], rec.dob, rec.doc_type);
+    if (!chk.ok || !chk.value) return null;
+    const dob = parseNidDob(rec.dob);
+    if (!dob) return null;
+    const brn = chk.value;
+    // (v4.9.103) Already verdicted — do not re-check (see the NID
+    // batch; a manual Check BRN tap still forces a fresh check).
+    if (brnCheckVerdicts.has(brn)) return null;
+    const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
+    // (v4.9.101) Show the card is being checked (same as the NID batch).
+    setBrnVerdict(cardEl, brn, 'checking', '');
+    started++;
+    const start = await startBrnCheck(brn, dob);
+    if (!start.ok) {
+      setBrnVerdict(cardEl, brn, 'unverifiable', start.reason);
+      return { brn, verdict: 'unverifiable', reason: start.reason };
+    }
+    if (!start.captchaGuess) {
+      const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
+      setBrnVerdict(cardEl, brn, 'unverifiable', reason);
+      return { brn, verdict: 'unverifiable', reason };
+    }
+    const out = await validateBrnCheck(start.sessionId, brn, dob, start.captchaGuess);
+    setBrnVerdict(cardEl, brn, out.verdict, out.reason);
+    applyBrnNameCheck(rec, cardEl, brn, out);
+    return { brn, verdict: out.verdict, reason: out.reason };
+  });
+  identityCheckTrackStart(started, landing);
+  const results = await Promise.all(jobs);
+  const checked = results.filter(Boolean);
+  if (started > 0) identityCheckTrackFinish(checked, landing);
+  return checked;
+}
+// --- end BRN check (v4.9.100) ---
+
 // Pure code Gender detection (no neutral surnames like mondol/sarkar/das/roy)
 function inferGender(relation, explicitGender, nameEn, nameBn) {
   if (relation && relation !== 'Auto' && RELATION_GENDER_MAP[relation]) {
@@ -2217,7 +3163,21 @@ function saveSessionState() {
       // reload — without this the gate would close again on the
       // restored blank form.
       manualNewForm: state.manualNewForm,
-      nextId
+      nextId,
+      // (v4.9.103) The NID/BRN check verdicts, so a close + reopen
+      // restores them instead of blank cards — the Maps are in-memory
+      // only, and a reload wiped every verdict the user already had.
+      // Serialised as [key, value] arrays (a Map stringifies to {}).
+      nidVerdicts: (typeof nidCheckVerdicts !== 'undefined') ? [...nidCheckVerdicts.entries()] : [],
+      brnVerdicts: (typeof brnCheckVerdicts !== 'undefined') ? [...brnCheckVerdicts.entries()] : [],
+      // (v4.9.104) The BRN name notes ride with the verdicts, so a
+      // close + reopen re-shows them without re-checking.
+      brnNameNotes: (typeof brnNameNotes !== 'undefined') ? [...brnNameNotes.entries()] : [],
+      // (v4.9.107) The portal spellings behind the notes and the
+      // picked names ride with them, so a close + reopen keeps the
+      // dropdowns and the picked lines without re-checking.
+      brnPortalData: (typeof brnPortalData !== 'undefined') ? [...brnPortalData.entries()] : [],
+      brnNamePicked: (typeof brnNamePicked !== 'undefined') ? [...brnNamePicked.entries()] : [],
     };
     window.parent.postMessage({ action: 'FC_SAVE_SESSION', sessionData: payload }, '*');
   } catch (e) {}
@@ -3330,6 +4290,10 @@ function convertCardIdNumber(inputEl, targetObj, key) {
     const card = inputEl.closest ? inputEl.closest('.record-card') : null;
     const docSel = card ? card.querySelector('select[data-field="doc_type"]') : null;
     if (docSel) docSel.value = 'BRN';
+    // (v4.9.100) Keep the header Check button in step: a card flipped
+    // to BRN checks against BDRIS, not the NID portal.
+    const checkBtn = card ? card.querySelector('[data-nid-check-btn="1"]') : null;
+    if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; }
     changed = true;
   }
   return changed;
@@ -3352,6 +4316,9 @@ function flipDocTypeLive(inputEl, targetObj, key) {
   const card = inputEl.closest ? inputEl.closest('.record-card') : null;
   const docSel = card ? card.querySelector('select[data-field="doc_type"]') : null;
   if (docSel) docSel.value = 'BRN';
+  // (v4.9.100) Keep the header Check button in step (see the blur flip).
+  const checkBtn = card ? card.querySelector('[data-nid-check-btn="1"]') : null;
+  if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; }
   return true;
 }
 
@@ -4268,7 +5235,14 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange)
     });
   }
   toggleWarning(inputEl);
-  if (f.key === 'nid' || f.key === 'nid_or_brn') toggleIdWarning(inputEl, targetObj, f.key);
+  if (f.key === 'nid' || f.key === 'nid_or_brn') {
+    toggleIdWarning(inputEl, targetObj, f.key);
+    // NID check (v4.9.99): the NID row keeps only the verdict span —
+    // the Check NID button moved to the card header, beside
+    // প্রধান করুন. The verdict stays hidden until the setting is on
+    // and /__nid__/health answers, so the live site never shows it.
+    return wrapNidInputWithVerdict(inputEl, targetObj);
+  }
   return inputEl;
 }
 
@@ -8763,6 +9737,54 @@ function renderExtractedCards(data) {
     refreshHeader();
 
     headEl.append(titleSpan, tagSpan);
+    // NID/BRN check (v4.9.99, v4.9.100): the Check button sits in the
+    // card header, beside প্রধান করুন on member cards (same right-end
+    // spot on the head card) — the NID/BRN row stays clean. Person
+    // cards only, never the household card; it only appears when the
+    // check setting is on and the dummy proxy answers the matching
+    // /__nid__/health or /__brn__/health. The label follows the
+    // card's Doc Type (Check NID / Check BRN) and the click dispatches
+    // on the Doc Type at click time, so a card flipped to BRN by
+    // typing a 17-digit number still checks the right way.
+    const nidBtn = (!opts.title) ? document.createElement('button') : null;
+    let checkStatus = null;
+    if (nidBtn) {
+      nidBtn.type = 'button';
+      nidBtn.className = 'btn btn-xs';
+      nidBtn.dataset.nidCheckBtn = '1';
+      const paintCheckBtn = () => {
+        const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
+        nidBtn.textContent = isBrn ? 'Check BRN' : 'Check NID';
+        nidBtn.title = isBrn ? 'Check this BRN + DOB against the BDRIS birth register' : 'Check this NID + DOB against the NID portal';
+      };
+      paintCheckBtn();
+      nidBtn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent); display:none;';
+      nidBtn.addEventListener('click', () => {
+        paintCheckBtn();
+        const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
+        if (isBrn) checkSingleBrn(targetObj, card);
+        else checkSingleNid(targetObj, card);
+      });
+      // (v4.9.103) "Checking…" beside the Check button in the header
+      // while this card's check runs — the verdict by the number stays,
+      // but the header is where the eye is while a check runs. Shown
+      // by setNidVerdict/setBrnVerdict, hidden again on the final
+      // verdict.
+      const checkStatusEl = document.createElement('span');
+      checkStatusEl.dataset.checkStatus = '1';
+      checkStatusEl.textContent = 'Checking…';
+      checkStatusEl.style.cssText = 'font-size:10px; color:var(--muted); align-self:center; display:none;';
+      checkStatus = checkStatusEl;
+      const checkAvailableFn = () => {
+        const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
+        return isBrn ? brnCheckAvailable() : nidCheckAvailable();
+      };
+      checkAvailableFn().then((ok) => {
+        if (!ok) return;
+        paintCheckBtn();
+        nidBtn.style.display = '';
+      });
+    }
     // Head change + remove (v4.9.37): member cards get a "Make Head"
     // button (swap this member to head, relations recalculated) and a
     // Remove button. The head card has neither.
@@ -8783,7 +9805,13 @@ function renderExtractedCards(data) {
       rmBtn.title = 'Remove this member from the panel (a re-pull brings it back)';
       rmBtn.style.cssText = 'padding:2px 7px; font-size:10px; color:#dc2626; border:1px solid #fecaca;';
       rmBtn.addEventListener('click', () => removeMember(memberIdx));
-      btnWrap.append(headBtn, rmBtn);
+      if (nidBtn) btnWrap.append(nidBtn, checkStatus, headBtn, rmBtn);
+      else btnWrap.append(headBtn, rmBtn);
+      headEl.appendChild(btnWrap);
+    } else if (nidBtn) {
+      const btnWrap = document.createElement('span');
+      btnWrap.style.cssText = 'display:inline-flex; gap:4px; margin-left:auto;';
+      btnWrap.append(nidBtn, checkStatus);
       headEl.appendChild(btnWrap);
     }
     card.appendChild(headEl);
@@ -8915,6 +9943,16 @@ function renderExtractedCards(data) {
     });
 
     card.appendChild(body);
+    // (v4.9.109) BRN name pickers sit under each name's own field
+    // row, not grouped under the BRN row: render them here, once the
+    // card exists (the NID wrap is built mid-loop, before the card
+    // is attached, so it cannot place them). Stored portal data from
+    // a restore re-shows the pickers without re-checking.
+    if (String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN' && typeof renderBrnNamePickers === 'function') {
+      const idKey = ('nid' in targetObj) ? 'nid' : 'nid_or_brn';
+      const brnKey = String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
+      if (brnKey) renderBrnNamePickers(card, brnKey, targetObj);
+    }
     // (v38) Program + PMT answers the pull brings (household card
     // only, v4.9.78 — it moved there with the other non-personal
     // info): a collapsible list, so the form's own answers are
@@ -9378,6 +10416,15 @@ async function runExtraction() {
     landed = true;
 
     renderExtractedCards(normalized);
+    // (v4.9.98, v4.9.100) NID/BRN check, once per extraction landing:
+    // every member with an NID + DOB is checked against the NID
+    // portal and every member with a BRN + DOB against the BDRIS
+    // birth register (dummy only — the health checks hide both on the
+    // live site). Fire-and-forget: extraction must not wait for
+    // either portal.
+    state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
+    runNidBatchCheck(normalized);
+    runBrnBatchCheck(normalized);
     $('autofillBtn').disabled = false;
     const defs = normalized.form_defaults;
     setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
