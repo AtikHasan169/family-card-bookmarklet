@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.113-live';
+const CURRENT_VERSION_TAG = 'v4.9.114-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2364,8 +2364,10 @@ async function runNidBatchCheck(data, findCard) {
   if (st && st._nidAutoCheckDoneLanding === landing) return [];
   if (st) st._nidAutoCheckDoneLanding = landing;
   if (!(await nidCheckAvailable())) return [];
+  // (v4.9.114) Members only — the head is always NID-identified and
+  // the site verifies the head's NID on the form itself, so the panel
+  // never checks the head (no button, no batch, no stored verdict).
   const people = [];
-  if (data && data.head) people.push({ record: data.head, isHead: true, idx: 0 });
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
   let started = 0;
   const jobs = people.map(async (p) => {
@@ -2455,8 +2457,10 @@ function identityCheckTrackFinish(results, landing) {
 // (v4.9.99) The Check NID button moved to the card header, beside
 // প্রধান করুন — the NID row keeps only the verdict span, so the row
 // stays clean. The span stays hidden until the setting is on and
-// the configured proxy answers health.
-function wrapNidInputWithVerdict(inputEl, targetObj) {
+// the configured proxy answers health. (v4.9.114) The head has no
+// panel check: a stored verdict / name note from an older session is
+// never painted onto the head card (isHeadCard) — members only.
+function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   const wrap = document.createElement('div');
   // (v4.9.104) flex-wrap so the BRN name note (flex-basis:100%)
   // drops to its own line under the input row.
@@ -2481,7 +2485,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj) {
     ? (typeof brnVerdictText === 'function' ? brnVerdictText : nidVerdictText)
     : nidVerdictText;
   const stored = verdictsMap ? verdictsMap.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '')) : null;
-  if (stored) {
+  if (stored && !isHeadCard) {
     verdict.textContent = verdictTextFn(stored.verdict, stored.reason);
     verdict.style.color = stored.verdict === 'correct' ? '#059669' : ((stored.verdict === 'mismatch' || stored.verdict === 'not_found') ? '#dc2626' : '#d97706');
   }
@@ -2495,7 +2499,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj) {
   nameNote.dataset.brnNameNote = '1';
   nameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nameNote.style.display = 'none';
-  if (isBrnCard && typeof brnNameNotes !== 'undefined') {
+  if (isBrnCard && !isHeadCard && typeof brnNameNotes !== 'undefined') {
     const storedNote = brnNameNotes.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, ''));
     if (storedNote) { nameNote.textContent = storedNote; nameNote.style.display = ''; }
   }
@@ -3080,8 +3084,9 @@ async function runBrnBatchCheck(data, findCard) {
   if (st && st._brnAutoCheckDoneLanding === landing) return [];
   if (st) st._brnAutoCheckDoneLanding = landing;
   if (!(await brnCheckAvailable())) return [];
+  // (v4.9.114) Members only — same as the NID batch: the head is
+  // never checked by the panel.
   const people = [];
-  if (data && data.head) people.push({ record: data.head, isHead: true, idx: 0 });
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
   let started = 0;
   const jobs = people.map(async (p) => {
@@ -4560,7 +4565,7 @@ function displayTextValue(v) {
 }
 // --- end Text display value ---
 
-function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange) {
+function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange, isHeadCard) {
   const notifyChange = (key, value) => { if (typeof onChange === 'function') onChange(key, value); };
   let inputEl;
   if (f.type === 'rel_select') {
@@ -5375,7 +5380,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange)
       // the user fixes the EN field and it stays. The EN input is
       // refreshed in place. Member cards have no father/mother EN
       // fields (head only), so the hook only fires where the EN input
-      // exists on the card. Gated on the Banglish toggle (v4.9.48):
+      // exists on the card — the member's OWN name_bn -> name_en fires
+      // (the member card has the Name (EN) input), and the landing
+      // fallback (v4.9.114) covers the same derivation on extraction.
+      // Gated on the Banglish toggle (v4.9.48):
       // off = no auto-fill, the EN field stays blank for hand-typing.
       if (banglishEnabled && (f.key === 'name_bn' || f.key === 'father_name_bn' || f.key === 'mother_name_bn') && cardContainer) {
         const enKey = f.key === 'name_bn' ? 'name_en' : (f.key === 'father_name_bn' ? 'father_name_en' : 'mother_name_en');
@@ -5400,7 +5408,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange)
     // the Check NID button moved to the card header, beside
     // প্রধান করুন. The verdict stays hidden until the setting is on
     // and the configured proxy answers health.
-    return wrapNidInputWithVerdict(inputEl, targetObj);
+    return wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard);
   }
   return inputEl;
 }
@@ -5528,7 +5536,7 @@ function showImageViewer(item) {
         lbl.style.cssText = 'color:#a1a1aa; font-size:11px; font-weight:500;';
         lbl.textContent = f.label;
 
-        const inputEl = createFieldControl(f, targetObj, updatePersonTitle, formList);
+        const inputEl = createFieldControl(f, targetObj, updatePersonTitle, formList, undefined, isHead);
         if (inputEl.tagName === 'INPUT' && !inputEl.classList.contains('field-warning')) {
           inputEl.style.color = '#f8fafc';
           inputEl.style.background = '#18181b';
@@ -8845,6 +8853,18 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // person who happens to share the name (or into a different
     // family in the same tab). Same rule as the SSNP/phone fix.
     const prevM2 = prevMemberBenefitById(prev, entry.nid_or_brn);
+    // (v4.9.114) Member own English name: the AI leaves name_en blank
+    // for BRN members (birth certificates), so derive it from the
+    // Bangla name with the same Banglish transliteration the hand-edit
+    // hook uses — empty-only. A hand-typed (or pulled) name from the
+    // previous record wins over the derivation, and the derivation
+    // itself is gated on the Banglish toggle like the hook: off means
+    // the EN field stays blank for hand-typing.
+    if (!entry.name_en) {
+      const prevEn = prevM2 && String(prevM2.name_en || '').trim();
+      if (prevEn) entry.name_en = stripNonEnglishName(formatEnglishName(prevEn));
+      else if (banglishEnabled) entry.name_en = transliterateBanglaToEnglish(entry.name_bn);
+    }
     if (m?.livelihood_profession_id !== undefined && m?.livelihood_profession_id !== null && String(m.livelihood_profession_id).trim() !== '') {
       entry.livelihood_profession_id = Number(m.livelihood_profession_id);
     } else if (prevM2 && prevM2.livelihood_profession_id !== undefined && prevM2.livelihood_profession_id !== null && String(prevM2.livelihood_profession_id).trim() !== '') {
@@ -9896,16 +9916,17 @@ function renderExtractedCards(data) {
     refreshHeader();
 
     headEl.append(titleSpan, tagSpan);
-    // NID/BRN check (v4.9.99, v4.9.100): the Check button sits in the
-    // card header, beside প্রধান করুন on member cards (same right-end
-    // spot on the head card) — the NID/BRN row stays clean. Person
-    // cards only, never the household card; it only appears when the
-    // check setting is on and the configured proxy answers the matching
-    // health probe. The label follows the
+    // NID/BRN check (v4.9.99, v4.9.100, v4.9.114): the Check button
+    // sits in the card header, beside প্রধান করুন — member cards
+    // only. The head has no panel check at all (its NID is verified
+    // by the site itself on the form), so no button is created for
+    // the head card. Person cards only, never the household card; it
+    // only appears when the check setting is on and the configured
+    // proxy answers the matching health probe. The label follows the
     // card's Doc Type (Check NID / Check BRN) and the click dispatches
     // on the Doc Type at click time, so a card flipped to BRN by
     // typing a 17-digit number still checks the right way.
-    const nidBtn = (!opts.title) ? document.createElement('button') : null;
+    const nidBtn = (!opts.title && isMember) ? document.createElement('button') : null;
     let checkStatus = null;
     if (nidBtn) {
       nidBtn.type = 'button';
@@ -9967,11 +9988,6 @@ function renderExtractedCards(data) {
       if (nidBtn) btnWrap.append(nidBtn, checkStatus, headBtn, rmBtn);
       else btnWrap.append(headBtn, rmBtn);
       headEl.appendChild(btnWrap);
-    } else if (nidBtn) {
-      const btnWrap = document.createElement('span');
-      btnWrap.style.cssText = 'display:inline-flex; gap:4px; margin-left:auto;';
-      btnWrap.append(nidBtn, checkStatus);
-      headEl.appendChild(btnWrap);
     }
     card.appendChild(headEl);
 
@@ -10016,7 +10032,7 @@ function renderExtractedCards(data) {
       // corrections (keyed by the member's NID/BRN), so a corrected
       // value overwrites the form on the next fill; head cards keep
       // recording head corrections.
-      const inputEl = createFieldControl(f, targetObj, refreshHeader, body, isMember ? (k, v) => recordMemberCorrection(targetObj, k, v) : recordHeadCorrection);
+      const inputEl = createFieldControl(f, targetObj, refreshHeader, body, isMember ? (k, v) => recordMemberCorrection(targetObj, k, v) : recordHeadCorrection, !isMember);
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
@@ -10107,7 +10123,7 @@ function renderExtractedCards(data) {
     // card exists (the NID wrap is built mid-loop, before the card
     // is attached, so it cannot place them). Stored portal data from
     // a restore re-shows the pickers without re-checking.
-    if (String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN' && typeof renderBrnNamePickers === 'function') {
+    if (isMember && String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN' && typeof renderBrnNamePickers === 'function') {
       const idKey = ('nid' in targetObj) ? 'nid' : 'nid_or_brn';
       const brnKey = String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
       if (brnKey) renderBrnNamePickers(card, brnKey, targetObj);
