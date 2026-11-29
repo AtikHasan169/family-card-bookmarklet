@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.118-live';
+const CURRENT_VERSION_TAG = 'v4.9.119-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -263,13 +263,22 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 // of 0 counts — String(0) is '0', not empty — so a pulled draft
 // whose counts are all 0 still shows its sections, while a New
 // Form head, which never has these keys, shows only the core card).
+// (v4.9.119) The abroad counts (program_abroad_*) are NOT in this
+// list on purpose: they are panel data too, not pull-only evidence
+// — blankFormData stamps them 0 on every fresh form (v4.9.118, the
+// Q29 No default), and the user hand-picks them under Q29 Yes. In
+// v4.9.118 they were listed here, so every New Form / AI record
+// tripped the gate and the whole pulled-sections wall rendered
+// empty. A real pull always carries other keys on this list
+// (address, program_male/female/hijra, bank), so no pulled draft
+// loses its sections by their absence here.
 const PULLED_SECTION_KEYS = [
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'mobile_operator', 'disability_id', 'house_size', 'no_of_room_name',
   'nominee_bn', 'nominee_en', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality',
   'account_type', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_name', 'account_owner', 'account_number', 'mfs_number',
   'address_location_type_id', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_ward_name', 'address_post_code', 'address_text',
   'permanent_address_location_type_id', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_ward_name', 'permanent_address_post_code', 'permanent_address_text',
-  'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
+  'program_male', 'program_female', 'program_hijra'
 ];
 function hasPulledSections(targetObj) {
   if (!targetObj || typeof targetObj !== 'object') return false;
