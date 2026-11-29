@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.114-live';
+const CURRENT_VERSION_TAG = 'v4.9.116-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2105,6 +2105,11 @@ function inferDocType(idStr, explicitType) {
 // endpoints (the teal deployment), so the check works on the live site
 // too. No token is involved: the proxy holds the NID-site session
 // server-side, the panel only passes the NID, DOB and a captcha answer.
+// (v4.9.116) Start returns the session + captcha image at once — the
+// OCR read is a separate /guess call, fired in parallel, so the panel
+// shows the captcha immediately and a slow AI never blocks a manual
+// answer (runIdentityCaptchaFlow below: guess auto-submits only while
+// the input is empty; a typed answer always wins; first validate wins).
 // Verdicts live in the module-level nidCheckVerdicts Map keyed by
 // cleaned NID, so they survive card re-renders; a stored verdict is
 // re-shown when a card is rebuilt. Block ends at the end marker below
@@ -2214,7 +2219,17 @@ async function startNidCheck(nid, dob) {
     if (code === 'nid_unreachable') return { ok: false, reason: 'NID site unreachable' };
     return { ok: false, reason: (r.payload && r.payload.error) || (r.httpOk ? 'could not start NID check' : 'network error') };
   }
-  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '', captchaGuess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '' };
+  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '' };
+}
+async function guessIdentityCaptcha(kind, sessionId) {
+  // (v4.9.116) The OCR read is its own call — start returns the
+  // image at once, and the panel fires this in parallel so a slow
+  // AI never blocks a manual answer. Never rejects: a failed guess
+  // is { guess: '', ocrError } and the panel says why.
+  const r = await nidCheckPost(checkProxyUrl(kind, 'guess'), { session_id: sessionId });
+  if (r.timedOut) return { guess: '', ocrError: 'timeout', question: '' };
+  if (!r.httpOk || !r.payload || r.payload.ok !== true) return { guess: '', ocrError: 'failed', question: '' };
+  return { guess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '', question: r.payload.captcha_question || '' };
 }
 async function validateNidCheck(sessionId, nid, dob, captcha) {
   const r = await nidCheckPost(checkProxyUrl('nid', 'validate'), { session_id: sessionId, nid, day: dob.day, month: dob.month, year: dob.year, captcha });
@@ -2290,69 +2305,20 @@ async function checkSingleNid(record, cardEl) {
     setNidVerdict(cardEl, nid, 'unverifiable', start.reason);
     return { verdict: 'unverifiable', reason: start.reason };
   }
-  // (v4.9.106) A manual tap validates on its own when the OCR read
-  // the captcha — before this it always showed the box and waited, so
-  // a user who just waited saw "Checking…" forever with no verdict.
-  // The box is only for when there is no guess to validate with. A
-  // session gets exactly one validate (the proxy consumes it), so a
-  // misread guess is NOT followed by the box on the dead session —
-  // the verdict says so and a fresh tap starts a new session.
-  if (start.captchaGuess) {
-    const out = await validateNidCheck(start.sessionId, nid, dob, start.captchaGuess);
-    setNidVerdict(cardEl, nid, out.verdict, out.reason);
-    return out;
-  }
-  if (!cardEl || !cardEl.appendChild) {
-    const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
-    setNidVerdict(cardEl, nid, 'unverifiable', reason);
-    return { verdict: 'unverifiable', reason };
-  }
-  const oldBox = cardEl.querySelector('[data-nid-captcha-box="1"]');
-  if (oldBox && oldBox.remove) oldBox.remove();
-  const box = document.createElement('div');
-  box.dataset.nidCaptchaBox = '1';
-  box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
-  // (v4.9.106) The box only opens when there was no guess — say what
-  // to do, or the user waits on "Checking…" forever.
-  const hint = document.createElement('div');
-  hint.textContent = start.ocrError === 'no_token'
-    ? 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the characters you see and tap Submit.'
-    : 'Couldn\'t read this captcha automatically — type the characters you see and tap Submit.';
-  hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
-  box.appendChild(hint);
-  const img = document.createElement('img');
-  img.setAttribute('alt', 'NID captcha');
-  img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
-  if (start.captchaImage) img.src = start.captchaImage;
-  const capInput = document.createElement('input');
-  capInput.type = 'text';
-  capInput.dataset.nidCaptchaInput = '1';
-  capInput.value = start.captchaGuess || '';
-  capInput.placeholder = 'Captcha';
-  capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
-  const submitBtn = document.createElement('button');
-  submitBtn.type = 'button';
-  submitBtn.dataset.nidCaptchaSubmit = '1';
-  submitBtn.textContent = 'Submit';
-  submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
-  submitBtn.addEventListener('click', () => {
-    const typed = String(capInput.value || '').trim();
-    box._nidValidatePromise = (async () => {
-      if (!typed) {
-        setNidVerdict(cardEl, nid, 'unverifiable', 'captcha needed');
-        return { verdict: 'unverifiable', reason: 'captcha needed' };
-      }
-      setNidVerdict(cardEl, nid, 'checking', '');
-      const out = await validateNidCheck(start.sessionId, nid, dob, typed);
-      setNidVerdict(cardEl, nid, out.verdict, out.reason);
-      return out;
-    })();
+  // (v4.9.116) The captcha shows the moment start returns — the
+  // OCR guess is read in parallel and auto-submits only while the
+  // input is still empty; a typed answer always wins, and a manual
+  // Submit validates at once instead of waiting for the guess.
+  return runIdentityCaptchaFlow({
+    kind: 'nid',
+    record: record, cardEl: cardEl, start: start, idValue: nid, dob: dob,
+    validate: validateNidCheck,
+    setVerdict: setNidVerdict,
+    placeholder: 'Captcha',
+    hintText: 'Type the characters you see and tap Submit.',
+    hintNoToken: 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the characters you see and tap Submit.',
+    hintUnreadable: 'Couldn\'t read this captcha automatically — type the characters you see and tap Submit.',
   });
-  box.appendChild(img);
-  box.appendChild(capInput);
-  box.appendChild(submitBtn);
-  cardEl.appendChild(box);
-  return { verdict: 'checking', reason: 'captcha shown' };
 }
 async function runNidBatchCheck(data, findCard) {
   // (v4.9.99) Setting off = no auto-check; the landing is not even
@@ -2388,21 +2354,17 @@ async function runNidBatchCheck(data, findCard) {
     // (v4.9.101) Show the card is being checked while the captcha is
     // being read — before this the batch went straight from blank to
     // the final verdict and nothing said a check was running.
+    // (v4.9.116) The batch shares the manual tap's flow: the card
+    // shows its own captcha as soon as its start returns, and the
+    // job resolves only when that card's validation completes (guess
+    // auto-submit or manual Submit) — so Promise.all waits for the
+    // user instead of failing the check as "unreadable". Callers are
+    // fire-and-forget, so nothing blocks; the status line keeps
+    // showing "Checking NIDs/BRNs… n of m done" while a box waits.
     setNidVerdict(cardEl, nid, 'checking', '');
     started++;
-    const start = await startNidCheck(nid, dob);
-    if (!start.ok) {
-      setNidVerdict(cardEl, nid, 'unverifiable', start.reason);
-      return { nid, verdict: 'unverifiable', reason: start.reason };
-    }
-    if (!start.captchaGuess) {
-      const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
-      setNidVerdict(cardEl, nid, 'unverifiable', reason);
-      return { nid, verdict: 'unverifiable', reason };
-    }
-    const out = await validateNidCheck(start.sessionId, nid, dob, start.captchaGuess);
-    setNidVerdict(cardEl, nid, out.verdict, out.reason);
-    return { nid, verdict: out.verdict, reason: out.reason };
+    const out = await checkSingleNid(rec, cardEl);
+    return { nid, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
   });
   identityCheckTrackStart(started, landing);
   const results = await Promise.all(jobs);
@@ -2436,6 +2398,10 @@ function identityCheckTrackFinish(results, landing) {
   const t = st._identityCheck;
   for (const r of (results || [])) {
     if (!r) continue;
+    // (v4.9.116) A superseded run finished without a verdict — it
+    // still counts as done (running must reach 0), but it is not a
+    // verdict and never reaches the summary.
+    if (r.superseded) { t.running--; continue; }
     if (r.verdict === 'correct') t.correct++;
     else if (r.verdict === 'mismatch' || r.verdict === 'not_found') t.mismatch++;
     else t.unverifiable++;
@@ -2513,6 +2479,168 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   });
   return wrap;
 }
+// (v4.9.116) One shared captcha flow for the NID and BRN checks
+// (the BRN block reuses it). The rule the user asked for: show the
+// captcha IMMEDIATELY, so a slow AI never blocks a manual answer —
+// and when he submits, it must actually submit, never hang silent.
+//   * The box (image + input + Submit) goes on the card the moment
+//     start returns. The OCR guess is fired in parallel.
+//   * Guess arrives, nothing submitted, input still empty -> the
+//     guess auto-submits, as before.
+//   * Guess arrives, the user already typed something -> the guess
+//     is offered as an "AI: X" chip beside the input; a tap fills
+//     the input AND submits it. Typed text is never overwritten.
+//   * Guess arrives after a submit -> ignored entirely.
+//   * A manual Submit fires validate at once — it never waits for
+//     the guess. First validate started wins: a late guess never
+//     triggers another validate, and a later manual submit after an
+//     auto-validate is ignored (the verdict stands).
+//   * Every submit shows its result (or the error) — the 60s
+//     timeout and the 'couldn't verify' verdict still apply. An
+//     empty Submit shows 'captcha needed' but does NOT consume the
+//     session or end the run.
+//   * A fresh run on the same card supersedes the old one: its box
+//     is removed, its run is marked dead, and its promise resolves
+//     { verdict: 'unverifiable', reason: 'superseded', superseded:
+//     true } without painting — a stale verdict never overwrites
+//     the newer run, and the old batch still resolves.
+// cfg: kind ('nid'|'brn'), record, cardEl, start { sessionId,
+// captchaImage }, idValue, dob, validate(sessionId, idValue, dob,
+// answer) -> { verdict, reason, ... }, setVerdict(cardEl, idValue,
+// verdict, reason), onValidated(record, cardEl, idValue, out)?,
+// solveAnswer(text)?, placeholder, inputTitle?, hintText,
+// hintNoToken, hintUnreadable. Returns a promise resolving to the
+// final verdict.
+async function runIdentityCaptchaFlow(cfg) {
+  const kind = cfg.kind;
+  const record = cfg.record, cardEl = cfg.cardEl, start = cfg.start;
+  const idValue = cfg.idValue, dob = cfg.dob;
+  const setVerdict = cfg.setVerdict;
+  const solve = cfg.solveAnswer || function (t) { return t; };
+  const boxSel = '[data-' + kind + '-captcha-box="1"]';
+  const inputKey = kind === 'nid' ? 'nidCaptchaInput' : 'brnCaptchaInput';
+  const submitKey = kind === 'nid' ? 'nidCaptchaSubmit' : 'brnCaptchaSubmit';
+  const guessKey = kind === 'nid' ? 'nidCaptchaGuess' : 'brnCaptchaGuess';
+  const promiseProp = kind === 'nid' ? '_nidValidatePromise' : '_brnValidatePromise';
+
+  // Headless (no card — the batch's () => null findCard, or a
+  // standalone run): the old behaviour — guess, then validate with
+  // it, or land unverifiable with the reason.
+  if (!cardEl || !cardEl.appendChild) {
+    const g = await guessIdentityCaptcha(kind, start.sessionId);
+    if (g.guess) {
+      const out = await cfg.validate(start.sessionId, idValue, dob, g.guess);
+      setVerdict(cardEl, idValue, out.verdict, out.reason);
+      if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
+      return out;
+    }
+    const reason = g.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
+    setVerdict(cardEl, idValue, 'unverifiable', reason);
+    return { verdict: 'unverifiable', reason: reason };
+  }
+
+  const state = { submitted: false, settled: false, dead: false };
+  let resolveFlow = null;
+  const flowPromise = new Promise((resolve) => { resolveFlow = resolve; });
+  // finish is only ever called after the box exists (from a submit
+  // or a superseding run), so the box reference below is safe.
+  const boxRef = { el: null };
+  function finish(out) {
+    if (state.settled) return;
+    state.settled = true;
+    if (boxRef.el && boxRef.el.remove) boxRef.el.remove();
+    if (resolveFlow) resolveFlow(out);
+  }
+  // A fresh run on the same card supersedes the old one.
+  const oldBox = cardEl.querySelector(boxSel);
+  if (oldBox) {
+    if (oldBox._flowState) oldBox._flowState.dead = true;
+    if (oldBox._flowFinish) oldBox._flowFinish({ verdict: 'unverifiable', reason: 'superseded', superseded: true });
+    if (oldBox.remove) oldBox.remove();
+  }
+  const box = document.createElement('div');
+  box.dataset[kind === 'nid' ? 'nidCaptchaBox' : 'brnCaptchaBox'] = '1';
+  box._flowState = state;
+  box._flowFinish = finish;
+  boxRef.el = box;
+  box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
+  const hint = document.createElement('div');
+  hint.textContent = cfg.hintText;
+  hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
+  box.appendChild(hint);
+  const img = document.createElement('img');
+  img.setAttribute('alt', kind === 'nid' ? 'NID captcha' : 'BRN captcha');
+  img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
+  if (start.captchaImage) img.src = start.captchaImage;
+  const capInput = document.createElement('input');
+  capInput.type = 'text';
+  capInput.dataset[inputKey] = '1';
+  capInput.placeholder = cfg.placeholder || 'Captcha';
+  if (cfg.inputTitle) capInput.title = cfg.inputTitle;
+  capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'button';
+  submitBtn.dataset[submitKey] = '1';
+  submitBtn.textContent = 'Submit';
+  submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
+  async function submitAnswer(answer) {
+    if (state.dead) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
+    if (state.submitted) return flowPromise;
+    state.submitted = true;
+    const typed = String(answer || '').trim();
+    if (!typed) {
+      // Empty Submit: say so, but do NOT consume the session or
+      // end the run — the user can still type and submit.
+      state.submitted = false;
+      setVerdict(cardEl, idValue, 'unverifiable', 'captcha needed');
+      return { verdict: 'unverifiable', reason: 'captcha needed' };
+    }
+    setVerdict(cardEl, idValue, 'checking', '');
+    // A solved answer passes through: solveBrnMathCaptcha returns
+    // '' for a plain answer (only a typed question is counted), so
+    // fall back to the typed text — never submit an empty captcha.
+    const toSend = solve(typed) || typed;
+    const out = await cfg.validate(start.sessionId, idValue, dob, toSend);
+    if (state.dead) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
+    setVerdict(cardEl, idValue, out.verdict, out.reason);
+    if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
+    finish(out);
+    return out;
+  }
+  submitBtn.addEventListener('click', () => {
+    box[promiseProp] = submitAnswer(capInput.value);
+  });
+  box.appendChild(img);
+  box.appendChild(capInput);
+  box.appendChild(submitBtn);
+  cardEl.appendChild(box);
+  // The guess runs in parallel with the box already on the card.
+  guessIdentityCaptcha(kind, start.sessionId).then((g) => {
+    if (state.dead || state.settled || state.submitted) return;
+    if (g.guess) {
+      const typed = String(capInput.value || '').trim();
+      if (!typed) {
+        box[promiseProp] = submitAnswer(g.guess);
+      } else {
+        // Typed already: offer the guess as a chip, never overwrite.
+        if (box.querySelector('[data-' + kind + '-captcha-guess="1"]')) return;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.dataset[guessKey] = '1';
+        chip.textContent = 'AI: ' + g.guess;
+        chip.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:5px; cursor:pointer;';
+        chip.addEventListener('click', () => {
+          capInput.value = g.guess;
+          box[promiseProp] = submitAnswer(g.guess);
+        });
+        box.appendChild(chip);
+      }
+    } else {
+      hint.textContent = g.ocrError === 'no_token' ? cfg.hintNoToken : cfg.hintUnreadable;
+    }
+  });
+  return flowPromise;
+}
 // --- end NID check (v4.9.98) ---
 
 // BRN check (v4.9.100): validate a member's BRN + DOB against the real
@@ -2522,10 +2650,13 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
 // works on the live site too). Same shape as the NID check above: the
 // proxy holds the BDRIS session server-side; the panel only passes the
 // BRN, DOB and a captcha answer. Differences from the NID flow: the
-// BDRIS captcha is a GIF maths problem ("35 + 20 = ?") — the proxy OCRs
-// it and solves the maths, so captcha_guess is the ANSWER (55), and the
-// manual box asks for the answer, not the question; BirthDate is sent as
-// YYYY-MM-DD (the site rejects DD/MM/YYYY). Verdicts live in the
+// BDRIS captcha is a GIF maths problem ("35 + 20 = ?") — the proxy
+// OCRs it on a separate /guess call and solves the maths, so
+// captcha_guess is the ANSWER (55), and the manual box asks for the
+// answer, not the question; BirthDate is sent as YYYY-MM-DD (the site
+// rejects DD/MM/YYYY). Same immediate-captcha flow as the NID check
+// (runIdentityCaptchaFlow, v4.9.116): the box shows the moment start
+// returns, the guess runs in parallel. Verdicts live in the
 // module-level brnCheckVerdicts Map keyed by cleaned BRN; the verdict
 // span is the same [data-nid-verdict] span the NID check uses (one
 // card is either NID or BRN). Reuses nidCheckPost, parseNidDob and
@@ -2583,7 +2714,7 @@ async function startBrnCheck(brn, dob) {
     if (code === 'brn_unreachable') return { ok: false, reason: 'BDRIS site unreachable' };
     return { ok: false, reason: (r.payload && r.payload.error) || (r.httpOk ? 'could not start BRN check' : 'network error') };
   }
-  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '', captchaGuess: r.payload.captcha_guess || '', captchaQuestion: r.payload.captcha_question || '', ocrError: r.payload.ocr_error || '' };
+  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '' };
 }
 async function validateBrnCheck(sessionId, brn, dob, captcha) {
   const r = await nidCheckPost(checkProxyUrl('brn', 'validate'), { session_id: sessionId, brn, day: dob.day, month: dob.month, year: dob.year, captcha });
@@ -2814,8 +2945,10 @@ function applyBrnNameCheck(record, cardEl, brn, out) {
 // live manual-AI pick. Picking the portal spelling again re-applies
 // it and clears the manual pick. A match stays silent — no
 // dropdown, no line — by the user's call. The green line marks a
-// name holding the portal spelling; the dropdown stays under the
-// row so the AI spelling stays one pick away.
+// name holding the portal spelling and shows BOTH spellings — the AI
+// spelling that was replaced, then the portal spelling now in use —
+// so the mismatch stays visible at a glance (v4.9.115); the dropdown
+// stays under the row so the AI spelling stays one pick away.
 function clearElChildren(el) {
   if (!el || !el.children) return;
   for (const c of [...el.children]) { if (typeof c.remove === 'function') c.remove(); }
@@ -2932,6 +3065,11 @@ function renderBrnNamePickers(rootEl, brn, record) {
         const pickedVal = sel.value;
         if (!pickedVal) return;
         const isPortal = brnNameKeyFor(who)(pickedVal) === brnNameKeyFor(who)(portalVal);
+        // (v4.9.115) The spelling being replaced — saved so the
+        // green line can show both spellings after a manual portal
+        // pick too (auto-apply saves it in applyBrnPortalSpellings;
+        // a manual pick never went through there).
+        const prevVal = brnNameKey(record[field]);
         setBrnNameField(card, record, field, pickedVal);
         // Track the pick: a portal pick records the correction (and
         // clears any manual-AI pick); an AI pick records the manual
@@ -2943,6 +3081,13 @@ function renderBrnNamePickers(rootEl, brn, record) {
           if (!cur.includes(who)) brnNamePicked.set(key, cur.concat([who]));
           brnNameManualAi.set(key, man.filter((e) => e.who !== who));
           if ((brnNameManualAi.get(key) || []).length === 0) brnNameManualAi.delete(key);
+          // (v4.9.115) Keep the replaced spelling for the green line:
+          // the first saved AI spelling is the original one — a later
+          // manual pick must not overwrite it with an edited value.
+          if (prevVal && brnNameKeyFor(who)(prevVal) !== brnNameKeyFor(who)(portalVal)) {
+            const savedAi = brnNameAi.get(key) || {};
+            if (!savedAi[who]) { savedAi[who] = prevVal; brnNameAi.set(key, savedAi); }
+          }
         } else {
           brnNamePicked.set(key, cur.filter((w) => w !== who));
           const rest = man.filter((e) => e.who !== who);
@@ -2961,7 +3106,16 @@ function renderBrnNamePickers(rootEl, brn, record) {
       const line = document.createElement('div');
       line.dataset.brnNamePicked = '1';
       line.style.cssText = 'font-size:11px; font-weight:600; color:#059669;';
-      line.textContent = '✓ ' + who + ' — portal spelling used';
+      // (v4.9.115) The line is the record of what the mismatch was:
+      // the AI spelling that was replaced, then the portal spelling
+      // now in use. Without the old spelling the card silently used
+      // the portal spelling and nothing showed what had differed.
+      // aiVal is the saved AI spelling (brnNameAi) once the record
+      // holds the portal spelling; fall back to the short line when
+      // there is no saved AI spelling or it is the same string.
+      line.textContent = (aiVal && aiVal !== portalVal)
+        ? '✓ ' + who + ': ‘' + aiVal + '’ → ‘' + portalVal + '’ — portal spelling used'
+        : '✓ ' + who + ' — portal spelling used';
       slot.appendChild(line);
     }
     row.style.display = '';
@@ -3009,71 +3163,22 @@ async function checkSingleBrn(record, cardEl) {
     setBrnVerdict(cardEl, brn, 'unverifiable', start.reason);
     return { verdict: 'unverifiable', reason: start.reason };
   }
-  // (v4.9.106) Same as the NID tap: validate on its own when the OCR
-  // solved the maths captcha; the box is only for when there is no
-  // answer to validate with (see checkSingleNid).
-  if (start.captchaGuess) {
-    const out = await validateBrnCheck(start.sessionId, brn, dob, start.captchaGuess);
-    setBrnVerdict(cardEl, brn, out.verdict, out.reason);
-    applyBrnNameCheck(record, cardEl, brn, out);
-    return out;
-  }
-  if (!cardEl || !cardEl.appendChild) {
-    const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
-    setBrnVerdict(cardEl, brn, 'unverifiable', reason);
-    return { verdict: 'unverifiable', reason };
-  }
-  const oldBox = cardEl.querySelector('[data-brn-captcha-box="1"]');
-  if (oldBox && oldBox.remove) oldBox.remove();
-  const box = document.createElement('div');
-  box.dataset.brnCaptchaBox = '1';
-  box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
-  // (v4.9.106) The box only opens when there was no answer — say what
-  // to do, or the user waits on "Checking…" forever.
-  const hint = document.createElement('div');
-  hint.textContent = start.ocrError === 'no_token'
-    ? 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.'
-    : 'Couldn\'t read this captcha automatically — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.';
-  hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
-  box.appendChild(hint);
-  const img = document.createElement('img');
-  img.setAttribute('alt', 'BRN captcha');
-  img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
-  if (start.captchaImage) img.src = start.captchaImage;
-  const capInput = document.createElement('input');
-  capInput.type = 'text';
-  capInput.dataset.brnCaptchaInput = '1';
-  capInput.value = start.captchaGuess || '';
-  capInput.placeholder = 'Answer or 2+2';
-  capInput.title = 'Type the answer — or the question itself, like 2+2, and the panel counts it';
-  capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
-  const submitBtn = document.createElement('button');
-  submitBtn.type = 'button';
-  submitBtn.dataset.brnCaptchaSubmit = '1';
-  submitBtn.textContent = 'Submit';
-  submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
-  submitBtn.addEventListener('click', () => {
-    const typed = String(capInput.value || '').trim();
-    // (v4.9.110) A typed question is counted first — "2+2" submits
-    // as "4"; a plain typed answer passes through unchanged.
-    const answer = (typeof solveBrnMathCaptcha === 'function' ? solveBrnMathCaptcha(typed) : '') || typed;
-    box._brnValidatePromise = (async () => {
-      if (!typed) {
-        setBrnVerdict(cardEl, brn, 'unverifiable', 'captcha needed');
-        return { verdict: 'unverifiable', reason: 'captcha needed' };
-      }
-      setBrnVerdict(cardEl, brn, 'checking', '');
-      const out = await validateBrnCheck(start.sessionId, brn, dob, answer);
-      setBrnVerdict(cardEl, brn, out.verdict, out.reason);
-      applyBrnNameCheck(record, cardEl, brn, out);
-      return out;
-    })();
+  // (v4.9.116) Same flow as the NID tap: the captcha shows the
+  // moment start returns, the guess is read in parallel, and a
+  // manual Submit validates at once (see runIdentityCaptchaFlow).
+  return runIdentityCaptchaFlow({
+    kind: 'brn',
+    record: record, cardEl: cardEl, start: start, idValue: brn, dob: dob,
+    validate: validateBrnCheck,
+    setVerdict: setBrnVerdict,
+    onValidated: function (rec, card, id, out) { applyBrnNameCheck(rec, card, id, out); },
+    solveAnswer: solveBrnMathCaptcha,
+    placeholder: 'Answer or 2+2',
+    inputTitle: 'Type the answer — or the question itself, like 2+2, and the panel counts it',
+    hintText: 'Type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
+    hintNoToken: 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
+    hintUnreadable: 'Couldn\'t read this captcha automatically — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
   });
-  box.appendChild(img);
-  box.appendChild(capInput);
-  box.appendChild(submitBtn);
-  cardEl.appendChild(box);
-  return { verdict: 'checking', reason: 'captcha shown' };
 }
 async function runBrnBatchCheck(data, findCard) {
   // Same once-per-landing rule as runNidBatchCheck, with its own done
@@ -3103,22 +3208,14 @@ async function runBrnBatchCheck(data, findCard) {
     if (brnCheckVerdicts.has(brn)) return null;
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked (same as the NID batch).
+    // (v4.9.116) The batch shares the manual tap's flow (see the NID
+    // batch): each card shows its own captcha as soon as its start
+    // returns, and the job resolves only when that card's validation
+    // completes.
     setBrnVerdict(cardEl, brn, 'checking', '');
     started++;
-    const start = await startBrnCheck(brn, dob);
-    if (!start.ok) {
-      setBrnVerdict(cardEl, brn, 'unverifiable', start.reason);
-      return { brn, verdict: 'unverifiable', reason: start.reason };
-    }
-    if (!start.captchaGuess) {
-      const reason = start.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
-      setBrnVerdict(cardEl, brn, 'unverifiable', reason);
-      return { brn, verdict: 'unverifiable', reason };
-    }
-    const out = await validateBrnCheck(start.sessionId, brn, dob, start.captchaGuess);
-    setBrnVerdict(cardEl, brn, out.verdict, out.reason);
-    applyBrnNameCheck(rec, cardEl, brn, out);
-    return { brn, verdict: out.verdict, reason: out.reason };
+    const out = await checkSingleBrn(rec, cardEl);
+    return { brn, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
   });
   identityCheckTrackStart(started, landing);
   const results = await Promise.all(jobs);
