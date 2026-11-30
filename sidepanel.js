@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.119-live';
+const CURRENT_VERSION_TAG = 'v4.9.120-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2859,11 +2859,14 @@ function brnNameKey(s) {
   return String(s || '').replace(/[\u200B\uFEFF]/g, '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 function brnNameKeyEn(s) {
-  // (v4.9.113) English names compare case-insensitively: the
-  // certificate prints English names in capitals and the portal
+  // (v4.9.113, v4.9.120) English names compare case-insensitively:
+  // the certificate prints English names in capitals and the portal
   // sends title case, so an exact compare would flag every name.
   // Same invisible-difference protection as brnNameKey, then lower.
-  return brnNameKey(s).toLowerCase();
+  // (v4.9.120) The dot is ignored too: the portal writes "Mst" /
+  // "Md" with no full stop while the card prints "Mst." / "Md." —
+  // that dot alone must never flag a name as wrong.
+  return brnNameKey(s).toLowerCase().replace(/\./g, '');
 }
 function brnNameKeyFor(who) {
   return String(who || '').indexOf('(EN)') >= 0 ? brnNameKeyEn : brnNameKey;
@@ -2915,6 +2918,18 @@ function setBrnNameField(cardEl, record, field, value) {
     try { if (typeof Event !== 'undefined' && input.dispatchEvent) input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
   }
   record[field] = value;
+  // (v4.9.120) A BRN-flow spelling supersedes any hand correction
+  // for this name — the portal spelling is the authority, and a
+  // stale correction would re-apply the old spelling on the next
+  // fill while the card shows this one. The BRN check is
+  // members-only, so this only ever clears a member correction.
+  try {
+    if (typeof recordMemberCorrection === 'function' && typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.corrections && state.lastExtracted.corrections.members) {
+      const idKey = String(record.nid_or_brn || record.nid || record.brn_id || '').replace(/\s+/g, '');
+      const mem = idKey && state.lastExtracted.corrections.members[idKey];
+      if (mem && mem[field] !== undefined) recordMemberCorrection(record, field, '');
+    }
+  } catch (_) {}
   if (typeof syncJsonOutput === 'function') { try { syncJsonOutput(); } catch (_) {} }
 }
 function applyBrnPortalSpellings(record, cardEl, brn, portal) {
@@ -2969,6 +2984,15 @@ function applyBrnNameCheck(record, cardEl, brn, out) {
     // note is computed, so an applied name shows no mismatch — only
     // a manual-AI pick still flags.
     applyBrnPortalSpellings(record, cardEl, brn, out.data);
+    // (v4.9.120) Blank own EN name: fill it from the portal's
+    // English name as printed — the portal is the authority. Only
+    // the member's own name_en (members need no parent EN names,
+    // v4.9.114); only when the card's is blank and the portal has
+    // one. A blank portal name leaves it for the Banglish
+    // derivation or hand-typing.
+    if (!String(record.name_en || '').trim() && String(out.data.name_english || '').trim()) {
+      setBrnNameField(cardEl, record, 'name_en', brnNameKey(out.data.name_english));
+    }
     if (typeof saveSessionState === 'function') saveSessionState();
   }
   setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, out.data)));
@@ -3213,6 +3237,14 @@ async function checkSingleBrn(record, cardEl) {
       const storedNote = (typeof brnNameNotes !== 'undefined') ? brnNameNotes.get(brn) : null;
       if (storedNote) setBrnNameNote(cardEl, brn, storedNote);
       if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, brn, record);
+      // (v4.9.120) Same blank-EN fill as a fresh check, from the
+      // stored portal record — a member verified before this version
+      // gets the fill on the next tap, with no new captcha.
+      const storedPortal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null;
+      if (storedPortal && !String(record.name_en || '').trim() && String(storedPortal.name_english || '').trim()) {
+        setBrnNameField(cardEl, record, 'name_en', brnNameKey(storedPortal.name_english));
+        if (typeof saveSessionState === 'function') saveSessionState();
+      }
     }
     return { verdict: storedBrn.verdict, reason: storedBrn.reason };
   }
@@ -5581,6 +5613,24 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
             toggleWarning(enInput);
           }
         }
+      }
+    });
+
+    // Name correction (v4.9.120): a hand edit of a name on the card
+    // records a correction, so the next Auto-Fill overwrites the
+    // form's locked name instead of skipping it. Only real user
+    // edits reach here — the 'change' event fires when the user
+    // finishes editing and leaves the field; the BRN portal apply
+    // and the Banglish derivation set the record directly (or
+    // dispatch 'input' only), so they never record a correction. A
+    // blank clears the correction (a blank never wipes a filled
+    // name). The key list is the union of the head and member name
+    // correction keys (see recordHeadCorrection /
+    // recordMemberCorrection) — written out here so this slice of
+    // createFieldControl needs no other constant.
+    inputEl.addEventListener('change', () => {
+      if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].includes(f.key)) {
+        notifyChange(f.key, targetObj[f.key]);
       }
     });
   }
@@ -9572,33 +9622,51 @@ const HEAD_ONLY_KEYS = [
 // Head corrections (v4.9.33): when the user changes the head's
 // education, profession or marital status on the card AFTER a fill,
 // the change is recorded here so the next Auto-Fill overwrites the
-// form's value instead of skipping the already-filled field. Only
-// these three option fields are recorded — the text fields (name,
-// DOB, NID, gender, religion) are already written unconditionally
-// by the injector on every fill, so they need no correction. A blank
-// (—) clears the correction and the head_options override, letting
-// the injector derive the value again. The corrections are cleared
-// on a successful fill (see the FC_AUTOFILL_RESPONSE handler), so a
-// later hand-change on the form is never overwritten by a stale one.
+// form's value instead of skipping the already-filled field. (v4.9.120)
+// Name corrections: the same, for the head's name fields — as TEXT,
+// not option ids. The old comment claimed the text fields (name,
+// DOB, NID, gender, religion) "are already written unconditionally
+// by the injector on every fill, so they need no correction" — that
+// is wrong for the names the site LOCKED after verification /
+// migration: the injector skips a locked name on every pass, so a
+// fix typed in the panel never landed. A hand edit of a name now
+// records a correction, and only a recorded correction may
+// overwrite a locked name — never a derivation, AI extraction or
+// pulled value. A blank (—) clears the correction and the
+// head_options override, letting the injector derive the value
+// again. The corrections are cleared on a successful fill (see the
+// FC_AUTOFILL_RESPONSE handler), so a later hand-change on the form
+// is never overwritten by a stale one.
 const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'marital_status', 'is_currently_student'];
+const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
 function recordHeadCorrection(key, value) {
-  if (!HEAD_CORRECTION_KEYS.includes(key)) return;
+  const isName = HEAD_NAME_CORRECTION_KEYS.includes(key);
+  if (!isName && !HEAD_CORRECTION_KEYS.includes(key)) return;
   if (!state.lastExtracted) return;
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.head = d.corrections.head || {};
-  d.form_defaults = d.form_defaults || {};
-  d.form_defaults.head_options = d.form_defaults.head_options || {};
-  if (value === null || value === undefined || value === '') {
-    delete d.corrections.head[key];
-    if (key === 'education_status_id') delete d.form_defaults.head_options.education_status;
-    if (key === 'profession') delete d.form_defaults.head_options.profession;
-    if (key === 'marital_status') delete d.form_defaults.head_options.marital_status;
+  if (isName) {
+    // Text path (v4.9.120): a name is stored as trimmed text — the
+    // option path's Number(value) would turn it into NaN. A blank
+    // clears the correction (a blank never wipes a filled name).
+    const text = (value === null || value === undefined) ? '' : String(value).trim();
+    if (text === '') delete d.corrections.head[key];
+    else d.corrections.head[key] = text;
   } else {
-    d.corrections.head[key] = Number(value);
-    if (key === 'education_status_id') d.form_defaults.head_options.education_status = Number(value);
-    if (key === 'profession') d.form_defaults.head_options.profession = Number(value);
-    if (key === 'marital_status') d.form_defaults.head_options.marital_status = Number(value);
+    d.form_defaults = d.form_defaults || {};
+    d.form_defaults.head_options = d.form_defaults.head_options || {};
+    if (value === null || value === undefined || value === '') {
+      delete d.corrections.head[key];
+      if (key === 'education_status_id') delete d.form_defaults.head_options.education_status;
+      if (key === 'profession') delete d.form_defaults.head_options.profession;
+      if (key === 'marital_status') delete d.form_defaults.head_options.marital_status;
+    } else {
+      d.corrections.head[key] = Number(value);
+      if (key === 'education_status_id') d.form_defaults.head_options.education_status = Number(value);
+      if (key === 'profession') d.form_defaults.head_options.profession = Number(value);
+      if (key === 'marital_status') d.form_defaults.head_options.marital_status = Number(value);
+    }
   }
   // Student flag (v4.9.78): a hand pick marks the flag hand-set, so
   // later derivations leave it alone; clearing the pick un-marks it.
@@ -9622,24 +9690,46 @@ function recordHeadCorrection(key, value) {
 // the row), so they survive reordering and follow the person if she
 // becomes head. Only the option-sync fields are recorded — SSNP/DSS/
 // cards flow through the row loop's provided-flags, and income through
-// its own differs-rule, so they need no correction. A blank (—) clears
+// its own differs-rule, so they need no correction. (v4.9.120) Name
+// corrections: the same, for the member's name fields — as TEXT, not
+// option ids. A member row is never site-locked (only the self/head
+// row locks), so a member name fix already lands through the normal
+// fill; the correction still records it, so the landing check can
+// verify it and the fast path never swallows it. Member cards show
+// no EN parent names (the site member form has none), so only the
+// four keys a member card shows are recorded. A blank (—) clears
 // the correction. The corrections are cleared on a successful fill (see
 // the FC_AUTOFILL_RESPONSE handler), so a later hand-change on the form
 // is never overwritten by a stale one.
 const MEMBER_CORRECTION_KEYS = ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'literacy_id', 'health_condition_id', 'disability_type_id', 'is_currently_student'];
+const MEMBER_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn'];
 function recordMemberCorrection(memberRecord, key, value) {
   if (!memberRecord) return;
   // The card notifies a marital change as 'marital_status'; the
   // member row's key is the site's typo 'maritial_status_id'.
   const normKey = key === 'marital_status' ? 'maritial_status_id' : key;
-  if (!MEMBER_CORRECTION_KEYS.includes(normKey)) return;
+  const isName = MEMBER_NAME_CORRECTION_KEYS.includes(normKey);
+  if (!isName && !MEMBER_CORRECTION_KEYS.includes(normKey)) return;
   if (!state.lastExtracted) return;
   const idKey = String(memberRecord.nid_or_brn || memberRecord.nid || memberRecord.brn_id || '').replace(/\s+/g, '');
   if (!idKey) return; // no id — nothing to match the correction to
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.members = d.corrections.members || {};
-  if (value === null || value === undefined || value === '') {
+  if (isName) {
+    // Text path (v4.9.120): a name is stored as trimmed text — the
+    // option path's Number(value) would turn it into NaN.
+    const text = (value === null || value === undefined) ? '' : String(value).trim();
+    if (text === '') {
+      if (d.corrections.members[idKey]) {
+        delete d.corrections.members[idKey][normKey];
+        if (!Object.keys(d.corrections.members[idKey]).length) delete d.corrections.members[idKey];
+      }
+    } else {
+      d.corrections.members[idKey] = d.corrections.members[idKey] || {};
+      d.corrections.members[idKey][normKey] = text;
+    }
+  } else if (value === null || value === undefined || value === '') {
     if (d.corrections.members[idKey]) {
       delete d.corrections.members[idKey][normKey];
       if (!Object.keys(d.corrections.members[idKey]).length) delete d.corrections.members[idKey];
@@ -9787,6 +9877,16 @@ function makeMemberHead(memberIdx) {
     // Student flag (v4.9.78): follows the PERSON, not the seat — the
     // old head's hand-set flag becomes her member correction.
     if (oldHeadCorr && oldHeadCorr.is_currently_student !== undefined && oldHeadCorr.is_currently_student !== null) mc.is_currently_student = Number(oldHeadCorr.is_currently_student);
+    // Name corrections (v4.9.120): follow the PERSON too — the old
+    // head's name corrections become her member corrections (the
+    // four keys a member row carries; her parents' EN corrections
+    // are dropped — a member row has no EN parent fields, so there
+    // is nothing to force).
+    if (oldHeadCorr) {
+      for (const k of MEMBER_NAME_CORRECTION_KEYS) {
+        if (oldHeadCorr[k] !== undefined && oldHeadCorr[k] !== null && String(oldHeadCorr[k]).trim() !== '') mc[k] = String(oldHeadCorr[k]).trim();
+      }
+    }
     if (Object.keys(mc).length) nextMembers[oldHeadIdKey] = mc;
     else delete nextMembers[oldHeadIdKey];
   }
@@ -9803,6 +9903,11 @@ function makeMemberHead(memberIdx) {
     // Student flag (v4.9.78): follows the PERSON — the new head's
     // hand-set member flag becomes her head correction.
     if (newHeadMemberCorr.is_currently_student !== undefined && newHeadMemberCorr.is_currently_student !== null) hc.is_currently_student = Number(newHeadMemberCorr.is_currently_student);
+    // Name corrections (v4.9.120): follow the PERSON — the new
+    // head's member name corrections become head corrections.
+    for (const k of MEMBER_NAME_CORRECTION_KEYS) {
+      if (newHeadMemberCorr[k] !== undefined && newHeadMemberCorr[k] !== null && String(newHeadMemberCorr[k]).trim() !== '') hc[k] = String(newHeadMemberCorr[k]).trim();
+    }
     if (Object.keys(hc).length) nextHead = hc;
     delete nextMembers[newHeadIdKey];
   }

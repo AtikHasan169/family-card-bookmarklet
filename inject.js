@@ -9,7 +9,7 @@
   // newly uploaded inject.js actually loaded. Bump on every release.
   // v50 was built (address cascade by name) and set aside by the user
   // without ever deploying — the next live version is v51.
-  const FC_INJECT_VERSION = 'v61';
+  const FC_INJECT_VERSION = 'v62';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1709,6 +1709,22 @@
   // uses the different type-44 livelihood list, not the head's type-34
   // profession list. A corrected education also forces PMT Q14 (the
   // head-education band) to be re-derived in the model-only pass.
+  // Name corrections (v62): the panel records a name the user fixed
+  // on the card after a fill, as TEXT in payload.corrections.head /
+  // .members. The v4.9.33 assumption that names "are already written
+  // unconditionally by the injector on every fill" is wrong for the
+  // site-locked names (v26): the model fill skips a locked name, so a
+  // fix never landed. Only a recorded correction — an explicit hand
+  // edit in the panel — may overwrite a locked/filled name; a
+  // derivation, AI extraction or pulled value never reaches this
+  // path. The head is one person in two places (head form + head
+  // member row), so a head name correction targets both; a member
+  // name correction targets the member row. The head form is the
+  // only place for the parents' EN names (the member row has no EN
+  // parent fields), so member corrections carry only the four keys
+  // the member card shows.
+  const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
+  const MEMBER_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn'];
   const HEAD_CORRECTION_MAP = {
     // Literacy follows the education (v23 rule), so a corrected
     // education also re-derives the head row's literacy_id.
@@ -1723,18 +1739,32 @@
   };
   function headCorrectionSets(correctionsHead) {
     const headKeys = new Set(), rowKeys = new Set(), pmtQids = new Set();
+    // Name corrections (v62): key -> corrected text (trimmed). They
+    // count (so a name correction skips the fast path) but map to no
+    // option key. A blank one counts as nothing — the panel never
+    // sends one; correctionLanding reports it stale instead.
+    const name = new Map();
     let count = 0;
     if (correctionsHead && typeof correctionsHead === 'object') {
       for (const key of Object.keys(correctionsHead)) {
         const map = HEAD_CORRECTION_MAP[key];
-        if (!map) continue;
-        count++;
-        map.head.forEach(k => headKeys.add(k));
-        map.row.forEach(k => rowKeys.add(k));
-        map.pmt.forEach(q => pmtQids.add(q));
+        if (map) {
+          count++;
+          map.head.forEach(k => headKeys.add(k));
+          map.row.forEach(k => rowKeys.add(k));
+          map.pmt.forEach(q => pmtQids.add(q));
+          continue;
+        }
+        if (HEAD_NAME_CORRECTION_KEYS.includes(key)) {
+          const v = correctionsHead[key];
+          if (v !== undefined && v !== null && String(v).trim() !== '') {
+            name.set(key, String(v).trim());
+            count++;
+          }
+        }
       }
     }
-    return { headKeys, rowKeys, pmtQids, count };
+    return { headKeys, rowKeys, pmtQids, name, count };
   }
 
   // Member corrections (v53): the member-card equivalent of
@@ -1769,6 +1799,11 @@
     // value (the panel never sends those) — they can never land, so the
     // panel may clear them instead of carrying them forever.
     const byIdxDetail = new Map();
+    // Name corrections (v62): idx -> Map(name key -> corrected
+    // text). Mirrors byIdxDetail but for TEXT — landing verifies
+    // these separately (correctionLanding), since they compare
+    // strings, not option ids.
+    const nameByIdx = new Map();
     const staleKeys = [];
     let count = 0;
     if (correctionsMembers && typeof correctionsMembers === 'object' && Array.isArray(targetMemberList)) {
@@ -1789,6 +1824,18 @@
           // 'maritial_status_id'.
           const key = rawKey === 'marital_status' ? 'maritial_status_id' : rawKey;
           const mapped = MEMBER_CORRECTION_MAP[key];
+          if (!mapped && MEMBER_NAME_CORRECTION_KEYS.includes(key)) {
+            // A name correction is TEXT (v62): the corrected spelling
+            // for this row. It counts (so it skips the fast path) but
+            // maps to no option key; a blank one is stale instead.
+            const v = corr[rawKey];
+            if (v === undefined || v === null || String(v).trim() === '') { staleKeys.push('member:' + idKey + ':' + key); continue; }
+            count++;
+            let nm = nameByIdx.get(idx);
+            if (!nm) { nm = new Map(); nameByIdx.set(idx, nm); }
+            nm.set(key, String(v).trim());
+            continue;
+          }
           if (!mapped) { staleKeys.push('member:' + idKey + ':' + rawKey); continue; }
           count++;
           mapped.forEach(k => keys.add(k));
@@ -1819,7 +1866,7 @@
         }
       }
     }
-    return { byIdx, byIdxDetail, staleKeys, count };
+    return { byIdx, byIdxDetail, nameByIdx, staleKeys, count };
   }
 
   // Correction landing (v60): a correction counts as applied only when
@@ -1842,6 +1889,21 @@
       const na = Number(a), nb = Number(b);
       return Number.isFinite(na) && Number.isFinite(nb) && na === nb;
     };
+    // Name comparison (v62): spelling-sensitive. Bangla compares
+    // exact after NFC + trim — ু vs ূ are different letters, never
+    // normalised away (same rule as the BRN name check). English
+    // compares case-insensitively — the panel stores EN names
+    // uppercase and the site may not.
+    const textEq = (a, b) => {
+      if (a === undefined || a === null || b === undefined || b === null) return false;
+      const sa = String(a).trim().normalize('NFC'), sb = String(b).trim().normalize('NFC');
+      return sa !== '' && sb !== '' && sa === sb;
+    };
+    const textEqEn = (a, b) => {
+      if (a === undefined || a === null || b === undefined || b === null) return false;
+      const sa = String(a).trim().normalize('NFC').toLowerCase(), sb = String(b).trim().normalize('NFC').toLowerCase();
+      return sa !== '' && sb !== '' && sa === sb;
+    };
     const litForEdu = (edu) => (Number(edu) === 88 ? 243 : Number(edu) === 188 ? 242 : 241);
     if (correctionsHead && typeof correctionsHead === 'object') {
       const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
@@ -1849,8 +1911,17 @@
       for (const key of Object.keys(correctionsHead)) {
         const map = HEAD_CORRECTION_MAP[key];
         const val = correctionsHead[key];
-        if (!map) { stale.push('head:' + key); continue; }
+        if (!map && !HEAD_NAME_CORRECTION_KEYS.includes(key)) { stale.push('head:' + key); continue; }
         if (val === undefined || val === null || String(val).trim() === '') { stale.push('head:' + key); continue; }
+        if (!map) {
+          // Name correction (v62): the head form AND the head member
+          // row must both hold the corrected spelling.
+          const eq = key.endsWith('_en') ? textEqEn : textEq;
+          let ok = eq(headTarget ? headTarget[key] : undefined, val);
+          if (ok) ok = headRow ? eq(headRow[key], val) : false;
+          (ok ? landed : pending).push('head:' + key);
+          continue;
+        }
         let ok = true;
         for (const hk of map.head) { if (!numEq(headTarget ? headTarget[hk] : undefined, val)) ok = false; }
         for (const rk of map.row) {
@@ -1881,8 +1952,45 @@
         }
       }
     }
+    // Member name corrections (v62): the member row must hold the
+    // corrected spelling.
+    if (memberSets && memberSets.nameByIdx) {
+      for (const [idx, nm] of memberSets.nameByIdx) {
+        const row = memberRows[idx];
+        const m = targetMemberList[idx];
+        const idKey = m ? String(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '').replace(/\s+/g, '') : '';
+        for (const [key, want] of nm) {
+          const eq = key.endsWith('_en') ? textEqEn : textEq;
+          const ok = !!row && eq(row[key], want);
+          (ok ? landed : pending).push('member:' + idKey + ':' + key);
+        }
+      }
+    }
     if (memberSets && Array.isArray(memberSets.staleKeys)) stale.push(...memberSets.staleKeys);
     return { landed, pending, stale };
+  }
+
+  // Name corrections (v62): write the recorded corrected names onto
+  // the form, bypassing the site lock the model fill respects. Only
+  // a recorded correction reaches here — the values are the exact
+  // text the user typed in the panel, never a derivation, AI
+  // extraction or pulled value. Head: the head form AND the head
+  // member row (one person, two places). Member: the member row. A
+  // blank correction never reaches here (the panel never sends one).
+  function applyNameCorrections(headName, memberNameByIdx, vmHead, vmMembers, headTarget, targetMemberList) {
+    if (headName && headName.size && headTarget) {
+      for (const [k, v] of headName) setReactive(vmHead, headTarget, k, v);
+      const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
+      const headRow = (headRowIdx >= 0 && vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers[headRowIdx] : null;
+      if (headRow) for (const [k, v] of headName) setReactive(vmMembers, headRow, k, v);
+    }
+    if (memberNameByIdx && memberNameByIdx.size && vmMembers && Array.isArray(vmMembers.familyMembers)) {
+      for (const [idx, nm] of memberNameByIdx) {
+        const row = vmMembers.familyMembers[idx];
+        if (!row) continue;
+        for (const [k, v] of nm) setReactive(vmMembers, row, k, v);
+      }
+    }
   }
 
   // --- Halnagad / other-programme benefit + locked personal fields (v26) ---
@@ -4185,6 +4293,12 @@
         if (correctionsHead.profession !== undefined && correctionsHead.profession !== null) defs.head_options.profession = Number(correctionsHead.profession);
         if (correctionsHead.marital_status !== undefined && correctionsHead.marital_status !== null) defs.head_options.marital_status = Number(correctionsHead.marital_status);
       }
+      // (v62) Name corrections: write the recorded corrected names
+      // onto the form now — the model fill above skips locked names,
+      // so without this a corrected name never lands. Runs on every
+      // fill that carries one, fast path or not (the count already
+      // skips the fast path, so the passes below run too).
+      applyNameCorrections(correctionSets.name, memberSets.nameByIdx, vmHead, vmMembers, headTarget, targetMemberList);
       // Fast path: if the form already holds this payload
       // completely, skip the passes and their waits — a re-click
       // returns in under a second instead of re-driving every
