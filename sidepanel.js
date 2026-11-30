@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.120-live';
+const CURRENT_VERSION_TAG = 'v4.9.121-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1427,6 +1427,7 @@ function initApp() {
     try { localStorage.setItem('fc_pro_check_proxy', checkProxyBase); } catch (_) {}
     nidCheckAvailablePromise = null;
     brnCheckAvailablePromise = null;
+    if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
   });
   if ($('customBearerToken')) $('customBearerToken').addEventListener('input', e => {
     localStorage.setItem(STORAGE_CUSTOM_BEARER, e.target.value.trim());
@@ -1629,9 +1630,51 @@ function initApp() {
     nidCheckAvailablePromise = null;
     brnCheckAvailablePromise = null;
     paintNidCheckBtn();
+    if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
     if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
     setStatus(nidCheckEnabled ? 'NID/BRN check on — extracted NIDs and BRNs are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN check off — nothing is checked.', 'ok');
     if (nidCheckEnabled && state.lastExtracted) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); }
+  });
+
+  // Universal Check (v4.9.121): one button that checks ALL
+  // members' NIDs and BRNs at once. Same gating as the per-member
+  // Check buttons: visible only when the check setting is on and
+  // the configured proxy answers a health probe — either probe is
+  // enough, since each batch no-ops on its own when its probe
+  // failed. Hidden otherwise. The click bumps the landing (same
+  // as an extraction landing) so the batches' once-per-landing
+  // guard passes, runs both batches, and stays disabled until
+  // both settle. Progress/summary comes from the shared
+  // identity-check tracker — no second status line. Members only
+  // (the batches enforce it); the head is never checked.
+  const universalCheckBtn = $('universalCheckBtn');
+  const paintUniversalCheckBtn = async () => {
+    if (!universalCheckBtn) return;
+    universalCheckBtn.style.display = 'none';
+    if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return;
+    let ok = false;
+    try {
+      const results = await Promise.all([
+        (typeof nidCheckAvailable === 'function' ? nidCheckAvailable() : Promise.resolve(false)),
+        (typeof brnCheckAvailable === 'function' ? brnCheckAvailable() : Promise.resolve(false)),
+      ]);
+      ok = !!(results[0] || results[1]);
+    } catch (_) { ok = false; }
+    if (ok) universalCheckBtn.style.display = '';
+  };
+  paintUniversalCheckBtn();
+  if (universalCheckBtn) universalCheckBtn.addEventListener('click', async () => {
+    if (!state.lastExtracted || !Array.isArray(state.lastExtracted.family_members) || !state.lastExtracted.family_members.length) {
+      setStatus('Nothing to check yet', 'ok');
+      return;
+    }
+    state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
+    universalCheckBtn.disabled = true;
+    try {
+      await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted)]);
+    } finally {
+      universalCheckBtn.disabled = false;
+    }
   });
 
   ['headDropZone', 'otherDropZone'].forEach(id => {
@@ -2993,6 +3036,22 @@ function applyBrnNameCheck(record, cardEl, brn, out) {
     if (!String(record.name_en || '').trim() && String(out.data.name_english || '').trim()) {
       setBrnNameField(cardEl, record, 'name_en', brnNameKey(out.data.name_english));
     }
+    // (v4.9.121) Blank Bangla names: fill all three from the
+    // portal's Bangla names as printed — the portal is the
+    // authority, same as the EN fill above. Only when the card's
+    // is blank and the portal has one; a blank portal name leaves
+    // it for the Banglish derivation or hand-typing. Blank-only,
+    // so a name the head/spouse derivation already filled is
+    // never overwritten, and a filled name is never touched.
+    if (!String(record.name_bn || '').trim() && String(out.data.name_bangla || '').trim()) {
+      setBrnNameField(cardEl, record, 'name_bn', brnNameKey(out.data.name_bangla));
+    }
+    if (!String(record.father_name_bn || '').trim() && String(out.data.father_bangla || '').trim()) {
+      setBrnNameField(cardEl, record, 'father_name_bn', brnNameKey(out.data.father_bangla));
+    }
+    if (!String(record.mother_name_bn || '').trim() && String(out.data.mother_bangla || '').trim()) {
+      setBrnNameField(cardEl, record, 'mother_name_bn', brnNameKey(out.data.mother_bangla));
+    }
     if (typeof saveSessionState === 'function') saveSessionState();
   }
   setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, out.data)));
@@ -3245,6 +3304,24 @@ async function checkSingleBrn(record, cardEl) {
         setBrnNameField(cardEl, record, 'name_en', brnNameKey(storedPortal.name_english));
         if (typeof saveSessionState === 'function') saveSessionState();
       }
+      // (v4.9.121) Same blank-Bangla fills as a fresh check, from
+      // the stored portal record — a member verified before this
+      // version gets the fills on the next tap, with no new captcha
+      // and no network calls.
+      let bnFilled = false;
+      if (storedPortal && !String(record.name_bn || '').trim() && String(storedPortal.name_bangla || '').trim()) {
+        setBrnNameField(cardEl, record, 'name_bn', brnNameKey(storedPortal.name_bangla));
+        bnFilled = true;
+      }
+      if (storedPortal && !String(record.father_name_bn || '').trim() && String(storedPortal.father_bangla || '').trim()) {
+        setBrnNameField(cardEl, record, 'father_name_bn', brnNameKey(storedPortal.father_bangla));
+        bnFilled = true;
+      }
+      if (storedPortal && !String(record.mother_name_bn || '').trim() && String(storedPortal.mother_bangla || '').trim()) {
+        setBrnNameField(cardEl, record, 'mother_name_bn', brnNameKey(storedPortal.mother_bangla));
+        bnFilled = true;
+      }
+      if (bnFilled && typeof saveSessionState === 'function') saveSessionState();
     }
     return { verdict: storedBrn.verdict, reason: storedBrn.reason };
   }
