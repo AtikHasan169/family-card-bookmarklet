@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.121-live';
+const CURRENT_VERSION_TAG = 'v4.9.122-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -311,21 +311,7 @@ const HOME_COMBOS = [
   { floor: 537, wall: 341, roof: 398, label: 'মেঝে ঢালাই + দেয়াল সিমেন্ট + ছাদ সিমেন্ট' },
   { floor: 538, wall: 341, roof: 398, label: 'মেঝে টাইলস + দেয়াল সিমেন্ট + ছাদ সিমেন্ট' }
 ];
-// The combo order before v4.9.82 (most-common-first). A sticky saved
-// by an older panel is a bare index into THIS order — see
-// stickyHomeCombo: it is migrated to the same house, never read as a
-// new-order index.
-const OLD_HOME_COMBO_ORDER = [
-  { floor: 539, wall: 341, roof: 396 },
-  { floor: 539, wall: 338, roof: 396 },
-  { floor: 537, wall: 341, roof: 396 },
-  { floor: 539, wall: 340, roof: 396 },
-  { floor: 537, wall: 338, roof: 396 },
-  { floor: 537, wall: 341, roof: 398 },
-  { floor: 538, wall: 341, roof: 398 }
-];
 const HOME_COMBO_OTHER = 'other';
-const HOME_COMBO_STORAGE_KEY = 'fc_pro_home_combo';
 // Leftover PMT option lists — the site's exact option names.
 const PMT_KITCHEN_OPTIONS = [
   { id: 297, label: 'হ্যা' },
@@ -507,50 +493,6 @@ const PMT_EDU_SCORE = {
   192: [5, 0], 89: [5, 0], 193: [5, 0], 90: [5, 0], 91: [5, 0],
   92: [14, 18], 93: [14, 18], 194: [14, 18], 195: [14, 18], 196: [14, 18], 197: [14, 18], 198: [14, 18]
 };
-// Sticky home combination: the last combo the user picked, kept in
-// The sticky home combo, stored by material ids ("floor,wall,roof")
-// instead of a bare index — the list was reordered in v4.9.82
-// (bad -> good), so a bare index saved by an older panel would point
-// at a different house. A bare integer read back is migrated through
-// OLD_HOME_COMBO_ORDER, so the same house survives. A storage object
-// can be passed in (tests); otherwise the panel's localStorage is
-// used when it exists.
-function homeComboKeyForParts(floor, wall, roof) {
-  return `${Number(floor)},${Number(wall)},${Number(roof)}`;
-}
-function stickyHomeCombo(storage) {
-  try {
-    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
-    if (!store) return null;
-    const raw = store.getItem(HOME_COMBO_STORAGE_KEY);
-    if (raw === null || raw === undefined || String(raw).trim() === '') return null;
-    const s = String(raw).trim();
-    if (s.includes(',')) {
-      // New format: "floor,wall,roof" — resolve by the materials.
-      const parts = s.split(',').map((x) => Number(String(x).trim()));
-      if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
-      const idx = homeComboIndexForParts(parts[0], parts[1], parts[2]);
-      return idx >= 0 ? idx : null;
-    }
-    // Old format: a bare index into OLD_HOME_COMBO_ORDER — migrate
-    // it to the same house in the new order.
-    const v = Number(s);
-    if (!Number.isInteger(v) || v < 0 || v >= OLD_HOME_COMBO_ORDER.length) return null;
-    const old = OLD_HOME_COMBO_ORDER[v];
-    const idx = homeComboIndexForParts(old.floor, old.wall, old.roof);
-    return idx >= 0 ? idx : null;
-  } catch (_) { return null; }
-}
-function saveStickyHomeCombo(index, storage) {
-  try {
-    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
-    if (!store) return;
-    if (index === null || index === undefined || index === HOME_COMBO_OTHER) { store.removeItem(HOME_COMBO_STORAGE_KEY); return; }
-    const c = HOME_COMBOS[Number(index)];
-    if (!c) { store.removeItem(HOME_COMBO_STORAGE_KEY); return; }
-    store.setItem(HOME_COMBO_STORAGE_KEY, homeComboKeyForParts(c.floor, c.wall, c.roof));
-  } catch (_) {}
-}
 // Which combo (0–6) matches these floor/wall/roof ids, or -1.
 function homeComboIndexForParts(floor, wall, roof) {
   const f = Number(floor), w = Number(wall), r = Number(roof);
@@ -582,13 +524,15 @@ function pmtPulledAnswerIds(pmtAnswers, qid) {
 // (kitchen Yes, dining No, land 0.5 acre, diesel 0, LPG 0 unless the
 // fuel is LPG; assets fan/bed/mobile/tubewell). The combo: explicit
 // pick, then a pulled floor/wall/roof that matches a combo, then
-// "other" when the pulled parts match no combo, then the sticky
-// combo. fuelId is the effective cooking fuel option id (550 wood
+// "other" when the pulled parts match no combo. No sticky default
+// (v4.9.122): the combo stays empty until the user picks it on this
+// form — the last-picked combo no longer carries to the next family.
+// fuelId is the effective cooking fuel option id (550 wood
 // unless overridden or pulled as LPG 556). importedAssets is the
 // imported form_defaults.pmt['47'] override (a single id or a list) —
 // it is a source for the assets, not a preserved entry: the head
 // pick wins for Q47 now that the panel owns it.
-function resolveHeadPmtPicks(rawHead, prevHead, stickyCombo, fuelId, importedAssets) {
+function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets) {
   const raw = rawHead || {};
   const prev = prevHead || {};
   const pulled = Array.isArray(raw.pmt_answers) && raw.pmt_answers.length ? raw.pmt_answers : (Array.isArray(prev.pmt_answers) ? prev.pmt_answers : []);
@@ -647,7 +591,9 @@ function resolveHeadPmtPicks(rawHead, prevHead, stickyCombo, fuelId, importedAss
     const match = homeComboIndexForParts(pulledFloor, pulledWall, pulledRoof);
     if (match >= 0) combo = match;
     else if (pulledFloor || pulledWall || pulledRoof) combo = HOME_COMBO_OTHER;
-    else if (stickyCombo !== null && stickyCombo !== undefined) combo = stickyCombo;
+    // (v4.9.122) No sticky fallback: the combo stays empty until the
+    // user picks it on this form (user 2026-12-01: "we need to select
+    // it every time").
   }
   out.home_combo = combo;
   if (combo !== undefined && combo !== HOME_COMBO_OTHER && combo !== '' && HOME_COMBOS[Number(combo)]) {
@@ -3765,6 +3711,33 @@ function syncStudentFlag(record, isHead, force) {
   return true;
 }
 
+// Govt job holder (v4.9.122): the member's profession drives it —
+// Govt Job (213) => Yes (1), any other profession => No (0). The
+// site's member form has the is_gov_job_holder Yes/No radio but never
+// derives it from the profession, and the card has no row for it
+// (removed v4.9.65 as unnecessary), so this derivation is the only
+// source. The head has no such field on the site — members only.
+// With no profession on file the flag is 0 (the radio's No is the
+// safe fill); a pulled Yes is never clobbered here — only in
+// normalizeOutput, when a profession is set, does the profession win.
+function govtJobFlagForRecord(record) {
+  if (!record) return 0;
+  const prof = record.livelihood_profession_id;
+  if (prof === undefined || prof === null || String(prof).trim() === '') return 0;
+  return Number(prof) === 213 ? 1 : 0;
+}
+
+// Sync the record's govt-job flag to what the profession implies.
+// There is no hand-set to respect — no card row for the flag — so
+// every sync follows the profession. Returns true when it changed.
+function syncGovtJobFlag(record) {
+  if (!record) return false;
+  const want = govtJobFlagForRecord(record);
+  if (Number(record.is_gov_job_holder) === want) return false;
+  record.is_gov_job_holder = want;
+  return true;
+}
+
 // Fill a record's blank education / profession / marital from its DOB.
 // isHead: the head uses the type-34 profession list and the
 // `profession` + `marital_status` keys; a member uses the type-44
@@ -3803,6 +3776,11 @@ function deriveFromDob(targetObj, isHead, hasSpouse, flags) {
   // flag (force=true) when it changes, and a DOB correction re-syncs
   // it through applyDerivedChange.
   if (isBlankVal(targetObj.is_currently_student) && syncStudentFlag(targetObj, isHead, false)) filled.push('is_currently_student');
+  // Govt job holder (v4.9.122, members only): a DOB-derived Govt Job
+  // (213) marks the flag Yes. Blank-only, like the student flag —
+  // a value already on the record (pulled, imported) is never
+  // overwritten here.
+  if (!isHead && isBlankVal(targetObj.is_gov_job_holder) && syncGovtJobFlag(targetObj)) filled.push('is_gov_job_holder');
   return filled;
 }
 
@@ -3837,6 +3815,10 @@ function applyDerivedChange(targetObj, oldIds, newIds, isHead) {
   // Student flag (v4.9.78): a profession change (e.g. the age crossing
   // 24, or a hand-picked Student) re-syncs the flag — unless hand-set.
   if (syncStudentFlag(targetObj, isHead, false)) changed.push('is_currently_student');
+  // Govt job holder (v4.9.122, members only): a profession change
+  // re-syncs the flag the same way — there is no hand-set flag to
+  // protect, the profession is the source of truth.
+  if (!isHead && syncGovtJobFlag(targetObj)) changed.push('is_gov_job_holder');
   return changed;
 }
 
@@ -4508,8 +4490,9 @@ function addImage(category, base64, name, source) {
   // and there is no record yet, show blank household + cash-usage
   // cards so the user can fill them while the AI works (or if it
   // fails) — instead of waiting at an empty results area. The blank
-  // record carries the PMT defaults + sticky home combo + area
-  // presets. This is NOT newBlankForm, which would wipe the photos.
+  // record carries the PMT defaults + area presets (the home combo
+  // stays empty — v4.9.122, no sticky default). This is NOT
+  // newBlankForm, which would wipe the photos.
   if (!state.lastExtracted) {
     state.lastExtracted = blankFormData();
     renderExtractedCards(state.lastExtracted);
@@ -5157,8 +5140,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // "Home made of" (v4.9.69): one pick sets floor + wall + roof.
     // The combo's three picks ride on the head (pmt_floor/wall/roof)
     // and reach the form via form_defaults.pmt. "Other" reveals the
-    // separate floor/wall/roof selects instead. A combo pick is also
-    // saved as the next family's default (sticky).
+    // separate floor/wall/roof selects instead. The pick is for this
+    // form only (v4.9.122) — it is never saved as a default.
     const sel = document.createElement('select');
     sel.setAttribute('data-field', 'home_combo');
     sel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
@@ -5190,13 +5173,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     sel.addEventListener('change', (e) => {
       const v = e.target.value;
       if (v === '') { targetObj.home_combo = undefined; }
-      else if (v === HOME_COMBO_OTHER) { targetObj.home_combo = HOME_COMBO_OTHER; saveStickyHomeCombo(null); }
+      else if (v === HOME_COMBO_OTHER) { targetObj.home_combo = HOME_COMBO_OTHER; }
       else {
         const idx = Number(v);
         targetObj.home_combo = idx;
         const c = HOME_COMBOS[idx];
         targetObj.pmt_floor = c.floor; targetObj.pmt_wall = c.wall; targetObj.pmt_roof = c.roof;
-        saveStickyHomeCombo(idx);
       }
       // Show/hide the separate floor/wall/roof rows + refresh their values.
       if (cardContainer) {
@@ -5426,6 +5408,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const stuSel = cardContainer && cardContainer.querySelector('select[data-field="is_currently_student"]');
         if (stuSel) { stuSel.value = String(targetObj.is_currently_student); toggleWarning(stuSel); }
       }
+      // Govt job holder (v4.9.122): the profession drives it — picking
+      // Govt Job (213) marks the flag Yes, picking anything else
+      // clears it. There is no card row for the flag, so nothing on
+      // the card needs refreshing — the value rides to the form on
+      // Auto-Fill.
+      syncGovtJobFlag(targetObj);
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -9085,7 +9073,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // owns it (v4.9.72).
   const importedAssets = (raw?.form_defaults && raw.form_defaults.pmt && raw.form_defaults.pmt['47'] !== undefined && raw.form_defaults.pmt['47'] !== null)
     ? raw.form_defaults.pmt['47'] : undefined;
-  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, stickyHomeCombo(), fuelIdForPicks, importedAssets));
+  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets));
 
   const members = Array.isArray(raw?.family_members) ? raw.family_members : [];
   const deduped = [];
@@ -9268,10 +9256,25 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     } else {
       entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
     }
-    if (m?.is_gov_job_holder === 0 || m?.is_gov_job_holder === 1 || m?.is_gov_job_holder === '0' || m?.is_gov_job_holder === '1') {
+    // (v4.9.122) Govt job holder: the profession drives it — Govt Job
+    // (213) => Yes (1), any other profession => No (0). The site
+    // never derives it and the card has no row for it (removed
+    // v4.9.65), so the derivation is the only source. A Pull /
+    // Import / restore (preserveOrder) keeps the form's own carried
+    // value; otherwise a set profession re-derives — a stale Yes must
+    // not survive a profession change (same rule as the student flag,
+    // v4.9.80). With no profession on file the carried value stands:
+    // a pulled Yes is never clobbered by a blank. The 0 is explicit,
+    // never a falsy drop — the injector's payload check is
+    // `=== 0 || === 1` for this reason.
+    if (!preserveOrder && memberProfSet) {
+      entry.is_gov_job_holder = Number(entry.livelihood_profession_id) === 213 ? 1 : 0;
+    } else if (m?.is_gov_job_holder === 0 || m?.is_gov_job_holder === 1 || m?.is_gov_job_holder === '0' || m?.is_gov_job_holder === '1') {
       entry.is_gov_job_holder = Number(m.is_gov_job_holder);
     } else if (prevM2 && (prevM2.is_gov_job_holder === 0 || prevM2.is_gov_job_holder === 1 || prevM2.is_gov_job_holder === '0' || prevM2.is_gov_job_holder === '1')) {
       entry.is_gov_job_holder = Number(prevM2.is_gov_job_holder);
+    } else if (memberProfSet) {
+      entry.is_gov_job_holder = Number(entry.livelihood_profession_id) === 213 ? 1 : 0;
     }
     // Benefit (v4.9.36, v4.9.49): keep the SSNP / card / DSS values
     // the form (Pull) or the user set, through rebuilds — they are what
@@ -10027,10 +10030,9 @@ function makeMemberHead(memberIdx) {
 // extract needed.
 function blankFormData() {
   // PMT leftover picks (v4.9.69): the user defaults — kitchen Yes,
-  // dining No, land 0.5 acre, diesel 0, LPG 0 (fuel is wood); the
-  // home combo is the sticky pick, if any, with its three parts.
-  const sticky = stickyHomeCombo();
-  const comboParts = (sticky !== null && HOME_COMBOS[sticky]) ? HOME_COMBOS[sticky] : null;
+  // dining No, land 0.5 acre, diesel 0, LPG 0 (fuel is wood). The
+  // home combo stays empty on every fresh form (v4.9.122: no sticky
+  // default — the user picks it on each form).
   return {
     head: {
       gender: 'Female', gender_id: 2,
@@ -10053,10 +10055,10 @@ function blankFormData() {
       pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276,
       program_abroad_male: 0, program_abroad_female: 0, program_abroad_hijra: 0,
       pmt_assets: [559, 563, 435, 591],
-      home_combo: sticky === null ? undefined : sticky,
-      pmt_floor: comboParts ? comboParts.floor : undefined,
-      pmt_wall: comboParts ? comboParts.wall : undefined,
-      pmt_roof: comboParts ? comboParts.roof : undefined
+      home_combo: undefined,
+      pmt_floor: undefined,
+      pmt_wall: undefined,
+      pmt_roof: undefined
     },
     family_members: []
   };

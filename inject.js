@@ -9,7 +9,7 @@
   // newly uploaded inject.js actually loaded. Bump on every release.
   // v50 was built (address cascade by name) and set aside by the user
   // without ever deploying — the next live version is v51.
-  const FC_INJECT_VERSION = 'v62';
+  const FC_INJECT_VERSION = 'v63';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1509,6 +1509,10 @@
     const lbl = c.label || '';
     if (/পড়তে\s*লিখতে|able to read/i.test(lbl)) return { scope: 'member', key: 'literacy_id' };
     if (/শিক্ষার্থী|currently student/i.test(lbl)) return { scope: 'member', key: 'is_currently_student' };
+    // (v63) Govt job holder radio — the expression path
+    // (member.is_gov_job_holder) normally classifies it; this is the
+    // fallback when the expression is unavailable.
+    if (/সরকারি চাকর|govt\.?\s*job holder|government job/i.test(lbl)) return { scope: 'member', key: 'is_gov_job_holder' };
     if (/জীবিকা|livelihood/i.test(lbl)) return { scope: 'member', key: 'livelihood_profession_id' };
     if (/স্বাস্থ্য\s*অবস্থা|health condition/i.test(lbl)) return { scope: 'member', key: 'health_condition_id' };
     if (/প্রতিবন্ধিতার\s*ধরণ|disability type/i.test(lbl)) return { scope: 'member', key: 'disability_type_id' };
@@ -1572,6 +1576,20 @@
     if (a === null || a < 0) return 0;
     if (a <= 5) return 0;
     return a <= 24 ? 1 : 0;
+  }
+
+  // Govt job holder (v63): the site's member-row Yes/No radio
+  // (is_gov_job_holder) is filled from this — the profession drives
+  // it: Govt Job (member livelihood 213) => Yes, any other
+  // profession => No. A panel value (the panel derived it from the
+  // profession) always wins. The 0 is explicit, never a falsy drop:
+  // the check is `=== 0 || === 1`, so a panel No lands as 0.
+  function govtJobFlagForMember(m) {
+    if (!m) return 0;
+    if (m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '') {
+      return Number(m.is_gov_job_holder) ? 1 : 0;
+    }
+    return Number(m.livelihood_profession_id) === 213 ? 1 : 0;
   }
 
   function memberOptionPatterns(m, age, genderId, hasSpouseInHousehold, spousePresence) {
@@ -2269,6 +2287,7 @@
     // ---- Member radios: model first (0/1 are known), click where mapping is safe.
     const memberRadioFields = [
       { key: 'is_currently_student', valueOf: (m) => studentFlagForMember(m) },
+      { key: 'is_gov_job_holder', valueOf: (m) => govtJobFlagForMember(m) },
       { key: 'is_ssnp_covered', valueOf: () => 0 },
       { key: 'is_dss_training_or_financial_benefit', valueOf: () => 0 }
     ];
@@ -2293,6 +2312,12 @@
         // source of truth, and a 25+ hand-picked student must still
         // land Yes on a re-fill. A plain derivation stays empty-only.
         else if (field.key === 'is_currently_student' && m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '') { val = Number(m.is_currently_student) ? 1 : 0; forceIt = true; }
+        // Govt job holder (v63): a panel value (the panel derived it
+        // from a Govt Job profession) forces the radio even when the
+        // row already has a value — the panel is the source of truth,
+        // and a profession change 213 -> other must still land No on
+        // a re-fill. A plain derivation stays empty-only.
+        else if (field.key === 'is_gov_job_holder' && m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '') { val = Number(m.is_gov_job_holder) ? 1 : 0; forceIt = true; }
         else { val = (overrideVal === undefined || overrideVal === null) ? field.valueOf(m) : Number(overrideVal); }
         if (onlyEmpty && !forceIt && !isEmptyModelVal(row[field.key])) continue;
         if (String(row[field.key] ?? '') !== String(val)) setReactive(vmMembers, row, field.key, val);
@@ -3306,7 +3331,7 @@
   // stops once this stops changing: values settled AND no new
   // option lists arriving.
   function optionWatcherSignature(memberRows, headTarget, controls) {
-    const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
+    const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
     const hKeys = ['education_status', 'profession', 'marital_status'];
     const vals = [];
     for (const r of (memberRows || [])) for (const k of mKeys) vals.push(r ? (r[k] ?? null) : null);
@@ -3456,7 +3481,7 @@
   function isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) {
     const rows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
     if (!targetMemberList.length || rows.length < targetMemberList.length) return false;
-    const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'is_currently_student', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
+    const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
     for (let idx = 0; idx < targetMemberList.length; idx++) {
       const row = rows[idx];
       if (!row) return false;
@@ -4174,7 +4199,14 @@
           // otherwise skip it.
           const memberHasDisabilityType = m.disability_type_id !== undefined && m.disability_type_id !== null && String(m.disability_type_id).trim() !== '';
           setReactive(vmMembers, row, 'is_member_disabled', (Number(m.is_disabled) === 1 || memberHasDisabilityType) ? 1 : 0);
-          setReactive(vmMembers, row, 'is_gov_job_holder', 0);
+          // (v63) Govt job holder: the profession drives it — Govt Job
+          // (213) => Yes, anything else => No. This used to be a
+          // hardcoded 0, which would have swallowed a panel Yes before
+          // the radio pass ran (and forever on the fast path, where
+          // the radio pass is skipped). Like the student flag below,
+          // the model carries the derived value; the radio pass then
+          // clicks the matching radio.
+          setReactive(vmMembers, row, 'is_gov_job_holder', govtJobFlagForMember(m));
 
           // Yes/No radios whose values are known (0/1). The option sync pass
           // below also clicks the matching radio so change handlers fire.
