@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.124-live';
+const CURRENT_VERSION_TAG = 'v4.9.125-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2148,6 +2148,12 @@ function checkProxyUrl(kind, action) {
   return base + '/api/' + kind + '/' + action;
 }
 const nidCheckVerdicts = new Map();
+// (v4.9.125) Mid-stream checks still running, keyed 'nid|<id>' or
+// 'brn|<id>' — the landing batches skip these, so a member is never
+// checked twice at once. A key is removed when its check settles
+// (see startMidstreamCheck); a settled check's verdict is in the
+// maps above, which the batches already skip.
+const midstreamCheckInFlight = new Set();
 let nidCheckAvailablePromise = null;
 function nidCheckAvailable() {
   // (v4.9.99) Setting off = no probe at all: no fetch, no button,
@@ -2381,7 +2387,11 @@ async function runNidBatchCheck(data, findCard) {
     // NID-site failure must not overwrite a good verdict. A manual
     // Check tap shows the stored verdict too (v4.9.117) — no fresh
     // check for a stored correct/mismatch/not_found.
-    if (nidCheckVerdicts.has(nid)) return null;
+    // (v4.9.125) Or a mid-stream check for this NID is still
+    // running — it lands its verdict in the map when it settles,
+    // and the settle repaint puts it on the card; a second start
+    // here would be a second captcha for the same member.
+    if (nidCheckVerdicts.has(nid) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) return null;
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked while the captcha is
     // being read — before this the batch went straight from blank to
@@ -2600,10 +2610,22 @@ async function runIdentityCaptchaFlow(cfg) {
   hint.textContent = cfg.hintText;
   hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
   box.appendChild(hint);
-  const img = document.createElement('img');
-  img.setAttribute('alt', kind === 'nid' ? 'NID captcha' : 'BRN captcha');
-  img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
-  if (start.captchaImage) img.src = start.captchaImage;
+  // (v4.9.125) start returned ok but no captcha image: a src-less
+  // <img> shows a broken-image cross, so do not create one — show a
+  // short line instead. The input + Submit stay usable, and a retry
+  // (tap Check again) re-runs start. Shared by the NID and BRN flows.
+  if (start.captchaImage) {
+    const img = document.createElement('img');
+    img.setAttribute('alt', kind === 'nid' ? 'NID captcha' : 'BRN captcha');
+    img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
+    img.src = start.captchaImage;
+    box.appendChild(img);
+  } else {
+    const noCaptcha = document.createElement('div');
+    noCaptcha.textContent = "couldn't load captcha — tap Check again";
+    noCaptcha.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
+    box.appendChild(noCaptcha);
+  }
   const capInput = document.createElement('input');
   capInput.type = 'text';
   capInput.dataset[inputKey] = '1';
@@ -2642,7 +2664,6 @@ async function runIdentityCaptchaFlow(cfg) {
   submitBtn.addEventListener('click', () => {
     box[promiseProp] = submitAnswer(capInput.value);
   });
-  box.appendChild(img);
   box.appendChild(capInput);
   box.appendChild(submitBtn);
   cardEl.appendChild(box);
@@ -2964,11 +2985,23 @@ function setBrnNameNote(cardEl, brn, noteText) {
   if (noteText) { note.textContent = noteText; note.style.display = ''; }
   else { note.textContent = ''; note.style.display = 'none'; }
 }
-function applyBrnNameCheck(record, cardEl, brn, out) {
+function applyBrnNameCheck(record, cardEl, brn, out, opts) {
   if (!out || out.verdict !== 'correct') return;
   const key = String(brn || '').replace(/\s+/g, '');
   if (key && out.data) {
     brnPortalData.set(key, { name_bangla: out.data.name_bangla, father_bangla: out.data.father_bangla, mother_bangla: out.data.mother_bangla, name_english: out.data.name_english, father_english: out.data.father_english, mother_english: out.data.mother_english });
+    // (v4.9.125) Mid-stream (opts.storeOnly): store the portal
+    // record and stop. The names the extraction is still streaming
+    // in must win — no auto-apply, no blank fills onto a record
+    // that is about to be replaced by the end-of-stream render, and
+    // no clearing of hand corrections through setBrnNameField on a
+    // record that is not the final one. The verdict still shows at
+    // render; the note + pickers + blank fills repaint at landing
+    // against the final record (see repaintMidstreamVerdict).
+    if (opts && opts.storeOnly) {
+      if (typeof saveSessionState === 'function') saveSessionState();
+      return;
+    }
     // (v4.9.113) Fresh check: apply the portal spellings before the
     // note is computed, so an applied name shows no mismatch — only
     // a manual-AI pick still flags.
@@ -3211,7 +3244,7 @@ function solveBrnMathCaptcha(text) {
   if ((op === '/' || op === '\u00f7') && b !== 0 && a % b === 0) return String(a / b);
   return '';
 }
-async function checkSingleBrn(record, cardEl) {
+async function checkSingleBrn(record, cardEl, opts) {
   if (!record) return { verdict: 'unverifiable', reason: 'no record' };
   if (String(record.doc_type || '').toUpperCase().trim() !== 'BRN') {
     setBrnVerdict(cardEl, '', 'unverifiable', 'not a birth certificate');
@@ -3285,7 +3318,7 @@ async function checkSingleBrn(record, cardEl) {
     record: record, cardEl: cardEl, start: start, idValue: brn, dob: dob,
     validate: validateBrnCheck,
     setVerdict: setBrnVerdict,
-    onValidated: function (rec, card, id, out) { applyBrnNameCheck(rec, card, id, out); },
+    onValidated: function (rec, card, id, out) { applyBrnNameCheck(rec, card, id, out, opts); },
     solveAnswer: solveBrnMathCaptcha,
     placeholder: 'Answer or 2+2',
     inputTitle: 'Type the answer — or the question itself, like 2+2, and the panel counts it',
@@ -3320,7 +3353,9 @@ async function runBrnBatchCheck(data, findCard) {
     // (v4.9.103) Already verdicted — do not re-check (see the NID
     // batch; a manual Check BRN tap shows the stored verdict too,
     // v4.9.117).
-    if (brnCheckVerdicts.has(brn)) return null;
+    // (v4.9.125) Or a mid-stream check for this BRN is still
+    // running — same rule as the NID batch above.
+    if (brnCheckVerdicts.has(brn) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn))) return null;
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked (same as the NID batch).
     // (v4.9.116) The batch shares the manual tap's flow (see the NID
@@ -10929,6 +10964,170 @@ async function readStreamedText(res, onProgress) {
   }
 }
 
+// --- Mid-stream NID/BRN check (v4.9.125) ---
+// During the streaming photo extraction, a member's identity check
+// starts MID-STREAM — as soon as that member's ID number AND date of
+// birth have both arrived in the streamed text — before the full JSON
+// is parsed and before any fill. The check is verification only: the
+// form still fills once, after the full JSON is parsed (v4.9.124).
+// The head is never checked (same rule as the landing batches).
+// A value only counts when its closing quote has arrived, so a
+// half-arrived number never triggers.
+function scanStreamedMembers(text) {
+  const out = [];
+  if (typeof text !== 'string' || !text) return out;
+  const fm = text.indexOf('"family_members"');
+  if (fm === -1) return out;
+  const open = text.indexOf('[', fm);
+  if (open === -1) return out;
+  // Walk the array, string-aware, tracking brace depth. Each `{` at
+  // depth 1 opens a member object; its span runs to its matching `}`
+  // or to the end of the text while the object is still arriving.
+  // (The head object lives outside this array, so it is never
+  // scanned — the head's NID can never trigger a check.)
+  let depth = 0, inStr = false, esc = false, objStart = -1;
+  const spans = [];
+  for (let i = open + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth++;
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      if (depth === 0 && objStart !== -1) { spans.push([objStart, i + 1]); objStart = -1; }
+      continue;
+    }
+    if (ch === ']' && depth === 0) break;
+  }
+  if (objStart !== -1) spans.push([objStart, text.length]);
+  for (const [a, b] of spans) {
+    const span = text.slice(a, b);
+    const idM = span.match(/"nid_or_brn"\s*:\s*"([^"]*)"/) || span.match(/"nid"\s*:\s*"([^"]*)"/);
+    const dobM = span.match(/"dob"\s*:\s*"([^"]*)"/);
+    if (!idM || !dobM) continue;
+    const typeM = span.match(/"doc_type"\s*:\s*"([^"]*)"/);
+    const relM = span.match(/"relation"\s*:\s*"([^"]*)"/);
+    const relIdM = span.match(/"(?:relationship_id|relation_id)"\s*:\s*(\d+)/);
+    out.push({
+      id: idM[1], dob: dobM[1],
+      docType: typeM ? typeM[1] : '',
+      relation: relM ? relM[1] : '',
+      relationId: relIdM ? Number(relIdM[1]) : 0,
+    });
+  }
+  return out;
+}
+
+// One mid-stream candidate: validate the pair, route it to the NID
+// or BRN check, and start it — at most once per ID + DOB per
+// extraction run (the `started` set, cleared per run). Fire-and-
+// forget: the check runs headless (no card exists yet) and stores
+// its verdict in the same maps the landing batches use.
+async function startMidstreamCheck(cand, started) {
+  const id = toEnglishDigits(String(cand.id || '')).replace(/\s+/g, '');
+  const dobRaw = String(cand.dob || '').trim();
+  if (!id || !dobRaw) return false;
+  const dob = parseNidDob(dobRaw);
+  if (!dob) return false;
+  const docUp = String(cand.docType || '').toUpperCase().trim();
+  // A 17-digit number without a doc_type yet is ambiguous (BRN vs a
+  // converted 13-digit NID) — wait for the type to arrive.
+  if (id.length === 17 && !docUp) return false;
+  const kind = docUp === 'BRN' ? 'brn' : 'nid';
+  const chk = checkIdNumber(id, dobRaw, kind === 'brn' ? 'BRN' : 'NID');
+  if (!chk.ok || !chk.value) return false;
+  const value = chk.value;
+  const key = kind + '|' + value + '|' + dobRaw;
+  if (started.has(key)) return false;
+  if (kind === 'nid' && nidCheckVerdicts.has(value)) return false;
+  if (kind === 'brn' && brnCheckVerdicts.has(value)) return false;
+  // Same gating as the landing batches: setting off or a failed
+  // health probe means no start. The probe is memoised, so this is
+  // cheap after the first call.
+  const available = kind === 'nid' ? await nidCheckAvailable() : await brnCheckAvailable();
+  if (!available) return false;
+  // Re-check after the await: a duplicate trigger may have landed
+  // while the probe was in flight.
+  if (started.has(key)) return false;
+  if (kind === 'nid' && nidCheckVerdicts.has(value)) return false;
+  if (kind === 'brn' && brnCheckVerdicts.has(value)) return false;
+  started.add(key);
+  const record = { doc_type: kind === 'brn' ? 'BRN' : 'NID', nid_or_brn: value, dob: dobRaw };
+  if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.add(kind + '|' + value);
+  const done = () => {
+    if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.delete(kind + '|' + value);
+    try { repaintMidstreamVerdict(kind, value); } catch (_) { /* card may be gone */ }
+  };
+  try {
+    const p = kind === 'nid' ? checkSingleNid(record, null) : checkSingleBrn(record, null, { storeOnly: true });
+    void Promise.resolve(p).then(done, done);
+  } catch (_) {
+    done();
+  }
+  return true;
+}
+
+// Repaint a mid-stream verdict onto the rendered card: the check ran
+// headless (no card existed yet), so when it settles the card gets
+// the verdict span — and, for a correct BRN, the name note + pickers
+// and the blank portal fills, exactly as a manual tap on a stored
+// verdict does. Looks the member up in the landed record by ID.
+// No-op when the verdict has not landed yet or the card is gone.
+function repaintMidstreamVerdict(kind, value) {
+  const data = (typeof state !== 'undefined') ? state.lastExtracted : null;
+  if (!data || !Array.isArray(data.family_members)) return;
+  const idx = data.family_members.findIndex((m) => {
+    if (!m) return false;
+    const v = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
+    return v && v === value;
+  });
+  if (idx < 0) return;
+  const rec = data.family_members[idx];
+  const cardEl = (typeof findNidCardForRecord === 'function') ? findNidCardForRecord(rec, false, idx) : null;
+  if (!cardEl) return;
+  if (kind === 'nid') {
+    const stored = nidCheckVerdicts.get(value);
+    if (stored) setNidVerdict(cardEl, value, stored.verdict, stored.reason);
+    return;
+  }
+  const stored = brnCheckVerdicts.get(value);
+  if (!stored) return;
+  setBrnVerdict(cardEl, value, stored.verdict, stored.reason);
+  if (stored.verdict !== 'correct') return;
+  const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(value) : null;
+  if (!portal) return;
+  setBrnNameNote(cardEl, value, brnNameNoteText(compareBrnNames(rec, portal)));
+  if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, value, rec);
+  let filled = false;
+  if (!String(rec.name_en || '').trim() && String(portal.name_english || '').trim()) {
+    setBrnNameField(cardEl, rec, 'name_en', brnNameKey(portal.name_english));
+    filled = true;
+  }
+  if (!String(rec.name_bn || '').trim() && String(portal.name_bangla || '').trim()) {
+    setBrnNameField(cardEl, rec, 'name_bn', brnNameKey(portal.name_bangla));
+    filled = true;
+  }
+  if (!String(rec.father_name_bn || '').trim() && String(portal.father_bangla || '').trim()) {
+    setBrnNameField(cardEl, rec, 'father_name_bn', brnNameKey(portal.father_bangla));
+    filled = true;
+  }
+  if (!String(rec.mother_name_bn || '').trim() && String(portal.mother_bangla || '').trim()) {
+    setBrnNameField(cardEl, rec, 'mother_name_bn', brnNameKey(portal.mother_bangla));
+    filled = true;
+  }
+  if (filled && typeof saveSessionState === 'function') saveSessionState();
+}
+// --- end mid-stream NID/BRN check (v4.9.125) ---
+
 async function runExtraction() {
   if (!state.head.length) {
     setStatus('Please upload at least the Head/Husband ID in Step 1.', 'err');
@@ -11007,8 +11206,19 @@ async function runExtraction() {
     // only once, below, after the full JSON is parsed. On the old /
     // teal gateway the whole answer arrives in one chunk, so this
     // jumps 0 -> complete — that is the gateway, not the panel.
+    // (v4.9.125) Mid-stream NID/BRN check: as soon as a member's
+    // ID + DOB have both arrived, that member's check starts — the
+    // set is cleared per extraction run, so a re-extract checks
+    // again only members with no stored verdict.
+    const midstreamStarted = new Set();
     const onStreamProgress = (received) => {
       setStatus(`Extracting with ${model}... receiving answer — ${received.length} chars`, 'loading');
+      for (const cand of scanStreamedMembers(received)) {
+        // The head row, if the AI ever puts it in family_members,
+        // is never checked (same rule as the landing batches).
+        if (String(cand.relation || '') === 'Head/Self' || cand.relationId === 260) continue;
+        void startMidstreamCheck(cand, midstreamStarted);
+      }
     };
 
     if (provider === 'custom_fast') {
@@ -11145,6 +11355,16 @@ async function runExtraction() {
     landed = true;
 
     renderExtractedCards(normalized);
+    // (v4.9.125) Mid-stream verdicts that already landed: repaint
+    // them onto the cards that have just rendered (the checks ran
+    // headless — no card existed yet). Verdicts still in flight
+    // repaint when they settle (see startMidstreamCheck), and the
+    // landing batches below skip both verdicted and in-flight
+    // members, so nobody is checked twice.
+    for (const startedKey of midstreamStarted) {
+      const parts = String(startedKey).split('|');
+      if (parts.length >= 2) repaintMidstreamVerdict(parts[0], parts[1]);
+    }
     // (v4.9.98, v4.9.100) NID/BRN check, once per extraction landing:
     // every member with an NID + DOB is checked against the NID
     // portal and every member with a BRN + DOB against the BDRIS
