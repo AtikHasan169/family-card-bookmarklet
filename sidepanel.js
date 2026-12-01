@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.122-live';
+const CURRENT_VERSION_TAG = 'v4.9.124-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -5159,6 +5159,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     otherOpt.textContent = 'অন্যরকম (আলাদা করে বাছুন)';
     sel.appendChild(otherOpt);
     sel.value = targetObj.home_combo !== undefined && targetObj.home_combo !== null && String(targetObj.home_combo).trim() !== '' ? String(targetObj.home_combo) : '';
+    // (v4.9.123) An empty combo shows red on render, like every other
+    // empty field — the check used to run only in the change handler,
+    // so a blank House type sat unnoticed on a fresh form.
+    toggleWarning(sel);
     // Pulled-value warning: the draft's own floor/wall/roof, shown
     // when they differ from the picked combo — Auto-Fill never
     // overwrites a filled answer, so the draft's values stay.
@@ -10796,6 +10800,135 @@ function getNextApiKey() {
   return key;
 }
 
+// (v4.9.124) Streaming extraction: the custom gateways answer
+// /api/generate (+ /api/generate/fast) with SSE when stream:true —
+// the answer arrives piece by piece and the status line shows it
+// arriving, but NOTHING is filled until the whole JSON is in and
+// parsed ("Dont give us to fill in before getting full json").
+// Shapes per SSE_SHAPES.md (probe 2026-12-02; no live streamed bytes
+// could be observed — all three gateways 401 without the stored
+// Bearer, so shapes come from each gateway's own server source and
+// shipped frontend parser): NEW gateway OpenAI chunks
+// (choices[].delta.content, appended); OLD/TEAL the whole answer in
+// ONE delta chunk + an empty finish_reason:"stop" chunk + [DONE]
+// (progress jumps 0 -> complete there — honest, no invented
+// increments); Gemini candidates parts (appended, with a cumulative
+// re-send guard); content[] text blocks; delta.text. event:/id:/
+// retry: lines are ignored; unparseable data lines are skipped;
+// the stream ends on [DONE] or on connection close. Returns the
+// full text, or null when this response is not a usable SSE stream
+// — the caller then re-sends once with stream:false and reads the
+// old JSON way, so extraction still works against a gateway that
+// does not stream. An abort rethrows so Stop / the 120 s timeout
+// still stop everything.
+async function readStreamedText(res, onProgress) {
+  const ct = (res.headers && typeof res.headers.get === 'function')
+    ? String(res.headers.get('content-type') || '') : '';
+  if (ct.toLowerCase().indexOf('text/event-stream') === -1) return null;
+  if (!res.body || typeof res.body.getReader !== 'function') return null;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let text = '';
+  let lastProgressAt = 0;
+  const report = () => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (now - lastProgressAt < 120) return;
+    lastProgressAt = now;
+    onProgress(text);
+  };
+  // One candidates payload carries the full text (at most once per
+  // stream). Append it — unless it is a cumulative re-send of what
+  // already arrived (starts with the accumulated text: replace) or
+  // a prefix of it (already have it: skip) — so the text is never
+  // doubled.
+  const appendCandidates = (parts) => {
+    const joined = parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('');
+    if (!joined) return;
+    if (text && joined.indexOf(text) === 0) { text = joined; return; }
+    if (text && text.indexOf(joined) === 0) return;
+    text += joined;
+    report();
+  };
+  const applyData = (data) => {
+    if (!data || data === '[DONE]') return data === '[DONE]' ? 'done' : 'more';
+    let obj = null;
+    try { obj = JSON.parse(data); } catch (_) { return 'more'; }
+    if (!obj || typeof obj !== 'object') return 'more';
+    if (typeof obj.error === 'string' && obj.error) return 'failed';
+    if (obj.done === true && typeof obj.text === 'string') { text = obj.text; return 'done'; }
+    if (typeof obj.delta === 'string') {
+      if (obj.delta) { text = obj.reset ? obj.delta : text + obj.delta; report(); }
+      return 'more';
+    }
+    if (Array.isArray(obj.choices)) {
+      for (const choice of obj.choices) {
+        const delta = choice && choice.delta;
+        if (delta && typeof delta.content === 'string' && delta.content) { text += delta.content; report(); }
+      }
+      return 'more';
+    }
+    if (obj.delta && typeof obj.delta.text === 'string' && obj.delta.text) { text += obj.delta.text; report(); return 'more'; }
+    if (obj.candidates && Array.isArray(obj.candidates)) {
+      for (const cand of obj.candidates) {
+        const content = cand && cand.content;
+        if (content && Array.isArray(content.parts)) {
+          appendCandidates(content.parts.filter((p) => !(p && p.thought)));
+        }
+      }
+      return 'more';
+    }
+    if (Array.isArray(obj.content)) {
+      for (const block of obj.content) {
+        if (block && block.type === 'text' && typeof block.text === 'string' && block.text) { text += block.text; report(); }
+      }
+      return 'more';
+    }
+    if (typeof obj.text === 'string' && obj.text) { text += obj.text; report(); return 'more'; }
+    if (typeof obj.response === 'string' && obj.response) { text += obj.response; report(); return 'more'; }
+    return 'more';
+  };
+  const applyEventBlock = (block) => {
+    const lines = block.split('\n');
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\r$/, '');
+      if (!line || line[0] === ':' || line.indexOf('data:') !== 0) continue;
+      const outcome = applyData(line.slice(5).trim());
+      if (outcome === 'done' || outcome === 'failed') return outcome;
+    }
+    return 'more';
+  };
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      if (step.value) buf += decoder.decode(step.value, { stream: true });
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) !== -1) {
+        const block = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        const outcome = applyEventBlock(block);
+        if (outcome === 'done') {
+          try { await reader.cancel(); } catch (_) { /* already ended */ }
+          return text;
+        }
+        if (outcome === 'failed') return null;
+      }
+    }
+    buf += decoder.decode();
+    if (buf.trim()) {
+      const outcome = applyEventBlock(buf);
+      if (outcome === 'done') return text;
+      if (outcome === 'failed') return null;
+    }
+    return text.trim() ? text : null;
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    return null;
+  }
+}
+
 async function runExtraction() {
   if (!state.head.length) {
     setStatus('Please upload at least the Head/Husband ID in Step 1.', 'err');
@@ -10869,61 +11002,108 @@ async function runExtraction() {
     let systemPrompt = buildPrompt();
     systemPrompt = systemPrompt.replace('IMAGE TRACKING RULE:', 'IMAGE TAG MAPPING:\nThe uploaded images are provided in the following order:\n' + imageTagsArray.join(', ') + '\n\nIMAGE TRACKING RULE:');
 
+    // (v4.9.124) Live feel while the answer streams in: the status
+    // line grows with what has arrived so far. The form still fills
+    // only once, below, after the full JSON is parsed. On the old /
+    // teal gateway the whole answer arrives in one chunk, so this
+    // jumps 0 -> complete — that is the gateway, not the panel.
+    const onStreamProgress = (received) => {
+      setStatus(`Extracting with ${model}... receiving answer — ${received.length} chars`, 'loading');
+    };
+
     if (provider === 'custom_fast') {
       const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app').replace(/\/$/, '');
       const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
       const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
 
-      const formData = new FormData();
-      formData.append('model', model);
-      formData.append('thinking_mode', thinkingMode);
-      formData.append('json_mode', 'false');
-      formData.append('prompt', systemPrompt);
+      // (v4.9.124) Stream first (json_mode + temporary + stream),
+      // fall back to one plain request when the endpoint does not
+      // stream or the stream breaks — the fill below still runs
+      // once, on the full text only.
+      const sendFast = async (stream) => {
+        const formData = new FormData();
+        formData.append('model', model);
+        formData.append('thinking_mode', thinkingMode);
+        formData.append('json_mode', 'true');
+        formData.append('temporary', 'true');
+        formData.append('stream', stream ? 'true' : 'false');
+        formData.append('prompt', systemPrompt);
 
-      for (let i = 0; i < allImagesBase64.length; i++) {
-        const blob = await fetch(`data:image/jpeg;base64,${allImagesBase64[i]}`).then(r => r.blob());
-        formData.append('files', blob, `image_${i}.jpg`);
+        for (let i = 0; i < allImagesBase64.length; i++) {
+          const blob = await fetch(`data:image/jpeg;base64,${allImagesBase64[i]}`).then(r => r.blob());
+          formData.append('files', blob, `image_${i}.jpg`);
+        }
+
+        const headers = {};
+        if (customBearer) headers['Authorization'] = `Bearer ${customBearer}`;
+
+        const res = await fetch(`${baseUrl}/api/generate/fast`, {
+          method: 'POST',
+          headers: headers,
+          body: formData,
+          signal: extractionController.signal
+        });
+
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload?.error?.message || payload?.error || payload?.detail || `HTTP ${res.status}`);
+        }
+        return res;
+      };
+
+      const streamedText = await readStreamedText(await sendFast(true), onStreamProgress);
+      if (streamedText !== null) {
+        text = streamedText;
+      } else {
+        const plainRes = await sendFast(false);
+        const payload = await plainRes.json().catch(() => ({}));
+        text = payload?.text || payload?.response || '';
       }
-
-      const headers = {};
-      if (customBearer) headers['Authorization'] = `Bearer ${customBearer}`;
-
-      const res = await fetch(`${baseUrl}/api/generate/fast`, {
-        method: 'POST',
-        headers: headers,
-        body: formData,
-        signal: extractionController.signal
-      });
-
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(payload?.error?.message || payload?.error || `HTTP ${res.status}`);
-      text = payload?.text || payload?.response || '';
 
     } else if (provider === 'custom') {
       const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app').replace(/\/$/, '');
       const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
       const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
 
-      const res = await fetch(`${baseUrl}/api/generate`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${customBearer}`
-        },
-        body: JSON.stringify({
-          model: model,
-          thinking: thinkingMode !== 'off',
-          thinking_mode: thinkingMode,
-          json_mode: false,
-          prompt: systemPrompt,
-          images: allImagesBase64.map(img => `data:image/jpeg;base64,${img}`)
-        }),
-        signal: extractionController.signal
-      });
+      // (v4.9.124) Stream first (json_mode + temporary + stream),
+      // fall back to one plain request when the endpoint does not
+      // stream or the stream breaks — the fill below still runs
+      // once, on the full text only.
+      const sendCustom = async (stream) => {
+        const res = await fetch(`${baseUrl}/api/generate`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${customBearer}`
+          },
+          body: JSON.stringify({
+            model: model,
+            thinking: thinkingMode !== 'off',
+            thinking_mode: thinkingMode,
+            json_mode: true,
+            temporary: true,
+            stream: stream,
+            prompt: systemPrompt,
+            images: allImagesBase64.map(img => `data:image/jpeg;base64,${img}`)
+          }),
+          signal: extractionController.signal
+        });
 
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(payload?.error?.message || payload?.error || `HTTP ${res.status}`);
-      text = payload?.text || payload?.response || '';
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload?.error?.message || payload?.error || payload?.detail || `HTTP ${res.status}`);
+        }
+        return res;
+      };
+
+      const streamedText = await readStreamedText(await sendCustom(true), onStreamProgress);
+      if (streamedText !== null) {
+        text = streamedText;
+      } else {
+        const plainRes = await sendCustom(false);
+        const payload = await plainRes.json().catch(() => ({}));
+        text = payload?.text || payload?.response || '';
+      }
 
     } else {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
