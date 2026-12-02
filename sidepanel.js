@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.129-live';
+const CURRENT_VERSION_TAG = 'v4.9.130-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1366,12 +1366,12 @@ function initApp() {
     fetchCustomApiModels();
   });
   // (v4.9.112) NID/BRN check proxy address: typing a new address
-  // re-points every check URL at once (the health memos are cleared
-  // so the next probe hits the new host instead of the old answer).
+  // re-points every check URL at once. NID availability has no memo
+  // or probe (v4.9.130); the BRN health memo is cleared so its next
+  // probe hits the new host instead of the old answer.
   if ($('checkProxyInput')) $('checkProxyInput').addEventListener('input', e => {
     checkProxyBase = (e.target.value || '').trim();
     try { localStorage.setItem('fc_pro_check_proxy', checkProxyBase); } catch (_) {}
-    nidCheckAvailablePromise = null;
     brnCheckAvailablePromise = null;
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
   });
@@ -1573,7 +1573,6 @@ function initApp() {
   if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
     nidCheckEnabled = !nidCheckEnabled;
     try { localStorage.setItem('fc_pro_nid_check', nidCheckEnabled ? '1' : '0'); } catch (_) {}
-    nidCheckAvailablePromise = null;
     brnCheckAvailablePromise = null;
     paintNidCheckBtn();
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
@@ -1583,11 +1582,11 @@ function initApp() {
   });
 
   // Universal Check (v4.9.121): one button that checks ALL
-  // members' NIDs and BRNs at once. Same gating as the per-member
-  // Check buttons: visible only when the check setting is on and
-  // the configured proxy answers a health probe — either probe is
-  // enough, since each batch no-ops on its own when its probe
-  // failed. Hidden otherwise. The click bumps the landing (same
+  // members' NIDs and BRNs at once. Visible when the check setting
+  // is on and either check is available: NID needs no health probe
+  // (v4.9.130 e-Passport transport), while BRN still uses its health
+  // probe; each batch no-ops on its own when unavailable. Hidden
+  // otherwise. The click bumps the landing (same
   // as an extraction landing) so the batches' once-per-landing
   // guard passes, runs both batches, and stays disabled until
   // both settle. Progress/summary comes from the shared
@@ -2127,26 +2126,27 @@ function inferDocType(idStr, explicitType) {
   return 'NID';
 }
 
-// NID check (v4.9.98): validate a member's NID + DOB against the real
-// NID portal through a proxy. Empty proxy address = the same-origin
-// proxy (/__nid__/, the dummy); a set address = that host's /api/nid/*
-// endpoints (the teal deployment), so the check works on the live site
-// too. No token is involved: the proxy holds the NID-site session
-// server-side, the panel only passes the NID, DOB and a captcha answer.
-// (v4.9.116) Start returns the session + captcha image at once — the
-// OCR read is a separate /guess call, fired in parallel, so the panel
-// shows the captcha immediately and a slow AI never blocks a manual
-// answer (runIdentityCaptchaFlow below: guess auto-submits only while
-// the input is empty; a typed answer always wins; first validate wins).
-// Verdicts live in the module-level nidCheckVerdicts Map keyed by
-// cleaned NID, so they survive card re-renders; a stored verdict is
-// re-shown when a card is rebuilt. Block ends at the end marker below
-// (tests extract this whole block by marker).
+// NID check (v4.9.98)
+// Transport changed in v4.9.130: validate a member's NID + DOB
+// through the no-captcha e-Passport endpoint on
+// the configured check proxy. Empty proxy address = the same-origin
+// path (/__nid__/epassport, the dummy — if the dummy does not serve
+// it, the result is unverifiable, never mismatch); a set address =
+// <base>/api/nid/epassport. The panel sends only { nid, dob } with
+// dob canonicalised to YYYY-MM-DD; returned names are not stored or
+// applied (transport/verdict only). The server serializes e-Passport
+// checks, so the panel also runs NID checks one at a time through a
+// global queue (manual, batch, mid-stream and Universal Check share
+// it) while BRN remains parallel. Verdicts live in the module-level
+// nidCheckVerdicts Map keyed by cleaned NID, so they survive card
+// re-renders; a stored verdict is re-shown when a card is rebuilt.
+// Block ends at the end marker below (tests extract this whole block
+// by marker).
 // (v4.9.112) Proxy address for the NID/BRN check, remembered on the
 // device (localStorage fc_pro_check_proxy), set in the Settings drawer.
 // One helper builds every check URL so no call site keeps a hardcoded
 // path: empty base = relative /__nid__/ + /__brn__/ (dummy), set base
-// = <base>/api/nid/* + <base>/api/brn/* (teal), trailing slash stripped.
+// = <base>/api/nid/* + <base>/api/brn/*, trailing slash stripped.
 let checkProxyBase = '';
 try { checkProxyBase = (localStorage.getItem('fc_pro_check_proxy') || '').trim(); } catch (_) {}
 function checkProxyUrl(kind, action) {
@@ -2161,34 +2161,25 @@ const nidCheckVerdicts = new Map();
 // (see startMidstreamCheck); a settled check's verdict is in the
 // maps above, which the batches already skip.
 const midstreamCheckInFlight = new Set();
-let nidCheckAvailablePromise = null;
+// (v4.9.130) NID availability is the toggle alone: the e-Passport
+// POST itself reports not_configured / unauthorized / upstream as
+// unverifiable, so there is no old captcha health probe to gate the
+// button, batch, mid-stream check or Universal Check. Setting off =
+// no button and no auto-check. The typeof-guard keeps this block
+// runnable standalone (tests extract it by marker, without the
+// toggle's let declaration).
 function nidCheckAvailable() {
-  // (v4.9.99) Setting off = no probe at all: no fetch, no button,
-  // no auto-check. The memo is only set by a real probe. The
-  // typeof-guard keeps this block runnable standalone (tests extract
-  // it by marker, without the toggle's let declaration).
-  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return Promise.resolve(false);
-  if (!nidCheckAvailablePromise) {
-    nidCheckAvailablePromise = (async () => {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 3000);
-        let res = null;
-        try {
-          res = await fetch(checkProxyUrl('nid', 'health'), { cache: 'no-store', signal: ctrl.signal });
-        } finally {
-          clearTimeout(timer);
-        }
-        if (!res || !res.ok) return false;
-        const body = await res.json().catch(() => null);
-        return !!(body && body.ok === true);
-      } catch (_) {
-        return false;
-      }
-    })();
-  }
-  return nidCheckAvailablePromise;
+  return Promise.resolve(!(typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled));
 }
+// (v4.9.130) Global NID queue: the e-Passport server serializes
+// checks in-process, so the panel sends one NID POST at a time no
+// matter which surface started it. The per-request timeout starts
+// inside nidCheckPost when the fetch actually begins, so time spent
+// waiting in this queue never counts against a queued member.
+// nidCheckInFlight also joins overlapping checks for the same NID
+// instead of sending a duplicate.
+let nidCheckQueue = Promise.resolve();
+const nidCheckInFlight = new Map();
 function parseNidDob(rawDob) {
   const clean = toEnglishDigits(String(rawDob || '')).replace(/\[.*?\]/g, '').trim();
   if (!clean) return null;
@@ -2205,23 +2196,38 @@ function parseNidDob(rawDob) {
 }
 function classifyNidCheckResult(input) {
   const inp = input || {};
-  const result = inp.result || null;
-  const errText = String(inp.error || (result && (result.error || result.message)) || '');
-  if (result && result.status === 'SUCCESS') return { verdict: 'correct', reason: '' };
-  if (/captcha/i.test(errText)) return { verdict: 'unverifiable', reason: 'captcha misread — try again' };
-  if (inp.httpOk === false) return { verdict: 'unverifiable', reason: 'network error' };
-  const code = String(inp.error || '').toLowerCase();
-  if (code === 'bad_session' || code === 'nid_unreachable' || code.indexOf('nid_unreachable') !== -1) return { verdict: 'unverifiable', reason: 'NID site unreachable' };
-  if (result && (result.status || result.error || result.message)) return { verdict: 'mismatch', reason: 'NID/DOB do not match' };
-  if (errText) return { verdict: 'mismatch', reason: errText };
-  return { verdict: 'unverifiable', reason: 'no result from NID site' };
+  if (inp.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
+  const payload = inp.payload;
+  const status = Number(inp.status || 0);
+  if (status === 200) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { verdict: 'unverifiable', reason: 'invalid response from e-Passport check' };
+    }
+    const result = payload.result;
+    const resultStatus = result && typeof result === 'object' && !Array.isArray(result) && typeof result.status === 'string'
+      ? result.status.trim().toUpperCase() : '';
+    if (resultStatus === 'PASSED' && payload.ok === true) return { verdict: 'correct', reason: '' };
+    if (resultStatus && resultStatus !== 'PASSED' && payload.ok === false) {
+      return { verdict: 'mismatch', reason: 'NID/DOB do not match' };
+    }
+    return { verdict: 'unverifiable', reason: 'invalid response from e-Passport check' };
+  }
+  const code = payload && typeof payload === 'object' ? String(payload.code || '').toLowerCase() : '';
+  if (code === 'not_configured') return { verdict: 'unverifiable', reason: 'e-Passport check not configured' };
+  if (status === 401 || code === 'unauthorized') return { verdict: 'unverifiable', reason: 'e-Passport check unauthorized' };
+  if (status === 400) return { verdict: 'unverifiable', reason: 'invalid NID/DOB request' };
+  if (status === 404) return { verdict: 'unverifiable', reason: 'e-Passport check unavailable' };
+  if (status === 502 || code === 'upstream_error') return { verdict: 'unverifiable', reason: 'e-Passport service unreachable' };
+  if (!status) return { verdict: 'unverifiable', reason: 'network error' };
+  return { verdict: 'unverifiable', reason: 'e-Passport check unavailable' };
 }
 // (v4.9.105) A check must ALWAYS answer: the panel used to wait on
-// the proxy with no timeout at all, so a stalled upstream (NID home
-// 30s + captcha 30s + OCR 90s, or a stalled mobile connection that
-// never settles) left the card on "Checking…" for minutes with no
+// the proxy with no timeout at all, so a stalled upstream or mobile
+// connection left the card on "Checking…" for minutes with no
 // verdict. 60s covers a slow-but-working network with margin; past
 // it the check lands "timed out — try again" and the user can retry.
+// For NID this timer starts only when the queued e-Passport POST
+// actually begins (v4.9.130).
 let NID_CHECK_TIMEOUT_MS = 60000;
 async function nidCheckPost(url, body) {
   const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -2245,34 +2251,26 @@ async function nidCheckPost(url, body) {
     if (timer) clearTimeout(timer);
   }
 }
-async function startNidCheck(nid, dob) {
-  const r = await nidCheckPost(checkProxyUrl('nid', 'start'));
-  if (r.timedOut) return { ok: false, reason: 'check timed out — try again' };
-  if (!r.httpOk || !r.payload || r.payload.ok !== true) {
-    const code = r.payload && r.payload.code;
-    if (code === 'nid_unreachable') return { ok: false, reason: 'NID site unreachable' };
-    return { ok: false, reason: (r.payload && r.payload.error) || (r.httpOk ? 'could not start NID check' : 'network error') };
-  }
-  return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '' };
+function formatNidDobForEpassport(dob) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return dob.year + '-' + pad(dob.month) + '-' + pad(dob.day);
 }
-async function guessIdentityCaptcha(kind, sessionId) {
-  // (v4.9.116) The OCR read is its own call — start returns the
-  // image at once, and the panel fires this in parallel so a slow
-  // AI never blocks a manual answer. Never rejects: a failed guess
-  // is { guess: '', ocrError } and the panel says why.
-  const r = await nidCheckPost(checkProxyUrl(kind, 'guess'), { session_id: sessionId });
+async function checkNidViaEpassport(nid, dob) {
+  const r = await nidCheckPost(checkProxyUrl('nid', 'epassport'), {
+    nid,
+    dob: formatNidDobForEpassport(dob),
+  });
+  return classifyNidCheckResult(r);
+}
+async function guessBrnCaptcha(sessionId) {
+  // BRN only (v4.9.130): the OCR read is its own call — start
+  // returns the image at once, and the panel fires this in parallel
+  // so a slow AI never blocks a manual answer. Never rejects: a
+  // failed guess is { guess: '', ocrError } and the panel says why.
+  const r = await nidCheckPost(checkProxyUrl('brn', 'guess'), { session_id: sessionId });
   if (r.timedOut) return { guess: '', ocrError: 'timeout', question: '' };
   if (!r.httpOk || !r.payload || r.payload.ok !== true) return { guess: '', ocrError: 'failed', question: '' };
   return { guess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '', question: r.payload.captcha_question || '' };
-}
-async function validateNidCheck(sessionId, nid, dob, captcha) {
-  const r = await nidCheckPost(checkProxyUrl('nid', 'validate'), { session_id: sessionId, nid, day: dob.day, month: dob.month, year: dob.year, captcha });
-  if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
-  return classifyNidCheckResult({
-    httpOk: r.httpOk,
-    result: r.payload && r.payload.result,
-    error: (r.payload && (r.payload.error || r.payload.code)) || (!r.httpOk ? 'HTTP ' + (r.status || '') : ''),
-  });
 }
 function nidVerdictText(verdict, reason) {
   if (verdict === 'checking') return 'Checking…';
@@ -2334,35 +2332,44 @@ async function checkSingleNid(record, cardEl) {
   }
   const nid = chk.value;
   // (v4.9.117) Manual tap on a member with a stored verdict just
-  // shows that verdict — no new captcha, no fresh start call. The
-  // batch already skips verdicted members (v4.9.103); the manual tap
-  // forced a fresh check until now. A failed ('couldn't verify')
-  // verdict still re-checks: there is nothing good stored.
+  // shows that verdict — no fresh e-Passport call. The batch already
+  // skips verdicted members (v4.9.103); the manual tap forced a
+  // fresh check until now. A failed ('couldn't verify') verdict
+  // still re-checks: there is nothing good stored.
   const storedNid = nidCheckVerdicts.get(nid);
   if (storedNid && (storedNid.verdict === 'correct' || storedNid.verdict === 'mismatch' || storedNid.verdict === 'not_found')) {
     setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
     return { verdict: storedNid.verdict, reason: storedNid.reason };
   }
   setNidVerdict(cardEl, nid, 'checking', '');
-  const start = await startNidCheck(nid, dob);
-  if (!start.ok) {
-    setNidVerdict(cardEl, nid, 'unverifiable', start.reason);
-    return { verdict: 'unverifiable', reason: start.reason };
+  // Join an overlapping check for the same NID instead of sending a
+  // duplicate; this card still shows Checking… and paints the final
+  // verdict when the shared check settles.
+  const existing = nidCheckInFlight.get(nid);
+  if (existing) {
+    const joined = await existing;
+    setNidVerdict(cardEl, nid, joined.verdict, joined.reason);
+    return joined;
   }
-  // (v4.9.116) The captcha shows the moment start returns — the
-  // OCR guess is read in parallel and auto-submits only while the
-  // input is still empty; a typed answer always wins, and a manual
-  // Submit validates at once instead of waiting for the guess.
-  return runIdentityCaptchaFlow({
-    kind: 'nid',
-    record: record, cardEl: cardEl, start: start, idValue: nid, dob: dob,
-    validate: validateNidCheck,
-    setVerdict: setNidVerdict,
-    placeholder: 'Captcha',
-    hintText: 'Type the characters you see and tap Submit.',
-    hintNoToken: 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the characters you see and tap Submit.',
-    hintUnreadable: 'Couldn\'t read this captcha automatically — type the characters you see and tap Submit.',
+  const task = nidCheckQueue.then(async () => {
+    // Another surface may have stored a final verdict while this
+    // check waited (the in-flight map normally prevents that); never
+    // send a second POST for an already-decided NID.
+    const queuedStored = nidCheckVerdicts.get(nid);
+    if (queuedStored && (queuedStored.verdict === 'correct' || queuedStored.verdict === 'mismatch' || queuedStored.verdict === 'not_found')) {
+      return { verdict: queuedStored.verdict, reason: queuedStored.reason };
+    }
+    return checkNidViaEpassport(nid, dob);
   });
+  nidCheckInFlight.set(nid, task);
+  nidCheckQueue = task.catch(() => {});
+  try {
+    const out = await task;
+    setNidVerdict(cardEl, nid, out.verdict, out.reason);
+    return out;
+  } finally {
+    if (nidCheckInFlight.get(nid) === task) nidCheckInFlight.delete(nid);
+  }
 }
 async function runNidBatchCheck(data, findCard) {
   // (v4.9.99) Setting off = no auto-check; the landing is not even
@@ -2396,20 +2403,16 @@ async function runNidBatchCheck(data, findCard) {
     // check for a stored correct/mismatch/not_found.
     // (v4.9.125) Or a mid-stream check for this NID is still
     // running — it lands its verdict in the map when it settles,
-    // and the settle repaint puts it on the card; a second start
-    // here would be a second captcha for the same member.
+    // and the settle repaint puts it on the card; a second check
+    // here would duplicate the same member.
     if (nidCheckVerdicts.has(nid) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) return null;
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
-    // (v4.9.101) Show the card is being checked while the captcha is
-    // being read — before this the batch went straight from blank to
-    // the final verdict and nothing said a check was running.
-    // (v4.9.116) The batch shares the manual tap's flow: the card
-    // shows its own captcha as soon as its start returns, and the
-    // job resolves only when that card's validation completes (guess
-    // auto-submit or manual Submit) — so Promise.all waits for the
-    // user instead of failing the check as "unreadable". Callers are
-    // fire-and-forget, so nothing blocks; the status line keeps
-    // showing "Checking NIDs/BRNs… n of m done" while a box waits.
+    // (v4.9.101) Show the card is being checked while its check runs
+    // or waits in the global e-Passport queue (v4.9.130) — before
+    // this the batch went straight from blank to the final verdict
+    // and nothing said a check was running. Jobs are created together
+    // so every queued member shows Checking… at once, while the
+    // queue sends only one NID POST at a time.
     setNidVerdict(cardEl, nid, 'checking', '');
     started++;
     const out = await checkSingleNid(rec, cardEl);
@@ -2471,8 +2474,9 @@ function identityCheckTrackFinish(results, landing) {
 }
 // (v4.9.99) The Check NID button moved to the card header, beside
 // প্রধান করুন — the NID row keeps only the verdict span, so the row
-// stays clean. The span stays hidden until the setting is on and
-// the configured proxy answers health. (v4.9.114) The head has no
+// stays clean. The span stays hidden until the setting is on (NID
+// needs no health probe since v4.9.130; BRN still does).
+// (v4.9.114) The head has no
 // panel check: a stored verdict / name note from an older session is
 // never painted onto the head card (isHeadCard) — members only.
 function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
@@ -2528,8 +2532,9 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   });
   return wrap;
 }
-// (v4.9.116) One shared captcha flow for the NID and BRN checks
-// (the BRN block reuses it). The rule the user asked for: show the
+// (v4.9.116; BRN-only since v4.9.130) BRN captcha flow. NID checks
+// no longer enter this code at all — they use the no-captcha
+// e-Passport POST above. The rule the user asked for: show the BRN
 // captcha IMMEDIATELY, so a slow AI never blocks a manual answer —
 // and when he submits, it must actually submit, never hang silent.
 //   * The box (image + input + Submit) goes on the card the moment
@@ -2553,24 +2558,18 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
 //     { verdict: 'unverifiable', reason: 'superseded', superseded:
 //     true } without painting — a stale verdict never overwrites
 //     the newer run, and the old batch still resolves.
-// cfg: kind ('nid'|'brn'), record, cardEl, start { sessionId,
-// captchaImage }, idValue, dob, validate(sessionId, idValue, dob,
-// answer) -> { verdict, reason, ... }, setVerdict(cardEl, idValue,
-// verdict, reason), onValidated(record, cardEl, idValue, out)?,
-// solveAnswer(text)?, placeholder, inputTitle?, hintText,
-// hintNoToken, hintUnreadable. Returns a promise resolving to the
-// final verdict.
-async function runIdentityCaptchaFlow(cfg) {
-  const kind = cfg.kind;
+// cfg: record, cardEl, start { sessionId, captchaImage }, idValue,
+// dob, validate(sessionId, idValue, dob, answer) -> { verdict,
+// reason, ... }, setVerdict(cardEl, idValue, verdict, reason),
+// onValidated(record, cardEl, idValue, out)?, solveAnswer(text)?,
+// placeholder, inputTitle?, hintText, hintNoToken, hintUnreadable.
+// Returns a promise resolving to the final verdict.
+async function runBrnCaptchaFlow(cfg) {
   const record = cfg.record, cardEl = cfg.cardEl, start = cfg.start;
   const idValue = cfg.idValue, dob = cfg.dob;
   const setVerdict = cfg.setVerdict;
   const solve = cfg.solveAnswer || function (t) { return t; };
-  const boxSel = '[data-' + kind + '-captcha-box="1"]';
-  const inputKey = kind === 'nid' ? 'nidCaptchaInput' : 'brnCaptchaInput';
-  const submitKey = kind === 'nid' ? 'nidCaptchaSubmit' : 'brnCaptchaSubmit';
-  const guessKey = kind === 'nid' ? 'nidCaptchaGuess' : 'brnCaptchaGuess';
-  const promiseProp = kind === 'nid' ? '_nidValidatePromise' : '_brnValidatePromise';
+  const boxSel = '[data-brn-captcha-box="1"]';
 
   // Headless (no card — the batch's () => null findCard, or a
   // standalone run): guess, then validate with it. A failed guess
@@ -2578,7 +2577,7 @@ async function runIdentityCaptchaFlow(cfg) {
   // captcha box on, so the check must not die invisible; it is
   // deferred to a run WITH a card (see below).
   if (!cardEl || !cardEl.appendChild) {
-    const g = await guessIdentityCaptcha(kind, start.sessionId);
+    const g = await guessBrnCaptcha(start.sessionId);
     if (g.guess) {
       const out = await cfg.validate(start.sessionId, idValue, dob, g.guess);
       setVerdict(cardEl, idValue, out.verdict, out.reason);
@@ -2621,7 +2620,7 @@ async function runIdentityCaptchaFlow(cfg) {
     if (oldBox.remove) oldBox.remove();
   }
   const box = document.createElement('div');
-  box.dataset[kind === 'nid' ? 'nidCaptchaBox' : 'brnCaptchaBox'] = '1';
+  box.dataset.brnCaptchaBox = '1';
   box._flowState = state;
   box._flowFinish = finish;
   boxRef.el = box;
@@ -2633,10 +2632,10 @@ async function runIdentityCaptchaFlow(cfg) {
   // (v4.9.125) start returned ok but no captcha image: a src-less
   // <img> shows a broken-image cross, so do not create one — show a
   // short line instead. The input + Submit stay usable, and a retry
-  // (tap Check again) re-runs start. Shared by the NID and BRN flows.
+  // (tap Check again) re-runs start.
   if (start.captchaImage) {
     const img = document.createElement('img');
-    img.setAttribute('alt', kind === 'nid' ? 'NID captcha' : 'BRN captcha');
+    img.setAttribute('alt', 'BRN captcha');
     img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
     img.src = start.captchaImage;
     box.appendChild(img);
@@ -2648,13 +2647,13 @@ async function runIdentityCaptchaFlow(cfg) {
   }
   const capInput = document.createElement('input');
   capInput.type = 'text';
-  capInput.dataset[inputKey] = '1';
+  capInput.dataset.brnCaptchaInput = '1';
   capInput.placeholder = cfg.placeholder || 'Captcha';
   if (cfg.inputTitle) capInput.title = cfg.inputTitle;
   capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
   const submitBtn = document.createElement('button');
   submitBtn.type = 'button';
-  submitBtn.dataset[submitKey] = '1';
+  submitBtn.dataset.brnCaptchaSubmit = '1';
   submitBtn.textContent = 'Submit';
   submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
   async function submitAnswer(answer) {
@@ -2682,29 +2681,29 @@ async function runIdentityCaptchaFlow(cfg) {
     return out;
   }
   submitBtn.addEventListener('click', () => {
-    box[promiseProp] = submitAnswer(capInput.value);
+    box._brnValidatePromise = submitAnswer(capInput.value);
   });
   box.appendChild(capInput);
   box.appendChild(submitBtn);
   cardEl.appendChild(box);
   // The guess runs in parallel with the box already on the card.
-  guessIdentityCaptcha(kind, start.sessionId).then((g) => {
+  guessBrnCaptcha(start.sessionId).then((g) => {
     if (state.dead || state.settled || state.submitted) return;
     if (g.guess) {
       const typed = String(capInput.value || '').trim();
       if (!typed) {
-        box[promiseProp] = submitAnswer(g.guess);
+        box._brnValidatePromise = submitAnswer(g.guess);
       } else {
         // Typed already: offer the guess as a chip, never overwrite.
-        if (box.querySelector('[data-' + kind + '-captcha-guess="1"]')) return;
+        if (box.querySelector('[data-brn-captcha-guess="1"]')) return;
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.dataset[guessKey] = '1';
+        chip.dataset.brnCaptchaGuess = '1';
         chip.textContent = 'AI: ' + g.guess;
         chip.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:5px; cursor:pointer;';
         chip.addEventListener('click', () => {
           capInput.value = g.guess;
-          box[promiseProp] = submitAnswer(g.guess);
+          box._brnValidatePromise = submitAnswer(g.guess);
         });
         box.appendChild(chip);
       }
@@ -2716,25 +2715,26 @@ async function runIdentityCaptchaFlow(cfg) {
 }
 // --- end NID check (v4.9.98) ---
 
-// BRN check (v4.9.100): validate a member's BRN + DOB against the real
-// BDRIS birth register through a proxy (same helper as the NID check:
-// empty proxy address = same-origin /__brn__/, the dummy; a set address
-// = that host's /api/brn/* endpoints, the teal deployment, so the check
-// works on the live site too). Same shape as the NID check above: the
-// proxy holds the BDRIS session server-side; the panel only passes the
-// BRN, DOB and a captcha answer. Differences from the NID flow: the
-// BDRIS captcha is a GIF maths problem ("35 + 20 = ?") — the proxy
-// OCRs it on a separate /guess call and solves the maths, so
-// captcha_guess is the ANSWER (55), and the manual box asks for the
-// answer, not the question; BirthDate is sent as YYYY-MM-DD (the site
-// rejects DD/MM/YYYY). Same immediate-captcha flow as the NID check
-// (runIdentityCaptchaFlow, v4.9.116): the box shows the moment start
-// returns, the guess runs in parallel. Verdicts live in the
-// module-level brnCheckVerdicts Map keyed by cleaned BRN; the verdict
-// span is the same [data-nid-verdict] span the NID check uses (one
-// card is either NID or BRN). Reuses nidCheckPost, parseNidDob and
-// findNidCardForRecord from the NID block. Block ends at the end
-// marker below (tests extract this whole block by marker).
+// BRN check (v4.9.100): validate a member's BRN + DOB against the
+// real BDRIS birth register through a proxy (same proxy-address
+// helper as the NID check: empty proxy address = same-origin
+// /__brn__/, the dummy; a set address = that host's /api/brn/*
+// endpoints). Unlike NID (no-captcha e-Passport since v4.9.130),
+// BRN keeps its captcha flow: the proxy holds the BDRIS session
+// server-side; the panel only passes the BRN, DOB and a captcha
+// answer. The BDRIS captcha is a GIF maths problem ("35 + 20 = ?")
+// — the proxy OCRs it on a separate /guess call and solves the
+// maths, so captcha_guess is the ANSWER (55), and the manual box
+// asks for the answer, not the question; BirthDate is sent as
+// YYYY-MM-DD (the site rejects DD/MM/YYYY). Same immediate-captcha
+// flow as before (runBrnCaptchaFlow, v4.9.116): the box shows the
+// moment start returns, the guess runs in parallel. Verdicts live
+// in the module-level brnCheckVerdicts Map keyed by cleaned BRN;
+// the verdict span is the same [data-nid-verdict] span the NID check
+// uses (one card is either NID or BRN). Reuses nidCheckPost,
+// parseNidDob and findNidCardForRecord from the NID block. Block
+// ends at the end marker below (tests extract this whole block by
+// marker).
 const brnCheckVerdicts = new Map();
 let brnCheckAvailablePromise = null;
 function brnCheckAvailable() {
@@ -3254,8 +3254,8 @@ async function checkSingleBrn(record, cardEl, opts) {
   }
   const brn = chk.value;
   // (v4.9.117) Manual tap on a member with a stored verdict just
-  // shows that verdict — no new captcha, no fresh start call (same
-  // rule as the NID tap). A failed ('couldn't verify') verdict still
+  // shows that verdict — no new captcha, no fresh start call. A
+  // failed ('couldn't verify') verdict still
   // re-checks. A stored correct verdict re-paints the BRN name note
   // + pickers from the saved session data, exactly as a restored
   // card shows them.
@@ -3323,11 +3323,10 @@ async function checkSingleBrn(record, cardEl, opts) {
     setBrnVerdict(cardEl, brn, 'unverifiable', start.reason);
     return { verdict: 'unverifiable', reason: start.reason };
   }
-  // (v4.9.116) Same flow as the NID tap: the captcha shows the
-  // moment start returns, the guess is read in parallel, and a
-  // manual Submit validates at once (see runIdentityCaptchaFlow).
-  return runIdentityCaptchaFlow({
-    kind: 'brn',
+  // (v4.9.116) The BRN captcha shows the moment start returns, the
+  // guess is read in parallel, and a manual Submit validates at
+  // once (see runBrnCaptchaFlow).
+  return runBrnCaptchaFlow({
     record: record, cardEl: cardEl, start: start, idValue: brn, dob: dob,
     validate: validateBrnCheck,
     setVerdict: setBrnVerdict,
@@ -10351,8 +10350,9 @@ function renderExtractedCards(data) {
     // only. The head has no panel check at all (its NID is verified
     // by the site itself on the form), so no button is created for
     // the head card. Person cards only, never the household card; it
-    // only appears when the check setting is on and the configured
-    // proxy answers the matching health probe. The label follows the
+    // only appears when the check setting is on and the matching
+    // check is available (NID: toggle only since v4.9.130; BRN: its
+    // health probe). The label follows the
     // card's Doc Type (Check NID / Check BRN) and the click dispatches
     // on the Doc Type at click time, so a card flipped to BRN by
     // typing a 17-digit number still checks the right way.
@@ -10365,7 +10365,7 @@ function renderExtractedCards(data) {
       const paintCheckBtn = () => {
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
         nidBtn.textContent = isBrn ? 'Check BRN' : 'Check NID';
-        nidBtn.title = isBrn ? 'Check this BRN + DOB against the BDRIS birth register' : 'Check this NID + DOB against the NID portal';
+        nidBtn.title = isBrn ? 'Check this BRN + DOB against the BDRIS birth register' : 'Check this NID + DOB via e-Passport (no captcha)';
       };
       paintCheckBtn();
       nidBtn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent); display:none;';
@@ -11073,9 +11073,9 @@ async function startMidstreamCheck(cand, started) {
   if (started.has(key)) return false;
   if (kind === 'nid' && nidCheckVerdicts.has(value)) return false;
   if (kind === 'brn' && brnCheckVerdicts.has(value)) return false;
-  // Same gating as the landing batches: setting off or a failed
-  // health probe means no start. The probe is memoised, so this is
-  // cheap after the first call.
+  // Same gating as the landing batches: setting off means no start;
+  // BRN also needs its health probe (memoised), while NID needs no
+  // probe since the v4.9.130 e-Passport transport.
   const available = kind === 'nid' ? await nidCheckAvailable() : await brnCheckAvailable();
   if (!available) return false;
   // Re-check after the await: a duplicate trigger may have landed
