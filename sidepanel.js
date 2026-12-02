@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.125-live';
+const CURRENT_VERSION_TAG = 'v4.9.126-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2949,8 +2949,9 @@ function applyBrnPortalSpellings(record, cardEl, brn, portal) {
   // on the form while showing the portal one. The original AI
   // spelling is saved first (brnNameAi) so the dropdown can still
   // offer it as the manual alternative. Names with a live manual-AI
-  // pick are never re-applied. Runs only from applyBrnNameCheck —
-  // never on restore or on re-render.
+  // pick are never re-applied. Runs from applyBrnNameCheck and from
+  // repaintMidstreamVerdict (landing repaint of a mid-stream check)
+  // — never on restore or on re-render.
   const key = String(brn || '').replace(/\s+/g, '');
   if (!record || !portal || !key) return;
   const manual = brnNameManualAiValid(record, portal, key);
@@ -2996,8 +2997,9 @@ function applyBrnNameCheck(record, cardEl, brn, out, opts) {
     // that is about to be replaced by the end-of-stream render, and
     // no clearing of hand corrections through setBrnNameField on a
     // record that is not the final one. The verdict still shows at
-    // render; the note + pickers + blank fills repaint at landing
-    // against the final record (see repaintMidstreamVerdict).
+    // render; the portal spellings + note + pickers + blank fills
+    // repaint at landing against the final record (see
+    // repaintMidstreamVerdict).
     if (opts && opts.storeOnly) {
       if (typeof saveSessionState === 'function') saveSessionState();
       return;
@@ -11105,8 +11107,15 @@ function repaintMidstreamVerdict(kind, value) {
   if (stored.verdict !== 'correct') return;
   const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(value) : null;
   if (!portal) return;
-  setBrnNameNote(cardEl, value, brnNameNoteText(compareBrnNames(rec, portal)));
-  if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, value, rec);
+  // (v4.9.126) Portal priority, as on a fresh landing check: apply
+  // the portal spellings FIRST (it respects live manual-AI picks,
+  // saves the AI spelling first and records the picks), then the
+  // blank fills, then the note + pickers from the CORRECTED record —
+  // the same order as applyBrnNameCheck. Without this the card kept
+  // the AI spelling for every mid-stream member: the landing batch
+  // skips already-verdicted members, so applyBrnNameCheck never ran
+  // for them and the portal spelling never won.
+  if (typeof applyBrnPortalSpellings === 'function') applyBrnPortalSpellings(rec, cardEl, value, portal);
   let filled = false;
   if (!String(rec.name_en || '').trim() && String(portal.name_english || '').trim()) {
     setBrnNameField(cardEl, rec, 'name_en', brnNameKey(portal.name_english));
@@ -11125,6 +11134,8 @@ function repaintMidstreamVerdict(kind, value) {
     filled = true;
   }
   if (filled && typeof saveSessionState === 'function') saveSessionState();
+  setBrnNameNote(cardEl, value, brnNameNoteText(compareBrnNames(rec, portal)));
+  if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, value, rec);
 }
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
