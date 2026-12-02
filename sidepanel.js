@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.126-live';
+const CURRENT_VERSION_TAG = 'v4.9.129-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1700,20 +1700,27 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.brnNamePicked) && typeof brnNamePicked !== 'undefined') {
         try { brnNamePicked.clear(); for (const [k, v] of s.brnNamePicked) if (k) brnNamePicked.set(String(k), v); } catch (_) {}
       }
-      // (v4.9.113) Restore the saved AI spellings and the manual-AI
-      // picks with the portal picks, so a reopen re-offers the AI
-      // spelling and respects the manual pick without re-checking.
+      // (v4.9.113) Restore the saved AI spellings with the portal
+      // picks, so a reopen re-offers the AI spelling without
+      // re-checking. (v4.9.129) No manual-AI picks are restored any
+      // more — the portal is absolute, and a stale pick from an older
+      // session must never block a re-apply.
       if (Array.isArray(s.brnNameAi) && typeof brnNameAi !== 'undefined') {
         try { brnNameAi.clear(); for (const [k, v] of s.brnNameAi) if (k) brnNameAi.set(String(k), v); } catch (_) {}
-      }
-      if (Array.isArray(s.brnNameManualAi) && typeof brnNameManualAi !== 'undefined') {
-        try { brnNameManualAi.clear(); for (const [k, v] of s.brnNameManualAi) if (k) brnNameManualAi.set(String(k), v); } catch (_) {}
       }
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true);
         renderExtractedCards(state.lastExtracted);
         $('autofillBtn').disabled = false;
         setStatus('Restored previous session data automatically!', 'ok');
+        // (v4.9.129) The editable cards rebuild from lastExtracted
+        // (the raw AI JSON), so portal spellings applied before the
+        // reload are gone from the rebuilt records — re-apply them
+        // from the stored verdict + stored portal data, with no
+        // network check. Runs only after the cards exist; members
+        // without a stored 'correct' verdict or stored portal data
+        // are untouched (the batches below still check them).
+        if (typeof reapplyStoredBrnPortalSpellings === 'function') reapplyStoredBrnPortalSpellings();
         // (v4.9.103) The restored family was never checked in THIS
         // page — re-run the batches for the members who have no stored
         // verdict yet (the batches skip the ones already verdicted, so
@@ -2566,8 +2573,10 @@ async function runIdentityCaptchaFlow(cfg) {
   const promiseProp = kind === 'nid' ? '_nidValidatePromise' : '_brnValidatePromise';
 
   // Headless (no card — the batch's () => null findCard, or a
-  // standalone run): the old behaviour — guess, then validate with
-  // it, or land unverifiable with the reason.
+  // standalone run): guess, then validate with it. A failed guess
+  // does NOT land unverifiable here — there is no card to show the
+  // captcha box on, so the check must not die invisible; it is
+  // deferred to a run WITH a card (see below).
   if (!cardEl || !cardEl.appendChild) {
     const g = await guessIdentityCaptcha(kind, start.sessionId);
     if (g.guess) {
@@ -2577,8 +2586,19 @@ async function runIdentityCaptchaFlow(cfg) {
       return out;
     }
     const reason = g.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
-    setVerdict(cardEl, idValue, 'unverifiable', reason);
-    return { verdict: 'unverifiable', reason: reason };
+    // (v4.9.128) OCR guess failed on a headless (mid-stream) check:
+    // do NOT store an 'unverifiable' verdict — the captcha stage
+    // would end invisible and the stored verdict would make the
+    // landing batch skip the member too, so the card would keep the
+    // AI spelling with no box to answer. Leave the member
+    // un-verdicted (no setVerdict call: that is what stores it);
+    // the startMidstreamCheck done() clears the in-flight flag, and
+    // the landing batch then runs this member WITH the card — the
+    // captcha box appears and "Checking..." shows until the result.
+    // Edge case: if the guess fails AFTER the landing batch already
+    // ran, the member stays un-verdicted until a manual tap or the
+    // Universal Check button runs it — acceptable, no re-run here.
+    return { verdict: 'unverifiable', reason: reason, deferred: true };
   }
 
   const state = { submitted: false, settled: false, dead: false };
@@ -2846,11 +2866,6 @@ const brnNamePicked = new Map();
 // record (which now holds the portal spelling). BRN key → { who:
 // spelling }.
 const brnNameAi = new Map();
-// (v4.9.113) Names the user manually picked the AI spelling for —
-// a later re-check never re-applies these while the spellings
-// stand. BRN key → [{ who, card, portal }] with the spellings as
-// they were at pick time.
-const brnNameManualAi = new Map();
 const BRN_NAME_FIELDS = { 'নাম': 'name_bn', 'বাবার নাম': 'father_name_bn', 'মায়ের নাম': 'mother_name_bn', 'নাম (EN)': 'name_en', 'বাবার নাম (EN)': 'father_name_en', 'মায়ের নাম (EN)': 'mother_name_en' };
 const BRN_PORTAL_FIELDS = { 'নাম': 'name_bangla', 'বাবার নাম': 'father_bangla', 'মায়ের নাম': 'mother_bangla', 'নাম (EN)': 'name_english', 'বাবার নাম (EN)': 'father_english', 'মায়ের নাম (EN)': 'mother_english' };
 // (v4.9.113) All six names the check covers, in display order.
@@ -2904,18 +2919,6 @@ function compareBrnNames(record, portal) {
 function brnNameNoteText(mismatches) {
   return (mismatches || []).map((m) => m.who + ' মেলেনি — পোর্টালে ‘' + m.portal + '’').join('\n');
 }
-function brnNameManualAiValid(record, portal, key) {
-  // (v4.9.113) A manual-AI pick stands only while neither spelling
-  // has changed since the pick — a hand edit to the panel name, or
-  // a different portal spelling on a fresh check, ends it.
-  const list = (key && brnNameManualAi.get(key)) || [];
-  return list.filter((e) => {
-    const f = BRN_NAME_FIELDS[e.who]; const pf = BRN_PORTAL_FIELDS[e.who];
-    if (!f || !pf) return false;
-    const k = brnNameKeyFor(e.who);
-    return k(record ? record[f] : '') === k(e.card) && k(portal[pf]) === k(e.portal);
-  });
-}
 function setBrnNameField(cardEl, record, field, value) {
   // Write one name onto the card through its own input handler
   // (Banglish / gender refresh run as on a hand edit); the direct
@@ -2948,20 +2951,19 @@ function applyBrnPortalSpellings(record, cardEl, brn, portal) {
   // a display-only preselection would leave the wrong AI spelling
   // on the form while showing the portal one. The original AI
   // spelling is saved first (brnNameAi) so the dropdown can still
-  // offer it as the manual alternative. Names with a live manual-AI
-  // pick are never re-applied. Runs from applyBrnNameCheck and from
-  // repaintMidstreamVerdict (landing repaint of a mid-stream check)
-  // — never on restore or on re-render.
+  // offer it as the manual alternative. (v4.9.129) The portal is
+  // ABSOLUTE: every call applies the portal spelling to EVERY
+  // mismatched name — no saved choice ever blocks a re-apply. Runs
+  // from applyBrnNameCheck and from repaintMidstreamVerdict
+  // (landing repaint of a mid-stream check) — never on re-render.
   const key = String(brn || '').replace(/\s+/g, '');
   if (!record || !portal || !key) return;
-  const manual = brnNameManualAiValid(record, portal, key);
   const mismatches = compareBrnNames(record, portal);
   if (!mismatches.length) return;
   let ai = brnNameAi.get(key) || {};
   let picked = brnNamePicked.get(key) || [];
   let changed = false;
   for (const m of mismatches) {
-    if (manual.some((e) => e.who === m.who)) continue;
     const f = BRN_NAME_FIELDS[m.who];
     if (!f) continue;
     ai[m.who] = brnNameKey(record[f]);
@@ -3005,8 +3007,9 @@ function applyBrnNameCheck(record, cardEl, brn, out, opts) {
       return;
     }
     // (v4.9.113) Fresh check: apply the portal spellings before the
-    // note is computed, so an applied name shows no mismatch — only
-    // a manual-AI pick still flags.
+    // note is computed, so an applied name shows no mismatch.
+    // (v4.9.129) The portal is absolute — a name the dropdown had
+    // set back to the AI spelling is re-applied too.
     applyBrnPortalSpellings(record, cardEl, brn, out.data);
     // (v4.9.120) Blank own EN name: fill it from the portal's
     // English name as printed — the portal is the authority. Only
@@ -3047,10 +3050,10 @@ function applyBrnNameCheck(record, cardEl, brn, out, opts) {
 // and the AI one (saved before the overwrite, from brnNameAi).
 // Picking the AI spelling writes it back onto the card (through the
 // name input's own handler, so Banglish / gender refresh run as on
-// a hand edit), records a manual-AI pick, and brings that name's
-// note line back; a later re-check never re-applies a name with a
-// live manual-AI pick. Picking the portal spelling again re-applies
-// it and clears the manual pick. A match stays silent — no
+// a hand edit) and brings that name's note line back — but the pick
+// is NOT saved: (v4.9.129) the portal is absolute, so a later check
+// re-applies the portal spelling. Picking the portal spelling again
+// re-applies it and records the pick. A match stays silent — no
 // dropdown, no line — by the user's call. The green line marks a
 // name holding the portal spelling and shows BOTH spellings — the AI
 // spelling that was replaced, then the portal spelling now in use —
@@ -3062,7 +3065,7 @@ function clearElChildren(el) {
 }
 function clearBrnNamePickers(cardEl, brn) {
   const key = String(brn || '').replace(/\s+/g, '');
-  if (key) { brnPortalData.delete(key); brnNamePicked.delete(key); brnNameAi.delete(key); brnNameManualAi.delete(key); }
+  if (key) { brnPortalData.delete(key); brnNamePicked.delete(key); brnNameAi.delete(key); }
   if (cardEl && cardEl.querySelector) {
     // (v4.9.109) One picker row per name, under that name's own
     // field row — drop all six rows, not one grouped box.
@@ -3099,16 +3102,6 @@ function renderBrnNamePickers(rootEl, brn, record) {
     if (kept.length) brnNamePicked.set(key, kept); else brnNamePicked.delete(key);
     picked = kept;
   }
-  // (v4.9.113) Manual-AI picks: keep only the ones whose spellings
-  // have not changed since the pick — a hand edit to the panel name,
-  // or a different portal spelling on a fresh check, ends the pick
-  // (the next check may auto-apply again).
-  let manualAi = brnNameManualAiValid(record, portal, key);
-  const storedManual = brnNameManualAi.get(key) || [];
-  if (manualAi.length !== storedManual.length) {
-    if (manualAi.length) brnNameManualAi.set(key, manualAi); else brnNameManualAi.delete(key);
-    if (typeof saveSessionState === 'function') saveSessionState();
-  }
   const mismatches = compareBrnNames(record, portal);
   // One row per name, rebuilt from scratch (the rows are small; a
   // rebuild keeps the options in step with hand edits to the names).
@@ -3142,8 +3135,8 @@ function renderBrnNamePickers(rootEl, brn, record) {
     clearElChildren(slot);
     // (v4.9.113) The dropdown stays under the row whenever the name
     // was corrected — portal selected for a portal pick, AI selected
-    // for a manual-AI pick — so the other spelling stays one pick
-    // away. The AI option reads the SAVED AI spelling (brnNameAi)
+    // when the record holds the AI spelling — so the other spelling
+    // stays one pick away. The AI option reads the SAVED AI spelling (brnNameAi)
     // when the record already holds the portal spelling; on a live
     // mismatch the record itself still holds the AI spelling.
     const portalVal = m ? m.portal : brnNameKey(portal[BRN_PORTAL_FIELDS[who]]);
@@ -3178,16 +3171,15 @@ function renderBrnNamePickers(rootEl, brn, record) {
         // a manual pick never went through there).
         const prevVal = brnNameKey(record[field]);
         setBrnNameField(card, record, field, pickedVal);
-        // Track the pick: a portal pick records the correction (and
-        // clears any manual-AI pick); an AI pick records the manual
-        // choice (and clears the portal pick) so a later re-check
-        // never re-applies it while the spellings stand.
+        // Track the pick: a portal pick records the correction. An
+        // AI pick is NOT recorded anywhere — (v4.9.129) the portal
+        // is absolute, so no choice is saved and a later check
+        // re-applies the portal spelling; picking AI only clears
+        // the portal pick for this name, so the green line drops
+        // until the next check re-applies.
         const cur = brnNamePicked.get(key) || [];
-        const man = brnNameManualAi.get(key) || [];
         if (isPortal) {
           if (!cur.includes(who)) brnNamePicked.set(key, cur.concat([who]));
-          brnNameManualAi.set(key, man.filter((e) => e.who !== who));
-          if ((brnNameManualAi.get(key) || []).length === 0) brnNameManualAi.delete(key);
           // (v4.9.115) Keep the replaced spelling for the green line:
           // the first saved AI spelling is the original one — a later
           // manual pick must not overwrite it with an edited value.
@@ -3197,9 +3189,6 @@ function renderBrnNamePickers(rootEl, brn, record) {
           }
         } else {
           brnNamePicked.set(key, cur.filter((w) => w !== who));
-          const rest = man.filter((e) => e.who !== who);
-          rest.push({ who: who, card: pickedVal, portal: portalVal });
-          brnNameManualAi.set(key, rest);
         }
         if ((brnNamePicked.get(key) || []).length === 0) brnNamePicked.delete(key);
         if (typeof saveSessionState === 'function') saveSessionState();
@@ -3270,17 +3259,37 @@ async function checkSingleBrn(record, cardEl, opts) {
   // re-checks. A stored correct verdict re-paints the BRN name note
   // + pickers from the saved session data, exactly as a restored
   // card shows them.
+  // (v4.9.127) Two exceptions on the stored-'correct' tap. (1) The
+  // stored portal record HAS names: apply them first (same order as
+  // a fresh check and the landing repaint — apply, blank fills,
+  // note, pickers), so a member checked mid-stream under v4.9.125
+  // — whose repaint never applied — heals on the next tap instead
+  // of keeping the AI spelling forever. (2) The stored portal
+  // record has NO names at all (the broken-gateway shape: SUCCESS
+  // with one garbage field): the tap does NOT take the stored
+  // branch at all — it falls through to the fresh check below, so
+  // the tap actually re-checks against the fixed gateway and the
+  // portal spelling lands. The fresh check goes through the normal
+  // captcha flow, never a silent bypass. Stored 'mismatch' /
+  // 'not_found' repaint exactly as before.
   const storedBrn = brnCheckVerdicts.get(brn);
-  if (storedBrn && (storedBrn.verdict === 'correct' || storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found')) {
+  const storedPortal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null;
+  const storedPortalHasNames = !!storedPortal && ['name_bangla', 'name_english', 'father_bangla', 'mother_bangla'].some((f) => String(storedPortal[f] || '').trim());
+  const takeStoredBranch = storedBrn && (storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found' || (storedBrn.verdict === 'correct' && storedPortalHasNames));
+  if (takeStoredBranch) {
     setBrnVerdict(cardEl, brn, storedBrn.verdict, storedBrn.reason);
     if (storedBrn.verdict === 'correct') {
-      const storedNote = (typeof brnNameNotes !== 'undefined') ? brnNameNotes.get(brn) : null;
-      if (storedNote) setBrnNameNote(cardEl, brn, storedNote);
-      if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, brn, record);
+      // (v4.9.127) Portal priority on the tap, as on a fresh check:
+      // apply the portal spellings FIRST (v4.9.129: the portal is
+      // absolute — no saved choice blocks the apply; saves the AI
+      // spelling first), then the blank fills,
+      // then the note recomputed from the CORRECTED record — not
+      // the stale stored note, which still flags names the apply
+      // just fixed.
+      if (typeof applyBrnPortalSpellings === 'function') applyBrnPortalSpellings(record, cardEl, brn, storedPortal);
       // (v4.9.120) Same blank-EN fill as a fresh check, from the
       // stored portal record — a member verified before this version
       // gets the fill on the next tap, with no new captcha.
-      const storedPortal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null;
       if (storedPortal && !String(record.name_en || '').trim() && String(storedPortal.name_english || '').trim()) {
         setBrnNameField(cardEl, record, 'name_en', brnNameKey(storedPortal.name_english));
         if (typeof saveSessionState === 'function') saveSessionState();
@@ -3303,6 +3312,8 @@ async function checkSingleBrn(record, cardEl, opts) {
         bnFilled = true;
       }
       if (bnFilled && typeof saveSessionState === 'function') saveSessionState();
+      setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, storedPortal)));
+      if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, brn, record);
     }
     return { verdict: storedBrn.verdict, reason: storedBrn.reason };
   }
@@ -3357,7 +3368,17 @@ async function runBrnBatchCheck(data, findCard) {
     // v4.9.117).
     // (v4.9.125) Or a mid-stream check for this BRN is still
     // running — same rule as the NID batch above.
-    if (brnCheckVerdicts.has(brn) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn))) return null;
+    if (brnCheckVerdicts.has(brn) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn))) {
+      // (v4.9.129) A skipped member keeps its stored verdict, but
+      // its card may have no note + pickers — after a restore the
+      // card rebuilds from the AI JSON, and সব যাচাই skips
+      // verdicted members — so repaint the stored verdict and
+      // re-apply the stored portal spelling from stored data only,
+      // no network call. In-flight members are untouched: their
+      // settle repaint still owns the card.
+      if (brnCheckVerdicts.has(brn) && typeof repaintMidstreamVerdict === 'function') repaintMidstreamVerdict('brn', brn);
+      return null;
+    }
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked (same as the NID batch).
     // (v4.9.116) The batch shares the manual tap's flow (see the NID
@@ -3586,11 +3607,11 @@ function saveSessionState() {
       // dropdowns and the picked lines without re-checking.
       brnPortalData: (typeof brnPortalData !== 'undefined') ? [...brnPortalData.entries()] : [],
       brnNamePicked: (typeof brnNamePicked !== 'undefined') ? [...brnNamePicked.entries()] : [],
-      // (v4.9.113) The saved AI spellings and the manual-AI picks
-      // ride with the portal picks, so a reopen re-offers the AI
-      // spelling and respects the manual pick without re-checking.
+      // (v4.9.113) The saved AI spellings ride with the portal
+      // picks, so a reopen re-offers the AI spelling without
+      // re-checking. (v4.9.129) No manual-AI picks are saved any
+      // more — the portal is absolute.
       brnNameAi: (typeof brnNameAi !== 'undefined') ? [...brnNameAi.entries()] : [],
-      brnNameManualAi: (typeof brnNameManualAi !== 'undefined') ? [...brnNameManualAi.entries()] : [],
     };
     window.parent.postMessage({ action: 'FC_SAVE_SESSION', sessionData: payload }, '*');
   } catch (e) {}
@@ -11099,16 +11120,27 @@ function repaintMidstreamVerdict(kind, value) {
   if (kind === 'nid') {
     const stored = nidCheckVerdicts.get(value);
     if (stored) setNidVerdict(cardEl, value, stored.verdict, stored.reason);
+    // (v4.9.128) No verdict yet and the check is still running: show
+    // "Checking..." on the card. The check started mid-stream with no
+    // card, so nothing ever said it was running — the card only ever
+    // got the finished verdict. 'checking' is never stored as a
+    // verdict, so the landing batch is not blocked; the settle
+    // repaint (see startMidstreamCheck) overwrites it with the final
+    // verdict when the check lands.
+    else if (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + value)) setNidVerdict(cardEl, value, 'checking', '');
     return;
   }
   const stored = brnCheckVerdicts.get(value);
-  if (!stored) return;
+  if (!stored) {
+    if (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + value)) setBrnVerdict(cardEl, value, 'checking', '');
+    return;
+  }
   setBrnVerdict(cardEl, value, stored.verdict, stored.reason);
   if (stored.verdict !== 'correct') return;
   const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(value) : null;
   if (!portal) return;
   // (v4.9.126) Portal priority, as on a fresh landing check: apply
-  // the portal spellings FIRST (it respects live manual-AI picks,
+  // the portal spellings FIRST (v4.9.129: the portal is absolute,
   // saves the AI spelling first and records the picks), then the
   // blank fills, then the note + pickers from the CORRECTED record —
   // the same order as applyBrnNameCheck. Without this the card kept
@@ -11136,6 +11168,31 @@ function repaintMidstreamVerdict(kind, value) {
   if (filled && typeof saveSessionState === 'function') saveSessionState();
   setBrnNameNote(cardEl, value, brnNameNoteText(compareBrnNames(rec, portal)));
   if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, value, rec);
+}
+function reapplyStoredBrnPortalSpellings() {
+  // (v4.9.129) Restore re-apply: the FC_RESTORE_SESSION handler
+  // rebuilds the editable cards from lastExtracted (the raw AI
+  // JSON), so portal spellings applied before the reload are gone
+  // from the rebuilt records. For every member with a stored BRN
+  // 'correct' verdict AND stored portal data, re-apply the portal
+  // spelling through repaintMidstreamVerdict — the same order as
+  // the landing repaint (apply, blank fills, note + pickers from
+  // the CORRECTED record). Stored data only, no network check.
+  // Safe by construction: a member without stored portal data is
+  // skipped before repaintMidstreamVerdict runs, so renderBrnName-
+  // Pickers never runs for a key with no portal — and its
+  // clearBrnNamePickers wipe can never delete stored portal data.
+  if (typeof state === 'undefined' || !state || !state.lastExtracted || !Array.isArray(state.lastExtracted.family_members)) return;
+  for (const m of state.lastExtracted.family_members) {
+    if (!m) continue;
+    const value = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
+    if (!value) continue;
+    const stored = (typeof brnCheckVerdicts !== 'undefined') ? brnCheckVerdicts.get(value) : null;
+    if (!stored || stored.verdict !== 'correct') continue;
+    const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(value) : null;
+    if (!portal) continue;
+    if (typeof repaintMidstreamVerdict === 'function') repaintMidstreamVerdict('brn', value);
+  }
 }
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
