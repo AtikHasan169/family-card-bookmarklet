@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.131-live';
+const CURRENT_VERSION_TAG = 'v4.9.133-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1837,18 +1837,6 @@ function handleIncomingMessages(e) {
     if (e.data.online) {
       pill.classList.add('online');
       $('connText').textContent = 'Form Ready';
-    }
-  }
-
-  if (e.data.action === 'FC_LIVE_EDUCATION_RESPONSE') {
-    // The injector's answer to requestLiveEducation(): { success, head, spouse }.
-    // A failed read is the same as no answer — the popup falls back to
-    // the panel's own data.
-    if (liveEducationWaiter) {
-      const w = liveEducationWaiter;
-      liveEducationWaiter = null;
-      const res = e.data.detail || {};
-      w.resolve(res.success ? { head: res.head || null, spouse: res.spouse || null } : null);
     }
   }
 
@@ -3819,11 +3807,10 @@ function saveSessionState() {
 // run live in the panel when a DOB is typed so the user sees the
 // defaults before filling. A derived value only ever fills a BLANK
 // field — a value the user picked by hand is never overwritten.
-// Education for a 27.5+ person is left blank (no age guess): the
-// education popup asks for those on Auto-Fill instead, and a filled
-// value would stop it asking. Everyone below 27.5 gets the ladder
-// value shown on their card, and the user corrects it by hand from
-// the default via the card dropdown.
+// Education for a 27.5+ person defaults to Class 1-4 (190), the
+// same guess the removed education popup offered on skip. The user
+// can correct it by hand via the card dropdown; an explicit value
+// is never overwritten.
 const MARRIED_RELATIONS_PANEL = ['Husband', 'Wife', 'Father', 'Mother', 'Father-in-law', 'Mother-in-law', 'Son-in-law', 'Daughter-in-law'];
 
 // Fractional ladder (v4.9.47): `age` is the EXACT age in years —
@@ -3831,8 +3818,7 @@ const MARRIED_RELATIONS_PANEL = ['Husband', 'Wife', 'Father', 'Mother', 'Father-
 // below 18 still use whole years (a 10.7-year-old is still in
 // Class 1-4), but the top bands switch mid-year: HSC below 23.5,
 // Graduate 23.5–25.5 (honours finishes at 24, masters takes 1.2–1.8
-// years in BD), Post Graduate 25.5–27.5, and blank from 27.5 — no
-// Class 1-4 guess, the user picks it.
+// years in BD), Post Graduate 25.5–27.5, and Class 1-4 from 27.5.
 function educationIdForAge(age) {
   if (age === null || age === undefined || age < 0) return null;
   const whole = Math.floor(age);
@@ -3848,7 +3834,7 @@ function educationIdForAge(age) {
   if (age < 23.5) return 91;     // HSC
   if (age < 25.5) return 92;     // Graduate
   if (age < 27.5) return 93;     // Post Graduate
-  return null;                   // 27.5+ blank — no guess, the user picks it
+  return 190;                    // 27.5+ Class 1-4 guess (v4.9.133, popup removed)
 }
 
 // Profession for the head (type-34) or livelihood for a member
@@ -4042,7 +4028,7 @@ function deriveFromDob(targetObj, isHead, hasSpouse, flags) {
 // Apply a re-derivation: for each field, if it is blank or still holds
 // the OLD derivation (it was auto-filled, not hand-picked), set it to
 // the NEW derivation — or clear it when the new age/relation has no
-// derivation (a 27.5+ person's education, so the popup asks). A
+// derivation. A
 // hand-picked value differs from the old derivation and is left alone.
 // Returns the changed keys.
 function applyDerivedChange(targetObj, oldIds, newIds, isHead) {
@@ -4638,9 +4624,8 @@ function recalculateHouseholdSummary(data) {
   const finalReligionId = RELIGION_ID_MAP[finalReligion] || 1;
 
   // Rebuilding form_defaults from scratch used to wipe user choices
-  // that live there (the education popup's head_options pick, PMT /
-  // program overrides) — the popup then asked again on every Auto-Fill.
-  // Keep them across the rebuild.
+  // that live there (an explicit head_options education pick, PMT /
+  // program overrides). Keep them across the rebuild.
   const prevDefaults = data.form_defaults || {};
   // Hand-typed counts (v4.9.40): a count the user typed by hand in
   // the summary card is stored in form_defaults.count_overrides and
@@ -5008,8 +4993,7 @@ function flipDocTypeLive(inputEl, targetObj, key) {
 // Refresh a card's derived selects from its record, in place (no
 // re-render, so the user does not lose focus). Called after a DOB /
 // relation / gender change fills a derived value. Always syncs to the
-// record — including a blank, when a re-derivation cleared the field
-// (a 27.5+ person whose education goes back to blank so the popup asks).
+// record — including a blank, when a re-derivation cleared the field.
 function refreshDerivedSelects(cardContainer, targetObj, isHead) {
   if (!cardContainer || !targetObj) return;
   const setSel = (field, val) => {
@@ -5798,12 +5782,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
             toggleIdWarning(idIn, targetObj, idKey);
           }
         }
-        // Education popup (v4.9.56): the popup used to run only on
-        // Auto-Fill, so a hand-typed DOB never asked — a 27.5+
-        // person's education just stayed blank. Ask here, on the
-        // card only (the edit modal has no .record-card ancestor,
-        // so a DOB typed there never pops this modal).
-        if (cardContainer && cardContainer.closest && cardContainer.closest('.record-card')) maybeAskEducationAfterDob();
       }
       // Script-sensitive fields: the stored value is stripped as you
       // type, but the field itself keeps showing what was typed (so
@@ -9141,9 +9119,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     age: headAge,
     source_images: Array.isArray(h.source_images) ? h.source_images : []
   };
-  // A remembered education pick (from the popup) lives on the head
-  // record — keep it through rebuilds, or a session restore drops it
-  // and the popup asks again.
+  // An explicit education pick lives on the head record — keep it
+  // through rebuilds, or a session restore drops it.
   if (h.education_status_id !== undefined && h.education_status_id !== null && String(h.education_status_id).trim() !== '') {
     head.education_status_id = Number(h.education_status_id);
   }
@@ -9394,8 +9371,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       is_disabled: Number(m?.is_disabled) === 1 ? 1 : 0,
       source_images: Array.isArray(m?.source_images) ? m.source_images : []
     };
-    // Same: keep a member's explicit education (e.g. the spouse pick
-    // from the popup) through rebuilds.
+    // Same: keep a member's explicit education through rebuilds.
     if (m?.education_status_id !== undefined && m?.education_status_id !== null && String(m.education_status_id).trim() !== '') {
       entry.education_status_id = Number(m.education_status_id);
     }
@@ -11721,19 +11697,7 @@ async function runExtraction() {
   }
 }
 
-// --- Education popup: pure helpers ---
-// Ask once, at Auto-Fill, when the head or the spouse (husband/wife) is
-// 25+ and their education would otherwise be the age guess (Class 1-4,
-// id 190) — the guess is wrong for families where they didn't study, and
-// it is asked in two places (head page + member page), so one pick must
-// fill both. The choice is written into the payload for this run only
-// (never saved as a global default — every family is different): head ->
-// form_defaults.head_options.education_status + the Head/Self member row,
-// spouse -> that member row's education_status_id. inject.js v19 already
-// treats both as explicit overrides that beat the age guess, and the head
-// page copies the member row too — so no inject.js change is needed.
-// NOTE: handleAreaPresetChange() rebuilds form_defaults, so the choices
-// must be applied AFTER it runs, right before the payload is sent.
+// Education options for the card dropdowns (type-8 ids).
 const EDUCATION_OPTIONS = [
   { id: 88, label: 'নিরক্ষর / Didn\'t study' },
   { id: 188, label: 'প্রাক-প্রাথমিক / Pre-Primary' },
@@ -11749,199 +11713,6 @@ const EDUCATION_OPTIONS = [
   { id: 93, label: 'স্নাতকোত্তর / Post Graduate' }
 ];
 
-function eduAgeYears(rawDob) {
-  const clean = String(rawDob || '').replace(/\[.*?\]/g, '').trim();
-  if (!clean) return null;
-  let dd, mm, yyyy;
-  const dmy = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-  if (dmy) { dd = +dmy[1]; mm = +dmy[2]; yyyy = +dmy[3]; }
-  else {
-    const ymd = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-    if (!ymd) return null;
-    yyyy = +ymd[1]; mm = +ymd[2]; dd = +ymd[3];
-  }
-  const today = new Date();
-  let age = today.getFullYear() - yyyy;
-  if (today.getMonth() + 1 < mm || (today.getMonth() + 1 === mm && today.getDate() < dd)) age--;
-  return age;
-}
-
-// Exact (fractional) age for the popup threshold — same parsing as
-// eduAgeYears, but whole years plus the fraction of the current year
-// since the last birthday. The popup asks from 27.5, so the fraction
-// matters (a 27.4-year-old still gets the PG guess, a 27.6-year-old
-// is asked). Self-contained (no calculateAgeFractional dependency)
-// so this block stays extractable on its own.
-function eduAgeFractional(rawDob) {
-  const clean = String(rawDob || '').replace(/\[.*?\]/g, '').trim();
-  if (!clean) return null;
-  let dd, mm, yyyy;
-  const dmy = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-  if (dmy) { dd = +dmy[1]; mm = +dmy[2]; yyyy = +dmy[3]; }
-  else {
-    const ymd = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-    if (!ymd) return null;
-    yyyy = +ymd[1]; mm = +ymd[2]; dd = +ymd[3];
-  }
-  const today = new Date();
-  let whole = today.getFullYear() - yyyy;
-  if (today.getMonth() + 1 < mm || (today.getMonth() + 1 === mm && today.getDate() < dd)) whole--;
-  if (whole < 0 || whole >= 130) return null;
-  let lastBday = new Date(today.getFullYear(), mm - 1, dd);
-  if (lastBday > today) lastBday = new Date(today.getFullYear() - 1, mm - 1, dd);
-  const nextBday = new Date(lastBday.getFullYear() + 1, mm - 1, dd);
-  const span = nextBday - lastBday;
-  if (!span || span <= 0) return whole;
-  return whole + (today - lastBday) / span;
-}
-
-// NID/BRN digits, normalised for matching: Bangla digits -> English,
-// whitespace stripped. Local to this block so the extracted helpers
-// stay self-contained (no toEnglishDigits dependency).
-function eduNormId(v) {
-  const bn = '০১২৩৪৫৬৭৮৯';
-  return String(v || '').replace(/[০-৯]/g, (d) => String(bn.indexOf(d))).replace(/\s+/g, '');
-}
-
-function eduPersonName(p, fallback) {
-  const n = (p && (p.name_en || p.name_bn) || '').trim();
-  return n || fallback;
-}
-
-function eduHasExplicitId(v) {
-  return v !== undefined && v !== null && String(v).trim() !== '';
-}
-
-// Who needs asking: EVERYONE 27.5+ (head, spouse, all members) with
-// no explicit education anywhere the injector would read it. Below
-// 27.5 the ladder gives a real band, shown on the card — no popup.
-// Returns [] when nothing to ask. A target's `age` is whole years
-// (for display); the 27.5 test uses the fractional age. Keys are
-// 'head' for the head and 'member:<idx>' for members.
-function educationPopupTargets(extracted) {
-  if (!extracted || !extracted.head) return [];
-  const members = Array.isArray(extracted.family_members) ? extracted.family_members : [];
-  const headOpts = (extracted.form_defaults && extracted.form_defaults.head_options) || {};
-  const headRowIdx = members.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
-  const headRow = headRowIdx >= 0 ? members[headRowIdx] : null;
-  const targets = [];
-  const headAgeFrac = eduAgeFractional(extracted.head.dob);
-  const headExplicit = eduHasExplicitId(headOpts.education_status)
-    || eduHasExplicitId(extracted.head.education_status_id)
-    || (headRow && eduHasExplicitId(headRow.education_status_id));
-  if (headAgeFrac !== null && headAgeFrac >= 27.5 && !headExplicit) {
-    targets.push({ key: 'head', memberIndex: headRowIdx, name: eduPersonName(extracted.head, 'প্রধান (Head)'), age: eduAgeYears(extracted.head.dob), role: 'প্রধান / Head', relation: 'Head/Self', nid: eduNormId(extracted.head.nid) });
-  }
-  members.forEach((m, idx) => {
-    if (!m) return;
-    if (m.relation === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260) return; // head row — already covered above
-    const ageFrac = eduAgeFractional(m.dob);
-    if (ageFrac === null || ageFrac < 27.5) return;
-    if (eduHasExplicitId(m.education_status_id)) return;
-    targets.push({ key: 'member:' + idx, memberIndex: idx, name: eduPersonName(m, m.relation || 'সদস্য (Member)'), age: eduAgeYears(m.dob), role: m.relation || 'সদস্য (Member)', relation: m.relation || '', nid: eduNormId(m.nid_or_brn || m.nid) });
-  });
-  return targets;
-}
-
-// Blur-path targets (v4.9.56): the same rule as Auto-Fill, minus the
-// people the user already skipped asking about while typing. `skipped`
-// is a WeakSet of records (same pattern as manualDocTypePicked) —
-// the Auto-Fill path never consults it, so Auto-Fill still asks
-// about everyone, every run.
-function educationBlurTargets(extracted, skipped) {
-  return educationPopupTargets(extracted).filter((t) => {
-    if (!skipped) return true;
-    const rec = t.key === 'head' ? extracted.head : (extracted.family_members || [])[t.memberIndex];
-    return !skipped.has(rec);
-  });
-}
-
-// Apply the popup picks to the payload, in the exact places inject.js
-// reads: head -> head_options override (+ Head/Self row when present),
-// a member -> that member row. Choices is { head?: id,
-// 'member:<idx>'?: id } (the old 'spouse' key still works).
-// The head pick ALSO goes on the head record itself
-// (head.education_status_id): the panel's family_members has no
-// Head/Self row (the injector adds the head as row 0 at fill time), so
-// head_options was the pick's only home — and recalculateHousehold-
-// Summary rebuilds form_defaults from scratch on every Auto-Fill,
-// wiping it. The pick was lost and the popup asked again every time.
-// The head record survives that rebuild, so the pick sticks.
-function applyEducationChoices(extracted, choices) {
-  if (!extracted || !choices) return extracted;
-  const members = Array.isArray(extracted.family_members) ? extracted.family_members : [];
-  if (choices.head !== undefined && choices.head !== null && Number(choices.head) > 0) {
-    extracted.form_defaults = extracted.form_defaults || {};
-    extracted.form_defaults.head_options = Object.assign({}, extracted.form_defaults.head_options, { education_status: Number(choices.head) });
-    if (extracted.head) extracted.head.education_status_id = Number(choices.head);
-    const headRowIdx = members.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
-    if (headRowIdx >= 0) members[headRowIdx].education_status_id = Number(choices.head);
-  }
-  if (choices.spouse !== undefined && choices.spouse !== null && Number(choices.spouse) > 0) {
-    const spouseIdx = members.findIndex(m => m && (m.relation === 'Husband' || m.relation === 'Wife'));
-    if (spouseIdx >= 0) members[spouseIdx].education_status_id = Number(choices.spouse);
-  }
-  Object.keys(choices).forEach((k) => {
-    if (!k || k.indexOf('member:') !== 0) return;
-    const idx = Number(k.slice('member:'.length));
-    const v = choices[k];
-    if (Number.isNaN(idx) || idx < 0 || idx >= members.length) return;
-    if (v !== undefined && v !== null && Number(v) > 0) members[idx].education_status_id = Number(v);
-  });
-  return extracted;
-}
-
-// Drop popup targets whose education is already on the live form
-// (hand-filled, or filled by an earlier run). live is
-// { head?: id|null, spouse?: id|null, members?: [{ nid, education }] }
-// from the injector, or null when the injector never answered — then
-// nothing is dropped, so the fill is never blocked by the check.
-function filterEducationTargetsByLive(targets, live) {
-  if (!live || !Array.isArray(targets)) return targets;
-  const byNid = {};
-  if (Array.isArray(live.members)) {
-    live.members.forEach((e) => {
-      if (e && eduHasExplicitId(e.education)) byNid[eduNormId(e.nid)] = Number(e.education);
-    });
-  }
-  return targets.filter((t) => {
-    if (t.key === 'head') return !eduHasExplicitId(live.head);
-    if (t.nid && byNid[t.nid]) return false;
-    // Old injector (no per-member list): a spouse's live value still
-    // drops the spouse target.
-    if ((t.relation === 'Husband' || t.relation === 'Wife') && eduHasExplicitId(live.spouse)) return false;
-    return true;
-  });
-}
-
-// Remember a live education value on the panel's record (same places
-// as a popup pick), so the popup does not ask for it again even if the
-// injector is silent next time. Returns true when it stored anything.
-function rememberLiveEducation(extracted, live) {
-  if (!extracted || !live) return false;
-  const choices = {};
-  if (eduHasExplicitId(live.head)) choices.head = Number(live.head);
-  if (eduHasExplicitId(live.spouse)) choices.spouse = Number(live.spouse);
-  if (!Object.keys(choices).length && !Array.isArray(live.members)) return false;
-  applyEducationChoices(extracted, choices);
-  let stored = Object.keys(choices).length > 0;
-  if (Array.isArray(live.members)) {
-    const members = Array.isArray(extracted.family_members) ? extracted.family_members : [];
-    live.members.forEach((e) => {
-      if (!e || !eduHasExplicitId(e.education)) return;
-      const nid = eduNormId(e.nid);
-      if (!nid) return;
-      const idx = members.findIndex((m) => m && eduNormId(m.nid_or_brn || m.nid) === nid);
-      if (idx >= 0 && !eduHasExplicitId(members[idx].education_status_id)) {
-        members[idx].education_status_id = Number(e.education);
-        stored = true;
-      }
-    });
-  }
-  return stored;
-}
-// --- end education popup pure helpers ---
-
 function sendAutofillPayload() {
   // (v4.9.61) The pulled draft photos ride along (from a Pull or an
   // imported JSON export) so Auto-Fill can upload them to the form —
@@ -11953,131 +11724,6 @@ function sendAutofillPayload() {
   if (Array.isArray(state.pulledImages) && state.pulledImages.length) payload.images = state.pulledImages;
   window.parent.postMessage({ action: 'FILL_VUE_FORM', payload }, '*');
   setStatus('Sent auto-fill data (Members, Gender, Religion, Post Code & Area) to form!', 'ok');
-}
-
-// A skip means "not now" for the typing path: remember the record,
-// or every blur of that DOB field pops the modal again. The
-// Auto-Fill path never consults this set — it asks everyone, every
-// run — so a skip here never silences Auto-Fill.
-const educationPopupSkipped = new WeakSet();
-
-// Typing path (v4.9.56): the popup used to run only on Auto-Fill, so
-// a hand-typed New Form never asked at all — a 27.5+ person's
-// education just stayed blank. Ask when a DOB blur leaves someone
-// 27.5+ with no education. The fill is NOT sent here (onDone is a
-// no-op); the pick lands on the card, and Auto-Fill still asks about
-// everyone when it runs.
-function maybeAskEducationAfterDob() {
-  const modal = $('eduModal');
-  if (modal && modal.classList.contains('open')) return false;
-  if (!state.lastExtracted) return false;
-  const targets = educationBlurTargets(state.lastExtracted, educationPopupSkipped);
-  if (!targets.length) return false;
-  showEducationPopup(targets, () => {});
-  return true;
-}
-
-function showEducationPopup(targets, onDone) {
-  // onDone defaults to the fill (the Auto-Fill path); the typing
-  // path passes a no-op, so answering a DOB question never fills
-  // the form by itself.
-  const done = typeof onDone === 'function' ? onDone : sendAutofillPayload;
-  const modal = $('eduModal');
-  // Older panel HTML without the modal: never block the fill.
-  if (!modal || !$('eduConfirmBtn') || !$('eduSkipBtn') || !$('closeEduBtn')) { done(); return; }
-  const rowsEl = $('eduModalRows');
-  if (rowsEl) {
-    rowsEl.innerHTML = '';
-    targets.forEach((t) => {
-      const wrap = document.createElement('div');
-      const label = document.createElement('label');
-      label.style.cssText = 'display:block; font-size:13px; font-weight:600; margin-bottom:6px;';
-      label.textContent = `${t.name} — ${t.age} বছর (${t.role || (t.key === 'head' ? 'প্রধান / Head' : 'স্বামী/স্ত্রী / Spouse')})`;
-      const sel = document.createElement('select');
-      sel.dataset.eduKey = t.key;
-      // No pre-selected guess: 27+ has no age guess at all (blank is
-      // better than a wrong Class 1-4), so the dropdown starts blank
-      // and the user picks. Confirm skips a blank choice.
-      const blank = document.createElement('option');
-      blank.value = ''; blank.textContent = '—'; blank.selected = true;
-      sel.appendChild(blank);
-      EDUCATION_OPTIONS.forEach((opt) => {
-        const o = document.createElement('option');
-        o.value = String(opt.id);
-        o.textContent = opt.label;
-        sel.appendChild(o);
-      });
-      wrap.appendChild(label);
-      wrap.appendChild(sel);
-      rowsEl.appendChild(wrap);
-    });
-  }
-  const close = () => {
-    // A skip is "not now" for the typing path (v4.9.56): remember
-    // every target's record, or the next blur of that DOB field pops
-    // the modal again. Auto-Fill still asks about everyone.
-    if (state.lastExtracted) {
-      targets.forEach((t) => {
-        const rec = t.key === 'head' ? state.lastExtracted.head : (state.lastExtracted.family_members || [])[t.memberIndex];
-        if (rec) educationPopupSkipped.add(rec);
-      });
-    }
-    modal.classList.remove('open');
-    done(); // Skip = leave it blank (no age guess for 27+).
-  };
-  const confirm = () => {
-    const choices = {};
-    (rowsEl ? rowsEl.querySelectorAll('select[data-edu-key]') : []).forEach((sel) => {
-      if (sel.value !== '') choices[sel.dataset.eduKey] = Number(sel.value);
-    });
-    applyEducationChoices(state.lastExtracted, choices);
-    // Persist the pick now, or a panel reload loses it and the popup
-    // asks again on the next Auto-Fill.
-    saveSessionState();
-    const rawOut = $('rawJsonOutput');
-    if (rawOut) rawOut.textContent = JSON.stringify(state.lastExtracted, null, 2);
-    // Show the pick on the card right away (v4.9.56): the record
-    // changed, but the card's Education select only refreshes on a
-    // re-render — and on the typing path there is no re-render.
-    targets.forEach((t) => {
-      const isHead = t.key === 'head';
-      const rec = isHead ? state.lastExtracted.head : (state.lastExtracted.family_members || [])[t.memberIndex];
-      if (!rec) return;
-      const card = isHead
-        ? document.querySelector('.record-card[data-head="1"]')
-        : document.querySelector(`.record-card[data-member-idx="${t.memberIndex}"]`);
-      if (card) refreshDerivedSelects(card, rec, isHead);
-    });
-    modal.classList.remove('open');
-    done();
-  };
-  $('eduConfirmBtn').onclick = confirm;
-  $('eduSkipBtn').onclick = close;
-  $('closeEduBtn').onclick = close;
-  modal.onclick = (e) => { if (e.target === modal) close(); };
-  modal.classList.add('open');
-}
-
-// Pending "what education is already on the form?" request. The
-// injector answers through FC_LIVE_EDUCATION_RESPONSE; if it never
-// does (old injector / old bookmarklet), the timeout resolves null
-// and the popup falls back to the panel's own data — the fill is
-// never blocked by the check.
-let liveEducationWaiter = null;
-function requestLiveEducation(timeoutMs = 1000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (live) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      if (liveEducationWaiter && liveEducationWaiter.resolve === finish) liveEducationWaiter = null;
-      resolve(live);
-    };
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    liveEducationWaiter = { resolve: finish };
-    window.parent.postMessage({ action: 'FC_READ_LIVE_EDUCATION' }, '*');
-  });
 }
 
 async function triggerFormAutofill() {
@@ -12098,22 +11744,7 @@ async function triggerFormAutofill() {
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
-  // The popup asks for everyone 27.5+ with no explicit education —
-  // and only for this run. (27.5+ has no age guess at all, so
-  // skipping leaves it blank instead of filling Class 1-4.)
-  let targets = educationPopupTargets(state.lastExtracted);
-  if (targets.length) {
-    // Ask the form first: a hand-filled education (or one from an
-    // earlier run) must not be asked again. A silent injector falls
-    // back to the panel's data, so the fill is never delayed.
-    const live = await requestLiveEducation();
-    if (live) {
-      if (rememberLiveEducation(state.lastExtracted, live)) saveSessionState();
-      targets = filterEducationTargetsByLive(targets, live);
-    }
-  }
-  if (!targets.length) { sendAutofillPayload(); return; }
-  showEducationPopup(targets);
+  sendAutofillPayload();
 }
 
 function exportExtractedJson() {
