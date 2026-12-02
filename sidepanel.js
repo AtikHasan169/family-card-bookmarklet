@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.130-live';
+const CURRENT_VERSION_TAG = 'v4.9.131-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1590,8 +1590,8 @@ function initApp() {
   // as an extraction landing) so the batches' once-per-landing
   // guard passes, runs both batches, and stays disabled until
   // both settle. Progress/summary comes from the shared
-  // identity-check tracker — no second status line. Members only
-  // (the batches enforce it); the head is never checked.
+  // identity-check tracker — no second status line. (v4.9.131)
+  // Head NID is included; head BRN is not (batches enforce it).
   const universalCheckBtn = $('universalCheckBtn');
   const paintUniversalCheckBtn = async () => {
     if (!universalCheckBtn) return;
@@ -1609,7 +1609,8 @@ function initApp() {
   };
   paintUniversalCheckBtn();
   if (universalCheckBtn) universalCheckBtn.addEventListener('click', async () => {
-    if (!state.lastExtracted || !Array.isArray(state.lastExtracted.family_members) || !state.lastExtracted.family_members.length) {
+    const hasHeadNid = !!(state.lastExtracted && state.lastExtracted.head && String(state.lastExtracted.head.doc_type || '').toUpperCase().trim() !== 'BRN');
+    if (!state.lastExtracted || (!hasHeadNid && (!Array.isArray(state.lastExtracted.family_members) || !state.lastExtracted.family_members.length))) {
       setStatus('Nothing to check yet', 'ok');
       return;
     }
@@ -1707,6 +1708,22 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.brnNameAi) && typeof brnNameAi !== 'undefined') {
         try { brnNameAi.clear(); for (const [k, v] of s.brnNameAi) if (k) brnNameAi.set(String(k), v); } catch (_) {}
       }
+      // (v4.9.131) Restore the NID portal names + match state
+      // the same way. A session saved before v4.9.131 has none of
+      // these fields — the guards leave the maps empty and restore
+      // proceeds; a manual Check tap then fetches the names once.
+      if (Array.isArray(s.nidNameNotes) && typeof nidNameNotes !== 'undefined') {
+        try { nidNameNotes.clear(); for (const [k, v] of s.nidNameNotes) if (k) nidNameNotes.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.nidPortalData) && typeof nidPortalData !== 'undefined') {
+        try { nidPortalData.clear(); for (const [k, v] of s.nidPortalData) if (k) nidPortalData.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.nidNamePicked) && typeof nidNamePicked !== 'undefined') {
+        try { nidNamePicked.clear(); for (const [k, v] of s.nidNamePicked) if (k) nidNamePicked.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.nidNameAi) && typeof nidNameAi !== 'undefined') {
+        try { nidNameAi.clear(); for (const [k, v] of s.nidNameAi) if (k) nidNameAi.set(String(k), v); } catch (_) {}
+      }
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true);
         renderExtractedCards(state.lastExtracted);
@@ -1719,7 +1736,7 @@ function handleIncomingMessages(e) {
         // network check. Runs only after the cards exist; members
         // without a stored 'correct' verdict or stored portal data
         // are untouched (the batches below still check them).
-        if (typeof reapplyStoredBrnPortalSpellings === 'function') reapplyStoredBrnPortalSpellings();
+        if (typeof reapplyStoredIdentityPortalSpellings === 'function') reapplyStoredIdentityPortalSpellings();
         // (v4.9.103) The restored family was never checked in THIS
         // page — re-run the batches for the members who have no stored
         // verdict yet (the batches skip the ones already verdicted, so
@@ -2133,8 +2150,10 @@ function inferDocType(idStr, explicitType) {
 // path (/__nid__/epassport, the dummy — if the dummy does not serve
 // it, the result is unverifiable, never mismatch); a set address =
 // <base>/api/nid/epassport. The panel sends only { nid, dob } with
-// dob canonicalised to YYYY-MM-DD; returned names are not stored or
-// applied (transport/verdict only). The server serializes e-Passport
+// dob canonicalised to YYYY-MM-DD. (v4.9.131) A PASSED result's
+// holder English + father/mother Bangla names are stored for the same
+// portal-absolute name match/fill as BRN (English only — e-Passport
+// returns no Bangla names). The server serializes e-Passport
 // checks, so the panel also runs NID checks one at a time through a
 // global queue (manual, batch, mid-stream and Universal Check share
 // it) while BRN remains parallel. Verdicts live in the module-level
@@ -2155,6 +2174,15 @@ function checkProxyUrl(kind, action) {
   return base + '/api/' + kind + '/' + action;
 }
 const nidCheckVerdicts = new Map();
+// (v4.9.131) NID portal names (holder EN, parent BN) + match state,
+// NID — the NID counterparts of brnPortalData / brnNamePicked /
+// brnNameAi / brnNameNotes. They ride in the saved session so a
+// stored-correct tap, batch skip and restore can fill/apply from
+// stored data with no network call.
+const nidNameNotes = new Map();
+const nidPortalData = new Map();
+const nidNamePicked = new Map();
+const nidNameAi = new Map();
 // (v4.9.125) Mid-stream checks still running, keyed 'nid|<id>' or
 // 'brn|<id>' — the landing batches skip these, so a member is never
 // checked twice at once. A key is removed when its check settles
@@ -2206,7 +2234,21 @@ function classifyNidCheckResult(input) {
     const result = payload.result;
     const resultStatus = result && typeof result === 'object' && !Array.isArray(result) && typeof result.status === 'string'
       ? result.status.trim().toUpperCase() : '';
-    if (resultStatus === 'PASSED' && payload.ok === true) return { verdict: 'correct', reason: '' };
+    if (resultStatus === 'PASSED' && payload.ok === true) {
+      // (v4.9.131) Name languages, verified live: fullName is the
+      // holder's ENGLISH name; fatherFullName / motherFullName are
+      // BANGLA names. No holder Bangla and no father/mother English
+      // come back. dateOfBirth / placeOfBirth are not stored/used.
+      const cleanName = (v) => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
+      return {
+        verdict: 'correct', reason: '',
+        data: {
+          name_english: cleanName(result.fullName),
+          father_bangla: cleanName(result.fatherFullName),
+          mother_bangla: cleanName(result.motherFullName),
+        },
+      };
+    }
     if (resultStatus && resultStatus !== 'PASSED' && payload.ok === false) {
       return { verdict: 'mismatch', reason: 'NID/DOB do not match' };
     }
@@ -2280,6 +2322,13 @@ function nidVerdictText(verdict, reason) {
 }
 function setNidVerdict(cardEl, nid, verdict, reason) {
   const key = String(nid || '').replace(/\s+/g, '');
+  // (v4.9.131) A name note/pickers only belong to a correct NID+DOB:
+  // checking / mismatch / unverifiable clears stale NID name state
+  // (never the BRN state — the kinds are separate).
+  if (verdict !== 'correct' && key) {
+    if (typeof setIdentityNameNote === 'function') setIdentityNameNote('nid', cardEl, key, '');
+    if (typeof clearIdentityNamePickers === 'function') clearIdentityNamePickers('nid', cardEl, key);
+  }
   if (verdict !== 'checking' && key) {
     nidCheckVerdicts.set(key, { verdict, reason: reason || '' });
     // (v4.9.103) A final verdict is saved into the session at once, so
@@ -2313,7 +2362,8 @@ function findNidCardForRecord(record, isHead, idx) {
   }
   return null;
 }
-async function checkSingleNid(record, cardEl) {
+async function checkSingleNid(record, cardEl, opts) {
+  opts = opts || {};
   if (!record) return { verdict: 'unverifiable', reason: 'no record' };
   if (String(record.doc_type || '').toUpperCase().trim() === 'BRN') {
     setNidVerdict(cardEl, '', 'unverifiable', 'birth certificate, not NID');
@@ -2331,33 +2381,65 @@ async function checkSingleNid(record, cardEl) {
     return { verdict: 'unverifiable', reason: 'DOB needed' };
   }
   const nid = chk.value;
+  const isHead = typeof opts.isHead === 'boolean' ? opts.isHead
+    : !!(cardEl && cardEl.dataset && cardEl.dataset.head)
+      || (typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.head === record);
+  const applyOpts = { manual: !!opts.manual, isHead: !!isHead, storeOnly: !!opts.storeOnly };
+  const applyOut = (out) => {
+    if (out && out.verdict === 'correct' && typeof applyNidNameCheck === 'function') {
+      applyNidNameCheck(record, cardEl, nid, out, applyOpts);
+    }
+    return out;
+  };
   // (v4.9.117) Manual tap on a member with a stored verdict just
   // shows that verdict — no fresh e-Passport call. The batch already
   // skips verdicted members (v4.9.103); the manual tap forced a
   // fresh check until now. A failed ('couldn't verify') verdict
   // still re-checks: there is nothing good stored.
+  // (v4.9.131) A stored correct WITH portal names fills/applies
+  // from stored data on the tap (zero network). A stored correct
+  // WITHOUT portal names (checked under v4.9.130, which discarded
+  // them) fresh-checks once on a MANUAL tap so Check can fill/match
+  // names; batch/auto paths never network-check it.
   const storedNid = nidCheckVerdicts.get(nid);
   if (storedNid && (storedNid.verdict === 'correct' || storedNid.verdict === 'mismatch' || storedNid.verdict === 'not_found')) {
-    setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
-    return { verdict: storedNid.verdict, reason: storedNid.reason };
+    if (storedNid.verdict !== 'correct') {
+      setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
+      return { verdict: storedNid.verdict, reason: storedNid.reason };
+    }
+    const storedPortal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
+    const storedHasNames = !!storedPortal && ['name_english', 'father_bangla', 'mother_bangla'].some((f) => String(storedPortal[f] || '').trim());
+    if (storedHasNames || !opts.manual) {
+      setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
+      if (storedHasNames) applyOut({ verdict: 'correct', reason: '', data: storedPortal });
+      return { verdict: storedNid.verdict, reason: storedNid.reason };
+    }
+    // Manual tap, stored correct, no names: fall through to one
+    // fresh e-Passport check to fetch the names.
   }
   setNidVerdict(cardEl, nid, 'checking', '');
   // Join an overlapping check for the same NID instead of sending a
-  // duplicate; this card still shows Checking… and paints the final
-  // verdict when the shared check settles.
+  // duplicate; this card still shows Checking… and paints/applies
+  // the final result when the shared check settles.
   const existing = nidCheckInFlight.get(nid);
   if (existing) {
     const joined = await existing;
     setNidVerdict(cardEl, nid, joined.verdict, joined.reason);
-    return joined;
+    return applyOut(joined);
   }
   const task = nidCheckQueue.then(async () => {
     // Another surface may have stored a final verdict while this
     // check waited (the in-flight map normally prevents that); never
-    // send a second POST for an already-decided NID.
+    // send a second POST for an already-decided NID — except the
+    // manual stored-correct-without-names case above, which exists
+    // precisely to fetch the names once.
     const queuedStored = nidCheckVerdicts.get(nid);
     if (queuedStored && (queuedStored.verdict === 'correct' || queuedStored.verdict === 'mismatch' || queuedStored.verdict === 'not_found')) {
-      return { verdict: queuedStored.verdict, reason: queuedStored.reason };
+      if (queuedStored.verdict !== 'correct') return { verdict: queuedStored.verdict, reason: queuedStored.reason };
+      const queuedPortal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
+      const queuedHasNames = !!queuedPortal && ['name_english', 'father_bangla', 'mother_bangla'].some((f) => String(queuedPortal[f] || '').trim());
+      if (queuedHasNames) return { verdict: 'correct', reason: '', data: queuedPortal };
+      if (!opts.manual) return { verdict: queuedStored.verdict, reason: queuedStored.reason };
     }
     return checkNidViaEpassport(nid, dob);
   });
@@ -2366,7 +2448,7 @@ async function checkSingleNid(record, cardEl) {
   try {
     const out = await task;
     setNidVerdict(cardEl, nid, out.verdict, out.reason);
-    return out;
+    return applyOut(out);
   } finally {
     if (nidCheckInFlight.get(nid) === task) nidCheckInFlight.delete(nid);
   }
@@ -2381,10 +2463,12 @@ async function runNidBatchCheck(data, findCard) {
   if (st && st._nidAutoCheckDoneLanding === landing) return [];
   if (st) st._nidAutoCheckDoneLanding = landing;
   if (!(await nidCheckAvailable())) return [];
-  // (v4.9.114) Members only — the head is always NID-identified and
-  // the site verifies the head's NID on the form itself, so the panel
-  // never checks the head (no button, no batch, no stored verdict).
+  // (v4.9.131) Head NID is checked everywhere: the head joins the
+  // NID batch (extraction landing, restore, toggle-on, Universal
+  // Check). A head BRN is filtered out by the doc-type check below
+  // — head BRN stays manual-New-Form only.
   const people = [];
+  if (data && data.head) people.push({ record: data.head, isHead: true, idx: -1 });
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
   let started = 0;
   const jobs = people.map(async (p) => {
@@ -2405,7 +2489,22 @@ async function runNidBatchCheck(data, findCard) {
     // running — it lands its verdict in the map when it settles,
     // and the settle repaint puts it on the card; a second check
     // here would duplicate the same member.
-    if (nidCheckVerdicts.has(nid) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) return null;
+    if (nidCheckVerdicts.has(nid) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) {
+      // (v4.9.131) Stored-verdict skip repaints and fills/applies
+      // stored portal names with no network, like the BRN skip.
+      // In-flight members are untouched: their settle repaint owns
+      // the card.
+      if (nidCheckVerdicts.has(nid)) {
+        const stored = nidCheckVerdicts.get(nid);
+        const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
+        if (stored) setNidVerdict(cardEl, nid, stored.verdict, stored.reason);
+        const portal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
+        if (stored && stored.verdict === 'correct' && portal && typeof applyNidNameCheck === 'function') {
+          applyNidNameCheck(rec, cardEl, nid, { verdict: 'correct', reason: '', data: portal }, { manual: false, isHead: p.isHead });
+        }
+      }
+      return null;
+    }
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
     // (v4.9.101) Show the card is being checked while its check runs
     // or waits in the global e-Passport queue (v4.9.130) — before
@@ -2415,7 +2514,7 @@ async function runNidBatchCheck(data, findCard) {
     // queue sends only one NID POST at a time.
     setNidVerdict(cardEl, nid, 'checking', '');
     started++;
-    const out = await checkSingleNid(rec, cardEl);
+    const out = await checkSingleNid(rec, cardEl, { manual: false, isHead: p.isHead });
     return { nid, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
   });
   identityCheckTrackStart(started, landing);
@@ -2476,9 +2575,9 @@ function identityCheckTrackFinish(results, landing) {
 // প্রধান করুন — the NID row keeps only the verdict span, so the row
 // stays clean. The span stays hidden until the setting is on (NID
 // needs no health probe since v4.9.130; BRN still does).
-// (v4.9.114) The head has no
-// panel check: a stored verdict / name note from an older session is
-// never painted onto the head card (isHeadCard) — members only.
+// (v4.9.131) Head NID is checked everywhere, so a stored NID
+// verdict/note paints on any head card. Head BRN is manual-New-Form
+// only: outside it, no BRN verdict/note paints on the head.
 function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   const wrap = document.createElement('div');
   // (v4.9.104) flex-wrap so the BRN name note (flex-basis:100%)
@@ -2504,29 +2603,40 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
     ? (typeof brnVerdictText === 'function' ? brnVerdictText : nidVerdictText)
     : nidVerdictText;
   const stored = verdictsMap ? verdictsMap.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '')) : null;
-  if (stored && !isHeadCard) {
+  const manualHeadCard = !!isHeadCard && typeof state !== 'undefined' && !!state && !!state.manualNewForm;
+  const canPaintCard = !isHeadCard || !isBrnCard || manualHeadCard;
+  if (stored && canPaintCard) {
     verdict.textContent = verdictTextFn(stored.verdict, stored.reason);
     verdict.style.color = stored.verdict === 'correct' ? '#059669' : ((stored.verdict === 'mismatch' || stored.verdict === 'not_found') ? '#dc2626' : '#d97706');
   }
   wrap.appendChild(verdict);
-  // (v4.9.104) BRN-only name note: a small Bangla line under the
-  // BRN row, shown when the BRN+DOB is correct but an AI-extracted
-  // Bangla name (own / father / mother) differs from the BDRIS
-  // response. Created for every card (hidden by default); only the
-  // BRN path ever fills it — NID has no name check.
+  // (v4.9.104) Name note: a small Bangla line under the ID row,
+  // shown when the ID+DOB is correct but a card name differs from
+  // the portal response. (v4.9.131) Both kinds have one now — BRN
+  // (Bangla + English) and NID (English only) — each with its own
+  // dataset so clearing one never touches the other.
   const nameNote = document.createElement('div');
   nameNote.dataset.brnNameNote = '1';
   nameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nameNote.style.display = 'none';
-  if (isBrnCard && !isHeadCard && typeof brnNameNotes !== 'undefined') {
+  if (isBrnCard && canPaintCard && typeof brnNameNotes !== 'undefined') {
     const storedNote = brnNameNotes.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, ''));
     if (storedNote) { nameNote.textContent = storedNote; nameNote.style.display = ''; }
   }
   wrap.appendChild(nameNote);
+  const nidNameNote = document.createElement('div');
+  nidNameNote.dataset.nidNameNote = '1';
+  nidNameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
+  nidNameNote.style.display = 'none';
+  if (!isBrnCard && canPaintCard && typeof nidNameNotes !== 'undefined') {
+    const storedNote = nidNameNotes.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, ''));
+    if (storedNote) { nidNameNote.textContent = storedNote; nidNameNote.style.display = ''; }
+  }
+  wrap.appendChild(nidNameNote);
   const availFn = isBrnCard
     ? (typeof brnCheckAvailable === 'function' ? brnCheckAvailable : null)
     : nidCheckAvailable;
-  if (availFn) availFn().then((ok) => {
+  if (availFn && canPaintCard) availFn().then((ok) => {
     if (!ok) return;
     verdict.style.display = '';
   });
@@ -2838,8 +2948,8 @@ function setBrnVerdict(cardEl, brn, verdict, reason) {
   span.textContent = brnVerdictText(verdict, reason);
   span.style.color = verdict === 'correct' ? '#059669' : ((verdict === 'mismatch' || verdict === 'not_found') ? '#dc2626' : (verdict === 'checking' ? 'var(--muted)' : '#d97706'));
 }
-// (v4.9.104) BRN-only name check: the AI-extracted Bangla names on
-// the card (own, father, mother) against the BDRIS response, EXACT —
+// (v4.9.104) BRN name check: the AI-extracted Bangla names on the
+// card (own, father, mother) against the BDRIS response, EXACT —
 // character for character, only whitespace is trimmed/collapsed. A
 // ু/ূ difference (মুসকান নুর vs মুসকান নূর) IS a mismatch: the point
 // is to catch exactly these portal spellings — the portal is the
@@ -2848,12 +2958,15 @@ function setBrnVerdict(cardEl, brn, verdict, reason) {
 // (v4.9.113) The three English names are checked too, but
 // case-insensitively — the certificate prints them in capitals and
 // the portal sends title case. A wrong BRN + DOB already comes back
-// "No Record Found", so the name check only ever runs on a SUCCESS —
-// and NID has no name check at all, by the user's call. (v4.9.113) The three English names are checked too, but
-// case-insensitively — the certificate prints them in capitals and
-// the portal sends title case. A wrong BRN + DOB already comes back
-// "No Record Found", so the name check only ever runs on a SUCCESS —
-// and NID has no name check at all, by the user's call.
+// "No Record Found", so the name check only ever runs on a SUCCESS.
+// (v4.9.131) NID does the same AI-name match for the names its
+// portal returns: e-Passport gives holder English + father/mother
+// Bangla only (no holder Bangla, no parent English),
+// so NID match/fill is English-only and no Bangla name is invented.
+// Missing (blank) names fill from the portal and mismatched names
+// are corrected to the portal spelling in the same check, for both
+// kinds. Members only ever get their own English name filled /
+// corrected — parent English names are head-card fields.
 const brnNameNotes = new Map();
 // (v4.9.107) The portal spellings behind a name check, and which
 // names the user picked the portal spelling for — both ride with the
@@ -2868,8 +2981,49 @@ const brnNamePicked = new Map();
 const brnNameAi = new Map();
 const BRN_NAME_FIELDS = { 'নাম': 'name_bn', 'বাবার নাম': 'father_name_bn', 'মায়ের নাম': 'mother_name_bn', 'নাম (EN)': 'name_en', 'বাবার নাম (EN)': 'father_name_en', 'মায়ের নাম (EN)': 'mother_name_en' };
 const BRN_PORTAL_FIELDS = { 'নাম': 'name_bangla', 'বাবার নাম': 'father_bangla', 'মায়ের নাম': 'mother_bangla', 'নাম (EN)': 'name_english', 'বাবার নাম (EN)': 'father_english', 'মায়ের নাম (EN)': 'mother_english' };
-// (v4.9.113) All six names the check covers, in display order.
+// (v4.9.113) All six names the BRN check covers, in display order.
 const BRN_NAME_WHOS = ['নাম', 'বাবার নাম', 'মায়ের নাম', 'নাম (EN)', 'বাবার নাম (EN)', 'মায়ের নাম (EN)'];
+// (v4.9.131) NID covers the holder English name + father/mother
+// Bangla names — exactly what e-Passport returns. Head father/mother
+// EN is derived from the filled/corrected Bangla (Banglish), never
+// from the portal.
+const NID_NAME_FIELDS = { 'নাম (EN)': 'name_en', 'বাবার নাম': 'father_name_bn', 'মায়ের নাম': 'mother_name_bn' };
+const NID_PORTAL_FIELDS = { 'নাম (EN)': 'name_english', 'বাবার নাম': 'father_bangla', 'মায়ের নাম': 'mother_bangla' };
+const NID_NAME_WHOS = ['নাম (EN)', 'বাবার নাম', 'মায়ের নাম'];
+function identityNameConfig(kind) {
+  if (kind === 'nid') {
+    return {
+      kind: 'nid',
+      notes: (typeof nidNameNotes !== 'undefined') ? nidNameNotes : new Map(),
+      portalData: (typeof nidPortalData !== 'undefined') ? nidPortalData : new Map(),
+      picked: (typeof nidNamePicked !== 'undefined') ? nidNamePicked : new Map(),
+      ai: (typeof nidNameAi !== 'undefined') ? nidNameAi : new Map(),
+      fields: NID_NAME_FIELDS, portalFields: NID_PORTAL_FIELDS, whos: NID_NAME_WHOS,
+    };
+  }
+  return {
+    kind: 'brn', notes: brnNameNotes, portalData: brnPortalData,
+    picked: brnNamePicked, ai: brnNameAi,
+    fields: BRN_NAME_FIELDS, portalFields: BRN_PORTAL_FIELDS, whos: BRN_NAME_WHOS,
+  };
+}
+function identityNameIsHead(record, cardEl, opts) {
+  if (opts && typeof opts.isHead === 'boolean') return opts.isHead;
+  if (cardEl && cardEl.dataset) {
+    if (cardEl.dataset.head) return true;
+    if (cardEl.dataset.memberIdx !== undefined) return false;
+  }
+  return !!(typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.head === record);
+}
+function identityNameWhos(kind, record, cardEl, opts) {
+  const cfg = identityNameConfig(kind);
+  // Legacy compareBrnNames(record, portal) with no card/opts keeps
+  // covering all six names; every real apply/render path passes a
+  // card or opts, where parent-EN is head-only.
+  if (kind === 'brn' && !cardEl && !opts) return cfg.whos.slice();
+  const isHead = identityNameIsHead(record, cardEl, opts);
+  return cfg.whos.filter((who) => isHead || (who !== 'বাবার নাম (EN)' && who !== 'মায়ের নাম (EN)'));
+}
 function brnNameKey(s) {
   // (v4.9.108) The same visible glyph can be different code points
   // (ো as one code point vs ে + া), and the AI text or the BDRIS
@@ -2896,30 +3050,33 @@ function brnNameKeyEn(s) {
 function brnNameKeyFor(who) {
   return String(who || '').indexOf('(EN)') >= 0 ? brnNameKeyEn : brnNameKey;
 }
-function compareBrnNames(record, portal) {
+function compareIdentityNames(kind, record, portal, opts, cardEl) {
   if (!record || !portal) return [];
-  const pairs = [
-    { who: 'নাম', portal: portal.name_bangla, card: record.name_bn, key: brnNameKey },
-    { who: 'বাবার নাম', portal: portal.father_bangla, card: record.father_name_bn, key: brnNameKey },
-    { who: 'মায়ের নাম', portal: portal.mother_bangla, card: record.mother_name_bn, key: brnNameKey },
-    { who: 'নাম (EN)', portal: portal.name_english, card: record.name_en, key: brnNameKeyEn },
-    { who: 'বাবার নাম (EN)', portal: portal.father_english, card: record.father_name_en, key: brnNameKeyEn },
-    { who: 'মায়ের নাম (EN)', portal: portal.mother_english, card: record.mother_name_en, key: brnNameKeyEn },
-  ];
+  const cfg = identityNameConfig(kind);
   const out = [];
-  for (const p of pairs) {
-    const a = p.key(p.portal);
-    const b = p.key(p.card);
-    if (!a || !b) continue; // nothing to compare on this name
+  for (const who of identityNameWhos(kind, record, cardEl, opts)) {
+    const keyFn = brnNameKeyFor(who);
+    const a = keyFn(portal[cfg.portalFields[who]]);
+    const b = keyFn(record[cfg.fields[who]]);
+    if (!a || !b) continue; // missing on either side: fill, not mismatch
     // The note shows the portal spelling as printed (case kept).
-    if (a !== b) out.push({ who: p.who, portal: brnNameKey(p.portal) });
+    if (a !== b) out.push({ who, portal: brnNameKey(portal[cfg.portalFields[who]]) });
   }
   return out;
 }
-function brnNameNoteText(mismatches) {
+function compareBrnNames(record, portal, opts, cardEl) {
+  return compareIdentityNames('brn', record, portal, opts, cardEl);
+}
+function compareNidNames(record, portal, opts, cardEl) {
+  return compareIdentityNames('nid', record, portal, opts, cardEl);
+}
+function identityNameNoteText(mismatches) {
   return (mismatches || []).map((m) => m.who + ' মেলেনি — পোর্টালে ‘' + m.portal + '’').join('\n');
 }
-function setBrnNameField(cardEl, record, field, value) {
+function brnNameNoteText(mismatches) {
+  return identityNameNoteText(mismatches);
+}
+function setIdentityNameField(cardEl, record, field, value, opts) {
   // Write one name onto the card through its own input handler
   // (Banglish / gender refresh run as on a hand edit); the direct
   // record write is the backstop for when there is no input
@@ -2931,219 +3088,295 @@ function setBrnNameField(cardEl, record, field, value) {
     try { if (typeof Event !== 'undefined' && input.dispatchEvent) input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
   }
   record[field] = value;
-  // (v4.9.120) A BRN-flow spelling supersedes any hand correction
-  // for this name — the portal spelling is the authority, and a
-  // stale correction would re-apply the old spelling on the next
-  // fill while the card shows this one. The BRN check is
-  // members-only, so this only ever clears a member correction.
+  // (v4.9.120, v4.9.131) A portal-applied/filled spelling supersedes
+  // any hand correction for this name — the portal spelling is the
+  // authority, and a stale correction would re-apply the old
+  // spelling on the next fill while the card shows this one. Head
+  // corrections and member corrections are both cleared.
   try {
-    if (typeof recordMemberCorrection === 'function' && typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.corrections && state.lastExtracted.corrections.members) {
-      const idKey = String(record.nid_or_brn || record.nid || record.brn_id || '').replace(/\s+/g, '');
-      const mem = idKey && state.lastExtracted.corrections.members[idKey];
-      if (mem && mem[field] !== undefined) recordMemberCorrection(record, field, '');
+    const data = (typeof state !== 'undefined' && state) ? state.lastExtracted : null;
+    const corrections = data && data.corrections;
+    if (corrections) {
+      if (identityNameIsHead(record, cardEl, opts)) {
+        if (corrections.head && corrections.head[field] !== undefined) {
+          delete corrections.head[field];
+          if (!Object.keys(corrections.head).length) delete corrections.head;
+        }
+      } else if (corrections.members) {
+        const idKey = String(record.nid_or_brn || record.nid || record.brn_id || '').replace(/\s+/g, '');
+        const mem = idKey && corrections.members[idKey];
+        if (mem && mem[field] !== undefined) {
+          if (typeof recordMemberCorrection === 'function') recordMemberCorrection(record, field, '');
+          else {
+            delete mem[field];
+            if (!Object.keys(mem).length) delete corrections.members[idKey];
+          }
+        }
+      }
     }
   } catch (_) {}
   if (typeof syncJsonOutput === 'function') { try { syncJsonOutput(); } catch (_) {} }
 }
-function applyBrnPortalSpellings(record, cardEl, brn, portal) {
-  // (v4.9.113) Fresh mismatch: the BDRIS portal is the authority,
-  // so its spelling is APPLIED to the card (not just displayed) —
-  // a display-only preselection would leave the wrong AI spelling
-  // on the form while showing the portal one. The original AI
-  // spelling is saved first (brnNameAi) so the dropdown can still
-  // offer it as the manual alternative. (v4.9.129) The portal is
-  // ABSOLUTE: every call applies the portal spelling to EVERY
-  // mismatched name — no saved choice ever blocks a re-apply. Runs
-  // from applyBrnNameCheck and from repaintMidstreamVerdict
-  // (landing repaint of a mid-stream check) — never on re-render.
-  const key = String(brn || '').replace(/\s+/g, '');
+function setBrnNameField(cardEl, record, field, value, opts) {
+  return setIdentityNameField(cardEl, record, field, value, opts);
+}
+function setNidNameField(cardEl, record, field, value, opts) {
+  return setIdentityNameField(cardEl, record, field, value, opts);
+}
+function applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts) {
+  // Fresh mismatch: the portal is the authority, so its spelling is
+  // APPLIED to the card (not just displayed). The original card/AI
+  // spelling is saved first so the dropdown can still offer it.
+  // (v4.9.129) The portal is ABSOLUTE: every call applies the portal
+  // spelling to EVERY mismatched name — no saved choice ever blocks
+  // a re-apply. Never runs on re-render.
+  const cfg = identityNameConfig(kind);
+  const key = String(id || '').replace(/\s+/g, '');
   if (!record || !portal || !key) return;
-  const mismatches = compareBrnNames(record, portal);
+  const mismatches = compareIdentityNames(kind, record, portal, opts, cardEl);
   if (!mismatches.length) return;
-  let ai = brnNameAi.get(key) || {};
-  let picked = brnNamePicked.get(key) || [];
+  let ai = cfg.ai.get(key) || {};
+  let picked = cfg.picked.get(key) || [];
   let changed = false;
   for (const m of mismatches) {
-    const f = BRN_NAME_FIELDS[m.who];
+    const f = cfg.fields[m.who];
     if (!f) continue;
     ai[m.who] = brnNameKey(record[f]);
-    setBrnNameField(cardEl, record, f, m.portal);
+    setIdentityNameField(cardEl, record, f, m.portal, opts);
     if (!picked.includes(m.who)) picked = picked.concat([m.who]);
     changed = true;
   }
   if (!changed) return;
-  brnNameAi.set(key, ai);
-  brnNamePicked.set(key, picked);
+  cfg.ai.set(key, ai);
+  cfg.picked.set(key, picked);
   if (typeof saveSessionState === 'function') saveSessionState();
 }
-function setBrnNameNote(cardEl, brn, noteText) {
-  const key = String(brn || '').replace(/\s+/g, '');
+function applyBrnPortalSpellings(record, cardEl, brn, portal, opts) {
+  return applyIdentityPortalSpellings('brn', record, cardEl, brn, portal, opts);
+}
+function applyNidPortalSpellings(record, cardEl, nid, portal, opts) {
+  return applyIdentityPortalSpellings('nid', record, cardEl, nid, portal, opts);
+}
+function setIdentityNameNote(kind, cardEl, id, noteText) {
+  const cfg = identityNameConfig(kind);
+  const key = String(id || '').replace(/\s+/g, '');
   if (key) {
-    if (noteText) brnNameNotes.set(key, noteText); else brnNameNotes.delete(key);
+    if (noteText) cfg.notes.set(key, noteText); else cfg.notes.delete(key);
     if (typeof saveSessionState === 'function') saveSessionState();
   }
   if (!cardEl || !cardEl.querySelector) return;
-  const note = cardEl.querySelector('[data-brn-name-note="1"]');
+  const note = cardEl.querySelector('[data-' + kind + '-name-note="1"]');
   if (!note) return;
   if (noteText) { note.textContent = noteText; note.style.display = ''; }
   else { note.textContent = ''; note.style.display = 'none'; }
 }
-function applyBrnNameCheck(record, cardEl, brn, out, opts) {
+function setBrnNameNote(cardEl, brn, noteText) {
+  return setIdentityNameNote('brn', cardEl, brn, noteText);
+}
+function setNidNameNote(cardEl, nid, noteText) {
+  return setIdentityNameNote('nid', cardEl, nid, noteText);
+}
+function fillIdentityBlankNames(kind, record, cardEl, portal, opts, phase) {
+  // Missing names fill from the portal, blank-only: a filled name
+  // is never touched here (mismatches are corrected separately).
+  // English fills run before Bangla fills so the Banglish input
+  // handler on a Bangla fill can never replace a portal English
+  // spelling with a transliteration.
+  const cfg = identityNameConfig(kind);
+  if (!record || !portal) return false;
+  let filled = false;
+  for (const who of identityNameWhos(kind, record, cardEl, opts)) {
+    const isEn = who.indexOf('(EN)') >= 0;
+    if (phase === 'en' && !isEn) continue;
+    if (phase === 'bn' && isEn) continue;
+    const field = cfg.fields[who];
+    const portalVal = portal[cfg.portalFields[who]];
+    if (!String(record[field] || '').trim() && String(portalVal || '').trim()) {
+      setIdentityNameField(cardEl, record, field, brnNameKey(portalVal), opts);
+      filled = true;
+    }
+  }
+  return filled;
+}
+function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
   if (!out || out.verdict !== 'correct') return;
-  const key = String(brn || '').replace(/\s+/g, '');
-  if (key && out.data) {
-    brnPortalData.set(key, { name_bangla: out.data.name_bangla, father_bangla: out.data.father_bangla, mother_bangla: out.data.mother_bangla, name_english: out.data.name_english, father_english: out.data.father_english, mother_english: out.data.mother_english });
+  const cfg = identityNameConfig(kind);
+  const key = String(id || '').replace(/\s+/g, '');
+  let portal = null;
+  if (out.data) {
+    portal = {};
+    for (const who of cfg.whos) portal[cfg.portalFields[who]] = out.data[cfg.portalFields[who]];
+  }
+  if (key && portal) {
+    cfg.portalData.set(key, portal);
     // (v4.9.125) Mid-stream (opts.storeOnly): store the portal
     // record and stop. The names the extraction is still streaming
     // in must win — no auto-apply, no blank fills onto a record
     // that is about to be replaced by the end-of-stream render, and
-    // no clearing of hand corrections through setBrnNameField on a
-    // record that is not the final one. The verdict still shows at
-    // render; the portal spellings + note + pickers + blank fills
-    // repaint at landing against the final record (see
-    // repaintMidstreamVerdict).
+    // no clearing of hand corrections on a record that is not the
+    // final one. The landing repaint applies/fills against the
+    // final record (see repaintMidstreamVerdict).
     if (opts && opts.storeOnly) {
       if (typeof saveSessionState === 'function') saveSessionState();
       return;
     }
-    // (v4.9.113) Fresh check: apply the portal spellings before the
-    // note is computed, so an applied name shows no mismatch.
-    // (v4.9.129) The portal is absolute — a name the dropdown had
-    // set back to the AI spelling is re-applied too.
-    applyBrnPortalSpellings(record, cardEl, brn, out.data);
-    // (v4.9.120) Blank own EN name: fill it from the portal's
-    // English name as printed — the portal is the authority. Only
-    // the member's own name_en (members need no parent EN names,
-    // v4.9.114); only when the card's is blank and the portal has
-    // one. A blank portal name leaves it for the Banglish
-    // derivation or hand-typing.
-    if (!String(record.name_en || '').trim() && String(out.data.name_english || '').trim()) {
-      setBrnNameField(cardEl, record, 'name_en', brnNameKey(out.data.name_english));
+    // Missing + mismatch together: fill blank English names, correct
+    // every mismatched name to the portal spelling (portal absolute,
+    // v4.9.129), then fill blank Bangla names — all in this check.
+    // The Banglish BN->EN input hook can fire during a Bangla
+    // correction/fill and transliterate over an English name; the
+    // portal English name is final whenever the portal returns one
+    // (BRN BN+EN, NID holder EN), so re-assert it afterwards. A
+    // case/dot-only English match keeps its card spelling.
+    const cfgForEn = identityNameConfig(kind);
+    // (v4.9.131) NID head parent EN: remember the parent Bangla
+    // before fill/correct so the EN derivation below only fires
+    // when this check actually filled or corrected that Bangla.
+    const nidParentBnBefore = (kind === 'nid')
+      ? { father: record.father_name_bn, mother: record.mother_name_bn } : null;
+    const enFinal = [];
+    for (const who of identityNameWhos(kind, record, cardEl, opts)) {
+      if (who.indexOf('(EN)') < 0) continue;
+      const field = cfgForEn.fields[who];
+      const portalVal = portal[cfgForEn.portalFields[who]];
+      if (!String(portalVal || '').trim()) continue;
+      const original = record[field];
+      const isMatch = !!String(original || '').trim() && brnNameKeyEn(original) === brnNameKeyEn(portalVal);
+      enFinal.push({ field, target: isMatch ? original : brnNameKey(portalVal) });
     }
-    // (v4.9.121) Blank Bangla names: fill all three from the
-    // portal's Bangla names as printed — the portal is the
-    // authority, same as the EN fill above. Only when the card's
-    // is blank and the portal has one; a blank portal name leaves
-    // it for the Banglish derivation or hand-typing. Blank-only,
-    // so a name the head/spouse derivation already filled is
-    // never overwritten, and a filled name is never touched.
-    if (!String(record.name_bn || '').trim() && String(out.data.name_bangla || '').trim()) {
-      setBrnNameField(cardEl, record, 'name_bn', brnNameKey(out.data.name_bangla));
+    fillIdentityBlankNames(kind, record, cardEl, portal, opts, 'en');
+    applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts);
+    fillIdentityBlankNames(kind, record, cardEl, portal, opts, 'bn');
+    for (const item of enFinal) {
+      if (record[item.field] !== item.target) setIdentityNameField(cardEl, record, item.field, item.target, opts);
     }
-    if (!String(record.father_name_bn || '').trim() && String(out.data.father_bangla || '').trim()) {
-      setBrnNameField(cardEl, record, 'father_name_bn', brnNameKey(out.data.father_bangla));
-    }
-    if (!String(record.mother_name_bn || '').trim() && String(out.data.mother_bangla || '').trim()) {
-      setBrnNameField(cardEl, record, 'mother_name_bn', brnNameKey(out.data.mother_bangla));
+    // (v4.9.131) e-Passport returns no father/mother English, so the
+    // head parent EN is regenerated from the final portal Bangla —
+    // but only for a parent whose Bangla this check filled or
+    // corrected, and only with Banglish on. A parent Bangla that
+    // already matched leaves the existing EN untouched. Forced
+    // past the input hook's blank/old-translit limitation.
+    if (kind === 'nid' && nidParentBnBefore && identityNameIsHead(record, cardEl, opts)
+      && (typeof banglishEnabled === 'undefined' || banglishEnabled)
+      && typeof transliterateBanglaToEnglish === 'function') {
+      for (const parent of ['father', 'mother']) {
+        const portalBn = portal[parent + '_bangla'];
+        if (!String(portalBn || '').trim()) continue;
+        const before = nidParentBnBefore[parent];
+        const changed = !String(before || '').trim() || brnNameKey(before) !== brnNameKey(portalBn);
+        if (!changed) continue;
+        if (brnNameKey(record[parent + '_name_bn']) !== brnNameKey(portalBn)) continue;
+        const derived = transliterateBanglaToEnglish(brnNameKey(portalBn));
+        if (derived && record[parent + '_name_en'] !== derived) {
+          setIdentityNameField(cardEl, record, parent + '_name_en', derived, opts);
+        }
+      }
     }
     if (typeof saveSessionState === 'function') saveSessionState();
   }
-  setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, out.data)));
-  renderBrnNamePickers(cardEl, brn, record);
+  setIdentityNameNote(kind, cardEl, id, identityNameNoteText(compareIdentityNames(kind, record, portal, opts, cardEl)));
+  renderIdentityNamePickers(kind, cardEl, id, record, opts);
 }
-// (v4.9.107, v4.9.113) Per-name picker: the BDRIS portal spelling
-// is the authority — on a fresh mismatch it is APPLIED to the card
-// (auto-apply in applyBrnPortalSpellings) and preselected in the
-// dropdown; the AI spelling is offered only as a manual pick. One
-// dropdown per corrected name (own / father / mother, Bangla +
-// English), each with the two spellings — the portal one (server)
-// and the AI one (saved before the overwrite, from brnNameAi).
-// Picking the AI spelling writes it back onto the card (through the
-// name input's own handler, so Banglish / gender refresh run as on
-// a hand edit) and brings that name's note line back — but the pick
-// is NOT saved: (v4.9.129) the portal is absolute, so a later check
-// re-applies the portal spelling. Picking the portal spelling again
-// re-applies it and records the pick. A match stays silent — no
-// dropdown, no line — by the user's call. The green line marks a
-// name holding the portal spelling and shows BOTH spellings — the AI
-// spelling that was replaced, then the portal spelling now in use —
-// so the mismatch stays visible at a glance (v4.9.115); the dropdown
-// stays under the row so the AI spelling stays one pick away.
+function applyBrnNameCheck(record, cardEl, brn, out, opts) {
+  return applyIdentityNameCheck('brn', record, cardEl, brn, out, opts);
+}
+function applyNidNameCheck(record, cardEl, nid, out, opts) {
+  return applyIdentityNameCheck('nid', record, cardEl, nid, out, opts);
+}
+// (v4.9.107, v4.9.113) Per-name picker: the portal spelling is the
+// authority — on a fresh mismatch it is APPLIED to the card and
+// preselected in the dropdown; the card/AI spelling is offered only
+// as a manual pick. Picking it writes it back and brings that
+// name's note line back — but the pick is NOT saved: (v4.9.129) the
+// portal is absolute, so a later check/repaint re-applies the
+// portal spelling. A match (or a blank fill) stays silent — no
+// dropdown, no line. The green line marks a corrected name and
+// shows BOTH spellings.
 function clearElChildren(el) {
   if (!el || !el.children) return;
   for (const c of [...el.children]) { if (typeof c.remove === 'function') c.remove(); }
 }
-function clearBrnNamePickers(cardEl, brn) {
-  const key = String(brn || '').replace(/\s+/g, '');
-  if (key) { brnPortalData.delete(key); brnNamePicked.delete(key); brnNameAi.delete(key); }
-  if (cardEl && cardEl.querySelector) {
-    // (v4.9.109) One picker row per name, under that name's own
-    // field row — drop all six rows, not one grouped box.
-    for (const who of BRN_NAME_WHOS) {
-      const row = cardEl.querySelector('[data-brn-name-picker-row="' + who + '"]');
-      if (row && typeof row.remove === 'function') row.remove();
-    }
+function removeIdentityNamePickerRows(kind, cardEl) {
+  const cfg = identityNameConfig(kind);
+  if (!cardEl || !cardEl.querySelector) return;
+  for (const who of cfg.whos) {
+    const row = cardEl.querySelector('[data-' + kind + '-name-picker-row="' + who + '"]');
+    if (row && typeof row.remove === 'function') row.remove();
   }
+}
+function clearIdentityNamePickers(kind, cardEl, id) {
+  const cfg = identityNameConfig(kind);
+  const key = String(id || '').replace(/\s+/g, '');
+  if (key) { cfg.portalData.delete(key); cfg.picked.delete(key); cfg.ai.delete(key); }
+  removeIdentityNamePickerRows(kind, cardEl);
   if (typeof saveSessionState === 'function') saveSessionState();
 }
-function renderBrnNamePickers(rootEl, brn, record) {
-  // (v4.9.109) One dropdown per mismatched name, under that name's
-  // own field row on the card — not grouped in one place under the
-  // BRN row. rootEl may be the card itself or a child of it (the NID
-  // wrap); during card build the wrap is not yet attached, so the
-  // build calls this again once the card exists (see buildEditableCard).
+function clearBrnNamePickers(cardEl, brn) {
+  return clearIdentityNamePickers('brn', cardEl, brn);
+}
+function clearNidNamePickers(cardEl, nid) {
+  return clearIdentityNamePickers('nid', cardEl, nid);
+}
+function renderIdentityNamePickers(kind, rootEl, id, record, opts) {
+  // One dropdown per corrected name, under that name's own field
+  // row. rootEl may be the card itself or a child of it.
+  const cfg = identityNameConfig(kind);
   const card = (rootEl && rootEl.classList && typeof rootEl.classList.contains === 'function' && rootEl.classList.contains('record-card')) ? rootEl
     : (rootEl && typeof rootEl.closest === 'function' ? rootEl.closest('.record-card') : null);
   if (!card || !card.querySelector) return;
-  const key = String(brn || '').replace(/\s+/g, '');
-  const portal = key ? brnPortalData.get(key) : null;
-  // No portal data (never checked, or a fresh check cleared it) —
-  // nothing to pick from: drop every picker row on this card.
-  if (!portal) { clearBrnNamePickers(card, brn); return; }
+  const key = String(id || '').replace(/\s+/g, '');
+  const portal = key ? cfg.portalData.get(key) : null;
+  // No portal data: drop the picker rows only. Rendering must never
+  // wipe stored portal/picked/AI state for a key it has no data for.
+  if (!portal) { removeIdentityNamePickerRows(kind, card); return; }
+  const whos = identityNameWhos(kind, record, card, opts);
   // Drop picked marks whose name no longer equals the portal
-  // spelling (hand-edited away after the pick).
-  let picked = brnNamePicked.get(key) || [];
+  // spelling (hand-edited away after the pick) or is not visible on
+  // this card (member parent-EN).
+  let picked = cfg.picked.get(key) || [];
   const kept = picked.filter((who) => {
-    const f = BRN_NAME_FIELDS[who]; const pf = BRN_PORTAL_FIELDS[who];
+    if (!whos.includes(who)) return false;
+    const f = cfg.fields[who]; const pf = cfg.portalFields[who];
     const k = brnNameKeyFor(who);
     return f && pf && k(record ? record[f] : '') && k(record[f]) === k(portal[pf]);
   });
   if (kept.length !== picked.length) {
-    if (kept.length) brnNamePicked.set(key, kept); else brnNamePicked.delete(key);
+    if (kept.length) cfg.picked.set(key, kept); else cfg.picked.delete(key);
     picked = kept;
   }
-  const mismatches = compareBrnNames(record, portal);
-  // One row per name, rebuilt from scratch (the rows are small; a
-  // rebuild keeps the options in step with hand edits to the names).
-  for (const who of BRN_NAME_WHOS) {
-    const field = BRN_NAME_FIELDS[who];
-    const m = mismatches.find((x) => x.who === who);
-    const isPicked = !m && picked.includes(who);
-    let row = card.querySelector('[data-brn-name-picker-row="' + who + '"]');
+  const mismatches = compareIdentityNames(kind, record, portal, opts, card);
+  for (const who of cfg.whos) {
+    const field = cfg.fields[who];
+    const m = whos.includes(who) ? mismatches.find((x) => x.who === who) : null;
+    const isPicked = !m && whos.includes(who) && picked.includes(who);
+    let row = card.querySelector('[data-' + kind + '-name-picker-row="' + who + '"]');
     if (!m && !isPicked) { if (row && typeof row.remove === 'function') row.remove(); continue; }
     if (!row) {
-      // Insert a row right under that name's own field row.
       const input = card.querySelector('input[data-field="' + field + '"]');
       const fieldRow = input && typeof input.closest === 'function' ? input.closest('.record-row') : (input && input.parentElement);
       if (!fieldRow || !fieldRow.parentNode) continue; // no such name on this card
       row = document.createElement('div');
       row.className = 'record-row';
       row.style.gridTemplateColumns = '105px 1fr auto';
-      row.dataset.brnNamePickerRow = who;
+      row.dataset[kind + 'NamePickerRow'] = who;
       const lab = document.createElement('span');
       lab.className = 'row-key';
       lab.textContent = who + ' — বেছে নিন';
       const slot = document.createElement('div');
-      slot.dataset.brnNamePickerSlot = '1';
+      slot.dataset[kind + 'NamePickerSlot'] = '1';
       const spacer = document.createElement('span');
       row.append(lab, slot, spacer);
       if (typeof fieldRow.parentNode.insertBefore === 'function') fieldRow.parentNode.insertBefore(row, fieldRow.nextSibling || null);
       else if (typeof fieldRow.parentNode.appendChild === 'function') fieldRow.parentNode.appendChild(row);
     }
-    const slot = row.querySelector('[data-brn-name-picker-slot="1"]');
+    const slot = row.querySelector('[data-' + kind + '-name-picker-slot="1"]');
     if (!slot) continue;
     clearElChildren(slot);
-    // (v4.9.113) The dropdown stays under the row whenever the name
-    // was corrected — portal selected for a portal pick, AI selected
-    // when the record holds the AI spelling — so the other spelling
-    // stays one pick away. The AI option reads the SAVED AI spelling (brnNameAi)
-    // when the record already holds the portal spelling; on a live
-    // mismatch the record itself still holds the AI spelling.
-    const portalVal = m ? m.portal : brnNameKey(portal[BRN_PORTAL_FIELDS[who]]);
-    const aiVal = m ? brnNameKey(record[field]) : (((brnNameAi.get(key) || {})[who]) || brnNameKey(record[field]));
+    const portalVal = m ? m.portal : brnNameKey(portal[cfg.portalFields[who]]);
+    const aiVal = m ? brnNameKey(record[field]) : (((cfg.ai.get(key) || {})[who]) || brnNameKey(record[field]));
     {
       const sel = document.createElement('select');
-      sel.dataset.brnNamePicker = who;
+      sel.dataset[kind + 'NamePicker'] = who;
       sel.style.cssText = 'flex:1; min-width:0; font-size:11px; padding:2px 4px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); width:100%;';
       const optCard = document.createElement('option');
       optCard.value = aiVal;
@@ -3153,62 +3386,35 @@ function renderBrnNamePickers(rootEl, brn, record) {
       optPortal.textContent = portalVal + ' — portal';
       sel.appendChild(optCard);
       sel.appendChild(optPortal);
-      // The select always shows what is on the card: the portal
-      // spelling for a portal pick, the AI spelling otherwise. The
-      // match runs through the name's key function — for English
-      // names the restored record is upper case while the portal
-      // spelling is title case, and an exact match would leave the
-      // dropdown blank.
       const curKey = brnNameKeyFor(who)(record[field]);
       sel.value = brnNameKeyFor(who)(portalVal) === curKey ? portalVal : (brnNameKeyFor(who)(aiVal) === curKey ? aiVal : brnNameKey(record[field]));
       sel.addEventListener('change', () => {
         const pickedVal = sel.value;
         if (!pickedVal) return;
         const isPortal = brnNameKeyFor(who)(pickedVal) === brnNameKeyFor(who)(portalVal);
-        // (v4.9.115) The spelling being replaced — saved so the
-        // green line can show both spellings after a manual portal
-        // pick too (auto-apply saves it in applyBrnPortalSpellings;
-        // a manual pick never went through there).
         const prevVal = brnNameKey(record[field]);
-        setBrnNameField(card, record, field, pickedVal);
-        // Track the pick: a portal pick records the correction. An
-        // AI pick is NOT recorded anywhere — (v4.9.129) the portal
-        // is absolute, so no choice is saved and a later check
-        // re-applies the portal spelling; picking AI only clears
-        // the portal pick for this name, so the green line drops
-        // until the next check re-applies.
-        const cur = brnNamePicked.get(key) || [];
+        setIdentityNameField(card, record, field, pickedVal, opts);
+        const cur = cfg.picked.get(key) || [];
         if (isPortal) {
-          if (!cur.includes(who)) brnNamePicked.set(key, cur.concat([who]));
-          // (v4.9.115) Keep the replaced spelling for the green line:
-          // the first saved AI spelling is the original one — a later
-          // manual pick must not overwrite it with an edited value.
+          if (!cur.includes(who)) cfg.picked.set(key, cur.concat([who]));
           if (prevVal && brnNameKeyFor(who)(prevVal) !== brnNameKeyFor(who)(portalVal)) {
-            const savedAi = brnNameAi.get(key) || {};
-            if (!savedAi[who]) { savedAi[who] = prevVal; brnNameAi.set(key, savedAi); }
+            const savedAi = cfg.ai.get(key) || {};
+            if (!savedAi[who]) { savedAi[who] = prevVal; cfg.ai.set(key, savedAi); }
           }
         } else {
-          brnNamePicked.set(key, cur.filter((w) => w !== who));
+          cfg.picked.set(key, cur.filter((w) => w !== who));
         }
-        if ((brnNamePicked.get(key) || []).length === 0) brnNamePicked.delete(key);
+        if ((cfg.picked.get(key) || []).length === 0) cfg.picked.delete(key);
         if (typeof saveSessionState === 'function') saveSessionState();
-        // Recompute the note + the pickers from the new names.
-        setBrnNameNote(card, brn, brnNameNoteText(compareBrnNames(record, portal)));
-        renderBrnNamePickers(card, brn, record);
+        setIdentityNameNote(kind, card, id, identityNameNoteText(compareIdentityNames(kind, record, portal, opts, card)));
+        renderIdentityNamePickers(kind, card, id, record, opts);
       });
       slot.appendChild(sel);
     }
     if (isPicked) {
       const line = document.createElement('div');
-      line.dataset.brnNamePicked = '1';
+      line.dataset[kind + 'NamePicked'] = '1';
       line.style.cssText = 'font-size:11px; font-weight:600; color:#059669;';
-      // (v4.9.115) The line is the record of what the mismatch was:
-      // the AI spelling that was replaced, then the portal spelling
-      // now in use. Without the old spelling the card silently used
-      // the portal spelling and nothing showed what had differed.
-      // aiVal is the saved AI spelling (brnNameAi) once the record
-      // holds the portal spelling; fall back to the short line when
-      // there is no saved AI spelling or it is the same string.
       line.textContent = (aiVal && aiVal !== portalVal)
         ? '✓ ' + who + ': ‘' + aiVal + '’ → ‘' + portalVal + '’ — portal spelling used'
         : '✓ ' + who + ' — portal spelling used';
@@ -3216,6 +3422,12 @@ function renderBrnNamePickers(rootEl, brn, record) {
     }
     row.style.display = '';
   }
+}
+function renderBrnNamePickers(rootEl, brn, record, opts) {
+  return renderIdentityNamePickers('brn', rootEl, brn, record, opts);
+}
+function renderNidNamePickers(rootEl, nid, record, opts) {
+  return renderIdentityNamePickers('nid', rootEl, nid, record, opts);
 }
 function solveBrnMathCaptcha(text) {
   // (v4.9.110) Count a BRN maths captcha answer automatically, in
@@ -3236,6 +3448,7 @@ function solveBrnMathCaptcha(text) {
   return '';
 }
 async function checkSingleBrn(record, cardEl, opts) {
+  opts = opts || {};
   if (!record) return { verdict: 'unverifiable', reason: 'no record' };
   if (String(record.doc_type || '').toUpperCase().trim() !== 'BRN') {
     setBrnVerdict(cardEl, '', 'unverifiable', 'not a birth certificate');
@@ -3279,41 +3492,10 @@ async function checkSingleBrn(record, cardEl, opts) {
   if (takeStoredBranch) {
     setBrnVerdict(cardEl, brn, storedBrn.verdict, storedBrn.reason);
     if (storedBrn.verdict === 'correct') {
-      // (v4.9.127) Portal priority on the tap, as on a fresh check:
-      // apply the portal spellings FIRST (v4.9.129: the portal is
-      // absolute — no saved choice blocks the apply; saves the AI
-      // spelling first), then the blank fills,
-      // then the note recomputed from the CORRECTED record — not
-      // the stale stored note, which still flags names the apply
-      // just fixed.
-      if (typeof applyBrnPortalSpellings === 'function') applyBrnPortalSpellings(record, cardEl, brn, storedPortal);
-      // (v4.9.120) Same blank-EN fill as a fresh check, from the
-      // stored portal record — a member verified before this version
-      // gets the fill on the next tap, with no new captcha.
-      if (storedPortal && !String(record.name_en || '').trim() && String(storedPortal.name_english || '').trim()) {
-        setBrnNameField(cardEl, record, 'name_en', brnNameKey(storedPortal.name_english));
-        if (typeof saveSessionState === 'function') saveSessionState();
-      }
-      // (v4.9.121) Same blank-Bangla fills as a fresh check, from
-      // the stored portal record — a member verified before this
-      // version gets the fills on the next tap, with no new captcha
-      // and no network calls.
-      let bnFilled = false;
-      if (storedPortal && !String(record.name_bn || '').trim() && String(storedPortal.name_bangla || '').trim()) {
-        setBrnNameField(cardEl, record, 'name_bn', brnNameKey(storedPortal.name_bangla));
-        bnFilled = true;
-      }
-      if (storedPortal && !String(record.father_name_bn || '').trim() && String(storedPortal.father_bangla || '').trim()) {
-        setBrnNameField(cardEl, record, 'father_name_bn', brnNameKey(storedPortal.father_bangla));
-        bnFilled = true;
-      }
-      if (storedPortal && !String(record.mother_name_bn || '').trim() && String(storedPortal.mother_bangla || '').trim()) {
-        setBrnNameField(cardEl, record, 'mother_name_bn', brnNameKey(storedPortal.mother_bangla));
-        bnFilled = true;
-      }
-      if (bnFilled && typeof saveSessionState === 'function') saveSessionState();
-      setBrnNameNote(cardEl, brn, brnNameNoteText(compareBrnNames(record, storedPortal)));
-      if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, brn, record);
+      // (v4.9.127, v4.9.131) Stored portal names fill missing names
+      // and correct mismatches on the tap, exactly as a fresh check
+      // (portal absolute), with no captcha and no network.
+      applyBrnNameCheck(record, cardEl, brn, { verdict: 'correct', reason: '', data: storedPortal }, opts);
     }
     return { verdict: storedBrn.verdict, reason: storedBrn.reason };
   }
@@ -3348,8 +3530,9 @@ async function runBrnBatchCheck(data, findCard) {
   if (st && st._brnAutoCheckDoneLanding === landing) return [];
   if (st) st._brnAutoCheckDoneLanding = landing;
   if (!(await brnCheckAvailable())) return [];
-  // (v4.9.114) Members only — same as the NID batch: the head is
-  // never checked by the panel.
+  // (v4.9.114) Members only in batches — same as the NID batch:
+  // the head is never auto-checked (manual New Form head check is
+  // by hand only, v4.9.131).
   const people = [];
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
   let started = 0;
@@ -3375,7 +3558,15 @@ async function runBrnBatchCheck(data, findCard) {
       // re-apply the stored portal spelling from stored data only,
       // no network call. In-flight members are untouched: their
       // settle repaint still owns the card.
-      if (brnCheckVerdicts.has(brn) && typeof repaintMidstreamVerdict === 'function') repaintMidstreamVerdict('brn', brn);
+      if (brnCheckVerdicts.has(brn)) {
+        const stored = brnCheckVerdicts.get(brn);
+        const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
+        if (stored) setBrnVerdict(cardEl, brn, stored.verdict, stored.reason);
+        const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null;
+        if (stored && stored.verdict === 'correct' && portal && typeof applyBrnNameCheck === 'function') {
+          applyBrnNameCheck(rec, cardEl, brn, { verdict: 'correct', reason: '', data: portal }, { manual: false, isHead: false });
+        }
+      }
       return null;
     }
     const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
@@ -3386,7 +3577,7 @@ async function runBrnBatchCheck(data, findCard) {
     // completes.
     setBrnVerdict(cardEl, brn, 'checking', '');
     started++;
-    const out = await checkSingleBrn(rec, cardEl);
+    const out = await checkSingleBrn(rec, cardEl, { manual: false, isHead: false });
     return { brn, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
   });
   identityCheckTrackStart(started, landing);
@@ -3611,6 +3802,13 @@ function saveSessionState() {
       // re-checking. (v4.9.129) No manual-AI picks are saved any
       // more — the portal is absolute.
       brnNameAi: (typeof brnNameAi !== 'undefined') ? [...brnNameAi.entries()] : [],
+      // (v4.9.131) The NID portal names + match state ride
+      // the same way, so stored taps / batch skips / restore fill
+      // and correct from stored data with no network call.
+      nidNameNotes: (typeof nidNameNotes !== 'undefined') ? [...nidNameNotes.entries()] : [],
+      nidPortalData: (typeof nidPortalData !== 'undefined') ? [...nidPortalData.entries()] : [],
+      nidNamePicked: (typeof nidNamePicked !== 'undefined') ? [...nidNamePicked.entries()] : [],
+      nidNameAi: (typeof nidNameAi !== 'undefined') ? [...nidNameAi.entries()] : [],
     };
     window.parent.postMessage({ action: 'FC_SAVE_SESSION', sessionData: payload }, '*');
   } catch (e) {}
@@ -4778,7 +4976,7 @@ function convertCardIdNumber(inputEl, targetObj, key) {
     // (v4.9.100) Keep the header Check button in step: a card flipped
     // to BRN checks against BDRIS, not the NID portal.
     const checkBtn = card ? card.querySelector('[data-nid-check-btn="1"]') : null;
-    if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; }
+    if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; if (card.dataset && card.dataset.head && !(typeof state !== 'undefined' && state && state.manualNewForm)) checkBtn.style.display = 'none'; }
     changed = true;
   }
   return changed;
@@ -4803,7 +5001,7 @@ function flipDocTypeLive(inputEl, targetObj, key) {
   if (docSel) docSel.value = 'BRN';
   // (v4.9.100) Keep the header Check button in step (see the blur flip).
   const checkBtn = card ? card.querySelector('[data-nid-check-btn="1"]') : null;
-  if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; }
+  if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; if (card.dataset && card.dataset.head && !(typeof state !== 'undefined' && state && state.manualNewForm)) checkBtn.style.display = 'none'; }
   return true;
 }
 
@@ -10321,6 +10519,7 @@ function renderExtractedCards(data) {
     const tagSpan = document.createElement('span');
     tagSpan.className = 'record-tag';
 
+    let refreshCheckBtn = null;
     const refreshHeader = () => {
       // A household card has a fixed title — it is not a person.
       if (opts.title) {
@@ -10341,39 +10540,45 @@ function renderExtractedCards(data) {
         titleSpan.textContent = `Member #${memberIdx + 2} — ${targetObj.relation} (${targetObj.gender || 'Male'} • ${targetObj.religion || 'Islam'})`;
         tagSpan.textContent = `${targetObj.doc_type || 'NID'}${ageLabel}`;
       }
+      if (refreshCheckBtn) refreshCheckBtn();
     };
     refreshHeader();
 
     headEl.append(titleSpan, tagSpan);
     // NID/BRN check (v4.9.99, v4.9.100, v4.9.114): the Check button
-    // sits in the card header, beside প্রধান করুন — member cards
-    // only. The head has no panel check at all (its NID is verified
-    // by the site itself on the form), so no button is created for
-    // the head card. Person cards only, never the household card; it
+    // sits in the card header, beside প্রধান করুন on member cards.
+    // (v4.9.131) Head NID is checked everywhere, so the head card
+    // gets Check NID whenever its Doc Type is NID; a manual New
+    // Form head also gets Check BRN. Head BRN outside a manual New
+    // Form gets no button. Person cards only, never the household
+    // card; it
     // only appears when the check setting is on and the matching
     // check is available (NID: toggle only since v4.9.130; BRN: its
     // health probe). The label follows the
     // card's Doc Type (Check NID / Check BRN) and the click dispatches
     // on the Doc Type at click time, so a card flipped to BRN by
     // typing a 17-digit number still checks the right way.
-    const nidBtn = (!opts.title && isMember) ? document.createElement('button') : null;
+    const nidBtn = (!opts.title && !opts.household) ? document.createElement('button') : null;
     let checkStatus = null;
     if (nidBtn) {
       nidBtn.type = 'button';
       nidBtn.className = 'btn btn-xs';
       nidBtn.dataset.nidCheckBtn = '1';
+      const checkBtnEligible = () => isMember || state.manualNewForm || String(targetObj.doc_type || '').toUpperCase().trim() !== 'BRN';
       const paintCheckBtn = () => {
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
         nidBtn.textContent = isBrn ? 'Check BRN' : 'Check NID';
         nidBtn.title = isBrn ? 'Check this BRN + DOB against the BDRIS birth register' : 'Check this NID + DOB via e-Passport (no captcha)';
+        if (!checkBtnEligible()) nidBtn.style.display = 'none';
       };
       paintCheckBtn();
       nidBtn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent); display:none;';
       nidBtn.addEventListener('click', () => {
         paintCheckBtn();
+        if (!checkBtnEligible()) return;
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
-        if (isBrn) checkSingleBrn(targetObj, card);
-        else checkSingleNid(targetObj, card);
+        if (isBrn) checkSingleBrn(targetObj, card, { manual: true, isHead: !isMember });
+        else checkSingleNid(targetObj, card, { manual: true, isHead: !isMember });
       });
       // (v4.9.103) "Checking…" beside the Check button in the header
       // while this card's check runs — the verdict by the number stays,
@@ -10389,11 +10594,15 @@ function renderExtractedCards(data) {
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
         return isBrn ? brnCheckAvailable() : nidCheckAvailable();
       };
-      checkAvailableFn().then((ok) => {
-        if (!ok) return;
+      refreshCheckBtn = () => {
         paintCheckBtn();
-        nidBtn.style.display = '';
-      });
+        if (!checkBtnEligible()) return;
+        checkAvailableFn().then((ok) => {
+          paintCheckBtn();
+          nidBtn.style.display = (ok && checkBtnEligible()) ? '' : 'none';
+        });
+      };
+      refreshCheckBtn();
     }
     // Head change + remove (v4.9.37): member cards get a "Make Head"
     // button (swap this member to head, relations recalculated) and a
@@ -10417,6 +10626,13 @@ function renderExtractedCards(data) {
       rmBtn.addEventListener('click', () => removeMember(memberIdx));
       if (nidBtn) btnWrap.append(nidBtn, checkStatus, headBtn, rmBtn);
       else btnWrap.append(headBtn, rmBtn);
+      headEl.appendChild(btnWrap);
+    } else if (nidBtn) {
+      // (v4.9.131) Head card: Check button + Checking… in the head
+      // card header, right-aligned like the members'.
+      const btnWrap = document.createElement('span');
+      btnWrap.style.cssText = 'display:inline-flex; gap:4px; margin-left:auto;';
+      btnWrap.append(nidBtn, checkStatus);
       headEl.appendChild(btnWrap);
     }
     card.appendChild(headEl);
@@ -10554,15 +10770,22 @@ function renderExtractedCards(data) {
     });
 
     card.appendChild(body);
-    // (v4.9.109) BRN name pickers sit under each name's own field
-    // row, not grouped under the BRN row: render them here, once the
-    // card exists (the NID wrap is built mid-loop, before the card
-    // is attached, so it cannot place them). Stored portal data from
-    // a restore re-shows the pickers without re-checking.
-    if (isMember && String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN' && typeof renderBrnNamePickers === 'function') {
+    // (v4.9.109) Name pickers sit under each name's own field row:
+    // render them here, once the card exists. Stored portal data
+    // from a restore re-shows the pickers without re-checking.
+    // (v4.9.131) Member cards, head NID everywhere, head BRN only
+    // in a manual New Form — and only when stored portal data
+    // exists, so the render can never wipe stored state.
+    if (!opts.household && typeof renderIdentityNamePickers === 'function') {
+      const kind = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN' ? 'brn' : 'nid';
       const idKey = ('nid' in targetObj) ? 'nid' : 'nid_or_brn';
-      const brnKey = String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
-      if (brnKey) renderBrnNamePickers(card, brnKey, targetObj);
+      const idValue = String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
+      const portalMap = kind === 'brn'
+        ? (typeof brnPortalData !== 'undefined' ? brnPortalData : null)
+        : (typeof nidPortalData !== 'undefined' ? nidPortalData : null);
+      if ((isMember || kind === 'nid' || state.manualNewForm) && idValue && portalMap && portalMap.has(idValue)) {
+        renderIdentityNamePickers(kind, card, idValue, targetObj, { isHead: !isMember });
+      }
     }
     // (v38) Program + PMT answers the pull brings (household card
     // only, v4.9.78 — it moved there with the other non-personal
@@ -10988,17 +11211,46 @@ async function readStreamedText(res, onProgress) {
 }
 
 // --- Mid-stream NID/BRN check (v4.9.125) ---
-// During the streaming photo extraction, a member's identity check
-// starts MID-STREAM — as soon as that member's ID number AND date of
-// birth have both arrived in the streamed text — before the full JSON
-// is parsed and before any fill. The check is verification only: the
-// form still fills once, after the full JSON is parsed (v4.9.124).
-// The head is never checked (same rule as the landing batches).
-// A value only counts when its closing quote has arrived, so a
-// half-arrived number never triggers.
+// During the streaming photo extraction, an identity check starts
+// MID-STREAM — as soon as the ID number AND date of birth have both
+// arrived in the streamed text — before the full JSON is parsed and
+// before any fill. The check is verification only: the form still
+// fills once, after the full JSON is parsed (v4.9.124).
+// (v4.9.131) Head NID is included; head BRN is not. A value only
+// counts when its closing quote has arrived, so a half-arrived
+// number never triggers.
 function scanStreamedMembers(text) {
   const out = [];
   if (typeof text !== 'string' || !text) return out;
+  // Head candidate: the "head" object before family_members. Only
+  // an NID head is pushed — a BRN head never starts mid-stream.
+  const headKey = text.indexOf('"head"');
+  if (headKey !== -1) {
+    const headOpen = text.indexOf('{', headKey);
+    if (headOpen !== -1) {
+      let depth = 0, inStr = false, esc = false, headEnd = text.length;
+      for (let i = headOpen; i < text.length; i++) {
+        const ch = text[i];
+        if (inStr) {
+          if (esc) { esc = false; continue; }
+          if (ch === '\\') { esc = true; continue; }
+          if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') { inStr = true; continue; }
+        if (ch === '{') depth++;
+        if (ch === '}') { depth--; if (depth === 0) { headEnd = i + 1; break; } }
+      }
+      const span = text.slice(headOpen, headEnd);
+      const idM = span.match(/"nid"\s*:\s*"([^"]*)"/) || span.match(/"nid_or_brn"\s*:\s*"([^"]*)"/);
+      const dobM = span.match(/"dob"\s*:\s*"([^"]*)"/);
+      const typeM = span.match(/"doc_type"\s*:\s*"([^"]*)"/);
+      const docType = typeM ? typeM[1] : '';
+      if (idM && dobM && String(docType || '').toUpperCase().trim() !== 'BRN') {
+        out.push({ id: idM[1], dob: dobM[1], docType: docType || 'NID', relation: 'Head/Self', relationId: 260, isHead: true });
+      }
+    }
+  }
   const fm = text.indexOf('"family_members"');
   if (fm === -1) return out;
   const open = text.indexOf('[', fm);
@@ -11006,8 +11258,8 @@ function scanStreamedMembers(text) {
   // Walk the array, string-aware, tracking brace depth. Each `{` at
   // depth 1 opens a member object; its span runs to its matching `}`
   // or to the end of the text while the object is still arriving.
-  // (The head object lives outside this array, so it is never
-  // scanned — the head's NID can never trigger a check.)
+  // (The head object lives outside this array; it is scanned
+  // separately above, NID only.)
   let depth = 0, inStr = false, esc = false, objStart = -1;
   const spans = [];
   for (let i = open + 1; i < text.length; i++) {
@@ -11045,6 +11297,7 @@ function scanStreamedMembers(text) {
       docType: typeM ? typeM[1] : '',
       relation: relM ? relM[1] : '',
       relationId: relIdM ? Number(relIdM[1]) : 0,
+      isHead: false,
     });
   }
   return out;
@@ -11066,6 +11319,7 @@ async function startMidstreamCheck(cand, started) {
   // converted 13-digit NID) — wait for the type to arrive.
   if (id.length === 17 && !docUp) return false;
   const kind = docUp === 'BRN' ? 'brn' : 'nid';
+  if (cand.isHead && kind === 'brn') return false; // head BRN: manual New Form only
   const chk = checkIdNumber(id, dobRaw, kind === 'brn' ? 'BRN' : 'NID');
   if (!chk.ok || !chk.value) return false;
   const value = chk.value;
@@ -11091,7 +11345,7 @@ async function startMidstreamCheck(cand, started) {
     try { repaintMidstreamVerdict(kind, value); } catch (_) { /* card may be gone */ }
   };
   try {
-    const p = kind === 'nid' ? checkSingleNid(record, null) : checkSingleBrn(record, null, { storeOnly: true });
+    const p = kind === 'nid' ? checkSingleNid(record, null, { manual: false, isHead: !!cand.isHead, storeOnly: true }) : checkSingleBrn(record, null, { manual: false, isHead: false, storeOnly: true });
     void Promise.resolve(p).then(done, done);
   } catch (_) {
     done();
@@ -11099,100 +11353,102 @@ async function startMidstreamCheck(cand, started) {
   return true;
 }
 
-// Repaint a mid-stream verdict onto the rendered card: the check ran
-// headless (no card existed yet), so when it settles the card gets
-// the verdict span — and, for a correct BRN, the name note + pickers
-// and the blank portal fills, exactly as a manual tap on a stored
-// verdict does. Looks the member up in the landed record by ID.
+// Repaint a stored/mid-stream verdict onto the rendered card: the
+// check may have run headless (no card existed yet), so when it
+// settles — or a batch skip / restore repaints it — the card gets
+// the verdict span and, for a correct check, missing names fill and
+// mismatched names correct from the stored portal data, exactly as
+// a manual tap on a stored verdict does. People are looked up by
+// ID; head NID repaints everywhere, head BRN only in a manual New
+// Form (v4.9.131).
 // No-op when the verdict has not landed yet or the card is gone.
 function repaintMidstreamVerdict(kind, value) {
   const data = (typeof state !== 'undefined') ? state.lastExtracted : null;
-  if (!data || !Array.isArray(data.family_members)) return;
-  const idx = data.family_members.findIndex((m) => {
-    if (!m) return false;
-    const v = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
-    return v && v === value;
-  });
-  if (idx < 0) return;
-  const rec = data.family_members[idx];
-  const cardEl = (typeof findNidCardForRecord === 'function') ? findNidCardForRecord(rec, false, idx) : null;
-  if (!cardEl) return;
-  if (kind === 'nid') {
-    const stored = nidCheckVerdicts.get(value);
-    if (stored) setNidVerdict(cardEl, value, stored.verdict, stored.reason);
-    // (v4.9.128) No verdict yet and the check is still running: show
-    // "Checking..." on the card. The check started mid-stream with no
-    // card, so nothing ever said it was running — the card only ever
-    // got the finished verdict. 'checking' is never stored as a
-    // verdict, so the landing batch is not blocked; the settle
-    // repaint (see startMidstreamCheck) overwrites it with the final
-    // verdict when the check lands.
-    else if (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + value)) setNidVerdict(cardEl, value, 'checking', '');
-    return;
+  if (!data) return;
+  const idValueOf = (rec) => {
+    if (!rec) return '';
+    const raw = rec.nid_or_brn || rec.nid || '';
+    const chk = (typeof checkIdNumber === 'function') ? checkIdNumber(raw, rec.dob, rec.doc_type) : null;
+    return String((chk && chk.value) || raw || '').replace(/\s+/g, '');
+  };
+  const matches = [];
+  if (Array.isArray(data.family_members)) {
+    data.family_members.forEach((m, idx) => {
+      if (idValueOf(m) && idValueOf(m) === value) matches.push({ rec: m, isHead: false, idx });
+    });
   }
-  const stored = brnCheckVerdicts.get(value);
-  if (!stored) {
-    if (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + value)) setBrnVerdict(cardEl, value, 'checking', '');
-    return;
+  // Head NID repaints everywhere; head BRN only in a manual New Form.
+  if (data.head && idValueOf(data.head) === value && (kind === 'nid' || state.manualNewForm)) {
+    matches.push({ rec: data.head, isHead: true, idx: -1 });
   }
-  setBrnVerdict(cardEl, value, stored.verdict, stored.reason);
-  if (stored.verdict !== 'correct') return;
-  const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(value) : null;
-  if (!portal) return;
-  // (v4.9.126) Portal priority, as on a fresh landing check: apply
-  // the portal spellings FIRST (v4.9.129: the portal is absolute,
-  // saves the AI spelling first and records the picks), then the
-  // blank fills, then the note + pickers from the CORRECTED record —
-  // the same order as applyBrnNameCheck. Without this the card kept
-  // the AI spelling for every mid-stream member: the landing batch
-  // skips already-verdicted members, so applyBrnNameCheck never ran
-  // for them and the portal spelling never won.
-  if (typeof applyBrnPortalSpellings === 'function') applyBrnPortalSpellings(rec, cardEl, value, portal);
-  let filled = false;
-  if (!String(rec.name_en || '').trim() && String(portal.name_english || '').trim()) {
-    setBrnNameField(cardEl, rec, 'name_en', brnNameKey(portal.name_english));
-    filled = true;
+  if (!matches.length) return;
+  const verdicts = kind === 'nid' ? nidCheckVerdicts : brnCheckVerdicts;
+  const setVerdict = kind === 'nid' ? setNidVerdict : setBrnVerdict;
+  const stored = verdicts.get(value);
+  for (const match of matches) {
+    const cardEl = (typeof findNidCardForRecord === 'function') ? findNidCardForRecord(match.rec, match.isHead, match.idx) : null;
+    if (!cardEl) continue;
+    if (!stored) {
+      // (v4.9.128) No verdict yet and the check is still running:
+      // show "Checking..." on the card. 'checking' is never stored
+      // as a verdict, so the landing batch is not blocked; the
+      // settle repaint overwrites it with the final verdict.
+      if (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has(kind + '|' + value)) setVerdict(cardEl, value, 'checking', '');
+      continue;
+    }
+    setVerdict(cardEl, value, stored.verdict, stored.reason);
+    if (stored.verdict !== 'correct') continue;
+    const portalMap = kind === 'nid'
+      ? (typeof nidPortalData !== 'undefined' ? nidPortalData : null)
+      : (typeof brnPortalData !== 'undefined' ? brnPortalData : null);
+    const portal = portalMap ? portalMap.get(value) : null;
+    if (!portal) continue;
+    // Portal priority (v4.9.126, v4.9.129, v4.9.131): missing names
+    // fill and mismatched names correct to the portal spelling from
+    // stored data only — the same order as a fresh check.
+    if (typeof applyIdentityNameCheck === 'function') {
+      applyIdentityNameCheck(kind, match.rec, cardEl, value, { verdict: 'correct', reason: '', data: portal }, { manual: false, isHead: match.isHead });
+    }
   }
-  if (!String(rec.name_bn || '').trim() && String(portal.name_bangla || '').trim()) {
-    setBrnNameField(cardEl, rec, 'name_bn', brnNameKey(portal.name_bangla));
-    filled = true;
+}
+function reapplyStoredIdentityPortalSpellings() {
+  // (v4.9.129, v4.9.131) Restore re-apply: the FC_RESTORE_SESSION
+  // handler rebuilds the editable cards from lastExtracted, so
+  // portal spellings applied before the reload are gone from the
+  // rebuilt records. For every member and the head (NID anywhere,
+  // BRN manual-New-Form only) with a stored 'correct' verdict AND
+  // stored portal
+  // data, re-apply/fill through repaintMidstreamVerdict. Stored
+  // data only, no network check. A person without stored portal
+  // data is skipped before repaint runs, so picker rendering can
+  // never wipe stored portal data.
+  if (typeof state === 'undefined' || !state || !state.lastExtracted) return;
+  const data = state.lastExtracted;
+  const people = [];
+  if (data.head) people.push(data.head);
+  if (Array.isArray(data.family_members)) people.push(...data.family_members);
+  for (const rec of people) {
+    if (!rec) continue;
+    const kind = String(rec.doc_type || '').toUpperCase().trim() === 'BRN' ? 'brn' : 'nid';
+    if (rec === data.head && kind === 'brn' && !state.manualNewForm) continue;
+    const raw = rec.nid_or_brn || rec.nid || '';
+    const chk = (typeof checkIdNumber === 'function') ? checkIdNumber(raw, rec.dob, rec.doc_type) : null;
+    const value = String((chk && chk.value) || raw || '').replace(/\s+/g, '');
+    if (!value) continue;
+    const verdicts = kind === 'nid'
+      ? (typeof nidCheckVerdicts !== 'undefined' ? nidCheckVerdicts : null)
+      : (typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null);
+    const stored = verdicts ? verdicts.get(value) : null;
+    if (!stored || stored.verdict !== 'correct') continue;
+    const portalMap = kind === 'nid'
+      ? (typeof nidPortalData !== 'undefined' ? nidPortalData : null)
+      : (typeof brnPortalData !== 'undefined' ? brnPortalData : null);
+    if (!portalMap || !portalMap.get(value)) continue;
+    if (typeof repaintMidstreamVerdict === 'function') repaintMidstreamVerdict(kind, value);
   }
-  if (!String(rec.father_name_bn || '').trim() && String(portal.father_bangla || '').trim()) {
-    setBrnNameField(cardEl, rec, 'father_name_bn', brnNameKey(portal.father_bangla));
-    filled = true;
-  }
-  if (!String(rec.mother_name_bn || '').trim() && String(portal.mother_bangla || '').trim()) {
-    setBrnNameField(cardEl, rec, 'mother_name_bn', brnNameKey(portal.mother_bangla));
-    filled = true;
-  }
-  if (filled && typeof saveSessionState === 'function') saveSessionState();
-  setBrnNameNote(cardEl, value, brnNameNoteText(compareBrnNames(rec, portal)));
-  if (typeof renderBrnNamePickers === 'function') renderBrnNamePickers(cardEl, value, rec);
 }
 function reapplyStoredBrnPortalSpellings() {
-  // (v4.9.129) Restore re-apply: the FC_RESTORE_SESSION handler
-  // rebuilds the editable cards from lastExtracted (the raw AI
-  // JSON), so portal spellings applied before the reload are gone
-  // from the rebuilt records. For every member with a stored BRN
-  // 'correct' verdict AND stored portal data, re-apply the portal
-  // spelling through repaintMidstreamVerdict — the same order as
-  // the landing repaint (apply, blank fills, note + pickers from
-  // the CORRECTED record). Stored data only, no network check.
-  // Safe by construction: a member without stored portal data is
-  // skipped before repaintMidstreamVerdict runs, so renderBrnName-
-  // Pickers never runs for a key with no portal — and its
-  // clearBrnNamePickers wipe can never delete stored portal data.
-  if (typeof state === 'undefined' || !state || !state.lastExtracted || !Array.isArray(state.lastExtracted.family_members)) return;
-  for (const m of state.lastExtracted.family_members) {
-    if (!m) continue;
-    const value = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
-    if (!value) continue;
-    const stored = (typeof brnCheckVerdicts !== 'undefined') ? brnCheckVerdicts.get(value) : null;
-    if (!stored || stored.verdict !== 'correct') continue;
-    const portal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(value) : null;
-    if (!portal) continue;
-    if (typeof repaintMidstreamVerdict === 'function') repaintMidstreamVerdict('brn', value);
-  }
+  if (typeof reapplyStoredIdentityPortalSpellings === 'function') return reapplyStoredIdentityPortalSpellings();
 }
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
@@ -11274,17 +11530,17 @@ async function runExtraction() {
     // only once, below, after the full JSON is parsed. On the old /
     // teal gateway the whole answer arrives in one chunk, so this
     // jumps 0 -> complete — that is the gateway, not the panel.
-    // (v4.9.125) Mid-stream NID/BRN check: as soon as a member's
-    // ID + DOB have both arrived, that member's check starts — the
-    // set is cleared per extraction run, so a re-extract checks
-    // again only members with no stored verdict.
+    // (v4.9.125) Mid-stream NID/BRN check: as soon as an ID + DOB
+    // have both arrived (head NID included), that check starts —
+    // the set is cleared per extraction run, so a re-extract checks
+    // again only people with no stored verdict.
     const midstreamStarted = new Set();
     const onStreamProgress = (received) => {
       setStatus(`Extracting with ${model}... receiving answer — ${received.length} chars`, 'loading');
       for (const cand of scanStreamedMembers(received)) {
-        // The head row, if the AI ever puts it in family_members,
-        // is never checked (same rule as the landing batches).
-        if (String(cand.relation || '') === 'Head/Self' || cand.relationId === 260) continue;
+        // The head object candidate (NID only) is checked; a
+        // duplicate Head/Self row inside family_members is skipped.
+        if (!cand.isHead && (String(cand.relation || '') === 'Head/Self' || cand.relationId === 260)) continue;
         void startMidstreamCheck(cand, midstreamStarted);
       }
     };
