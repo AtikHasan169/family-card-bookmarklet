@@ -9,7 +9,7 @@
   // newly uploaded inject.js actually loaded. Bump on every release.
   // v50 was built (address cascade by name) and set aside by the user
   // without ever deploying — the next live version is v51.
-  const FC_INJECT_VERSION = 'v68';
+  const FC_INJECT_VERSION = 'v69';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1153,13 +1153,21 @@
     activeWatchTimers.clear();
   }
 
-  // (v68) Draft-bound watchers: the 10-minute Halnagad re-apply
+  // (v68/v69) Draft-bound watchers: the 10-minute Halnagad re-apply
   // watcher survived SPA navigation and auto-pushed the previous
-  // family's data into another Halnagad draft. Every watcher now
-  // binds to the draft identity captured at Auto-Fill time — route
-  // + URL token/id params (hashed) + beneficiary/head identity from
-  // the page model (hashed) — and stops on any change, before any
-  // write. 'unknown' (identity not loaded yet) pauses, never writes.
+  // family's data into another Halnagad draft. v68 bound to a single
+  // person hash with source precedence (beneficiary verification,
+  // else beneficiary id, else self row) and stopped on ANY change —
+  // too strict: on the SAME draft, load() rebuilds make identity
+  // sources appear/switch (id-only at capture, verification later;
+  // panel-filled 10-digit self row vs 17-digit beneficiary; empty
+  // during rebuild), so re-apply died and v67 was better. v69 keeps
+  // a SET of hashed identity values from every source and stops
+  // only on a different draft: route change, or token AND person
+  // both changed with no overlap. Same token = same draft (person
+  // fields may switch source); same person = same draft (token may
+  // rotate). 'unknown' (new token, person not loaded yet) pauses,
+  // never writes, never kills the watcher.
   function draftIdentityHash(v) {
     const s = String(v ?? '');
     let h = 0x811c9dc5;
@@ -1168,50 +1176,91 @@
   }
   function captureDraftIdentity(allVms) {
     let route = '';
-    let params = '';
+    const tokenHashes = new Set();
     try {
-      route = String(location.pathname || '');
+      route = String(location.pathname || '').replace(/\/+$/, '');
       const q = new URLSearchParams(location.search || '');
-      const picked = [];
       for (const k of ['token', 'id', 'draft_id', 'application_id', 'beneficiary_id']) {
         const v = q.get(k);
-        if (v) picked.push(k + '=' + v);
+        if (v) tokenHashes.add(draftIdentityHash(k + '=' + v));
       }
-      params = picked.join('&');
     } catch (_) {}
     let vms = Array.isArray(allVms) ? allVms : [];
     if (!vms.length) { try { vms = getVueNodes().allVms || []; } catch (_) {} }
-    // Verification number only: DOB presence/format changes during
-    // the fill itself and must not read as a different person.
-    const personKey = (ver, id) => {
+    const personHashes = new Set();
+    // Verification numbers only: DOB presence/format changes during
+    // the fill itself and must not read as a different person. A
+    // 17-digit NID also contributes its last-10 form so a 10-digit
+    // capture and a 17-digit rebuild of the same person overlap.
+    const addPersonId = (ver) => {
       const v = toEnDigits(String(ver || '')).replace(/\D+/g, '');
-      if (v) return draftIdentityHash(v);
-      if (id !== undefined && id !== null && String(id).trim() !== '') return draftIdentityHash('id|' + id);
-      return '';
+      if (!v) return;
+      personHashes.add(draftIdentityHash(v));
+      if (v.length > 10) personHashes.add(draftIdentityHash(v.slice(-10)));
     };
-    let personHash = '';
-    const benVm = vms.find((v) => v && v.beneficiary && typeof v.beneficiary === 'object');
-    if (benVm) {
-      const b = benVm.beneficiary;
-      personHash = personKey(b.verification_number || b.nid || b.brn_id,
-        b.application_table_id || b.id);
-    }
-    if (!personHash) {
-      const memVm = vms.find((v) => v && Array.isArray(v.familyMembers) && v.familyMembers.length);
-      const self = memVm ? (memVm.familyMembers.find((r) => r && r.is_self) || memVm.familyMembers[0]) : null;
-      if (self) {
-        personHash = personKey(self.verification_number || self.nid || self.brn_id, null);
+    const addPersonRowId = (id) => {
+      if (id !== undefined && id !== null && String(id).trim() !== '') {
+        personHashes.add(draftIdentityHash('id|' + id));
+      }
+    };
+    for (const v of vms) {
+      if (!v || typeof v !== 'object') continue;
+      // The update component holds its draft token on the VM too;
+      // it survives a query-string rewrite of the same draft.
+      if (isHalnagadUpdateVm(v) && v.token) tokenHashes.add(draftIdentityHash('token=' + v.token));
+      const b = v.beneficiary;
+      if (b && typeof b === 'object') {
+        addPersonId(b.verification_number);
+        addPersonId(b.nid);
+        addPersonId(b.brn_id);
+        addPersonRowId(b.application_table_id);
+        addPersonRowId(b.id);
+      }
+      if (Array.isArray(v.familyMembers) && v.familyMembers.length) {
+        const self = v.familyMembers.find((r) => r && r.is_self)
+          || (b && typeof b === 'object' ? v.familyMembers[0] : null);
+        if (self) {
+          addPersonId(self.verification_number);
+          addPersonId(self.nid);
+          addPersonId(self.brn_id);
+        }
       }
     }
-    return { route, tokenHash: params ? draftIdentityHash(params) : '', personHash };
+    const tokens = [...tokenHashes];
+    const persons = [...personHashes];
+    return {
+      route,
+      tokenHash: tokens[0] || '', tokenHashes: tokens,
+      personHash: persons[0] || '', personHashes: persons
+    };
   }
   function draftIdentityState(bound, allVms) {
     if (!bound) return 'match';
     const cur = captureDraftIdentity(allVms);
-    if (cur.route !== bound.route) return 'mismatch';
-    if (bound.tokenHash && cur.tokenHash !== bound.tokenHash) return 'mismatch';
-    if (bound.personHash && cur.personHash && cur.personHash !== bound.personHash) return 'mismatch';
-    if (bound.personHash && !cur.personHash) return 'unknown';
+    if (cur.route !== String(bound.route || '').replace(/\/+$/, '')) return 'mismatch';
+    const boundTokens = new Set(bound.tokenHashes && bound.tokenHashes.length
+      ? bound.tokenHashes : (bound.tokenHash ? [bound.tokenHash] : []));
+    const boundPersons = new Set(bound.personHashes && bound.personHashes.length
+      ? bound.personHashes : (bound.personHash ? [bound.personHash] : []));
+    const tokenSame = cur.tokenHashes.some((t) => boundTokens.has(t));
+    const tokenDiff = boundTokens.size > 0 && cur.tokenHashes.length > 0 && !tokenSame;
+    const personSame = cur.personHashes.some((p) => boundPersons.has(p));
+    const personDiff = boundPersons.size > 0 && cur.personHashes.length > 0 && !personSame;
+    const enrich = () => {
+      // Learn identity values that only appear after load() so a
+      // later token rotation still recognises the same person.
+      bound.tokenHashes = [...new Set([...boundTokens, ...cur.tokenHashes])];
+      bound.personHashes = [...new Set([...boundPersons, ...cur.personHashes])];
+      bound.tokenHash = bound.tokenHashes[0] || '';
+      bound.personHash = bound.personHashes[0] || '';
+    };
+    if (personSame || tokenSame) { enrich(); return 'match'; }
+    if (tokenDiff && personDiff) return 'mismatch';
+    // No overlap and not enough evidence either way (new token with
+    // person still loading, or identity source switched with no
+    // token to corroborate): pause this tick, write nothing.
+    if (tokenDiff || personDiff) return 'unknown';
+    enrich();
     return 'match';
   }
 
@@ -3746,9 +3795,11 @@
   async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force, boundDraft) {
     const done = { members: false, cash: false, photos: false, head: false, address: false };
     if (!isHalnagadUpdateVm(vm)) return done;
-    // (v68) Never write into a different draft/person than the one
-    // Auto-Fill was pressed on.
-    if (draftIdentityState(boundDraft, allVms) !== 'match') return done;
+    // (v68/v69) Never write into a different draft than the one
+    // Auto-Fill was pressed on. Fresh nodes, not the caller's
+    // snapshot: a remounted component would leave the snapshot
+    // pointing at the old draft's VM.
+    if (draftIdentityState(boundDraft) !== 'match') return done;
     const head = (payload && payload.head) || null;
     // Head form (personal_info tab model): empty-only.
     if (head && vm.form) {
@@ -3817,7 +3868,7 @@
       } catch (_) {}
     }
     // Navigation during the await above: stop before further writes.
-    if (draftIdentityState(boundDraft, allVms) !== 'match') return done;
+    if (draftIdentityState(boundDraft) !== 'match') return done;
     try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
     try { done.pmt = halnagadApplyPmt(vm, allVms, defs); } catch (_) {}
     if (halnagadCashWiped(vm, payload)) {
@@ -4864,16 +4915,21 @@
         optionUnfilled.push('option sync error: ' + e.message);
       }
 
-      // (v68) Draft changed during the fill passes: start no
-      // watchers, so nothing re-applies into the new draft. Enrich
-      // the bound identity with the beneficiary loaded by now.
-      const boundDraftNow = captureDraftIdentity(allVms);
+      // (v68/v69) Draft changed during the fill passes: start no
+      // watchers, so nothing re-applies into the new draft. Bound
+      // identity is the union of start + now (fresh nodes: the
+      // component may have remounted during the fill), so identity
+      // values that only appear after load() are known from the
+      // first watcher tick.
+      const boundDraftNow = captureDraftIdentity(getVueNodes().allVms);
       const boundDraft = {
         route: boundDraftAtStart.route,
-        tokenHash: boundDraftAtStart.tokenHash || boundDraftNow.tokenHash,
-        personHash: boundDraftAtStart.personHash || boundDraftNow.personHash
+        tokenHashes: [...new Set([...(boundDraftAtStart.tokenHashes || []), ...(boundDraftNow.tokenHashes || [])])],
+        personHashes: [...new Set([...(boundDraftAtStart.personHashes || []), ...(boundDraftNow.personHashes || [])])]
       };
-      const draftChangedDuringFill = draftIdentityState(boundDraftAtStart, allVms) === 'mismatch';
+      boundDraft.tokenHash = boundDraft.tokenHashes[0] || '';
+      boundDraft.personHash = boundDraft.personHashes[0] || '';
+      const draftChangedDuringFill = draftIdentityState(boundDraftAtStart, getVueNodes().allVms) === 'mismatch';
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
       if (!draftChangedDuringFill) {
         // Keep the single branch selected even if the site nulls it a
