@@ -14,7 +14,7 @@
   // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
   // not an applicationPmt entry — panel pick writes the scalar;
   // member doc type (BRN) wins over the empty-row NID default.
-  const FC_INJECT_VERSION = 'v71';
+  const FC_INJECT_VERSION = 'v72';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3566,6 +3566,23 @@
       if (wantId && Number(row.verification_type) !== (determineIsNID(m.doc_type, wantId, m.dob) ? 1 : 2)) return true;
       if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)) return true;
       if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) return true;
+      // Student radio (v72): lone wipe must trigger re-apply — it was
+      // missing from the key list below, so '' survived when every
+      // other field was filled. Panel flag / Student profession wins
+      // over a site No too.
+      const stuExplicit = (m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '')
+        || Number(m.livelihood_profession_id) === 220 || Number(m.profession) === 106;
+      if (isEmptyModelVal(row.is_currently_student)) return true;
+      if (stuExplicit && Number(row.is_currently_student) !== studentFlagForMember(m)) return true;
+      // SSNP + govt-job radios (v72): same lone-wipe gap — panel may
+      // send no explicit flag (derived No), so empty always counts;
+      // explicit panel value / Govt Job profession wins over site No.
+      const govExplicit = (m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '')
+        || Number(m.livelihood_profession_id) === 213;
+      const ssnpExplicit = m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && String(m.is_ssnp_covered).trim() !== '';
+      if (isEmptyModelVal(row.is_gov_job_holder) || isEmptyModelVal(row.is_ssnp_covered)) return true;
+      if (govExplicit && Number(row.is_gov_job_holder) !== govtJobFlagForMember(m)) return true;
+      if (ssnpExplicit && Number(row.is_ssnp_covered) !== Number(m.is_ssnp_covered)) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
       }
@@ -3801,9 +3818,28 @@
         if (!locked.has('gender_id')) put('gender_id', resolveGenderId(m));
         if (!locked.has('religion_id')) put('religion_id', resolveReligionId(m, familyReligionId));
         put('is_member_disabled', Number(m.is_disabled) === 1 ? 1 : 0);
-        put('is_gov_job_holder', govtJobFlagForMember(m));
-        put('is_currently_student', studentFlagForMember(m));
-        put('is_ssnp_covered', m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && m.is_ssnp_covered !== '' ? Number(m.is_ssnp_covered) : 0);
+        const govExplicit = (m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '')
+          || Number(m.livelihood_profession_id) === 213;
+        if (govExplicit) {
+          if (Number(row.is_gov_job_holder) !== govtJobFlagForMember(m) || isEmptyModelVal(row.is_gov_job_holder)) {
+            setReactive(vm, row, 'is_gov_job_holder', govtJobFlagForMember(m)); done.members = true;
+          }
+        } else put('is_gov_job_holder', govtJobFlagForMember(m));
+        // Student radio (v72): panel flag / Student profession wins
+        // over site ''/No; plain derivation stays empty-only.
+        const stuExplicit = (m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '')
+          || Number(m.livelihood_profession_id) === 220 || Number(m.profession) === 106;
+        if (stuExplicit) {
+          if (Number(row.is_currently_student) !== studentFlagForMember(m) || isEmptyModelVal(row.is_currently_student)) {
+            setReactive(vm, row, 'is_currently_student', studentFlagForMember(m)); done.members = true;
+          }
+        } else put('is_currently_student', studentFlagForMember(m));
+        const ssnpExplicit = m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && String(m.is_ssnp_covered).trim() !== '';
+        if (ssnpExplicit) {
+          if (Number(row.is_ssnp_covered) !== Number(m.is_ssnp_covered) || isEmptyModelVal(row.is_ssnp_covered)) {
+            setReactive(vm, row, 'is_ssnp_covered', Number(m.is_ssnp_covered)); done.members = true;
+          }
+        } else put('is_ssnp_covered', 0);
         put('is_dss_training_or_financial_benefit', m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null && m.is_dss_training_or_financial_benefit !== '' ? Number(m.is_dss_training_or_financial_benefit) : 0);
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
         // Income: site 0 is a wipe/default, not a hand edit — panel
