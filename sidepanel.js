@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.148-live';
+const CURRENT_VERSION_TAG = 'v4.9.149-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2363,7 +2363,7 @@ function initApp() {
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
     if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
     setStatus(nidCheckEnabled ? 'NID/BRN check on — extracted NIDs and BRNs are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN check off — nothing is checked.', 'ok');
-    if (nidCheckEnabled && state.lastExtracted) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); }
+    if (nidCheckEnabled && state.lastExtracted) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); }
   });
 
   // Universal Check (v4.9.121): one button that checks ALL
@@ -2402,7 +2402,7 @@ function initApp() {
     state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
     universalCheckBtn.disabled = true;
     try {
-      await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted)]);
+      await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted)]);
     } finally {
       universalCheckBtn.disabled = false;
     }
@@ -2470,6 +2470,9 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.nidVerdicts) && typeof nidCheckVerdicts !== 'undefined') {
         try { nidCheckVerdicts.clear(); for (const [k, v] of s.nidVerdicts) if (k) nidCheckVerdicts.set(String(k), v); } catch (_) {}
       }
+      if (Array.isArray(s.mobileVerdicts) && typeof mobileCheckVerdicts !== 'undefined') {
+        try { mobileCheckVerdicts.clear(); for (const [k, v] of s.mobileVerdicts) if (k) mobileCheckVerdicts.set(String(k), v); } catch (_) {}
+      }
       if (Array.isArray(s.brnVerdicts) && typeof brnCheckVerdicts !== 'undefined') {
         try { brnCheckVerdicts.clear(); for (const [k, v] of s.brnVerdicts) if (k) brnCheckVerdicts.set(String(k), v); } catch (_) {}
       }
@@ -2530,7 +2533,7 @@ function handleIncomingMessages(e) {
         // page — re-run the batches for the members who have no stored
         // verdict yet (the batches skip the ones already verdicted, so
         // a good verdict is never overwritten by a transient failure).
-        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); }
+        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); }
       }
       // (v4.9.83) After lastExtracted is restored: the Form Photos
       // gate reads it, so a photo-less restored record still opens it.
@@ -2668,6 +2671,7 @@ function handleIncomingMessages(e) {
       delete payloadForNorm.imagesMissing;
       state.lastExtracted = normalizeOutput(payloadForNorm, true, state.lastExtracted);
       renderExtractedCards(state.lastExtracted);
+      runMobileBatchCheck(state.lastExtracted);
       // Halnagad (v4.9.36): the programme the site found for the head.
       if (res.payload.halnagad) applyHalnagadBenefit(res.payload.halnagad);
       $('autofillBtn').disabled = false;
@@ -3122,11 +3126,17 @@ async function checkNidViaEpassport(nid, dob) {
   });
   return classifyNidCheckResult(r);
 }
-// Mobile-vs-NID check (v4.9.148): Income Tax TIN endpoint via the
-// check proxy — POST <base>/api/nid/mobile {nid, dob, mobile} with
-// the device token (nidCheckPost adds it). Manual tap only, never
-// automatic. Success names who the mobile/NID belongs to; a failure
-// answer is invalid; anything else is couldn't verify, never invalid.
+// Mobile-vs-NID check (v4.9.148, auto v4.9.149): Income Tax TIN
+// endpoint via the check proxy — POST <base>/api/nid/mobile
+// {nid, dob, mobile} with the device token (nidCheckPost adds it).
+// Auto when the identity toggle is ON and NID+DOB+mobile complete;
+// manual tap always works. Success names who the mobile/NID
+// belongs to; a failure answer is invalid; anything else is
+// couldn't verify, never invalid. Decided verdicts are stored by
+// the exact triple and repainted with no repeat network call.
+const mobileCheckVerdicts = new Map();
+const mobileCheckInFlight = new Map();
+const mobileCheckTimers = new Map();
 function normalizeMobileForCheck(raw) {
   const digits = toEnglishDigits(String(raw || '')).replace(/\D+/g, '');
   if (/^8801[3-9]\d{8}$/.test(digits)) return '0' + digits.slice(3);
@@ -3158,8 +3168,25 @@ function setMobileVerdict(el, result) {
     : (result.verdict === 'invalid' ? '#dc2626'
     : (result.verdict === 'checking' ? 'var(--muted)' : '#d97706'));
 }
+function mobileCheckTriple(record, isHead) {
+  if (!record || String(record.doc_type || '').toUpperCase().trim() === 'BRN') return null;
+  const chk = checkIdNumber(identityRecordId(record, !!isHead), record.dob, record.doc_type);
+  if (!chk.value) return null;
+  const dob = parseNidDob(record.dob);
+  if (!dob) return null;
+  const mobile = normalizeMobileForCheck(record.mobile_number);
+  if (!mobile) return null;
+  const dobIso = formatNidDobForEpassport(dob);
+  return { nid: chk.value, dob: dobIso, mobile, key: chk.value + '|' + dobIso + '|' + mobile };
+}
+function findMobileVerdictEl(record) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return null;
+  const els = document.querySelectorAll('[data-mobile-verdict="1"]');
+  for (let i = 0; i < els.length; i++) if (els[i]._mobileRecord === record) return els[i];
+  return null;
+}
 async function checkSingleMobile(record, verdictEl, isHead) {
-  const done = (result) => { setMobileVerdict(verdictEl, result); return result; };
+  const done = (result) => { setMobileVerdict(verdictEl || findMobileVerdictEl(record), result); return result; };
   if (!record) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — no record" });
   if (String(record.doc_type || '').toUpperCase().trim() === 'BRN') {
     return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — birth certificate, not NID" });
@@ -3170,13 +3197,47 @@ async function checkSingleMobile(record, verdictEl, isHead) {
   if (!dob) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — DOB needed" });
   const mobile = normalizeMobileForCheck(record.mobile_number);
   if (!mobile) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — valid mobile needed" });
-  setMobileVerdict(verdictEl, { verdict: 'checking', text: 'Checking…' });
-  const r = await nidCheckPost(checkProxyUrl('nid', 'mobile'), {
-    nid: chk.value,
-    dob: formatNidDobForEpassport(dob),
-    mobile,
-  });
-  return done(classifyMobileCheckResult(r));
+  const triple = mobileCheckTriple(record, isHead);
+  const stored = triple && mobileCheckVerdicts.get(triple.key);
+  if (stored && (stored.verdict === 'belongs' || stored.verdict === 'invalid')) return done(stored);
+  setMobileVerdict(verdictEl || findMobileVerdictEl(record), { verdict: 'checking', text: 'Checking…' });
+  const existing = triple && mobileCheckInFlight.get(triple.key);
+  if (existing) return done(await existing);
+  const task = (async () => {
+    const r = await nidCheckPost(checkProxyUrl('nid', 'mobile'), {
+      nid: chk.value,
+      dob: formatNidDobForEpassport(dob),
+      mobile,
+    });
+    const out = classifyMobileCheckResult(r);
+    if (triple && (out.verdict === 'belongs' || out.verdict === 'invalid')) {
+      mobileCheckVerdicts.set(triple.key, out);
+      if (typeof saveSessionState === 'function') saveSessionState();
+    }
+    return out;
+  })();
+  if (triple) mobileCheckInFlight.set(triple.key, task);
+  try { return done(await task); }
+  finally { if (triple && mobileCheckInFlight.get(triple.key) === task) mobileCheckInFlight.delete(triple.key); }
+}
+async function runMobileBatchCheck(data) {
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
+  const people = [];
+  if (data && data.head) people.push({ record: data.head, isHead: true });
+  if (data && Array.isArray(data.family_members)) data.family_members.forEach((m) => people.push({ record: m, isHead: false }));
+  const jobs = people.filter((p) => mobileCheckTriple(p.record, p.isHead))
+    .map((p) => checkSingleMobile(p.record, findMobileVerdictEl(p.record), p.isHead));
+  return Promise.all(jobs);
+}
+function scheduleMobileAutoCheck(record, isHead) {
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return;
+  if (!mobileCheckTriple(record, isHead)) return;
+  const prev = mobileCheckTimers.get(record);
+  if (prev) clearTimeout(prev);
+  mobileCheckTimers.set(record, setTimeout(() => {
+    mobileCheckTimers.delete(record);
+    if (typeof nidCheckEnabled !== 'undefined' && nidCheckEnabled) void checkSingleMobile(record, findMobileVerdictEl(record), isHead);
+  }, 800));
 }
 function createMobileCheckRow(record, isHead) {
   const row = document.createElement('div');
@@ -3188,6 +3249,7 @@ function createMobileCheckRow(record, isHead) {
   kEl.textContent = 'Mobile check';
   const verdictEl = document.createElement('span');
   verdictEl.dataset.mobileVerdict = '1';
+  verdictEl._mobileRecord = record;
   verdictEl.style.cssText = 'font-size:12px; font-weight:600; align-self:center;';
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -3198,6 +3260,10 @@ function createMobileCheckRow(record, isHead) {
   btn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
   btn.addEventListener('click', () => { checkSingleMobile(record, verdictEl, isHead); });
   row.append(kEl, verdictEl, btn);
+  const triple = mobileCheckTriple(record, isHead);
+  const stored = triple && mobileCheckVerdicts.get(triple.key);
+  if (stored) setMobileVerdict(verdictEl, stored);
+  else scheduleMobileAutoCheck(record, isHead);
   return row;
 }
 async function guessBrnCaptcha(sessionId) {
@@ -3964,7 +4030,7 @@ function compareIdentityNames(kind, record, portal, opts, cardEl) {
     const b = keyFn(record[cfg.fields[who]]);
     if (!a || !b) continue; // missing on either side: fill, not mismatch
     // The note shows the portal spelling as printed (case kept).
-    if (a !== b) out.push({ who, portal: brnNameKey(portal[cfg.portalFields[who]]) });
+    if (a !== b) { const pv = brnNameKey(portal[cfg.portalFields[who]]); out.push({ who, portal: who.indexOf('(EN)') >= 0 ? pv.toUpperCase() : pv }); }
   }
   return out;
 }
@@ -3981,6 +4047,7 @@ function brnNameNoteText(mismatches) {
   return identityNameNoteText(mismatches);
 }
 function setIdentityNameField(cardEl, record, field, value, opts) {
+  if (field && field.endsWith('_en') && typeof value === 'string') value = value.toUpperCase();
   // Write one name onto the card through its own input handler
   // (Banglish / gender refresh run as on a hand edit); the direct
   // record write is the backstop for when there is no input
@@ -4109,7 +4176,7 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
   let portal = null;
   if (out.data) {
     portal = {};
-    for (const who of cfg.whos) portal[cfg.portalFields[who]] = out.data[cfg.portalFields[who]];
+    for (const who of cfg.whos) { const pf = cfg.portalFields[who]; const pv = out.data[pf]; portal[pf] = (pf.endsWith('_english') && typeof pv === 'string') ? pv.toUpperCase() : pv; }
   }
   if (key && portal) {
     cfg.portalData.set(key, portal);
@@ -4146,7 +4213,7 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
       if (!String(portalVal || '').trim()) continue;
       const original = record[field];
       const isMatch = !!String(original || '').trim() && brnNameKeyEn(original) === brnNameKeyEn(portalVal);
-      enFinal.push({ field, target: isMatch ? original : brnNameKey(portalVal) });
+      enFinal.push({ field, target: isMatch ? String(original).toUpperCase() : brnNameKey(portalVal) });
     }
     fillIdentityBlankNames(kind, record, cardEl, portal, opts, 'en');
     applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts);
@@ -4674,6 +4741,18 @@ function formatEnglishName(rawName) {
   s = s.replace(/^(?:md|mohd|मोঃ|মোঃ|মো)[:.]?$/i, 'MD.');
   return s.toUpperCase();
 }
+// (v4.9.149) English names are UPPER CASE in the panel — portal
+// check-fill names arrive title-case and must be uppercased.
+function uppercaseEnglishNames(data) {
+  if (!data) return data;
+  const keys = ['name_en', 'father_name_en', 'mother_name_en', 'spouse_name_en', 'nominee_en'];
+  const fix = (rec) => { if (rec) for (const k of keys) if (typeof rec[k] === 'string' && rec[k]) rec[k] = rec[k].toUpperCase(); };
+  fix(data.head);
+  if (Array.isArray(data.family_members)) data.family_members.forEach(fix);
+  const corr = data.corrections;
+  if (corr) { fix(corr.head); if (corr.members) Object.values(corr.members).forEach(fix); }
+  return data;
+}
 
 function saveSessionState() {
   try {
@@ -4696,6 +4775,7 @@ function saveSessionState() {
       // only, and a reload wiped every verdict the user already had.
       // Serialised as [key, value] arrays (a Map stringifies to {}).
       nidVerdicts: (typeof nidCheckVerdicts !== 'undefined') ? [...nidCheckVerdicts.entries()] : [],
+      mobileVerdicts: (typeof mobileCheckVerdicts !== 'undefined') ? [...mobileCheckVerdicts.entries()] : [],
       brnVerdicts: (typeof brnCheckVerdicts !== 'undefined') ? [...brnCheckVerdicts.entries()] : [],
       // (v4.9.104) The BRN name notes ride with the verdicts, so a
       // close + reopen re-shows them without re-checking.
@@ -5464,6 +5544,7 @@ function countBreakdownHtml(data) {
 
 function recalculateHouseholdSummary(data) {
   if (!data) return;
+  if (typeof uppercaseEnglishNames === 'function') uppercaseEnglishNames(data);
   const allPeople = [];
   if (data.head && (data.head.nid || data.head.name_bn || data.head.name_en || data.head.dob)) {
     // Gender from the name (v4.9.37): typing মোঃ / মোছাঃ fills the
@@ -6677,7 +6758,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl = document.createElement('input');
     inputEl.type = 'text';
     inputEl.setAttribute('data-field', f.key);
-    inputEl.value = displayTextValue(targetObj[f.key]);
+    inputEl.value = displayTextValue(f.key.endsWith('_en') && typeof targetObj[f.key] === 'string' ? targetObj[f.key].toUpperCase() : targetObj[f.key]);
     inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : '—';
     inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
@@ -6721,7 +6802,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // Bangla conjunct typing is never disturbed mid-word). On blur,
       // show the stored value, so the field matches what will fill.
       if (f.key === 'nid' || f.key === 'nid_or_brn' || f.key.endsWith('_bn') || f.key.endsWith('_en')) {
-        inputEl.value = displayTextValue(targetObj[f.key]);
+        inputEl.value = displayTextValue(f.key.endsWith('_en') && typeof targetObj[f.key] === 'string' ? targetObj[f.key].toUpperCase() : targetObj[f.key]);
       }
       toggleWarning(inputEl);
       // NID/BRN (v4.9.47): a finished 13-digit NID converts to 17
@@ -6799,6 +6880,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         if (flipDocTypeLive(inputEl, targetObj, f.key) && onUpdateMeta) onUpdateMeta();
       }
       if (f.key === 'mobile_number') toggleMobileWarning(inputEl, targetObj);
+      if ((f.key === 'mobile_number' || f.key === 'nid' || f.key === 'nid_or_brn' || f.key === 'dob')
+        && typeof scheduleMobileAutoCheck === 'function') {
+        scheduleMobileAutoCheck(targetObj, !!(state.lastExtracted && state.lastExtracted.head === targetObj));
+      }
       syncJsonOutput();
       // Typing a DOB fills blank derived fields live (the fill runs in
       // syncJsonOutput above); show them in the selects right away.
@@ -10220,6 +10305,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = Number(headHouseholdPrev[k]);
   }
   // Bangla names stay Bangla (like the head's own name_bn).
+  if (head.spouse_name_en) head.spouse_name_en = stripNonEnglishName(formatEnglishName(head.spouse_name_en));
+  if (head.nominee_en) head.nominee_en = stripNonEnglishName(formatEnglishName(head.nominee_en));
   if (head.spouse_name_bn) head.spouse_name_bn = stripLatinLetters(head.spouse_name_bn);
   if (head.nominee_bn) head.nominee_bn = stripLatinLetters(head.nominee_bn);
   // Program fields + PMT answers are arrays — keep the pull's list,
@@ -12605,6 +12692,7 @@ async function runExtraction() {
     state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
     runNidBatchCheck(normalized);
     runBrnBatchCheck(normalized);
+    runMobileBatchCheck(normalized);
     $('autofillBtn').disabled = false;
     const defs = normalized.form_defaults;
     setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
@@ -12749,6 +12837,7 @@ function importExtractedJson(e) {
 
       state.lastExtracted = normalized;
       renderExtractedCards(normalized);
+      runMobileBatchCheck(normalized);
       $('autofillBtn').disabled = false;
       let restoredPhotos = 0;
       if (incomingImages) restoredPhotos = restoreImportedImages(incomingImages);
