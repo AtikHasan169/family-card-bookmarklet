@@ -9,7 +9,7 @@
   // newly uploaded inject.js actually loaded. Bump on every release.
   // v50 was built (address cascade by name) and set aside by the user
   // without ever deploying — the next live version is v51.
-  const FC_INJECT_VERSION = 'v65';
+  const FC_INJECT_VERSION = 'v66';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3447,6 +3447,175 @@
     }, 1000));
   }
 
+  // (v66) Halnagad update (FamilyCardHalnagadUpdate, bundle-verified):
+  // goNextTab()/saveCurrentTab() post ONLY the current tab
+  // (buildTabPayload), then load() rebuilds familyMembers
+  // (mapFamilyMembersFromApi), photos (imageUrl/imageDataUrl/… from
+  // beneficiary), cashUsageRows (hydrateCashUsageRows) and
+  // applicationAllowanceValues from the server. Auto-Fill values on
+  // tabs not yet saved are wiped by that reload — member-2 empty,
+  // photo placeholders, cash all 0. Watch for the wipe and re-apply
+  // empty-only, so hand edits on the form survive.
+  function isHalnagadUpdateVm(vm) {
+    return !!(vm && vm.form && Array.isArray(vm.familyMembers)
+      && Array.isArray(vm.cashUsageRows) && 'imageDataUrl' in vm
+      && 'activeTab' in vm && 'beneficiary' in vm);
+  }
+  function halnagadEmptyMemberRow(vm) {
+    if (vm && typeof vm.createEmptyFamilyMember === 'function') {
+      try { return vm.createEmptyFamilyMember(); } catch (_) {}
+    }
+    if (!isHalnagadUpdateVm(vm)) return {};
+    return {
+      is_self: false, _lockedFields: [], name_en: '', name_bn: '',
+      verification_type: 1, nid: '', brn_id: '', dob: '', relationship_id: '',
+      father_name_bn: '', mother_name_bn: '', facilities_ids: [], gender_id: '',
+      maritial_status_id: '', religion_id: '', profession_id: '', mobile_number: '',
+      literacy_id: '', education_status_id: '', health_condition_id: '',
+      livelihood_profession_id: '', disability_type_id: '', is_currently_student: '',
+      is_ssnp_covered: '', is_dss_training_or_financial_benefit: '',
+      estimate_annual_income: '', is_gov_job_holder: '', is_member_disabled: ''
+    };
+  }
+  function halnagadMemberWiped(vm, targetMemberList) {
+    if (!vm || !Array.isArray(vm.familyMembers) || !targetMemberList.length) return false;
+    if (vm.familyMembers.length < targetMemberList.length) return true;
+    return targetMemberList.some((m, idx) => {
+      const row = vm.familyMembers[idx];
+      if (!row) return true;
+      const wantId = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
+      const rowId = String(row.verification_number || row.nid || row.brn_id || '').replace(/\s+/g, '');
+      if (wantId && !rowId) return true;
+      if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)) return true;
+      for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
+        if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
+      }
+      return false;
+    });
+  }
+  function halnagadCashWiped(vm, payload) {
+    const wants = (payload && Array.isArray(payload.cash_usages) ? payload.cash_usages : [])
+      .filter((u) => u && Number(u.amount) > 0);
+    if (!wants.length || !vm || !Array.isArray(vm.cashUsageRows)) return false;
+    // Only an all-zero wipe re-applies: a hand-changed amount (any
+    // non-zero row) is the user's, never reverted.
+    return vm.cashUsageRows.every((r) => !Number(r && r.amount));
+  }
+  function halnagadPhotosWiped(vm, payload) {
+    const images = payload && Array.isArray(payload.images) ? payload.images : [];
+    if (!images.length || !vm) return false;
+    const keys = {
+      image: ['imageDataUrl', 'imageUrl'],
+      signature: ['signatureDataUrl', 'signUrl'],
+      house_image: ['houseDataUrl', 'houseImageUrl']
+    };
+    return images.some((im) => {
+      const k = im && keys[im.slot];
+      return k && !vm[k[0]] && !vm[k[1]];
+    });
+  }
+  async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force) {
+    const done = { members: false, cash: false, photos: false, head: false };
+    if (!isHalnagadUpdateVm(vm)) return done;
+    const head = (payload && payload.head) || null;
+    // Head form (personal_info tab model): empty-only.
+    if (head && vm.form) {
+      const pairs = [
+        ['name_bn', head.name_bn], ['name_en', head.name_en],
+        ['father_name_bn', head.father_name_bn], ['father_name_en', head.father_name_en],
+        ['mother_name_bn', head.mother_name_bn], ['mother_name_en', head.mother_name_en],
+        ['mobile', head.mobile_number]
+      ];
+      for (const [k, v] of pairs) {
+        if (hasTextVal(v) && isEmptyModelVal(vm.form[k])) {
+          setReactive(vm, vm.form, k, k === 'mobile' ? String(v).replace(/\D+/g, '') : v);
+          done.head = true;
+        }
+      }
+    }
+    // Members: recreate missing rows with the site's own empty-row
+    // shape (addFamilyMember does not exist on the update component),
+    // then empty-only identity/radio writes + the option sync for
+    // education/profession/marital/literacy/health.
+    if (targetMemberList.length) {
+      while (vm.familyMembers.length < targetMemberList.length) {
+        vm.familyMembers.push(halnagadEmptyMemberRow(vm));
+      }
+      const familyReligionId = 96;
+      targetMemberList.forEach((m, idx) => {
+        const row = vm.familyMembers[idx];
+        if (!row) return;
+        const locked = lockedFieldSet(row);
+        const cleanId = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
+        const isNID = determineIsNID(m.doc_type, cleanId);
+        const relId = Number(m.relationship_id || RELATION_ID_MAP[m.relation] || 0);
+        const put = (k, v) => {
+          if (v === undefined || v === null || v === '') return;
+          if (isEmptyModelVal(row[k])) { setReactive(vm, row, k, v); done.members = true; }
+        };
+        if (!locked.has('verification_type')) put('verification_type', isNID ? 1 : 2);
+        if (!locked.has('nid') && !locked.has('brn_id') && cleanId) {
+          put(isNID ? 'nid' : 'brn_id', cleanId);
+          put('verification_number', cleanId);
+        }
+        const dobParts = parseDobParts(m.dob);
+        if (!locked.has('dob') && dobParts) { put('dob', dobParts.iso); put('date_of_birth', dobParts.iso); }
+        if (!locked.has('name_bn')) put('name_bn', m.name_bn);
+        if (!locked.has('name_en')) put('name_en', m.name_en);
+        if (!locked.has('father_name_bn')) put('father_name_bn', m.father_name_bn);
+        if (!locked.has('mother_name_bn')) put('mother_name_bn', m.mother_name_bn);
+        if (relId) put('relationship_id', relId);
+        if (!locked.has('gender_id')) put('gender_id', resolveGenderId(m));
+        if (!locked.has('religion_id')) put('religion_id', resolveReligionId(m, familyReligionId));
+        put('is_member_disabled', Number(m.is_disabled) === 1 ? 1 : 0);
+        put('is_gov_job_holder', govtJobFlagForMember(m));
+        put('is_currently_student', studentFlagForMember(m));
+        put('is_ssnp_covered', m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && m.is_ssnp_covered !== '' ? Number(m.is_ssnp_covered) : 0);
+        put('is_dss_training_or_financial_benefit', m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null && m.is_dss_training_or_financial_benefit !== '' ? Number(m.is_dss_training_or_financial_benefit) : 0);
+        if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
+        if (m.estimate_annual_income !== undefined && m.estimate_annual_income !== null && String(m.estimate_annual_income).trim() !== '') {
+          put('estimate_annual_income', Number(m.estimate_annual_income));
+        }
+      });
+      try {
+        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force);
+      } catch (_) {}
+    }
+    if (halnagadCashWiped(vm, payload)) {
+      try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
+    }
+    if (halnagadPhotosWiped(vm, payload)) {
+      try {
+        const r = await uploadPulledPhotos(payload, vm, allVms && allVms.length ? allVms : [vm]);
+        done.photos = !!(r && (r.uploaded > 0 || r.linked > 0));
+      } catch (_) {}
+    }
+    return done;
+  }
+  function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
+    let inFlight = false;
+    const t0 = Date.now();
+    const timer = registerWatchTimer(setInterval(async () => {
+      if (inFlight) return;
+      if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+      try {
+        const fresh = getVueNodes();
+        const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
+          || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
+          || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
+        if (!vm || vm.loading) return;
+        if (!halnagadMemberWiped(vm, targetMemberList)
+          && !halnagadCashWiped(vm, payload)
+          && !halnagadPhotosWiped(vm, payload)) return;
+        inFlight = true;
+        await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
+      } catch (_) {
+      } finally {
+        inFlight = false;
+      }
+    }, 1000));
+  }
+
   // Pull helper (v36): a lookup id from the form model — a finite
   // number above 0, else undefined (JSON drops undefined, so the
   // panel sees "not on the form" instead of a bogus 0).
@@ -3790,7 +3959,7 @@
         if (Array.isArray(dump.family_members_raw) && vmMembers && Array.isArray(vmMembers.familyMembers)) {
           while (vmMembers.familyMembers.length < dump.family_members_raw.length) {
             if (typeof vmMembers.addFamilyMember === 'function') vmMembers.addFamilyMember();
-            else vmMembers.familyMembers.push({});
+            else vmMembers.familyMembers.push(halnagadEmptyMemberRow(vmMembers));
           }
           await new Promise((r) => setTimeout(r, 150));
           dump.family_members_raw.forEach((rawRow, idx) => {
@@ -4086,7 +4255,7 @@
 
         while (vmMembers.familyMembers.length < targetMemberList.length) {
           if (typeof vmMembers.addFamilyMember === 'function') vmMembers.addFamilyMember();
-          else vmMembers.familyMembers.push({});
+          else vmMembers.familyMembers.push(halnagadEmptyMemberRow(vmMembers));
         }
 
         await new Promise((r) => setTimeout(r, 200));
@@ -4450,6 +4619,9 @@
       // Keep the member/head dropdowns filled even if their lookup
       // lists arrive after the option passes. Fire-and-forget.
       try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
+      // (v66) Halnagad update: Next/Save reloads from the server and
+      // wipes unsaved tabs — re-apply empty-only after each reload.
+      try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets); } catch (_) {}
 
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
