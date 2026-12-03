@@ -156,7 +156,183 @@
     if (iframe.contentWindow) iframe.contentWindow.postMessage(message, '*');
   }
 
+  // --- bhata page info capture ---
+  // (v4.9.136) Logged-in bhata user + sidebar list counts for the
+  // panel's device activation/status/events. Read from the site's
+  // Vue store (familyCardUserData / familyCardCounts, verified in
+  // the site bundle) or the persisted Vuex user object, and from
+  // the sidebar DOM by exact label (Bangla or English, supervisor
+  // prefix included; collapsed/hidden sidebar still reads if the
+  // nodes are in the DOM). Passwords, cookies and Bearer tokens
+  // are never read or sent — only the picked fields below. A
+  // missing count stays missing (never a fake 0: the migration-
+  // draft chip is hidden at 0 in the site's own sidebar).
+  function captureBhataPageInfo() {
+    var LABELS = {
+      draftNew: ['খসড়া নতুন এন্ট্রি তালিকা', 'Draft New Entry List'],
+      draftTransferred: ['খসড়া স্থানান্তরিত তালিকা', 'Draft Migration List'],
+      submittedNew: ['জমাকৃত নতুন এন্ট্রি তালিকা', 'Submitted New Entry List'],
+      submittedTransferred: ['জমাকৃত স্থানান্তরিত তালিকা', 'Submitted Migration List'],
+      unlisted: ['তালিকাভুক্ত নয় তালিকা (বাদ পড়া)', 'তালিকাভুক্ত নয় তালিকা (বাদ পড়া)',
+        'তালিকাভুক্ত নয় তালিকা', 'তালিকাভুক্ত নয় তালিকা', 'Not Listed List (Left Out)']
+    };
+    function cleanText(v, max) {
+      var t = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
+      return t ? t.slice(0, max || 120) : '';
+    }
+    function pickUser(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      var out = {};
+      if (raw.id !== undefined && raw.id !== null && String(raw.id).trim() !== '') {
+        out.id = (typeof raw.id === 'number' && isFinite(raw.id)) ? raw.id : cleanText(raw.id, 40);
+      }
+      var name = cleanText(raw.full_name || raw.name || raw.username);
+      if (name) out.name = name;
+      var username = cleanText(raw.username, 80);
+      if (username) out.username = username;
+      var role = cleanText(raw.role, 60);
+      if (!role && Array.isArray(raw.roleNames) && raw.roleNames.length) role = cleanText(raw.roleNames[0], 60);
+      if (role) out.role = role;
+      var mobile = cleanText(raw.mobile || raw.mobile_number || raw.phone, 24);
+      if (mobile) out.mobile = mobile;
+      var email = cleanText(raw.email, 120);
+      if (email) out.email = email;
+      function nameOf(v) {
+        return cleanText((v && typeof v === 'object') ? (v.name_bn || v.name_en || v.name) : v);
+      }
+      var office = nameOf(raw.office);
+      if (office) out.office = office;
+      var assignedLocation = nameOf(raw.location);
+      if (assignedLocation) out.assignedLocation = assignedLocation;
+      var hierarchy = (raw.location_hierarchy && typeof raw.location_hierarchy === 'object')
+        ? raw.location_hierarchy : {};
+      var chain = Array.isArray(hierarchy.chain) ? hierarchy.chain : [];
+      function chainName(types) {
+        for (var i = 0; i < chain.length; i++) {
+          var c = chain[i];
+          if (c && types.indexOf(String(c.type || '').toLowerCase()) !== -1) {
+            return cleanText(c.name_bn || c.name_en || c.name);
+          }
+        }
+        return '';
+      }
+      var areaFields = [
+        ['division', ['division'], hierarchy.division_id],
+        ['district', ['district'], hierarchy.district_id],
+        ['upazila', ['upazila', 'thana'], hierarchy.upazila_id],
+        ['union', ['union'], hierarchy.union_id],
+        ['ward', ['ward'], hierarchy.ward_id]
+      ];
+      areaFields.forEach(function (field) {
+        var value = chainName(field[1]);
+        if (value) out[field[0]] = value;
+        if (field[2] !== undefined && field[2] !== null && String(field[2]).trim() !== '') {
+          var n = Number(field[2]);
+          out[field[0] + 'Id'] = isFinite(n) ? n : cleanText(field[2], 40);
+        }
+      });
+      var area = assignedLocation || out.union || out.upazila || office;
+      if (area) out.area = area;
+      return Object.keys(out).length ? out : null;
+    }
+    function normCount(v) {
+      if (v === undefined || v === null || v === '') return null;
+      var digits = String(v).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).replace(/[^0-9]/g, '');
+      if (!digits) return null;
+      var n = Number(digits);
+      return isFinite(n) && n >= 0 ? Math.floor(n) : null;
+    }
+    var bhataUser = null;
+    var counts = {};
+    // Vue store first (authoritative counts, incl. real zeros).
+    try {
+      var storeState = null;
+      var candidates = [];
+      if (document.getElementById) {
+        candidates.push(document.getElementById('app'));
+        candidates.push(document.getElementById('application'));
+      }
+      for (var ci = 0; ci < candidates.length && !storeState; ci++) {
+        var vm = candidates[ci] && candidates[ci].__vue__;
+        var hops = 0;
+        while (vm && hops++ < 12) {
+          if (vm.$store && vm.$store.state) { storeState = vm.$store.state; break; }
+          vm = vm.$parent || vm.$root;
+          if (vm && vm.$store && vm.$store.state) { storeState = vm.$store.state; break; }
+          if (!vm || vm === vm.$parent) break;
+        }
+      }
+      if (storeState) {
+        bhataUser = pickUser(storeState.familyCardUserData || storeState.userData);
+        var fc = storeState.familyCardCounts || {};
+        var map = { draftNew: fc.draft_count, draftTransferred: fc.migration_draft_count,
+          submittedNew: fc.applied_count, submittedTransferred: fc.migrated_count, unlisted: fc.not_listed_count };
+        Object.keys(map).forEach(function (k) {
+          var n = normCount(map[k]);
+          if (n !== null) counts[k] = n;
+        });
+      }
+    } catch (e) {}
+    // Persisted Vuex user object fallback (user fields only).
+    if (!bhataUser) {
+      try {
+        var rawVuex = localStorage.getItem('vuex');
+        if (rawVuex) {
+          var parsed = JSON.parse(rawVuex);
+          if (parsed && typeof parsed === 'object') bhataUser = pickUser(parsed.familyCardUserData || parsed.userData);
+        }
+      } catch (e) {}
+    }
+    // Sidebar DOM by exact label, filling any count the store lacked.
+    try {
+      var all = document.querySelectorAll ? Array.prototype.slice.call(document.querySelectorAll('*')) : [];
+      var allLabels = [];
+      Object.keys(LABELS).forEach(function (k) { LABELS[k].forEach(function (l) { allLabels.push({ key: k, label: l }); }); });
+      Object.keys(LABELS).forEach(function (key) {
+        if (counts[key] !== undefined) return;
+        for (var li = 0; li < LABELS[key].length; li++) {
+          var label = LABELS[key][li];
+          var best = null;
+          for (var i = 0; i < all.length; i++) {
+            var text = all[i] && all[i].textContent ? String(all[i].textContent) : '';
+            if (text.indexOf(label) !== -1 && (!best || text.length < best.text.length)) best = { el: all[i], text: text };
+          }
+          if (!best) continue;
+          var node = best.el;
+          for (var depth = 0; depth < 6 && node; depth++) {
+            var nodeText = node.textContent ? String(node.textContent) : '';
+            var hasOtherLabel = allLabels.some(function (entry) {
+              return entry.key !== key && nodeText.indexOf(entry.label) !== -1;
+            });
+            if (hasOtherLabel) break;
+            var rest = nodeText.split(label).join(' ');
+            var m = rest.match(/[0-9০-৯][0-9০-৯,]*/);
+            if (m) {
+              var n = normCount(m[0]);
+              if (n !== null) { counts[key] = n; break; }
+            }
+            node = node.parentNode;
+          }
+          if (counts[key] !== undefined) break;
+        }
+      });
+    } catch (e) {}
+    return {
+      bhataUser: bhataUser,
+      sidebarCounts: Object.keys(counts).length ? counts : null
+    };
+  }
+  // --- end bhata page info capture ---
+
+  function pushBhataPageInfo() {
+    try {
+      var info = captureBhataPageInfo();
+      sendToPanel({ action: 'FC_BHATA_PAGE_INFO', bhataUser: info.bhataUser, sidebarCounts: info.sidebarCounts });
+    } catch (e) {}
+  }
+
   function pushSavedCredentials() {
+    pushBhataPageInfo();
     try {
       let savedPresets = null;
       const rawPresets = localStorage.getItem(STORAGE_AREA_PRESETS);
@@ -233,6 +409,7 @@
       } catch (e) {}
     }
     if (data.action === 'FILL_VUE_FORM') {
+      pushBhataPageInfo();
       window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL', { detail: data.payload }));
     }
     if (data.action === 'FC_PULL_DRAFT') {

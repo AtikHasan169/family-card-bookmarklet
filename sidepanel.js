@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.135-live';
+const CURRENT_VERSION_TAG = 'v4.9.136-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1134,6 +1134,759 @@ let viewerZoom = 1;
 
 const $ = (id) => document.getElementById(id);
 
+// Device activation (v4.9.136): activation-key device control
+// against the geminiweb contract —
+//   POST {base}/api/device/activate {key, installationId, panelVersion}
+//     -> {ok:true, token, device:{id,name,status,expiresAt,counts}}
+//   GET  {base}/api/device/status (header x-device-token)
+//   POST {base}/api/device/event {type, eventId} (header
+//     x-device-token, idempotent server-side by eventId)
+// Base = localStorage fc_pro_device_base override (tests/dummy),
+// else the check-proxy setting (fc_pro_check_proxy) when set, else
+// https://geminiweb.up.railway.app. Dummy/local bypass ONLY on
+// hostname localhost / 127.0.0.1 or file: — never bhata (the live
+// panel host is github.io, which does not bypass either). No token
+// = activation modal + Extract/Auto-Fill blocked. Off / expired /
+// replaced / invalid token = blocked with an enter-another-key
+// option (clears the token). Status answers cache 60s; offline
+// grace allows work only from a verification inside 24h that has
+// not expired — never verified = blocked. Events fire after success
+// only (extract landing, real Auto-Fill run, completed fresh
+// identity check) and retry from a localStorage queue; an event
+// failure never breaks the flow. Block ends at the end marker below
+// (tests extract this whole block by marker).
+const DEVICE_INSTALLATION_KEY = 'fc_pro_installation_id';
+const DEVICE_TOKEN_KEY = 'fc_pro_device_token';
+const DEVICE_STATUS_KEY = 'fc_pro_device_status';
+const DEVICE_EVENT_QUEUE_KEY = 'fc_pro_device_event_queue';
+const DEVICE_BASE_OVERRIDE_KEY = 'fc_pro_device_base';
+const DEVICE_DEFAULT_BASE = 'https://geminiweb.up.railway.app';
+const DEVICE_STATUS_CACHE_MS = 60000;
+const DEVICE_OFFLINE_GRACE_MS = 24 * 60 * 60 * 1000;
+const deviceState = {
+  allowed: false, checkedAt: 0, verifiedAt: 0, device: null,
+  offlineGrace: false, blockedCode: '', blockedAt: 0, blockedMessage: '',
+};
+let deviceStatusPromise = null;
+let deviceEventFlushPromise = null;
+let deviceModalEls = null;
+let deviceEventCounter = 0;
+let deviceBhataUser = null;
+let deviceSidebarCounts = null;
+
+function deviceStorageGet(key) {
+  try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+function deviceStorageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (_) {}
+}
+function deviceStorageRemove(key) {
+  try { localStorage.removeItem(key); } catch (_) {}
+}
+function deviceIsLocalBypass() {
+  try {
+    const loc = (typeof location !== 'undefined' && location) || {};
+    const protocol = String(loc.protocol || '');
+    let hostname = String(loc.hostname || '').toLowerCase();
+    if (!hostname && loc.href) {
+      const m = String(loc.href).match(/^[a-z][a-z0-9+.-]*:\/\/([^/:?#]+)/i);
+      if (m) hostname = m[1].toLowerCase();
+      if (!protocol && /^file:/i.test(String(loc.href))) return true;
+    }
+    if (hostname === 'bhata.gov.bd' || hostname.endsWith('.bhata.gov.bd')) return false;
+    if (protocol === 'file:') return true;
+    return hostname === 'localhost' || hostname === '127.0.0.1';
+  } catch (_) { return false; }
+}
+function deviceBase() {
+  const override = String(deviceStorageGet(DEVICE_BASE_OVERRIDE_KEY) || '').trim().replace(/\/+$/, '');
+  if (override) return override;
+  const proxy = String(deviceStorageGet('fc_pro_check_proxy') || '').trim().replace(/\/+$/, '');
+  if (proxy) return proxy;
+  return DEVICE_DEFAULT_BASE;
+}
+function deviceRandomId(prefix) {
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch (_) {}
+  deviceEventCounter++;
+  return prefix + '-' + Date.now().toString(36) + '-' + deviceEventCounter.toString(36)
+    + '-' + Math.floor(Math.random() * 0xffffffff).toString(36);
+}
+function deviceInstallationId() {
+  let id = String(deviceStorageGet(DEVICE_INSTALLATION_KEY) || '').trim();
+  if (!id) {
+    id = deviceRandomId('inst');
+    deviceStorageSet(DEVICE_INSTALLATION_KEY, id);
+  }
+  return id;
+}
+function deviceToken() {
+  return String(deviceStorageGet(DEVICE_TOKEN_KEY) || '').trim();
+}
+function deviceAuthHeaders() {
+  const token = deviceToken();
+  return token ? { 'x-device-token': token } : {};
+}
+function deviceCachedStatus() {
+  try {
+    const raw = deviceStorageGet(DEVICE_STATUS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.device) return null;
+    return { device: parsed.device, verifiedAt: Number(parsed.verifiedAt) || 0 };
+  } catch (_) { return null; }
+}
+function deviceExpiryPassed(device) {
+  if (!device || !device.expiresAt) return false;
+  const t = Date.parse(device.expiresAt);
+  return Number.isFinite(t) && t <= Date.now();
+}
+// The block code a device payload itself carries (status field /
+// expiry), or '' when the device may work.
+function devicePayloadBlockCode(device) {
+  if (!device) return 'token_invalid';
+  const status = String(device.status || '').trim().toLowerCase();
+  if (status === 'off' || status === 'disabled' || status === 'inactive' || status === 'blocked') return 'device_off';
+  if (status === 'expired' || deviceExpiryPassed(device)) return 'device_expired';
+  if (status === 'replaced') return 'device_replaced';
+  return '';
+}
+function deviceErrorMessage(code) {
+  switch (String(code || '')) {
+    case 'invalid_key': return 'Invalid activation key — check the key and try again.';
+    case 'device_off': return 'This device is turned off. Contact the admin, or enter another key.';
+    case 'device_expired': return 'This device has expired. Contact the admin, or enter another key.';
+    case 'device_replaced': return 'This device was replaced by another device. Enter another key to activate here.';
+    case 'token_invalid': return 'This device activation is no longer valid. Enter another key.';
+    case 'rate_limited': return 'Too many tries — wait a little and try again.';
+    case 'store_unavailable': return 'Activation server is unavailable right now — try again shortly.';
+    default: return 'Activation could not be verified — try again.';
+  }
+}
+function deviceErrorCode(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  if (typeof payload.code === 'string' && payload.code) return payload.code;
+  if (typeof payload.error === 'string' && payload.error) return payload.error;
+  if (payload.error && typeof payload.error.code === 'string') return payload.error.code;
+  return '';
+}
+async function deviceFetch(path, opts) {
+  opts = opts || {};
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+  try {
+    const res = await fetch(deviceBase() + path, {
+      method: opts.method || 'GET',
+      headers: opts.headers || {},
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: ctrl ? ctrl.signal : undefined,
+      cache: 'no-store',
+    });
+    const payload = await res.json().catch(() => null);
+    return { httpOk: !!res.ok, status: res.status, payload, networkError: false };
+  } catch (_) {
+    return { httpOk: false, status: 0, payload: null, networkError: true };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function deviceSetStatus(message, mode) {
+  if (typeof setStatus === 'function') setStatus(message, mode || 'err');
+}
+function ensureDeviceModal() {
+  if (deviceModalEls) return deviceModalEls;
+  if (typeof document === 'undefined' || !document.createElement || !document.body) return null;
+  const existing = document.getElementById && document.getElementById('deviceActivationModal');
+  if (existing && existing._deviceEls) { deviceModalEls = existing._deviceEls; return deviceModalEls; }
+  const modal = document.createElement('div');
+  modal.id = 'deviceActivationModal';
+  modal.style.cssText = 'position:fixed; inset:0; z-index:9999; display:none; align-items:center; justify-content:center; background:rgba(9,9,11,0.72); padding:16px; box-sizing:border-box;';
+  const card = document.createElement('div');
+  card.style.cssText = 'width:min(420px,100%); background:var(--surface,#fff); color:var(--text-main,#111); border:1px solid var(--border,#ddd); border-radius:14px; padding:18px; box-sizing:border-box; box-shadow:0 18px 50px rgba(0,0,0,.35);';
+  const title = document.createElement('div');
+  title.textContent = 'Activate Family Card Pro';
+  title.style.cssText = 'font-size:17px; font-weight:800; margin-bottom:8px;';
+  const msg = document.createElement('div');
+  msg.id = 'deviceActivationMsg';
+  msg.style.cssText = 'font-size:13px; line-height:1.45; margin-bottom:12px;';
+  const input = document.createElement('input');
+  input.id = 'deviceKeyInput';
+  input.type = 'password';
+  input.placeholder = 'Activation key';
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('spellcheck', 'false');
+  input.style.cssText = 'width:100%; box-sizing:border-box; padding:10px; font-size:14px; border:1px solid var(--border,#ccc); border-radius:8px; margin-bottom:10px;';
+  const activateBtn = document.createElement('button');
+  activateBtn.id = 'deviceActivateBtn';
+  activateBtn.type = 'button';
+  activateBtn.textContent = 'Activate';
+  activateBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent,#2563eb); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px;';
+  const anotherBtn = document.createElement('button');
+  anotherBtn.id = 'deviceEnterAnotherKeyBtn';
+  anotherBtn.type = 'button';
+  anotherBtn.textContent = 'Enter another key';
+  anotherBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent,#2563eb); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px; display:none;';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'deviceActivationCloseBtn';
+  closeBtn.type = 'button';
+  closeBtn.textContent = 'Close';
+  closeBtn.style.cssText = 'width:100%; padding:9px; font-size:13px; font-weight:700; background:transparent; color:var(--muted,#666); border:1px solid var(--border,#ccc); border-radius:8px; cursor:pointer;';
+  const note = document.createElement('div');
+  note.textContent = 'Extract and Auto-Fill stay blocked until this device is activated.';
+  note.style.cssText = 'font-size:11.5px; color:var(--muted,#666); margin-top:10px; text-align:center;';
+  card.appendChild(title);
+  card.appendChild(msg);
+  card.appendChild(input);
+  card.appendChild(activateBtn);
+  card.appendChild(anotherBtn);
+  card.appendChild(closeBtn);
+  card.appendChild(note);
+  modal.appendChild(card);
+  document.body.appendChild(modal);
+  deviceModalEls = { modal, msg, input, activateBtn, anotherBtn, closeBtn };
+  modal._deviceEls = deviceModalEls;
+  activateBtn.addEventListener('click', () => { void deviceActivateFromInput(); });
+  input.addEventListener('keydown', (e) => {
+    if (e && (e.key === 'Enter' || e.keyCode === 13)) { if (e.preventDefault) e.preventDefault(); void deviceActivateFromInput(); }
+  });
+  anotherBtn.addEventListener('click', () => {
+    deviceStorageRemove(DEVICE_TOKEN_KEY);
+    deviceStorageRemove(DEVICE_STATUS_KEY);
+    deviceState.allowed = false;
+    deviceState.checkedAt = 0;
+    deviceState.verifiedAt = 0;
+    deviceState.device = null;
+    deviceState.blockedCode = '';
+    deviceState.blockedAt = 0;
+    deviceState.blockedMessage = '';
+    if (input) input.value = '';
+    showDeviceActivation('Enter your activation key to activate this device.');
+  });
+  closeBtn.addEventListener('click', () => { hideDeviceActivation(); });
+  return deviceModalEls;
+}
+function showDeviceActivation(message) {
+  const els = ensureDeviceModal();
+  if (!els) return;
+  els.msg.textContent = message || 'Enter your activation key to activate this device.';
+  els.input.style.display = '';
+  els.activateBtn.style.display = '';
+  els.anotherBtn.style.display = 'none';
+  els.modal.style.display = 'flex';
+}
+function showDeviceBlocked(message) {
+  const els = ensureDeviceModal();
+  if (!els) return;
+  els.msg.textContent = message || deviceErrorMessage(deviceState.blockedCode);
+  els.input.style.display = 'none';
+  els.activateBtn.style.display = 'none';
+  els.anotherBtn.style.display = '';
+  els.modal.style.display = 'flex';
+}
+function hideDeviceActivation() {
+  const els = deviceModalEls || ensureDeviceModal();
+  if (els) els.modal.style.display = 'none';
+}
+function deviceSaveVerified(device) {
+  const now = Date.now();
+  deviceState.allowed = true;
+  deviceState.checkedAt = now;
+  deviceState.verifiedAt = now;
+  deviceState.device = device || null;
+  deviceState.offlineGrace = false;
+  deviceState.blockedCode = '';
+  deviceState.blockedAt = 0;
+  deviceState.blockedMessage = '';
+  deviceStorageSet(DEVICE_STATUS_KEY, JSON.stringify({ device: device || null, verifiedAt: now }));
+}
+function deviceMarkBlocked(code, message) {
+  deviceState.allowed = false;
+  deviceState.offlineGrace = false;
+  deviceState.blockedCode = code || '';
+  deviceState.blockedAt = Date.now();
+  deviceState.blockedMessage = message || deviceErrorMessage(code);
+  showDeviceBlocked(deviceState.blockedMessage);
+  deviceSetStatus(deviceState.blockedMessage, 'err');
+}
+async function deviceActivateFromInput() {
+  const els = ensureDeviceModal();
+  if (!els) return false;
+  const key = String(els.input.value || '').trim();
+  if (!key) {
+    els.msg.textContent = 'Enter your activation key first.';
+    return false;
+  }
+  els.activateBtn.disabled = true;
+  try {
+    return await deviceActivate(key);
+  } finally {
+    els.activateBtn.disabled = false;
+  }
+}
+async function deviceActivate(key) {
+  const r = await deviceFetch('/api/device/activate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: Object.assign({
+      key: String(key || '').trim(),
+      installationId: deviceInstallationId(),
+      panelVersion: (typeof CURRENT_VERSION_TAG !== 'undefined' ? CURRENT_VERSION_TAG : ''),
+    }, devicePageInfoExtras()),
+  });
+  if (!r.networkError && r.payload && r.payload.ok === true && r.payload.token) {
+    const blockCode = devicePayloadBlockCode(r.payload.device);
+    if (blockCode) {
+      deviceMarkBlocked(blockCode);
+      return false;
+    }
+    deviceStorageSet(DEVICE_TOKEN_KEY, String(r.payload.token));
+    deviceSaveVerified(r.payload.device || null);
+    hideDeviceActivation();
+    const name = r.payload.device && r.payload.device.name ? ' (' + r.payload.device.name + ')' : '';
+    deviceSetStatus('Device activated' + name + ' — Extract and Auto-Fill are ready.', 'ok');
+    void deviceFlushEventQueue();
+    return true;
+  }
+  const code = r.networkError ? '' : deviceErrorCode(r.payload);
+  const message = r.networkError
+    ? 'Could not reach the activation server — check the connection and try again.'
+    : deviceErrorMessage(code || 'invalid_key');
+  const els = ensureDeviceModal();
+  if (els) {
+    els.msg.textContent = message;
+    els.input.style.display = '';
+    els.activateBtn.style.display = '';
+    els.anotherBtn.style.display = 'none';
+    els.modal.style.display = 'flex';
+  }
+  deviceSetStatus(message, 'err');
+  return false;
+}
+async function deviceEnsureAllowed(opts) {
+  if (deviceIsLocalBypass()) return true;
+  deviceInstallationId();
+  if (!deviceToken()) {
+    deviceState.allowed = false;
+    showDeviceActivation('Enter your activation key to activate this device.');
+    deviceSetStatus('Activate this device first — Extract and Auto-Fill are blocked.', 'err');
+    return false;
+  }
+  const now = Date.now();
+  const force = !!(opts && opts.force);
+  if (!force && deviceState.allowed && now - deviceState.checkedAt < DEVICE_STATUS_CACHE_MS
+    && !devicePayloadBlockCode(deviceState.device)) return true;
+  if (!force && deviceState.blockedCode && now - deviceState.blockedAt < DEVICE_STATUS_CACHE_MS) {
+    showDeviceBlocked(deviceState.blockedMessage);
+    return false;
+  }
+  const cached = deviceCachedStatus();
+  if (!force && cached && now - cached.verifiedAt < DEVICE_STATUS_CACHE_MS && !devicePayloadBlockCode(cached.device)) {
+    deviceState.allowed = true;
+    deviceState.checkedAt = cached.verifiedAt;
+    deviceState.verifiedAt = cached.verifiedAt;
+    deviceState.device = cached.device;
+    deviceState.offlineGrace = false;
+    hideDeviceActivation();
+    return true;
+  }
+  if (deviceStatusPromise) return deviceStatusPromise;
+  deviceStatusPromise = (async () => {
+    const r = await deviceFetch(deviceStatusPath(), {
+      method: 'GET',
+      headers: deviceAuthHeaders(),
+    });
+    if (!r.networkError && r.payload && r.payload.ok === true && r.payload.device) {
+      const blockCode = devicePayloadBlockCode(r.payload.device);
+      if (blockCode) {
+        deviceMarkBlocked(blockCode);
+        return false;
+      }
+      deviceSaveVerified(r.payload.device);
+      hideDeviceActivation();
+      void deviceFlushEventQueue();
+      return true;
+    }
+    const code = r.networkError ? '' : deviceErrorCode(r.payload);
+    if (code === 'token_invalid' || code === 'device_off' || code === 'device_expired' || code === 'device_replaced') {
+      deviceMarkBlocked(code);
+      return false;
+    }
+    // Unreachable / store down / rate limited / bad answer: offline
+    // grace only from a recent verification that has not expired.
+    const fresh = deviceCachedStatus();
+    if (fresh && Date.now() - fresh.verifiedAt <= DEVICE_OFFLINE_GRACE_MS
+      && !devicePayloadBlockCode(fresh.device)) {
+      deviceState.allowed = true;
+      deviceState.checkedAt = Date.now();
+      deviceState.verifiedAt = fresh.verifiedAt;
+      deviceState.device = fresh.device;
+      deviceState.offlineGrace = true;
+      hideDeviceActivation();
+      deviceSetStatus('Warning: could not reach the activation server — working offline from the last verification (24h grace).', 'err');
+      return true;
+    }
+    const message = 'Could not reach the activation server, and this device has no recent verification — Extract and Auto-Fill are blocked until it can be verified.';
+    deviceState.allowed = false;
+    deviceState.offlineGrace = false;
+    showDeviceBlocked(message);
+    deviceSetStatus(message, 'err');
+    return false;
+  })();
+  const statusPromise = deviceStatusPromise;
+  try {
+    return await statusPromise;
+  } finally {
+    if (deviceStatusPromise === statusPromise) deviceStatusPromise = null;
+  }
+}
+let deviceHeartbeatTimer = null;
+async function deviceHeartbeatTick() {
+  try {
+    if (deviceIsLocalBypass() || !deviceToken()) return false;
+    if (typeof document !== 'undefined' && document && document.hidden) return false;
+    const r = await deviceFetch('/api/device/heartbeat', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, deviceAuthHeaders()),
+      body: Object.assign({
+        panelVersion: (typeof CURRENT_VERSION_TAG !== 'undefined' ? CURRENT_VERSION_TAG : ''),
+      }, devicePageInfoExtras()),
+    });
+    if (!r.networkError && r.payload && r.payload.ok === true) {
+      if (r.payload.device && !devicePayloadBlockCode(r.payload.device)) {
+        deviceSaveVerified(r.payload.device);
+      }
+      return true;
+    }
+    const code = r.networkError ? '' : deviceErrorCode(r.payload);
+    if (code === 'token_invalid' || code === 'device_off' || code === 'device_expired' || code === 'device_replaced') {
+      deviceMarkBlocked(code);
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+function deviceHeartbeatStart() {
+  if (deviceHeartbeatTimer !== null || deviceIsLocalBypass()) return;
+  if (typeof setInterval !== 'function') return;
+  deviceHeartbeatTimer = setInterval(() => { void deviceHeartbeatTick(); }, 60000);
+  if (typeof document !== 'undefined' && document && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void deviceHeartbeatTick();
+    });
+  }
+}
+async function deviceInitOnOpen() {
+  deviceInstallationId();
+  deviceHeartbeatStart();
+  if (deviceIsLocalBypass()) {
+    hideDeviceActivation();
+    return true;
+  }
+  if (!deviceToken()) {
+    showDeviceActivation('Enter your activation key to activate this device.');
+    deviceSetStatus('Activate this device first — Extract and Auto-Fill are blocked.', 'err');
+    return false;
+  }
+  const allowed = await deviceEnsureAllowed();
+  if (allowed) void deviceFlushEventQueue();
+  return allowed;
+}
+function deviceLoadEventQueue() {
+  try {
+    const parsed = JSON.parse(deviceStorageGet(DEVICE_EVENT_QUEUE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((e) => e && e.type && e.eventId) : [];
+  } catch (_) { return []; }
+}
+function deviceSaveEventQueue(queue) {
+  deviceStorageSet(DEVICE_EVENT_QUEUE_KEY, JSON.stringify(queue.slice(-500)));
+}
+function deviceRecordEvent(type, extra) {
+  try {
+    if (deviceIsLocalBypass() || !deviceToken()) return Promise.resolve(false);
+    const queue = deviceLoadEventQueue();
+    const entry = Object.assign({ type, eventId: deviceRandomId('evt'), at: Date.now() }, devicePageInfoExtras());
+    if (extra && extra.fingerprint) entry.fingerprint = String(extra.fingerprint);
+    queue.push(entry);
+    deviceSaveEventQueue(queue);
+    return deviceFlushEventQueue();
+  } catch (_) {
+    return Promise.resolve(false);
+  }
+}
+function deviceFlushEventQueue() {
+  if (deviceEventFlushPromise) return deviceEventFlushPromise;
+  if (deviceIsLocalBypass() || !deviceToken()) return Promise.resolve(false);
+  deviceEventFlushPromise = (async () => {
+    try {
+      for (;;) {
+        const queue = deviceLoadEventQueue();
+        if (!queue.length) return true;
+        const ev = queue[0];
+        const r = await deviceFetch('/api/device/event', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, deviceAuthHeaders()),
+          body: Object.assign({ type: ev.type, eventId: ev.eventId },
+            ev.bhataUser ? { bhataUser: ev.bhataUser } : {},
+            ev.sidebarCounts ? { sidebarCounts: ev.sidebarCounts } : {},
+            ev.fingerprint ? { fingerprint: ev.fingerprint } : {}),
+        });
+        if (!r.networkError && r.payload && r.payload.ok === true) {
+          deviceSaveEventQueue(deviceLoadEventQueue().filter((e) => e.eventId !== ev.eventId));
+          continue;
+        }
+        const code = r.networkError ? '' : deviceErrorCode(r.payload);
+        if (code === 'token_invalid' || code === 'device_off' || code === 'device_expired' || code === 'device_replaced') {
+          // The server will never accept this event now — drop it and
+          // block further work with the clear message.
+          deviceSaveEventQueue(deviceLoadEventQueue().filter((e) => e.eventId !== ev.eventId));
+          deviceMarkBlocked(code);
+          return false;
+        }
+        // Network / store / rate limit: keep the event (same eventId)
+        // for the next flush on open or the next event.
+        return false;
+      }
+    } catch (_) {
+      return false;
+    }
+  })();
+  const flushPromise = deviceEventFlushPromise;
+  flushPromise.then(() => {
+    if (deviceEventFlushPromise === flushPromise) deviceEventFlushPromise = null;
+  });
+  return deviceEventFlushPromise;
+}
+// Bhata identity + sidebar counts (v4.9.136): the bookmarklet runs
+// in the bhata page and posts FC_BHATA_PAGE_INFO with the logged-in
+// user (Vuex familyCardUserData: id/full_name/username/role/mobile)
+// and the sidebar list counts, read from the Vue store
+// (familyCardCounts) or the sidebar DOM labels. Passwords, cookies
+// and Bearer tokens are never read or sent — only those picked
+// fields, re-sanitized here. Session-only (never cached across
+// panel opens, so a shared device cannot misattribute work); when
+// unavailable the fields are omitted and the key still works.
+// They ride activate/event/heartbeat JSON bodies; status (a GET)
+// carries bhataUserId/bhataUsername + counts as query params, so
+// daily server snapshots stay fresh.
+function deviceCleanText(v, max) {
+  const t = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
+  return t ? t.slice(0, max || 120) : '';
+}
+function deviceSanitizeBhataUser(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  if (raw.id !== undefined && raw.id !== null && String(raw.id).trim() !== '') {
+    out.id = (typeof raw.id === 'number' && Number.isFinite(raw.id)) ? raw.id : deviceCleanText(raw.id, 40);
+  }
+  const name = deviceCleanText(raw.name || raw.full_name || raw.fullName || raw.username);
+  if (name) out.name = name;
+  const username = deviceCleanText(raw.username, 80);
+  if (username) out.username = username;
+  let role = deviceCleanText(raw.role, 60);
+  if (!role && Array.isArray(raw.roleNames) && raw.roleNames.length) role = deviceCleanText(raw.roleNames[0], 60);
+  if (role) out.role = role;
+  const mobile = deviceCleanText(raw.mobile || raw.mobile_number || raw.phone, 24);
+  if (mobile) out.mobile = mobile;
+  const email = deviceCleanText(raw.email, 120);
+  if (email) out.email = email;
+  const nameOf = (v) => deviceCleanText(
+    (v && typeof v === 'object') ? (v.name_bn || v.name_en || v.name) : v);
+  const office = nameOf(raw.office);
+  if (office) out.office = office;
+  const assignedLocation = nameOf(raw.assignedLocation || raw.location);
+  if (assignedLocation) out.assignedLocation = assignedLocation;
+  // Area names: flat fields (bookmarklet-picked) or the verified
+  // location_hierarchy.chain items ({id,type,name_bn,name_en};
+  // thana = upazila) + hierarchy ids. Missing stays omitted.
+  const hierarchy = (raw.location_hierarchy && typeof raw.location_hierarchy === 'object')
+    ? raw.location_hierarchy : {};
+  const chain = Array.isArray(hierarchy.chain) ? hierarchy.chain : [];
+  const chainName = (types) => {
+    const item = chain.find((c) => c && types.includes(String(c.type || '').toLowerCase()));
+    return item ? deviceCleanText(item.name_bn || item.name_en || item.name) : '';
+  };
+  const areaFields = [
+    ['division', ['division'], hierarchy.division_id],
+    ['district', ['district'], hierarchy.district_id],
+    ['upazila', ['upazila', 'thana'], hierarchy.upazila_id],
+    ['union', ['union'], hierarchy.union_id],
+    ['ward', ['ward'], hierarchy.ward_id],
+  ];
+  for (const [key, types, idValue] of areaFields) {
+    const value = deviceCleanText(raw[key]) || chainName(types);
+    if (value) out[key] = value;
+    const idRaw = raw[key + 'Id'] !== undefined ? raw[key + 'Id'] : idValue;
+    if (idRaw !== undefined && idRaw !== null && String(idRaw).trim() !== '') {
+      const n = Number(idRaw);
+      out[key + 'Id'] = Number.isFinite(n) ? n : deviceCleanText(idRaw, 40);
+    }
+  }
+  const area = deviceCleanText(raw.area) || assignedLocation || out.union || out.upazila || office;
+  if (area) out.area = area;
+  return Object.keys(out).length ? out : null;
+}
+function deviceNormalizeCount(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const digits = String(v).replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)).replace(/[^0-9]/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+function deviceSanitizeSidebarCounts(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const key of ['draftNew', 'draftTransferred', 'submittedNew', 'submittedTransferred', 'unlisted']) {
+    const n = deviceNormalizeCount(raw[key]);
+    if (n !== null) out[key] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+// Same-origin fallback (dummy / panel hosted on the bhata origin):
+// read ONLY the user object out of the persisted Vuex state. The
+// token fields in that blob are never accessed or sent.
+function deviceCaptureBhataUserFromLocalStorage() {
+  try {
+    const raw = deviceStorageGet('vuex');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return deviceSanitizeBhataUser(parsed.familyCardUserData || parsed.userData);
+  } catch (_) { return null; }
+}
+function deviceSetBhataPageInfo(info) {
+  if (!info || typeof info !== 'object') return;
+  const user = deviceSanitizeBhataUser(info.bhataUser);
+  const counts = deviceSanitizeSidebarCounts(info.sidebarCounts);
+  const changed = JSON.stringify(user) !== JSON.stringify(deviceBhataUser)
+    || JSON.stringify(counts) !== JSON.stringify(deviceSidebarCounts);
+  if (user) deviceBhataUser = user;
+  if (counts) deviceSidebarCounts = counts;
+  // Fresh identity/counts: report them to the server promptly with a
+  // forced status check (daily snapshots), unless bypass/no token.
+  if (changed && (user || counts) && !deviceIsLocalBypass() && deviceToken()) {
+    void deviceEnsureAllowed({ force: true });
+  }
+}
+function devicePageInfoExtras() {
+  if (!deviceBhataUser) deviceBhataUser = deviceCaptureBhataUserFromLocalStorage();
+  const out = {};
+  if (deviceBhataUser) out.bhataUser = deviceBhataUser;
+  if (deviceSidebarCounts) out.sidebarCounts = deviceSidebarCounts;
+  return out;
+}
+// Status is a GET: the server takes identity/counts as query
+// params (bhataUserId, bhataUsername, draftNew, draftTransferred,
+// submittedNew, submittedTransferred, unlisted). Full bhataUser +
+// sidebarCounts ride activate/event/heartbeat JSON bodies.
+function deviceStatusPath() {
+  const extras = devicePageInfoExtras();
+  const params = [];
+  const add = (k, v) => {
+    if (v !== undefined && v !== null && String(v) !== '') {
+      params.push(k + '=' + encodeURIComponent(String(v)));
+    }
+  };
+  if (extras.bhataUser) {
+    add('bhataUserId', extras.bhataUser.id);
+    add('bhataUsername', extras.bhataUser.username || extras.bhataUser.name);
+  }
+  if (extras.sidebarCounts) {
+    for (const key of ['draftNew', 'draftTransferred', 'submittedNew', 'submittedTransferred', 'unlisted']) {
+      add(key, extras.sidebarCounts[key]);
+    }
+  }
+  return '/api/device/status' + (params.length ? '?' + params.join('&') : '');
+}
+// Work fingerprint (v4.9.136): identifies one family's completed
+// Auto-Fill for server-side dedupe without sending citizen data.
+// Draft/application id when the record carries one, else the head
+// ID + DOB — normalized, then SHA-256 with the device token +
+// installationId as salt material, so the stored hash alone cannot
+// be brute-forced back to an NID/BRN (a plain sha256(ID|DOB)
+// could) and the same family on another device hashes differently.
+// Refills still send the event with the same fingerprint: the
+// server dedupes the count and updates lastSeen.
+function deviceSha256HexSync(ascii) {
+  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes = [];
+  for (let i = 0; i < ascii.length; i++) bytes.push(ascii.charCodeAt(i) & 0xff);
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(bitLen / Math.pow(2, i * 8)) & 0xff);
+  let h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+  const w = new Array(64);
+  for (let block = 0; block < bytes.length; block += 64) {
+    for (let t = 0; t < 16; t++) {
+      const j = block + t * 4;
+      w[t] = ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) >>> 0;
+    }
+    for (let t = 16; t < 64; t++) {
+      const s0 = (rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3)) >>> 0;
+      const s1 = (rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10)) >>> 0;
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let t = 0; t < 64; t++) {
+      const S1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+      const ch = ((e & f) ^ (~e & g)) >>> 0;
+      const temp1 = (hh + S1 + ch + K[t] + w[t]) >>> 0;
+      const S0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+      const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+      const temp2 = (S0 + maj) >>> 0;
+      hh = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h = [(h[0] + a) >>> 0, (h[1] + b) >>> 0, (h[2] + c) >>> 0, (h[3] + d) >>> 0,
+      (h[4] + e) >>> 0, (h[5] + f) >>> 0, (h[6] + g) >>> 0, (h[7] + hh) >>> 0];
+  }
+  return h.map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+async function deviceSha256Hex(text) {
+  try {
+    if (typeof crypto !== 'undefined' && crypto && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (_) {}
+  // Pure-JS fallback (input is ASCII by construction: hex/digits/dates).
+  return deviceSha256HexSync(text);
+}
+function deviceNormalizeDobIso(rawDob) {
+  const clean = String(rawDob || '').replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d))
+    .replace(/\[.*?\]/g, '').trim();
+  let m = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  m = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  return '';
+}
+async function deviceWorkFingerprint(data) {
+  try {
+    if (!data || typeof data !== 'object') return '';
+    const salt = deviceToken() + '|' + deviceInstallationId();
+    const dump = (data.full_form_dump && typeof data.full_form_dump === 'object') ? data.full_form_dump : {};
+    const dumpHead = (dump.head_data && typeof dump.head_data === 'object') ? dump.head_data : {};
+    const draftId = [data.application_id, data.draft_id, data.applicationId, data.draftId,
+      dump.application_id, dump.draft_id, dumpHead.application_id, dumpHead.draft_id]
+      .map((v) => String(v === undefined || v === null ? '' : v).trim()).find((v) => v);
+    if (draftId) return deviceSha256Hex(salt + '|draft|' + draftId);
+    const head = (data.head && typeof data.head === 'object') ? data.head : {};
+    const rawId = [head.nid, head.nid_or_brn, head.brn_id]
+      .map((v) => String(v === undefined || v === null ? '' : v).trim()).find((v) => v) || '';
+    const idDigits = rawId.replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)).replace(/\D+/g, '');
+    const dobIso = deviceNormalizeDobIso(head.dob);
+    if (!idDigits || !dobIso) return '';
+    return deviceSha256Hex(salt + '|' + idDigits + '|' + dobIso);
+  } catch (_) {
+    return '';
+  }
+}
+// --- end device activation (v4.9.136) ---
+
 function getItemRefs(item) {
   if (!item) return [];
   if (Array.isArray(item.boundRefs)) return item.boundRefs;
@@ -1280,7 +2033,8 @@ function initApp() {
 
     try {
       const res = await fetch(`${baseUrl}/api/models`, {
-        headers: bearer ? { 'Authorization': `Bearer ${bearer}` } : {}
+        headers: Object.assign(bearer ? { 'Authorization': `Bearer ${bearer}` } : {},
+          (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}))
       });
       if (!res.ok) throw new Error(res.status);
       const data = await res.json();
@@ -1622,6 +2376,9 @@ function initApp() {
 
   window.addEventListener('message', handleIncomingMessages);
 
+  // (v4.9.136) Device activation check on open (modal when no
+  // token, status check when one is stored; localhost bypass).
+  if (typeof deviceInitOnOpen === 'function') void deviceInitOnOpen();
   window.parent.postMessage({ action: 'FC_CHECK_STATUS' }, '*');
   window.parent.postMessage({ action: 'FC_GET_API_KEY' }, '*');
 }
@@ -1752,8 +2509,30 @@ function handleIncomingMessages(e) {
     }
   }
 
+  if (e.data.action === 'FC_BHATA_PAGE_INFO' || e.data.action === 'FC_BHATA_USER') {
+    if (typeof deviceSetBhataPageInfo === 'function') {
+      deviceSetBhataPageInfo({ bhataUser: e.data.bhataUser, sidebarCounts: e.data.sidebarCounts });
+    }
+  }
+
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
     setStatus(e.data.detail.message, e.data.detail.success ? 'ok' : 'err');
+    // (v4.9.136) One autofill work event per fill run that actually
+    // ran: only the injector's final 'Auto-filled ...' success —
+    // never 'Filling...', 'already running' or the 'Already filled'
+    // no-op. The salted work fingerprint lets the server dedupe a
+    // refill of the same family (event still sent, lastSeen moves).
+    if (e.data.detail && e.data.detail.success
+      && typeof e.data.detail.message === 'string'
+      && e.data.detail.message.indexOf('Auto-filled ') === 0
+      && typeof deviceRecordEvent === 'function') {
+      const fillData = state.lastExtracted;
+      void (async () => {
+        const fingerprint = (typeof deviceWorkFingerprint === 'function')
+          ? await deviceWorkFingerprint(fillData) : '';
+        await deviceRecordEvent('autofill', fingerprint ? { fingerprint } : undefined);
+      })().catch(() => {});
+    }
     // Halnagad (v4.9.36): the injector reports the other programme it
     // found for the head — show it and mirror the benefit onto the
     // head record.
@@ -2263,7 +3042,8 @@ async function nidCheckPost(url, body) {
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: Object.assign({ 'Content-Type': 'application/json' },
+        (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: ctrl ? ctrl.signal : undefined,
     });
@@ -2428,7 +3208,14 @@ async function checkSingleNid(record, cardEl, opts) {
       if (queuedHasNames) return { verdict: 'correct', reason: '', data: queuedPortal };
       if (!opts.manual) return { verdict: queuedStored.verdict, reason: queuedStored.reason };
     }
-    return checkNidViaEpassport(nid, dob);
+    const freshOut = await checkNidViaEpassport(nid, dob);
+    // (v4.9.136) Completed fresh identity check (correct/mismatch/
+    // not-found — never a stored repaint, never couldn't-verify).
+    if (freshOut && (freshOut.verdict === 'correct' || freshOut.verdict === 'mismatch' || freshOut.verdict === 'not_found')
+      && typeof deviceRecordEvent === 'function') {
+      void deviceRecordEvent('identity_check');
+    }
+    return freshOut;
   });
   nidCheckInFlight.set(nid, task);
   nidCheckQueue = task.catch(() => {});
@@ -2842,7 +3629,8 @@ function brnCheckAvailable() {
         const timer = setTimeout(() => ctrl.abort(), 3000);
         let res = null;
         try {
-          res = await fetch(checkProxyUrl('brn', 'health'), { cache: 'no-store', signal: ctrl.signal });
+          res = await fetch(checkProxyUrl('brn', 'health'), { cache: 'no-store', signal: ctrl.signal,
+            headers: (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}) });
         } finally {
           clearTimeout(timer);
         }
@@ -3493,7 +4281,7 @@ async function checkSingleBrn(record, cardEl, opts) {
   // (v4.9.116) The BRN captcha shows the moment start returns, the
   // guess is read in parallel, and a manual Submit validates at
   // once (see runBrnCaptchaFlow).
-  return runBrnCaptchaFlow({
+  const brnOut = await runBrnCaptchaFlow({
     record: record, cardEl: cardEl, start: start, idValue: brn, dob: dob,
     validate: validateBrnCheck,
     setVerdict: setBrnVerdict,
@@ -3505,6 +4293,12 @@ async function checkSingleBrn(record, cardEl, opts) {
     hintNoToken: 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
     hintUnreadable: 'Couldn\'t read this captcha automatically — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
   });
+  // (v4.9.136) Completed fresh identity check (see the NID side).
+  if (brnOut && (brnOut.verdict === 'correct' || brnOut.verdict === 'mismatch' || brnOut.verdict === 'not_found')
+    && typeof deviceRecordEvent === 'function') {
+    void deviceRecordEvent('identity_check');
+  }
+  return brnOut;
 }
 async function runBrnBatchCheck(data, findCard) {
   // Same once-per-landing rule as runNidBatchCheck, with its own done
@@ -11407,6 +12201,9 @@ function reapplyStoredBrnPortalSpellings() {
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
 async function runExtraction() {
+  // (v4.9.136) Device activation gate: no token / off / expired
+  // blocks Extract (localhost/dummy bypasses inside the check).
+  if (typeof deviceEnsureAllowed === 'function' && !(await deviceEnsureAllowed())) return;
   if (!state.head.length) {
     setStatus('Please upload at least the Head/Husband ID in Step 1.', 'err');
     return;
@@ -11524,6 +12321,7 @@ async function runExtraction() {
 
         const headers = {};
         if (customBearer) headers['Authorization'] = `Bearer ${customBearer}`;
+        Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
 
         const res = await fetch(`${baseUrl}/api/generate/fast`, {
           method: 'POST',
@@ -11560,10 +12358,10 @@ async function runExtraction() {
       const sendCustom = async (stream) => {
         const res = await fetch(`${baseUrl}/api/generate`, {
           method: 'POST',
-          headers: {
+          headers: Object.assign({
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${customBearer}`
-          },
+          }, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
           body: JSON.stringify({
             model: model,
             thinking: thinkingMode !== 'off',
@@ -11655,6 +12453,8 @@ async function runExtraction() {
     $('autofillBtn').disabled = false;
     const defs = normalized.form_defaults;
     setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
+    // (v4.9.136) One extract work event per successful landing.
+    if (typeof deviceRecordEvent === 'function') void deviceRecordEvent('extract');
   } catch (err) {
     if (err.name === 'AbortError' && extractionTimedOut) {
       setStatus('Extraction timed out after 2 minutes — check your connection and tap Extract to try again.', 'err');
@@ -11706,6 +12506,8 @@ function sendAutofillPayload() {
 
 async function triggerFormAutofill() {
   if (!state.lastExtracted) return;
+  // (v4.9.136) Device activation gate (see runExtraction).
+  if (typeof deviceEnsureAllowed === 'function' && !(await deviceEnsureAllowed())) return;
   handleAreaPresetChange();
   // NID/BRN check (v4.9.47): warn about a wrong-length ID before
   // filling — the card already flags it, but name it here too so a
