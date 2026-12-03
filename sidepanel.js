@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.133-live';
+const CURRENT_VERSION_TAG = 'v4.9.134-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2149,6 +2149,24 @@ function inferDocType(idStr, explicitType) {
 // re-renders; a stored verdict is re-shown when a card is rebuilt.
 // Block ends at the end marker below (tests extract this whole block
 // by marker).
+// (v4.9.134) Tolerant identity-ID reader: manual/blank records can
+// carry BOTH nid:'' and nid_or_brn:'' (typing fills nid_or_brn), and
+// pulled/imported records may carry the number under brn_id. A blank
+// or whitespace-only key must never shadow a filled one — the old
+// ('nid' in record) choice read the blank nid and reported
+// "NID needed" beside a filled number. Role precedence matches
+// normalizeOutput's canonical keys (head nid first, member
+// nid_or_brn first); unknown role reads nid_or_brn -> nid -> brn_id.
+// Returns the raw filled value (checkIdNumber normalises digits).
+function identityRecordId(record, isHead) {
+  if (!record) return '';
+  const keys = isHead ? ['nid', 'nid_or_brn', 'brn_id'] : ['nid_or_brn', 'nid', 'brn_id'];
+  for (const k of keys) {
+    const v = record[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '') return v;
+  }
+  return '';
+}
 // (v4.9.112) Proxy address for the NID/BRN check, remembered on the
 // device (localStorage fc_pro_check_proxy), set in the Settings drawer.
 // One helper builds every check URL so no call site keeps a hardcoded
@@ -2357,8 +2375,9 @@ async function checkSingleNid(record, cardEl, opts) {
     setNidVerdict(cardEl, '', 'unverifiable', 'birth certificate, not NID');
     return { verdict: 'unverifiable', reason: 'birth certificate, not NID' };
   }
-  const idKey = ('nid' in record) ? 'nid' : 'nid_or_brn';
-  const chk = checkIdNumber(record[idKey], record.dob, record.doc_type);
+  const chk = checkIdNumber(identityRecordId(record, typeof opts.isHead === 'boolean' ? opts.isHead
+    : !!(cardEl && cardEl.dataset && cardEl.dataset.head)
+      || (typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.head === record)), record.dob, record.doc_type);
   if (!chk.value) {
     setNidVerdict(cardEl, '', 'unverifiable', 'NID needed');
     return { verdict: 'unverifiable', reason: 'NID needed' };
@@ -2462,8 +2481,7 @@ async function runNidBatchCheck(data, findCard) {
   const jobs = people.map(async (p) => {
     const rec = p.record;
     if (String(rec.doc_type || '').toUpperCase().trim() === 'BRN') return null;
-    const idKey = ('nid' in rec) ? 'nid' : 'nid_or_brn';
-    const chk = checkIdNumber(rec[idKey], rec.dob, rec.doc_type);
+    const chk = checkIdNumber(identityRecordId(rec, p.isHead), rec.dob, rec.doc_type);
     if (!chk.ok || !chk.value) return null;
     const dob = parseNidDob(rec.dob);
     if (!dob) return null;
@@ -2579,7 +2597,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   verdict.dataset.nidVerdict = '1';
   verdict.style.cssText = 'font-size:11px; font-weight:600; white-space:nowrap; display:none;';
   verdict.style.display = 'none';
-  const idKey = inputEl.getAttribute ? (inputEl.getAttribute('data-field') || 'nid') : 'nid';
+  const storedIdValue = String(checkIdNumber(identityRecordId(targetObj, !!isHeadCard), targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
   // (v4.9.100) A BRN card reads its stored verdict from the BRN map
   // with BRN wording; an NID card reads the NID map. typeof-guards
   // keep this block runnable standalone (tests extract it by marker).
@@ -2590,7 +2608,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   const verdictTextFn = isBrnCard
     ? (typeof brnVerdictText === 'function' ? brnVerdictText : nidVerdictText)
     : nidVerdictText;
-  const stored = verdictsMap ? verdictsMap.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '')) : null;
+  const stored = verdictsMap ? verdictsMap.get(storedIdValue) : null;
   const manualHeadCard = !!isHeadCard && typeof state !== 'undefined' && !!state && !!state.manualNewForm;
   const canPaintCard = !isHeadCard || !isBrnCard || manualHeadCard;
   if (stored && canPaintCard) {
@@ -2608,7 +2626,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   nameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nameNote.style.display = 'none';
   if (isBrnCard && canPaintCard && typeof brnNameNotes !== 'undefined') {
-    const storedNote = brnNameNotes.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, ''));
+    const storedNote = brnNameNotes.get(storedIdValue);
     if (storedNote) { nameNote.textContent = storedNote; nameNote.style.display = ''; }
   }
   wrap.appendChild(nameNote);
@@ -2617,7 +2635,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   nidNameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nidNameNote.style.display = 'none';
   if (!isBrnCard && canPaintCard && typeof nidNameNotes !== 'undefined') {
-    const storedNote = nidNameNotes.get(String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, ''));
+    const storedNote = nidNameNotes.get(storedIdValue);
     if (storedNote) { nidNameNote.textContent = storedNote; nidNameNote.style.display = ''; }
   }
   wrap.appendChild(nidNameNote);
@@ -3091,7 +3109,7 @@ function setIdentityNameField(cardEl, record, field, value, opts) {
           if (!Object.keys(corrections.head).length) delete corrections.head;
         }
       } else if (corrections.members) {
-        const idKey = String(record.nid_or_brn || record.nid || record.brn_id || '').replace(/\s+/g, '');
+        const idKey = String(identityRecordId(record, false) || '').replace(/\s+/g, '');
         const mem = idKey && corrections.members[idKey];
         if (mem && mem[field] !== undefined) {
           if (typeof recordMemberCorrection === 'function') recordMemberCorrection(record, field, '');
@@ -3442,8 +3460,7 @@ async function checkSingleBrn(record, cardEl, opts) {
     setBrnVerdict(cardEl, '', 'unverifiable', 'not a birth certificate');
     return { verdict: 'unverifiable', reason: 'not a birth certificate' };
   }
-  const idKey = ('nid' in record) ? 'nid' : 'nid_or_brn';
-  const chk = checkIdNumber(record[idKey], record.dob, record.doc_type);
+  const chk = checkIdNumber(identityRecordId(record, !!opts.isHead), record.dob, record.doc_type);
   if (!chk.value) {
     setBrnVerdict(cardEl, '', 'unverifiable', 'BRN needed');
     return { verdict: 'unverifiable', reason: 'BRN needed' };
@@ -3527,8 +3544,7 @@ async function runBrnBatchCheck(data, findCard) {
   const jobs = people.map(async (p) => {
     const rec = p.record;
     if (String(rec.doc_type || '').toUpperCase().trim() !== 'BRN') return null;
-    const idKey = ('nid' in rec) ? 'nid' : 'nid_or_brn';
-    const chk = checkIdNumber(rec[idKey], rec.dob, rec.doc_type);
+    const chk = checkIdNumber(identityRecordId(rec, false), rec.dob, rec.doc_type);
     if (!chk.ok || !chk.value) return null;
     const dob = parseNidDob(rec.dob);
     if (!dob) return null;
@@ -9092,7 +9108,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // key, but a record saved / imported before the fix may not) — read
   // either key, never let a wrong-key record destroy the NID on
   // rebuild. The canonical output key stays `nid`.
-  const headIdRaw = s(h.nid || h.nid_or_brn);
+  const headIdRaw = s(h.nid) || s(h.nid_or_brn) || s(h.brn_id);
   const cleanHeadId = checkIdNumber(headIdRaw, headDob, h.doc_type).value;
   // Remember a converted 13-digit NID (v4.9.49): this 17-digit value
   // is an NID, so the manual 17-digit rule must not flip it to BRN.
@@ -9323,7 +9339,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // that came from the head role may still carry `nid` — read either
     // key, never let a wrong-key record destroy the NID on rebuild.
     // The canonical output key stays `nid_or_brn`.
-    const rawMemId = toEnglishDigits(s(m?.nid_or_brn || m?.nid)).replace(/\s+/g, '');
+    const rawMemId = toEnglishDigits(s(m?.nid_or_brn) || s(m?.nid) || s(m?.brn_id)).replace(/\s+/g, '');
     const memDobEarly = normalizeDob(m?.dob);
     // 13-digit old NID -> 17 digits with the birth year (v4.9.47).
     const cleanMemId = checkIdNumber(rawMemId, memDobEarly, m?.doc_type).value;
@@ -10754,8 +10770,7 @@ function renderExtractedCards(data) {
     // exists, so the render can never wipe stored state.
     if (!opts.household && typeof renderIdentityNamePickers === 'function') {
       const kind = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN' ? 'brn' : 'nid';
-      const idKey = ('nid' in targetObj) ? 'nid' : 'nid_or_brn';
-      const idValue = String(checkIdNumber(targetObj[idKey], targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
+      const idValue = String(checkIdNumber(identityRecordId(targetObj, !isMember), targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
       const portalMap = kind === 'brn'
         ? (typeof brnPortalData !== 'undefined' ? brnPortalData : null)
         : (typeof nidPortalData !== 'undefined' ? nidPortalData : null);
@@ -11218,7 +11233,7 @@ function scanStreamedMembers(text) {
         if (ch === '}') { depth--; if (depth === 0) { headEnd = i + 1; break; } }
       }
       const span = text.slice(headOpen, headEnd);
-      const idM = span.match(/"nid"\s*:\s*"([^"]*)"/) || span.match(/"nid_or_brn"\s*:\s*"([^"]*)"/);
+      const idM = ['nid', 'nid_or_brn', 'brn_id'].map((k) => span.match(new RegExp('"' + k + '"\\s*:\\s*"([^"]*)"'))).find((m) => m && String(m[1]).trim() !== '');
       const dobM = span.match(/"dob"\s*:\s*"([^"]*)"/);
       const typeM = span.match(/"doc_type"\s*:\s*"([^"]*)"/);
       const docType = typeM ? typeM[1] : '';
@@ -11262,7 +11277,7 @@ function scanStreamedMembers(text) {
   if (objStart !== -1) spans.push([objStart, text.length]);
   for (const [a, b] of spans) {
     const span = text.slice(a, b);
-    const idM = span.match(/"nid_or_brn"\s*:\s*"([^"]*)"/) || span.match(/"nid"\s*:\s*"([^"]*)"/);
+    const idM = ['nid_or_brn', 'nid', 'brn_id'].map((k) => span.match(new RegExp('"' + k + '"\\s*:\\s*"([^"]*)"'))).find((m) => m && String(m[1]).trim() !== '');
     const dobM = span.match(/"dob"\s*:\s*"([^"]*)"/);
     if (!idM || !dobM) continue;
     const typeM = span.match(/"doc_type"\s*:\s*"([^"]*)"/);
@@ -11341,20 +11356,20 @@ async function startMidstreamCheck(cand, started) {
 function repaintMidstreamVerdict(kind, value) {
   const data = (typeof state !== 'undefined') ? state.lastExtracted : null;
   if (!data) return;
-  const idValueOf = (rec) => {
+  const idValueOf = (rec, isHead) => {
     if (!rec) return '';
-    const raw = rec.nid_or_brn || rec.nid || '';
+    const raw = identityRecordId(rec, !!isHead);
     const chk = (typeof checkIdNumber === 'function') ? checkIdNumber(raw, rec.dob, rec.doc_type) : null;
     return String((chk && chk.value) || raw || '').replace(/\s+/g, '');
   };
   const matches = [];
   if (Array.isArray(data.family_members)) {
     data.family_members.forEach((m, idx) => {
-      if (idValueOf(m) && idValueOf(m) === value) matches.push({ rec: m, isHead: false, idx });
+      if (idValueOf(m, false) && idValueOf(m, false) === value) matches.push({ rec: m, isHead: false, idx });
     });
   }
   // Head NID repaints everywhere; head BRN only in a manual New Form.
-  if (data.head && idValueOf(data.head) === value && (kind === 'nid' || state.manualNewForm)) {
+  if (data.head && idValueOf(data.head, true) === value && (kind === 'nid' || state.manualNewForm)) {
     matches.push({ rec: data.head, isHead: true, idx: -1 });
   }
   if (!matches.length) return;
@@ -11407,7 +11422,7 @@ function reapplyStoredIdentityPortalSpellings() {
     if (!rec) continue;
     const kind = String(rec.doc_type || '').toUpperCase().trim() === 'BRN' ? 'brn' : 'nid';
     if (rec === data.head && kind === 'brn' && !state.manualNewForm) continue;
-    const raw = rec.nid_or_brn || rec.nid || '';
+    const raw = identityRecordId(rec, rec === data.head);
     const chk = (typeof checkIdNumber === 'function') ? checkIdNumber(raw, rec.dob, rec.doc_type) : null;
     const value = String((chk && chk.value) || raw || '').replace(/\s+/g, '');
     if (!value) continue;
