@@ -9,7 +9,7 @@
   // newly uploaded inject.js actually loaded. Bump on every release.
   // v50 was built (address cascade by name) and set aside by the user
   // without ever deploying — the next live version is v51.
-  const FC_INJECT_VERSION = 'v63';
+  const FC_INJECT_VERSION = 'v65';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -176,6 +176,15 @@
     return n || 96;
   }
   const isFemaleGenderId = (gid) => Number(gid) === GENDER_FEMALE || Number(gid) === 2;
+  // (v64) Marital widow/widower is gendered in Bangla: female বিধবা
+  // (103), male বিপত্নীক (276) — the site EN label says Widower for
+  // both, so a wrong-gender id shows the wrong Bangla word / blank.
+  function maritalIdForGender(id, genderId) {
+    const n = Number(id);
+    if (n === 103 && !isFemaleGenderId(genderId)) return 276;
+    if (n === 276 && isFemaleGenderId(genderId)) return 103;
+    return id;
+  }
 
   const toBnDigits = (str) => String(str ?? '').replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[d]);
   const toEnDigits = (str) => String(str ?? '').replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d));
@@ -222,6 +231,29 @@
       ['name_en', 'father_name_en', 'mother_name_en'].forEach((k) => {
         if (p[k] !== undefined && p[k] !== null) p[k] = stripNonEnglishName(p[k]);
       });
+      // (v65) Relation gender + adult NA profession fix.
+      const gid = resolveGenderId(p);
+      p.gender_id = gid;
+      p.gender = gid === GENDER_FEMALE ? 'Female' : (gid === GENDER_OTHER ? 'Other' : 'Male');
+      const ageYears = calculateAgeYears(p.dob);
+      if (ageYears !== null && ageYears >= 6) {
+        if (Number(p.livelihood_profession_id) === 275) {
+          p.livelihood_profession_id = ageYears <= 24 ? 220 : (gid === GENDER_FEMALE ? 225 : 210);
+        }
+        if (Number(p.profession) === 275 || Number(p.profession_id) === 275) {
+          const livMap = {210:151,211:149,212:107,213:107,214:150,215:109,216:109,217:109,218:109,219:109,220:106,221:109,222:108,223:110,224:110,225:181,226:110};
+          const fixedProf = livMap[Number(p.livelihood_profession_id)] || (ageYears <= 24 ? 106 : (gid === GENDER_FEMALE ? 181 : 151));
+          if (Number(p.profession) === 275) p.profession = fixedProf;
+          if (Number(p.profession_id) === 275) p.profession_id = fixedProf;
+        }
+      }
+      ['marital_status', 'maritial_status_id'].forEach((k) => {
+        if (p[k] !== undefined && p[k] !== null && String(p[k]).trim() !== '') {
+          const t = String(p[k]).trim();
+          if (/^\d+$/.test(t)) p[k] = maritalIdForGender(Number(t), gid);
+          else if (/বিধবা|বিপত্নীক|widow/i.test(t)) p[k] = isFemaleGenderId(gid) ? 103 : 276;
+        }
+      });
     };
     cleanPerson(payload.head);
     (Array.isArray(payload.family_members) ? payload.family_members : []).forEach(cleanPerson);
@@ -230,6 +262,10 @@
 
   function resolveGenderId(memberObj) {
     if (!memberObj) return GENDER_MALE;
+    // (v65) Relation-implied gender wins over AI/name/explicit gender.
+    const relById = ID_TO_RELATION_MAP[Number(memberObj.relationship_id || memberObj.relation_id)];
+    const relName = RELATION_GENDER_MAP[memberObj.relation] ? memberObj.relation : relById;
+    if (relName && RELATION_GENDER_MAP[relName]) return RELATION_GENDER_MAP[relName];
     const combined = `${memberObj.name_en || ''} ${memberObj.name_bn || ''}`;
     if (/\b(?:mst|mosammat|mosa|mosha|begum|khatun|akter|akhter|bibi|parvin|pervin|sultana|rani|bala|devi|kumari)\b|মোছা|মোসা|বেগম|খাতুন|আক্তার|বিবি|পারভীন|সুলতানা|রানী|রাণী|বালা|দেবী|কুমারী/i.test(combined)) {
       return GENDER_FEMALE;
@@ -1322,7 +1358,8 @@
     professionMale: [/দিনমজুর|day labo/i, /কৃষিকাজ|farm/i, /শ্রমজীবী|labou?r/i],
     maritalUnmarried: [/অবিবাহিত|unmarried|single/i],
     maritalMarried: [/বিবাহিত|married/i],
-    maritalWidow: [/বিধবা|বিপত্নীক|widow/i],
+    maritalWidow: [/বিধবা|widow/i],
+    maritalWidower: [/বিপত্নীক|widower/i],
     healthFit: [/কর্মক্ষম|সুস্থ|able-bodied|healthy|fit/i],
     healthUnfit: [/প্রতিবন্ধী|person with disability/i, /সম্পূর্ণ অক্ষম|completely disabled/i]
   };
@@ -2194,7 +2231,8 @@
               overrideVal = Number.isNaN(n) ? undefined : (n === 88 ? 243 : n === 188 ? 242 : 241);
             }
           }
-          const num = Number(overrideVal);
+          let num = Number(overrideVal);
+          if (field.key === 'maritial_status_id' && !Number.isNaN(num)) num = maritalIdForGender(num, resolveGenderId(m));
           if (overrideVal === undefined || overrideVal === null || String(overrideVal).trim() === '' || Number.isNaN(num)) continue;
           if (String(row[field.key] ?? '') !== String(num)) setReactive(vmMembers, row, field.key, num);
         }
@@ -2256,6 +2294,9 @@
         if (field.key === 'disability_type_id' && typeof overrideVal === 'string' && overrideVal.trim() && !/^\d+$/.test(overrideVal.trim())) {
           const kid = keywordToId(overrideVal, DISABILITY_TYPE_KEYWORDS);
           if (kid) overrideVal = kid;
+        }
+        if (field.key === 'maritial_status_id' && overrideVal !== undefined && overrideVal !== null && /^\d+$/.test(String(overrideVal).trim())) {
+          overrideVal = maritalIdForGender(Number(overrideVal), genderId);
         }
         const choice = resolveOptionChoice(sample.vInst, overrideVal, patterns, field.excludesOf(pats), field.idsOf(pats));
         if (choice && choice.id !== undefined) {
@@ -2386,9 +2427,12 @@
             // only fills an EMPTY head field (the onlyEmpty skip below
             // still protects a filled one); a derived default can never
             // overwrite a verified value through this fallback.
-            const overrideVal = key === 'education_status'
+            let overrideVal = key === 'education_status'
               ? (headOverrides[key] ?? headRowEducationId(memberRows, targetMemberList))
               : (headOverrides[key] ?? (headMember ? headMember[key] : undefined));
+            if (key === 'marital_status' && overrideVal !== undefined && overrideVal !== null && /^\d+$/.test(String(overrideVal).trim())) {
+              overrideVal = maritalIdForGender(Number(overrideVal), headGenderId);
+            }
             for (const c of list) {
               if (c.vInst.disabled || c.vInst.readonly) continue;
               const currentVal = c.vInst.internalValue ?? c.vInst.lazyValue;
@@ -3084,10 +3128,14 @@
         // A forced question (v26: program 96 DSS, re-derived from the
         // members) overwrites even when already filled — same rule as
         // the PMT pass above. Everything else stays empty-only.
-        if (!isEmptyModelVal(entry.allowance_program_additional_field_values_id) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
+        const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
+        if (!isEmptyModelVal(curProgVal) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
         const field = progFields.find(f => Number(f.id) === Number(fid));
-        if (!field || !Array.isArray(field.additional_field_value) || !field.additional_field_value.length) continue;
-        const fakeVInst = { items: field.additional_field_value, itemValue: 'id', returnObject: false };
+        // (v64) Halnagad program fields may carry options under the
+        // plural key; accept either (bundle uses singular, API plural).
+        const fieldOptions = field && (field.additional_field_value || field.additional_field_values);
+        if (!field || !Array.isArray(fieldOptions) || !fieldOptions.length) continue;
+        const fakeVInst = { items: fieldOptions, itemValue: 'id', returnObject: false };
         const choice = resolveChoice(fakeVInst, fid, derivedProg.get(fid), progOverrides);
         if (!choice) continue;
         setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
@@ -3278,9 +3326,28 @@
     const timer = registerWatchTimer(setInterval(async () => {
       if (inFlight) return;
       try {
-        // Keep watching until everything is verified filled, up to
-        // ~30s: on a slow connection the site's data can land late.
-        if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
+        // (v64) Halnagad load()/save rebuilds applicationAllowanceValues
+        // from the beneficiary, wiping program picks minutes after a
+        // verified fill. Watch up to 10 min; once verified, each tick
+        // only checks the models and re-syncs if something was wiped.
+        if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+        if (verifiedTicks >= 2) {
+          const fresh0 = getVueNodes();
+          const vh0 = fresh0.vmHead || vmHead;
+          const ht0 = getHeadTargetObj(vh0) || headTarget;
+          const { values: pv0 } = resolveProgramState(vh0, fresh0.allVms || allVms, ht0);
+          const { pmtArray: pa0 } = resolvePmtState(vh0, fresh0.allVms || allVms, ht0);
+          const progOk = !Array.isArray(pv0) || !pv0.length || wantProg.every(id => {
+            const e = pv0.find(x => x && allowanceFieldId(x) === Number(id));
+            return !e || !isEmptyModelVal(e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
+          });
+          const pmtOk = !pa0 || wantPmt.every(id => {
+            const e = findPmtEntryIn(pa0, id);
+            return !e || !isEmptyModelVal(e.sub_variables);
+          });
+          if (progOk && pmtOk) return;
+          verifiedTicks = 0; // wiped by a rebuild — fall through to re-sync
+        }
         inFlight = true;
         const fresh = getVueNodes();
         const vh = fresh.vmHead || vmHead;
@@ -3313,7 +3380,7 @@
           progVerified = wantProg.every(id => res.seenProgram.has(id) && !unfilledIds.has(id));
         }
         if (pmtVerified && progVerified) {
-          if (++verifiedTicks >= 2) { clearInterval(timer); return; }
+          verifiedTicks++;
         } else {
           verifiedTicks = 0;
         }
@@ -4864,8 +4931,23 @@
       for (const v of (allVms || [])) {
         if (v && typeof v.uploadMediaField === 'function') return v;
       }
+      // (v64) Halnagad update component has no uploadMediaField: its
+      // photos live in imageFile/imageDataUrl/imageUrl (+ signature/
+      // house twins) on the form VM itself (bundle-verified).
+      const isHalnagadMedia = (v) => v && 'imageDataUrl' in v && 'signatureDataUrl' in v && 'houseDataUrl' in v;
+      if (isHalnagadMedia(vmHead)) return vmHead;
+      for (const v of (allVms || [])) if (isHalnagadMedia(v)) return v;
     } catch (_) {}
     return null;
+  }
+  const HALNAGAD_PHOTO_KEYS = {
+    image: { file: 'imageFile', dataUrl: 'imageDataUrl', preview: 'imageUrl' },
+    signature: { file: 'signatureFile', dataUrl: 'signatureDataUrl', preview: 'signUrl' },
+    house_image: { file: 'houseFile', dataUrl: 'houseDataUrl', preview: 'houseImageUrl' }
+  };
+  function isHalnagadMediaVm(mediaVm) {
+    return !!(mediaVm && typeof mediaVm.uploadMediaField !== 'function'
+      && 'imageDataUrl' in mediaVm && 'signatureDataUrl' in mediaVm);
   }
 
   function mediaSlotHasPhoto(mediaVm, field) {
@@ -4879,6 +4961,11 @@
       // The newer form component keeps picked files in *File fields.
       const fileKey = field === 'image' ? 'imageFile' : field === 'signature' ? 'signatureFile' : field === 'house_image' ? 'houseFile' : null;
       if (fileKey && mediaVm && mediaVm[fileKey] instanceof File) return true;
+      // (v64) Halnagad: an existing beneficiary photo shows as a
+      // preview/data URL with no stored-path key — empty-only guard
+      // must see it, or Auto-Fill overwrites the site's photo.
+      const hk = HALNAGAD_PHOTO_KEYS[field];
+      if (hk && isHalnagadMediaVm(mediaVm) && (mediaVm[hk.dataUrl] || mediaVm[hk.preview])) return true;
     } catch (_) {}
     return false;
   }
@@ -5006,9 +5093,9 @@
   // set and the draft set). house_image has no mixin stored key, only
   // the draft one.
   const MEDIA_SLOT_KEYS = {
-    image: { stored: ['storedImagePath', 'draftStoredImagePath'], preview: ['imageUrl'], data: ['image', 'imageUrl'], file: ['imageFile'], missing: 'draftApplicantImageMissing' },
-    signature: { stored: ['storedSignaturePath', 'draftStoredSignaturePath'], preview: ['signUrl'], data: ['signature', 'signUrl'], file: ['signatureFile'], missing: null },
-    house_image: { stored: ['draftStoredHouseImagePath'], preview: ['houseImageUrl'], data: ['house_image', 'houseImageUrl'], file: ['houseFile'], missing: 'draftHouseImageMissing' }
+    image: { stored: ['storedImagePath', 'draftStoredImagePath'], preview: ['imageUrl'], dataUrl: ['imageDataUrl'], data: ['image', 'imageUrl'], file: ['imageFile'], missing: 'draftApplicantImageMissing' },
+    signature: { stored: ['storedSignaturePath', 'draftStoredSignaturePath'], preview: ['signUrl'], dataUrl: ['signatureDataUrl'], data: ['signature', 'signUrl'], file: ['signatureFile'], missing: null },
+    house_image: { stored: ['draftStoredHouseImagePath'], preview: ['houseImageUrl'], dataUrl: ['houseDataUrl'], data: ['house_image', 'houseImageUrl'], file: ['houseFile'], missing: 'draftHouseImageMissing' }
   };
   function mediaSetKey(mediaVm, k, v) {
     if (!mediaVm || !k) return;
@@ -5020,7 +5107,7 @@
     const spec = MEDIA_SLOT_KEYS[field];
     if (!spec || !mediaVm) return null;
     const snap = { keys: {}, dataKeys: {}, state: null, missing: undefined };
-    spec.stored.concat(spec.preview).forEach((k) => { try { snap.keys[k] = mediaVm[k]; } catch (_) {} });
+    spec.stored.concat(spec.preview, spec.dataUrl || []).forEach((k) => { try { snap.keys[k] = mediaVm[k]; } catch (_) {} });
     spec.file.forEach((k) => { try { snap.keys[k] = mediaVm[k]; } catch (_) {} });
     if (mediaVm.data) spec.data.forEach((k) => { try { snap.dataKeys[k] = mediaVm.data[k]; } catch (_) {} });
     try { snap.state = mediaVm.mediaUploadState ? mediaVm.mediaUploadState[field] : null; } catch (_) {}
@@ -5035,7 +5122,7 @@
     const spec = MEDIA_SLOT_KEYS[field];
     if (!spec || !mediaVm) return null;
     const snap = snapshotMediaSlot(mediaVm, field);
-    spec.stored.concat(spec.preview).forEach((k) => mediaSetKey(mediaVm, k, null));
+    spec.stored.concat(spec.preview, spec.dataUrl || []).forEach((k) => mediaSetKey(mediaVm, k, null));
     spec.file.forEach((k) => mediaSetKey(mediaVm, k, null));
     if (mediaVm.data) spec.data.forEach((k) => { try { mediaVm.data[k] = null; } catch (_) {} });
     try {
@@ -5093,6 +5180,24 @@
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field);
+          // (v64) Halnagad update: set file + dataUrl + preview
+          // directly — ensureMediaReadyForSave/resolveImagePayloadValue
+          // read exactly these keys on save.
+          if (isHalnagadMediaVm(mediaVm)) {
+            const hk = HALNAGAD_PHOTO_KEYS[field];
+            if (!hk) throw new Error('Photo slot not available on this form');
+            const dataUrl = String(im.dataUrl).startsWith('data:') ? im.dataUrl
+              : await new Promise((resolve, reject) => {
+                  const r = new FileReader();
+                  r.onload = () => resolve(r.result);
+                  r.onerror = reject;
+                  r.readAsDataURL(file);
+                });
+            mediaSetKey(mediaVm, hk.file, file);
+            mediaSetKey(mediaVm, hk.dataUrl, dataUrl);
+            mediaSetKey(mediaVm, hk.preview, dataUrl);
+            return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath };
+          }
           const res = await mediaVm.uploadMediaField(field, file);
           if (res && res.success) {
             // The submit gates read the draft-missing flags (the same

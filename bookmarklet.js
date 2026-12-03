@@ -245,6 +245,8 @@
     var bhataUser = null;
     var counts = {};
     // Vue store first (authoritative counts, incl. real zeros).
+    // Live mount replaces #app with .v-application (no id), so scan
+    // every element's __vue__ like inject.js does, not just #app.
     try {
       var storeState = null;
       var candidates = [];
@@ -252,14 +254,25 @@
         candidates.push(document.getElementById('app'));
         candidates.push(document.getElementById('application'));
       }
+      if (document.querySelector) {
+        candidates.push(document.querySelector('.v-application'));
+        candidates.push(document.querySelector('.family-card-shell'));
+      }
+      if (document.querySelectorAll) {
+        Array.prototype.forEach.call(document.querySelectorAll('*'), function (el) {
+          if (el && el.__vue__) candidates.push(el);
+        });
+      }
       for (var ci = 0; ci < candidates.length && !storeState; ci++) {
         var vm = candidates[ci] && candidates[ci].__vue__;
         var hops = 0;
         while (vm && hops++ < 12) {
-          if (vm.$store && vm.$store.state) { storeState = vm.$store.state; break; }
-          vm = vm.$parent || vm.$root;
-          if (vm && vm.$store && vm.$store.state) { storeState = vm.$store.state; break; }
-          if (!vm || vm === vm.$parent) break;
+          if (vm.$store && vm.$store.state
+            && (vm.$store.state.familyCardUserData || vm.$store.state.userData
+              || vm.$store.state.familyCardCounts)) { storeState = vm.$store.state; break; }
+          var next = vm.$parent || vm.$root;
+          if (!next || next === vm) break;
+          vm = next;
         }
       }
       if (storeState) {
@@ -275,14 +288,52 @@
     } catch (e) {}
     // Persisted Vuex user object fallback (user fields only).
     if (!bhataUser) {
-      try {
-        var rawVuex = localStorage.getItem('vuex');
-        if (rawVuex) {
-          var parsed = JSON.parse(rawVuex);
-          if (parsed && typeof parsed === 'object') bhataUser = pickUser(parsed.familyCardUserData || parsed.userData);
-        }
-      } catch (e) {}
+      // Persisted Vuex (default key 'vuex', paths include the user);
+      // scan other storage keys too, reading only the user object.
+      [typeof localStorage !== 'undefined' ? localStorage : null,
+       typeof sessionStorage !== 'undefined' ? sessionStorage : null].forEach(function (store) {
+        if (!store || bhataUser) return;
+        try {
+          var keys = ['vuex'];
+          for (var ki = 0; ki < (store.length || 0); ki++) {
+            var k = store.key && store.key(ki);
+            if (k && keys.indexOf(k) === -1) keys.push(k);
+          }
+          keys.forEach(function (key) {
+            if (bhataUser) return;
+            try {
+              var raw = store.getItem(key);
+              if (!raw || raw.indexOf('familyCardUserData') === -1 && raw.indexOf('userData') === -1) return;
+              var parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === 'object') {
+                bhataUser = pickUser(parsed.familyCardUserData || parsed.userData
+                  || (parsed.state && (parsed.state.familyCardUserData || parsed.state.userData)));
+              }
+            } catch (e) {}
+          });
+        } catch (e) {}
+      });
     }
+    // Sidebar DOM by route href (bundle nav targets), then label.
+    try {
+      var ROUTES = { draftNew: '/drafts', draftTransferred: '/migration-drafts',
+        submittedNew: '/applied', submittedTransferred: '/migrated', unlisted: '/not-listed' };
+      if (document.querySelectorAll) {
+        Array.prototype.forEach.call(
+          document.querySelectorAll('a[href*="online-application-family-card"]'), function (a) {
+            var href = String(a.getAttribute ? (a.getAttribute('href') || '') : (a.href || ''));
+            Object.keys(ROUTES).forEach(function (key) {
+              if (counts[key] !== undefined) return;
+              if (href.indexOf(ROUTES[key]) === -1) return;
+              var m = String(a.textContent || '').match(/[0-9\u09E6-\u09EF][0-9\u09E6-\u09EF,]*/g);
+              if (m && m.length) {
+                var n = normCount(m[m.length - 1]);
+                if (n !== null) counts[key] = n;
+              }
+            });
+          });
+      }
+    } catch (e) {}
     // Sidebar DOM by exact label, filling any count the store lacked.
     try {
       var all = document.querySelectorAll ? Array.prototype.slice.call(document.querySelectorAll('*')) : [];
@@ -324,12 +375,19 @@
   }
   // --- end bhata page info capture ---
 
-  function pushBhataPageInfo() {
+  var lastBhataInfoJson = '';
+  function pushBhataPageInfo(force) {
     try {
       var info = captureBhataPageInfo();
+      var json = JSON.stringify(info);
+      if (!force && json === lastBhataInfoJson) return;
+      lastBhataInfoJson = json;
       sendToPanel({ action: 'FC_BHATA_PAGE_INFO', bhataUser: info.bhataUser, sidebarCounts: info.sidebarCounts });
     } catch (e) {}
   }
+  // Site store/counts load after panel open: re-capture until info
+  // arrives, then only on change (panel reports changes to server).
+  setInterval(function () { pushBhataPageInfo(false); }, 10000);
 
   function pushSavedCredentials() {
     pushBhataPageInfo();
@@ -390,6 +448,7 @@
 
     const data = event.data;
     if (data.action === 'FC_CLOSE_SHEET') closeSheet();
+    if (data.action === 'FC_REQUEST_BHATA_PAGE_INFO') pushBhataPageInfo(true);
     if (data.action === 'FC_PRO_PANEL_WIDE') iframe.classList.toggle('fc-wide', !!data.wide);
     if (data.action === 'FC_CHECK_STATUS' || data.action === 'FC_GET_API_KEY') {
       sendToPanel({ action: 'FC_STATUS_REPLY', online: true });

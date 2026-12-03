@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.136-live';
+const CURRENT_VERSION_TAG = 'v4.9.140-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -247,11 +247,43 @@ const MARITAL_OPTIONS = [
   { id: 276, label: 'বিপত্নীক / Widower' }
 ];
 
+// (v4.9.139) Widow/widower is gendered: female বিধবা (103), male
+// বিপত্নীক (276). Normalize any wrong-gender id everywhere.
+function maritalIdForGender(id, gender) {
+  const n = Number(id);
+  const female = String(gender || '').toLowerCase() === 'female' || Number(gender) === 2 || Number(gender) === 24;
+  const male = String(gender || '').toLowerCase() === 'male' || Number(gender) === 1 || Number(gender) === 23;
+  if (n === 103 && male) return 276;
+  if (n === 276 && female) return 103;
+  return id;
+}
 const RELATION_ID_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.id !== null).map((r) => [r.value, r.id]));
 const ID_TO_RELATION_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.id !== null).map((r) => [r.id, r.value]));
 const RELATION_GENDER_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.gender !== null).map((r) => [r.value, r.gender]));
 
 const GENDER_ID_MAP = { Male: 1, Female: 2, Other: 3 };
+// (v4.9.140) Relation-implied gender wins over AI/name/hand gender;
+// adult Not Applicable profession must not stick.
+function enforceRelationGenderAndProfession(rec, isHead) {
+  if (!rec) return rec;
+  const rel = rec.relation === 'Head/Self' ? 'Wife' : (rec.relation || '');
+  if (RELATION_GENDER_MAP[rel]) {
+    rec.gender = RELATION_GENDER_MAP[rel];
+    rec.gender_id = GENDER_ID_MAP[rec.gender];
+    if (!isHead && RELATION_ID_MAP[rel]) rec.relationship_id = RELATION_ID_MAP[rel];
+  }
+  const age = (rec.age !== null && rec.age !== undefined) ? rec.age : calculateAgeYears(rec.dob);
+  if (age !== null && age !== undefined && age >= 6) {
+    if (!isHead && Number(rec.livelihood_profession_id) === 275) {
+      rec.livelihood_profession_id = professionIdForAgeGender(age, rec.gender, false);
+    }
+    if (Number(rec.profession) === 275) {
+      const livMap = {210:151,211:149,212:107,213:107,214:150,215:109,216:109,217:109,218:109,219:109,220:106,221:109,222:108,223:110,224:110,225:181,226:110};
+      rec.profession = livMap[Number(rec.livelihood_profession_id)] || professionIdForAgeGender(age, rec.gender, true);
+    }
+  }
+  return rec;
+}
 const RELIGION_ID_MAP = { Islam: 1, Hinduism: 2, Buddhism: 3, Christianity: 4, Other: 5 };
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -1161,6 +1193,7 @@ const DEVICE_STATUS_KEY = 'fc_pro_device_status';
 const DEVICE_EVENT_QUEUE_KEY = 'fc_pro_device_event_queue';
 const DEVICE_BASE_OVERRIDE_KEY = 'fc_pro_device_base';
 const DEVICE_DEFAULT_BASE = 'https://geminiweb.up.railway.app';
+const SUPPORT_WHATSAPP_URL = 'https://wa.me/8801747365714';
 const DEVICE_STATUS_CACHE_MS = 60000;
 const DEVICE_OFFLINE_GRACE_MS = 24 * 60 * 60 * 1000;
 const deviceState = {
@@ -1327,6 +1360,13 @@ function ensureDeviceModal() {
   anotherBtn.type = 'button';
   anotherBtn.textContent = 'Enter another key';
   anotherBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent,#2563eb); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px; display:none;';
+  const whatsappBtn = document.createElement('a');
+  whatsappBtn.id = 'deviceWhatsAppBtn';
+  whatsappBtn.href = SUPPORT_WHATSAPP_URL;
+  whatsappBtn.target = '_blank';
+  whatsappBtn.rel = 'noopener noreferrer';
+  whatsappBtn.textContent = 'Contact on WhatsApp';
+  whatsappBtn.style.cssText = 'display:block; width:100%; box-sizing:border-box; padding:10px; font-size:13.5px; font-weight:800; text-align:center; text-decoration:none; background:#128c4a; color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px;';
   const closeBtn = document.createElement('button');
   closeBtn.id = 'deviceActivationCloseBtn';
   closeBtn.type = 'button';
@@ -1340,11 +1380,12 @@ function ensureDeviceModal() {
   card.appendChild(input);
   card.appendChild(activateBtn);
   card.appendChild(anotherBtn);
+  card.appendChild(whatsappBtn);
   card.appendChild(closeBtn);
   card.appendChild(note);
   modal.appendChild(card);
   document.body.appendChild(modal);
-  deviceModalEls = { modal, msg, input, activateBtn, anotherBtn, closeBtn };
+  deviceModalEls = { modal, msg, input, activateBtn, anotherBtn, whatsappBtn, closeBtn };
   modal._deviceEls = deviceModalEls;
   activateBtn.addEventListener('click', () => { void deviceActivateFromInput(); });
   input.addEventListener('keydown', (e) => {
@@ -1540,11 +1581,19 @@ async function deviceEnsureAllowed(opts) {
     if (deviceStatusPromise === statusPromise) deviceStatusPromise = null;
   }
 }
+function deviceRequestBhataPageInfo() {
+  try {
+    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+      window.parent.postMessage({ action: 'FC_REQUEST_BHATA_PAGE_INFO' }, '*');
+    }
+  } catch (_) {}
+}
 let deviceHeartbeatTimer = null;
 async function deviceHeartbeatTick() {
   try {
     if (deviceIsLocalBypass() || !deviceToken()) return false;
     if (typeof document !== 'undefined' && document && document.hidden) return false;
+    deviceRequestBhataPageInfo();
     const r = await deviceFetch('/api/device/heartbeat', {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, deviceAuthHeaders()),
@@ -1578,6 +1627,7 @@ function deviceHeartbeatStart() {
   }
 }
 async function deviceInitOnOpen() {
+  deviceRequestBhataPageInfo();
   deviceInstallationId();
   deviceHeartbeatStart();
   if (deviceIsLocalBypass()) {
@@ -1603,6 +1653,7 @@ function deviceSaveEventQueue(queue) {
   deviceStorageSet(DEVICE_EVENT_QUEUE_KEY, JSON.stringify(queue.slice(-500)));
 }
 function deviceRecordEvent(type, extra) {
+  deviceRequestBhataPageInfo();
   try {
     if (deviceIsLocalBypass() || !deviceToken()) return Promise.resolve(false);
     const queue = deviceLoadEventQueue();
@@ -5345,6 +5396,7 @@ function recalculateHouseholdSummary(data) {
       if (dg) data.head.gender = dg;
     }
     data.head.age = calculateAgeYears(data.head.dob);
+    enforceRelationGenderAndProfession(data.head, true);
     data.head.gender_id = GENDER_ID_MAP[data.head.gender] || 2;
     allPeople.push(data.head);
   }
@@ -5355,6 +5407,7 @@ function recalculateHouseholdSummary(data) {
         if (dg) m.gender = dg;
       }
       m.age = calculateAgeYears(m.dob);
+      enforceRelationGenderAndProfession(m, false);
       m.is_child_under_18 = m.age !== null && m.age < 18;
       m.gender_id = GENDER_ID_MAP[m.gender] || 1;
       allPeople.push(m);
@@ -5941,6 +5994,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.value = targetObj.gender || 'Male';
     inputEl.addEventListener('change', (e) => {
       const oldGender = targetObj.gender;
+      // (v4.9.140) Gendered relation wins over a hand gender pick.
+      if (RELATION_GENDER_MAP[targetObj.relation]) e.target.value = RELATION_GENDER_MAP[targetObj.relation];
       targetObj.gender = e.target.value;
       targetObj.gender_id = GENDER_ID_MAP[e.target.value] || 1;
       toggleWarning(inputEl);
@@ -6462,21 +6517,30 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
+    const cardGender = targetObj.gender || RELATION_GENDER_MAP[targetObj.relation] || '';
     MARITAL_OPTIONS.forEach((opt) => {
+      // Female card shows বিধবা only, male বিপত্নীক only.
+      if (opt.id === 103 && String(cardGender).toLowerCase() === 'male') return;
+      if (opt.id === 276 && String(cardGender).toLowerCase() === 'female') return;
       const o = document.createElement('option');
       o.value = String(opt.id);
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
+    if (targetObj.marital_status !== undefined && targetObj.marital_status !== null && String(targetObj.marital_status).trim() !== '') {
+      targetObj.marital_status = maritalIdForGender(Number(targetObj.marital_status), cardGender);
+      targetObj.maritial_status_id = targetObj.marital_status;
+    }
     inputEl.value = targetObj.marital_status !== undefined && targetObj.marital_status !== null && String(targetObj.marital_status).trim() !== '' ? String(targetObj.marital_status) : '';
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
-      targetObj.marital_status = v === '' ? undefined : Number(v);
-      targetObj.maritial_status_id = v === '' ? undefined : Number(v);
+      const mv = v === '' ? undefined : maritalIdForGender(Number(v), cardGender);
+      targetObj.marital_status = mv;
+      targetObj.maritial_status_id = mv;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
-      notifyChange('marital_status', v === '' ? null : Number(v));
+      notifyChange('marital_status', v === '' ? null : maritalIdForGender(Number(v), cardGender));
     });
   } else if (f.type === 'account_type_select' || f.type === 'location_type_select') {
     // (v38) Two static id lists: account type (1 Bank / 2 MFS) and
@@ -9800,9 +9864,9 @@ MULTI-CARD / MULTI-PERSON SINGLE IMAGE RULE:
 - A single uploaded photo may contain TWO OR MORE NID/BRN cards side-by-side or stacked (for example, Husband and Wife in one photo, or multiple children in one photo, or Front + Back of an NID card).
 - Extract EVERY person visible in each image as a separate record, and assign the same image tag (e.g., "S1_1") to the "source_images" array of EACH person found in that image!
 
-GENDER & RELATION RULE:
-- Accurately set "gender": "Female" for women/girls (মোছাঃ, মোসাঃ, খাতুন, বেগম, আক্তার, বিবি, পারভীন, সুলতানা, MST., Wife, Daughter, Mother, Sister) and "gender": "Male" for men/boys (মোঃ, হোসেন, রহমান, উদ্দিন, আলী, মিয়া, MD., Husband, Son, Father, Brother).
-- For children in Section 2 where Specified Relation is "Auto", set "relation": "Son" if Male, or "relation": "Daughter" if Female.
+RELATION RULE:
+- Do NOT return any gender field. Gender is derived by the panel from relation.
+- For children in Section 2 where Specified Relation is "Auto", set "relation": "Son" for boys (মোঃ, MD.) or "relation": "Daughter" for girls (মোছাঃ, MST., খাতুন, বেগম).
 
 INTELLIGENT DOCUMENT DETECTION ('doc_type'):
 - Birth Certificates ("জন্ম নিবন্ধন সনদ", "Birth Registration Certificate", 17 digits) -> "doc_type": "BRN". Extract ONLY Date of Birth (জন্ম তারিখ), ignore Registration/Issuance dates.
@@ -9811,17 +9875,17 @@ INTELLIGENT DOCUMENT DETECTION ('doc_type'):
 STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 1. NEVER READ FROM SIGNATURE: Extract 'name_bn' and 'name_en' ONLY from the printed "নাম:" and "Name:" text fields.
 2. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
-3. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head' ("gender": "Female"). The Husband MUST be the FIRST item in 'family_members' ("relation": "Husband", "gender": "Male").
+3. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. The Husband MUST be the FIRST item in 'family_members' ("relation": "Husband").
 4. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 
 JSON SCHEMA:
 {
   "head": {
-    "doc_type": "NID", "gender": "Female", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "source_images": ["S1_1"]
+    "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "source_images": ["S1_1"]
   },
   "family_members": [
     {
-      "relation": "Husband", "gender": "Male", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "is_disabled": 0, "source_images": ["S1_1"]
+      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "is_disabled": 0, "source_images": ["S1_1"]
     }
   ]
 }`;
@@ -9887,7 +9951,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // Remember a converted 13-digit NID (v4.9.49): this 17-digit value
   // is an NID, so the manual 17-digit rule must not flip it to BRN.
   if (toEnglishDigits(headIdRaw).replace(/\s+/g, '').length === 13 && cleanHeadId && cleanHeadId.length === 17) converted13NidValues.add(cleanHeadId);
-  const headGender = inferGender('Wife', h.gender || 'Female', h.name_en, h.name_bn);
+  const headGender = inferGender('Wife', preserveOrder ? (h.gender || 'Female') : null, h.name_en, h.name_bn);
   const headAge = calculateAgeYears(headDob);
 
   const head = {
@@ -9924,8 +9988,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     head.profession = Number(prev.head.profession);
   }
   if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
-    head.marital_status = Number(h.marital_status);
-    head.maritial_status_id = Number(h.marital_status);
+    head.marital_status = maritalIdForGender(Number(h.marital_status), head.gender || h.gender);
+    head.maritial_status_id = head.marital_status;
   } else if (prev && prev.head && prev.head.marital_status !== undefined && prev.head.marital_status !== null && String(prev.head.marital_status).trim() !== '') {
     head.marital_status = Number(prev.head.marital_status);
     head.maritial_status_id = Number(prev.head.marital_status);
@@ -10128,7 +10192,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     }
 
     // Infer gender BEFORE defaulting relation so female children (মোছাঃ/খাতুন) become Daughter, not Son!
-    const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, m?.gender, rawNameEn, rawNameBn);
+    const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? m?.gender : null, rawNameEn, rawNameBn);
 
     if (!rel || rel === 'Auto' || !RELATION_ID_MAP[rel]) {
       rel = memGender === 'Female' ? 'Daughter' : 'Son';
@@ -10143,7 +10207,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
 
     const entry = {
       relation: rel,
-      relationship_id: Number(m?.relationship_id) || RELATION_ID_MAP[rel] || 263,
+      relationship_id: RELATION_ID_MAP[rel] || Number(m?.relationship_id) || 263,
       gender: memGender,
       gender_id: GENDER_ID_MAP[memGender] || 1,
       religion: s(m?.religion) || 'Islam',
@@ -10193,6 +10257,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     } else if (prevM2 && prevM2.livelihood_profession_id !== undefined && prevM2.livelihood_profession_id !== null && String(prevM2.livelihood_profession_id).trim() !== '') {
       entry.livelihood_profession_id = Number(prevM2.livelihood_profession_id);
     }
+    if (m?.profession !== undefined && m?.profession !== null && String(m.profession).trim() !== '') {
+      entry.profession = Number(m.profession);
+    } else if (prevM2 && prevM2.profession !== undefined && prevM2.profession !== null && String(prevM2.profession).trim() !== '') {
+      entry.profession = Number(prevM2.profession);
+    }
+    enforceRelationGenderAndProfession(entry, false);
     // Student flag (v4.9.78): the profession drives it — Student (220)
     // => Yes at any age. A value typed on the card wins; a pulled
     // value wins too; otherwise the age rule (6-24 => Yes, 0-5 => No).
@@ -10214,11 +10284,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       entry.is_currently_student = studentFlagForRecord(entry, false);
     }
     if (m?.maritial_status_id !== undefined && m?.maritial_status_id !== null && String(m.maritial_status_id).trim() !== '') {
-      entry.maritial_status_id = Number(m.maritial_status_id);
-      entry.marital_status = Number(m.maritial_status_id);
+      entry.maritial_status_id = maritalIdForGender(Number(m.maritial_status_id), entry.gender || m.gender);
+      entry.marital_status = entry.maritial_status_id;
     } else if (m?.marital_status !== undefined && m?.marital_status !== null && String(m.marital_status).trim() !== '') {
-      entry.marital_status = Number(m.marital_status);
-      entry.maritial_status_id = Number(m.marital_status);
+      entry.marital_status = maritalIdForGender(Number(m.marital_status), entry.gender || m.gender);
+      entry.maritial_status_id = entry.marital_status;
     } else if (prevM2 && prevM2.maritial_status_id !== undefined && prevM2.maritial_status_id !== null && String(prevM2.maritial_status_id).trim() !== '') {
       entry.maritial_status_id = Number(prevM2.maritial_status_id);
       entry.marital_status = Number(prevM2.maritial_status_id);
