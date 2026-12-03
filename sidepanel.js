@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.146-live';
+const CURRENT_VERSION_TAG = 'v4.9.148-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -3121,6 +3121,84 @@ async function checkNidViaEpassport(nid, dob) {
     dob: formatNidDobForEpassport(dob),
   });
   return classifyNidCheckResult(r);
+}
+// Mobile-vs-NID check (v4.9.148): Income Tax TIN endpoint via the
+// check proxy — POST <base>/api/nid/mobile {nid, dob, mobile} with
+// the device token (nidCheckPost adds it). Manual tap only, never
+// automatic. Success names who the mobile/NID belongs to; a failure
+// answer is invalid; anything else is couldn't verify, never invalid.
+function normalizeMobileForCheck(raw) {
+  const digits = toEnglishDigits(String(raw || '')).replace(/\D+/g, '');
+  if (/^8801[3-9]\d{8}$/.test(digits)) return '0' + digits.slice(3);
+  if (/^01[3-9]\d{8}$/.test(digits)) return digits;
+  return '';
+}
+function classifyMobileCheckResult(input) {
+  const inp = input || {};
+  if (inp.timedOut) return { verdict: 'unverifiable', text: "⚠ Couldn't verify — check timed out, try again" };
+  const payload = inp.payload;
+  const status = Number(inp.status || 0);
+  if (status === 200 && payload && payload.ok === true && payload.success === true
+      && typeof payload.name === 'string' && payload.name.trim()) {
+    return { verdict: 'belongs', name: payload.name.trim(), text: '✓ Mobile belongs to ' + payload.name.trim() };
+  }
+  if (status === 200 && payload && payload.ok === true && payload.success === false) {
+    const why = typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : 'Invalid National ID (NID)';
+    return { verdict: 'invalid', text: '✗ ' + why };
+  }
+  if (status === 401 || status === 403) return { verdict: 'unverifiable', text: "⚠ Couldn't verify — check unauthorized" };
+  if (status === 404) return { verdict: 'unverifiable', text: "⚠ Couldn't verify — mobile check unavailable" };
+  if (!status) return { verdict: 'unverifiable', text: "⚠ Couldn't verify — network error" };
+  return { verdict: 'unverifiable', text: "⚠ Couldn't verify — try again" };
+}
+function setMobileVerdict(el, result) {
+  if (!el) return;
+  el.textContent = result.text || '';
+  el.style.color = result.verdict === 'belongs' ? '#059669'
+    : (result.verdict === 'invalid' ? '#dc2626'
+    : (result.verdict === 'checking' ? 'var(--muted)' : '#d97706'));
+}
+async function checkSingleMobile(record, verdictEl, isHead) {
+  const done = (result) => { setMobileVerdict(verdictEl, result); return result; };
+  if (!record) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — no record" });
+  if (String(record.doc_type || '').toUpperCase().trim() === 'BRN') {
+    return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — birth certificate, not NID" });
+  }
+  const chk = checkIdNumber(identityRecordId(record, !!isHead), record.dob, record.doc_type);
+  if (!chk.value) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — NID needed" });
+  const dob = parseNidDob(record.dob);
+  if (!dob) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — DOB needed" });
+  const mobile = normalizeMobileForCheck(record.mobile_number);
+  if (!mobile) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — valid mobile needed" });
+  setMobileVerdict(verdictEl, { verdict: 'checking', text: 'Checking…' });
+  const r = await nidCheckPost(checkProxyUrl('nid', 'mobile'), {
+    nid: chk.value,
+    dob: formatNidDobForEpassport(dob),
+    mobile,
+  });
+  return done(classifyMobileCheckResult(r));
+}
+function createMobileCheckRow(record, isHead) {
+  const row = document.createElement('div');
+  row.className = 'record-row';
+  row.style.gridTemplateColumns = '105px 1fr auto';
+  row.dataset.mobileCheckRow = '1';
+  const kEl = document.createElement('span');
+  kEl.className = 'row-key';
+  kEl.textContent = 'Mobile check';
+  const verdictEl = document.createElement('span');
+  verdictEl.dataset.mobileVerdict = '1';
+  verdictEl.style.cssText = 'font-size:12px; font-weight:600; align-self:center;';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-xs';
+  btn.dataset.mobileCheckBtn = '1';
+  btn.textContent = 'Check Mobile';
+  btn.title = 'Check this mobile + NID + DOB against the Income Tax TIN register';
+  btn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
+  btn.addEventListener('click', () => { checkSingleMobile(record, verdictEl, isHead); });
+  row.append(kEl, verdictEl, btn);
+  return row;
 }
 async function guessBrnCaptcha(sessionId) {
   // BRN only (v4.9.130): the OCR read is its own call — start
@@ -11518,6 +11596,9 @@ function renderExtractedCards(data) {
 
       r.append(kEl, inputEl, copyBtn);
       body.appendChild(r);
+      // Mobile check (v4.9.148): under the Mobile row (household
+      // card carries the head's mobile + NID/DOB on the same record).
+      if (f.key === 'mobile_number') body.appendChild(createMobileCheckRow(targetObj, !isMember));
       // Father picker (v4.9.48): on a Grandson/Granddaughter card, a
       // dropdown under the Father row lists the household males who
       // can be the father (a Son or a Son-in-law — never the Husband,
@@ -11588,6 +11669,9 @@ function renderExtractedCards(data) {
         r.style.display = 'none';
       }
     });
+    // Mobile check (v4.9.148): a member record that carries a mobile
+    // gets the same check row (member cards have no Mobile field).
+    if (isMember && targetObj.mobile_number) body.appendChild(createMobileCheckRow(targetObj, false));
 
     card.appendChild(body);
     // (v4.9.109) Name pickers sit under each name's own field row:
