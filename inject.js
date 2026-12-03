@@ -11,7 +11,10 @@
   // without ever deploying — the next live version is v51.
   // v70: v68/v69 draft-bound watchers removed at user's word —
   // watchers re-apply exactly as v67, no draft/person/token check.
-  const FC_INJECT_VERSION = 'v70';
+  // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
+  // not an applicationPmt entry — panel pick writes the scalar;
+  // member doc type (BRN) wins over the empty-row NID default.
+  const FC_INJECT_VERSION = 'v71';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -360,9 +363,14 @@
     return { vmHead, vmMembers, allVms };
   }
 
-  function determineIsNID(docType, cleanId) {
+  function determineIsNID(docType, cleanId, dob) {
     const up = String(docType || '').toUpperCase().trim();
     if (up === 'BRN') return false;
+    // Under-18 members are BRN on the site (NID radio disabled).
+    if (dob && typeof calculateAgeYears === 'function') {
+      const age = calculateAgeYears(dob);
+      if (age !== null && age !== undefined && age < 18) return false;
+    }
     if (up === 'NID') return true;
     if (cleanId.length === 10 || cleanId.length === 13) return true;
     if (cleanId.length === 17) return false;
@@ -2889,6 +2897,53 @@
     return { usages, cap };
   }
 
+  // Rooms Q500 (v71): the site filters Q500 OUT of PMTVariables /
+  // applicationPmt — the rooms select binds a scalar instead:
+  // data.no_of_room (main form) or vm.no_of_room (Halnagad update),
+  // option ids 501-520. Writing an applicationPmt Q500 entry (the
+  // old path) changed nothing on screen. Panel pick wins.
+  // Panel income may be typed with commas / Bangla digits.
+  function panelIncomeValue(m) {
+    const raw = m && m.estimate_annual_income;
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const n = Number(toEnDigits(String(raw)).replace(/[^0-9.]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  function roomsOptionId(v) {
+    const n = Number(v);
+    if (n >= 501 && n <= 520) return n;
+    if (n >= 1 && n <= 20) return 500 + n;
+    return null;
+  }
+  function roomsScalarOwners(vmHead, allVms, headTarget) {
+    const owners = [];
+    const seen = new Set();
+    const add = (vm, obj) => { if (obj && 'no_of_room' in obj && !seen.has(obj)) { seen.add(obj); owners.push({ vm, obj }); } };
+    add(vmHead, headTarget);
+    (allVms || []).forEach((v) => { if (v) { add(v, v); add(v, v.data); } });
+    if (vmHead) { add(vmHead, vmHead); add(vmHead, vmHead.data); }
+    return owners;
+  }
+  function applyRoomsScalar(vmHead, allVms, headTarget, roomsRaw) {
+    const rooms = roomsOptionId(roomsRaw);
+    if (!rooms) return false;
+    let done = false;
+    for (const { vm, obj } of roomsScalarOwners(vmHead, allVms, headTarget)) {
+      if (Number(obj.no_of_room) !== rooms) { setReactive(vm, obj, 'no_of_room', rooms); done = true; }
+      try {
+        if (vm && typeof vm.syncPmtScoresFromSelection === 'function') vm.syncPmtScoresFromSelection();
+        else if (vm && Array.isArray(vm.no_of_rooms) && vm.no_of_rooms.length && typeof vm.onChange === 'function') vm.onChange(rooms);
+      } catch (_) {}
+    }
+    return done;
+  }
+  function roomsScalarWiped(vmHead, allVms, headTarget, roomsRaw) {
+    const rooms = roomsOptionId(roomsRaw);
+    if (!rooms) return false;
+    const owners = roomsScalarOwners(vmHead, allVms, headTarget);
+    return owners.length > 0 && owners.some(({ obj }) => Number(obj.no_of_room) !== rooms);
+  }
+
   async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt) {
     const unfilled = [];
     const gridNotes = [];
@@ -3069,7 +3124,9 @@
       if (ident.kind === 'pmt') {
         const entry = findPmtEntry(ident.id);
         const currentVal = entry ? entry.sub_variables : (c.vInst.internalValue ?? c.vInst.lazyValue);
-        if (onlyEmpty && !isEmptyModelVal(currentVal)) continue;
+        // Q500 rooms: panel pick wins over the site default (v71).
+        const roomsPick = ident.id === 500 ? roomsOptionId(pmtOverrides[500] ?? pmtOverrides['500']) : null;
+        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, pulledPmt ? pulledPmt.get(ident.id) : undefined);
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
         const ids = isMulti ? choice.ids : [choice.ids[0]];
@@ -3137,6 +3194,8 @@
         }
       }
     }
+    // Rooms scalar (v71): authoritative write, panel pick wins.
+    applyRoomsScalar(vmHead, allVms, headTarget, pmtOverrides[500] ?? pmtOverrides['500']);
     const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
     if (Array.isArray(progValues) && Array.isArray(progFields)) {
       const allFids = new Set([...derivedProg.keys(), ...Object.keys(progOverrides).map(Number)]);
@@ -3504,8 +3563,9 @@
       const wantId = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
       const rowId = String(row.verification_number || row.nid || row.brn_id || '').replace(/\s+/g, '');
       if (wantId && !rowId) return true;
+      if (wantId && Number(row.verification_type) !== (determineIsNID(m.doc_type, wantId, m.dob) ? 1 : 2)) return true;
       if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)) return true;
-      if (Number(m.estimate_annual_income) > 0 && !(Number(row.estimate_annual_income) > 0)) return true;
+      if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
       }
@@ -3641,12 +3701,15 @@
     const assets = (Array.isArray(assetsRaw) ? assetsRaw : [559, 563, 435, 591])
       .map(Number).filter((n) => Number.isFinite(n) && n > 0);
     const roomsRaw = ov[500] ?? ov['500'];
-    const rooms = Number(roomsRaw) > 0 ? Number(roomsRaw) : null;
+    const rooms = roomsOptionId(roomsRaw);
     return { assets, rooms };
   }
   function halnagadPmtWiped(vm, allVms, defs) {
     const { pmtArray } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
-    if (!pmtArray) return false;
+    if (!pmtArray) {
+      const w0 = halnagadPmtWants(defs);
+      return !!(w0.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w0.rooms));
+    }
     const w = halnagadPmtWants(defs);
     const e47 = findPmtEntryIn(pmtArray, 47);
     if (e47 && w.assets.length) {
@@ -3655,11 +3718,15 @@
     }
     const e500 = findPmtEntryIn(pmtArray, 500);
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
+    if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
     return false;
   }
   function halnagadApplyPmt(vm, allVms, defs) {
     const { pmtArray, pmtOwnerVm } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
-    if (!pmtArray) return false;
+    if (!pmtArray) {
+      const w0 = halnagadPmtWants(defs);
+      return !!(w0.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w0.rooms));
+    }
     const w = halnagadPmtWants(defs);
     let done = false;
     const e47 = findPmtEntryIn(pmtArray, 47);
@@ -3672,6 +3739,7 @@
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) {
       setReactive(pmtOwnerVm || vm, e500, 'sub_variables', w.rooms); done = true;
     }
+    if (w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms)) done = true;
     return done;
   }
   async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force) {
@@ -3707,15 +3775,20 @@
         if (!row) return;
         const locked = lockedFieldSet(row);
         const cleanId = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
-        const isNID = determineIsNID(m.doc_type, cleanId);
+        const isNID = determineIsNID(m.doc_type, cleanId, m.dob);
         const relId = Number(m.relationship_id || RELATION_ID_MAP[m.relation] || 0);
         const put = (k, v) => {
           if (v === undefined || v === null || v === '') return;
           if (isEmptyModelVal(row[k])) { setReactive(vm, row, k, v); done.members = true; }
         };
-        if (!locked.has('verification_type')) put('verification_type', isNID ? 1 : 2);
+        // Panel doc type wins: empty rows default verification_type
+        // to 1 (NID), so empty-only put() never landed BRN (v71).
+        if (!locked.has('verification_type') && Number(row.verification_type) !== (isNID ? 1 : 2)) {
+          setReactive(vm, row, 'verification_type', isNID ? 1 : 2); done.members = true;
+        }
         if (!locked.has('nid') && !locked.has('brn_id') && cleanId) {
-          put(isNID ? 'nid' : 'brn_id', cleanId);
+          if (row[isNID ? 'nid' : 'brn_id'] !== cleanId) { setReactive(vm, row, isNID ? 'nid' : 'brn_id', cleanId); done.members = true; }
+          if (row[isNID ? 'brn_id' : 'nid']) setReactive(vm, row, isNID ? 'brn_id' : 'nid', '');
           put('verification_number', cleanId);
         }
         const dobParts = parseDobParts(m.dob);
@@ -3735,8 +3808,8 @@
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
         // Income: site 0 is a wipe/default, not a hand edit — panel
         // value wins over 0 (empty-only otherwise).
-        if (Number(m.estimate_annual_income) > 0 && !(Number(row.estimate_annual_income) > 0)) {
-          setReactive(vm, row, 'estimate_annual_income', Number(m.estimate_annual_income));
+        if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) {
+          setReactive(vm, row, 'estimate_annual_income', panelIncomeValue(m));
           done.members = true;
         }
       });
@@ -3899,6 +3972,7 @@
       if (!row) return false;
       for (const k of mKeys) if (isEmptyModelVal(row[k])) return false;
       if (Number(row.is_member_disabled) === 1 && isEmptyModelVal(row.disability_type_id)) return false;
+      if (panelIncomeValue(targetMemberList[idx]) > 0 && !(Number(row.estimate_annual_income) > 0)) return false;
     }
     if (!headTarget) return false;
     for (const k of ['education_status', 'profession', 'marital_status']) {
@@ -3935,6 +4009,8 @@
         if (!want47.every(id => got47.includes(id))) return false;
       }
     }
+    // Rooms scalar completeness (v71): panel pick must match.
+    if (roomsScalarWiped(vmHead, allVms, headTarget, (defs && defs.pmt) ? (defs.pmt[500] ?? defs.pmt['500']) : null)) return false;
     // Program: every derivable field answered (field 77 has no 0
     // option, so it is only required when females exist). When the
     // program section never rendered, there is nothing to verify.
@@ -4004,6 +4080,7 @@
     // income writes are empty-only, so a hand-typed income is never
     // overwritten.)
     if (isEmptyModelVal(row.estimate_annual_income)) return false;
+    if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) return false;
     return true;
   }
 
@@ -4493,7 +4570,7 @@
           if (!row) { allRowsMatched = false; continue; }
 
           const cleanId = String(m.nid_or_brn || '').replace(/\s+/g, '');
-          const isNID = determineIsNID(m.doc_type, cleanId);
+          const isNID = determineIsNID(m.doc_type, cleanId, m.dob);
           const genderId = resolveGenderId(m);
           const memReligionId = resolveReligionId(m, familyReligionId);
           let relName = m.relation;
@@ -4520,6 +4597,10 @@
           // the option sync below, not here.
           const rowMatched = rowHoldsMember(row, m, { cleanId, isNID, memModelDob, relId, relName, genderId, memReligionId });
           if (rowMatched) {
+            // Panel doc type wins even on a matched row (v71).
+            if (!lockedFieldSet(row).has('verification_type') && Number(row.verification_type) !== (isNID ? 1 : 2)) {
+              setReactive(vmMembers, row, 'verification_type', isNID ? 1 : 2);
+            }
             const isHeadRowM = relId === 260 || relName === 'Head/Self';
             const isStudentRowM = memAge !== null && memAge >= 6 && memAge <= 24;
             const benM = (benefits && benefits.byIdx[idx]) || null;
@@ -4533,9 +4614,9 @@
             if (m.disability_type_id !== undefined && m.disability_type_id !== null && m.disability_type_id !== '' && Number(row.disability_type_id) !== Number(m.disability_type_id)) {
               setReactive(vmMembers, row, 'disability_type_id', Number(m.disability_type_id));
             }
-            const panelInc = m.estimate_annual_income;
+            const panelInc = panelIncomeValue(m);
             if (panelInc !== undefined && panelInc !== null && String(panelInc).trim() !== '') {
-              const panelIncNum = Number(panelInc);
+              const panelIncNum = panelInc;
               if (Number.isFinite(panelIncNum) && Number(row.estimate_annual_income) !== panelIncNum) {
                 // A 0 only overwrites when it is a real value for
                 // this person — a student row is always 0, and a
@@ -4650,8 +4731,8 @@
           // form. The student 0-rule still applies after it.
           const isHeadRow = relId === 260 || relName === 'Head/Self';
           const isStudentRow = memAge !== null && memAge >= 6 && memAge <= 24;
-          if (!isStudentRow && m.estimate_annual_income !== undefined && m.estimate_annual_income !== null && String(m.estimate_annual_income).trim() !== '' && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
-            setReactive(vmMembers, row, 'estimate_annual_income', Number(m.estimate_annual_income));
+          if (!isStudentRow && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
+            setReactive(vmMembers, row, 'estimate_annual_income', panelIncomeValue(m));
           }
 
           // Income: students earn nothing — keep it 0. (v52) The head
