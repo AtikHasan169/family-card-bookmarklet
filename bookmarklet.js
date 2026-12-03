@@ -152,6 +152,57 @@
   const SESSION_DRAFT_KEY = 'fc_pro_active_session';
   let isOpen = false;
 
+  // (v4.9.139) Panel session persistence: localStorage, not
+  // sessionStorage — the Halnagad update page opens in a new tab /
+  // new token URL each time, and sessionStorage is per-tab, so the
+  // panel reset every time. localStorage is per-origin and survives
+  // tab/reopen/route. Quota-safe: a payload with form-photo dataUrls
+  // can exceed storage quota and the old code silently saved
+  // nothing (panel reset); retry stripped of image bytes so the
+  // extracted data at least survives.
+  function stripSessionImages(data) {
+    try {
+      const copy = JSON.parse(JSON.stringify(data));
+      const stripItem = (it) => {
+        if (!it || typeof it !== 'object') return it;
+        ['dataUrl', 'originalDataUrl', 'base64', 'preview'].forEach((k) => { delete it[k]; });
+        return it;
+      };
+      if (Array.isArray(copy.pulledImages)) copy.pulledImages = copy.pulledImages.map(stripItem);
+      if (Array.isArray(copy.head)) copy.head = copy.head.map(stripItem);
+      if (Array.isArray(copy.other)) copy.other = copy.other.map(stripItem);
+      return copy;
+    } catch (e) { return data; }
+  }
+  function savePanelSession(data) {
+    if (!data) {
+      try { localStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+      try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+      return true;
+    }
+    const payload = { ...data, _savedAt: Date.now() };
+    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); return true; } catch (e) {}
+    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); return true; } catch (e) {}
+    try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); return true; } catch (e) {}
+    return false;
+  }
+  function loadPanelSession() {
+    let raw = null;
+    try { raw = localStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {}
+    if (!raw) { try { raw = sessionStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    if (!raw) return null;
+    try {
+      const data = JSON.parse(raw);
+      // Stale session (7 days) does not restore over a fresh start.
+      if (data && data._savedAt && Date.now() - data._savedAt > 7 * 24 * 3600 * 1000) {
+        savePanelSession(null);
+        return null;
+      }
+      return data;
+    } catch (e) { return null; }
+  }
+  root.__fcSession = { save: savePanelSession, load: loadPanelSession };
+
   function sendToPanel(message) {
     if (iframe.contentWindow) iframe.contentWindow.postMessage(message, '*');
   }
@@ -403,11 +454,11 @@
         model: localStorage.getItem(STORAGE_MODEL) || 'gemini-2.5-flash',
         areaPresets: savedPresets
       });
-      const savedSession = sessionStorage.getItem(SESSION_DRAFT_KEY);
+      const savedSession = loadPanelSession();
       if (savedSession) {
         sendToPanel({
           action: 'FC_RESTORE_SESSION',
-          sessionData: JSON.parse(savedSession)
+          sessionData: savedSession
         });
       }
     } catch (e) {}
@@ -462,10 +513,7 @@
       } catch (e) {}
     }
     if (data.action === 'FC_SAVE_SESSION') {
-      try {
-        if (data.sessionData) sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(data.sessionData));
-        else sessionStorage.removeItem(SESSION_DRAFT_KEY);
-      } catch (e) {}
+      savePanelSession(data.sessionData || null);
     }
     if (data.action === 'FILL_VUE_FORM') {
       pushBhataPageInfo();
