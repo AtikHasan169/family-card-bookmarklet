@@ -9,7 +9,7 @@
   // newly uploaded inject.js actually loaded. Bump on every release.
   // v50 was built (address cascade by name) and set aside by the user
   // without ever deploying — the next live version is v51.
-  const FC_INJECT_VERSION = 'v66';
+  const FC_INJECT_VERSION = 'v68';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -758,6 +758,15 @@
           if (k in d && typeof d[k] !== 'object') setReactive(vmHead, d, k, villageVal);
         });
       }
+      // (v67) Address tab model too: village/post/ward live in
+      // addressForm (address/post_code/ward_id_*), not the head
+      // model — empty-only so a pulled address is never clobbered.
+      try {
+        // Permanent (upper) side only here: collection side must
+        // stay empty for the same-as-permanent copy checkbox.
+        halnagadApplyAddress(vmHead, getVueNodes().allVms, null,
+          { village: villageVal, ward_no: wardVal, post_code: postVal }, true);
+      } catch (_) {}
       if (wardVal) {
         setReactive(vmHead, d, 'ward_no', wardVal);
         ['ward', 'ward_id', 'ward_number', 'present_ward', 'permanent_ward'].forEach(k => {
@@ -1144,12 +1153,77 @@
     activeWatchTimers.clear();
   }
 
-  function watchSingleBranch() {
+  // (v68) Draft-bound watchers: the 10-minute Halnagad re-apply
+  // watcher survived SPA navigation and auto-pushed the previous
+  // family's data into another Halnagad draft. Every watcher now
+  // binds to the draft identity captured at Auto-Fill time — route
+  // + URL token/id params (hashed) + beneficiary/head identity from
+  // the page model (hashed) — and stops on any change, before any
+  // write. 'unknown' (identity not loaded yet) pauses, never writes.
+  function draftIdentityHash(v) {
+    const s = String(v ?? '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0).toString(16);
+  }
+  function captureDraftIdentity(allVms) {
+    let route = '';
+    let params = '';
+    try {
+      route = String(location.pathname || '');
+      const q = new URLSearchParams(location.search || '');
+      const picked = [];
+      for (const k of ['token', 'id', 'draft_id', 'application_id', 'beneficiary_id']) {
+        const v = q.get(k);
+        if (v) picked.push(k + '=' + v);
+      }
+      params = picked.join('&');
+    } catch (_) {}
+    let vms = Array.isArray(allVms) ? allVms : [];
+    if (!vms.length) { try { vms = getVueNodes().allVms || []; } catch (_) {} }
+    // Verification number only: DOB presence/format changes during
+    // the fill itself and must not read as a different person.
+    const personKey = (ver, id) => {
+      const v = toEnDigits(String(ver || '')).replace(/\D+/g, '');
+      if (v) return draftIdentityHash(v);
+      if (id !== undefined && id !== null && String(id).trim() !== '') return draftIdentityHash('id|' + id);
+      return '';
+    };
+    let personHash = '';
+    const benVm = vms.find((v) => v && v.beneficiary && typeof v.beneficiary === 'object');
+    if (benVm) {
+      const b = benVm.beneficiary;
+      personHash = personKey(b.verification_number || b.nid || b.brn_id,
+        b.application_table_id || b.id);
+    }
+    if (!personHash) {
+      const memVm = vms.find((v) => v && Array.isArray(v.familyMembers) && v.familyMembers.length);
+      const self = memVm ? (memVm.familyMembers.find((r) => r && r.is_self) || memVm.familyMembers[0]) : null;
+      if (self) {
+        personHash = personKey(self.verification_number || self.nid || self.brn_id, null);
+      }
+    }
+    return { route, tokenHash: params ? draftIdentityHash(params) : '', personHash };
+  }
+  function draftIdentityState(bound, allVms) {
+    if (!bound) return 'match';
+    const cur = captureDraftIdentity(allVms);
+    if (cur.route !== bound.route) return 'mismatch';
+    if (bound.tokenHash && cur.tokenHash !== bound.tokenHash) return 'mismatch';
+    if (bound.personHash && cur.personHash && cur.personHash !== bound.personHash) return 'mismatch';
+    if (bound.personHash && !cur.personHash) return 'unknown';
+    return 'match';
+  }
+
+  function watchSingleBranch(boundDraft) {
     let stuckPolls = 0;
     let seenControl = false;
     const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(() => {
       try {
+        const idState = draftIdentityState(boundDraft);
+        if (idState === 'mismatch') { clearInterval(timer); activeWatchTimers.delete(timer); return; }
+        if (idState === 'unknown') return;
         // Keep watching until the value sticks, up to ~30s: on a slow
         // connection the site's data/rebuilds can land late.
         if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
@@ -3091,17 +3165,22 @@
     // numbers/labels against the live PMTVariables children and
     // displayAdditionalFields options), so each tab shows filled values
     // whenever the user opens it. Never overwrites a non-empty entry.
-    if (pmtArray && pmtVariables) {
+    if (pmtArray) {
       const allQids = new Set([...derivedPmt.keys(), ...Object.keys(pmtOverrides).map(Number), ...(pulledPmt ? [...pulledPmt.keys()] : [])]);
       for (const qid of allQids) {
         const entry = findPmtEntry(qid);
         if (!entry) continue;
-        const question = pmtVariables.find(q => Number(q.id) === Number(qid));
-        if (!question || !Array.isArray(question.children) || !question.children.length) continue;
-        const fakeVInst = { items: question.children, itemValue: 'id', returnObject: false };
-        const choice = resolveChoice(fakeVInst, qid, derivedPmt.get(qid), pmtOverrides, pulledPmt ? pulledPmt.get(qid) : undefined);
+        const question = pmtVariables ? pmtVariables.find(q => Number(q.id) === Number(qid)) : null;
+        const fakeVInst = { items: (question && question.children) || [], itemValue: 'id', returnObject: false };
+        let choice = resolveChoice(fakeVInst, qid, derivedPmt.get(qid), pmtOverrides, pulledPmt ? pulledPmt.get(qid) : undefined);
+        if (!choice) {
+          // Numeric override/derivation needs no option list.
+          const raw = (pmtOverrides[qid] ?? pmtOverrides[String(qid)]) ?? derivedPmt.get(qid);
+          const ids = (Array.isArray(raw) ? raw : [raw]).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+          if (ids.length) choice = { ids };
+        }
         if (!choice) continue;
-        const isMulti = Number(question.field_type) === 2;
+        const isMulti = question ? Number(question.field_type) === 2 : Array.isArray(choice.ids) && choice.ids.length > 1;
         if (isMulti) {
           // Multi-answer: COMPLETE a partial entry — add the missing
           // wanted ids, never remove existing ones. A draft load or a
@@ -3114,7 +3193,9 @@
           // A corrected head education (v25) re-derives Q14 even when
           // it is already filled — the band must follow the new
           // education. Every other question stays empty-only here.
-          if (!isEmptyModelVal(entry.sub_variables) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
+          const panelOverride = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
+          const overrideWins = qid === 500 && Number(panelOverride) > 0;
+          if (!isEmptyModelVal(entry.sub_variables) && !overrideWins && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
           setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
         }
       }
@@ -3315,7 +3396,7 @@
   // section used to need a second click. Re-run the dynamic sync
   // (onlyEmpty: never overwrites a filled/user value) until every
   // derivable id has been seen and filled, or 30s pass.
-  function watchDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, forcePmt) {
+  function watchDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, forcePmt, boundDraft) {
     const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41];
     const wantProg = [75, 142, 96, 139, 140, 141];
     if (Number(counts.femaleCount) > 0) wantProg.push(77); // field 77 has no 0 option
@@ -3326,6 +3407,9 @@
     const timer = registerWatchTimer(setInterval(async () => {
       if (inFlight) return;
       try {
+        const idState = draftIdentityState(boundDraft, getVueNodes().allVms);
+        if (idState === 'mismatch') { clearInterval(timer); activeWatchTimers.delete(timer); return; }
+        if (idState === 'unknown') return;
         // (v64) Halnagad load()/save rebuilds applicationAllowanceValues
         // from the beneficiary, wiping program picks minutes after a
         // verified fill. Watch up to 10 min; once verified, each tick
@@ -3341,10 +3425,10 @@
             const e = pv0.find(x => x && allowanceFieldId(x) === Number(id));
             return !e || !isEmptyModelVal(e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
           });
-          const pmtOk = !pa0 || wantPmt.every(id => {
+          const pmtOk = (!pa0 || wantPmt.every(id => {
             const e = findPmtEntryIn(pa0, id);
             return !e || !isEmptyModelVal(e.sub_variables);
-          });
+          })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs);
           if (progOk && pmtOk) return;
           verifiedTicks = 0; // wiped by a rebuild — fall through to re-sync
         }
@@ -3364,7 +3448,7 @@
         const pmtVerified = wantPmt.every(id => {
           const e = findPmtEntryIn(pmtArray, id);
           return e && !isEmptyModelVal(e.sub_variables);
-        });
+        }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs);
         let progVerified;
         if (Array.isArray(progVals) && progVals.length) {
           progVerified = wantProg.every(id => {
@@ -3413,7 +3497,7 @@
   // re-drove the whole form). Re-run the empty-only option sync
   // until nothing changes any more, up to ~30s. Empty-only, so
   // hand corrections are never touched.
-  function watchOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, force) {
+  function watchOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, force, boundDraft) {
     let inFlight = false;
     let stableTicks = 0;
     let seenData = false;
@@ -3422,8 +3506,11 @@
       if (inFlight) return;
       try {
         if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
-        inFlight = true;
         const fresh = getVueNodes();
+        const idState = draftIdentityState(boundDraft, fresh.allVms);
+        if (idState === 'mismatch') { clearInterval(timer); activeWatchTimers.delete(timer); return; }
+        if (idState === 'unknown') return;
+        inFlight = true;
         const vh = fresh.vmHead || vmHead;
         const vm = fresh.vmMembers || vmMembers;
         const ht = getHeadTargetObj(vh) || headTarget;
@@ -3487,6 +3574,7 @@
       const rowId = String(row.verification_number || row.nid || row.brn_id || '').replace(/\s+/g, '');
       if (wantId && !rowId) return true;
       if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)) return true;
+      if (Number(m.estimate_annual_income) > 0 && !(Number(row.estimate_annual_income) > 0)) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
       }
@@ -3514,9 +3602,153 @@
       return k && !vm[k[0]] && !vm[k[1]];
     });
   }
-  async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force) {
-    const done = { members: false, cash: false, photos: false, head: false };
+
+  // (v67) Halnagad address upper section (যোগাযোগ/ঠিকানা): ward +
+  // village + post code empty after Auto-Fill. Bundle keys
+  // (addressForm, Nn list): ward_id_city/union/pouro/dist +
+  // permanent_ward_id_*, post_code/permanent_post_code,
+  // address/permanent_address (village text). The smart-defaults
+  // pass wrote village/ward_no/post_code to the head model + DOM
+  // labels only — keys the update address tab does not read, and
+  // the tab may not even be rendered at Auto-Fill time — and
+  // load() then rebuilds addressForm from the server, wiping
+  // whatever landed. Re-apply empty-only into addressForm.
+  function halnagadAddressWants(payload, defs) {
+    const head = (payload && payload.head) || {};
+    const d = defs || {};
+    const village = String(d.village || head.address_text || '').trim();
+    const post = toEnDigits(String(d.post_code || head.address_post_code || '')).replace(/\D+/g, '');
+    return {
+      village,
+      permVillage: String(head.permanent_address_text || '').trim() || village,
+      post,
+      permPost: toEnDigits(String(head.permanent_address_post_code || '')).replace(/\D+/g, '') || post,
+      wardNo: toEnDigits(String(d.ward_no || '')).replace(/\D+/g, ''),
+      wardId: Number(head.address_ward_id) > 0 ? Number(head.address_ward_id) : null,
+      wardKey: head.address_ward_key || '',
+      permWardId: Number(head.permanent_address_ward_id) > 0 ? Number(head.permanent_address_ward_id) : null,
+      permWardKey: head.permanent_address_ward_key || ''
+    };
+  }
+  const HALNAGAD_WARD_LISTS = [
+    ['wards_upazila_union', 'ward_id_union'],
+    ['wards_upazila_pouro', 'ward_id_pouro'],
+    ['wards_city', 'ward_id_city'],
+    ['wards_dist', 'ward_id_dist']
+  ];
+  function halnagadResolveWard(owner, prefix, wardNo) {
+    const no = String(parseInt(wardNo, 10) || '');
+    if (!owner || !no) return null;
+    for (const [listKey, fieldKey] of HALNAGAD_WARD_LISTS) {
+      const list = owner[prefix + listKey];
+      if (!Array.isArray(list) || !list.length) continue;
+      const hit = list.find((it) => {
+        if (!it || typeof it !== 'object') return false;
+        const name = toEnDigits(`${it.name_bn || ''} ${it.name_en || ''} ${it.text || ''} ${it.label || ''}`);
+        return new RegExp(`(^|\\D)0?${no}(\\D|$)`).test(name);
+      });
+      if (hit && hit.id !== undefined && hit.id !== null && String(hit.id).trim() !== '') {
+        return { key: prefix + fieldKey, id: hit.id };
+      }
+    }
+    return null;
+  }
+  function halnagadAddressOwner(vm, allVms) {
+    if (vm && vm.addressForm) return vm;
+    return (allVms || []).find((v) => v && v.addressForm) || null;
+  }
+  function halnagadAddressWiped(vm, allVms, payload, defs) {
+    const owner = halnagadAddressOwner(vm, allVms);
+    if (!owner) return false;
+    const af = owner.addressForm;
+    const w = halnagadAddressWants(payload, defs);
+    if (w.village && isEmptyModelVal(af.address)) return true;
+    if (w.permVillage && isEmptyModelVal(af.permanent_address)) return true;
+    if (w.post && isEmptyModelVal(af.post_code)) return true;
+    if (w.permPost && isEmptyModelVal(af.permanent_post_code)) return true;
+    const wardEmpty = (prefix) => HALNAGAD_WARD_LISTS.every(([, k]) => isEmptyModelVal(af[prefix + k]));
+    if (wardEmpty('') && (w.wardId || halnagadResolveWard(owner, '', w.wardNo))) return true;
+    if (wardEmpty('permanent_') && (w.permWardId || w.wardId || halnagadResolveWard(owner, 'permanent_', w.wardNo))) return true;
+    return false;
+  }
+  function halnagadApplyAddress(vm, allVms, payload, defs, permanentOnly) {
+    const owner = halnagadAddressOwner(vm, allVms);
+    if (!owner) return false;
+    const af = owner.addressForm;
+    const w = halnagadAddressWants(payload, defs);
+    let done = false;
+    const put = (k, v) => {
+      if (v === undefined || v === null || String(v).trim() === '') return;
+      if (k in af && isEmptyModelVal(af[k])) { setReactive(owner, af, k, v); done = true; }
+    };
+    if (!permanentOnly) put('address', w.village);
+    put('permanent_address', w.permVillage);
+    if (!permanentOnly) put('post_code', w.post);
+    put('permanent_post_code', w.permPost);
+    const wardSide = (prefix, id, key) => {
+      if (permanentOnly && !prefix) return;
+      const anyFilled = HALNAGAD_WARD_LISTS.some(([, k]) => !isEmptyModelVal(af[prefix + k]));
+      if (anyFilled) return;
+      if (id && key) { put(prefix + key, id); return; }
+      const resolved = halnagadResolveWard(owner, prefix, w.wardNo);
+      if (resolved) put(resolved.key, resolved.id);
+    };
+    wardSide('', w.wardId, w.wardKey);
+    wardSide('permanent_', w.permWardId || w.wardId, w.permWardKey || w.wardKey);
+    return done;
+  }
+
+  // (v67) PMT mismatch on Halnagad update: assets Q47 left with
+  // only mobile (435) — fan/bed/tubewell presets missing — and
+  // rooms Q500 showing site ১ while panel picked ৩. load() rebuild
+  // restores server answers; non-empty counted as done. Panel
+  // value wins: Q47 merges the full wanted set, Q500 override
+  // overwrites the server default.
+  function halnagadPmtWants(defs) {
+    const ov = (defs && defs.pmt) || {};
+    const assetsRaw = ov[47] ?? ov['47'];
+    const assets = (Array.isArray(assetsRaw) ? assetsRaw : [559, 563, 435, 591])
+      .map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    const roomsRaw = ov[500] ?? ov['500'];
+    const rooms = Number(roomsRaw) > 0 ? Number(roomsRaw) : null;
+    return { assets, rooms };
+  }
+  function halnagadPmtWiped(vm, allVms, defs) {
+    const { pmtArray } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
+    if (!pmtArray) return false;
+    const w = halnagadPmtWants(defs);
+    const e47 = findPmtEntryIn(pmtArray, 47);
+    if (e47 && w.assets.length) {
+      const got = (Array.isArray(e47.sub_variables) ? e47.sub_variables : [e47.sub_variables]).map(Number);
+      if (!w.assets.every((id) => got.includes(id))) return true;
+    }
+    const e500 = findPmtEntryIn(pmtArray, 500);
+    if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
+    return false;
+  }
+  function halnagadApplyPmt(vm, allVms, defs) {
+    const { pmtArray, pmtOwnerVm } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
+    if (!pmtArray) return false;
+    const w = halnagadPmtWants(defs);
+    let done = false;
+    const e47 = findPmtEntryIn(pmtArray, 47);
+    if (e47 && w.assets.length) {
+      const existing = (Array.isArray(e47.sub_variables) ? e47.sub_variables : []).map(Number).filter(Number.isFinite);
+      const merged = [...new Set([...existing, ...w.assets])];
+      if (merged.length !== existing.length) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', merged); done = true; }
+    }
+    const e500 = findPmtEntryIn(pmtArray, 500);
+    if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) {
+      setReactive(pmtOwnerVm || vm, e500, 'sub_variables', w.rooms); done = true;
+    }
+    return done;
+  }
+  async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force, boundDraft) {
+    const done = { members: false, cash: false, photos: false, head: false, address: false };
     if (!isHalnagadUpdateVm(vm)) return done;
+    // (v68) Never write into a different draft/person than the one
+    // Auto-Fill was pressed on.
+    if (draftIdentityState(boundDraft, allVms) !== 'match') return done;
     const head = (payload && payload.head) || null;
     // Head form (personal_info tab model): empty-only.
     if (head && vm.form) {
@@ -3573,14 +3805,21 @@
         put('is_ssnp_covered', m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && m.is_ssnp_covered !== '' ? Number(m.is_ssnp_covered) : 0);
         put('is_dss_training_or_financial_benefit', m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null && m.is_dss_training_or_financial_benefit !== '' ? Number(m.is_dss_training_or_financial_benefit) : 0);
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
-        if (m.estimate_annual_income !== undefined && m.estimate_annual_income !== null && String(m.estimate_annual_income).trim() !== '') {
-          put('estimate_annual_income', Number(m.estimate_annual_income));
+        // Income: site 0 is a wipe/default, not a hand edit — panel
+        // value wins over 0 (empty-only otherwise).
+        if (Number(m.estimate_annual_income) > 0 && !(Number(row.estimate_annual_income) > 0)) {
+          setReactive(vm, row, 'estimate_annual_income', Number(m.estimate_annual_income));
+          done.members = true;
         }
       });
       try {
         await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force);
       } catch (_) {}
     }
+    // Navigation during the await above: stop before further writes.
+    if (draftIdentityState(boundDraft, allVms) !== 'match') return done;
+    try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
+    try { done.pmt = halnagadApplyPmt(vm, allVms, defs); } catch (_) {}
     if (halnagadCashWiped(vm, payload)) {
       try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
     }
@@ -3592,7 +3831,7 @@
     }
     return done;
   }
-  function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
+  function watchHalnagadUpdate(payload, targetMemberList, defs, force, boundDraft) {
     let inFlight = false;
     const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(async () => {
@@ -3600,15 +3839,29 @@
       if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
       try {
         const fresh = getVueNodes();
+        const idState = draftIdentityState(boundDraft, fresh.allVms);
+        if (idState === 'mismatch') { clearInterval(timer); activeWatchTimers.delete(timer); return; }
+        if (idState === 'unknown') return;
         const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
           || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
           || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
         if (!vm || vm.loading) return;
-        if (!halnagadMemberWiped(vm, targetMemberList)
+        const headWiped = (() => {
+          const h = (payload && payload.head) || {};
+          const pairs = [['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
+            ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
+            ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
+          return pairs.some(([k, v]) => v !== undefined && v !== null && String(v).trim() !== ''
+            && vm.form && k in vm.form && isEmptyModelVal(vm.form[k]));
+        })();
+        if (!headWiped
+          && !halnagadMemberWiped(vm, targetMemberList)
           && !halnagadCashWiped(vm, payload)
-          && !halnagadPhotosWiped(vm, payload)) return;
+          && !halnagadPhotosWiped(vm, payload)
+          && !halnagadAddressWiped(vm, fresh.allVms, payload, defs)
+          && !halnagadPmtWiped(vm, fresh.allVms, defs)) return;
         inFlight = true;
-        await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
+        await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force, boundDraft);
       } catch (_) {
       } finally {
         inFlight = false;
@@ -3897,6 +4150,8 @@
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
+    // (v68) Bind this run's watchers to this draft/person.
+    const boundDraftAtStart = captureDraftIdentity(allVms);
     window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
@@ -4609,19 +4864,31 @@
         optionUnfilled.push('option sync error: ' + e.message);
       }
 
-      // Keep the single branch selected even if the site nulls it a
-      // few seconds later (enumerator-bank re-apply). Fire-and-forget.
-      try { watchSingleBranch(); } catch (_) {}
-      // Keep the PMT/program sections filled even if their data
-      // arrives or rebuilds after autofill. Fire-and-forget.
+      // (v68) Draft changed during the fill passes: start no
+      // watchers, so nothing re-applies into the new draft. Enrich
+      // the bound identity with the beneficiary loaded by now.
+      const boundDraftNow = captureDraftIdentity(allVms);
+      const boundDraft = {
+        route: boundDraftAtStart.route,
+        tokenHash: boundDraftAtStart.tokenHash || boundDraftNow.tokenHash,
+        personHash: boundDraftAtStart.personHash || boundDraftNow.personHash
+      };
+      const draftChangedDuringFill = draftIdentityState(boundDraftAtStart, allVms) === 'mismatch';
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
-      try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
-      // Keep the member/head dropdowns filled even if their lookup
-      // lists arrive after the option passes. Fire-and-forget.
-      try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
-      // (v66) Halnagad update: Next/Save reloads from the server and
-      // wipes unsaved tabs — re-apply empty-only after each reload.
-      try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets); } catch (_) {}
+      if (!draftChangedDuringFill) {
+        // Keep the single branch selected even if the site nulls it a
+        // few seconds later (enumerator-bank re-apply). Fire-and-forget.
+        try { watchSingleBranch(boundDraft); } catch (_) {}
+        // Keep the PMT/program sections filled even if their data
+        // arrives or rebuilds after autofill. Fire-and-forget.
+        try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt, boundDraft); } catch (_) {}
+        // Keep the member/head dropdowns filled even if their lookup
+        // lists arrive after the option passes. Fire-and-forget.
+        try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets, boundDraft); } catch (_) {}
+        // (v66) Halnagad update: Next/Save reloads from the server and
+        // wipes unsaved tabs — re-apply empty-only after each reload.
+        try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, boundDraft); } catch (_) {}
+      }
 
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.

@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.141-live';
+const CURRENT_VERSION_TAG = 'v4.9.143-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -2512,6 +2512,7 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.nidNameAi) && typeof nidNameAi !== 'undefined') {
         try { nidNameAi.clear(); for (const [k, v] of s.nidNameAi) if (k) nidNameAi.set(String(k), v); } catch (_) {}
       }
+      // (v4.9.143) Restore never auto-pushes; Auto-Fill is manual.
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true);
         renderExtractedCards(state.lastExtracted);
