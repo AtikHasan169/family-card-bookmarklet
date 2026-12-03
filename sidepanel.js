@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.134-live';
+const CURRENT_VERSION_TAG = 'v4.9.135-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -255,38 +255,17 @@ const GENDER_ID_MAP = { Male: 1, Female: 2, Other: 3 };
 const RELIGION_ID_MAP = { Islam: 1, Hinduism: 2, Buddhism: 3, Christianity: 4, Other: 5 };
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// (v39) The v38 sections (General / Nominee / Bank / Address /
-// Permanent Address / Socio-Economic) are PULLED website data —
-// a hand-typed New Form has none of it, so showing them there is
-// just a wall of empty rows. A section only renders when the record
-// actually carries pulled data: any one of these keys set (a count
-// of 0 counts — String(0) is '0', not empty — so a pulled draft
-// whose counts are all 0 still shows its sections, while a New
-// Form head, which never has these keys, shows only the core card).
-// (v4.9.119) The abroad counts (program_abroad_*) are NOT in this
-// list on purpose: they are panel data too, not pull-only evidence
-// — blankFormData stamps them 0 on every fresh form (v4.9.118, the
-// Q29 No default), and the user hand-picks them under Q29 Yes. In
-// v4.9.118 they were listed here, so every New Form / AI record
-// tripped the gate and the whole pulled-sections wall rendered
-// empty. A real pull always carries other keys on this list
-// (address, program_male/female/hijra, bank), so no pulled draft
-// loses its sections by their absence here.
-const PULLED_SECTION_KEYS = [
-  'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'mobile_operator', 'disability_id', 'house_size', 'no_of_room_name',
-  'nominee_bn', 'nominee_en', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality',
-  'account_type', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_name', 'account_owner', 'account_number', 'mfs_number',
-  'address_location_type_id', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_ward_name', 'address_post_code', 'address_text',
-  'permanent_address_location_type_id', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_ward_name', 'permanent_address_post_code', 'permanent_address_text',
-  'program_male', 'program_female', 'program_hijra'
-];
-function hasPulledSections(targetObj) {
-  if (!targetObj || typeof targetObj !== 'object') return false;
-  return PULLED_SECTION_KEYS.some((k) => {
-    const v = targetObj[k];
-    return v !== undefined && v !== null && String(v).trim() !== '';
-  });
-}
+// (v4.9.135) The v38 sections (Bank / Address / Permanent Address /
+// Socio-Economic / General / Nominee) NEVER render — New Form, AI,
+// Pull, Import, or refresh/session restore (user 2026-12-03: "even if
+// pull they shouldn't come they need to be hidden"). The old v39 gate
+// showed them whenever the record carried any one pulled key, so a
+// rooms pick saved in the session (no_of_room_name) brought the whole
+// blank wall up on webpage refresh. Render-only: the field
+// definitions and data keys stay, so normalizeOutput carry, session
+// save, Raw JSON/export and the injector payload are unchanged. The
+// one exception is mfs_number (unsectioned in HOUSEHOLD_FIELDS): the
+// hand-entry payout number, always visible beside the MFS provider.
 
 // --- PMT leftover picks (v4.9.69) ---
 // The PMT questions Auto-Fill + presets leave behind, now picked on
@@ -828,9 +807,11 @@ const HEAD_FIELDS = [
 // renders in its own card AFTER every person, so the household is
 // verified person by person first and the other info after. Order is
 // the user's: phone + MFS first, then home-made-of, then the rest of
-// the PMT picks + score, then Bank, Address, Permanent Address,
-// Socio-Economic, General, Nominee, and the pulled program/PMT detail
-// (the collapsible, rendered by buildEditableCard for this card).
+// the PMT picks + score, and the pulled program/PMT detail (the
+// collapsible, rendered by buildEditableCard for this card). The
+// sectioned Bank / Address / Permanent Address / Socio-Economic /
+// General / Nominee fields below never render (v4.9.135) — their data
+// still rides the record for Auto-Fill and export.
 const HOUSEHOLD_FIELDS = [
   // Phone + MFS (v4.9.49, v4.9.50): the head's mobile number fills the
   // form's ONE mobile field, data.mobile (the form never asks for a
@@ -840,7 +821,7 @@ const HOUSEHOLD_FIELDS = [
   // first, as the user asked.
   { key: 'mobile_number', label: 'Mobile (মোবাইল)' },
   { key: 'mfs_provider_id', label: 'MFS (মোবাইল ব্যাংকিং)', type: 'mfs_select' },
-  { key: 'mfs_number', label: 'MFS Number', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
+  { key: 'mfs_number', label: 'MFS Number' }, // (v4.9.135) unsectioned: always visible beside the MFS provider
   // PMT leftover picks (v4.9.69): the questions Auto-Fill + presets
   // leave behind. Unsectioned so they always show (also on a New
   // Form). Labels are the site's own question text, word for word
@@ -864,12 +845,11 @@ const HOUSEHOLD_FIELDS = [
   { key: 'program_abroad_hijra', label: 'বিদেশে বসবাসরত পরিবারের হিজড়া সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
   { key: 'pmt_assets', label: 'খানার মালিকানাধীন নিম্নের পরিসম্পদ গুলোর কোনটি আছে ? (একাধিক উত্তর হতে পারে)', type: 'pmt_assets_multi' },
   { key: 'pmt_score_total', label: 'PMT স্কোর', type: 'pmt_score' },
-  // (v38) All-tabs pull: the rest of the form, organised in sections
-  // matching the site's tabs. Text fields are editable and fill back
-  // (empty-only); 'info' fields show the name the pull resolved from
-  // the site's own lists (the panel has no such list to offer a
-  // dropdown from, so the name is shown, not edited — the id rides
-  // on the record for Auto-Fill).
+  // (v38, hidden v4.9.135) All-tabs pull: the rest of the form,
+  // organised in sections matching the site's tabs. These sectioned
+  // fields never render any more; the definitions and keys stay so
+  // pulled values keep riding the record into Auto-Fill (empty-only
+  // fill-back) and export.
   { key: 'account_type', label: 'Account Type', type: 'account_type_select', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'bank_name', label: 'Bank', type: 'info', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'branch_name', label: 'Branch', type: 'info', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
@@ -10491,8 +10471,9 @@ function renderExtractedCards(data) {
   // and the member form always show.
 
   // (v4.9.78) opts: { household: true } renders a Step 2 household
-  // card (the head record's non-personal fields — mobile, MFS, PMT,
-  // Bank, Address, Socio-Economic, General, Nominee) with a static
+  // card (the head record's non-personal fields — mobile, MFS, PMT;
+  // the sectioned Bank/Address/etc. fields never render, v4.9.135)
+  // with a static
   // title and the pulled program/PMT detail; { title, tag } set that
   // static header. A household card is tagged data-household, NOT
   // data-head, so the head-card lookups still find the person card.
@@ -10632,32 +10613,14 @@ function renderExtractedCards(data) {
     const body = document.createElement('div');
     body.className = 'record-rows';
 
-    // (v38) Section headers: a field with f.section starts a new
-    // section when the section changes. The header is only inserted
-    // when the first field of that section actually renders, so a
-    // section whose fields are all hidden (e.g. no nominee) never
-    // shows an empty header.
-    let lastSection = null;
-    let pendingSection = null;
     fields.forEach((f) => {
-      // (v39) A sectioned field only renders when the record carries
-      // pulled website data — a hand-typed New Form has none, so its
-      // household card stays the always-shown fields only (mobile,
-      // MFS, PMT picks, score). Typing a value into a section field
-      // by hand brings that section up, since the record then has
-      // the data.
-      if (f.section && !hasPulledSections(targetObj)) return;
+      // (v4.9.135) A sectioned field (Bank / Address / Permanent
+      // Address / Socio-Economic / General / Nominee) never renders —
+      // not on a New Form, AI record, Pull, Import, or refresh
+      // restore. The data still rides the record for Auto-Fill and
+      // export; only the display is hidden.
+      if (f.section) return;
       if (f.hideWhenEmpty && (targetObj[f.key] === undefined || targetObj[f.key] === null || String(targetObj[f.key]).trim() === '')) return;
-      if (f.section && f.section !== lastSection) pendingSection = f.section;
-      if (pendingSection) {
-        const sec = document.createElement('div');
-        sec.className = 'record-section';
-        sec.style.cssText = 'font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; padding:10px 2px 2px; border-top:1px solid var(--border); margin-top:6px;';
-        sec.textContent = pendingSection;
-        body.appendChild(sec);
-        lastSection = pendingSection;
-        pendingSection = null;
-      }
       const r = document.createElement('div');
       r.className = 'record-row';
       r.style.gridTemplateColumns = '105px 1fr auto';
@@ -10832,13 +10795,13 @@ function renderExtractedCards(data) {
   // Household / other info (v4.9.78): Step 2 — everything that is
   // NOT one person's personal info, on the head record, in the user's
   // order (mobile + MFS first, then home-made-of, then the rest of
-  // the PMT picks + score, then Bank, Address, Permanent Address,
-  // Socio-Economic, General, Nominee, and the pulled program/PMT
-  // detail). It IS the head record, so its fields still record head
+  // the PMT picks + score, and the pulled program/PMT detail; the
+  // sectioned fields never render, v4.9.135). It IS the head record,
+  // so its fields still record head
   // corrections, and the payload is unchanged.
   // (v4.9.83) Gated: hidden while the form is still blank.
   const gateOpen = formCardsGateOpen(data);
-  if (data.head && gateOpen) container.appendChild(buildEditableCard(data.head, HOUSEHOLD_FIELDS, false, 0, { household: true, title: 'Household & Other Info (পরিবার ও অন্যান্য তথ্য)', tag: 'Mobile • MFS • PMT • Bank • Address', showProgramDetail: true }));
+  if (data.head && gateOpen) container.appendChild(buildEditableCard(data.head, HOUSEHOLD_FIELDS, false, 0, { household: true, title: 'Household & Other Info (পরিবার ও অন্যান্য তথ্য)', tag: 'Mobile • MFS • PMT', showProgramDetail: true }));
 
   // Cash usage — the 2500 Tk distribution (v4.9.37).
   // (v4.9.83) Gated: hidden while the form is still blank.
