@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.152-live';
+const CURRENT_VERSION_TAG = 'v4.9.153-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -3060,6 +3060,19 @@ function parseNidDob(rawDob) {
   if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yyyy < 1900 || yyyy > 2099) return null;
   return { day: dd, month: mm, year: yyyy };
 }
+// (v4.9.153) Stored verdicts carry the dob they were checked with
+// (YYYY-MM-DD): verdict maps are keyed by ID only, so without this
+// a changed birth date + Check tap repainted the old verdict and
+// never re-checked. Legacy verdicts without dob keep repainting.
+function normalizeVerdictDob(dob) {
+  const p = (dob && typeof dob === 'object') ? dob : parseNidDob(dob);
+  if (!p || !p.day || !p.month || !p.year) return '';
+  return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
+}
+function storedVerdictMatchesDob(stored, dob) {
+  if (!stored || !stored.dob) return true;
+  return normalizeVerdictDob(stored.dob) === normalizeVerdictDob(dob);
+}
 function classifyNidCheckResult(input) {
   const inp = input || {};
   if (inp.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
@@ -3299,7 +3312,7 @@ function nidVerdictText(verdict, reason) {
   if (verdict === 'mismatch') return '✗ NID/DOB mismatch';
   return '⚠ Couldn\'t verify — ' + (reason || 'try again');
 }
-function setNidVerdict(cardEl, nid, verdict, reason) {
+function setNidVerdict(cardEl, nid, verdict, reason, dob) {
   const key = String(nid || '').replace(/\s+/g, '');
   // (v4.9.131) A name note/pickers only belong to a correct NID+DOB:
   // checking / mismatch / unverifiable clears stale NID name state
@@ -3309,7 +3322,8 @@ function setNidVerdict(cardEl, nid, verdict, reason) {
     if (typeof clearIdentityNamePickers === 'function') clearIdentityNamePickers('nid', cardEl, key);
   }
   if (verdict !== 'checking' && key) {
-    nidCheckVerdicts.set(key, { verdict, reason: reason || '' });
+    const prevNid = nidCheckVerdicts.get(key);
+    nidCheckVerdicts.set(key, { verdict, reason: reason || '', dob: normalizeVerdictDob(dob) || (prevNid && prevNid.dob) || '' });
     // (v4.9.103) A final verdict is saved into the session at once, so
     // a close + reopen restores it instead of showing a blank card.
     // typeof-guard: this block also runs standalone in tests, where
@@ -3555,7 +3569,7 @@ async function checkSingleNid(record, cardEl, opts) {
   // them) fresh-checks once on a MANUAL tap so Check can fill/match
   // names; batch/auto paths never network-check it.
   const storedNid = nidCheckVerdicts.get(nid);
-  if (storedNid && (storedNid.verdict === 'correct' || storedNid.verdict === 'mismatch' || storedNid.verdict === 'not_found')) {
+  if (storedNid && storedVerdictMatchesDob(storedNid, dob) && (storedNid.verdict === 'correct' || storedNid.verdict === 'mismatch' || storedNid.verdict === 'not_found')) {
     if (storedNid.verdict !== 'correct') {
       setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
       return { verdict: storedNid.verdict, reason: storedNid.reason };
@@ -3585,7 +3599,7 @@ async function checkSingleNid(record, cardEl, opts) {
   const existing = nidCheckInFlight.get(nid);
   if (existing) {
     const joined = await existing;
-    setNidVerdict(cardEl, nid, joined.verdict, joined.reason);
+    setNidVerdict(cardEl, nid, joined.verdict, joined.reason, dob);
     return applyOut(joined);
   }
   const task = nidCheckQueue.then(async () => {
@@ -3595,7 +3609,7 @@ async function checkSingleNid(record, cardEl, opts) {
     // manual stored-correct-without-names case above, which exists
     // precisely to fetch the names once.
     const queuedStored = nidCheckVerdicts.get(nid);
-    if (queuedStored && (queuedStored.verdict === 'correct' || queuedStored.verdict === 'mismatch' || queuedStored.verdict === 'not_found')) {
+    if (queuedStored && storedVerdictMatchesDob(queuedStored, dob) && (queuedStored.verdict === 'correct' || queuedStored.verdict === 'mismatch' || queuedStored.verdict === 'not_found')) {
       if (queuedStored.verdict !== 'correct') return { verdict: queuedStored.verdict, reason: queuedStored.reason };
       const queuedPortal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
       const queuedHasNames = !!queuedPortal && ['name_english', 'father_bangla', 'mother_bangla'].some((f) => String(queuedPortal[f] || '').trim());
@@ -3615,7 +3629,7 @@ async function checkSingleNid(record, cardEl, opts) {
   nidCheckQueue = task.catch(() => {});
   try {
     const out = await task;
-    setNidVerdict(cardEl, nid, out.verdict, out.reason);
+    setNidVerdict(cardEl, nid, out.verdict, out.reason, dob);
     const applied = applyOut(out);
     // (v4.9.151) e-Passport PASSED: fetch the own Bangla name from
     // bhata (captcha box on the card). Mid-stream storeOnly skips —
@@ -3664,12 +3678,12 @@ async function runNidBatchCheck(data, findCard) {
     // running — it lands its verdict in the map when it settles,
     // and the settle repaint puts it on the card; a second check
     // here would duplicate the same member.
-    if (nidCheckVerdicts.has(nid) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) {
+    if ((nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) {
       // (v4.9.131) Stored-verdict skip repaints and fills/applies
       // stored portal names with no network, like the BRN skip.
       // In-flight members are untouched: their settle repaint owns
       // the card.
-      if (nidCheckVerdicts.has(nid)) {
+      if (nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) {
         const stored = nidCheckVerdicts.get(nid);
         const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
         if (stored) setNidVerdict(cardEl, nid, stored.verdict, stored.reason);
@@ -3870,7 +3884,7 @@ async function runBrnCaptchaFlow(cfg) {
     const g = await guessBrnCaptcha(start.sessionId);
     if (g.guess) {
       const out = await cfg.validate(start.sessionId, idValue, dob, g.guess);
-      setVerdict(cardEl, idValue, out.verdict, out.reason);
+      setVerdict(cardEl, idValue, out.verdict, out.reason, dob);
       if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
       return out;
     }
@@ -3955,7 +3969,7 @@ async function runBrnCaptchaFlow(cfg) {
       // Empty Submit: say so, but do NOT consume the session or
       // end the run — the user can still type and submit.
       state.submitted = false;
-      setVerdict(cardEl, idValue, 'unverifiable', 'captcha needed');
+      setVerdict(cardEl, idValue, 'unverifiable', 'captcha needed', dob);
       return { verdict: 'unverifiable', reason: 'captcha needed' };
     }
     setVerdict(cardEl, idValue, 'checking', '');
@@ -3965,7 +3979,7 @@ async function runBrnCaptchaFlow(cfg) {
     const toSend = solve(typed) || typed;
     const out = await cfg.validate(start.sessionId, idValue, dob, toSend);
     if (state.dead) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
-    setVerdict(cardEl, idValue, out.verdict, out.reason);
+    setVerdict(cardEl, idValue, out.verdict, out.reason, dob);
     if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
     finish(out);
     return out;
@@ -4101,10 +4115,11 @@ function brnVerdictText(verdict, reason) {
   if (verdict === 'not_found') return '✗ Not found';
   return '⚠ Couldn\'t verify — ' + (reason || 'try again');
 }
-function setBrnVerdict(cardEl, brn, verdict, reason) {
+function setBrnVerdict(cardEl, brn, verdict, reason, dob) {
   const key = String(brn || '').replace(/\s+/g, '');
   if (verdict !== 'checking' && key) {
-    brnCheckVerdicts.set(key, { verdict, reason: reason || '' });
+    const prevBrn = brnCheckVerdicts.get(key);
+    brnCheckVerdicts.set(key, { verdict, reason: reason || '', dob: normalizeVerdictDob(dob) || (prevBrn && prevBrn.dob) || '' });
     // (v4.9.103) Save a final verdict into the session at once (see
     // setNidVerdict).
     if (typeof saveSessionState === 'function') saveSessionState();
@@ -4675,7 +4690,7 @@ async function checkSingleBrn(record, cardEl, opts) {
   const storedBrn = brnCheckVerdicts.get(brn);
   const storedPortal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null;
   const storedPortalHasNames = !!storedPortal && ['name_bangla', 'name_english', 'father_bangla', 'mother_bangla'].some((f) => String(storedPortal[f] || '').trim());
-  const takeStoredBranch = storedBrn && (storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found' || (storedBrn.verdict === 'correct' && storedPortalHasNames));
+  const takeStoredBranch = storedBrn && storedVerdictMatchesDob(storedBrn, dob) && (storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found' || (storedBrn.verdict === 'correct' && storedPortalHasNames));
   if (takeStoredBranch) {
     setBrnVerdict(cardEl, brn, storedBrn.verdict, storedBrn.reason);
     if (storedBrn.verdict === 'correct') {
@@ -4689,7 +4704,7 @@ async function checkSingleBrn(record, cardEl, opts) {
   setBrnVerdict(cardEl, brn, 'checking', '');
   const start = await startBrnCheck(brn, dob);
   if (!start.ok) {
-    setBrnVerdict(cardEl, brn, 'unverifiable', start.reason);
+    setBrnVerdict(cardEl, brn, 'unverifiable', start.reason, dob);
     return { verdict: 'unverifiable', reason: start.reason };
   }
   // (v4.9.116) The BRN captcha shows the moment start returns, the
@@ -4742,7 +4757,7 @@ async function runBrnBatchCheck(data, findCard) {
     // v4.9.117).
     // (v4.9.125) Or a mid-stream check for this BRN is still
     // running — same rule as the NID batch above.
-    if (brnCheckVerdicts.has(brn) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn))) {
+    if ((brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn))) {
       // (v4.9.129) A skipped member keeps its stored verdict, but
       // its card may have no note + pickers — after a restore the
       // card rebuilds from the AI JSON, and সব যাচাই skips
@@ -4750,7 +4765,7 @@ async function runBrnBatchCheck(data, findCard) {
       // re-apply the stored portal spelling from stored data only,
       // no network call. In-flight members are untouched: their
       // settle repaint still owns the card.
-      if (brnCheckVerdicts.has(brn)) {
+      if (brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) {
         const stored = brnCheckVerdicts.get(brn);
         const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
         if (stored) setBrnVerdict(cardEl, brn, stored.verdict, stored.reason);
