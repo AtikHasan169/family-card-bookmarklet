@@ -14,7 +14,7 @@
   // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
   // not an applicationPmt entry — panel pick writes the scalar;
   // member doc type (BRN) wins over the empty-row NID default.
-  const FC_INJECT_VERSION = 'v73';
+  const FC_INJECT_VERSION = 'v74';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -6207,13 +6207,14 @@
     }
   });
 
-  // (v73) Bhata Bangla-name fetch: the panel shows bhata's captcha
-  // and this injector calls the site's own verify endpoints through
-  // the Vue $axios (same session/auth as the form). Head uses
-  // card-verification, members nominee-card-verification; name_bn
-  // arrives blank from the panel so bhata returns its own Bangla
-  // spelling in data.name. Failures report only which fields were
-  // rejected — the server message is never forwarded.
+  // (v74 test) Bhata Bangla-name fetch: the panel shows bhata's
+  // captcha and this injector calls the site's own verify endpoints
+  // through the Vue $axios (same session/auth as the form). Head
+  // uses card-verification, members nominee-card-verification.
+  // Blank name_bn was rejected live, so the field is OMITTED
+  // entirely. Test build: failures forward HTTP status + bhata
+  // message (truncated, long digit runs stripped) + rejected
+  // fields so the panel note shows what bhata answered.
   function bhataBanglaAxios() {
     const { vmHead, vmMembers, allVms } = getVueNodes();
     const candidates = [vmHead, vmMembers].concat(allVms || []);
@@ -6231,6 +6232,21 @@
     const bag = data && (data.data || data.errors);
     if (bag && typeof bag === 'object' && !Array.isArray(bag)) return Object.keys(bag);
     return [];
+  }
+  function bhataBanglaCleanMessage(raw) {
+    return String(raw || '')
+      .replace(/[0-9]{7,}/g, '…')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+  }
+  function bhataBanglaResponseInfo(res, err) {
+    const resp = err ? err.response : res;
+    const data = resp && resp.data;
+    return {
+      httpStatus: Number(resp && resp.status) || 0,
+      bhataMessage: bhataBanglaCleanMessage(data && (data.message || data.error)),
+    };
   }
   window.addEventListener('FC_PRO_BHATA_BANGLA_CAPTCHA', async (event) => {
     const requestId = event.detail && event.detail.requestId;
@@ -6267,7 +6283,6 @@
           captcha_token: p.captcha_token,
           captcha_value: p.captcha_value,
           name_en: p.name_en || '',
-          name_bn: '',
         }, { headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
       } else {
         res = await axios.post('/global/online-application/nominee-card-verification', {
@@ -6277,7 +6292,6 @@
           captcha_token: p.captcha_token,
           captcha_value: p.captcha_value,
           name_en: p.name_en || '',
-          name_bn: '',
         }, { headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
       }
       const data = res && res.data && res.data.data;
@@ -6285,16 +6299,18 @@
       if (name) {
         bhataBanglaReply({ requestId, success: true, name, nameEn: (data && data.nameEn) || '' });
       } else {
-        bhataBanglaReply({ requestId, success: false, errorKind: 'verify', failedFields: ['no_name'] });
+        bhataBanglaReply(Object.assign(
+          { requestId, success: false, errorKind: 'verify', failedFields: ['no_name'] },
+          bhataBanglaResponseInfo(res, null)));
       }
     } catch (err) {
       const fields = bhataBanglaFailedFields(err);
       const isCaptcha = fields.some((f) => String(f).toLowerCase().indexOf('captcha') >= 0);
-      bhataBanglaReply({
+      bhataBanglaReply(Object.assign({
         requestId, success: false,
         errorKind: isCaptcha ? 'captcha' : 'verify',
         failedFields: fields.length ? fields : ['verify'],
-      });
+      }, bhataBanglaResponseInfo(null, err)));
     }
   });
 })();

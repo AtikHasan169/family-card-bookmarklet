@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.151-live';
+const CURRENT_VERSION_TAG = 'v4.9.152-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -3342,15 +3342,16 @@ function findNidCardForRecord(record, isHead, idx) {
   return null;
 }
 
-// (v4.9.151) Own Bangla name from bhata itself: e-Passport returns
-// no holder Bangla name, but bhata's card-verification (head) /
-// nominee-card-verification (members) response carries data.name
-// (Bangla) + data.nameEn. The injector calls them through the site
-// Vue $axios; the panel only shows the bhata captcha box on the
-// card. name_bn is sent BLANK — a wrong typed spelling would
-// flag-fail with no name returned; blank asks bhata for its own
-// spelling. Any failure is only "couldn't verify Bangla name",
-// never a mismatch, and never blocks the e-Passport verdict.
+// (v4.9.152 test) Own Bangla name from bhata itself: e-Passport
+// returns no holder Bangla name, but bhata's card-verification
+// (head) / nominee-card-verification (members) response carries
+// data.name (Bangla) + data.nameEn. The injector calls them
+// through the site Vue $axios; the panel only shows the bhata
+// captcha box on the card. Blank name_bn was rejected live, so
+// the field is OMITTED entirely. Test build: the failure note
+// shows HTTP status + bhata message + rejected fields. Any
+// failure is only "couldn't verify Bangla name", never a
+// mismatch, and never blocks the e-Passport verdict.
 const bhataBanglaPending = new Map();
 let bhataBanglaSeq = 0;
 function handleBhataBanglaResponse(detail) {
@@ -3376,20 +3377,31 @@ function bhataBanglaRequest(action, payload) {
     }
   });
 }
-function setBhataBanglaNote(cardEl, text) {
+function setBhataBanglaNote(cardEl, text, ok) {
   if (!cardEl || !cardEl.querySelector) return;
   let note = cardEl.querySelector('[data-bhata-bangla-note="1"]');
   if (!text) { if (note) note.remove(); return; }
   if (!note) {
     note = document.createElement('div');
     note.dataset.bhataBanglaNote = '1';
-    note.style.cssText = 'font-size:12px; font-weight:600; color:#d97706; padding:4px 0;';
     cardEl.appendChild(note);
   }
+  note.style.cssText = 'font-size:12px; font-weight:600; padding:4px 0; color:' + (ok ? '#059669' : '#d97706') + ';';
   note.textContent = text;
+}
+function bhataBanglaFailureText(r, fields) {
+  const status = Number(r && r.httpStatus) || 0;
+  const message = String((r && r.bhataMessage) || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  let text = "⚠ Couldn't verify Bangla name";
+  if (status) text += ' — HTTP ' + status;
+  if (message) text += ': ' + message;
+  text += ' [bhata rejected: ' + fields + ']';
+  return text;
 }
 async function fetchBhataBanglaName(record, cardEl, nid, dob, isHead, portalEnglish) {
   if (!cardEl || !cardEl.querySelector) return null;
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  if (typeof window === 'undefined' || !window.parent || !window.parent.postMessage) return null;
   setBhataBanglaNote(cardEl, '');
   let box = cardEl.querySelector('[data-bhata-captcha-box="1"]');
   if (box) box.remove();
@@ -3465,24 +3477,25 @@ async function fetchBhataBanglaName(record, cardEl, nid, dob, isHead, portalEngl
       captcha_token: captchaToken,
       captcha_value: value,
       name_en: String(portalEnglish || record.name_en || '').trim(),
-      name_bn: '',
     });
     if (r && r.success && String(r.name || '').trim()) {
       box.remove();
-      setBhataBanglaNote(cardEl, '');
-      return String(r.name).replace(/\s+/g, ' ').trim();
+      const banglaName = String(r.name).replace(/\s+/g, ' ').trim();
+      setBhataBanglaNote(cardEl, '✓ Bangla name filled: ' + banglaName, true);
+      return banglaName;
     }
+    const fields = (r && Array.isArray(r.failedFields) && r.failedFields.length)
+      ? r.failedFields.join(', ') : 'no_name';
     if (r && r.errorKind === 'captcha') {
       input.value = '';
+      setBhataBanglaNote(cardEl, bhataBanglaFailureText(r, fields));
       if (await loadCaptcha()) continue;
       box.remove();
       setBhataBanglaNote(cardEl, "⚠ Couldn't verify Bangla name — captcha couldn't load");
       return null;
     }
     box.remove();
-    const fields = (r && Array.isArray(r.failedFields) && r.failedFields.length)
-      ? r.failedFields.join(', ') : 'no_name';
-    setBhataBanglaNote(cardEl, "⚠ Couldn't verify Bangla name — bhata rejected: " + fields);
+    setBhataBanglaNote(cardEl, bhataBanglaFailureText(r, fields));
     return null;
   }
 }
@@ -3490,7 +3503,8 @@ async function maybeFetchBhataBangla(record, cardEl, nid, dob, isHead, portal) {
   // Only when the portal data has no Bangla name yet; a stored one
   // repaints with zero network.
   if (!cardEl || (portal && String(portal.name_bangla || '').trim())) return portal;
-  const bangla = await fetchBhataBanglaName(record, cardEl, nid, dob, isHead, portal && portal.name_english);
+  let bangla = null;
+  try { bangla = await fetchBhataBanglaName(record, cardEl, nid, dob, isHead, portal && portal.name_english); } catch (_) { bangla = null; }
   if (!bangla) return portal;
   const merged = Object.assign({}, portal || {}, { name_bangla: bangla });
   if (typeof applyNidNameCheck === 'function') {
