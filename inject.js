@@ -14,7 +14,7 @@
   // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
   // not an applicationPmt entry — panel pick writes the scalar;
   // member doc type (BRN) wins over the empty-row NID default.
-  const FC_INJECT_VERSION = 'v74';
+  const FC_INJECT_VERSION = 'v75';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3126,10 +3126,17 @@
         const currentVal = entry ? entry.sub_variables : (c.vInst.internalValue ?? c.vInst.lazyValue);
         // Q500 rooms: panel pick wins over the site default (v71).
         const roomsPick = ident.id === 500 ? roomsOptionId(pmtOverrides[500] ?? pmtOverrides['500']) : null;
-        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick) continue;
+        // Home made of (v75): floor Q536 is ft=2 multi, wall Q30 /
+        // roof Q393 single — the panel combo pick is exactly one
+        // material each and REPLACES any existing selection (the
+        // old floor stayed selected beside the new one).
+        const homePick = [536, 30, 393].includes(ident.id)
+          && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== undefined
+          && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== null;
+        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, pulledPmt ? pulledPmt.get(ident.id) : undefined);
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
-        const ids = isMulti ? choice.ids : [choice.ids[0]];
+        const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
         if (entry) setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? ids : ids[0]);
         if (isMulti) {
           try {
@@ -3175,7 +3182,12 @@
         }
         if (!choice) continue;
         const isMulti = question ? Number(question.field_type) === 2 : Array.isArray(choice.ids) && choice.ids.length > 1;
-        if (isMulti) {
+        const homeOverride = [536, 30, 393].includes(qid) ? (pmtOverrides[qid] ?? pmtOverrides[String(qid)]) : undefined;
+        if (homeOverride !== undefined && homeOverride !== null) {
+          // Exactly one (v75): panel combo pick replaces the whole
+          // selection — never merge the old floor/wall/roof in.
+          setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? [choice.ids[0]] : choice.ids[0]);
+        } else if (isMulti) {
           // Multi-answer: COMPLETE a partial entry — add the missing
           // wanted ids, never remove existing ones. A draft load or a
           // rebuild can leave a single stale id behind; "non-empty"
@@ -3240,7 +3252,8 @@
       const src = ov !== undefined ? ov : derivedPmt.get(qid);
       if (src === undefined) return;
       const entry = findPmtEntry(qid);
-      const wantList = Array.isArray(src) ? src : [src];
+      const exactlyOne = [536, 30, 393].includes(qid) && ov !== undefined;
+      const wantList = (Array.isArray(src) ? src : [src]).slice(0, exactlyOne ? 1 : undefined);
       const wantIds = new Set(), wantLabels = [];
       wantList.forEach(v => {
         if (typeof v === 'number' || /^\d+$/.test(String(v).trim())) wantIds.add(Number(v));
@@ -3275,7 +3288,8 @@
       // Multi-answer completeness: "filled" means ALL wanted ids are
       // present, not merely non-empty — a single stale id (draft load,
       // rebuild) must be completed, not treated as done.
-      const alreadyFilled = entry && entryIds.length > 0 && [...wantedIds].every(id => entryIds.includes(id));
+      const alreadyFilled = entry && entryIds.length > 0 && [...wantedIds].every(id => entryIds.includes(id))
+        && (!exactlyOne || entryIds.length === wantedIds.size);
       if (!(onlyEmpty && alreadyFilled)) {
       const entryIdSet = new Set(entryIds);
       const chosen = [];
@@ -3308,9 +3322,24 @@
       // an unreadable value), and never keep a loosely-matched id the
       // exact grid match rejected (e.g. ঢালাই for a মাটি override).
       if (chosen.length && entry) {
-        const existing = Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number).filter(id => wantedIds.has(id)) : [];
-        const merged = [...new Set([...existing, ...chosen.map(Number)])];
+        const existing = exactlyOne ? [] : (Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number).filter(id => wantedIds.has(id)) : []);
+        const merged = [...new Set([...existing, ...chosen.map(Number)])].slice(0, exactlyOne ? 1 : undefined);
         setReactive(pmtOwnerVm, entry, 'sub_variables', merged);
+      }
+      // Exactly-one deselect (v75): an unwanted box still showing
+      // checked (old floor beside the new pick) is unchecked in the
+      // DOM without a click — the model above is authoritative and
+      // a click could toggle ids back through a stale binding.
+      if (exactlyOne) {
+        grid.querySelectorAll('.fc-pmt-multi-checkbox, .v-checkbox').forEach(box => {
+          const bvm = box.__vue__;
+          let bid = bvm ? Number(bvm.value ?? (bvm.$attrs && bvm.$attrs.value)) : NaN;
+          if (Number.isNaN(bid)) bid = labelToId.get(stripLabel(box.textContent));
+          if (bid === undefined || Number.isNaN(bid) || wantedIds.has(bid)) return;
+          const inp = box.querySelector('input[type="checkbox"]');
+          if (inp && inp.checked) inp.checked = false;
+          if (bvm && typeof bvm.$forceUpdate === 'function') { try { bvm.$forceUpdate(); } catch (_) {} }
+        });
       }
       }
       // Reconcile + verify on EVERY pass (even when the entry was
@@ -3336,6 +3365,11 @@
           }
           if (Number.isNaN(bid)) return;
           seenBoxIds.add(bid);
+          if (exactlyOne && !wantedIds.has(bid)) {
+            const inp0 = box.querySelector('input[type="checkbox"]');
+            if (inp0 && inp0.checked) inp0.checked = false;
+            return;
+          }
           if (!modelIds.has(bid)) return;
           const inp = box.querySelector('input[type="checkbox"]');
           const vmActive = !!(bvm && bvm.isActive);
@@ -6207,110 +6241,4 @@
     }
   });
 
-  // (v74 test) Bhata Bangla-name fetch: the panel shows bhata's
-  // captcha and this injector calls the site's own verify endpoints
-  // through the Vue $axios (same session/auth as the form). Head
-  // uses card-verification, members nominee-card-verification.
-  // Blank name_bn was rejected live, so the field is OMITTED
-  // entirely. Test build: failures forward HTTP status + bhata
-  // message (truncated, long digit runs stripped) + rejected
-  // fields so the panel note shows what bhata answered.
-  function bhataBanglaAxios() {
-    const { vmHead, vmMembers, allVms } = getVueNodes();
-    const candidates = [vmHead, vmMembers].concat(allVms || []);
-    for (const vm of candidates) {
-      if (vm && vm.$axios) return { axios: vm.$axios, vmHead };
-      if (vm && vm.$root && vm.$root.$axios) return { axios: vm.$root.$axios, vmHead };
-    }
-    return { axios: null, vmHead };
-  }
-  function bhataBanglaReply(detail) {
-    try { window.dispatchEvent(new CustomEvent('FC_PRO_BHATA_BANGLA_RESULT', { detail })); } catch (_) {}
-  }
-  function bhataBanglaFailedFields(err) {
-    const data = err && err.response && err.response.data;
-    const bag = data && (data.data || data.errors);
-    if (bag && typeof bag === 'object' && !Array.isArray(bag)) return Object.keys(bag);
-    return [];
-  }
-  function bhataBanglaCleanMessage(raw) {
-    return String(raw || '')
-      .replace(/[0-9]{7,}/g, '…')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 120);
-  }
-  function bhataBanglaResponseInfo(res, err) {
-    const resp = err ? err.response : res;
-    const data = resp && resp.data;
-    return {
-      httpStatus: Number(resp && resp.status) || 0,
-      bhataMessage: bhataBanglaCleanMessage(data && (data.message || data.error)),
-    };
-  }
-  window.addEventListener('FC_PRO_BHATA_BANGLA_CAPTCHA', async (event) => {
-    const requestId = event.detail && event.detail.requestId;
-    try {
-      const { axios } = bhataBanglaAxios();
-      if (!axios) { bhataBanglaReply({ requestId, success: false, errorKind: 'no_vue' }); return; }
-      const res = await axios.get('/captcha');
-      const d = (res && res.data) || {};
-      if (d.captcha_token) {
-        bhataBanglaReply({ requestId, success: true, captchaImage: d.captcha_image || '', captchaToken: d.captcha_token });
-      } else {
-        bhataBanglaReply({ requestId, success: false, errorKind: 'captcha_load' });
-      }
-    } catch (_) {
-      bhataBanglaReply({ requestId, success: false, errorKind: 'captcha_load' });
-    }
-  });
-  window.addEventListener('FC_PRO_BHATA_BANGLA_VERIFY', async (event) => {
-    const p = event.detail || {};
-    const requestId = p.requestId;
-    try {
-      const { axios, vmHead } = bhataBanglaAxios();
-      if (!axios) { bhataBanglaReply({ requestId, success: false, errorKind: 'no_vue', failedFields: ['no_vue'] }); return; }
-      let res;
-      if (p.isHead) {
-        const d = getHeadTargetObj(vmHead) || {};
-        const programId = Number(d.sub_program_id || d.program_id) || 24;
-        res = await axios.post('/global/online-application/card-verification', {
-          program_id: programId,
-          gender_id: Number(p.gender_id) || 24,
-          verification_type: Number(p.verification_type) || 1,
-          verification_number: p.verification_number,
-          date_of_birth: p.date_of_birth,
-          captcha_token: p.captcha_token,
-          captcha_value: p.captcha_value,
-          name_en: p.name_en || '',
-        }, { headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
-      } else {
-        res = await axios.post('/global/online-application/nominee-card-verification', {
-          verification_type: Number(p.verification_type) || 1,
-          verification_number: p.verification_number,
-          date_of_birth: p.date_of_birth,
-          captcha_token: p.captcha_token,
-          captcha_value: p.captcha_value,
-          name_en: p.name_en || '',
-        }, { headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
-      }
-      const data = res && res.data && res.data.data;
-      const name = data && typeof data.name === 'string' ? data.name.trim() : '';
-      if (name) {
-        bhataBanglaReply({ requestId, success: true, name, nameEn: (data && data.nameEn) || '' });
-      } else {
-        bhataBanglaReply(Object.assign(
-          { requestId, success: false, errorKind: 'verify', failedFields: ['no_name'] },
-          bhataBanglaResponseInfo(res, null)));
-      }
-    } catch (err) {
-      const fields = bhataBanglaFailedFields(err);
-      const isCaptcha = fields.some((f) => String(f).toLowerCase().indexOf('captcha') >= 0);
-      bhataBanglaReply(Object.assign({
-        requestId, success: false,
-        errorKind: isCaptcha ? 'captcha' : 'verify',
-        failedFields: fields.length ? fields : ['verify'],
-      }, bhataBanglaResponseInfo(null, err)));
-    }
-  });
 })();

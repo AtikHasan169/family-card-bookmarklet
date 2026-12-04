@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.153-live';
+const CURRENT_VERSION_TAG = 'v4.9.156-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -306,13 +306,12 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 // paraphrased (user 2026-11-22, re Q22: the site asks "খানার কোন
 // সদস্য কি কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন?" with
 // "কৃষি খাতে শ্রম / অকৃষি খাতে শ্রম / শ্রমিক/দিনমজুর নেই"). The
-// combo labels are the user's own confirmed words for the three
-// materials together; the separate floor/wall/roof selects show the
-// site's full option names.
-// "Home made of" — one pick sets floor (Q536) + wall (Q30) + roof
-// (Q393) together. Order is worst-first (bad -> good), by material
-// quality — floor মাটি < ঢালাই < টাইলস, wall মাটি < টিন < সিমেন্ট,
-// roof টিন < সিমেন্ট (user asked 2026-11-25; was most-common-first).
+// The floor/wall/roof selects show the site's full option names.
+// (v4.9.156) The one "Home made of" combo dropdown is gone — having
+// floor+wall+roof in one bari type was troublesome (user 2026-12-04),
+// so মেঝে (Q536) / দেয়াল (Q30) / ছাদ (Q393) are three separate
+// selects. HOME_COMBOS stays only as the migration table for old
+// sessions/exports that still carry a home_combo index.
 const HOME_COMBOS = [
   { floor: 539, wall: 340, roof: 396, label: 'মেঝে মাটি + দেয়াল মাটি + ছাদ টিন' },
   { floor: 539, wall: 338, roof: 396, label: 'মেঝে মাটি + দেয়াল টিন + ছাদ টিন' },
@@ -322,7 +321,6 @@ const HOME_COMBOS = [
   { floor: 537, wall: 341, roof: 398, label: 'মেঝে ঢালাই + দেয়াল সিমেন্ট + ছাদ সিমেন্ট' },
   { floor: 538, wall: 341, roof: 398, label: 'মেঝে টাইলস + দেয়াল সিমেন্ট + ছাদ সিমেন্ট' }
 ];
-const HOME_COMBO_OTHER = 'other';
 // Leftover PMT option lists — the site's exact option names.
 const PMT_KITCHEN_OPTIONS = [
   { id: 297, label: 'হ্যা' },
@@ -504,12 +502,6 @@ const PMT_EDU_SCORE = {
   192: [5, 0], 89: [5, 0], 193: [5, 0], 90: [5, 0], 91: [5, 0],
   92: [14, 18], 93: [14, 18], 194: [14, 18], 195: [14, 18], 196: [14, 18], 197: [14, 18], 198: [14, 18]
 };
-// Which combo (0–6) matches these floor/wall/roof ids, or -1.
-function homeComboIndexForParts(floor, wall, roof) {
-  const f = Number(floor), w = Number(wall), r = Number(roof);
-  if (!f || !w || !r) return -1;
-  return HOME_COMBOS.findIndex((c) => c.floor === f && c.wall === w && c.roof === r);
-}
 // First pulled answer id for a PMT question, or undefined. Pulled
 // answers look like { variable_id, question, answers: [{id, name}] }.
 function pmtPulledAnswerId(pmtAnswers, qid) {
@@ -533,11 +525,11 @@ function pmtPulledAnswerIds(pmtAnswers, qid) {
 // imported form_defaults.pmt override, then the same person's previous
 // record, then the pulled draft's answers, then the user defaults
 // (kitchen Yes, dining No, land 0.5 acre, diesel 0, LPG 0 unless the
-// fuel is LPG; assets fan/bed/mobile/tubewell). The combo: explicit
-// pick, then a pulled floor/wall/roof that matches a combo, then
-// "other" when the pulled parts match no combo. No sticky default
-// (v4.9.122): the combo stays empty until the user picks it on this
-// form — the last-picked combo no longer carries to the next family.
+// fuel is LPG; assets fan/bed/mobile/tubewell). Floor/wall/roof are
+// three separate picks (v4.9.156): explicit part, then the same
+// person's previous part, then the pulled draft's part, else empty
+// on a fresh form (no sticky default, v4.9.122). An old record's
+// home_combo index only fills parts that are still missing.
 // fuelId is the effective cooking fuel option id (550 wood
 // unless overridden or pulled as LPG 556). importedAssets is the
 // imported form_defaults.pmt['47'] override (a single id or a list) —
@@ -574,47 +566,18 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets) {
     pmt_remittance: pick('pmt_remittance', 29, PMT_PICK_DEFAULTS.remittance),
     pmt_assets: pickMulti('pmt_assets', 47, importedAssets, PMT_ASSET_DEFAULT_IDS)
   };
-  // Combo + the three material picks.
-  let rawCombo = raw.home_combo ?? prev.home_combo;
-  // (v4.9.82) Combo-order migration: a record saved by an older
-  // panel carries a combo index from the OLD order — but it also
-  // carries the three parts that old combo resolved to, and the parts
-  // are what actually goes to the form. When the parts match a
-  // different combo than the index says, trust the parts: the same
-  // house survives the reorder. No parts (a hand-written record) ->
-  // the index is taken as-is, in the new order.
-  if (rawCombo !== undefined && rawCombo !== null && rawCombo !== HOME_COMBO_OTHER && String(rawCombo).trim() !== '') {
-    const idx = Number(rawCombo);
-    if (Number.isInteger(idx)) {
-      const src = (raw.home_combo !== undefined && raw.home_combo !== null && String(raw.home_combo).trim() !== '') ? raw : prev;
-      const f = src ? Number(src.pmt_floor) : 0, w = src ? Number(src.pmt_wall) : 0, r = src ? Number(src.pmt_roof) : 0;
-      if (f && w && r) {
-        const byParts = homeComboIndexForParts(f, w, r);
-        if (byParts >= 0 && byParts !== idx) rawCombo = byParts;
-      }
-    }
-  }
+  // Floor/wall/roof (v4.9.156): three independent picks. An old
+  // record's home_combo index migrates to its three parts, but an
+  // explicit part always wins over the migrated one.
   const pulledFloor = pmtPulledAnswerId(pulled, 536);
   const pulledWall = pmtPulledAnswerId(pulled, 30);
   const pulledRoof = pmtPulledAnswerId(pulled, 393);
-  let combo = (rawCombo === undefined || rawCombo === null || String(rawCombo).trim() === '') ? undefined : rawCombo;
-  if (combo === undefined) {
-    const match = homeComboIndexForParts(pulledFloor, pulledWall, pulledRoof);
-    if (match >= 0) combo = match;
-    else if (pulledFloor || pulledWall || pulledRoof) combo = HOME_COMBO_OTHER;
-    // (v4.9.122) No sticky fallback: the combo stays empty until the
-    // user picks it on this form (user 2026-12-01: "we need to select
-    // it every time").
-  }
-  out.home_combo = combo;
-  if (combo !== undefined && combo !== HOME_COMBO_OTHER && combo !== '' && HOME_COMBOS[Number(combo)]) {
-    const c = HOME_COMBOS[Number(combo)];
-    out.pmt_floor = c.floor; out.pmt_wall = c.wall; out.pmt_roof = c.roof;
-  } else {
-    out.pmt_floor = num(raw.pmt_floor) ?? num(prev.pmt_floor) ?? pulledFloor;
-    out.pmt_wall = num(raw.pmt_wall) ?? num(prev.pmt_wall) ?? pulledWall;
-    out.pmt_roof = num(raw.pmt_roof) ?? num(prev.pmt_roof) ?? pulledRoof;
-  }
+  const legacyComboIdx = [raw.home_combo, prev.home_combo]
+    .find((v) => v !== undefined && v !== null && String(v).trim() !== '' && HOME_COMBOS[Number(v)]);
+  const legacyCombo = legacyComboIdx === undefined ? null : HOME_COMBOS[Number(legacyComboIdx)];
+  out.pmt_floor = num(raw.pmt_floor) ?? num(prev.pmt_floor) ?? pulledFloor ?? (legacyCombo ? legacyCombo.floor : undefined);
+  out.pmt_wall = num(raw.pmt_wall) ?? num(prev.pmt_wall) ?? pulledWall ?? (legacyCombo ? legacyCombo.wall : undefined);
+  out.pmt_roof = num(raw.pmt_roof) ?? num(prev.pmt_roof) ?? pulledRoof ?? (legacyCombo ? legacyCombo.roof : undefined);
   return out;
 }
 // form_defaults.pmt entries for the head's picks (the injector's
@@ -640,10 +603,10 @@ function pmtOverridesFromHead(head) {
   setMulti(47, h.pmt_assets);
   return out;
 }
-// Warning text for the home combo: the draft's own floor/wall/roof
-// when they differ from the picked combo. Auto-Fill never
-// overwrites a filled answer, so the draft's values stay — the
-// warning keeps the user from expecting the pick to replace them.
+// Warning text for the floor/wall/roof picks: the draft's own parts
+// when they differ from the picked ones. The panel pick replaces
+// them on Auto-Fill (v75 exactly-one) — the warning shows what is
+// being replaced.
 function homeComboWarningText(head) {
   const h = head || {};
   const pulled = Array.isArray(h.pmt_answers) ? h.pmt_answers : [];
@@ -651,17 +614,51 @@ function homeComboWarningText(head) {
   const w = pmtPulledAnswerId(pulled, 30);
   const r = pmtPulledAnswerId(pulled, 393);
   if (!f && !w && !r) return '';
-  const combo = h.home_combo;
-  let ef, ew, er;
-  if (combo !== undefined && combo !== null && combo !== '' && combo !== HOME_COMBO_OTHER && HOME_COMBOS[Number(combo)]) {
-    const c = HOME_COMBOS[Number(combo)];
-    ef = c.floor; ew = c.wall; er = c.roof;
-  } else {
-    ef = h.pmt_floor; ew = h.pmt_wall; er = h.pmt_roof;
-  }
-  if (Number(ef) === Number(f) && Number(ew) === Number(w) && Number(er) === Number(r)) return '';
+  if (Number(h.pmt_floor) === Number(f) && Number(h.pmt_wall) === Number(w) && Number(h.pmt_roof) === Number(r)) return '';
   const nameOf = (list, id) => { const o = (list || []).find((x) => Number(x.id) === Number(id)); return o ? o.label : (id ? String(id) : '—'); };
-  return `Draft-এ আছে: মেঝে ${nameOf(PMT_FLOOR_OPTIONS, f)}, দেয়াল ${nameOf(PMT_WALL_OPTIONS, w)}, ছাদ ${nameOf(PMT_ROOF_OPTIONS, r)} — Auto-Fill এগুলো বদলাবে না।`;
+  return `Draft-এ আছে: মেঝে ${nameOf(PMT_FLOOR_OPTIONS, f)}, দেয়াল ${nameOf(PMT_WALL_OPTIONS, w)}, ছাদ ${nameOf(PMT_ROOF_OPTIONS, r)} — Auto-Fill এগুলো বদলে দেবে।`;
+}
+// Per-member abroad (v4.9.156): each member card's "বিদেশে আছে কিনা"
+// (is_abroad) is the source of truth for Q29 + the program abroad
+// counts once a toggle has been touched (head.abroad_derived_from_
+// members) or any member is Yes. Until then a pulled draft's Q29 /
+// counts stand as pulled — derivation never silently zeroes them.
+// Counts bucket by relation-implied gender first, then the gender
+// string; Other counts as hijra. A member with no known gender still
+// makes Q29 Yes but lands in no bucket.
+function abroadCountsFromMembers(members) {
+  const counts = { male: 0, female: 0, hijra: 0, any: false, total: 0 };
+  (Array.isArray(members) ? members : []).forEach((m) => {
+    if (!m || Number(m.is_abroad) !== 1) return;
+    counts.any = true;
+    counts.total += 1;
+    const g = (typeof RELATION_GENDER_MAP !== 'undefined' && RELATION_GENDER_MAP[m.relation]) || m.gender || '';
+    if (g === 'Male') counts.male += 1;
+    else if (g === 'Female') counts.female += 1;
+    else if (g === 'Other') counts.hijra += 1;
+  });
+  return counts;
+}
+function abroadDerivationActive(head, members) {
+  return !!((head && head.abroad_derived_from_members === true) || abroadCountsFromMembers(members).any);
+}
+// Apply the derivation onto the head record. Returns { active, total }.
+function applyAbroadDerivation(data) {
+  const head = (data && data.head) || null;
+  if (!head) return { active: false, total: 0 };
+  const counts = abroadCountsFromMembers(data.family_members);
+  const active = head.abroad_derived_from_members === true || counts.any;
+  if (!active) {
+    const kept = ['program_abroad_male', 'program_abroad_female', 'program_abroad_hijra']
+      .reduce((sum, k) => sum + Math.min(6, Math.max(0, Number(head[k]) || 0)), 0);
+    return { active: false, total: kept };
+  }
+  head.abroad_derived_from_members = true;
+  head.pmt_remittance = counts.any ? 275 : 276;
+  head.program_abroad_male = Math.min(6, counts.male);
+  head.program_abroad_female = Math.min(6, counts.female);
+  head.program_abroad_hijra = Math.min(6, counts.hijra);
+  return { active: true, total: counts.total };
 }
 // DOB (DD-MM-YYYY or YYYY-MM-DD) -> whole years of age, or null.
 // A small local parse so this block stays self-contained for tests.
@@ -838,7 +835,7 @@ const HEAD_FIELDS = [
 // record key, never by card, so the payload is unchanged), but it
 // renders in its own card AFTER every person, so the household is
 // verified person by person first and the other info after. Order is
-// the user's: phone + MFS first, then home-made-of, then the rest of
+// the user's: phone + MFS first, then floor/wall/roof, then the rest of
 // the PMT picks + score, and the pulled program/PMT detail (the
 // collapsible, rendered by buildEditableCard for this card). The
 // sectioned Bank / Address / Permanent Address / Socio-Economic /
@@ -857,9 +854,8 @@ const HOUSEHOLD_FIELDS = [
   // PMT leftover picks (v4.9.69): the questions Auto-Fill + presets
   // leave behind. Unsectioned so they always show (also on a New
   // Form). Labels are the site's own question text, word for word
-  // (user 2026-11-22). The floor/wall/roof rows hide unless the
-  // home combo is "other" — a combo pick sets all three.
-  { key: 'home_combo', label: 'বাড়ি কেমন (Home made of)', type: 'home_combo_select' },
+  // (user 2026-11-22). Floor/wall/roof are three separate selects
+  // (v4.9.156) — each pick sets only its own question.
   { key: 'pmt_floor', label: 'খানার প্রধান বসতঘরের মেঝে বা ফ্লোর কি দিয়ে তৈরী', type: 'pmt_option_select', options: PMT_FLOOR_OPTIONS },
   { key: 'pmt_wall', label: 'খানার প্রধান ঘরের দেয়াল কি দিয়ে তৈরী?', type: 'pmt_option_select', options: PMT_WALL_OPTIONS },
   { key: 'pmt_roof', label: 'খানার প্রধান ঘরের ছাদ কি দিয়ে তৈরী', type: 'pmt_option_select', options: PMT_ROOF_OPTIONS },
@@ -982,7 +978,11 @@ const MEMBER_FIELDS = [
   // detection fills them in automatically for the head.
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
-  { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' }
+  { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
+  // Abroad (v4.9.156): "বিদেশে আছে কিনা" — members only (the head is
+  // the applicant at home). Any Yes derives Q29 Yes + the abroad
+  // counts by gender; default No.
+  { key: 'is_abroad', label: 'বিদেশে আছে কিনা (Abroad?)', type: 'yesno_select' }
 ];
 // Government Card types (lookup type 42). 185 (NO Card) is not offered
 // — it means "no card", which is SSNP No.
@@ -2584,9 +2584,6 @@ function handleIncomingMessages(e) {
     }
   }
 
-  if (e.data.action === 'FC_BHATA_BANGLA_RESPONSE') {
-    if (typeof handleBhataBanglaResponse === 'function') handleBhataBanglaResponse(e.data.detail);
-  }
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
     setStatus(e.data.detail.message, e.data.detail.success ? 'ok' : 'err');
     // (v4.9.136) One autofill work event per fill run that actually
@@ -3356,178 +3353,6 @@ function findNidCardForRecord(record, isHead, idx) {
   return null;
 }
 
-// (v4.9.152 test) Own Bangla name from bhata itself: e-Passport
-// returns no holder Bangla name, but bhata's card-verification
-// (head) / nominee-card-verification (members) response carries
-// data.name (Bangla) + data.nameEn. The injector calls them
-// through the site Vue $axios; the panel only shows the bhata
-// captcha box on the card. Blank name_bn was rejected live, so
-// the field is OMITTED entirely. Test build: the failure note
-// shows HTTP status + bhata message + rejected fields. Any
-// failure is only "couldn't verify Bangla name", never a
-// mismatch, and never blocks the e-Passport verdict.
-const bhataBanglaPending = new Map();
-let bhataBanglaSeq = 0;
-function handleBhataBanglaResponse(detail) {
-  if (!detail || !detail.requestId) return;
-  const resolve = bhataBanglaPending.get(detail.requestId);
-  if (!resolve) return;
-  bhataBanglaPending.delete(detail.requestId);
-  resolve(detail);
-}
-function bhataBanglaRequest(action, payload) {
-  return new Promise((resolve) => {
-    const requestId = 'bb' + (++bhataBanglaSeq) + '-' + Date.now();
-    const timer = setTimeout(() => {
-      if (bhataBanglaPending.delete(requestId)) resolve({ success: false, errorKind: 'timeout' });
-    }, 60000);
-    bhataBanglaPending.set(requestId, (detail) => { clearTimeout(timer); resolve(detail); });
-    try {
-      window.parent.postMessage({ action, payload: Object.assign({}, payload || {}, { requestId }) }, '*');
-    } catch (_) {
-      clearTimeout(timer);
-      bhataBanglaPending.delete(requestId);
-      resolve({ success: false, errorKind: 'bridge' });
-    }
-  });
-}
-function setBhataBanglaNote(cardEl, text, ok) {
-  if (!cardEl || !cardEl.querySelector) return;
-  let note = cardEl.querySelector('[data-bhata-bangla-note="1"]');
-  if (!text) { if (note) note.remove(); return; }
-  if (!note) {
-    note = document.createElement('div');
-    note.dataset.bhataBanglaNote = '1';
-    cardEl.appendChild(note);
-  }
-  note.style.cssText = 'font-size:12px; font-weight:600; padding:4px 0; color:' + (ok ? '#059669' : '#d97706') + ';';
-  note.textContent = text;
-}
-function bhataBanglaFailureText(r, fields) {
-  const status = Number(r && r.httpStatus) || 0;
-  const message = String((r && r.bhataMessage) || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  let text = "⚠ Couldn't verify Bangla name";
-  if (status) text += ' — HTTP ' + status;
-  if (message) text += ': ' + message;
-  text += ' [bhata rejected: ' + fields + ']';
-  return text;
-}
-async function fetchBhataBanglaName(record, cardEl, nid, dob, isHead, portalEnglish) {
-  if (!cardEl || !cardEl.querySelector) return null;
-  if (typeof document === 'undefined' || !document.createElement) return null;
-  if (typeof window === 'undefined' || !window.parent || !window.parent.postMessage) return null;
-  setBhataBanglaNote(cardEl, '');
-  let box = cardEl.querySelector('[data-bhata-captcha-box="1"]');
-  if (box) box.remove();
-  box = document.createElement('div');
-  box.dataset.bhataCaptchaBox = '1';
-  box.className = 'record-row';
-  box.style.gridTemplateColumns = '105px 1fr auto';
-  const lab = document.createElement('span');
-  lab.className = 'row-key';
-  lab.textContent = 'Bangla name';
-  const mid = document.createElement('div');
-  const img = document.createElement('img');
-  img.dataset.bhataCaptchaImage = '1';
-  img.alt = 'captcha';
-  img.style.cssText = 'display:block; max-width:180px; margin-bottom:4px;';
-  const input = document.createElement('input');
-  input.dataset.bhataCaptchaInput = '1';
-  input.type = 'text';
-  input.placeholder = 'Captcha';
-  input.autocomplete = 'off';
-  const btns = document.createElement('div');
-  const submit = document.createElement('button');
-  submit.type = 'button';
-  submit.className = 'btn btn-xs';
-  submit.dataset.bhataCaptchaSubmit = '1';
-  submit.textContent = 'Submit';
-  const refresh = document.createElement('button');
-  refresh.type = 'button';
-  refresh.className = 'btn btn-xs';
-  refresh.dataset.bhataCaptchaRefresh = '1';
-  refresh.textContent = 'Refresh';
-  mid.append(img, input);
-  btns.append(submit, refresh);
-  box.append(lab, mid, btns);
-  cardEl.appendChild(box);
-  const genderRaw = String(record.gender || '').toLowerCase();
-  const genderId = Number(record.gender_id) || (genderRaw.indexOf('female') >= 0 ? 24
-    : (genderRaw.indexOf('trans') >= 0 || genderRaw.indexOf('hijra') >= 0 ? 95 : 23));
-  let captchaToken = '';
-  const loadCaptcha = async () => {
-    const r = await bhataBanglaRequest('FC_BHATA_BANGLA_CAPTCHA', {});
-    if (r && r.success && r.captchaToken) {
-      captchaToken = r.captchaToken;
-      if (r.captchaImage) img.src = r.captchaImage;
-      return true;
-    }
-    return false;
-  };
-  if (!(await loadCaptcha())) {
-    box.remove();
-    setBhataBanglaNote(cardEl, "⚠ Couldn't verify Bangla name — captcha couldn't load");
-    return null;
-  }
-  // Manual typing only; typed text is never overwritten. Wrong
-  // captcha fetches a fresh one and the box stays for retry.
-  while (true) {
-    const value = await new Promise((resolve) => {
-      const onSubmit = () => { cleanup(); resolve(String(input.value || '').trim()); };
-      const onRefresh = async () => { input.value = ''; await loadCaptcha(); };
-      const cleanup = () => {
-        if (submit.removeEventListener) submit.removeEventListener('click', onSubmit);
-        if (refresh.removeEventListener) refresh.removeEventListener('click', onRefresh);
-      };
-      submit.addEventListener('click', onSubmit);
-      refresh.addEventListener('click', onRefresh);
-    });
-    const r = await bhataBanglaRequest('FC_BHATA_BANGLA_VERIFY', {
-      isHead: !!isHead,
-      gender_id: genderId,
-      verification_type: 1,
-      verification_number: nid,
-      date_of_birth: formatNidDobForEpassport(dob),
-      captcha_token: captchaToken,
-      captcha_value: value,
-      name_en: String(portalEnglish || record.name_en || '').trim(),
-    });
-    if (r && r.success && String(r.name || '').trim()) {
-      box.remove();
-      const banglaName = String(r.name).replace(/\s+/g, ' ').trim();
-      setBhataBanglaNote(cardEl, '✓ Bangla name filled: ' + banglaName, true);
-      return banglaName;
-    }
-    const fields = (r && Array.isArray(r.failedFields) && r.failedFields.length)
-      ? r.failedFields.join(', ') : 'no_name';
-    if (r && r.errorKind === 'captcha') {
-      input.value = '';
-      setBhataBanglaNote(cardEl, bhataBanglaFailureText(r, fields));
-      if (await loadCaptcha()) continue;
-      box.remove();
-      setBhataBanglaNote(cardEl, "⚠ Couldn't verify Bangla name — captcha couldn't load");
-      return null;
-    }
-    box.remove();
-    setBhataBanglaNote(cardEl, bhataBanglaFailureText(r, fields));
-    return null;
-  }
-}
-async function maybeFetchBhataBangla(record, cardEl, nid, dob, isHead, portal) {
-  // Only when the portal data has no Bangla name yet; a stored one
-  // repaints with zero network.
-  if (!cardEl || (portal && String(portal.name_bangla || '').trim())) return portal;
-  let bangla = null;
-  try { bangla = await fetchBhataBanglaName(record, cardEl, nid, dob, isHead, portal && portal.name_english); } catch (_) { bangla = null; }
-  if (!bangla) return portal;
-  const merged = Object.assign({}, portal || {}, { name_bangla: bangla });
-  if (typeof applyNidNameCheck === 'function') {
-    applyNidNameCheck(record, cardEl, nid, { verdict: 'correct', reason: '', data: merged }, { manual: false, isHead: !!isHead });
-  } else if (typeof nidPortalData !== 'undefined') {
-    nidPortalData.set(nid, merged);
-  }
-  return merged;
-}
 async function checkSingleNid(record, cardEl, opts) {
   opts = opts || {};
   if (!record) return { verdict: 'unverifiable', reason: 'no record' };
@@ -3579,14 +3404,6 @@ async function checkSingleNid(record, cardEl, opts) {
     if (storedHasNames || !opts.manual) {
       setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
       if (storedHasNames) applyOut({ verdict: 'correct', reason: '', data: storedPortal });
-      // (v4.9.151) Stored correct without the Bangla name: a manual
-      // tap (or the batch/Universal flag) fresh-fetches Bangla only
-      // through the bhata captcha; a stored Bangla repaints above
-      // with zero network.
-      if (storedHasNames && !opts.storeOnly && (opts.manual || opts.bhataBangla)
-        && !String(storedPortal.name_bangla || '').trim()) {
-        await maybeFetchBhataBangla(record, cardEl, nid, dob, isHead, storedPortal);
-      }
       return { verdict: storedNid.verdict, reason: storedNid.reason };
     }
     // Manual tap, stored correct, no names: fall through to one
@@ -3631,13 +3448,6 @@ async function checkSingleNid(record, cardEl, opts) {
     const out = await task;
     setNidVerdict(cardEl, nid, out.verdict, out.reason, dob);
     const applied = applyOut(out);
-    // (v4.9.151) e-Passport PASSED: fetch the own Bangla name from
-    // bhata (captcha box on the card). Mid-stream storeOnly skips —
-    // the landing batch fetches against the final record.
-    if (applied && applied.verdict === 'correct' && !opts.storeOnly) {
-      const portal = (typeof nidPortalData !== 'undefined' && nidPortalData.get(nid)) || applied.data || null;
-      await maybeFetchBhataBangla(record, cardEl, nid, dob, isHead, portal);
-    }
     return applied;
   } finally {
     if (nidCheckInFlight.get(nid) === task) nidCheckInFlight.delete(nid);
@@ -3690,11 +3500,6 @@ async function runNidBatchCheck(data, findCard) {
         const portal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
         if (stored && stored.verdict === 'correct' && portal && typeof applyNidNameCheck === 'function') {
           applyNidNameCheck(rec, cardEl, nid, { verdict: 'correct', reason: '', data: portal }, { manual: false, isHead: p.isHead });
-          // (v4.9.151) Batch/Universal also fetches a missing Bangla
-          // name through the bhata captcha on the card.
-          if (!String(portal.name_bangla || '').trim()) {
-            await maybeFetchBhataBangla(rec, cardEl, nid, dob, p.isHead, portal);
-          }
         }
       }
       return null;
@@ -4793,6 +4598,36 @@ async function runBrnBatchCheck(data, findCard) {
   if (started > 0) identityCheckTrackFinish(checked, landing);
   return checked;
 }
+// (v4.9.154) Hand-editing the DOB invalidates the stored verdict:
+// legacy verdicts carry no dob, so storedVerdictMatchesDob cannot
+// tell the date changed and a Check tap repainted the old verdict
+// forever. Called ONLY from the DOB input handler — programmatic
+// fill/restore/extraction never fires it.
+function invalidateVerdictOnDobEdit(record, cardEl, isHead) {
+  if (!record) return;
+  const raw = identityRecordId(record, !!isHead);
+  const chk = checkIdNumber(raw, record.dob, record.doc_type);
+  const keys = [chk.value, String(raw || '').replace(/\s+/g, '')].filter(Boolean);
+  let removed = false;
+  for (const key of keys) {
+    if (typeof nidCheckVerdicts !== 'undefined' && nidCheckVerdicts.delete(key)) removed = true;
+    if (brnCheckVerdicts.delete(key)) removed = true;
+  }
+  if (!removed) return;
+  if (cardEl && cardEl.querySelector) {
+    const span = cardEl.querySelector('[data-nid-verdict="1"]');
+    if (span) span.textContent = '';
+    const statusEl = cardEl.querySelector('[data-check-status="1"]');
+    if (statusEl) statusEl.style.display = 'none';
+  }
+  for (const key of keys) {
+    if (typeof setIdentityNameNote === 'function') setIdentityNameNote('nid', cardEl, key, '');
+    if (typeof clearIdentityNamePickers === 'function') clearIdentityNamePickers('nid', cardEl, key);
+    if (typeof setBrnNameNote === 'function') setBrnNameNote(cardEl, key, '');
+    if (typeof clearBrnNamePickers === 'function') clearBrnNamePickers(cardEl, key);
+  }
+  if (typeof saveSessionState === 'function') saveSessionState();
+}
 // --- end BRN check (v4.9.100) ---
 
 // Pure code Gender detection (no neutral surnames like mondol/sarkar/das/roy)
@@ -5774,6 +5609,28 @@ function countBreakdownHtml(data) {
 }
 // --- end household count groups ---
 
+// Household Q29 + abroad-count selects (v4.9.156): show the derived
+// values and disable hand edits while member toggles drive them, so
+// the two never fight. Before any toggle is touched they stay
+// editable (a pulled draft's values can still be corrected by hand).
+function updateAbroadHouseholdControls(data, active) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const head = (data && data.head) || {};
+  ['pmt_remittance', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'].forEach((k) => {
+    document.querySelectorAll(`select[data-field="${k}"]`).forEach((sel) => {
+      const v = head[k];
+      sel.value = (v === undefined || v === null || String(v).trim() === '') ? '' : String(v);
+      sel.disabled = !!active;
+      sel.title = active ? 'সদস্যদের বিদেশে আছে কিনা থেকে অটো' : '';
+      if (typeof toggleWarning === 'function') toggleWarning(sel);
+      if (k !== 'pmt_remittance') {
+        const row = sel.closest ? sel.closest('.record-row') : null;
+        if (row) row.style.display = Number(head.pmt_remittance) === 275 ? '' : 'none';
+      }
+    });
+  });
+}
+
 function recalculateHouseholdSummary(data) {
   if (!data) return;
   if (typeof uppercaseEnglishNames === 'function') uppercaseEnglishNames(data);
@@ -5879,10 +5736,12 @@ function recalculateHouseholdSummary(data) {
   const prevProgFields = (prevDefaults.program_fields && typeof prevDefaults.program_fields === 'object') ? { ...prevDefaults.program_fields } : {};
   const headMfs = Number(data.head && data.head.mfs_provider_id) || 0;
   if (headMfs) prevProgFields['138'] = headMfs; else delete prevProgFields['138'];
-  // Abroad counts (v4.9.118): program fields 139/140/141 take the
-  // head record's counts (value id = base + count) while Q29 is Yes;
-  // No fills 0 for all three. The record keeps a hand-picked count
-  // when switching back to No, so Yes again restores it.
+  // Abroad (v4.9.156): member toggles derive Q29 + counts onto the
+  // head record first (once touched / any Yes); a pulled draft's
+  // values stand until then. Program fields 139/140/141 then take
+  // the head record's counts (value id = base + count) while Q29 is
+  // Yes; No fills 0 for all three.
+  const abroad = (typeof applyAbroadDerivation === 'function') ? applyAbroadDerivation(data) : { active: false, total: 0 };
   const remittanceId = Number(data.head && data.head.pmt_remittance);
   const abroadCount = (key) => { const n = Number(data.head && data.head[key]); return Number.isFinite(n) ? Math.min(6, Math.max(0, n)) : 0; };
   if (remittanceId === 275) {
@@ -5905,7 +5764,7 @@ function recalculateHouseholdSummary(data) {
     male_count: effMale,
     female_count: effFemale,
     other_gender_count: 0,
-    bidesh_count: 0,
+    bidesh_count: abroad.total,
     children_under_18: effChildren,
     religion: finalReligion,
     religion_id: finalReligionId,
@@ -5940,6 +5799,9 @@ function recalculateHouseholdSummary(data) {
     bdEl.innerHTML = bdHtml;
     bdEl.style.display = bdHtml ? '' : 'none';
   }
+  // Abroad (v4.9.156): household Q29/count selects reflect the
+  // derivation live and lock while it is active.
+  if (typeof updateAbroadHouseholdControls === 'function') updateAbroadHouseholdControls(data, abroad.active);
   // PMT score line (v4.9.69): refresh the head card's running total.
   updatePmtScoreLine();
 }
@@ -5965,8 +5827,8 @@ function addImage(category, base64, name, source) {
   // and there is no record yet, show blank household + cash-usage
   // cards so the user can fill them while the AI works (or if it
   // fails) — instead of waiting at an empty results area. The blank
-  // record carries the PMT defaults + area presets (the home combo
-  // stays empty — v4.9.122, no sticky default). This is NOT
+  // record carries the PMT defaults + area presets (floor/wall/roof
+  // stay empty — v4.9.122, no sticky default). This is NOT
   // newBlankForm, which would wipe the photos.
   if (!state.lastExtracted) {
     state.lastExtracted = blankFormData();
@@ -6472,19 +6334,28 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', f.key);
     inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
-    const blank = document.createElement('option');
-    blank.value = ''; blank.textContent = '—';
-    inputEl.appendChild(blank);
+    // Abroad (v4.9.156): default No — no blank option, the toggle is
+    // always Yes or No.
+    if (f.key !== 'is_abroad') {
+      const blank = document.createElement('option');
+      blank.value = ''; blank.textContent = '—';
+      inputEl.appendChild(blank);
+    }
     [['1', 'Yes (হ্যাঁ)'], ['0', 'No (না)']].forEach(([v, l]) => {
       const o = document.createElement('option');
       o.value = v; o.textContent = l;
       inputEl.appendChild(o);
     });
-    inputEl.value = (targetObj[f.key] === 0 || targetObj[f.key] === 1 || targetObj[f.key] === '0' || targetObj[f.key] === '1') ? String(targetObj[f.key]) : '';
+    inputEl.value = (targetObj[f.key] === 0 || targetObj[f.key] === 1 || targetObj[f.key] === '0' || targetObj[f.key] === '1') ? String(targetObj[f.key]) : (f.key === 'is_abroad' ? '0' : '');
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       if (v === '') { delete targetObj[f.key]; }
       else { targetObj[f.key] = Number(v); }
+      // Abroad (v4.9.156): touching a member toggle makes the toggles
+      // the source of truth for Q29 + counts from now on.
+      if (f.key === 'is_abroad' && typeof state !== 'undefined' && state.lastExtracted && state.lastExtracted.head) {
+        state.lastExtracted.head.abroad_derived_from_members = true;
+      }
       // SSNP No clears the cards and hides the card row; SSNP Yes
       // shows it again.
       if (f.key === 'is_ssnp_covered' && cardContainer) {
@@ -6612,75 +6483,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       syncJsonOutput();
       notifyChange('mfs_provider_id', v === '' ? null : Number(v));
     });
-  } else if (f.type === 'home_combo_select') {
-    // "Home made of" (v4.9.69): one pick sets floor + wall + roof.
-    // The combo's three picks ride on the head (pmt_floor/wall/roof)
-    // and reach the form via form_defaults.pmt. "Other" reveals the
-    // separate floor/wall/roof selects instead. The pick is for this
-    // form only (v4.9.122) — it is never saved as a default.
-    const sel = document.createElement('select');
-    sel.setAttribute('data-field', 'home_combo');
-    sel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
-    const blank = document.createElement('option');
-    blank.value = ''; blank.textContent = '—';
-    sel.appendChild(blank);
-    HOME_COMBOS.forEach((c, i) => {
-      const o = document.createElement('option');
-      o.value = String(i);
-      o.textContent = c.label;
-      sel.appendChild(o);
-    });
-    const otherOpt = document.createElement('option');
-    otherOpt.value = HOME_COMBO_OTHER;
-    otherOpt.textContent = 'অন্যরকম (আলাদা করে বাছুন)';
-    sel.appendChild(otherOpt);
-    sel.value = targetObj.home_combo !== undefined && targetObj.home_combo !== null && String(targetObj.home_combo).trim() !== '' ? String(targetObj.home_combo) : '';
-    // (v4.9.123) An empty combo shows red on render, like every other
-    // empty field — the check used to run only in the change handler,
-    // so a blank House type sat unnoticed on a fresh form.
-    toggleWarning(sel);
-    // Pulled-value warning: the draft's own floor/wall/roof, shown
-    // when they differ from the picked combo — Auto-Fill never
-    // overwrites a filled answer, so the draft's values stay.
-    const warnEl = document.createElement('div');
-    warnEl.setAttribute('data-pmt-warning', '1');
-    warnEl.style.cssText = 'font-size:11px; color:var(--warning, #d97706); margin-top:4px;';
-    const refreshWarning = () => {
-      warnEl.textContent = homeComboWarningText(targetObj);
-      warnEl.style.display = warnEl.textContent ? '' : 'none';
-    };
-    refreshWarning();
-    sel.addEventListener('change', (e) => {
-      const v = e.target.value;
-      if (v === '') { targetObj.home_combo = undefined; }
-      else if (v === HOME_COMBO_OTHER) { targetObj.home_combo = HOME_COMBO_OTHER; }
-      else {
-        const idx = Number(v);
-        targetObj.home_combo = idx;
-        const c = HOME_COMBOS[idx];
-        targetObj.pmt_floor = c.floor; targetObj.pmt_wall = c.wall; targetObj.pmt_roof = c.roof;
-      }
-      // Show/hide the separate floor/wall/roof rows + refresh their values.
-      if (cardContainer) {
-        const showFallback = v === HOME_COMBO_OTHER;
-        ['pmt_floor', 'pmt_wall', 'pmt_roof'].forEach((k) => {
-          const s = cardContainer.querySelector(`select[data-field="${k}"]`);
-          const row = s ? s.closest('.record-row') : null;
-          if (row) row.style.display = showFallback ? '' : 'none';
-          if (s && showFallback) { s.value = targetObj[k] !== undefined && targetObj[k] !== null ? String(targetObj[k]) : ''; toggleWarning(s); }
-        });
-      }
-      refreshWarning();
-      toggleWarning(sel);
-      if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
-      notifyChange('home_combo', v === '' ? null : v);
-    });
-    // The control is the select; the warning rides under it.
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'width:100%; min-width:0;';
-    wrap.append(sel, warnEl);
-    inputEl = wrap;
   } else if (f.type === 'pmt_option_select') {
     // PMT leftover pick (v4.9.69): a site-exact option list from
     // f.options. Blank = no pick (the injector then uses its default
@@ -6699,9 +6501,27 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       inputEl.appendChild(o);
     });
     inputEl.value = targetObj[f.key] !== undefined && targetObj[f.key] !== null && String(targetObj[f.key]).trim() !== '' ? String(targetObj[f.key]) : '';
+    // Empty bari part shows red on render (v4.9.123 rule, v4.9.156 split).
+    if (f.key === 'pmt_floor' || f.key === 'pmt_wall' || f.key === 'pmt_roof') toggleWarning(inputEl);
+    // Abroad derivation lock (v4.9.156): Q29 + counts are derived
+    // from member toggles once touched — hand edits would fight it.
+    const abroadDerivedKeys = ['pmt_remittance', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
+    if (abroadDerivedKeys.includes(f.key) && typeof abroadDerivationActive === 'function'
+      && abroadDerivationActive(targetObj, typeof state !== 'undefined' && state.lastExtracted ? state.lastExtracted.family_members : [])) {
+      inputEl.disabled = true;
+      inputEl.title = 'সদস্যদের বিদেশে আছে কিনা থেকে অটো';
+    }
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj[f.key] = v === '' ? undefined : Number(v);
+      // Floor/wall/roof pulled-value warning follows any of the three.
+      if ((f.key === 'pmt_floor' || f.key === 'pmt_wall' || f.key === 'pmt_roof') && cardContainer) {
+        const warnEl = cardContainer.querySelector('[data-pmt-warning="1"]');
+        if (warnEl) {
+          warnEl.textContent = homeComboWarningText(targetObj);
+          warnEl.style.display = warnEl.textContent ? '' : 'none';
+        }
+      }
       // Remittance (v4.9.118): Yes reveals the abroad-count rows;
       // No hides them again (the picked counts stay on the record,
       // so Yes again restores them).
@@ -6719,11 +6539,24 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const opt = (f.options || []).find((o) => String(o.id) === v);
         targetObj.no_of_room_name = opt ? opt.label : undefined;
       }
-      toggleWarning(inputEl);
+      toggleWarning(e.target);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange(f.key, v === '' ? null : Number(v));
     });
+    if (f.key === 'pmt_floor') {
+      // Pulled-value warning rides under the floor select (v4.9.156:
+      // it used to sit under the combo dropdown).
+      const warnEl = document.createElement('div');
+      warnEl.setAttribute('data-pmt-warning', '1');
+      warnEl.style.cssText = 'font-size:11px; color:var(--warning, #d97706); margin-top:4px;';
+      warnEl.textContent = homeComboWarningText(targetObj);
+      warnEl.style.display = warnEl.textContent ? '' : 'none';
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'width:100%; min-width:0;';
+      wrap.append(inputEl, warnEl);
+      inputEl = wrap;
+    }
   } else if (f.type === 'pmt_assets_multi') {
     // Durable assets (Q47, v4.9.72): the site's multi-answer question
     // as a checkbox list — the site's exact names, in the site's
@@ -7083,6 +6916,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       targetObj[f.key] = val;
       if (f.key === 'dob') {
+        // (v4.9.154) A hand-edited birth date drops the stored
+        // NID/BRN verdict so the next Check runs fresh.
+        if (String(oldVal || '') !== String(val || '') && typeof invalidateVerdictOnDobEdit === 'function') {
+          invalidateVerdictOnDobEdit(targetObj, cardContainer, !!(state.lastExtracted && state.lastExtracted.head === targetObj));
+        }
         targetObj.age = calculateAgeYears(val);
         if (onUpdateMeta) onUpdateMeta();
         // A corrected year re-derives live (v4.9.54): the fields were
@@ -10562,6 +10400,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   const importedAssets = (raw?.form_defaults && raw.form_defaults.pmt && raw.form_defaults.pmt['47'] !== undefined && raw.form_defaults.pmt['47'] !== null)
     ? raw.form_defaults.pmt['47'] : undefined;
   Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets));
+  // Abroad derivation marker (v4.9.156): rides the head record
+  // through session/export/import. A previous record's marker only
+  // carries on an AI extract (not preserveOrder) — a Pull's own
+  // Q29/counts stand until a toggle is touched in this session.
+  if (h.abroad_derived_from_members === true || h.abroad_derived_from_members === 1 || h.abroad_derived_from_members === 'true'
+    || (!preserveOrder && headHouseholdPrev && headHouseholdPrev.abroad_derived_from_members === true)) {
+    head.abroad_derived_from_members = true;
+  }
 
   const members = Array.isArray(raw?.family_members) ? raw.family_members : [];
   const deduped = [];
@@ -10801,6 +10647,15 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     }
     // SSNP No can never carry a card (v4.9.49).
     if (entry.is_ssnp_covered !== 1 && Array.isArray(entry.facilities_ids) && entry.facilities_ids.length) entry.facilities_ids = [];
+    // Abroad (v4.9.156): the member toggle — raw wins, then the same
+    // person's previous toggle (pull-merge / re-extract), else No.
+    if (m?.is_abroad === 0 || m?.is_abroad === 1 || m?.is_abroad === '0' || m?.is_abroad === '1') {
+      entry.is_abroad = Number(m.is_abroad);
+    } else if (prevM && (prevM.is_abroad === 0 || prevM.is_abroad === 1)) {
+      entry.is_abroad = Number(prevM.is_abroad);
+    } else {
+      entry.is_abroad = 0;
+    }
 
     if (preserveOrder) {
       deduped.push(entry);
@@ -10883,26 +10738,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
 // bracketed month and copies the clean 15/01/1990, the format the site
 // reads first. An ISO value (1990-01-15) is reordered, not just slashed.
 function copyValueForField(f, targetObj) {
-  // PMT leftover picks (v4.9.69): the score copies as its number;
-  // the combo copies as its label (or its three parts for "other").
+  // PMT leftover picks (v4.9.69): the score copies as its number.
   if (f.key === 'pmt_score_total') {
     return state.lastExtracted ? String(computePmtScoreTotal(state.lastExtracted)) : '';
-  }
-  if (f.key === 'home_combo') {
-    const c = targetObj.home_combo;
-    if (c !== undefined && c !== null && c !== '' && c !== HOME_COMBO_OTHER && HOME_COMBOS[Number(c)]) return HOME_COMBOS[Number(c)].label;
-    if (c === HOME_COMBO_OTHER) {
-      const nameOf = (list, id) => { const o = (list || []).find((x) => Number(x.id) === Number(id)); return o ? o.label : (id ? String(id) : '—'); };
-      return `মেঝে ${nameOf(PMT_FLOOR_OPTIONS, targetObj.pmt_floor)}, দেয়াল ${nameOf(PMT_WALL_OPTIONS, targetObj.pmt_wall)}, ছাদ ${nameOf(PMT_ROOF_OPTIONS, targetObj.pmt_roof)}`;
-    }
-    return '';
   }
   // Benefit fields (v4.9.36): cards copy as "162, 163"; Yes/No as words.
   if (f.key === 'facilities_ids') {
     const ids = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : [];
     return ids.join(', ');
   }
-  if (f.key === 'is_ssnp_covered' || f.key === 'is_dss_training_or_financial_benefit') {
+  if (f.key === 'is_ssnp_covered' || f.key === 'is_dss_training_or_financial_benefit' || f.key === 'is_abroad') {
     const v = targetObj[f.key];
     if (v === 1 || v === '1') return 'Yes';
     if (v === 0 || v === '0') return 'No';
@@ -11187,7 +11032,7 @@ function livelihoodForHeadProfession(professionId) {
 // resolveHeadPmtPicks.
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
-  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'home_combo', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
+  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
@@ -11402,6 +11247,10 @@ function makeMemberHead(memberIdx) {
     if (oldHead[k] !== undefined) headRec[k] = oldHead[k];
     delete oldHeadRec[k];
   }
+  // Abroad (v4.9.156): the toggle is member-only — the new head
+  // drops hers, the old head starts as a member at No.
+  delete headRec.is_abroad;
+  oldHeadRec.is_abroad = 0;
   const members = data.family_members.map((m, i) => {
     if (i === memberIdx) return oldHeadRec;
     const nr = recalc.relsByIdx[i];
@@ -11524,8 +11373,8 @@ function makeMemberHead(memberIdx) {
 function blankFormData() {
   // PMT leftover picks (v4.9.69): the user defaults — kitchen Yes,
   // dining No, land 0.5 acre, diesel 0, LPG 0 (fuel is wood). The
-  // home combo stays empty on every fresh form (v4.9.122: no sticky
-  // default — the user picks it on each form).
+  // floor/wall/roof stay empty on every fresh form (v4.9.122: no
+  // sticky default — the user picks them on each form).
   return {
     head: {
       gender: 'Female', gender_id: 2,
@@ -11548,7 +11397,6 @@ function blankFormData() {
       pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276,
       program_abroad_male: 0, program_abroad_female: 0, program_abroad_hijra: 0,
       pmt_assets: [559, 563, 435, 591],
-      home_combo: undefined,
       pmt_floor: undefined,
       pmt_wall: undefined,
       pmt_roof: undefined
@@ -11603,6 +11451,7 @@ function addManualMember() {
     // Benefit defaults are No (0) — the user asked for No as the default.
     is_ssnp_covered: 0, facilities_ids: [],
     is_dss_training_or_financial_benefit: 0,
+    is_abroad: 0,
     source_images: []
   });
   renderExtractedCards(data);
@@ -11874,6 +11723,11 @@ function renderExtractedCards(data) {
 
     const body = document.createElement('div');
     body.className = 'record-rows';
+    // Bari parts (v4.9.156): মেঝে / দেয়াল / ছাদ in ONE horizontal
+    // row, side by side, short label above each select. minmax(0,1fr)
+    // columns shrink instead of overflowing the tablet width.
+    let homePartsRow = null;
+    const HOME_PART_LABELS = { pmt_floor: 'মেঝে', pmt_wall: 'দেয়াল', pmt_roof: 'ছাদ' };
 
     fields.forEach((f) => {
       // (v4.9.135) A sectioned field (Bank / Address / Permanent
@@ -11883,6 +11737,29 @@ function renderExtractedCards(data) {
       // export; only the display is hidden.
       if (f.section) return;
       if (f.hideWhenEmpty && (targetObj[f.key] === undefined || targetObj[f.key] === null || String(targetObj[f.key]).trim() === '')) return;
+      if (HOME_PART_LABELS[f.key]) {
+        if (!homePartsRow) {
+          homePartsRow = document.createElement('div');
+          homePartsRow.className = 'record-row';
+          homePartsRow.dataset.homePartsRow = '1';
+          homePartsRow.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+          homePartsRow.style.alignItems = 'start';
+          body.appendChild(homePartsRow);
+        }
+        const cell = document.createElement('div');
+        cell.style.cssText = 'display:flex; flex-direction:column; gap:2px; min-width:0;';
+        const lab = document.createElement('span');
+        lab.className = 'row-key';
+        lab.textContent = HOME_PART_LABELS[f.key];
+        lab.title = f.label;
+        const partInput = createFieldControl(f, targetObj, refreshHeader, body, recordHeadCorrection, !isMember);
+        cell.append(lab, partInput);
+        homePartsRow.appendChild(cell);
+        // The pulled-value warning spans the whole row, not one column.
+        const warnEl = partInput.querySelector ? partInput.querySelector('[data-pmt-warning="1"]') : null;
+        if (warnEl) { warnEl.style.gridColumn = '1 / -1'; homePartsRow.appendChild(warnEl); }
+        return;
+      }
       const r = document.createElement('div');
       r.className = 'record-row';
       r.style.gridTemplateColumns = '105px 1fr auto';
@@ -11975,12 +11852,6 @@ function renderExtractedCards(data) {
         body.appendChild(typeHint);
         refreshDisabilityTypeAsk(body, targetObj);
       }
-      // PMT fallback (v4.9.69): the separate floor/wall/roof rows only
-      // show when the home combination is "other" — a combo pick sets
-      // all three, so the separate rows would just repeat it.
-      if ((f.key === 'pmt_floor' || f.key === 'pmt_wall' || f.key === 'pmt_roof') && targetObj.home_combo !== HOME_COMBO_OTHER) {
-        r.style.display = 'none';
-      }
       // Remittance (v4.9.118): the abroad-count rows only show when
       // the household receives remittance (Q29 = Yes 275) — No fills
       // all three counts as 0, so the rows would just repeat it.
@@ -12062,7 +11933,7 @@ function renderExtractedCards(data) {
 
   // Household / other info (v4.9.78): Step 2 — everything that is
   // NOT one person's personal info, on the head record, in the user's
-  // order (mobile + MFS first, then home-made-of, then the rest of
+  // order (mobile + MFS first, then floor/wall/roof, then the rest of
   // the PMT picks + score, and the pulled program/PMT detail; the
   // sectioned fields never render, v4.9.135). It IS the head record,
   // so its fields still record head

@@ -525,12 +525,6 @@
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
       window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_REQUEST'));
     }
-    if (data.action === 'FC_BHATA_BANGLA_CAPTCHA') {
-      window.dispatchEvent(new CustomEvent('FC_PRO_BHATA_BANGLA_CAPTCHA', { detail: data.payload }));
-    }
-    if (data.action === 'FC_BHATA_BANGLA_VERIFY') {
-      window.dispatchEvent(new CustomEvent('FC_PRO_BHATA_BANGLA_VERIFY', { detail: data.payload }));
-    }
     if (data.action === 'FC_DOWNLOAD_JSON') {
       try {
         const blob = new Blob([data.jsonString], { type: 'application/json;charset=utf-8' });
@@ -573,7 +567,4 @@
     sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: event.detail });
   });
 
-  window.addEventListener('FC_PRO_BHATA_BANGLA_RESULT', (event) => {
-    sendToPanel({ action: 'FC_BHATA_BANGLA_RESPONSE', detail: event.detail });
-  });
 })();
