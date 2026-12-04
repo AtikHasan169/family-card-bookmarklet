@@ -152,14 +152,17 @@
   const SESSION_DRAFT_KEY = 'fc_pro_active_session';
   let isOpen = false;
 
-  // (v4.9.139) Panel session persistence: localStorage, not
-  // sessionStorage — the Halnagad update page opens in a new tab /
-  // new token URL each time, and sessionStorage is per-tab, so the
-  // panel reset every time. localStorage is per-origin and survives
-  // tab/reopen/route. Quota-safe: a payload with form-photo dataUrls
-  // can exceed storage quota and the old code silently saved
-  // nothing (panel reset); retry stripped of image bytes so the
-  // extracted data at least survives.
+  // (v4.9.157) Panel session persistence: sessionStorage is primary
+  // (per Chrome tab — two tabs can work two families), localStorage
+  // is only a backup. The Halnagad update page opens in a new tab /
+  // new token URL (v4.9.139 moved everything to localStorage, which
+  // made every tab share one session and cross-restore families);
+  // now a tab with empty sessionStorage seeds once from the backup,
+  // then owns its copy and never re-reads localStorage. Saves update
+  // the tab copy and refresh the backup for the next new tab.
+  // Quota-safe: a payload with form-photo dataUrls can exceed
+  // storage quota; retry stripped of image bytes so the extracted
+  // data at least survives.
   function stripSessionImages(data) {
     try {
       const copy = JSON.parse(JSON.stringify(data));
@@ -181,15 +184,27 @@
       return true;
     }
     const payload = { ...data, _savedAt: Date.now() };
-    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); return true; } catch (e) {}
-    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); return true; } catch (e) {}
-    try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); return true; } catch (e) {}
-    return false;
+    let saved = false;
+    try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); saved = true; } catch (e) {}
+    if (!saved) {
+      try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); saved = true; } catch (e) {}
+    }
+    // Refresh the shared backup for the next new tab; a tab that
+    // already owns a session never reads it back (loadPanelSession).
+    let backedUp = false;
+    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); backedUp = true; } catch (e) {}
+    if (!backedUp) {
+      try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); backedUp = true; } catch (e) {}
+    }
+    saved = saved || backedUp;
+    return saved;
   }
   function loadPanelSession() {
     let raw = null;
-    try { raw = localStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {}
-    if (!raw) { try { raw = sessionStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    let ownTab = false;
+    try { raw = sessionStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {}
+    if (raw) ownTab = true;
+    if (!raw) { try { raw = localStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {} }
     if (!raw) return null;
     try {
       const data = JSON.parse(raw);
@@ -197,6 +212,11 @@
       if (data && data._savedAt && Date.now() - data._savedAt > 7 * 24 * 3600 * 1000) {
         savePanelSession(null);
         return null;
+      }
+      // Seed-once: a brand-new tab copies the backup into its own
+      // sessionStorage; from then on this tab is isolated.
+      if (!ownTab) {
+        try { sessionStorage.setItem(SESSION_DRAFT_KEY, raw); } catch (e) {}
       }
       return data;
     } catch (e) { return null; }
