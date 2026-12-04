@@ -14,7 +14,7 @@
   // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
   // not an applicationPmt entry — panel pick writes the scalar;
   // member doc type (BRN) wins over the empty-row NID default.
-  const FC_INJECT_VERSION = 'v72';
+  const FC_INJECT_VERSION = 'v73';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -6204,6 +6204,97 @@
       reply({ version: FC_INJECT_VERSION, success: true, head: headEdu, spouse: spouseEdu, members: membersEdu });
     } catch (err) {
       reply({ version: FC_INJECT_VERSION, success: false, message: String(err && err.message || err) });
+    }
+  });
+
+  // (v73) Bhata Bangla-name fetch: the panel shows bhata's captcha
+  // and this injector calls the site's own verify endpoints through
+  // the Vue $axios (same session/auth as the form). Head uses
+  // card-verification, members nominee-card-verification; name_bn
+  // arrives blank from the panel so bhata returns its own Bangla
+  // spelling in data.name. Failures report only which fields were
+  // rejected — the server message is never forwarded.
+  function bhataBanglaAxios() {
+    const { vmHead, vmMembers, allVms } = getVueNodes();
+    const candidates = [vmHead, vmMembers].concat(allVms || []);
+    for (const vm of candidates) {
+      if (vm && vm.$axios) return { axios: vm.$axios, vmHead };
+      if (vm && vm.$root && vm.$root.$axios) return { axios: vm.$root.$axios, vmHead };
+    }
+    return { axios: null, vmHead };
+  }
+  function bhataBanglaReply(detail) {
+    try { window.dispatchEvent(new CustomEvent('FC_PRO_BHATA_BANGLA_RESULT', { detail })); } catch (_) {}
+  }
+  function bhataBanglaFailedFields(err) {
+    const data = err && err.response && err.response.data;
+    const bag = data && (data.data || data.errors);
+    if (bag && typeof bag === 'object' && !Array.isArray(bag)) return Object.keys(bag);
+    return [];
+  }
+  window.addEventListener('FC_PRO_BHATA_BANGLA_CAPTCHA', async (event) => {
+    const requestId = event.detail && event.detail.requestId;
+    try {
+      const { axios } = bhataBanglaAxios();
+      if (!axios) { bhataBanglaReply({ requestId, success: false, errorKind: 'no_vue' }); return; }
+      const res = await axios.get('/captcha');
+      const d = (res && res.data) || {};
+      if (d.captcha_token) {
+        bhataBanglaReply({ requestId, success: true, captchaImage: d.captcha_image || '', captchaToken: d.captcha_token });
+      } else {
+        bhataBanglaReply({ requestId, success: false, errorKind: 'captcha_load' });
+      }
+    } catch (_) {
+      bhataBanglaReply({ requestId, success: false, errorKind: 'captcha_load' });
+    }
+  });
+  window.addEventListener('FC_PRO_BHATA_BANGLA_VERIFY', async (event) => {
+    const p = event.detail || {};
+    const requestId = p.requestId;
+    try {
+      const { axios, vmHead } = bhataBanglaAxios();
+      if (!axios) { bhataBanglaReply({ requestId, success: false, errorKind: 'no_vue', failedFields: ['no_vue'] }); return; }
+      let res;
+      if (p.isHead) {
+        const d = getHeadTargetObj(vmHead) || {};
+        const programId = Number(d.sub_program_id || d.program_id) || 24;
+        res = await axios.post('/global/online-application/card-verification', {
+          program_id: programId,
+          gender_id: Number(p.gender_id) || 24,
+          verification_type: Number(p.verification_type) || 1,
+          verification_number: p.verification_number,
+          date_of_birth: p.date_of_birth,
+          captcha_token: p.captcha_token,
+          captcha_value: p.captcha_value,
+          name_en: p.name_en || '',
+          name_bn: '',
+        }, { headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
+      } else {
+        res = await axios.post('/global/online-application/nominee-card-verification', {
+          verification_type: Number(p.verification_type) || 1,
+          verification_number: p.verification_number,
+          date_of_birth: p.date_of_birth,
+          captcha_token: p.captcha_token,
+          captcha_value: p.captcha_value,
+          name_en: p.name_en || '',
+          name_bn: '',
+        }, { headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
+      }
+      const data = res && res.data && res.data.data;
+      const name = data && typeof data.name === 'string' ? data.name.trim() : '';
+      if (name) {
+        bhataBanglaReply({ requestId, success: true, name, nameEn: (data && data.nameEn) || '' });
+      } else {
+        bhataBanglaReply({ requestId, success: false, errorKind: 'verify', failedFields: ['no_name'] });
+      }
+    } catch (err) {
+      const fields = bhataBanglaFailedFields(err);
+      const isCaptcha = fields.some((f) => String(f).toLowerCase().indexOf('captcha') >= 0);
+      bhataBanglaReply({
+        requestId, success: false,
+        errorKind: isCaptcha ? 'captcha' : 'verify',
+        failedFields: fields.length ? fields : ['verify'],
+      });
     }
   });
 })();
