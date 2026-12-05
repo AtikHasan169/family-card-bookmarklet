@@ -152,14 +152,15 @@
   const SESSION_DRAFT_KEY = 'fc_pro_active_session';
   let isOpen = false;
 
-  // (v4.9.157) Panel session persistence: sessionStorage is primary
-  // (per Chrome tab — two tabs can work two families), localStorage
-  // is only a backup. The Halnagad update page opens in a new tab /
-  // new token URL (v4.9.139 moved everything to localStorage, which
-  // made every tab share one session and cross-restore families);
-  // now a tab with empty sessionStorage seeds once from the backup,
-  // then owns its copy and never re-reads localStorage. Saves update
-  // the tab copy and refresh the backup for the next new tab.
+  // (v4.9.157, seed gated v4.9.161) Panel session persistence:
+  // sessionStorage is primary (per Chrome tab — two tabs can work
+  // two families), localStorage is only a backup. The Halnagad
+  // update page opens in a new tab / new token URL, so ONLY a
+  // halnagad update tab with empty sessionStorage seeds once from
+  // the backup, then owns its copy and never re-reads localStorage.
+  // A brand-new normal tab starts blank — seeding there (v157-v160)
+  // restored the last family into every second tab. Saves update
+  // the tab copy and refresh the backup for the halnagad handoff.
   // Quota-safe: a payload with form-photo dataUrls can exceed
   // storage quota; retry stripped of image bytes so the extracted
   // data at least survives.
@@ -189,8 +190,9 @@
     if (!saved) {
       try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); saved = true; } catch (e) {}
     }
-    // Refresh the shared backup for the next new tab; a tab that
-    // already owns a session never reads it back (loadPanelSession).
+    // Refresh the shared backup for the halnagad handoff; a tab
+    // that already owns a session never reads it back, and a normal
+    // new tab never seeds from it (loadPanelSession).
     let backedUp = false;
     try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); backedUp = true; } catch (e) {}
     if (!backedUp) {
@@ -204,7 +206,14 @@
     let ownTab = false;
     try { raw = sessionStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {}
     if (raw) ownTab = true;
-    if (!raw) { try { raw = localStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    if (!raw) {
+      // Seed from the shared backup ONLY on the halnagad update
+      // page (new token-URL tab handoff). Any other page with an
+      // empty tab session starts blank.
+      let halnagad = false;
+      try { halnagad = location.pathname.indexOf('/online-application-family-card/update') !== -1; } catch (e) {}
+      if (halnagad) { try { raw = localStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    }
     if (!raw) return null;
     try {
       const data = JSON.parse(raw);
@@ -213,8 +222,8 @@
         savePanelSession(null);
         return null;
       }
-      // Seed-once: a brand-new tab copies the backup into its own
-      // sessionStorage; from then on this tab is isolated.
+      // Seed-once: a brand-new halnagad tab copies the backup into
+      // its own sessionStorage; from then on this tab is isolated.
       if (!ownTab) {
         try { sessionStorage.setItem(SESSION_DRAFT_KEY, raw); } catch (e) {}
       }
