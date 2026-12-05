@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.157-live';
+const CURRENT_VERSION_TAG = 'v4.9.159-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -308,10 +308,13 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 // "কৃষি খাতে শ্রম / অকৃষি খাতে শ্রম / শ্রমিক/দিনমজুর নেই"). The
 // The floor/wall/roof selects show the site's full option names.
 // (v4.9.156) The one "Home made of" combo dropdown is gone — having
-// floor+wall+roof in one bari type was troublesome (user 2026-12-04),
-// so মেঝে (Q536) / দেয়াল (Q30) / ছাদ (Q393) are three separate
-// selects. HOME_COMBOS stays only as the migration table for old
-// sessions/exports that still carry a home_combo index.
+// floor+wall+roof in one bari type was troublesome (user 2026-12-04).
+// (v4.9.158) মেঝে (Q536) stays a separate select; দেয়াল (Q30) +
+// ছাদ (Q393) are one combo select of the 4 common pairs with an
+// অন্যরকম fallback revealing separate দেয়াল/ছাদ selects. The record
+// still stores pmt_floor/pmt_wall/pmt_roof ids. HOME_COMBOS stays
+// only as the migration table for old sessions/exports that still
+// carry a home_combo index.
 const HOME_COMBOS = [
   { floor: 539, wall: 340, roof: 396, label: 'মেঝে মাটি + দেয়াল মাটি + ছাদ টিন' },
   { floor: 539, wall: 338, roof: 396, label: 'মেঝে মাটি + দেয়াল টিন + ছাদ টিন' },
@@ -408,6 +411,29 @@ const PMT_ROOF_OPTIONS = [
   { id: 398, label: 'ইট/সিমেন্ট' },
   { id: 542, label: 'ট্যালী' }
 ];
+// Wall+roof combos (v4.9.158): the 4 common pairs. Any other pair
+// (pulled/imported, or a partial pair) shows as অন্যরকম with the
+// separate দেয়াল/ছাদ selects — values are never silently changed.
+const WALL_ROOF_COMBOS = [
+  { wall: 340, roof: 396, label: 'মাটির দেয়াল + টিন ছাদ' },
+  { wall: 338, roof: 396, label: 'টিন/কাঠের দেয়াল + টিন ছাদ' },
+  { wall: 341, roof: 396, label: 'ইট/সিমেন্ট দেয়াল + টিন ছাদ' },
+  { wall: 341, roof: 398, label: 'ইট/সিমেন্ট দেয়াল + ইট/সিমেন্ট ছাদ' }
+];
+function wallRoofComboValue(wall, roof) {
+  const w = wall === undefined || wall === null || String(wall).trim() === '' ? undefined : Number(wall);
+  const r = roof === undefined || roof === null || String(roof).trim() === '' ? undefined : Number(roof);
+  if (w === undefined && r === undefined) return '';
+  return WALL_ROOF_COMBOS.some((c) => c.wall === w && c.roof === r) ? (w + ',' + r) : 'other';
+}
+function applyWallRoofCombo(head, value) {
+  if (!head) return;
+  if (value === 'other') return; // fallback picks set wall/roof individually
+  if (!value) { head.pmt_wall = undefined; head.pmt_roof = undefined; return; }
+  const parts = String(value).split(',');
+  head.pmt_wall = Number(parts[0]);
+  head.pmt_roof = Number(parts[1]);
+}
 // Durable assets (Q47, multi-answer) and rooms (Q500) — the site's
 // exact option names, in the site's order. Q47 is the one PMT
 // question with more than one answer; its options all carry a score
@@ -999,6 +1025,31 @@ const GOV_CARD_OPTIONS = [
   { id: 171, label: 'Agriculture Card' },
   { id: 172, label: 'Fishermen Card' }
 ];
+// SSNP 162 -> DSS (v4.9.159): the first Govt Card, Social Welfare
+// Allowance (সমাজকল্যাণ ভাতা), is a DSS benefit, so SSNP Yes + card
+// 162 turns DSS training/benefit Yes. One-way only — deselecting
+// 162 or SSNP No never forces DSS back to No (DSS training may
+// exist separately), and other cards never auto-set DSS.
+function syncDssFromGovCards(person) {
+  if (!person) return false;
+  const ids = Array.isArray(person.facilities_ids) ? person.facilities_ids.map(v => Number(v)) : [];
+  if (Number(person.is_ssnp_covered) === 1 && ids.includes(162)
+      && Number(person.is_dss_training_or_financial_benefit) !== 1) {
+    person.is_dss_training_or_financial_benefit = 1;
+    return true;
+  }
+  return false;
+}
+function applyGovCardSelection(person, prevIds, nextIds) {
+  const prev = (Array.isArray(prevIds) ? prevIds : []).map(v => Number(v));
+  const next = (Array.isArray(nextIds) ? nextIds : []).map(v => Number(v)).filter(v => !Number.isNaN(v));
+  person.facilities_ids = next;
+  // Only a newly added 162 auto-sets DSS: a hand-set DSS No stands
+  // while 162 stays selected and other cards are added/removed;
+  // re-selecting 162 after deselecting it sets Yes again.
+  if (!prev.includes(162) && next.includes(162)) return syncDssFromGovCards(person);
+  return false;
+}
 // Disability types (lookup type 11, v4.9.49). The form needs the type
 // when a member is disabled; the AI cannot know it from an NID photo,
 // so the user picks it by hand on the card.
@@ -2735,6 +2786,8 @@ function applyHalnagadBenefit(hg) {
   if (d && d.head && hg.isBeneficiary) {
     d.head.is_ssnp_covered = 1;
     if (hg.cardId) d.head.facilities_ids = [hg.cardId];
+    // Card 162 beneficiary -> DSS Yes too (v4.9.159).
+    syncDssFromGovCards(d.head);
     saveSessionState();
     // Update the head card's controls in place (no full re-render).
     const headCard = document.querySelector('.record-card');
@@ -2746,6 +2799,10 @@ function applyHalnagadBenefit(hg) {
         Array.from(facSel.options).forEach(o => { o.selected = (Number(o.value) === hg.cardId); });
         const facRow = facSel.closest('.record-row');
         if (facRow) facRow.style.display = '';
+      }
+      if (Number(d.head.is_dss_training_or_financial_benefit) === 1) {
+        const dssSel = headCard.querySelector('[data-field="is_dss_training_or_financial_benefit"]');
+        if (dssSel) dssSel.value = '1';
       }
     }
     syncJsonOutput();
@@ -6323,7 +6380,14 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     const curIds = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.map(v => String(v)) : [];
     Array.from(inputEl.options).forEach(o => { o.selected = curIds.includes(o.value); });
     inputEl.addEventListener('change', () => {
-      targetObj.facilities_ids = Array.from(inputEl.selectedOptions).map(o => Number(o.value));
+      const prevIds = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.slice() : [];
+      const nextIds = Array.from(inputEl.selectedOptions).map(o => Number(o.value));
+      // SSNP Yes + newly selected 162 (সমাজকল্যাণ ভাতা) -> DSS Yes
+      // (v4.9.159), shown on the card's DSS select at once.
+      if (applyGovCardSelection(targetObj, prevIds, nextIds) && cardContainer) {
+        const dssSel = cardContainer.querySelector('[data-field="is_dss_training_or_financial_benefit"]');
+        if (dssSel) { dssSel.value = '1'; toggleWarning(dssSel); }
+      }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -6365,8 +6429,14 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           targetObj.facilities_ids = [];
           if (facSel) Array.from(facSel.options).forEach(o => { o.selected = false; });
           if (facRow) facRow.style.display = 'none';
-        } else if (v === '1' && facRow) {
-          facRow.style.display = '';
+        } else if (v === '1') {
+          if (facRow) facRow.style.display = '';
+          // SSNP turned Yes with 162 already picked -> DSS Yes
+          // (v4.9.159), same rule as selecting the card.
+          if (syncDssFromGovCards(targetObj)) {
+            const dssSel = cardContainer.querySelector('[data-field="is_dss_training_or_financial_benefit"]');
+            if (dssSel) { dssSel.value = '1'; toggleWarning(dssSel); }
+          }
         }
       }
       // Disabled No clears the type and hides the type row (v4.9.49);
@@ -10317,6 +10387,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   }
   // SSNP No can never carry a card (v4.9.49).
   if (head.is_ssnp_covered !== 1 && Array.isArray(head.facilities_ids) && head.facilities_ids.length) head.facilities_ids = [];
+  // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
+  syncDssFromGovCards(head);
   // Phone + MFS (v4.9.49, v4.9.81): the head's mobile number and MFS provider.
   // The site rejects Bangla digits in a mobile number, so normalize
   // to English digits here too (the card does it on blur as well). A
@@ -10647,6 +10719,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     }
     // SSNP No can never carry a card (v4.9.49).
     if (entry.is_ssnp_covered !== 1 && Array.isArray(entry.facilities_ids) && entry.facilities_ids.length) entry.facilities_ids = [];
+    // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
+    syncDssFromGovCards(entry);
     // Abroad (v4.9.156): the member toggle — raw wins, then the same
     // person's previous toggle (pull-merge / re-extract), else No.
     if (m?.is_abroad === 0 || m?.is_abroad === 1 || m?.is_abroad === '0' || m?.is_abroad === '1') {
@@ -11723,9 +11797,10 @@ function renderExtractedCards(data) {
 
     const body = document.createElement('div');
     body.className = 'record-rows';
-    // Bari parts (v4.9.156): মেঝে / দেয়াল / ছাদ in ONE horizontal
-    // row, side by side, short label above each select. minmax(0,1fr)
-    // columns shrink instead of overflowing the tablet width.
+    // Bari parts (v4.9.158): মেঝে separate + দেয়াল+ছাদ combo in
+    // ONE horizontal row, short label above each select; অন্যরকম
+    // reveals separate দেয়াল/ছাদ selects in a fallback row below.
+    // minmax(0,1fr) columns shrink instead of overflowing the tablet.
     let homePartsRow = null;
     const HOME_PART_LABELS = { pmt_floor: 'মেঝে', pmt_wall: 'দেয়াল', pmt_roof: 'ছাদ' };
 
@@ -11738,25 +11813,89 @@ function renderExtractedCards(data) {
       if (f.section) return;
       if (f.hideWhenEmpty && (targetObj[f.key] === undefined || targetObj[f.key] === null || String(targetObj[f.key]).trim() === '')) return;
       if (HOME_PART_LABELS[f.key]) {
-        if (!homePartsRow) {
-          homePartsRow = document.createElement('div');
-          homePartsRow.className = 'record-row';
-          homePartsRow.dataset.homePartsRow = '1';
-          homePartsRow.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
-          homePartsRow.style.alignItems = 'start';
-          body.appendChild(homePartsRow);
-        }
-        const cell = document.createElement('div');
-        cell.style.cssText = 'display:flex; flex-direction:column; gap:2px; min-width:0;';
-        const lab = document.createElement('span');
-        lab.className = 'row-key';
-        lab.textContent = HOME_PART_LABELS[f.key];
-        lab.title = f.label;
-        const partInput = createFieldControl(f, targetObj, refreshHeader, body, recordHeadCorrection, !isMember);
-        cell.append(lab, partInput);
-        homePartsRow.appendChild(cell);
+        // দেয়াল/ছাদ render inside the floor row (combo + fallback).
+        if (f.key !== 'pmt_floor') return;
+        homePartsRow = document.createElement('div');
+        homePartsRow.className = 'record-row';
+        homePartsRow.dataset.homePartsRow = '1';
+        homePartsRow.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
+        homePartsRow.style.alignItems = 'start';
+        body.appendChild(homePartsRow);
+        const mkCell = (labelText, title) => {
+          const cell = document.createElement('div');
+          cell.style.cssText = 'display:flex; flex-direction:column; gap:2px; min-width:0;';
+          const lab = document.createElement('span');
+          lab.className = 'row-key';
+          lab.textContent = labelText;
+          if (title) lab.title = title;
+          cell.appendChild(lab);
+          return cell;
+        };
+        const floorCell = mkCell(HOME_PART_LABELS.pmt_floor, f.label);
+        const floorInput = createFieldControl(f, targetObj, refreshHeader, body, recordHeadCorrection, !isMember);
+        floorCell.appendChild(floorInput);
+        homePartsRow.appendChild(floorCell);
+        // দেয়াল+ছাদ combo select.
+        const comboCell = mkCell('দেয়াল+ছাদ', 'খানার প্রধান ঘরের দেয়াল ও ছাদ');
+        const comboSel = document.createElement('select');
+        comboSel.setAttribute('data-field', 'wall_roof_combo');
+        comboSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
+        const comboBlank = document.createElement('option');
+        comboBlank.value = ''; comboBlank.textContent = '—';
+        comboSel.appendChild(comboBlank);
+        WALL_ROOF_COMBOS.forEach((c) => {
+          const o = document.createElement('option');
+          o.value = c.wall + ',' + c.roof;
+          o.textContent = c.label;
+          comboSel.appendChild(o);
+        });
+        const otherOpt = document.createElement('option');
+        otherOpt.value = 'other';
+        otherOpt.textContent = 'অন্যরকম';
+        comboSel.appendChild(otherOpt);
+        comboSel.value = wallRoofComboValue(targetObj.pmt_wall, targetObj.pmt_roof);
+        toggleWarning(comboSel);
+        comboCell.appendChild(comboSel);
+        homePartsRow.appendChild(comboCell);
+        // অন্যরকম fallback: separate দেয়াল/ছাদ selects, full options.
+        const fallbackRow = document.createElement('div');
+        fallbackRow.className = 'record-row';
+        fallbackRow.dataset.wallRoofFallback = '1';
+        fallbackRow.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
+        fallbackRow.style.alignItems = 'start';
+        fallbackRow.style.display = comboSel.value === 'other' ? '' : 'none';
+        body.appendChild(fallbackRow);
+        const fallbackSels = {};
+        ['pmt_wall', 'pmt_roof'].forEach((k) => {
+          const fd = fields.find((x) => x.key === k);
+          if (!fd) return;
+          const cell = mkCell(HOME_PART_LABELS[k], fd.label);
+          const inp = createFieldControl(fd, targetObj, refreshHeader, body, recordHeadCorrection, !isMember);
+          cell.appendChild(inp);
+          fallbackRow.appendChild(cell);
+          fallbackSels[k] = inp;
+        });
+        comboSel.addEventListener('change', () => {
+          applyWallRoofCombo(targetObj, comboSel.value);
+          fallbackRow.style.display = comboSel.value === 'other' ? '' : 'none';
+          ['pmt_wall', 'pmt_roof'].forEach((k) => {
+            if (fallbackSels[k]) {
+              fallbackSels[k].value = targetObj[k] === undefined || targetObj[k] === null ? '' : String(targetObj[k]);
+              toggleWarning(fallbackSels[k]);
+            }
+            recordHeadCorrection(k, targetObj[k] === undefined ? null : targetObj[k]);
+          });
+          const warnEl = body.querySelector('[data-pmt-warning="1"]');
+          if (warnEl) {
+            warnEl.textContent = homeComboWarningText(targetObj);
+            warnEl.style.display = warnEl.textContent ? '' : 'none';
+          }
+          toggleWarning(comboSel);
+          refreshHeader();
+          syncJsonOutput();
+        });
         // The pulled-value warning spans the whole row, not one column.
-        const warnEl = partInput.querySelector ? partInput.querySelector('[data-pmt-warning="1"]') : null;
+        const warnEl = floorInput.querySelector ? floorInput.querySelector('[data-pmt-warning="1"]') : null;
         if (warnEl) { warnEl.style.gridColumn = '1 / -1'; homePartsRow.appendChild(warnEl); }
         return;
       }
