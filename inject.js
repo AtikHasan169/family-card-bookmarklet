@@ -14,7 +14,7 @@
   // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
   // not an applicationPmt entry — panel pick writes the scalar;
   // member doc type (BRN) wins over the empty-row NID default.
-  const FC_INJECT_VERSION = 'v75';
+  const FC_INJECT_VERSION = 'v76';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3887,6 +3887,15 @@
         await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force);
       } catch (_) {}
     }
+    // (v76) A site reload can restore the OLD locked name over a
+    // landed correction; re-apply the recorded name corrections
+    // (explicit hand edits only) on every watcher re-apply.
+    try {
+      if (force && ((force.name && force.name.size) || (force.memberNameByIdx && force.memberNameByIdx.size))) {
+        applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList);
+        done.head = true;
+      }
+    } catch (_) {}
     try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
     try { done.pmt = halnagadApplyPmt(vm, allVms, defs); } catch (_) {}
     if (halnagadCashWiped(vm, payload)) {
@@ -3920,7 +3929,28 @@
           return pairs.some(([k, v]) => v !== undefined && v !== null && String(v).trim() !== ''
             && vm.form && k in vm.form && isEmptyModelVal(vm.form[k]));
         })();
+        const nameCorrectionWiped = (() => {
+          try {
+            if (!force) return false;
+            if (force.name && force.name.size && vm.form) {
+              for (const [k, v] of force.name) {
+                if (String(vm.form[k] || '').trim() !== String(v).trim()) return true;
+              }
+            }
+            if (force.memberNameByIdx && force.memberNameByIdx.size && Array.isArray(vm.familyMembers)) {
+              for (const [idx, nm] of force.memberNameByIdx) {
+                const row = vm.familyMembers[idx];
+                if (!row) continue;
+                for (const [k, v] of nm) {
+                  if (String(row[k] || '').trim() !== String(v).trim()) return true;
+                }
+              }
+            }
+          } catch (_) {}
+          return false;
+        })();
         if (!headWiped
+          && !nameCorrectionWiped
           && !halnagadMemberWiped(vm, targetMemberList)
           && !halnagadCashWiped(vm, payload)
           && !halnagadPhotosWiped(vm, payload)
@@ -4270,10 +4300,19 @@
 
       if (payload.full_form_dump) {
         const dump = payload.full_form_dump;
+        // (v76) A stale dump name never overwrites a locked name or
+        // the panel record's name — only a recorded correction may
+        // move a locked name (applyNameCorrections, later).
+        const dumpNameKeys = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
+        const dumpHeadRow = (vmMembers && Array.isArray(vmMembers.familyMembers))
+          ? (vmMembers.familyMembers.find(r => r && r.is_self) || vmMembers.familyMembers[0] || null) : null;
+        const dumpHeadLocked = lockedFieldSet(dumpHeadRow);
         if (dump.head_data && headTarget) {
           Object.entries(dump.head_data).forEach(([k, v]) => {
             // (v47) Never write a blank string from a dump — '' means
             // "empty in the source", not "clear the target".
+            if (dumpNameKeys.includes(k) && (dumpHeadLocked.has(k)
+              || (payload.head && hasTextVal(payload.head[k]) && String(payload.head[k]).trim() !== String(v).trim()))) return;
             if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
               setReactive(vmHead, headTarget, k, v);
             }
@@ -4290,6 +4329,14 @@
             if (!targetRow || !rawRow) return;
             Object.entries(rawRow).forEach(([k, v]) => {
               // (v47) Same blank guard as the head dump above.
+              // (v76) Same stale-name guard: locked row names and
+              // names the panel record holds differently stay.
+              if (dumpNameKeys.includes(k)) {
+                const panelRec = idx === 0 ? payload.head
+                  : (Array.isArray(payload.family_members) ? payload.family_members[idx - 1] : null);
+                if (lockedFieldSet(targetRow).has(k)
+                  || (panelRec && hasTextVal(panelRec[k]) && String(panelRec[k]).trim() !== String(v).trim())) return;
+              }
               if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
                 setReactive(vmMembers, targetRow, k, v);
               }
@@ -4866,6 +4913,7 @@
       // always runs the passes.
       const memberSets = memberCorrectionSets((payload.corrections && payload.corrections.members) || null, targetMemberList);
       correctionSets.memberByIdx = memberSets.byIdx;
+      correctionSets.memberNameByIdx = memberSets.nameByIdx;
       correctionSets.count += memberSets.count;
       const forcePmt = {
         qids: correctionSets.pmtQids,

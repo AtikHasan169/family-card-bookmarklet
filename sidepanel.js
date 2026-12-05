@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.161-live';
+const CURRENT_VERSION_TAG = 'v4.9.162-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -1479,6 +1479,7 @@ function ensureDeviceModal() {
     if (e && (e.key === 'Enter' || e.keyCode === 13)) { if (e.preventDefault) e.preventDefault(); void deviceActivateFromInput(); }
   });
   anotherBtn.addEventListener('click', () => {
+    if (typeof deviceSocketDisconnect === 'function') deviceSocketDisconnect();
     deviceStorageRemove(DEVICE_TOKEN_KEY);
     deviceStorageRemove(DEVICE_STATUS_KEY);
     deviceState.allowed = false;
@@ -1571,6 +1572,7 @@ async function deviceActivate(key) {
     deviceStorageSet(DEVICE_TOKEN_KEY, String(r.payload.token));
     deviceSaveVerified(r.payload.device || null);
     hideDeviceActivation();
+    deviceSocketConnect();
     const name = r.payload.device && r.payload.device.name ? ' (' + r.payload.device.name + ')' : '';
     deviceSetStatus('Device activated' + name + ' — Extract and Auto-Fill are ready.', 'ok');
     void deviceFlushEventQueue();
@@ -1679,6 +1681,7 @@ let deviceHeartbeatTimer = null;
 async function deviceHeartbeatTick() {
   try {
     if (deviceIsLocalBypass() || !deviceToken()) return false;
+    deviceSocketConnect();
     if (typeof document !== 'undefined' && document && document.hidden) return false;
     deviceRequestBhataPageInfo();
     const r = await deviceFetch('/api/device/heartbeat', {
@@ -1717,6 +1720,7 @@ async function deviceInitOnOpen() {
   deviceRequestBhataPageInfo();
   deviceInstallationId();
   deviceHeartbeatStart();
+  deviceSocketConnect();
   if (deviceIsLocalBypass()) {
     hideDeviceActivation();
     return true;
@@ -2022,6 +2026,131 @@ async function deviceWorkFingerprint(data) {
   } catch (_) {
     return '';
   }
+}
+// Live device socket (v4.9.162): instant Admin control + presence.
+// Connects after activation/token available; auth is the first
+// message (device token, never the URL). Admin turn off/expire/
+// regenerate/unbind/delete pushes device_status here and blocks
+// Extract/Auto-Fill at once; turn on/extend unblocks. The 60s HTTP
+// heartbeat stays as fallback — socket failure never blocks by
+// itself and offline grace is unchanged. Dummy/localhost bypass
+// never opens a socket.
+let deviceSocket = null;
+let deviceSocketToken = '';
+let deviceSocketBackoffMs = 1000;
+let deviceSocketReconnectTimer = null;
+let deviceSocketStop = false;
+function deviceSocketUrl() {
+  const base = deviceBase();
+  if (/^https:\/\//i.test(base)) return 'wss://' + base.slice(8) + '/api/device/socket';
+  if (/^http:\/\//i.test(base)) return 'ws://' + base.slice(7) + '/api/device/socket';
+  return '';
+}
+function deviceSocketScheduleReconnect() {
+  if (deviceSocketStop || deviceSocketReconnectTimer !== null) return;
+  if (typeof setTimeout !== 'function') return;
+  const wait = deviceSocketBackoffMs;
+  deviceSocketBackoffMs = Math.min(deviceSocketBackoffMs * 2, 30000);
+  deviceSocketReconnectTimer = setTimeout(() => {
+    deviceSocketReconnectTimer = null;
+    deviceSocketConnect();
+  }, wait);
+}
+function deviceSocketHandleMessage(socketToken, raw) {
+  // A stale socket (token rotated by re-activation) must not block
+  // the fresh activation.
+  if (socketToken !== deviceToken()) return;
+  let message;
+  try { message = JSON.parse(String(raw)); } catch (_) { return; }
+  if (!message || typeof message !== 'object') return;
+  if (message.type === 'auth_ok') {
+    deviceSocketBackoffMs = 1000;
+    if (message.device && !devicePayloadBlockCode(message.device)) {
+      deviceSaveVerified(message.device);
+      hideDeviceActivation();
+    }
+    return;
+  }
+  if (message.type === 'auth_error') {
+    const code = String(message.code || '');
+    if (code === 'token_invalid' || code === 'device_replaced') {
+      deviceSocketStop = true;
+      deviceMarkBlocked(code);
+    }
+    // store_unavailable etc.: stay on heartbeat fallback.
+    return;
+  }
+  if (message.type === 'device_status') {
+    const code = String(message.code || '');
+    if (message.ok === true && message.device
+      && !devicePayloadBlockCode(message.device)) {
+      deviceSaveVerified(message.device);
+      hideDeviceActivation();
+      void deviceFlushEventQueue();
+      return;
+    }
+    if (code === 'device_off' || code === 'device_expired'
+      || code === 'device_replaced' || code === 'token_invalid') {
+      if (code === 'device_replaced' || code === 'token_invalid') {
+        deviceSocketStop = true;
+      }
+      deviceMarkBlocked(code);
+    }
+  }
+}
+function deviceSocketConnect() {
+  try {
+    if (deviceIsLocalBypass()) return false;
+    if (typeof WebSocket === 'undefined') return false;
+    const token = deviceToken();
+    if (!token) return false;
+    if (deviceSocket && deviceSocketToken === token
+      && (deviceSocket.readyState === 0 || deviceSocket.readyState === 1)) {
+      return true;
+    }
+    if (deviceSocketToken !== token) deviceSocketStop = false;
+    if (deviceSocketStop) return false;
+    if (deviceSocket) {
+      try { deviceSocket.close(); } catch (_) {}
+      deviceSocket = null;
+    }
+    const url = deviceSocketUrl();
+    if (!url) return false;
+    const socket = new WebSocket(url);
+    deviceSocket = socket;
+    deviceSocketToken = token;
+    socket.onopen = () => {
+      try {
+        socket.send(JSON.stringify({ type: 'auth', role: 'device', token }));
+      } catch (_) {}
+    };
+    socket.onmessage = (event) => {
+      deviceSocketHandleMessage(token, event && event.data);
+    };
+    socket.onclose = () => {
+      if (deviceSocket === socket) deviceSocket = null;
+      deviceSocketScheduleReconnect();
+    };
+    socket.onerror = () => {
+      try { socket.close(); } catch (_) {}
+    };
+    return true;
+  } catch (_) {
+    deviceSocketScheduleReconnect();
+    return false;
+  }
+}
+function deviceSocketDisconnect() {
+  deviceSocketStop = true;
+  if (deviceSocketReconnectTimer !== null) {
+    try { clearTimeout(deviceSocketReconnectTimer); } catch (_) {}
+    deviceSocketReconnectTimer = null;
+  }
+  if (deviceSocket) {
+    try { deviceSocket.close(); } catch (_) {}
+    deviceSocket = null;
+  }
+  deviceSocketToken = '';
 }
 // --- end device activation (v4.9.136) ---
 
@@ -4204,6 +4333,35 @@ function setBrnNameField(cardEl, record, field, value, opts) {
 function setNidNameField(cardEl, record, field, value, opts) {
   return setIdentityNameField(cardEl, record, field, value, opts);
 }
+// (v4.9.162) A pending hand correction wins over a portal repaint:
+// the user typed a name and has not Auto-Filled yet — a stored
+// verdict repaint / restore re-apply / batch skip must not put the
+// portal spelling back over the hand edit or clear its correction
+// before the fill lands it. After it lands (correction cleared),
+// the next check re-applies the portal spelling as before.
+function pendingNameCorrection(record, field, cardEl, opts) {
+  try {
+    const data = (typeof state !== 'undefined' && state) ? state.lastExtracted : null;
+    const corrections = data && data.corrections;
+    if (!corrections) return '';
+    const picker = data.nameCorrectionPicker || {};
+    let corr = '';
+    if (identityNameIsHead(record, cardEl, opts)) {
+      if (picker.head && picker.head[field]) return '';
+      corr = String((corrections.head && corrections.head[field]) || '');
+    } else {
+      const idKey = String(identityRecordId(record, false) || '').replace(/\s+/g, '');
+      if (picker.members && picker.members[idKey] && picker.members[idKey][field]) return '';
+      const mem = idKey && corrections.members && corrections.members[idKey];
+      corr = String((mem && mem[field]) || '');
+    }
+    // Only a correction the card actually shows is a live hand
+    // edit; a stale correction on a blank/different record must
+    // not block the portal fill (New Form check-fill clears it).
+    if (!corr || String(record[field] || '').trim() !== corr.trim()) return '';
+    return corr;
+  } catch (_) { return ''; }
+}
 function applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts) {
   // Fresh mismatch: the portal is the authority, so its spelling is
   // APPLIED to the card (not just displayed). The original card/AI
@@ -4222,6 +4380,7 @@ function applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts) {
   for (const m of mismatches) {
     const f = cfg.fields[m.who];
     if (!f) continue;
+    if (pendingNameCorrection(record, f, cardEl, opts)) continue;
     ai[m.who] = brnNameKey(record[f]);
     setIdentityNameField(cardEl, record, f, m.portal, opts);
     if (!picked.includes(m.who)) picked = picked.concat([m.who]);
@@ -4272,6 +4431,7 @@ function fillIdentityBlankNames(kind, record, cardEl, portal, opts, phase) {
     if (phase === 'bn' && isEn) continue;
     const field = cfg.fields[who];
     const portalVal = portal[cfg.portalFields[who]];
+    if (pendingNameCorrection(record, field, cardEl, opts)) continue;
     if (!String(record[field] || '').trim() && String(portalVal || '').trim()) {
       setIdentityNameField(cardEl, record, field, brnNameKey(portalVal), opts);
       filled = true;
@@ -4335,6 +4495,7 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
     applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts);
     fillIdentityBlankNames(kind, record, cardEl, portal, opts, 'bn');
     for (const item of enFinal) {
+      if (pendingNameCorrection(record, item.field, cardEl, opts)) continue;
       if (record[item.field] !== item.target) setIdentityNameField(cardEl, record, item.field, item.target, opts);
     }
     // (v4.9.131) e-Passport returns no father/mother English, so the
@@ -4481,6 +4642,17 @@ function renderIdentityNamePickers(kind, rootEl, id, record, opts) {
         const isPortal = brnNameKeyFor(who)(pickedVal) === brnNameKeyFor(who)(portalVal);
         const prevVal = brnNameKey(record[field]);
         setIdentityNameField(card, record, field, pickedVal, opts);
+        // (v4.9.162) Picking a spelling is an explicit hand pick:
+        // record it as a correction so Auto-Fill overwrites the
+        // site's locked name with the picked spelling (the portal
+        // apply above cleared any correction).
+        try {
+          if (identityNameIsHead(record, card, opts)) {
+            if (typeof recordHeadCorrection === 'function') recordHeadCorrection(field, pickedVal, true);
+          } else if (typeof recordMemberCorrection === 'function') {
+            recordMemberCorrection(record, field, pickedVal, true);
+          }
+        } catch (_) {}
         const cur = cfg.picked.get(key) || [];
         if (isPortal) {
           if (!cur.includes(who)) cfg.picked.set(key, cur.concat([who]));
@@ -7112,23 +7284,31 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
             targetObj[enKey] = newTranslit;
             enInput.value = newTranslit;
             toggleWarning(enInput);
+            // (v4.9.162) The derived EN came from a hand BN edit, so
+            // it records a correction too — otherwise a locked EN
+            // name never moves. A portal BN apply clears it again
+            // through setIdentityNameField / the EN re-assert.
+            notifyChange(enKey, newTranslit);
           }
         }
       }
     });
 
-    // Name correction (v4.9.120): a hand edit of a name on the card
-    // records a correction, so the next Auto-Fill overwrites the
-    // form's locked name instead of skipping it. Only real user
-    // edits reach here — the 'change' event fires when the user
-    // finishes editing and leaves the field; the BRN portal apply
-    // and the Banglish derivation set the record directly (or
-    // dispatch 'input' only), so they never record a correction. A
-    // blank clears the correction (a blank never wipes a filled
-    // name). The key list is the union of the head and member name
-    // correction keys (see recordHeadCorrection /
-    // recordMemberCorrection) — written out here so this slice of
-    // createFieldControl needs no other constant.
+    // Name correction (v4.9.120, v4.9.162): a hand edit of a name
+    // on the card records a correction, so the next Auto-Fill
+    // overwrites the form's locked name instead of skipping it.
+    // Recorded on 'input' as well as 'change': typing a name and
+    // tapping Auto-Fill at once (no blur/change first on the
+    // tablet) used to send the fill with no correction, so the
+    // locked website name never moved. The portal apply dispatches
+    // 'input' too, but setIdentityNameField clears the correction
+    // right after, so a portal spelling never becomes one. A blank
+    // clears the correction (a blank never wipes a filled name).
+    inputEl.addEventListener('input', () => {
+      if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].includes(f.key)) {
+        notifyChange(f.key, targetObj[f.key]);
+      }
+    });
     inputEl.addEventListener('change', () => {
       if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].includes(f.key)) {
         notifyChange(f.key, targetObj[f.key]);
@@ -7270,7 +7450,7 @@ function showImageViewer(item) {
         lbl.style.cssText = 'color:#a1a1aa; font-size:11px; font-weight:500;';
         lbl.textContent = f.label;
 
-        const inputEl = createFieldControl(f, targetObj, updatePersonTitle, formList, undefined, isHead);
+        const inputEl = createFieldControl(f, targetObj, updatePersonTitle, formList, isHead ? recordHeadCorrection : (k, v) => recordMemberCorrection(targetObj, k, v), isHead);
         if (inputEl.tagName === 'INPUT' && !inputEl.classList.contains('field-warning')) {
           inputEl.style.color = '#f8fafc';
           inputEl.style.background = '#18181b';
@@ -10844,6 +11024,22 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   if (raw && raw.full_form_dump && typeof raw.full_form_dump === 'object') {
     result.full_form_dump = raw.full_form_dump;
   }
+  // (v4.9.162) Pending hand corrections ride through a rebuild
+  // (session restore / Pull / Import): normalizeOutput used to drop
+  // them, so a name fixed before a reload never landed after it.
+  // The raw record's own corrections win; the previous record's
+  // carry only for the same head person (a different family must
+  // never inherit them).
+  const corrSource = (raw && raw.corrections && typeof raw.corrections === 'object')
+    ? raw.corrections
+    : (prev && prev.corrections && headSamePerson ? prev.corrections : null);
+  if (corrSource) {
+    try { result.corrections = JSON.parse(JSON.stringify(corrSource)); } catch (_) {}
+    const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && headSamePerson ? prev.nameCorrectionPicker : null);
+    if (pickerSource) {
+      try { result.nameCorrectionPicker = JSON.parse(JSON.stringify(pickerSource)); } catch (_) {}
+    }
+  }
   return result;
 }
 
@@ -11172,7 +11368,7 @@ const HEAD_ONLY_KEYS = [
 // is never overwritten by a stale one.
 const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'marital_status', 'is_currently_student'];
 const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
-function recordHeadCorrection(key, value) {
+function recordHeadCorrection(key, value, fromPicker) {
   const isName = HEAD_NAME_CORRECTION_KEYS.includes(key);
   if (!isName && !HEAD_CORRECTION_KEYS.includes(key)) return;
   if (!state.lastExtracted) return;
@@ -11212,6 +11408,16 @@ function recordHeadCorrection(key, value) {
   }
   if (!Object.keys(d.corrections.head).length) delete d.corrections.head;
   if (!Object.keys(d.corrections).length) delete d.corrections;
+  // (v4.9.162) Picker-origin marker: a spelling-picker pick records
+  // a correction for the next fill, but the portal stays absolute
+  // on repaint (v4.9.129) — only a typed hand edit is protected
+  // from a portal repaint. A typed edit clears the marker.
+  if (isName) {
+    d.nameCorrectionPicker = d.nameCorrectionPicker || {};
+    d.nameCorrectionPicker.head = d.nameCorrectionPicker.head || {};
+    if (fromPicker && d.corrections && d.corrections.head && d.corrections.head[key]) d.nameCorrectionPicker.head[key] = 1;
+    else delete d.nameCorrectionPicker.head[key];
+  }
   saveSessionState();
 }
 
@@ -11236,7 +11442,7 @@ function recordHeadCorrection(key, value) {
 // is never overwritten by a stale one.
 const MEMBER_CORRECTION_KEYS = ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'literacy_id', 'health_condition_id', 'disability_type_id', 'is_currently_student'];
 const MEMBER_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn'];
-function recordMemberCorrection(memberRecord, key, value) {
+function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   if (!memberRecord) return;
   // The card notifies a marital change as 'marital_status'; the
   // member row's key is the site's typo 'maritial_status_id'.
@@ -11278,6 +11484,14 @@ function recordMemberCorrection(memberRecord, key, value) {
   }
   if (!Object.keys(d.corrections.members).length) delete d.corrections.members;
   if (!Object.keys(d.corrections).length) delete d.corrections;
+  if (isName) {
+    d.nameCorrectionPicker = d.nameCorrectionPicker || {};
+    d.nameCorrectionPicker.members = d.nameCorrectionPicker.members || {};
+    d.nameCorrectionPicker.members[idKey] = d.nameCorrectionPicker.members[idKey] || {};
+    if (fromPicker && d.corrections && d.corrections.members && d.corrections.members[idKey] && d.corrections.members[idKey][normKey]) {
+      d.nameCorrectionPicker.members[idKey][normKey] = 1;
+    } else delete d.nameCorrectionPicker.members[idKey][normKey];
+  }
   saveSessionState();
 }
 
