@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.159-live';
+const CURRENT_VERSION_TAG = 'v4.9.160-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -106,6 +106,27 @@ const LIVELIHOOD_OPTIONS = [
   { id: 275, label: 'প্রযোজ্য নয় / Not Applicable' },
   { id: 226, label: 'অন্যান্য / Others' }
 ];
+// প্রবাসী (Bideshi) profession (v4.9.160): panel-only dropdown option
+// for expatriate members. The site has no such profession — they get
+// Others (226) there — so picking it stores livelihood 226 plus
+// is_abroad 1, and a stored 226 + abroad Yes shows প্রবাসী selected.
+// No pseudo-id is ever stored or sent to the site/injector.
+const BIDESHI_PROFESSION_VALUE = 'bideshi';
+function memberProfessionSelectValue(rec) {
+  const r = rec || {};
+  if (Number(r.livelihood_profession_id) === 226 && Number(r.is_abroad) === 1) return BIDESHI_PROFESSION_VALUE;
+  return r.livelihood_profession_id !== undefined && r.livelihood_profession_id !== null && String(r.livelihood_profession_id).trim() !== ''
+    ? String(r.livelihood_profession_id) : '';
+}
+function applyMemberProfessionSelection(rec, value) {
+  if (value === BIDESHI_PROFESSION_VALUE) {
+    rec.livelihood_profession_id = 226;
+    rec.is_abroad = 1;
+  } else {
+    rec.livelihood_profession_id = value === '' ? undefined : Number(value);
+  }
+  return rec.livelihood_profession_id;
+}
 
 // --- Profession income table (v4.9.75) ---
 // Typical annual income (Tk) guessed from a member's livelihood
@@ -978,6 +999,11 @@ const MEMBER_FIELDS = [
   // livelihood list; marital uses the site's typo key maritial_status_id.
   { key: 'education_status_id', label: 'Education (শিক্ষা)', type: 'edu_select' },
   { key: 'livelihood_profession_id', label: 'Profession (পেশা)', type: 'livelihood_select' },
+  // Abroad (v4.9.156, moved v4.9.160): "বিদেশে আছে কিনা" directly
+  // under Profession — members only (the head is the applicant at
+  // home). Any Yes derives Q29 Yes + the abroad counts by gender;
+  // default No.
+  { key: 'is_abroad', label: 'বিদেশে আছে কিনা (Abroad?)', type: 'yesno_select' },
   // Student? (v4.9.78): the site's own member-row question —
   // "বর্তমানে শিক্ষার্থী?" — the profession drives it (Student =>
   // Yes at any age); a hand pick here wins over the derivation.
@@ -1004,11 +1030,7 @@ const MEMBER_FIELDS = [
   // detection fills them in automatically for the head.
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
-  { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  // Abroad (v4.9.156): "বিদেশে আছে কিনা" — members only (the head is
-  // the applicant at home). Any Yes derives Q29 Yes + the abroad
-  // counts by gender; default No.
-  { key: 'is_abroad', label: 'বিদেশে আছে কিনা (Abroad?)', type: 'yesno_select' }
+  { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' }
 ];
 // Government Card types (lookup type 42). 185 (NO Card) is not offered
 // — it means "no card", which is SSNP No.
@@ -6158,7 +6180,7 @@ function refreshDerivedSelects(cardContainer, targetObj, isHead) {
   };
   setSel('education_status_id', targetObj.education_status_id);
   if (isHead) setSel('profession', targetObj.profession);
-  else setSel('livelihood_profession_id', targetObj.livelihood_profession_id);
+  else setSel('livelihood_profession_id', memberProfessionSelectValue(targetObj));
   // Student flag (v4.9.78): it rides with the derived values, so a
   // DOB re-derivation refreshes its select in place too.
   setSel('is_currently_student', targetObj.is_currently_student);
@@ -6419,6 +6441,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // the source of truth for Q29 + counts from now on.
       if (f.key === 'is_abroad' && typeof state !== 'undefined' && state.lastExtracted && state.lastExtracted.head) {
         state.lastExtracted.head.abroad_derived_from_members = true;
+      }
+      // প্রবাসী display (v4.9.160): abroad No while প্রবাসী shows
+      // reverts the profession select to Others (226); abroad Yes
+      // with Others shows প্রবাসী. Stored values already match.
+      if (f.key === 'is_abroad' && cardContainer) {
+        const profSel = cardContainer.querySelector('select[data-field="livelihood_profession_id"]');
+        if (profSel) { profSel.value = memberProfessionSelectValue(targetObj); toggleWarning(profSel); }
       }
       // SSNP No clears the cards and hides the card row; SSNP Yes
       // shows it again.
@@ -6759,7 +6788,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
-    inputEl.value = targetObj.livelihood_profession_id !== undefined && targetObj.livelihood_profession_id !== null && String(targetObj.livelihood_profession_id).trim() !== '' ? String(targetObj.livelihood_profession_id) : '';
+    // প্রবাসী (v4.9.160): panel-only option, stored as Others 226 +
+    // is_abroad 1 (see applyMemberProfessionSelection).
+    const bideshiOpt = document.createElement('option');
+    bideshiOpt.value = BIDESHI_PROFESSION_VALUE;
+    bideshiOpt.textContent = 'প্রবাসী (Bideshi)';
+    inputEl.appendChild(bideshiOpt);
+    inputEl.value = memberProfessionSelectValue(targetObj);
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       // (v4.9.74) A profession pick re-derives the income live: the
@@ -6775,7 +6810,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const oldProf = targetObj.livelihood_profession_id;
       const oldMid = incomeGuessMidForMember(targetObj, oldProf);
       const curIncome = targetObj.estimate_annual_income;
-      targetObj.livelihood_profession_id = v === '' ? undefined : Number(v);
+      // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes; a normal
+      // profession afterwards leaves the abroad toggle as-is.
+      applyMemberProfessionSelection(targetObj, v);
+      if (v === BIDESHI_PROFESSION_VALUE && cardContainer) {
+        const abroadSel = cardContainer.querySelector('select[data-field="is_abroad"]');
+        if (abroadSel) { abroadSel.value = '1'; toggleWarning(abroadSel); }
+      }
       if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid)) {
         targetObj.estimate_annual_income = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
         if (cardContainer) {
@@ -6800,7 +6841,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
-      notifyChange('livelihood_profession_id', v === '' ? null : Number(v));
+      notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : targetObj.livelihood_profession_id);
     });
   } else if (f.type === 'marital_select') {
     // Head marital status (type-32 list). Sets both spellings: the
