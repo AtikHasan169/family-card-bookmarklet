@@ -14,7 +14,10 @@
   // v71: rooms Q500 is a scalar (data.no_of_room / vm.no_of_room),
   // not an applicationPmt entry — panel pick writes the scalar;
   // member doc type (BRN) wins over the empty-row NID default.
-  const FC_INJECT_VERSION = 'v76';
+  // v77: Household Size scalar (vm.house_size halnagad / data.house_size
+  // main) + PMT Q1 always follow the real member-row count; 0/blank/
+  // stale never wins. Head mobile checked against member NIDs is panel.
+  const FC_INJECT_VERSION = 'v77';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -694,7 +697,11 @@
 
     if (d) {
       setReactive(vmHead, d, 'location_type', siteAreaTypeId);
-      setReactive(vmHead, d, 'house_size', Number(totalMembers));
+      // Household Size (v77): only a real total; never 0/blank.
+      if (householdSizeNumber(totalMembers)) {
+        setReactive(vmHead, d, 'house_size', householdSizeNumber(totalMembers));
+        applyHouseSizeScalar(vmHead, [vmHead, vmMembers], d, totalMembers);
+      }
       setReactive(vmHead, d, 'children_count', Number(childrenUnder18));
       setReactive(vmHead, d, 'religion', normalizeReligionId(religionId));
       setReactive(vmHead, d, 'religion_id', normalizeReligionId(religionId));
@@ -715,7 +722,7 @@
         'house_size', 'total_member', 'total_members', 'family_member_count',
         'total_family_member', 'member_count', 'household_size', 'khana_member'
       ].forEach(k => {
-        if (k in d) setReactive(vmHead, d, k, Number(totalMembers));
+        if (k in d && householdSizeNumber(totalMembers)) setReactive(vmHead, d, k, householdSizeNumber(totalMembers));
       });
 
       [
@@ -2944,6 +2951,65 @@
     return owners.length > 0 && owners.some(({ obj }) => Number(obj.no_of_room) !== rooms);
   }
 
+  // Household Size (v77): PMT Q1's answer also lives in a scalar —
+  // data.house_size (main form) or vm.house_size (halnagad update,
+  // top-level, NOT vm.form). The site validates familyMembers.length
+  // against it ("প্রয়োজন 0 টি" when it ends 0/blank after a load()
+  // rebuild). The real row count (head + members) is the truth;
+  // a stale defs/dump 0 must never win over it.
+  function householdSizeNumber(v) {
+    const m = toEnDigits(String(v ?? '')).match(/\d+/);
+    const n = m ? parseInt(m[0], 10) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  function desiredHouseholdSize(defs, targetMemberList, payload) {
+    if (Array.isArray(targetMemberList) && targetMemberList.length) return targetMemberList.length;
+    const fromDefs = householdSizeNumber(defs && defs.total_members);
+    if (fromDefs) return fromDefs;
+    let n = 0;
+    if (payload && payload.head) n += 1;
+    if (payload && Array.isArray(payload.family_members)) n += payload.family_members.length;
+    return n;
+  }
+  function houseSizeScalarOwners(vmHead, allVms, headTarget) {
+    const owners = [];
+    const seen = new Set();
+    const add = (vm, obj) => { if (obj && 'house_size' in obj && !seen.has(obj)) { seen.add(obj); owners.push({ vm, obj }); } };
+    add(vmHead, headTarget);
+    (allVms || []).forEach((v) => { if (v) { add(v, v); add(v, v.data); } });
+    if (vmHead) { add(vmHead, vmHead); add(vmHead, vmHead.data); }
+    return owners;
+  }
+  function applyHouseSizeScalar(vmHead, allVms, headTarget, totalRaw) {
+    const total = householdSizeNumber(totalRaw);
+    if (!total) return false; // never write 0/blank over a correct size
+    let done = false;
+    for (const { vm, obj } of houseSizeScalarOwners(vmHead, allVms, headTarget)) {
+      if (householdSizeNumber(obj.house_size) !== total) { setReactive(vm, obj, 'house_size', total); done = true; }
+      try { if (vm && typeof vm.syncPmtScoresFromSelection === 'function') vm.syncPmtScoresFromSelection(); } catch (_) {}
+    }
+    return done;
+  }
+  function houseSizeScalarWiped(vmHead, allVms, headTarget, totalRaw) {
+    const total = householdSizeNumber(totalRaw);
+    if (!total) return false;
+    const owners = houseSizeScalarOwners(vmHead, allVms, headTarget);
+    return owners.length > 0 && owners.some(({ obj }) => householdSizeNumber(obj.house_size) !== total);
+  }
+  // PMT Q1 entry must hold the child whose label is the total.
+  function applyHouseSizePmtEntry(vm, allVms, totalRaw) {
+    const total = householdSizeNumber(totalRaw);
+    if (!total) return false;
+    const { pmtArray, pmtOwnerVm, pmtVariables } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
+    const entry = findPmtEntryIn(pmtArray, 1);
+    const question = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
+    if (!entry || !question || !Array.isArray(question.children)) return false;
+    const child = question.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === total);
+    if (!child || Number(entry.sub_variables) === Number(child.id)) return false;
+    setReactive(pmtOwnerVm || vm, entry, 'sub_variables', child.id);
+    return true;
+  }
+
   async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt) {
     const unfilled = [];
     const gridNotes = [];
@@ -3126,6 +3192,9 @@
         const currentVal = entry ? entry.sub_variables : (c.vInst.internalValue ?? c.vInst.lazyValue);
         // Q500 rooms: panel pick wins over the site default (v71).
         const roomsPick = ident.id === 500 ? roomsOptionId(pmtOverrides[500] ?? pmtOverrides['500']) : null;
+        // Q1 Household Size (v77): derived total wins over a stale
+        // 0/wrong selection, like the rooms pick.
+        const housePick = ident.id === 1 && householdSizeNumber(counts.totalMembers) > 0;
         // Home made of (v75): floor Q536 is ft=2 multi, wall Q30 /
         // roof Q393 single — the panel combo pick is exactly one
         // material each and REPLACES any existing selection (the
@@ -3133,7 +3202,7 @@
         const homePick = [536, 30, 393].includes(ident.id)
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== undefined
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== null;
-        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick) continue;
+        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, pulledPmt ? pulledPmt.get(ident.id) : undefined);
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
         const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
@@ -3200,7 +3269,8 @@
           // it is already filled — the band must follow the new
           // education. Every other question stays empty-only here.
           const panelOverride = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
-          const overrideWins = qid === 500 && Number(panelOverride) > 0;
+          const overrideWins = (qid === 500 && Number(panelOverride) > 0)
+            || (qid === 1 && householdSizeNumber(counts.totalMembers) > 0);
           if (!isEmptyModelVal(entry.sub_variables) && !overrideWins && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
           setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
         }
@@ -3208,6 +3278,9 @@
     }
     // Rooms scalar (v71): authoritative write, panel pick wins.
     applyRoomsScalar(vmHead, allVms, headTarget, pmtOverrides[500] ?? pmtOverrides['500']);
+    // Household Size scalar (v77): vm.house_size / data.house_size
+    // follows the real total on every dynamic pass + watcher tick.
+    applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
     const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
     if (Array.isArray(progValues) && Array.isArray(progFields)) {
       const allFids = new Set([...derivedProg.keys(), ...Object.keys(progOverrides).map(Number)]);
@@ -3455,7 +3528,7 @@
           const pmtOk = (!pa0 || wantPmt.every(id => {
             const e = findPmtEntryIn(pa0, id);
             return !e || !isEmptyModelVal(e.sub_variables);
-          })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs);
+          })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs, counts.totalMembers);
           if (progOk && pmtOk) return;
           verifiedTicks = 0; // wiped by a rebuild — fall through to re-sync
         }
@@ -3475,7 +3548,7 @@
         const pmtVerified = wantPmt.every(id => {
           const e = findPmtEntryIn(pmtArray, id);
           return e && !isEmptyModelVal(e.sub_variables);
-        }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs);
+        }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs, counts.totalMembers);
         let progVerified;
         if (Array.isArray(progVals) && progVals.length) {
           progVerified = wantProg.every(id => {
@@ -3746,22 +3819,30 @@
   // restores server answers; non-empty counted as done. Panel
   // value wins: Q47 merges the full wanted set, Q500 override
   // overwrites the server default.
-  function halnagadPmtWants(defs) {
+  function halnagadPmtWants(defs, totalRaw) {
     const ov = (defs && defs.pmt) || {};
     const assetsRaw = ov[47] ?? ov['47'];
     const assets = (Array.isArray(assetsRaw) ? assetsRaw : [559, 563, 435, 591])
       .map(Number).filter((n) => Number.isFinite(n) && n > 0);
     const roomsRaw = ov[500] ?? ov['500'];
     const rooms = roomsOptionId(roomsRaw);
-    return { assets, rooms };
+    const houseSize = householdSizeNumber(totalRaw) || householdSizeNumber(defs && defs.total_members);
+    return { assets, rooms, houseSize };
   }
-  function halnagadPmtWiped(vm, allVms, defs) {
-    const { pmtArray } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
+  function halnagadPmtWiped(vm, allVms, defs, totalRaw) {
+    const w = halnagadPmtWants(defs, totalRaw);
+    if (w.houseSize && houseSizeScalarWiped(vm, allVms, vm && vm.form, w.houseSize)) return true;
+    const { pmtArray, pmtVariables } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
     if (!pmtArray) {
-      const w0 = halnagadPmtWants(defs);
-      return !!(w0.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w0.rooms));
+      return !!(w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms));
     }
-    const w = halnagadPmtWants(defs);
+    if (w.houseSize) {
+      const e1 = findPmtEntryIn(pmtArray, 1);
+      const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
+      const child = q1 && Array.isArray(q1.children)
+        ? q1.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === w.houseSize) : null;
+      if (e1 && child && Number(e1.sub_variables) !== Number(child.id)) return true;
+    }
     const e47 = findPmtEntryIn(pmtArray, 47);
     if (e47 && w.assets.length) {
       const got = (Array.isArray(e47.sub_variables) ? e47.sub_variables : [e47.sub_variables]).map(Number);
@@ -3772,14 +3853,15 @@
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
     return false;
   }
-  function halnagadApplyPmt(vm, allVms, defs) {
+  function halnagadApplyPmt(vm, allVms, defs, totalRaw) {
+    const w = halnagadPmtWants(defs, totalRaw);
+    let done = false;
+    if (w.houseSize && applyHouseSizeScalar(vm, allVms, vm && vm.form, w.houseSize)) done = true;
+    if (w.houseSize && applyHouseSizePmtEntry(vm, allVms, w.houseSize)) done = true;
     const { pmtArray, pmtOwnerVm } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
     if (!pmtArray) {
-      const w0 = halnagadPmtWants(defs);
-      return !!(w0.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w0.rooms));
+      return done || !!(w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms));
     }
-    const w = halnagadPmtWants(defs);
-    let done = false;
     const e47 = findPmtEntryIn(pmtArray, 47);
     if (e47 && w.assets.length) {
       const existing = (Array.isArray(e47.sub_variables) ? e47.sub_variables : []).map(Number).filter(Number.isFinite);
@@ -3897,7 +3979,7 @@
       }
     } catch (_) {}
     try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
-    try { done.pmt = halnagadApplyPmt(vm, allVms, defs); } catch (_) {}
+    try { done.pmt = halnagadApplyPmt(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload)); } catch (_) {}
     if (halnagadCashWiped(vm, payload)) {
       try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
     }
@@ -3955,7 +4037,7 @@
           && !halnagadCashWiped(vm, payload)
           && !halnagadPhotosWiped(vm, payload)
           && !halnagadAddressWiped(vm, fresh.allVms, payload, defs)
-          && !halnagadPmtWiped(vm, fresh.allVms, defs)) return;
+          && !halnagadPmtWiped(vm, fresh.allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload))) return;
         inFlight = true;
         await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
       } catch (_) {
@@ -4313,6 +4395,8 @@
             // "empty in the source", not "clear the target".
             if (dumpNameKeys.includes(k) && (dumpHeadLocked.has(k)
               || (payload.head && hasTextVal(payload.head[k]) && String(payload.head[k]).trim() !== String(v).trim()))) return;
+            // Stale dump Household Size 0/blank never overwrites.
+            if (k === 'house_size' && !householdSizeNumber(v)) return;
             if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
               setReactive(vmHead, headTarget, k, v);
             }
@@ -4550,7 +4634,9 @@
       }
 
       const counts = {
-        totalMembers: defs.total_members !== undefined ? Number(defs.total_members) : allPeopleForCount.length,
+        // Real people count wins; a stale defs total (0/blank/wrong)
+        // must not shrink Household Size below the member forms.
+        totalMembers: allPeopleForCount.length || householdSizeNumber(defs.total_members),
         maleCount: defs.male_count !== undefined ? Number(defs.male_count) : calcMaleCount,
         femaleCount: defs.female_count !== undefined ? Number(defs.female_count) : calcFemaleCount,
         otherGenderCount: 0,
