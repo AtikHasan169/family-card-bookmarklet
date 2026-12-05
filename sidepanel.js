@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.164-live';
+const CURRENT_VERSION_TAG = 'v4.9.165-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -316,9 +316,10 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 // rooms pick saved in the session (no_of_room_name) brought the whole
 // blank wall up on webpage refresh. Render-only: the field
 // definitions and data keys stay, so normalizeOutput carry, session
-// save, Raw JSON/export and the injector payload are unchanged. The
-// one exception is mfs_number (unsectioned in HOUSEHOLD_FIELDS): the
-// hand-entry payout number, always visible beside the MFS provider.
+// save, Raw JSON/export and the injector payload are unchanged.
+// (v4.9.165) The MFS Number input is removed too (no-op on the
+// application form); pulled/imported mfs_number data still rides
+// the record/export/inject payload, provider dropdown stays.
 
 // --- PMT leftover picks (v4.9.69) ---
 // The PMT questions Auto-Fill + presets leave behind, now picked on
@@ -892,12 +893,12 @@ const HOUSEHOLD_FIELDS = [
   // Phone + MFS (v4.9.49, v4.9.50): the head's mobile number fills the
   // form's ONE mobile field, data.mobile (the form never asks for a
   // mobile anywhere else); the MFS pick fills PMT field 138
-  // (Bkash/Nagad/...) via form_defaults.program_fields. The MFS
-  // number sits here too, right under the provider — phone + Bkash
-  // first, as the user asked.
+  // (Bkash/Nagad/...) via form_defaults.program_fields.
+  // (v4.9.165) No MFS Number input: it was a no-op on the form.
+  // Pulled/imported mfs_number data is still preserved on the
+  // record (headTextKeys / HEAD_ONLY_KEYS / injector payload).
   { key: 'mobile_number', label: 'Mobile (মোবাইল)' },
   { key: 'mfs_provider_id', label: 'MFS (মোবাইল ব্যাংকিং)', type: 'mfs_select' },
-  { key: 'mfs_number', label: 'MFS Number' }, // (v4.9.135) unsectioned: always visible beside the MFS provider
   // PMT leftover picks (v4.9.69): the questions Auto-Fill + presets
   // leave behind. Unsectioned so they always show (also on a New
   // Form). Labels are the site's own question text, word for word
@@ -3374,12 +3375,17 @@ async function checkNidViaEpassport(nid, dob) {
 // never replaces the head number for this check (own number is
 // only a fallback when the head has none). BRN members are never
 // mobile-checked: no line, no auto, no manual request.
-// (v4.9.164) Every verdict shows ONLY in the household number
-// section — the head row plus one compact line per NID member.
-// Member cards carry no mobile row/verdict/button at all.
+// (v4.9.165) ONE summary result only, in the household number
+// section: a SIM belongs to one person, so per-person
+// not-registered lines are noise. Owner found -> only
+// '✓ Mobile belongs to <name>'. No owner after every eligible
+// check -> one not-registered summary. Any couldn't-verify with
+// no owner -> one couldn't-verify summary (never not-registered).
+// Checking is one compact line. Member cards carry nothing.
 const mobileCheckVerdicts = new Map();
 const mobileCheckInFlight = new Map();
 const mobileCheckTimers = new Map();
+let mobileCheckSummary = null;
 function normalizeMobileForCheck(raw) {
   const digits = toEnglishDigits(String(raw || '')).replace(/\D+/g, '');
   if (/^8801[3-9]\d{8}$/.test(digits)) return '0' + digits.slice(3);
@@ -3430,28 +3436,128 @@ function mobileCheckTriple(record, isHead, mobileOverride) {
   const dobIso = formatNidDobForEpassport(dob);
   return { nid: chk.value, dob: dobIso, mobile, key: chk.value + '|' + dobIso + '|' + mobile };
 }
-function findMobileVerdictEl(record) {
-  if (typeof document === 'undefined' || !document.querySelectorAll) return null;
-  const els = document.querySelectorAll('[data-mobile-verdict="1"]');
-  for (let i = 0; i < els.length; i++) if (els[i]._mobileRecord === record) return els[i];
-  return null;
+function isBrnRecord(record) {
+  return String((record && record.doc_type) || '').toUpperCase().trim() === 'BRN';
+}
+function mobileSummaryHeadMobile() {
+  if (!mobileCheckSummary) return '';
+  const headEntry = mobileCheckSummary.entries.find((e) => e.isHead);
+  return normalizeMobileForCheck(headEntry && headEntry.record && headEntry.record.mobile_number);
+}
+function mobileSummaryTriple(entry) {
+  return mobileCheckTriple(entry.record, entry.isHead, entry.isHead ? '' : mobileSummaryHeadMobile());
+}
+function mobileSummaryResult(entry) {
+  if (!mobileCheckSummary) return null;
+  const held = mobileCheckSummary.results.get(entry);
+  if (!held) return null;
+  const triple = mobileSummaryTriple(entry);
+  // A result only counts for the exact triple it was checked
+  // with; incomplete-record results (key '') count only while
+  // the record is still incomplete.
+  if (triple) return held.key === triple.key ? held.result : null;
+  return held.key === '' ? held.result : null;
+}
+function renderMobileCheckSummary() {
+  if (!mobileCheckSummary || !mobileCheckSummary.verdictEl) return;
+  const entries = mobileCheckSummary.entries;
+  // BRN entries never count, except a lone BRN head manually
+  // checked (its couldn't-verify is the only possible answer).
+  const active = entries.filter((e) => !isBrnRecord(e.record)
+    || (mobileSummaryResult(e) && mobileSummaryResult(e).verdict === 'unverifiable'));
+  const ownerEntry = active.find((e) => {
+    const r = mobileSummaryResult(e);
+    return r && r.verdict === 'belongs';
+  });
+  if (ownerEntry) {
+    setMobileVerdict(mobileCheckSummary.verdictEl, mobileSummaryResult(ownerEntry));
+    return;
+  }
+  const anyPending = active.some((e) => {
+    // A landed result for this entry is final even though its
+    // in-flight entry is cleared only after painting.
+    if (mobileSummaryResult(e)) return false;
+    const triple = mobileSummaryTriple(e);
+    if (mobileCheckSummary.pending.has(e)) {
+      const heldKey = mobileCheckSummary.pending.get(e);
+      if (!triple || heldKey === triple.key) return true;
+    }
+    if (triple && mobileCheckInFlight.has(triple.key)) return true;
+    if (triple && mobileCheckTimers.has(e.record)) return true;
+    return false;
+  });
+  if (anyPending) {
+    setMobileVerdict(mobileCheckSummary.verdictEl, { verdict: 'checking', text: 'Checking…' });
+    return;
+  }
+  const anyUnverifiable = active.some((e) => {
+    const r = mobileSummaryResult(e);
+    return r && r.verdict === 'unverifiable';
+  });
+  if (anyUnverifiable) {
+    setMobileVerdict(mobileCheckSummary.verdictEl,
+      { verdict: 'unverifiable', text: "⚠ Couldn't verify — try again" });
+    return;
+  }
+  const allInvalid = active.length > 0 && active.every((e) => {
+    const r = mobileSummaryResult(e);
+    return r && r.verdict === 'invalid';
+  });
+  if (allInvalid) {
+    setMobileVerdict(mobileCheckSummary.verdictEl,
+      { verdict: 'invalid', text: '✗ Mobile number not registered to any checked NID' });
+    return;
+  }
+  setMobileVerdict(mobileCheckSummary.verdictEl, { verdict: '', text: '' });
+}
+function mobileSummaryEntriesFor(record, isHead) {
+  if (!mobileCheckSummary) return [];
+  return mobileCheckSummary.entries.filter((e) => e.record === record && !!e.isHead === !!isHead);
+}
+function markMobileSummaryPending(record, isHead, mobileOverride) {
+  const entries = mobileSummaryEntriesFor(record, isHead);
+  if (!entries.length) return false;
+  entries.forEach((e) => {
+    const triple = mobileCheckTriple(record, isHead, mobileOverride);
+    mobileCheckSummary.pending.set(e, triple ? triple.key : '');
+  });
+  renderMobileCheckSummary();
+  return true;
+}
+function recordMobileSummaryResult(record, isHead, result, key) {
+  const entries = mobileSummaryEntriesFor(record, isHead);
+  if (!entries.length) return false;
+  entries.forEach((e) => {
+    mobileCheckSummary.pending.delete(e);
+    mobileCheckSummary.results.set(e, { result, key: key || '' });
+  });
+  renderMobileCheckSummary();
+  return true;
 }
 async function checkSingleMobile(record, verdictEl, isHead, mobileOverride) {
-  const done = (result) => { setMobileVerdict(verdictEl || findMobileVerdictEl(record), result); return result; };
+  const triple0 = mobileCheckTriple(record, isHead, mobileOverride);
+  const done = (result) => {
+    if (!recordMobileSummaryResult(record, isHead, result, triple0 ? triple0.key : '')) {
+      setMobileVerdict(verdictEl, result);
+    }
+    return result;
+  };
   if (!record) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — no record" });
-  if (String(record.doc_type || '').toUpperCase().trim() === 'BRN') {
+  if (isBrnRecord(record)) {
     return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — birth certificate, not NID" });
   }
   const chk = checkIdNumber(identityRecordId(record, !!isHead), record.dob, record.doc_type);
   if (!chk.value) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — NID needed" });
   const dob = parseNidDob(record.dob);
   if (!dob) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — DOB needed" });
-  const triple = mobileCheckTriple(record, isHead, mobileOverride);
+  const triple = triple0;
   const mobile = triple ? triple.mobile : '';
   if (!mobile) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — valid mobile needed" });
   const stored = triple && mobileCheckVerdicts.get(triple.key);
   if (stored && (stored.verdict === 'belongs' || stored.verdict === 'invalid')) return done(stored);
-  setMobileVerdict(verdictEl || findMobileVerdictEl(record), { verdict: 'checking', text: 'Checking…' });
+  if (!markMobileSummaryPending(record, isHead, mobileOverride) && verdictEl) {
+    setMobileVerdict(verdictEl, { verdict: 'checking', text: 'Checking…' });
+  }
   const existing = triple && mobileCheckInFlight.get(triple.key);
   if (existing) return done(await existing);
   const task = (async () => {
@@ -3478,7 +3584,7 @@ async function runMobileBatchCheck(data) {
   if (data && data.head) people.push({ record: data.head, isHead: true, mobile: headMobile });
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m) => people.push({ record: m, isHead: false, mobile: headMobile }));
   const jobs = people.filter((p) => mobileCheckTriple(p.record, p.isHead, p.mobile))
-    .map((p) => checkSingleMobile(p.record, findMobileVerdictEl(p.record), p.isHead, p.mobile));
+    .map((p) => checkSingleMobile(p.record, null, p.isHead, p.mobile));
   return Promise.all(jobs);
 }
 function scheduleMobileAutoCheck(record, isHead, mobileOverride) {
@@ -3492,80 +3598,73 @@ function scheduleMobileAutoCheck(record, isHead, mobileOverride) {
     state.lastExtracted.family_members.forEach((m) => scheduleMobileAutoCheck(m, false, headMobile));
   }
   if (!mobileCheckTriple(record, isHead, mobileOverride)) return;
+  markMobileSummaryPending(record, isHead, mobileOverride);
   const prev = mobileCheckTimers.get(record);
   if (prev) clearTimeout(prev);
   mobileCheckTimers.set(record, setTimeout(() => {
     mobileCheckTimers.delete(record);
-    if (typeof nidCheckEnabled !== 'undefined' && nidCheckEnabled) void checkSingleMobile(record, findMobileVerdictEl(record), isHead, mobileOverride);
+    if (typeof nidCheckEnabled !== 'undefined' && nidCheckEnabled) {
+      void checkSingleMobile(record, null, isHead, mobileOverride);
+    } else {
+      mobileSummaryEntriesFor(record, isHead).forEach((e) => mobileCheckSummary.pending.delete(e));
+      renderMobileCheckSummary();
+    }
   }, 800));
 }
-function mobilePersonLabel(record, memberIdx) {
-  const name = String((record && (record.name_en || record.name_bn)) || '').trim();
-  if (name) return name;
-  const relation = String((record && record.relation) || '').trim();
-  return relation || ('Member #' + (memberIdx + 2));
-}
-// Manual Check Mobile (v4.9.164): the one button in the household
+// Manual Check Mobile (v4.9.165): the one button in the household
 // number section checks the head number against the head NID and
-// every member NID. BRN members are skipped outright (no request);
-// an incomplete NID member still gets its couldn't-verify line.
-// Works with the auto toggle OFF, like the old per-card button.
+// every member NID. BRN members are skipped outright (no request).
+// Only the single summary result shows. Works with the auto
+// toggle OFF, like the old per-card button.
 async function runMobileManualCheck(entries) {
   const headEntry = entries.find((e) => e.isHead);
   const headMobile = normalizeMobileForCheck(headEntry && headEntry.record && headEntry.record.mobile_number);
-  const jobs = entries
-    .filter((e) => e.isHead || String(e.record.doc_type || '').toUpperCase().trim() !== 'BRN')
-    .map((e) => checkSingleMobile(e.record, e.verdictEl, e.isHead, headMobile));
+  const eligible = entries.filter((e) => !isBrnRecord(e.record));
+  const toRun = eligible.length ? eligible : entries;
+  const jobs = toRun.map((e) => checkSingleMobile(e.record, null, e.isHead, headMobile));
   return Promise.all(jobs);
 }
-// Household number section rows (v4.9.164): the head verdict row
-// with the one Check Mobile button, then a compact result line
-// per NID member (person name + verdict, no button). BRN members
-// get no line. Stored verdicts repaint; otherwise the auto check
-// is scheduled exactly as before (toggle/dedupe unchanged).
+// Household number section (v4.9.165): ONE summary row with the
+// one Check Mobile button. Stored verdicts repaint into the
+// single result; otherwise the auto check is scheduled exactly
+// as before (toggle/dedupe unchanged).
 function createMobileCheckRows(headRecord, members) {
-  const entries = [{ record: headRecord, isHead: true, label: 'Mobile check' }];
-  (Array.isArray(members) ? members : []).forEach((m, i) => {
-    if (String(m.doc_type || '').toUpperCase().trim() === 'BRN') return;
-    entries.push({ record: m, isHead: false, label: mobilePersonLabel(m, i) });
+  const entries = [{ record: headRecord, isHead: true }];
+  (Array.isArray(members) ? members : []).forEach((m) => {
+    if (isBrnRecord(m)) return;
+    entries.push({ record: m, isHead: false });
   });
-  const rows = entries.map((entry) => {
-    const row = document.createElement('div');
-    row.className = 'record-row';
-    row.style.gridTemplateColumns = '105px 1fr auto';
-    if (entry.isHead) row.dataset.mobileCheckRow = '1';
-    else row.dataset.mobileMemberResultRow = '1';
-    const kEl = document.createElement('span');
-    kEl.className = 'row-key';
-    kEl.textContent = entry.label;
-    kEl.title = entry.label;
-    kEl.style.overflowWrap = 'anywhere';
-    const verdictEl = document.createElement('span');
-    verdictEl.dataset.mobileVerdict = '1';
-    verdictEl._mobileRecord = entry.record;
-    verdictEl.style.cssText = 'font-size:12px; font-weight:600; align-self:center;';
-    entry.verdictEl = verdictEl;
-    let third;
-    if (entry.isHead) {
-      third = document.createElement('button');
-      third.type = 'button';
-      third.className = 'btn btn-xs';
-      third.dataset.mobileCheckBtn = '1';
-      third.textContent = 'Check Mobile';
-      third.title = 'Check the head mobile number against the head NID and every member NID + DOB (Income Tax TIN register)';
-      third.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
-      third.addEventListener('click', () => runMobileManualCheck(entries));
-    } else {
-      third = document.createElement('span');
-    }
-    row.append(kEl, verdictEl, third);
-    const triple = mobileCheckTriple(entry.record, entry.isHead);
+  const row = document.createElement('div');
+  row.className = 'record-row';
+  row.style.gridTemplateColumns = '105px 1fr auto';
+  row.dataset.mobileCheckRow = '1';
+  const kEl = document.createElement('span');
+  kEl.className = 'row-key';
+  kEl.textContent = 'Mobile check';
+  kEl.title = 'Mobile check';
+  kEl.style.overflowWrap = 'anywhere';
+  const verdictEl = document.createElement('span');
+  verdictEl.dataset.mobileVerdict = '1';
+  verdictEl.style.cssText = 'font-size:12px; font-weight:600; align-self:center;';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-xs';
+  btn.dataset.mobileCheckBtn = '1';
+  btn.textContent = 'Check Mobile';
+  btn.title = 'Check the head mobile number against the head NID and every member NID + DOB (Income Tax TIN register)';
+  btn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
+  btn.addEventListener('click', () => runMobileManualCheck(entries));
+  row.append(kEl, verdictEl, btn);
+  mobileCheckSummary = { entries, verdictEl, results: new Map(), pending: new Map() };
+  const headMobile = normalizeMobileForCheck(headRecord && headRecord.mobile_number);
+  entries.forEach((entry) => {
+    const triple = mobileCheckTriple(entry.record, entry.isHead, entry.isHead ? '' : headMobile);
     const stored = triple && mobileCheckVerdicts.get(triple.key);
-    if (stored) setMobileVerdict(verdictEl, stored);
-    else scheduleMobileAutoCheck(entry.record, entry.isHead);
-    return row;
+    if (stored) mobileCheckSummary.results.set(entry, { result: stored, key: triple.key });
+    else scheduleMobileAutoCheck(entry.record, entry.isHead, entry.isHead ? '' : headMobile);
   });
-  return rows;
+  renderMobileCheckSummary();
+  return [row];
 }
 async function guessBrnCaptcha(sessionId) {
   // BRN only (v4.9.130): the OCR read is its own call — start
@@ -12253,9 +12352,9 @@ function renderExtractedCards(data) {
 
       r.append(kEl, inputEl, copyBtn);
       body.appendChild(r);
-      // Mobile check (v4.9.148, v4.9.164): under the Mobile row in
-      // the household number section ONLY — head verdict plus one
-      // compact line per NID member. Member cards get nothing.
+      // Mobile check (v4.9.148, v4.9.165): under the Mobile row in
+      // the household number section ONLY — one summary result.
+      // Member cards get nothing.
       if (f.key === 'mobile_number') createMobileCheckRows(targetObj, opts.mobileMembers).forEach((r) => body.appendChild(r));
       // Father picker (v4.9.48): on a Grandson/Granddaughter card, a
       // dropdown under the Father row lists the household males who
