@@ -17,7 +17,11 @@
   // v77: Household Size scalar (vm.house_size halnagad / data.house_size
   // main) + PMT Q1 always follow the real member-row count; 0/blank/
   // stale never wins. Head mobile checked against member NIDs is panel.
-  const FC_INJECT_VERSION = 'v77';
+  // v78: photo one-click — background watcher re-uploads if a late
+  // draft load reverts the photo after the 1.5s recheck, concurrent
+  // main/watcher uploads cannot race, halnagad old-preview return over
+  // a replace capture re-applies, late-mounted media VM is re-scanned.
+  const FC_INJECT_VERSION = 'v78';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3714,7 +3718,20 @@
     };
     return images.some((im) => {
       const k = im && keys[im.slot];
-      return k && !vm[k[0]] && !vm[k[1]];
+      if (!k) return false;
+      if (!vm[k[0]] && !vm[k[1]]) return true;
+      // (v78) A deliberate replace capture was set as a data: URL; if
+      // the site reload brings the old beneficiary https preview back
+      // over it, that is a wipe too — the slot is occupied, so the
+      // empty-only check above never saw it and a second Auto-Fill
+      // click was needed. A different data: photo picked directly on
+      // the website is the user's newer choice, never reverted. A
+      // pulled photo without replace never overwrites an occupied slot.
+      if (im.replace && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
+        && vm[k[0]] !== im.dataUrl && vm[k[1]] !== im.dataUrl
+        && !String(vm[k[0]] || '').startsWith('data:')
+        && !String(vm[k[1]] || '').startsWith('data:')) return true;
+      return false;
     });
   }
 
@@ -5783,11 +5800,95 @@
     try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
   }
 
+  let photoUploadInFlight = false;
+  // (v78) Background guard for the one-click photo: the site's draft
+  // load can land AFTER the 1.5s in-run recheck and re-apply the old
+  // stored path/preview over the just-uploaded photo — the form then
+  // shows the old photo until a second Auto-Fill click. Watch the
+  // uploaded slots for 45s; if a slot reverts to the OLD path/preview
+  // (or empties), re-upload it (max twice). A different third photo
+  // appearing means the user changed it on the website — stop, never
+  // revert their newer choice.
+  function watchUploadedPhotos(records, mediaVm, reupload) {
+    if (!records || !records.length) return;
+    const pending = records.map((r) => ({ ...r, reuploads: 0 }));
+    const t0 = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - t0 > 45000 || !pending.length) { clearInterval(timer); return; }
+      if (photoUploadInFlight) return;
+      let vm = mediaVm;
+      try {
+        if (typeof getVueNodes === 'function') {
+          const fresh = getVueNodes();
+          vm = findUploadMediaVm(fresh.vmHead, fresh.allVms) || vm;
+        }
+      } catch (_) {}
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const rec = pending[i];
+        let curPath = null;
+        try { curPath = vm && typeof vm.getStoredMediaPath === 'function' ? vm.getStoredMediaPath(rec.field) || null : null; } catch (_) {}
+        const spec = MEDIA_SLOT_KEYS[rec.field];
+        const previewKey = spec && spec.preview && spec.preview[0];
+        const curPreview = previewKey && vm ? (vm[previewKey] || (vm.data && vm.data[previewKey]) || null) : null;
+        const hk = HALNAGAD_PHOTO_KEYS[rec.field];
+        const curDataUrl = hk && vm ? vm[hk.dataUrl] || null : null;
+        let reverted = false;
+        let thirdPhoto = false;
+        if (rec.newPath) {
+          if (curPath === rec.newPath) continue;
+          if (!curPath || curPath === rec.oldPath) reverted = true; else thirdPhoto = true;
+        } else if (rec.newPreview) {
+          if (curPreview === rec.newPreview || curDataUrl === rec.newPreview) continue;
+          if (!curPreview && !curDataUrl) reverted = true;
+          else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
+          else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
+            && rec.im && rec.im.replace) reverted = true;
+          else thirdPhoto = true;
+        } else { pending.splice(i, 1); continue; }
+        if (thirdPhoto) { pending.splice(i, 1); continue; }
+        if (!reverted) continue;
+        if (rec.reuploads >= 2) { pending.splice(i, 1); continue; }
+        rec.reuploads++;
+        photoUploadInFlight = true;
+        try {
+          const r = await reupload(rec.im, rec.field, vm);
+          if (r && r.status === 'uploaded') {
+            if (r.newPath) rec.newPath = r.newPath;
+            if (r.newPreview) rec.newPreview = r.newPreview;
+          }
+        } catch (_) {} finally { photoUploadInFlight = false; }
+      }
+    }, 1000);
+    try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
+    try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
+  }
   async function uploadPulledPhotos(payload, vmHead, allVms) {
+    // (v78) Main fill and the halnagad watcher can both reach here;
+    // racing the same slot (clear vs upload vs restore) lost photos.
+    // The watcher defers and its next tick re-checks.
+    if (photoUploadInFlight) {
+      return { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [], deferred: true };
+    }
+    photoUploadInFlight = true;
+    try { return await uploadPulledPhotosOnce(payload, vmHead, allVms); }
+    finally { photoUploadInFlight = false; }
+  }
+  async function uploadPulledPhotosOnce(payload, vmHead, allVms) {
     const summary = { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [] };
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
     if (!images.length) return summary;
-    const mediaVm = findUploadMediaVm(vmHead, allVms);
+    let mediaVm = findUploadMediaVm(vmHead, allVms);
+    // (v78) The photo component can mount after the fill passes; a
+    // first click used to fail every slot and only the second worked.
+    for (let attempt = 0; attempt < 6 && !mediaVm; attempt++) {
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        if (typeof getVueNodes === 'function') {
+          const fresh = getVueNodes();
+          mediaVm = findUploadMediaVm(fresh.vmHead, fresh.allVms);
+        }
+      } catch (_) {}
+    }
     if (!mediaVm) {
       images.forEach((im) => { if (im && im.slot) summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); });
       return summary;
@@ -5798,7 +5899,9 @@
     // plus, on a successful upload, the stored path right after the
     // upload (for the re-verification below). A failed replacement
     // still restores the old photo instead of leaving the slot empty.
-    async function uploadOne(im, field) {
+    const mediaVmRef = mediaVm;
+    async function uploadOne(im, field, vmOverride) {
+      const mediaVm = vmOverride || mediaVmRef;
       let oldSlot = null;
       let oldPath = null;
       if (mediaSlotHasPhoto(mediaVm, field)) {
@@ -5829,7 +5932,7 @@
             mediaSetKey(mediaVm, hk.file, file);
             mediaSetKey(mediaVm, hk.dataUrl, dataUrl);
             mediaSetKey(mediaVm, hk.preview, dataUrl);
-            return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath };
+            return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || null) : null };
           }
           const res = await mediaVm.uploadMediaField(field, file);
           if (res && res.success) {
@@ -5839,7 +5942,10 @@
             if (spec && spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
             let newPath = null;
             try { newPath = mediaVm.getStoredMediaPath(field) || null; } catch (_) { newPath = null; }
-            return { status: 'uploaded', replaced: !!oldSlot, newPath, oldPath };
+            const previewKey = spec && spec.preview && spec.preview[0];
+            const newPreview = previewKey ? (mediaVm[previewKey] || (mediaVm.data && mediaVm.data[previewKey]) || null) : null;
+            const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
+            return { status: 'uploaded', replaced: !!oldSlot, newPath, oldPath, newPreview, oldPreview };
           }
           if (attempt === 0) continue;
           if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
@@ -5869,7 +5975,7 @@
       if (r.status === 'uploaded') {
         summary.uploaded++;
         if (r.replaced) summary.replaced++;
-        uploadedSlots.push({ im, field, newPath: r.newPath, oldPath: r.oldPath, replaced: r.replaced });
+        uploadedSlots.push({ im, field, newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced });
       } else if (r.status === 'linked') {
         summary.linked++;
         if (r.replaced) summary.replaced++;
@@ -5885,13 +5991,23 @@
     // matches the one the upload set, upload once more in the same
     // run. A re-upload that fails counts the original upload as
     // lost (the old photo is back) instead of keeping it.
-    const recheck = uploadedSlots.filter((rec) => rec.newPath);
+    const recheck = uploadedSlots.filter((rec) => rec.newPath || rec.newPreview);
     if (recheck.length) {
       await new Promise((r) => setTimeout(r, 1500));
       for (const rec of recheck) {
         let cur = null;
         try { cur = mediaVm.getStoredMediaPath(rec.field) || null; } catch (_) { cur = null; }
-        if (cur === rec.newPath) continue;
+        if (rec.newPath && cur === rec.newPath) continue;
+        if (!rec.newPath && rec.newPreview) {
+          const spec2 = MEDIA_SLOT_KEYS[rec.field];
+          const pk = spec2 && spec2.preview && spec2.preview[0];
+          const hk2 = HALNAGAD_PHOTO_KEYS[rec.field];
+          const curPrev = pk ? (mediaVm[pk] || (mediaVm.data && mediaVm.data[pk]) || null) : null;
+          const curData = hk2 ? mediaVm[hk2.dataUrl] || null : null;
+          if (curPrev === rec.newPreview || curData === rec.newPreview) continue;
+          // A different data: photo is a newer website choice.
+          if (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:')) continue;
+        }
         const r2 = await uploadOne(rec.im, rec.field);
         if (r2.status === 'uploaded') {
           // Uploaded again — the counts stay as they were (one
@@ -5907,6 +6023,10 @@
         }
       }
     }
+    // (v78) Keep guarding the uploaded slots briefly after the run:
+    // a draft load landing later than the recheck above must not
+    // leave the old photo on the form until a second click.
+    try { watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne); } catch (_) {}
     return summary;
   }
 

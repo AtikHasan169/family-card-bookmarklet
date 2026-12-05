@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.162-live';
+const CURRENT_VERSION_TAG = 'v4.9.164-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -3373,7 +3373,10 @@ async function checkNidViaEpassport(nid, dob) {
 // NID and every member NID too — a member's own different mobile
 // never replaces the head number for this check (own number is
 // only a fallback when the head has none). BRN members are never
-// mobile-checked: no row, no auto, no manual request.
+// mobile-checked: no line, no auto, no manual request.
+// (v4.9.164) Every verdict shows ONLY in the household number
+// section — the head row plus one compact line per NID member.
+// Member cards carry no mobile row/verdict/button at all.
 const mobileCheckVerdicts = new Map();
 const mobileCheckInFlight = new Map();
 const mobileCheckTimers = new Map();
@@ -3496,35 +3499,73 @@ function scheduleMobileAutoCheck(record, isHead, mobileOverride) {
     if (typeof nidCheckEnabled !== 'undefined' && nidCheckEnabled) void checkSingleMobile(record, findMobileVerdictEl(record), isHead, mobileOverride);
   }, 800));
 }
-function createMobileCheckRow(record, isHead) {
-  const row = document.createElement('div');
-  row.className = 'record-row';
-  row.style.gridTemplateColumns = '105px 1fr auto';
-  row.dataset.mobileCheckRow = '1';
-  const kEl = document.createElement('span');
-  kEl.className = 'row-key';
-  // Member row checks the HEAD number against this member's NID.
-  kEl.textContent = (!isHead && headMobileForCheck(null)) ? 'Head mobile' : 'Mobile check';
-  const verdictEl = document.createElement('span');
-  verdictEl.dataset.mobileVerdict = '1';
-  verdictEl._mobileRecord = record;
-  verdictEl.style.cssText = 'font-size:12px; font-weight:600; align-self:center;';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'btn btn-xs';
-  btn.dataset.mobileCheckBtn = '1';
-  btn.textContent = 'Check Mobile';
-  btn.title = isHead
-    ? 'Check this mobile + NID + DOB against the Income Tax TIN register'
-    : 'Check the head mobile number + this member NID + DOB against the Income Tax TIN register';
-  btn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
-  btn.addEventListener('click', () => { checkSingleMobile(record, verdictEl, isHead); });
-  row.append(kEl, verdictEl, btn);
-  const triple = mobileCheckTriple(record, isHead);
-  const stored = triple && mobileCheckVerdicts.get(triple.key);
-  if (stored) setMobileVerdict(verdictEl, stored);
-  else scheduleMobileAutoCheck(record, isHead);
-  return row;
+function mobilePersonLabel(record, memberIdx) {
+  const name = String((record && (record.name_en || record.name_bn)) || '').trim();
+  if (name) return name;
+  const relation = String((record && record.relation) || '').trim();
+  return relation || ('Member #' + (memberIdx + 2));
+}
+// Manual Check Mobile (v4.9.164): the one button in the household
+// number section checks the head number against the head NID and
+// every member NID. BRN members are skipped outright (no request);
+// an incomplete NID member still gets its couldn't-verify line.
+// Works with the auto toggle OFF, like the old per-card button.
+async function runMobileManualCheck(entries) {
+  const headEntry = entries.find((e) => e.isHead);
+  const headMobile = normalizeMobileForCheck(headEntry && headEntry.record && headEntry.record.mobile_number);
+  const jobs = entries
+    .filter((e) => e.isHead || String(e.record.doc_type || '').toUpperCase().trim() !== 'BRN')
+    .map((e) => checkSingleMobile(e.record, e.verdictEl, e.isHead, headMobile));
+  return Promise.all(jobs);
+}
+// Household number section rows (v4.9.164): the head verdict row
+// with the one Check Mobile button, then a compact result line
+// per NID member (person name + verdict, no button). BRN members
+// get no line. Stored verdicts repaint; otherwise the auto check
+// is scheduled exactly as before (toggle/dedupe unchanged).
+function createMobileCheckRows(headRecord, members) {
+  const entries = [{ record: headRecord, isHead: true, label: 'Mobile check' }];
+  (Array.isArray(members) ? members : []).forEach((m, i) => {
+    if (String(m.doc_type || '').toUpperCase().trim() === 'BRN') return;
+    entries.push({ record: m, isHead: false, label: mobilePersonLabel(m, i) });
+  });
+  const rows = entries.map((entry) => {
+    const row = document.createElement('div');
+    row.className = 'record-row';
+    row.style.gridTemplateColumns = '105px 1fr auto';
+    if (entry.isHead) row.dataset.mobileCheckRow = '1';
+    else row.dataset.mobileMemberResultRow = '1';
+    const kEl = document.createElement('span');
+    kEl.className = 'row-key';
+    kEl.textContent = entry.label;
+    kEl.title = entry.label;
+    kEl.style.overflowWrap = 'anywhere';
+    const verdictEl = document.createElement('span');
+    verdictEl.dataset.mobileVerdict = '1';
+    verdictEl._mobileRecord = entry.record;
+    verdictEl.style.cssText = 'font-size:12px; font-weight:600; align-self:center;';
+    entry.verdictEl = verdictEl;
+    let third;
+    if (entry.isHead) {
+      third = document.createElement('button');
+      third.type = 'button';
+      third.className = 'btn btn-xs';
+      third.dataset.mobileCheckBtn = '1';
+      third.textContent = 'Check Mobile';
+      third.title = 'Check the head mobile number against the head NID and every member NID + DOB (Income Tax TIN register)';
+      third.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
+      third.addEventListener('click', () => runMobileManualCheck(entries));
+    } else {
+      third = document.createElement('span');
+    }
+    row.append(kEl, verdictEl, third);
+    const triple = mobileCheckTriple(entry.record, entry.isHead);
+    const stored = triple && mobileCheckVerdicts.get(triple.key);
+    if (stored) setMobileVerdict(verdictEl, stored);
+    else scheduleMobileAutoCheck(entry.record, entry.isHead);
+    return row;
+  });
+  return rows;
 }
 async function guessBrnCaptcha(sessionId) {
   // BRN only (v4.9.130): the OCR read is its own call — start
@@ -12212,9 +12253,10 @@ function renderExtractedCards(data) {
 
       r.append(kEl, inputEl, copyBtn);
       body.appendChild(r);
-      // Mobile check (v4.9.148): under the Mobile row (household
-      // card carries the head's mobile + NID/DOB on the same record).
-      if (f.key === 'mobile_number') body.appendChild(createMobileCheckRow(targetObj, !isMember));
+      // Mobile check (v4.9.148, v4.9.164): under the Mobile row in
+      // the household number section ONLY — head verdict plus one
+      // compact line per NID member. Member cards get nothing.
+      if (f.key === 'mobile_number') createMobileCheckRows(targetObj, opts.mobileMembers).forEach((r) => body.appendChild(r));
       // Father picker (v4.9.48): on a Grandson/Granddaughter card, a
       // dropdown under the Father row lists the household males who
       // can be the father (a Son or a Son-in-law — never the Husband,
@@ -12279,11 +12321,6 @@ function renderExtractedCards(data) {
         r.style.display = 'none';
       }
     });
-    // Mobile check (v4.9.148, v4.9.162): every NID member card gets
-    // a row checking the HEAD number against this member's NID+DOB
-    // (member cards have no Mobile field). BRN member: no row.
-    if (isMember && String(targetObj.doc_type || '').toUpperCase().trim() !== 'BRN') body.appendChild(createMobileCheckRow(targetObj, false));
-
     card.appendChild(body);
     // (v4.9.109) Name pickers sit under each name's own field row:
     // render them here, once the card exists. Stored portal data
@@ -12361,7 +12398,7 @@ function renderExtractedCards(data) {
   // corrections, and the payload is unchanged.
   // (v4.9.83) Gated: hidden while the form is still blank.
   const gateOpen = formCardsGateOpen(data);
-  if (data.head && gateOpen) container.appendChild(buildEditableCard(data.head, HOUSEHOLD_FIELDS, false, 0, { household: true, title: 'Household & Other Info (পরিবার ও অন্যান্য তথ্য)', tag: 'Mobile • MFS • PMT', showProgramDetail: true }));
+  if (data.head && gateOpen) container.appendChild(buildEditableCard(data.head, HOUSEHOLD_FIELDS, false, 0, { household: true, title: 'Household & Other Info (পরিবার ও অন্যান্য তথ্য)', tag: 'Mobile • MFS • PMT', showProgramDetail: true, mobileMembers: data.family_members }));
 
   // Cash usage — the 2500 Tk distribution (v4.9.37).
   // (v4.9.83) Gated: hidden while the form is still blank.
@@ -13314,7 +13351,7 @@ function exportExtractedJson() {
     images: {
       head: state.head.map((it) => ({ name: it.name, base64: it.base64 })),
       other: state.other.map((it) => ({ name: it.name, base64: it.base64 })),
-      pulled: (state.pulledImages || []).map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined }))
+      pulled: (state.pulledImages || []).map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined, source: it.source || undefined }))
     }
   };
   const jsonString = JSON.stringify(exportObj, null, 2);
@@ -13406,6 +13443,10 @@ function restoreImportedImages(images) {
       const entry = { slot: im.slot || 'image', name: im.name || 'Photo', dataUrl: im.dataUrl };
       if (im.replace) entry.replace = true;
       if (im.captured) entry.captured = true;
+      // (v4.9.163) Keep the capture source across import so a re-crop
+      // of an imported capture still marks replace:true (one click).
+      if (im.source === 'camera' || im.source === 'upload') entry.source = im.source;
+      else if (im.captured) entry.source = 'camera';
       state.pulledImages.push(entry);
       restored++;
     });
