@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.168-live';
+const CURRENT_VERSION_TAG = 'v4.9.170-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -352,6 +352,38 @@ function incomeGuessMidForMember(entry, profId) {
   if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
   if (hasProf) return incomeForProfession(profId);
   return entry && entry.relation === 'Husband' ? 60000 : 0;
+}
+// Legacy pre-raise tables (v4.9.169): incomes guessed before the
+// 2026-12-06 raise (v4.9.168) sit outside the NEW old-profession
+// range — e.g. an Agriculture guess of 60000 vs the new 70000-80000
+// range — so the card handlers mistook them for hand-typed income
+// and a profession change left the income unchanged. A value inside
+// the OLD profession's legacy range is still a guess and re-derives
+// on a profession change; a value outside both ranges is real/hand
+// income and never moves.
+const LEGACY_PROFESSION_INCOME = {
+  210: 60000, 211: 84000, 212: 120000, 213: 180000, 214: 72000,
+  215: 150000, 216: 72000, 217: 96000, 218: 72000, 219: 60000,
+  221: 24000
+};
+const LEGACY_HEAD_PROFESSION_INCOME = {
+  151: 36000, 149: 60000, 107: 72000, 150: 48000, 109: 48000
+};
+const LEGACY_HEAD_DOMESTIC_INCOME = 60000;
+function legacyIncomeMidForMember(entry, profId) {
+  const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
+  const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
+  if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
+  if (hasProf) return LEGACY_PROFESSION_INCOME[Number(profId)] || 0;
+  return entry && entry.relation === 'Husband' ? 60000 : 0;
+}
+function legacyIncomeMidForHead(rec) {
+  if (!rec) return 0;
+  if (Number(rec.livelihood_profession_id) === 219) return LEGACY_HEAD_DOMESTIC_INCOME;
+  return LEGACY_HEAD_PROFESSION_INCOME[Number(rec.profession)] || 0;
+}
+function isLegacyGuessedIncome(value, legacyMid) {
+  return Number(legacyMid) > 0 && isGuessedIncome(value, legacyMid);
 }
 // --- end profession income table ---
 
@@ -7226,10 +7258,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const oldProf = targetObj.profession;
       const oldMid = Number(targetObj.livelihood_profession_id) === 219
         ? HEAD_DOMESTIC_INCOME : incomeForHeadProfession(oldProf);
+      const oldLegacyMid = legacyIncomeMidForHead(targetObj);
       const curIncome = targetObj.estimate_annual_income;
       applyHeadProfessionSelection(targetObj, v);
       if (v === '') syncHeadProfession(targetObj);
-      if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid)) {
+      if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid) || isLegacyGuessedIncome(Number(curIncome), oldLegacyMid)) {
         targetObj.estimate_annual_income = Number(targetObj.livelihood_profession_id) === 219
           ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
         if (cardContainer) {
@@ -7256,7 +7289,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // refills only a blank/0 income; a real income never moves.
     const refillHeadIncome = () => {
       const cur = targetObj.estimate_annual_income;
-      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0)) return;
+      const curMid = Number(targetObj.livelihood_profession_id) === 219
+        ? HEAD_DOMESTIC_INCOME : incomeForHeadProfession(targetObj.profession);
+      const legacyOnly = isLegacyGuessedIncome(Number(cur), legacyIncomeMidForHead(targetObj))
+        && !isGuessedIncome(Number(cur), curMid);
+      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0 || legacyOnly)) return;
       const guess = Number(targetObj.livelihood_profession_id) === 219
         ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
       if (!guess) return;
@@ -7306,6 +7343,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // not equality with a fresh roll).
       const oldProf = targetObj.livelihood_profession_id;
       const oldMid = incomeGuessMidForMember(targetObj, oldProf);
+      const oldLegacyMid = legacyIncomeMidForMember(targetObj, oldProf);
       const curIncome = targetObj.estimate_annual_income;
       // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes; a normal
       // profession afterwards leaves the abroad toggle as-is.
@@ -7314,7 +7352,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const abroadSel = cardContainer.querySelector('select[data-field="is_abroad"]');
         if (abroadSel) { abroadSel.value = '1'; toggleWarning(abroadSel); }
       }
-      if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid)) {
+      if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid) || isLegacyGuessedIncome(Number(curIncome), oldLegacyMid)) {
         targetObj.estimate_annual_income = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
         if (cardContainer) {
           const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
@@ -7345,7 +7383,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // current profession; a real income never moves.
     const refillMemberIncome = () => {
       const cur = targetObj.estimate_annual_income;
-      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0)) return;
+      const legacyOnly = isLegacyGuessedIncome(Number(cur), legacyIncomeMidForMember(targetObj, targetObj.livelihood_profession_id))
+        && !isGuessedIncome(Number(cur), incomeGuessMidForMember(targetObj, targetObj.livelihood_profession_id));
+      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0 || legacyOnly)) return;
       const guess = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
       if (!guess) return;
       targetObj.estimate_annual_income = guess;

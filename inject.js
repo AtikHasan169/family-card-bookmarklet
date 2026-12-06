@@ -17,11 +17,14 @@
   // v77: Household Size scalar (vm.house_size halnagad / data.house_size
   // main) + PMT Q1 always follow the real member-row count; 0/blank/
   // stale never wins. Head mobile checked against member NIDs is panel.
+  // v83: halnagad auto-Next — after Auto-Fill, click Next through
+  // every tab waiting for each save/load, stop on last tab, never
+  // Submit. v82: bank branch stays selected. v81: profession income.
   // v78: photo one-click — background watcher re-uploads if a late
   // draft load reverts the photo after the 1.5s recheck, concurrent
   // main/watcher uploads cannot race, halnagad old-preview return over
   // a replace capture re-applies, late-mounted media VM is re-scanned.
-  const FC_INJECT_VERSION = 'v81';
+  const FC_INJECT_VERSION = 'v83';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1047,27 +1050,49 @@
     return found;
   }
 
-  // If the branch list holds exactly one option and branch_name is
-  // empty, select it (model write + select drive). Returns true when
-  // it applied the pick.
-  function syncSingleBranch(vmHead, headTarget) {
-    const c = findBranchControl();
-    if (!c || c.vInst.disabled || c.vInst.readonly) return false;
-    const validItems = c.vInst.items.filter(it => {
+  // Branch selection (v82): leave ব্যাংক শাখার নাম selected and
+  // showing. The site's payment-processors reload /
+  // applyEnumeratorBankSelection can null branch_name after fill,
+  // replace the items so the select displays blank while the model
+  // still holds the id, or load the branch list only after the
+  // option passes ran. Rules: a current model value that is a valid
+  // option is never overwritten (hand-picked branch wins) — only
+  // its display is re-driven when blank/mismatched. An empty or
+  // stale model gets the panel's branch id when it is in the list,
+  // else the single option when the list holds exactly one; with
+  // several options and no panel id nothing is guessed.
+  function branchValidItems(vInst) {
+    return (Array.isArray(vInst.items) ? vInst.items : []).filter(it => {
       if (typeof it === 'object' && it !== null) {
         const v = it.value ?? it.id ?? it.code;
         return v !== undefined && v !== null && String(v).trim() !== '';
       }
       return String(it ?? '').trim() !== '';
     });
-    if (validItems.length !== 1) return false;
+  }
+  function syncSingleBranch(vmHead, headTarget, desiredBranchId) {
+    const c = findBranchControl();
+    if (!c || c.vInst.disabled || c.vInst.readonly) return false;
+    const validItems = branchValidItems(c.vInst);
+    if (!validItems.length) return false;
+    const idOf = (it) => optionItemId(c.vInst, it);
     const current = headTarget ? headTarget.branch_name : undefined;
-    const shown = c.vInst.internalValue ?? c.vInst.lazyValue;
-    if (!isEmptyModelVal(current) && !isEmptyModelVal(shown)) return false;
-    const branchId = optionItemId(c.vInst, validItems[0]);
+    const shownRaw = c.vInst.internalValue ?? c.vInst.lazyValue;
+    const shown = (shownRaw && typeof shownRaw === 'object') ? idOf(shownRaw) : shownRaw;
+    const currentItem = validItems.find(it => String(idOf(it)) === String(current ?? ''));
+    if (currentItem) {
+      if (String(shown ?? '') === String(current)) return false;
+      selectVuetifyItem(c.vInst, it => it === currentItem);
+      triggerVeeValidate(c.wrap);
+      return true;
+    }
+    const desiredItem = validItems.find(it => String(idOf(it)) === String(desiredBranchId ?? ''))
+      || (validItems.length === 1 ? validItems[0] : null);
+    if (!desiredItem) return false;
+    const branchId = idOf(desiredItem);
     if (branchId === undefined || branchId === null || String(branchId).trim() === '') return false;
     if (headTarget) setReactive(vmHead, headTarget, 'branch_name', branchId);
-    selectVuetifyItem(c.vInst, it => it === validItems[0]);
+    selectVuetifyItem(c.vInst, it => it === desiredItem);
     triggerVeeValidate(c.wrap);
     return true;
   }
@@ -1177,32 +1202,21 @@
     activeWatchTimers.clear();
   }
 
-  function watchSingleBranch() {
-    let stuckPolls = 0;
-    let seenControl = false;
+  function watchSingleBranch(desiredBranchId) {
     const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(() => {
       try {
-        // Keep watching until the value sticks, up to ~30s: on a slow
-        // connection the site's data/rebuilds can land late.
-        if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
+        // (v82) Keep watching ~10 minutes (like the halnagad
+        // watcher): the reload wipe can land long after the value
+        // first sticks, and the bank tab may only render when the
+        // user opens it. syncSingleBranch is a no-op while a valid
+        // branch is selected and showing, and never overwrites a
+        // valid hand-picked branch.
+        if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
         const { vmHead, } = getVueNodes();
         const headTarget = getHeadTargetObj(vmHead);
-        const c = findBranchControl();
-        if (!c) {
-          // No branch field at all (e.g. MFS account, or the section
-          // never rendered): stop watching after a grace period.
-          if (!seenControl && Date.now() - t0 > 10000) clearInterval(timer);
-          return;
-        }
-        seenControl = true;
-        const current = headTarget ? headTarget.branch_name : undefined;
-        if (!isEmptyModelVal(current)) {
-          if (++stuckPolls >= 3) clearInterval(timer);
-          return;
-        }
-        stuckPolls = 0;
-        syncSingleBranch(vmHead, headTarget);
+        if (!headTarget) return;
+        syncSingleBranch(vmHead, headTarget, desiredBranchId);
       } catch (_) {}
     }, 500));
   }
@@ -4080,11 +4094,49 @@
     }
     return done;
   }
+  // Did a halnagad load() rebuild wipe Auto-Fill values? Shared by
+  // the background watcher and the auto-Next sequence (v83), which
+  // re-applies empty-only before clicking Next on each tab.
+  function halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force) {
+    if (!vm) return false;
+    const headWiped = (() => {
+      const h = (payload && payload.head) || {};
+      const pairs = [['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
+        ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
+        ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
+      return pairs.some(([k, v]) => v !== undefined && v !== null && String(v).trim() !== ''
+        && vm.form && k in vm.form && isEmptyModelVal(vm.form[k]));
+    })();
+    if (headWiped) return true;
+    try {
+      if (force && force.name && force.name.size && vm.form) {
+        for (const [k, v] of force.name) {
+          if (String(vm.form[k] || '').trim() !== String(v).trim()) return true;
+        }
+      }
+      if (force && force.memberNameByIdx && force.memberNameByIdx.size && Array.isArray(vm.familyMembers)) {
+        for (const [idx, nm] of force.memberNameByIdx) {
+          const row = vm.familyMembers[idx];
+          if (!row) continue;
+          for (const [k, v] of nm) {
+            if (String(row[k] || '').trim() !== String(v).trim()) return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return halnagadMemberWiped(vm, targetMemberList)
+      || halnagadCashWiped(vm, payload)
+      || halnagadPhotosWiped(vm, payload)
+      || halnagadAddressWiped(vm, allVms, payload, defs)
+      || halnagadPmtWiped(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload));
+  }
   function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
     let inFlight = false;
     const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(async () => {
       if (inFlight) return;
+      // (v83) The auto-Next sequence owns re-apply while it runs.
+      if (typeof halnagadAutoNextRunning !== 'undefined' && halnagadAutoNextRunning) return;
       if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
       try {
         const fresh = getVueNodes();
@@ -4092,41 +4144,7 @@
           || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
           || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
         if (!vm || vm.loading) return;
-        const headWiped = (() => {
-          const h = (payload && payload.head) || {};
-          const pairs = [['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
-            ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
-            ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
-          return pairs.some(([k, v]) => v !== undefined && v !== null && String(v).trim() !== ''
-            && vm.form && k in vm.form && isEmptyModelVal(vm.form[k]));
-        })();
-        const nameCorrectionWiped = (() => {
-          try {
-            if (!force) return false;
-            if (force.name && force.name.size && vm.form) {
-              for (const [k, v] of force.name) {
-                if (String(vm.form[k] || '').trim() !== String(v).trim()) return true;
-              }
-            }
-            if (force.memberNameByIdx && force.memberNameByIdx.size && Array.isArray(vm.familyMembers)) {
-              for (const [idx, nm] of force.memberNameByIdx) {
-                const row = vm.familyMembers[idx];
-                if (!row) continue;
-                for (const [k, v] of nm) {
-                  if (String(row[k] || '').trim() !== String(v).trim()) return true;
-                }
-              }
-            }
-          } catch (_) {}
-          return false;
-        })();
-        if (!headWiped
-          && !nameCorrectionWiped
-          && !halnagadMemberWiped(vm, targetMemberList)
-          && !halnagadCashWiped(vm, payload)
-          && !halnagadPhotosWiped(vm, payload)
-          && !halnagadAddressWiped(vm, fresh.allVms, payload, defs)
-          && !halnagadPmtWiped(vm, fresh.allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload))) return;
+        if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) return;
         inFlight = true;
         await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
       } catch (_) {
@@ -4136,6 +4154,175 @@
     }, 1000));
   }
 
+  // (v83) Halnagad auto-Next (Atik: "auto click next for all tab",
+  // "Wait until load"): after a successful Auto-Fill on the halnagad
+  // update page, click Next (পরবর্তী ধাপ) through every tab so each
+  // tab saves. Bundle goNextTab(): validateTab -> saving=true ->
+  // postTabSave(current tab, finalize:false) -> activeTab+1 ->
+  // load({keepTab,silent}) rebuild -> saving=false (finally). A
+  // validation failure never sets saving and leaves the tab
+  // unchanged; a server error sets then clears saving with the tab
+  // unchanged. Wait for that whole cycle to settle before the next
+  // click, re-apply empty-only whatever load() wiped, and stop on
+  // the last tab (consent) — the final Submit (জমা দিন) is never
+  // clicked. Stops with tab + reason on validation/server error,
+  // timeout, or an unexpected tab move.
+  let halnagadAutoNextRunning = false;
+  function halnagadTabState(vm) {
+    const defs = (vm && Array.isArray(vm.visibleTabDefs)) ? vm.visibleTabDefs : [];
+    const index = Number(vm && vm.activeTab) || 0;
+    const last = defs.length ? defs.length - 1
+      : (Number.isFinite(Number(vm && vm.lastTabIndex)) ? Number(vm.lastTabIndex) : index);
+    const def = defs[index] || {};
+    return {
+      defs, index, last,
+      key: def.key || (vm && vm.currentTabKey) || ('tab_' + index),
+      title: def.title || (vm && vm.currentTabTitle) || def.key || ('Tab ' + (index + 1)),
+      isLast: index >= last,
+    };
+  }
+  function findHalnagadNextButton() {
+    try {
+      const direct = document.querySelector('.family-card-form-footer__btn--next');
+      if (direct && !direct.disabled) return direct;
+      if (direct) return direct;
+      const btns = document.querySelectorAll('button, .v-btn');
+      for (const b of btns) {
+        const cls = String(b.className || '');
+        if (cls.includes('--submit')) continue;
+        const text = String(b.textContent || '').trim();
+        if (/জমা দিন|^submit$/i.test(text)) continue;
+        if (/পরবর্তী ধাপ|next step/i.test(text)) return b;
+      }
+    } catch (_) {}
+    return null;
+  }
+  function halnagadToastText() {
+    try {
+      const els = document.querySelectorAll('.v-toast, .toast, [class*="toast"]');
+      for (const el of els) {
+        const t = String(el.textContent || '').trim();
+        if (t) return t;
+      }
+    } catch (_) {}
+    return '';
+  }
+  async function halnagadAutoNext(payload, targetMemberList, defs, force, opts) {
+    const o = opts || {};
+    const pollMs = o.pollMs || 200;
+    const timeoutMs = o.timeoutMs || 60000;
+    const validationGraceMs = o.validationGraceMs === undefined ? 5000 : o.validationGraceMs;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const path = String((typeof location !== 'undefined' && location.pathname) || '');
+    if (!/\/online-application-family-card\/update\b/.test(path)) {
+      return { done: false, skipped: true, reason: 'not halnagad update page', savedTabs: [] };
+    }
+    if (halnagadAutoNextRunning) {
+      return { done: false, skipped: true, reason: 'auto-next already running', savedTabs: [] };
+    }
+    const findVm = () => {
+      const fresh = getVueNodes();
+      const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
+        || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
+        || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
+      return { vm, allVms: fresh.allVms || (vm ? [vm] : []) };
+    };
+    if (!findVm().vm) {
+      return { done: false, skipped: true, reason: 'halnagad update form not detected', savedTabs: [] };
+    }
+    const busy = (vm) => !!(vm && (vm.loading || vm.saving
+      || vm.imageProcessing || vm.signProcessing || vm.houseProcessing));
+    const savedTabs = [];
+    halnagadAutoNextRunning = true;
+    try {
+      // Bounded by tab count + slack: never loop forever.
+      for (let guard = 0; guard < 30; guard++) {
+        let { vm, allVms } = findVm();
+        if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
+        // Wait until any save/load already in flight settles.
+        let t0 = Date.now();
+        while (busy(vm)) {
+          if (Date.now() - t0 > timeoutMs) {
+            const st = halnagadTabState(vm);
+            return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'timeout waiting for load', savedTabs };
+          }
+          await sleep(pollMs);
+          ({ vm, allVms } = findVm());
+          if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
+        }
+        const st = halnagadTabState(vm);
+        if (vm.eligibilityError || vm.bootError) {
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: String(vm.bootError || (vm.eligibilityError && vm.eligibilityError.message) || 'eligibility error'), savedTabs };
+        }
+        if (st.isLast) return { done: true, savedTabs, lastTab: st.key };
+        // Re-apply whatever the previous load() wiped (empty-only,
+        // hand edits/valid branch/photos preserved) before saving
+        // this tab. Bank branch gets its dedicated sync too.
+        try {
+          if (halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force)) {
+            await reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force);
+          }
+        } catch (_) {}
+        try {
+          if (typeof syncSingleBranch === 'function') {
+            syncSingleBranch(vm, vm.bankForm || vm.form, payload && payload.head && payload.head.branch_name_id);
+          }
+        } catch (_) {}
+        if (vm.$nextTick) { try { await vm.$nextTick(); } catch (_) {} }
+        ({ vm, allVms } = findVm());
+        if (!vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
+        const before = halnagadTabState(vm);
+        if (before.index !== st.index || before.key !== st.key) {
+          return { done: false, stoppedTab: before.key, stoppedTitle: before.title, reason: 'unexpected tab change before Next', savedTabs };
+        }
+        const btn = findHalnagadNextButton();
+        if (!btn || btn.disabled) {
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'Next button not found', savedTabs };
+        }
+        btn.click();
+        // Wait until load: validation -> saving -> tab advances ->
+        // load() rebuild -> saving clears. Settled = next tab active
+        // and nothing busy.
+        t0 = Date.now();
+        let sawSaving = false;
+        for (;;) {
+          await sleep(pollMs);
+          const cur = findVm();
+          if (!cur.vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
+          vm = cur.vm; allVms = cur.allVms;
+          if (vm.saving || vm.loading) sawSaving = true;
+          const now = halnagadTabState(vm);
+          if (now.index > st.index + 1 || now.index < st.index) {
+            return { done: false, stoppedTab: now.key, stoppedTitle: now.title, reason: 'unexpected tab move', savedTabs };
+          }
+          if (now.index === st.index + 1 && !busy(vm)) {
+            savedTabs.push(st.key);
+            break;
+          }
+          if (now.index === st.index && !busy(vm)) {
+            const elapsed = Date.now() - t0;
+            // Server error: saving ran and cleared, tab unchanged.
+            // Validation error: saving never ran, tab unchanged
+            // after the grace window.
+            if ((sawSaving && elapsed > pollMs * 2) || elapsed > validationGraceMs) {
+              const toast = halnagadToastText();
+              return {
+                done: false, stoppedTab: st.key, stoppedTitle: st.title,
+                reason: toast || (sawSaving ? 'save failed (server error)' : 'validation failed'),
+                savedTabs,
+              };
+            }
+          }
+          if (Date.now() - t0 > timeoutMs) {
+            return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'timeout waiting for save/load', savedTabs };
+          }
+        }
+      }
+      return { done: false, stoppedTab: null, reason: 'too many tabs', savedTabs };
+    } finally {
+      halnagadAutoNextRunning = false;
+    }
+  }
   // Pull helper (v36): a lookup id from the form model — a finite
   // number above 0, else undefined (JSON drops undefined, so the
   // panel sees "not on the form" instead of a bogus 0).
@@ -4296,18 +4483,22 @@
         if (!e || isEmptyModelVal(e.allowance_program_additional_field_values_id)) return false;
       }
     }
-    // Single-option branch pick (only when such a control exists
-    // with exactly one valid option, mirroring syncSingleBranch).
+    // Branch pick (v82, mirroring syncSingleBranch): not complete
+    // while the branch model is empty/stale but a panel or single
+    // option could fill it, or while the model holds a valid branch
+    // the select is not showing.
     const bc = findBranchControl();
-    if (bc && Array.isArray(bc.vInst.items) && isEmptyModelVal(headTarget.branch_name)) {
-      const validItems = bc.vInst.items.filter(it => {
-        if (typeof it === 'object' && it !== null) {
-          const v = it.value ?? it.id ?? it.code;
-          return v !== undefined && v !== null && String(v).trim() !== '';
-        }
-        return String(it ?? '').trim() !== '';
-      });
-      if (validItems.length === 1) return false;
+    if (bc && Array.isArray(bc.vInst.items)) {
+      const validItems = branchValidItems(bc.vInst);
+      const ids = validItems.map(it => String(optionItemId(bc.vInst, it)));
+      const desired = targetMemberList[0] ? targetMemberList[0].branch_name_id : undefined;
+      if (!ids.includes(String(headTarget.branch_name ?? ''))) {
+        if (validItems.length === 1 || ids.includes(String(desired ?? ''))) return false;
+      } else {
+        const shownRaw = bc.vInst.internalValue ?? bc.vInst.lazyValue;
+        const shown = (shownRaw && typeof shownRaw === 'object') ? optionItemId(bc.vInst, shownRaw) : shownRaw;
+        if (String(shown ?? '') !== String(headTarget.branch_name)) return false;
+      }
     }
     return true;
   }
@@ -5160,7 +5351,7 @@
         try { cashUsage = syncCashUsage(vmHead, allVms, payload); } catch (_) {}
         // Bank branch: re-apply the single-option pick late, after the
         // site's payment-processors reload has had a chance to null it.
-        try { syncSingleBranch(vmHead, headTarget); } catch (_) {}
+        try { syncSingleBranch(vmHead, headTarget, payload.head && payload.head.branch_name_id); } catch (_) {}
         // Same-address checkbox: copy the permanent address into the
         // collection address once the permanent fields are filled.
         try { syncSameAsPermanent(allVms); } catch (_) {}
@@ -5170,7 +5361,7 @@
 
       // Keep the single branch selected even if the site nulls it a
       // few seconds later (enumerator-bank re-apply). Fire-and-forget.
-      try { watchSingleBranch(); } catch (_) {}
+      try { watchSingleBranch(payload.head && payload.head.branch_name_id); } catch (_) {}
       // Keep the PMT/program sections filled even if their data
       // arrives or rebuilds after autofill. Fire-and-forget.
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
@@ -5221,6 +5412,17 @@
       try { photoResults = await uploadPulledPhotos(payload, vmHead, allVms); } catch (_) { photoResults = null; }
       const photoNote = autofillPhotoNote(photoResults);
 
+      // (v83) Halnagad auto-Next: save every tab by clicking Next
+      // through them, waiting for each save/load. No-op off the
+      // halnagad update page. Runs inside autofillInFlight, so a
+      // second Auto-Fill click cannot race it; the halnagad watcher
+      // skips while it runs. Never clicks final Submit.
+      let autoNext = null;
+      try { autoNext = await halnagadAutoNext(payload, targetMemberList, defs, correctionSets); } catch (_) { autoNext = null; }
+      const autoNextNote = !autoNext || autoNext.skipped ? ''
+        : autoNext.done
+          ? ` Halnagad auto-Next: saved ${autoNext.savedTabs.length} tab(s), stopped on last tab — Submit not clicked.`
+          : ` Halnagad auto-Next stopped at ${autoNext.stoppedTitle || autoNext.stoppedTab || 'tab'}: ${autoNext.reason || 'error'} (${autoNext.savedTabs.length} tab(s) saved).`;
       const unfilledNote = optionUnfilled.length
         ? ` Needs manual selection: ${optionUnfilled.join('; ')}.`
         : '';
@@ -5252,12 +5454,13 @@
           correctionsPending: landing.pending,
           correctionsStale: landing.stale,
           halnagad: benefits ? benefits.halnagad : null,
+          halnagadAutoNext: autoNext,
           rowsReordered,
           cashUsage,
           photos: photoResults,
           message: alreadyFilled
-            ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${halnagadNote}${photoNote}`
-            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}`
+            ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${halnagadNote}${photoNote}${autoNextNote}`
+            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${autoNextNote}`
         }
       }));
     } catch (err) {
