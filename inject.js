@@ -21,7 +21,7 @@
   // draft load reverts the photo after the 1.5s recheck, concurrent
   // main/watcher uploads cannot race, halnagad old-preview return over
   // a replace capture re-applies, late-mounted media VM is re-scanned.
-  const FC_INJECT_VERSION = 'v78';
+  const FC_INJECT_VERSION = 'v81';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -46,18 +46,18 @@
   const INCOME_RANGE_PCT = 0.07;
   const INCOME_ROLL_STEP = 5000;
   const PROFESSION_INCOME = {
-    210: 60000,  // Agriculture
-    211: 84000,  // Business
-    212: 120000, // Private Job
-    213: 180000, // Govt Job
-    214: 72000,  // Day Laborer
-    215: 150000, // Garment Worker
-    216: 72000,  // Rickshaw/Van Driver
-    217: 96000,  // Transport Worker
-    218: 72000,  // Hotel/Restaurant Worker
-    219: 60000,  // Domestic Worker
+    210: 75000,  // Agriculture
+    211: 90000,  // Business
+    212: 130000, // Private Job
+    213: 200000, // Govt Job
+    214: 80000,  // Day Laborer
+    215: 160000, // Garment Worker
+    216: 80000,  // Rickshaw/Van Driver
+    217: 105000,  // Transport Worker
+    218: 80000,  // Hotel/Restaurant Worker
+    219: 65000,  // Domestic Worker
     220: 0,      // Student
-    221: 24000,  // Apprentice
+    221: 30000,  // Apprentice
     222: 0,      // Unemployed
     223: 0,      // Retired
     224: 0,      // Elderly/Disabled/Sick
@@ -98,11 +98,11 @@
   // +/-7% roll as members; the head uses her profession table
   // directly, with no student-age override (Student is 0 here).
   const HEAD_PROFESSION_INCOME = {
-    151: 36000, // Farmer (site spells it "Farmar")
-    149: 60000, // Business
-    107: 72000, // Service
-    150: 48000, // Day Laborer
-    109: 48000, // Laborer
+    151: 50000, // Farmer (site spells it "Farmar")
+    149: 65000, // Business
+    107: 80000, // Service
+    150: 55000, // Day Laborer
+    109: 55000, // Laborer
     181: 0,     // House Wife
     106: 0,     // Student
     108: 0,     // Unemployed
@@ -115,6 +115,9 @@
   function incomeGuessForHeadProfession(professionId) {
     return rollIncome(incomeForHeadProfession(professionId));
   }
+  // Head গৃহকর্মী (v4.9.168): less than member Domestic Worker.
+  const HEAD_DOMESTIC_INCOME = 55000;
+  function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME); }
   // The income guess for an earning adult member: the profession
   // table when the panel resolved a livelihood, else the old rule
   // (Husband 60000, everyone else 0) — both rolled since v52. A
@@ -1343,6 +1346,49 @@
     accountOwner: { myself: 142, familyMember: 143, closeRelative: 144, others: 148 } // type 37
   };
 
+  // Head profession resolve (v80): head form type-34 + head row
+  // type-44 are one person in two places. Validate both, rescue
+  // cross-list ids, keep explicit valid pairs (109 + 219 is the
+  // panel's গৃহকর্মী), and derive/default when blank or invalid so
+  // neither place stays missing. Explicit values only ever fill an
+  // empty form field unless a correction forces them (sync passes).
+  const HEAD_PROFESSION_IDS = [109, 181, 150, 151, 149, 107, 106, 108, 110];
+  const LIVELIHOOD_IDS = [210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 275, 226];
+  const LIVELIHOOD_TO_HEAD_PROFESSION = { 210: 151, 211: 149, 212: 107, 213: 107, 214: 150, 215: 109, 216: 109, 217: 109, 218: 109, 219: 109, 220: 106, 221: 109, 222: 108, 223: 110, 224: 110, 225: 181, 275: 110, 226: 110 };
+  const HEAD_TO_LIVELIHOOD_PROFESSION = { 151: 210, 149: 211, 107: 212, 150: 214, 109: 214, 106: 220, 108: 222, 110: 226, 181: 225 };
+  function validHeadProfessionId(v) {
+    return v !== undefined && v !== null && String(v).trim() !== '' && HEAD_PROFESSION_IDS.includes(Number(v));
+  }
+  function validLivelihoodId(v) {
+    return v !== undefined && v !== null && String(v).trim() !== '' && LIVELIHOOD_IDS.includes(Number(v));
+  }
+  function resolveHeadProfession(head, defs) {
+    const h = head || {};
+    const optProf = defs && defs.head_options ? defs.head_options.profession : undefined;
+    let prof = validHeadProfessionId(optProf) ? Number(optProf)
+      : (validHeadProfessionId(h.profession) ? Number(h.profession)
+      : (validHeadProfessionId(h.profession_id) ? Number(h.profession_id) : undefined));
+    let liv = validLivelihoodId(h.livelihood_profession_id) ? Number(h.livelihood_profession_id) : undefined;
+    if (prof === undefined && liv === undefined && validLivelihoodId(h.profession)) liv = Number(h.profession);
+    if (prof === undefined && liv === undefined && validHeadProfessionId(h.livelihood_profession_id)) prof = Number(h.livelihood_profession_id);
+    if (prof === undefined && liv !== undefined) prof = LIVELIHOOD_TO_HEAD_PROFESSION[liv];
+    const age = calculateAgeYears(h.dob);
+    // Head is always a woman: only an explicit male marker derives Farmer.
+    const female = !(String(h.gender || '').toLowerCase() === 'male' || Number(h.gender_id) === 1 || Number(h.gender_id) === 23);
+    if (prof === undefined) {
+      if (age !== null && age !== undefined && age >= 0) {
+        prof = age < 6 ? 110 : (age <= 24 ? 106 : (female ? 181 : 151));
+      } else {
+        prof = female ? 181 : 151;
+      }
+    }
+    if (liv === undefined) {
+      liv = (age !== null && age !== undefined && age >= 0 && age < 6 && prof === 110)
+        ? 275 : HEAD_TO_LIVELIHOOD_PROFESSION[prof];
+    }
+    return { profession: prof, livelihood_profession_id: liv };
+  }
+
   // Keyword -> id for string overrides on disability_type_id / facilities_ids.
   const DISABILITY_TYPE_KEYWORDS = [
     [/শারীরিক|physical/i, 247], [/দৃষ্টি|visual|blind|eye/i, 248], [/শ্রবণ|hearing|deaf/i, 249],
@@ -1814,7 +1860,7 @@
     // Literacy follows the education (v23 rule), so a corrected
     // education also re-derives the head row's literacy_id.
     education_status_id: { head: ['education_status'], row: ['education_status_id', 'literacy_id'], pmt: [14] },
-    profession: { head: ['profession'], row: [], pmt: [] },
+    profession: { head: ['profession'], row: ['livelihood_profession_id'], pmt: [] },
     marital_status: { head: ['marital_status'], row: ['maritial_status_id'], pmt: [] },
     // Student flag (v54): the head form has no such field (the
     // question lives on the member row only), so head: [] — but the
@@ -2013,6 +2059,12 @@
           if (!headRow) { ok = false; continue; }
           if (rk === 'literacy_id' && key === 'education_status_id') {
             if (!numEq(headRow.literacy_id, litForEdu(val))) ok = false;
+          } else if (rk === 'livelihood_profession_id' && key === 'profession') {
+            const headEntry = headRowIdx >= 0 ? targetMemberList[headRowIdx] : null;
+            const wantLiv = validLivelihoodId(headEntry && headEntry.livelihood_profession_id)
+              ? Number(headEntry.livelihood_profession_id)
+              : HEAD_TO_LIVELIHOOD_PROFESSION[Number(val)];
+            if (!numEq(headRow[rk], wantLiv)) ok = false;
           } else if (!numEq(headRow[rk], val)) ok = false;
         }
         (ok ? landed : pending).push('head:' + key);
@@ -2250,8 +2302,19 @@
           const memberForcedKeys = (forceSets.memberByIdx && forceSets.memberByIdx.get(idx)) || null;
           const isForcedRowField = (forceSets.rowKeys.has(field.key) && idx === headRowIdx)
             || (memberForcedKeys !== null && memberForcedKeys.has(field.key));
-          if (!isForcedRowField && !isEmptyModelVal(row[field.key])) continue;
+          if (!isForcedRowField && !isEmptyModelVal(row[field.key]) && !(field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
           let overrideVal = memberOverrides[field.key] ?? m[field.key] ?? m[field.key.replace(/_id$/, '')];
+          if (field.key === 'livelihood_profession_id' && !validLivelihoodId(overrideVal)) {
+            // Invalid/cross-list/blank (v80): rescue, else derive —
+            // the head row especially must never stay missing.
+            if (validHeadProfessionId(overrideVal)) overrideVal = HEAD_TO_LIVELIHOOD_PROFESSION[Number(overrideVal)];
+            else if (idx === headRowIdx) overrideVal = resolveHeadProfession(m, defs).livelihood_profession_id;
+            else if (validHeadProfessionId(m.profession)) overrideVal = HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.profession)];
+            else {
+              const pats0 = memberOptionPatterns(m, calculateAgeYears(m.dob), resolveGenderId(m), hasSpouseInHousehold, spousePresence);
+              overrideVal = pats0.livelihoodIds[0];
+            }
+          }
           if (field.key === 'literacy_id') {
             const eduCorrected = (forceSets.rowKeys.has('education_status_id') && idx === headRowIdx)
               || (memberForcedKeys !== null && memberForcedKeys.has('education_status_id'));
@@ -2283,12 +2346,18 @@
         const memberForcedKeys = (forceSets.memberByIdx && forceSets.memberByIdx.get(idx)) || null;
         const isForcedRowField = (forceSets.rowKeys.has(field.key) && idx === headRowIdx)
           || (memberForcedKeys !== null && memberForcedKeys.has(field.key));
-        if (onlyEmpty && !isForcedRowField && !isEmptyModelVal(row[field.key])) continue;
+        if (onlyEmpty && !isForcedRowField && !isEmptyModelVal(row[field.key]) && !(field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
         const age = calculateAgeYears(m.dob);
         const genderId = resolveGenderId(m);
         const pats = memberOptionPatterns(m, age, genderId, hasSpouseInHousehold, spousePresence);
         const patterns = field.patternsOf(pats) || [];
         let overrideVal = memberOverrides[field.key] ?? m[field.key] ?? m[field.key.replace(/_id$/, '')];
+        if (field.key === 'livelihood_profession_id' && !validLivelihoodId(overrideVal)) {
+          if (validHeadProfessionId(overrideVal)) overrideVal = HEAD_TO_LIVELIHOOD_PROFESSION[Number(overrideVal)];
+          else if (idx === headRowIdx) overrideVal = resolveHeadProfession(m, defs).livelihood_profession_id;
+          else if (validHeadProfessionId(m.profession)) overrideVal = HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.profession)];
+          else overrideVal = undefined; // age/gender patterns below derive it
+        }
         // (v53) A corrected education re-derives the literacy: the
         // panel's literacy_id goes stale when the education is edited
         // on the card, so ignore it and derive from the corrected
@@ -2463,13 +2532,16 @@
             if (key === 'marital_status' && overrideVal !== undefined && overrideVal !== null && /^\d+$/.test(String(overrideVal).trim())) {
               overrideVal = maritalIdForGender(Number(overrideVal), headGenderId);
             }
+            if (key === 'profession' && !validHeadProfessionId(overrideVal)) {
+              overrideVal = resolveHeadProfession(headMember, defs).profession;
+            }
             for (const c of list) {
               if (c.vInst.disabled || c.vInst.readonly) continue;
               const currentVal = c.vInst.internalValue ?? c.vInst.lazyValue;
               // A head correction (v25) overwrites the head form's
               // value even when it is already filled — but only the
               // corrected fields. Everything else stays empty-only.
-              if (onlyEmpty && !forceSets.headKeys.has(key) && !isEmptyModelVal(currentVal)) continue;
+              if (onlyEmpty && !forceSets.headKeys.has(key) && !isEmptyModelVal(currentVal) && !(key === 'profession' && !validHeadProfessionId(currentVal))) continue;
               const choice = resolveOptionChoice(c.vInst, overrideVal, field.patternsOf(headPats), field.excludesOf(headPats), field.idsOf(headPats));
               if (choice && choice.id !== undefined) {
                 const want = String(choice.id);
@@ -2487,7 +2559,7 @@
             // still has to land — write it straight into the head model;
             // the select renders from the model when its tab opens. A
             // filled head field without a correction is never touched.
-            if (forceSets.headKeys.has(key) || isEmptyModelVal(headTarget[key])) {
+            if (forceSets.headKeys.has(key) || isEmptyModelVal(headTarget[key]) || (key === 'profession' && !validHeadProfessionId(headTarget[key]))) {
               const num = Number(overrideVal);
               if (overrideVal !== undefined && overrideVal !== null && String(overrideVal).trim() !== '' && !Number.isNaN(num)
                   && String(headTarget[key] ?? '') !== String(num)) {
@@ -4177,6 +4249,8 @@
     for (const k of ['education_status', 'profession', 'marital_status']) {
       if (isEmptyModelVal(headTarget[k])) return false;
     }
+    if (!validHeadProfessionId(headTarget.profession)) return false;
+    if (rows[0] && !validLivelihoodId(rows[0].livelihood_profession_id)) return false;
     // PMT: every derivable question answered. Questions with an
     // explicit null/false override are skipped (nothing to verify).
     const { pmtArray } = resolvePmtState(vmHead, allVms, headTarget);
@@ -4617,6 +4691,13 @@
       }).length;
 
       const defs = payload.form_defaults || {};
+      // Head profession (v80): resolve both ids once so every pass
+      // (head form, head row, watchers, halnagad) sees valid values.
+      if (payload.head) {
+        const resolvedHeadProf = resolveHeadProfession(payload.head, defs);
+        payload.head.profession = resolvedHeadProf.profession;
+        payload.head.livelihood_profession_id = resolvedHeadProf.livelihood_profession_id;
+      }
 
       // (v42) Pulled PMT answers: the panel's Pull brings the draft's
       // saved PMT answers, and Auto-Fill left every non-derivable
@@ -4822,7 +4903,7 @@
               setReactive(vmMembers, row, 'verification_type', isNID ? 1 : 2);
             }
             const isHeadRowM = relId === 260 || relName === 'Head/Self';
-            const isStudentRowM = memAge !== null && memAge >= 6 && memAge <= 24;
+            const isStudentRowM = memAge !== null && memAge >= 6 && memAge <= 24 && (memAge < 18 || (isHeadRowM ? Number(m.profession) === 106 : (m.livelihood_profession_id === undefined || m.livelihood_profession_id === null || String(m.livelihood_profession_id).trim() === '' || Number(m.livelihood_profession_id) === 220))); // (v81) explicit earning profession at student age earns
             const benM = (benefits && benefits.byIdx[idx]) || null;
             if (benM && benM.ssnpProvided && Number(row.is_ssnp_covered) !== benM.ssnp) setReactive(vmMembers, row, 'is_ssnp_covered', benM.ssnp);
             if (benM && benM.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benM.dss) setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', benM.dss);
@@ -4950,7 +5031,7 @@
           // otherwise the panel's value would never land on a fresh
           // form. The student 0-rule still applies after it.
           const isHeadRow = relId === 260 || relName === 'Head/Self';
-          const isStudentRow = memAge !== null && memAge >= 6 && memAge <= 24;
+          const isStudentRow = memAge !== null && memAge >= 6 && memAge <= 24 && (memAge < 18 || (isHeadRow ? Number(m.profession) === 106 : (m.livelihood_profession_id === undefined || m.livelihood_profession_id === null || String(m.livelihood_profession_id).trim() === '' || Number(m.livelihood_profession_id) === 220))); // (v81) explicit earning profession at student age earns
           if (!isStudentRow && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
             setReactive(vmMembers, row, 'estimate_annual_income', panelIncomeValue(m));
           }
@@ -5600,12 +5681,36 @@
       && 'imageDataUrl' in mediaVm && 'signatureDataUrl' in mediaVm);
   }
 
+  // (v79) Stored path reader for BOTH site components. The normal
+  // family-card/draft component (saved bundle) has NO
+  // getStoredMediaPath method — only getMediaStoredPathKey +
+  // draftStored* keys; getStoredMediaPath exists only on the online
+  // mixin. Reading only that method made every normal slot look
+  // empty: occupied pulled photos were not skipped, replacements
+  // were not cleared/counted/restored, and the recheck + 45s
+  // watcher never saw the new/old path, so a late draft load could
+  // revert the photo with no heal until a second click.
+  function storedMediaPath(mediaVm, field) {
+    try {
+      if (!mediaVm) return null;
+      if (typeof mediaVm.getStoredMediaPath === 'function') {
+        const p = mediaVm.getStoredMediaPath(field);
+        if (p) return p;
+      }
+      if (typeof mediaVm.getMediaStoredPathKey === 'function') {
+        const k = mediaVm.getMediaStoredPathKey(field);
+        if (k && mediaVm[k]) return mediaVm[k];
+      }
+      const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
+      if (spec) {
+        for (const k of spec.stored) if (mediaVm[k]) return mediaVm[k];
+      }
+    } catch (_) {}
+    return null;
+  }
   function mediaSlotHasPhoto(mediaVm, field) {
     try {
-      if (mediaVm && typeof mediaVm.getStoredMediaPath === 'function') {
-        const p = mediaVm.getStoredMediaPath(field);
-        if (p) return true;
-      }
+      if (storedMediaPath(mediaVm, field)) return true;
       const d = mediaVm && mediaVm.data;
       if (d && d[field] instanceof File) return true;
       // The newer form component keeps picked files in *File fields.
@@ -5616,6 +5721,15 @@
       // must see it, or Auto-Fill overwrites the site's photo.
       const hk = HALNAGAD_PHOTO_KEYS[field];
       if (hk && isHalnagadMediaVm(mediaVm) && (mediaVm[hk.dataUrl] || mediaVm[hk.preview])) return true;
+      // Normal form: a preview with no stored path (draft preview
+      // loaded, stored key cleared) is still a photo on the form —
+      // a pulled no-replace entry must not overwrite it.
+      const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
+      if (spec && !isHalnagadMediaVm(mediaVm)) {
+        for (const k of spec.preview) {
+          if (mediaVm[k] || (d && d[k])) return true;
+        }
+      }
     } catch (_) {}
     return false;
   }
@@ -5751,6 +5865,43 @@
     if (!mediaVm || !k) return;
     try { if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm, k, v); else mediaVm[k] = v; } catch (_) { try { mediaVm[k] = v; } catch (_) {} }
   }
+  // (v79) Land a successful upload's path/preview ourselves when
+  // the site method reported success but left the stored key or
+  // preview unset (or set only the other component's key set).
+  // Returns the stored path now on the form, or null.
+  function applyUploadedMedia(mediaVm, field, res) {
+    const spec = MEDIA_SLOT_KEYS[field];
+    if (!mediaVm || !spec) return storedMediaPath(mediaVm, field);
+    const path = (res && res.path) || storedMediaPath(mediaVm, field);
+    if (path) {
+      let storedKey = null;
+      try { storedKey = typeof mediaVm.getMediaStoredPathKey === 'function' ? mediaVm.getMediaStoredPathKey(field) : null; } catch (_) {}
+      if (storedKey) mediaSetKey(mediaVm, storedKey, path);
+      spec.stored.forEach((k) => { if (k in mediaVm) mediaSetKey(mediaVm, k, path); });
+    }
+    let preview = null;
+    try { preview = typeof mediaVm.resolveStorageMediaUrl === 'function' ? mediaVm.resolveStorageMediaUrl(path) : null; } catch (_) {}
+    if (!preview) {
+      try { preview = typeof mediaVm.rewriteMediaGatewayUrl === 'function' ? mediaVm.rewriteMediaGatewayUrl(res && res.url) : null; } catch (_) {}
+    }
+    if (!preview) preview = (res && res.url) || null;
+    if (preview) {
+      spec.preview.forEach((k) => {
+        mediaSetKey(mediaVm, k, preview);
+        if (mediaVm.data && k in mediaVm.data) { try { mediaVm.data[k] = preview; } catch (_) {} }
+      });
+    }
+    try { if (mediaVm.data) mediaVm.data[field] = null; } catch (_) {}
+    try {
+      if (mediaVm.mediaUploadState) {
+        const st = { status: 'success', progress: 100, error: null, file: null };
+        if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
+        else mediaVm.mediaUploadState[field] = st;
+      }
+    } catch (_) {}
+    if (spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
+    return storedMediaPath(mediaVm, field) || path || null;
+  }
   // Snapshot one slot's photo state, so a failed replacement can put
   // the old photo back exactly as it was.
   function snapshotMediaSlot(mediaVm, field) {
@@ -5826,7 +5977,7 @@
       for (let i = pending.length - 1; i >= 0; i--) {
         const rec = pending[i];
         let curPath = null;
-        try { curPath = vm && typeof vm.getStoredMediaPath === 'function' ? vm.getStoredMediaPath(rec.field) || null : null; } catch (_) {}
+        try { curPath = storedMediaPath(vm, rec.field); } catch (_) {}
         const spec = MEDIA_SLOT_KEYS[rec.field];
         const previewKey = spec && spec.preview && spec.preview[0];
         const curPreview = previewKey && vm ? (vm[previewKey] || (vm.data && vm.data[previewKey]) || null) : null;
@@ -5862,19 +6013,23 @@
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
-  async function uploadPulledPhotos(payload, vmHead, allVms) {
-    // (v78) Main fill and the halnagad watcher can both reach here;
-    // racing the same slot (clear vs upload vs restore) lost photos.
-    // The watcher defers and its next tick re-checks.
-    if (photoUploadInFlight) {
-      return { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [], deferred: true };
-    }
-    photoUploadInFlight = true;
-    try { return await uploadPulledPhotosOnce(payload, vmHead, allVms); }
-    finally { photoUploadInFlight = false; }
+  let photoUploadQueue = Promise.resolve();
+  function uploadPulledPhotos(payload, vmHead, allVms) {
+    // (v79) Serialize instead of deferring: main fill + watcher
+    // racing the same slot lost photos, but a deferred call was
+    // silently skipped entirely (status said nothing). Queueing
+    // runs every call, one at a time, in order.
+    const run = async () => {
+      photoUploadInFlight = true;
+      try { return await uploadPulledPhotosOnce(payload, vmHead, allVms); }
+      finally { photoUploadInFlight = false; }
+    };
+    const p = photoUploadQueue.then(run, run);
+    photoUploadQueue = p.then(() => {}, () => {});
+    return p;
   }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms) {
-    const summary = { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [] };
+    const summary = { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [], slots: [] };
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
     if (!images.length) return summary;
     let mediaVm = findUploadMediaVm(vmHead, allVms);
@@ -5890,7 +6045,7 @@
       } catch (_) {}
     }
     if (!mediaVm) {
-      images.forEach((im) => { if (im && im.slot) summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); });
+      images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); summary.slots.push({ slot: im.slot, status: 'failed', message: 'Photo upload not available on this form' }); } });
       return summary;
     }
     // (v59) One slot's upload, with a single retry inside the run:
@@ -5910,7 +6065,7 @@
         // photo already on the form — clear the slot first (the
         // empty-only guard would otherwise skip it), remembering the
         // old photo so a failed upload puts it back.
-        try { oldPath = mediaVm.getStoredMediaPath(field) || null; } catch (_) { oldPath = null; }
+        try { oldPath = storedMediaPath(mediaVm, field); } catch (_) { oldPath = null; }
         oldSlot = clearMediaSlot(mediaVm, field);
       }
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -5936,12 +6091,16 @@
           }
           const res = await mediaVm.uploadMediaField(field, file);
           if (res && res.success) {
-            // The submit gates read the draft-missing flags (the same
-            // flags linkPulledPhoto clears when it links a photo).
             const spec = MEDIA_SLOT_KEYS[field];
-            if (spec && spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
+            // (v79) Verify/land stored path + preview + missing flag
+            // (the submit gates read the draft-missing flags).
             let newPath = null;
-            try { newPath = mediaVm.getStoredMediaPath(field) || null; } catch (_) { newPath = null; }
+            try { newPath = applyUploadedMedia(mediaVm, field, res); } catch (_) { newPath = storedMediaPath(mediaVm, field); }
+            if (!newPath && attempt === 0) continue;
+            if (!newPath) {
+              if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
+              return { status: 'failed', message: 'Upload did not land on the form' };
+            }
             const previewKey = spec && spec.preview && spec.preview[0];
             const newPreview = previewKey ? (mediaVm[previewKey] || (mediaVm.data && mediaVm.data[previewKey]) || null) : null;
             const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
@@ -5965,22 +6124,50 @@
       return { status: 'failed', message: 'Upload failed' };
     }
     const uploadedSlots = [];
-    for (const im of images) {
+    // (v79) Duplicate slot entries: last wins, upload once.
+    // Invalid slot / missing data: reported failed, never silent.
+    const deduped = [];
+    const seenSlots = new Set();
+    for (let i = images.length - 1; i >= 0; i--) {
+      const im = images[i];
       const field = im && im.slot;
-      if (!field || !AUTOFILL_PHOTO_FIELDS.includes(field)) continue;
-      if (typeof im.dataUrl !== 'string' || !im.dataUrl) { summary.failed.push({ slot: field, message: 'No photo data' }); continue; }
+      if (field && seenSlots.has(field)) continue;
+      if (field) seenSlots.add(field);
+      deduped.unshift(im);
+    }
+    for (const im of deduped) {
+      const field = im && im.slot;
+      if (!field || !AUTOFILL_PHOTO_FIELDS.includes(field)) {
+        const slotName = field || 'unknown';
+        summary.failed.push({ slot: slotName, message: 'Unknown photo slot' });
+        summary.slots.push({ slot: slotName, status: 'failed', message: 'Unknown photo slot' });
+        continue;
+      }
+      if (typeof im.dataUrl !== 'string' || !im.dataUrl) {
+        summary.failed.push({ slot: field, message: 'No photo data' });
+        summary.slots.push({ slot: field, status: 'failed', message: 'No photo data' });
+        continue;
+      }
       const r = await uploadOne(im, field);
-      if (r.status === 'skipped') { summary.skipped++; continue; }
+      if (r.status === 'skipped') {
+        summary.skipped++;
+        summary.slots.push({ slot: field, status: 'skipped' });
+        continue;
+      }
       summary.attempted++;
       if (r.status === 'uploaded') {
         summary.uploaded++;
         if (r.replaced) summary.replaced++;
+        summary.slots.push({ slot: field, status: 'uploaded', replaced: !!r.replaced });
         uploadedSlots.push({ im, field, newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced });
       } else if (r.status === 'linked') {
         summary.linked++;
         if (r.replaced) summary.replaced++;
+        summary.slots.push({ slot: field, status: 'linked', replaced: !!r.replaced });
+        uploadedSlots.push({ im, field, newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced });
       } else {
         summary.failed.push({ slot: field, message: r.message || 'Upload failed' });
+        summary.slots.push({ slot: field, status: 'failed', message: r.message || 'Upload failed' });
       }
     }
     // (v59) The site's draft load can land after the upload and
@@ -5996,7 +6183,7 @@
       await new Promise((r) => setTimeout(r, 1500));
       for (const rec of recheck) {
         let cur = null;
-        try { cur = mediaVm.getStoredMediaPath(rec.field) || null; } catch (_) { cur = null; }
+        try { cur = storedMediaPath(mediaVm, rec.field); } catch (_) { cur = null; }
         if (rec.newPath && cur === rec.newPath) continue;
         if (!rec.newPath && rec.newPreview) {
           const spec2 = MEDIA_SLOT_KEYS[rec.field];
@@ -6010,16 +6197,24 @@
         }
         const r2 = await uploadOne(rec.im, rec.field);
         if (r2.status === 'uploaded') {
-          // Uploaded again — the counts stay as they were (one
-          // upload, one replacement); the stored path is new now.
+          // Uploaded again — counts stay; update the watcher record
+          // to the second upload's path/preview or the watcher
+          // would call it a third photo and drop the guard.
+          if (r2.newPath) rec.newPath = r2.newPath;
+          if (r2.newPreview) rec.newPreview = r2.newPreview;
         } else if (r2.status === 'linked') {
           summary.uploaded--;
           if (rec.replaced) summary.replaced--;
           summary.linked++;
+          const sl = summary.slots.find((x) => x.slot === rec.field);
+          if (sl) sl.status = 'linked';
         } else {
           summary.uploaded--;
           if (rec.replaced) summary.replaced--;
-          summary.failed.push({ slot: rec.field, message: r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)' });
+          const msg = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
+          summary.failed.push({ slot: rec.field, message: msg });
+          const sl = summary.slots.find((x) => x.slot === rec.field);
+          if (sl) { sl.status = 'failed'; sl.message = msg; }
         }
       }
     }
@@ -6040,8 +6235,13 @@
     const reason = failed.length && failed[0] && failed[0].message ? ` — ${failed[0].message}` : '';
     const linked = photos.linked || 0;
     const replaced = photos.replaced || 0;
-    if (photos.uploaded > 0 && linked === 0 && !failed.length) return ` Photos: ${photos.uploaded} uploaded${replaced ? ` (${replaced} replaced)` : ''}.`;
-    if (linked > 0 && photos.uploaded === 0 && !failed.length) return ` Photos: ${linked} linked.`;
+    // (v79) Per-slot truth: which slot uploaded/failed/skipped.
+    const slotDetail = Array.isArray(photos.slots) && photos.slots.length
+      ? ' [' + photos.slots.map((x) => `${x.slot}: ${x.status === 'skipped' ? 'already on form' : x.status}`).join(', ') + ']'
+      : '';
+    if (photos.deferred) return ' Photos: deferred — not uploaded yet.';
+    if (photos.uploaded > 0 && linked === 0 && !failed.length) return ` Photos: ${photos.uploaded} uploaded${replaced ? ` (${replaced} replaced)` : ''}${slotDetail}.`;
+    if (linked > 0 && photos.uploaded === 0 && !failed.length) return ` Photos: ${linked} linked${slotDetail}.`;
     if (photos.uploaded > 0 || linked > 0 || failed.length) {
       const names = failed.map((f) => f.slot).join(', ');
       const parts = [];
@@ -6052,9 +6252,9 @@
       if (replaced > 0) parts.push(`${replaced} replaced`);
       if (linked > 0) parts.push(`${linked} linked`);
       if (failed.length) parts.push(`${failed.length} failed${names ? ` (${names})` : ''}`);
-      return ` Photos: ${parts.join(', ')}${reason}.`;
+      return ` Photos: ${parts.join(', ')}${slotDetail}${reason}.`;
     }
-    if (photos.skipped > 0) return ' Photos: already on form.';
+    if (photos.skipped > 0) return ` Photos: already on form${slotDetail}.`;
     return '';
   }
 
@@ -6320,6 +6520,7 @@
         // the form holds. Row 0 is the fallback for education/marital.
         education_status_id: pullId(d.education_status || d.education_status_id || (row0IsHead ? row0.education_status_id : undefined)),
         profession: pullId(d.profession),
+        livelihood_profession_id: row0IsHead ? pullId(row0.livelihood_profession_id) : undefined,
         marital_status: pullId(d.marital_status || d.maritial_status_id || (row0IsHead ? row0.maritial_status_id : undefined)),
         // Disability / health / benefit (v36): the head's ride on the
         // head member row (row 0) — the head form has no such fields.

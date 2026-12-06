@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.165-live';
+const CURRENT_VERSION_TAG = 'v4.9.168-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -128,6 +128,94 @@ function applyMemberProfessionSelection(rec, value) {
   return rec.livelihood_profession_id;
 }
 
+// Head profession sync (v4.9.167): the head is one person in two
+// places — head form type-34 `profession` + head member-row type-44
+// `livelihood_profession_id`. Both ride the head record so neither
+// can go missing while the other holds a valid value. গৃহকর্মী
+// (Domestic Worker) is panel-only for the head, like প্রবাসী for
+// members: the site head list has no domestic worker, so picking it
+// stores Laborer 109 (head form) + Domestic Worker 219 (head row).
+// No pseudo-id is ever stored or sent to the site/injector. A stored
+// 109 + 219 shows গৃহকর্মী; picking normal Laborer stores 109 + 214,
+// so it is never forced back.
+const HEAD_DOMESTIC_PROFESSION_VALUE = 'grihokormi';
+const LIVELIHOOD_TO_HEAD_PROFESSION = { 210: 151, 211: 149, 212: 107, 213: 107, 214: 150, 215: 109, 216: 109, 217: 109, 218: 109, 219: 109, 220: 106, 221: 109, 222: 108, 223: 110, 224: 110, 225: 181, 275: 110, 226: 110 };
+const HEAD_TO_LIVELIHOOD_PROFESSION = { 151: 210, 149: 211, 107: 212, 150: 214, 109: 214, 106: 220, 108: 222, 110: 226, 181: 225 };
+function validHeadProfessionId(v) {
+  return v !== undefined && v !== null && String(v).trim() !== '' &&
+    PROFESSION_OPTIONS.some((o) => o.id === Number(v));
+}
+function validLivelihoodId(v) {
+  return v !== undefined && v !== null && String(v).trim() !== '' &&
+    LIVELIHOOD_OPTIONS.some((o) => o.id === Number(v));
+}
+function headProfessionSelectValue(rec) {
+  const r = rec || {};
+  if (Number(r.profession) === 109 && Number(r.livelihood_profession_id) === 219) return HEAD_DOMESTIC_PROFESSION_VALUE;
+  if (validHeadProfessionId(r.profession)) return String(Number(r.profession));
+  if (validLivelihoodId(r.livelihood_profession_id)) {
+    const mapped = LIVELIHOOD_TO_HEAD_PROFESSION[Number(r.livelihood_profession_id)];
+    if (mapped !== undefined) return String(mapped);
+  }
+  return '';
+}
+function applyHeadProfessionSelection(rec, value) {
+  if (!rec) return undefined;
+  delete rec._profession_defaulted;
+  if (value === HEAD_DOMESTIC_PROFESSION_VALUE) {
+    rec.profession = 109;
+    rec.livelihood_profession_id = 219;
+  } else if (value === '' || value === undefined || value === null) {
+    rec.profession = undefined;
+    rec.livelihood_profession_id = undefined;
+  } else if (validHeadProfessionId(value)) {
+    rec.profession = Number(value);
+    rec.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[Number(value)];
+  }
+  return rec.profession;
+}
+// Fill/validate both head profession ids in place. Explicit valid
+// values always win (both kept when both are valid, e.g. pulled
+// 109 + 219); a cross-list id is rescued to its own list; blank or
+// invalid derives by age/gender, and a missing/unparseable DOB falls
+// back to the adult default (head is a woman: Housewife 181 /
+// Homemaker 225) instead of staying missing.
+function syncHeadProfession(rec) {
+  if (!rec) return rec;
+  let prof = validHeadProfessionId(rec.profession) ? Number(rec.profession) : undefined;
+  let liv = validLivelihoodId(rec.livelihood_profession_id) ? Number(rec.livelihood_profession_id) : undefined;
+  // Cross-list rescue: a type-44 id sitting in `profession` (or a
+  // type-34 id in the livelihood key) is real data in the wrong key.
+  if (prof === undefined && liv === undefined && validLivelihoodId(rec.profession)) liv = Number(rec.profession);
+  if (prof === undefined && liv === undefined && validHeadProfessionId(rec.livelihood_profession_id)) prof = Number(rec.livelihood_profession_id);
+  if (prof === undefined && validHeadProfessionId(rec.profession_id)) prof = Number(rec.profession_id);
+  const age = calculateAgeYears(rec.dob);
+  if (prof === undefined && liv !== undefined) prof = LIVELIHOOD_TO_HEAD_PROFESSION[liv];
+  // A default guessed while the DOB was missing is not a hand pick:
+  // once a real DOB arrives, the age derivation takes over.
+  if (rec._profession_defaulted && age !== null && age !== undefined && age >= 0 &&
+      (prof === 181 || prof === 151)) {
+    prof = professionIdForAgeGender(age, rec.gender, true);
+    liv = undefined;
+    delete rec._profession_defaulted;
+  }
+  if (prof === undefined) {
+    if (age !== null && age !== undefined && age >= 0) {
+      prof = professionIdForAgeGender(age, rec.gender, true);
+    } else {
+      prof = rec.gender === 'Male' ? 151 : 181;
+      rec._profession_defaulted = true;
+    }
+  }
+  if (liv === undefined) {
+    liv = (age !== null && age !== undefined && age >= 0 && age < 6 && prof === 110)
+      ? 275 : HEAD_TO_LIVELIHOOD_PROFESSION[prof];
+  }
+  rec.profession = prof;
+  rec.livelihood_profession_id = liv;
+  return rec;
+}
+
 // --- Profession income table (v4.9.75) ---
 // Typical annual income (Tk) guessed from a member's livelihood
 // (type-44 ids above). User-confirmed 2026-11-22: Agriculture 60000
@@ -152,18 +240,18 @@ function applyMemberProfessionSelection(rec, value) {
 const INCOME_RANGE_PCT = 0.07;
 const INCOME_ROLL_STEP = 5000;
 const PROFESSION_INCOME = {
-  210: 60000,  // Agriculture
-  211: 84000,  // Business
-  212: 120000, // Private Job
-  213: 180000, // Govt Job
-  214: 72000,  // Day Laborer
-  215: 150000, // Garment Worker
-  216: 72000,  // Rickshaw/Van Driver
-  217: 96000,  // Transport Worker
-  218: 72000,  // Hotel/Restaurant Worker
-  219: 60000,  // Domestic Worker
+  210: 75000,  // Agriculture
+  211: 90000,  // Business
+  212: 130000, // Private Job
+  213: 200000, // Govt Job
+  214: 80000,  // Day Laborer
+  215: 160000, // Garment Worker
+  216: 80000,  // Rickshaw/Van Driver
+  217: 105000,  // Transport Worker
+  218: 80000,  // Hotel/Restaurant Worker
+  219: 65000,  // Domestic Worker
   220: 0,      // Student
-  221: 24000,  // Apprentice
+  221: 30000,  // Apprentice
   222: 0,      // Unemployed
   223: 0,      // Retired
   224: 0,      // Elderly/Disabled/Sick
@@ -216,11 +304,11 @@ function isGuessedIncome(value, mid) {
 // Same +/-7% roll as members; the head uses her profession table
 // directly, with no student-age override (Student is 0 in the table).
 const HEAD_PROFESSION_INCOME = {
-  151: 36000, // Farmer (site spells it "Farmar")
-  149: 60000, // Business
-  107: 72000, // Service
-  150: 48000, // Day Laborer
-  109: 48000, // Laborer
+  151: 50000, // Farmer (site spells it "Farmar")
+  149: 65000, // Business
+  107: 80000, // Service
+  150: 55000, // Day Laborer
+  109: 55000, // Laborer
   181: 0,     // House Wife
   106: 0,     // Student
   108: 0,     // Unemployed
@@ -233,17 +321,26 @@ function incomeForHeadProfession(professionId) {
 function incomeGuessForHeadProfession(professionId) {
   return rollIncome(incomeForHeadProfession(professionId));
 }
+// Head গৃহকর্মী (v4.9.168): less than member Domestic Worker.
+const HEAD_DOMESTIC_INCOME = 55000;
+function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME); }
 // The income a member would show from a profession alone (v4.9.74,
-// rolled since v4.9.75): student-age (6–24) is always 0; no
-// profession on file falls back to the old Husband 60000 / others 0
-// rule, rolled the same way. A real income is never derived here —
+// rolled since v4.9.75): student-age (6–24) with no profession (the
+// derived Student) or Student itself is 0 — but an explicitly picked
+// earning profession at 18-24 earns (v4.9.168: picking Day
+// Laborer at 20 gave nothing, because age alone forced 0; under-18
+// still gets 0; the
+// profession pick already clears the Student flag). No profession on
+// file falls back to the old Husband 60000 / others 0 rule, rolled
+// the same way. A real income is never derived here —
 // normalizeOutput's real-value branches win first, and the card's
 // profession handler only overwrites an income that is still a guess
 // (blank, 0, or inside the old profession's range).
 function incomeGuessForMember(entry, profId) {
   const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
-  if (isStudentAge) return 0;
-  if (profId !== undefined && profId !== null && String(profId).trim() !== '') return incomeGuessForProfession(profId);
+  const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
+  if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
+  if (hasProf) return incomeGuessForProfession(profId);
   return entry && entry.relation === 'Husband' ? rollIncome(60000) : 0;
 }
 // The midpoint behind incomeGuessForMember — for the card handler's
@@ -251,8 +348,9 @@ function incomeGuessForMember(entry, profId) {
 // of equality now that guesses are rolled (v4.9.75).
 function incomeGuessMidForMember(entry, profId) {
   const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
-  if (isStudentAge) return 0;
-  if (profId !== undefined && profId !== null && String(profId).trim() !== '') return incomeForProfession(profId);
+  const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
+  if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
+  if (hasProf) return incomeForProfession(profId);
   return entry && entry.relation === 'Husband' ? 60000 : 0;
 }
 // --- end profession income table ---
@@ -2668,7 +2766,10 @@ function handleIncomingMessages(e) {
     if (s) {
       if (Array.isArray(s.head) && !state.head.length) state.head = s.head;
       if (Array.isArray(s.other) && !state.other.length) state.other = s.other;
-      if (Array.isArray(s.pulledImages) && !state.pulledImages.length) state.pulledImages = s.pulledImages;
+      if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
+        state.pulledImages = s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
+          ? { ...im, replace: true } : im);
+      }
       if (s.nextId) nextId = s.nextId;
       // (v4.9.84) Restore the extraction-attempt flag with the rest
       // of the session (see saveSessionState).
@@ -2788,7 +2889,11 @@ function handleIncomingMessages(e) {
   }
 
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
-    setStatus(e.data.detail.message, e.data.detail.success ? 'ok' : 'err');
+    // (v4.9.166) Photo failure/deferred is not a green success.
+    const photoBad = !!(e.data.detail && e.data.detail.photos
+      && ((Array.isArray(e.data.detail.photos.failed) && e.data.detail.photos.failed.length)
+        || e.data.detail.photos.deferred));
+    setStatus(e.data.detail.message, (e.data.detail.success && !photoBad) ? 'ok' : 'err');
     // (v4.9.136) One autofill work event per fill run that actually
     // ran: only the injector's final 'Auto-filled ...' success —
     // never 'Filling...', 'already running' or the 'Already filled'
@@ -2892,7 +2997,13 @@ function handleIncomingMessages(e) {
       // Halnagad (v4.9.36): the programme the site found for the head.
       if (res.payload.halnagad) applyHalnagadBenefit(res.payload.halnagad);
       $('autofillBtn').disabled = false;
-      state.pulledImages = pulled;
+      // (v4.9.166) Pull must not wipe a captured replacement: keep
+      // captured/replace entries over the pulled same-slot photo.
+      {
+        const kept = (state.pulledImages || []).filter((im) => im && (im.replace || im.captured || im.source === 'camera' || im.source === 'upload'));
+        const keptSlots = new Set(kept.map((im) => im.slot));
+        state.pulledImages = pulled.filter((im) => !keptSlots.has(im.slot)).concat(kept);
+      }
       renderPulledImages();
       saveSessionState();
       const missing = Array.isArray(res.payload.imagesMissing) ? res.payload.imagesMissing : [];
@@ -5480,6 +5591,7 @@ function deriveFromDob(targetObj, isHead, hasSpouse, flags) {
   }
   if (isHead) {
     if (ids.profession !== null && isBlankVal(targetObj.profession)) { targetObj.profession = ids.profession; filled.push('profession'); }
+    if (isHead) syncHeadProfession(targetObj);
   } else {
     if (ids.profession !== null && isBlankVal(targetObj.livelihood_profession_id)) { targetObj.livelihood_profession_id = ids.profession; filled.push('livelihood_profession_id'); }
   }
@@ -5529,7 +5641,19 @@ function applyDerivedChange(targetObj, oldIds, newIds, isHead) {
     if (Number(cur) !== Number(newVal)) { targetObj[key] = Number(newVal); changed.push(key); }
   };
   maybe('education_status_id', oldIds.education, newIds.education);
-  if (isHead) maybe('profession', oldIds.profession, newIds.profession);
+  if (isHead) {
+    const beforeProf = targetObj.profession;
+    maybe('profession', oldIds.profession, newIds.profession);
+    // A derived profession change re-mirrors the head-row livelihood
+    // (unless it is the explicit গৃহকর্মী 219, which is a hand pick).
+    if (changed.includes('profession') && Number(targetObj.livelihood_profession_id) !== 219) {
+      const ageNow = calculateAgeYears(targetObj.dob);
+      targetObj.livelihood_profession_id = (ageNow !== null && ageNow >= 0 && ageNow < 6 && Number(targetObj.profession) === 110)
+        ? 275 : HEAD_TO_LIVELIHOOD_PROFESSION[Number(targetObj.profession)];
+    } else if (beforeProf !== targetObj.profession) {
+      syncHeadProfession(targetObj);
+    }
+  }
   else maybe('livelihood_profession_id', oldIds.profession, newIds.profession);
   if (isHead) maybe('marital_status', oldIds.marital, newIds.marital);
   else maybe('maritial_status_id', oldIds.marital, newIds.marital);
@@ -6062,6 +6186,7 @@ function recalculateHouseholdSummary(data) {
     }
     data.head.age = calculateAgeYears(data.head.dob);
     enforceRelationGenderAndProfession(data.head, true);
+    syncHeadProfession(data.head);
     data.head.gender_id = GENDER_ID_MAP[data.head.gender] || 2;
     allPeople.push(data.head);
   }
@@ -6072,6 +6197,11 @@ function recalculateHouseholdSummary(data) {
         if (dg) m.gender = dg;
       }
       m.age = calculateAgeYears(m.dob);
+      if (!validLivelihoodId(m.livelihood_profession_id)) {
+        m.livelihood_profession_id = validHeadProfessionId(m.livelihood_profession_id)
+          ? HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.livelihood_profession_id)]
+          : (validHeadProfessionId(m.profession) ? HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.profession)] : undefined);
+      }
       enforceRelationGenderAndProfession(m, false);
       m.is_child_under_18 = m.age !== null && m.age < 18;
       m.gender_id = GENDER_ID_MAP[m.gender] || 1;
@@ -6517,7 +6647,7 @@ function refreshDerivedSelects(cardContainer, targetObj, isHead) {
     toggleWarning(sel);
   };
   setSel('education_status_id', targetObj.education_status_id);
-  if (isHead) setSel('profession', targetObj.profession);
+  if (isHead) setSel('profession', headProfessionSelectValue(targetObj));
   else setSel('livelihood_profession_id', memberProfessionSelectValue(targetObj));
   // Student flag (v4.9.78): it rides with the derived values, so a
   // DOB re-derivation refreshes its select in place too.
@@ -7065,8 +7195,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       notifyChange('health_condition_id', v === '' ? null : Number(v));
     });
   } else if (f.type === 'profession_select') {
-    // Head profession (type-34 list). Blank until the user picks —
-    // extraction never knows it, and the injector derives it by age.
+    // Head profession (type-34 list + panel-only গৃহকর্মী, v4.9.167).
+    // syncHeadProfession keeps a valid derived/explicit value, so
+    // this is never blank for a real head record.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'profession');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
@@ -7079,7 +7210,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
-    inputEl.value = targetObj.profession !== undefined && targetObj.profession !== null && String(targetObj.profession).trim() !== '' ? String(targetObj.profession) : '';
+    // গৃহকর্মী (v4.9.167): panel-only, stores 109 + row 219.
+    const domesticOpt = document.createElement('option');
+    domesticOpt.value = HEAD_DOMESTIC_PROFESSION_VALUE;
+    domesticOpt.textContent = 'গৃহকর্মী / Domestic Worker';
+    inputEl.appendChild(domesticOpt);
+    syncHeadProfession(targetObj);
+    inputEl.value = headProfessionSelectValue(targetObj);
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       // (v4.9.75) A profession pick re-derives the head income live,
@@ -7087,11 +7224,14 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // current income is still a guess — blank, 0, or inside the OLD
       // profession's +/-7% range. A hand-typed income never moves.
       const oldProf = targetObj.profession;
-      const oldMid = incomeForHeadProfession(oldProf);
+      const oldMid = Number(targetObj.livelihood_profession_id) === 219
+        ? HEAD_DOMESTIC_INCOME : incomeForHeadProfession(oldProf);
       const curIncome = targetObj.estimate_annual_income;
-      targetObj.profession = v === '' ? undefined : Number(v);
+      applyHeadProfessionSelection(targetObj, v);
+      if (v === '') syncHeadProfession(targetObj);
       if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid)) {
-        targetObj.estimate_annual_income = incomeGuessForHeadProfession(targetObj.profession);
+        targetObj.estimate_annual_income = Number(targetObj.livelihood_profession_id) === 219
+          ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
         if (cardContainer) {
           const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
           if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
@@ -7108,8 +7248,27 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
-      notifyChange('profession', v === '' ? null : Number(v));
+      notifyChange('profession', targetObj.profession === undefined ? null : Number(targetObj.profession));
     });
+    // (v4.9.168) Re-selecting the SAME profession fires no change
+    // event, so a missing/0 income next to an earning profession
+    // could never be fixed from the dropdown. Tapping the select
+    // refills only a blank/0 income; a real income never moves.
+    const refillHeadIncome = () => {
+      const cur = targetObj.estimate_annual_income;
+      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0)) return;
+      const guess = Number(targetObj.livelihood_profession_id) === 219
+        ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
+      if (!guess) return;
+      targetObj.estimate_annual_income = guess;
+      if (cardContainer) {
+        const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
+        if (incIn) { incIn.value = displayTextValue(guess); toggleWarning(incIn); }
+      }
+      syncJsonOutput();
+    };
+    inputEl.addEventListener('focus', refillHeadIncome);
+    inputEl.addEventListener('click', refillHeadIncome);
   } else if (f.type === 'livelihood_select') {
     // Member livelihood (type-44 list). The injector reads
     // livelihood_profession_id from the member record on Auto-Fill,
@@ -7181,6 +7340,23 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       syncJsonOutput();
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : targetObj.livelihood_profession_id);
     });
+    // (v4.9.168) Same-value reselect refill, like the head card:
+    // tapping the select fills only a blank/0 income from the
+    // current profession; a real income never moves.
+    const refillMemberIncome = () => {
+      const cur = targetObj.estimate_annual_income;
+      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0)) return;
+      const guess = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
+      if (!guess) return;
+      targetObj.estimate_annual_income = guess;
+      if (cardContainer) {
+        const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
+        if (incIn) { incIn.value = displayTextValue(guess); toggleWarning(incIn); }
+      }
+      syncJsonOutput();
+    };
+    inputEl.addEventListener('focus', refillMemberIncome);
+    inputEl.addEventListener('click', refillMemberIncome);
   } else if (f.type === 'marital_select') {
     // Head marital status (type-32 list). Sets both spellings: the
     // panel's `marital_status` (head form) and the site's typo
@@ -10471,7 +10647,7 @@ function setupNativeCropper() {
         // even when the entry was restored from an old export/session
         // without the flag. A re-cropped pulled photo keeps its flag
         // (unset): it is the form's own photo.
-        if (croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
+        if (croppedItem.captured || croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
         renderPulledImages();
       } else {
         // Keep the original (first crop only) so a crop you didn't like can
@@ -10669,14 +10845,26 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   if (h.education_status_id !== undefined && h.education_status_id !== null && String(h.education_status_id).trim() !== '') {
     head.education_status_id = Number(h.education_status_id);
   }
-  // Profession / marital (v4.9.39): keep an explicit pick through
-  // rebuilds (a Pull payload carries neither, so the previous record's
-  // pick is the fallback — otherwise the DOB derivation would refill
-  // the display with the guess and disagree with head_options).
-  if (h.profession !== undefined && h.profession !== null && String(h.profession).trim() !== '') {
-    head.profession = Number(h.profession);
-  } else if (prev && prev.head && prev.head.profession !== undefined && prev.head.profession !== null && String(prev.head.profession).trim() !== '') {
-    head.profession = Number(prev.head.profession);
+  // Profession (v4.9.167): resolve BOTH head ids from every source —
+  // raw profession / profession_id / head-row livelihood (Pull,
+  // Import, session), then head_options, then a pending correction,
+  // then the SAME person's previous pick (never another family's).
+  // syncHeadProfession validates, rescues cross-list ids, and
+  // derives/defaults so the head profession is never missing.
+  {
+    const prevHeadId0 = prev && prev.head ? (prev.head.nid || prev.head.nid_or_brn) : '';
+    const sameHead0 = !!(prev && prev.head && samePersonId(cleanHeadId, prevHeadId0));
+    const optProf = raw?.form_defaults?.head_options?.profession;
+    const corrProf = raw?.corrections?.head?.profession;
+    head.profession = h.profession !== undefined && h.profession !== null && String(h.profession).trim() !== '' ? h.profession
+      : (h.profession_id !== undefined && h.profession_id !== null && String(h.profession_id).trim() !== '' ? h.profession_id
+      : (optProf !== undefined && optProf !== null && String(optProf).trim() !== '' ? optProf
+      : (corrProf !== undefined && corrProf !== null && String(corrProf).trim() !== '' ? corrProf
+      : (sameHead0 ? prev.head.profession : undefined))));
+    head.livelihood_profession_id = h.livelihood_profession_id !== undefined && h.livelihood_profession_id !== null && String(h.livelihood_profession_id).trim() !== ''
+      ? h.livelihood_profession_id
+      : (sameHead0 ? prev.head.livelihood_profession_id : undefined);
+    syncHeadProfession(head);
   }
   if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
     head.marital_status = maritalIdForGender(Number(h.marital_status), head.gender || h.gender);
@@ -10748,6 +10936,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     head.estimate_annual_income = Number(headIncRaw);
   } else if (headPrev && headPrev.estimate_annual_income !== undefined && headPrev.estimate_annual_income !== null && String(headPrev.estimate_annual_income).trim() !== '' && Number(headPrev.estimate_annual_income) !== 0) {
     head.estimate_annual_income = Number(headPrev.estimate_annual_income);
+  } else if (Number(head.livelihood_profession_id) === 219) {
+    // গৃহকর্মী (v4.9.167): income follows the domestic-worker guess.
+    head.estimate_annual_income = incomeGuessForHeadDomestic();
   } else if (incomeForHeadProfession(head.profession) === 0) {
     head.estimate_annual_income = 0;
   } else {
@@ -10965,6 +11156,18 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     } else if (prevM2 && prevM2.profession !== undefined && prevM2.profession !== null && String(prevM2.profession).trim() !== '') {
       entry.profession = Number(prevM2.profession);
     }
+    // Cross-list rescue (v4.9.167): a type-34 id in the livelihood
+    // key, or only a head profession on a member record, maps to the
+    // real type-44 id instead of displaying/sending an invalid one.
+    if (!validLivelihoodId(entry.livelihood_profession_id)) {
+      if (validHeadProfessionId(entry.livelihood_profession_id)) {
+        entry.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[Number(entry.livelihood_profession_id)];
+      } else if (validHeadProfessionId(entry.profession)) {
+        entry.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[Number(entry.profession)];
+      } else {
+        entry.livelihood_profession_id = undefined;
+      }
+    }
     enforceRelationGenderAndProfession(entry, false);
     // Student flag (v4.9.78): the profession drives it — Student (220)
     // => Yes at any age. A value typed on the card wins; a pulled
@@ -11047,10 +11250,21 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // with no income still shows 0. This reverses the v4.9.65 hiding:
     // the blank it left behind was the red field the user reported
     // ("show 0, so we can edit it").
-    if (m?.estimate_annual_income !== undefined && m?.estimate_annual_income !== null && String(m.estimate_annual_income).trim() !== '') {
-      entry.estimate_annual_income = Number(m.estimate_annual_income);
-    } else if (prevM2 && prevM2.estimate_annual_income !== undefined && prevM2.estimate_annual_income !== null && String(prevM2.estimate_annual_income).trim() !== '') {
-      entry.estimate_annual_income = Number(prevM2.estimate_annual_income);
+    // (v4.9.168) A 0 income is "not filled yet" when the profession
+    // earns — the form's blank row starts at 0, so a pulled/imported/
+    // restored earning member carrying 0 kept showing 0 and picking
+    // the same profession again fired no change to fix it. A real
+    // non-zero income still wins; a 0-value profession keeps its 0.
+    const memIncRaw = m?.estimate_annual_income;
+    const memIncKnown = memIncRaw !== undefined && memIncRaw !== null && String(memIncRaw).trim() !== '' && Number(memIncRaw) !== 0;
+    const prevIncRaw = prevM2 ? prevM2.estimate_annual_income : undefined;
+    const prevIncKnown = prevIncRaw !== undefined && prevIncRaw !== null && String(prevIncRaw).trim() !== '' && Number(prevIncRaw) !== 0;
+    if (memIncKnown) {
+      entry.estimate_annual_income = Number(memIncRaw);
+    } else if (entry.livelihood_profession_id !== undefined && entry.livelihood_profession_id !== null && String(entry.livelihood_profession_id).trim() !== '' && incomeGuessMidForMember(entry, entry.livelihood_profession_id) === 0) {
+      entry.estimate_annual_income = 0;
+    } else if (prevIncKnown) {
+      entry.estimate_annual_income = Number(prevIncRaw);
     } else {
       entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
     }
@@ -11485,8 +11699,6 @@ function renderHouseholdSummaryCard(data) {
 // wiping a real profession). A type-44 id with no type-34 equivalent
 // becomes Labourer 109 (the closest manual work); Service 107 becomes
 // Private Job 212 on the way back (the commoner of the two services).
-const LIVELIHOOD_TO_HEAD_PROFESSION = { 210: 151, 211: 149, 212: 107, 213: 107, 214: 150, 215: 109, 216: 109, 217: 109, 218: 109, 219: 109, 220: 106, 221: 109, 222: 108, 223: 110, 224: 110, 225: 181, 275: 110, 226: 110 };
-const HEAD_TO_LIVELIHOOD_PROFESSION = { 151: 210, 149: 211, 107: 212, 150: 214, 109: 214, 106: 220, 108: 222, 110: 226, 181: 225 };
 function headProfessionForLivelihood(livelihoodId) {
   if (livelihoodId === undefined || livelihoodId === null || String(livelihoodId).trim() === '') return undefined;
   const v = LIVELIHOOD_TO_HEAD_PROFESSION[Number(livelihoodId)];
@@ -11710,15 +11922,23 @@ function makeMemberHead(memberIdx) {
   // removed, so a type-44 value never lands on the head form (or a
   // type-34 value on a member row). A converted value is never blank,
   // so the derivation below leaves it alone.
+  // (v4.9.167) The head record carries BOTH ids, so the exact row
+  // livelihood survives: member Domestic Worker 219 becomes head
+  // 109 + 219 (গৃহকর্মী), never a plain Laborer. The old head keeps
+  // her exact livelihood (219 included) as a member.
   const newLivelihood = newHead.livelihood_profession_id;
-  delete headRec.livelihood_profession_id;
-  if (newLivelihood !== undefined && newLivelihood !== null && String(newLivelihood).trim() !== '') {
+  if (validLivelihoodId(newLivelihood)) {
+    headRec.livelihood_profession_id = Number(newLivelihood);
     const converted = headProfessionForLivelihood(newLivelihood);
     if (converted !== undefined) headRec.profession = converted;
   }
+  syncHeadProfession(headRec);
   const oldProf = oldHead.profession;
   delete oldHeadRec.profession;
-  if (oldProf !== undefined && oldProf !== null && String(oldProf).trim() !== '') {
+  delete oldHeadRec._profession_defaulted;
+  if (validLivelihoodId(oldHead.livelihood_profession_id)) {
+    oldHeadRec.livelihood_profession_id = Number(oldHead.livelihood_profession_id);
+  } else if (oldProf !== undefined && oldProf !== null && String(oldProf).trim() !== '') {
     const converted = livelihoodForHeadProfession(oldProf);
     if (converted !== undefined) oldHeadRec.livelihood_profession_id = converted;
   }
@@ -11786,7 +12006,8 @@ function makeMemberHead(memberIdx) {
     if (edu !== undefined && edu !== null && String(edu).trim() !== '') mc.education_status_id = Number(edu);
     const prof = oldHeadCorr && oldHeadCorr.profession !== undefined ? oldHeadCorr.profession : (oldHeadOpts && oldHeadOpts.profession);
     if (prof !== undefined && prof !== null && String(prof).trim() !== '') {
-      const conv = livelihoodForHeadProfession(prof);
+      const conv = (Number(prof) === 109 && Number(oldHead.livelihood_profession_id) === 219)
+        ? 219 : livelihoodForHeadProfession(prof);
       if (conv !== undefined) mc.livelihood_profession_id = conv;
     }
     const mar = oldHeadCorr && oldHeadCorr.marital_status !== undefined ? oldHeadCorr.marital_status : (oldHeadOpts && oldHeadOpts.marital_status);
@@ -11881,7 +12102,7 @@ function blankFormData() {
       nid: '', dob: '', source_images: [],
       // Fixed head defaults (v4.9.51) — education stays blank: it
       // needs an age, and the DOB derivation fills it when a DOB is typed.
-      profession: 181, marital_status: 101,
+      profession: 181, livelihood_profession_id: 225, marital_status: 101,
       is_disabled: 0, health_condition_id: 203,
       // Student flag (v4.9.78): a blank head is a Housewife (181), so
       // No (0) is the right default; a hand-picked Student (106)
@@ -13401,10 +13622,28 @@ function sendAutofillPayload() {
   // keeps base64 OUT of lastExtracted (and the Raw JSON view), the way
   // the pull keeps it out; with no pulled photos the key is absent
   // and the fill is unchanged.
+  if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
   const payload = { ...state.lastExtracted };
-  if (Array.isArray(state.pulledImages) && state.pulledImages.length) payload.images = state.pulledImages;
+  if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
+  // (v4.9.166) Normalize photos at send: valid slots only, duplicate
+  // slot last-wins, a captured/camera/upload entry always carries
+  // replace:true (flag loss on restore/import used to make the
+  // injector skip an occupied normal slot), no originalDataUrl bloat.
+  if (Array.isArray(state.pulledImages) && state.pulledImages.length) {
+    const bySlot = new Map();
+    for (const im of state.pulledImages) {
+      if (!im || !['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'].includes(im.slot)) continue;
+      if (typeof im.dataUrl !== 'string' || !im.dataUrl) continue;
+      const entry = { slot: im.slot, name: im.name, dataUrl: im.dataUrl };
+      if (im.replace || im.captured || im.source === 'camera' || im.source === 'upload') entry.replace = true;
+      if (im.captured) entry.captured = true;
+      if (im.source) entry.source = im.source;
+      bySlot.set(im.slot, entry);
+    }
+    if (bySlot.size) payload.images = [...bySlot.values()];
+  }
   window.parent.postMessage({ action: 'FILL_VUE_FORM', payload }, '*');
-  setStatus('Sent auto-fill data (Members, Gender, Religion, Post Code & Area) to form!', 'ok');
+  setStatus('Filling form — please wait…', 'idle');
 }
 
 async function triggerFormAutofill() {
@@ -13535,7 +13774,11 @@ function restoreImportedImages(images) {
       // photo exported as a gateway URL vanished on import ("we dont
       // get the photo") even though the export had it.
       if (!im || typeof im.dataUrl !== 'string' || !(im.dataUrl.startsWith('data:image') || /^https?:\/\//i.test(im.dataUrl))) return;
-      if ((state.pulledImages || []).some((it) => it.dataUrl === im.dataUrl)) return;
+      const sameBytes = (state.pulledImages || []).find((it) => it.dataUrl === im.dataUrl);
+      if (sameBytes) {
+        if (im.replace || im.captured) { sameBytes.replace = true; sameBytes.captured = true; }
+        return;
+      }
       // (v4.9.82) A captured photo keeps its replace/captured marks
       // across the round-trip, so a re-imported capture still
       // replaces the form's photo on Auto-Fill instead of skipping.
@@ -13546,7 +13789,9 @@ function restoreImportedImages(images) {
       // of an imported capture still marks replace:true (one click).
       if (im.source === 'camera' || im.source === 'upload') entry.source = im.source;
       else if (im.captured) entry.source = 'camera';
-      state.pulledImages.push(entry);
+      const sameSlot = (state.pulledImages || []).findIndex((it) => it.slot === entry.slot);
+      if (sameSlot >= 0) state.pulledImages[sameSlot] = entry;
+      else state.pulledImages.push(entry);
       restored++;
     });
   }
