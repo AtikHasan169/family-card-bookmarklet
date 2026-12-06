@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.170-live';
+const CURRENT_VERSION_TAG = 'v4.9.174-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -265,12 +265,22 @@ function incomeForProfession(professionId) {
 }
 // The +/-7% range around a table value, rounded to the nearest 5000
 // so the number still looks like a real yearly income. 0 stays 0.
+function incomeRollStepFor(mid) {
+  // Country income (v4.9.173): bigger roll step — midpoints are
+  // >= 360000, far above every profession/head midpoint (<= 200000),
+  // so magnitude alone picks the tier and normal guesses keep 5000.
+  const m = Number(mid) || 0;
+  if (m >= 1000000) return 50000;
+  if (m >= 300000) return 20000;
+  return INCOME_ROLL_STEP;
+}
 function incomeRangeFor(mid) {
   const m = Number(mid) || 0;
   if (m === 0) return { low: 0, high: 0 };
+  const step = incomeRollStepFor(m);
   return {
-    low: Math.round(m * (1 - INCOME_RANGE_PCT) / INCOME_ROLL_STEP) * INCOME_ROLL_STEP,
-    high: Math.round(m * (1 + INCOME_RANGE_PCT) / INCOME_ROLL_STEP) * INCOME_ROLL_STEP
+    low: Math.round(m * (1 - INCOME_RANGE_PCT) / step) * step,
+    high: Math.round(m * (1 + INCOME_RANGE_PCT) / step) * step
   };
 }
 // Roll one multiple of 5000 inside the range. Callers roll ONCE and
@@ -279,8 +289,9 @@ function incomeRangeFor(mid) {
 function rollIncome(mid) {
   const r = incomeRangeFor(mid);
   if (r.low === r.high) return r.low;
-  const steps = Math.round((r.high - r.low) / INCOME_ROLL_STEP);
-  return r.low + Math.floor(Math.random() * (steps + 1)) * INCOME_ROLL_STEP;
+  const step = incomeRollStepFor(mid);
+  const steps = Math.round((r.high - r.low) / step);
+  return r.low + Math.floor(Math.random() * (steps + 1)) * step;
 }
 // The rolled guess for a profession id (0 for a 0-value profession
 // or an unknown id).
@@ -294,7 +305,11 @@ function incomeGuessForProfession(professionId) {
 // exact-match check).
 function isGuessedIncome(value, mid) {
   const r = incomeRangeFor(mid);
-  return Number(value) >= r.low && Number(value) <= r.high;
+  if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
+  // Country guess values land on the tiered step (v4.9.173) — a
+  // hand income inside the range but off-step is not a guess.
+  if (Number(mid) >= 300000) return Number(value) % incomeRollStepFor(mid) === 0;
+  return true;
 }
 // Head profession income (type-34 ids, v4.9.75): the head card never
 // had an income row, so the head always showed 0. User-confirmed
@@ -336,7 +351,39 @@ function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME);
 // normalizeOutput's real-value branches win first, and the card's
 // profession handler only overwrites an income that is still a guess
 // (blank, 0, or inside the old profession's range).
+// প্রবাসী country income (v4.9.173): a member abroad earns by the
+// country they are in, whatever the profession (প্রবাসী stores Others
+// 226, whose table value is 0 — that is why প্রবাসী income was 0).
+// Lower-range yearly midpoints (web-checked monthly ranges, user
+// approved 2026-12-06), same +/-7% roll nearest 5000. The country is
+// panel-only data (abroad_country on the member record): it rides
+// session/export/import, never a site field. Default Other country.
+const ABROAD_COUNTRY_OPTIONS = [
+  { value: 'saudi', label: 'সৌদি আরব / Saudi Arabia', income: 420000 },
+  { value: 'uae', label: 'সংযুক্ত আরব আমিরাত / UAE', income: 420000 },
+  { value: 'qatar', label: 'কাতার / Qatar', income: 360000 },
+  { value: 'kuwait', label: 'কুয়েত / Kuwait', income: 480000 },
+  { value: 'oman', label: 'ওমান / Oman', income: 360000 },
+  { value: 'malaysia', label: 'মালয়েশিয়া / Malaysia', income: 480000 },
+  { value: 'singapore', label: 'সিঙ্গাপুর / Singapore', income: 600000 },
+  { value: 'south_korea', label: 'দক্ষিণ কোরিয়া / South Korea', income: 2160000 },
+  { value: 'japan', label: 'জাপান / Japan', income: 1800000 },
+  { value: 'italy_europe', label: 'ইতালি / ইউরোপ / Italy/Europe', income: 1440000 },
+  { value: 'china', label: 'চীন / China', income: 600000 },
+  { value: 'other', label: 'অন্য দেশ / Other country', income: 360000 }
+];
+const ABROAD_COUNTRY_INCOME = Object.fromEntries(ABROAD_COUNTRY_OPTIONS.map((o) => [o.value, o.income]));
+function normalizeAbroadCountry(v) {
+  return ABROAD_COUNTRY_INCOME[v] !== undefined ? v : 'other';
+}
+function abroadCountryIncomeMid(entry) {
+  if (!entry || Number(entry.is_abroad) !== 1) return 0;
+  if (entry.age !== null && entry.age !== undefined && entry.age < 18) return 0;
+  return ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(entry.abroad_country)];
+}
 function incomeGuessForMember(entry, profId) {
+  const countryMid = abroadCountryIncomeMid(entry);
+  if (countryMid) return rollIncome(countryMid);
   const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
   const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
   if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
@@ -347,6 +394,8 @@ function incomeGuessForMember(entry, profId) {
 // "is this still a guess" check, which tests range membership instead
 // of equality now that guesses are rolled (v4.9.75).
 function incomeGuessMidForMember(entry, profId) {
+  const countryMid = abroadCountryIncomeMid(entry);
+  if (countryMid) return countryMid;
   const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
   const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
   if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
@@ -384,6 +433,24 @@ function legacyIncomeMidForHead(rec) {
 }
 function isLegacyGuessedIncome(value, legacyMid) {
   return Number(legacyMid) > 0 && isGuessedIncome(value, legacyMid);
+}
+// Re-derive a member income after a profession / abroad / country
+// change (v4.9.173): only while the current income is blank, 0 (the
+// old প্রবাসী 0 included), or inside one of the OLD guess ranges —
+// a hand/real income outside every range never moves. An income
+// already inside the NEW guess range keeps its exact rolled value
+// (rolled once, kept — a profession change abroad must not re-roll
+// the country income). Returns true when the income changed.
+function rederiveMemberIncome(entry, oldMids) {
+  if (!entry) return false;
+  const cur = entry.estimate_annual_income;
+  const blank = cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0;
+  const recognized = blank || (oldMids || []).some((mid) => Number(mid) > 0 && isGuessedIncome(Number(cur), mid));
+  if (!recognized) return false;
+  const newMid = incomeGuessMidForMember(entry, entry.livelihood_profession_id);
+  if (!blank && newMid > 0 && isGuessedIncome(Number(cur), newMid)) return false;
+  entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
+  return true;
 }
 // --- end profession income table ---
 
@@ -713,7 +780,7 @@ function pmtPulledAnswerIds(pmtAnswers, qid) {
 // imported form_defaults.pmt['47'] override (a single id or a list) —
 // it is a source for the assets, not a preserved entry: the head
 // pick wins for Q47 now that the panel owns it.
-function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets) {
+function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, importedOccupation) {
   const raw = rawHead || {};
   const prev = prevHead || {};
   const pulled = Array.isArray(raw.pmt_answers) && raw.pmt_answers.length ? raw.pmt_answers : (Array.isArray(prev.pmt_answers) ? prev.pmt_answers : []);
@@ -738,7 +805,7 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets) {
     pmt_dining: pick('pmt_dining', 33, PMT_PICK_DEFAULTS.dining),
     pmt_land: pick('pmt_land', 25, PMT_PICK_DEFAULTS.land),
     pmt_ownership: pick('pmt_ownership', 571, PMT_PICK_DEFAULTS.ownership),
-    pmt_occupation: pick('pmt_occupation', 22, undefined),
+    pmt_occupation: pick('pmt_occupation', 22, [402, 403, 404].includes(Number(importedOccupation)) ? Number(importedOccupation) : undefined),
     pmt_lpg: pick('pmt_lpg', 579, Number(fuelId) === 556 ? undefined : PMT_PICK_DEFAULTS.lpg),
     pmt_diesel: pick('pmt_diesel', 595, PMT_PICK_DEFAULTS.diesel),
     pmt_remittance: pick('pmt_remittance', 29, PMT_PICK_DEFAULTS.remittance),
@@ -837,6 +904,42 @@ function applyAbroadDerivation(data) {
   head.program_abroad_female = Math.min(6, counts.female);
   head.program_abroad_hijra = Math.min(6, counts.hijra);
   return { active: true, total: counts.total };
+}
+// Agriculture occupation (v4.9.172): any member কৃষিকাজ (livelihood
+// 210) or head Farmer (profession 151 / row livelihood 210) makes
+// PMT Q22 কৃষি খাতে শ্রম (402). Profession is source of truth, like
+// abroad derivation: Q22 locks while agriculture exists. The prior
+// hand/pulled value is stored once and restored when agriculture is
+// removed; no prior value restores blank (Q22 has no default), so a
+// solely-derived 402 never goes stale.
+function hasAgricultureProfession(data) {
+  const head = (data && data.head) || {};
+  if (Number(head.profession) === 151 || Number(head.livelihood_profession_id) === 210) return true;
+  return (Array.isArray(data && data.family_members) ? data.family_members : [])
+    .some((m) => m && Number(m.livelihood_profession_id) === 210);
+}
+function applyPmtOccupationDerivation(data) {
+  const head = (data && data.head) || null;
+  if (!head) return false;
+  const valid = (v) => [402, 403, 404].includes(Number(v)) ? Number(v) : undefined;
+  if (hasAgricultureProfession(data)) {
+    if (head.pmt_occupation_derived_from_agriculture !== true) {
+      const before = valid(head.pmt_occupation);
+      if (before === undefined) delete head.pmt_occupation_before_agriculture;
+      else head.pmt_occupation_before_agriculture = before;
+      head.pmt_occupation_derived_from_agriculture = true;
+    }
+    head.pmt_occupation = 402;
+    return true;
+  }
+  if (head.pmt_occupation_derived_from_agriculture === true) {
+    const before = valid(head.pmt_occupation_before_agriculture);
+    if (before === undefined) delete head.pmt_occupation;
+    else head.pmt_occupation = before;
+    delete head.pmt_occupation_derived_from_agriculture;
+    delete head.pmt_occupation_before_agriculture;
+  }
+  return false;
 }
 // DOB (DD-MM-YYYY or YYYY-MM-DD) -> whole years of age, or null.
 // A small local parse so this block stays self-contained for tests.
@@ -1135,6 +1238,10 @@ const MEMBER_FIELDS = [
   // home). Any Yes derives Q29 Yes + the abroad counts by gender;
   // default No.
   { key: 'is_abroad', label: 'বিদেশে আছে কিনা (Abroad?)', type: 'yesno_select' },
+  // Country (v4.9.173): shown only when abroad Yes / প্রবাসী — the
+  // income guess follows the country. Panel-only, never sent to
+  // the site as a field.
+  { key: 'abroad_country', label: 'কোন দেশে (Country)', type: 'abroad_country_select' },
   // Student? (v4.9.78): the site's own member-row question —
   // "বর্তমানে শিক্ষার্থী?" — the profession drives it (Student =>
   // Yes at any age); a hand pick here wins over the derivation.
@@ -3114,13 +3221,23 @@ function toEnglishDigits(str) {
 // letters; an English name holds only English letters, dots, spaces,
 // commas, hyphens, parentheses. Strip anything else, so a wrong-script
 // letter typed in a name field never reaches the form.
+// Digits-only "name" (v4.9.171): halnagad's self_member_source merge
+// can put someone's NID digits in father_name_bn. That is never a
+// real name — Pull/normalize must drop it, not store it.
+function isDigitsOnlyName(str) {
+  const t = toEnglishDigits(String(str || '')).trim();
+  return t !== '' && /^[+\d][\d\s-]*$/.test(t) && t.replace(/\D/g, '').length >= 4;
+}
+// Exact names (v4.9.174): only wrong-script characters are stripped
+// and the ends trimmed — internal spaces are never collapsed or
+// removed, so "MD.APTAB" / "MD.  APTAB" survive as printed.
 function stripLatinLetters(str) {
   if (!str) return '';
-  return String(str).replace(/[A-Za-z]/g, '').replace(/\s+/g, ' ').trim();
+  return String(str).replace(/[A-Za-z]/g, '').trim();
 }
 function stripNonEnglishName(str) {
   if (!str) return '';
-  return String(str).replace(/[^a-zA-Z. ,()\-]/g, '').replace(/\s+/g, ' ').trim();
+  return String(str).replace(/[^a-zA-Z. ,()\-]/g, '').trim();
 }
 
 function normalizeDob(rawDob) {
@@ -5359,11 +5476,15 @@ function inferHouseholdReligion(peopleList) {
 
 function formatEnglishName(rawName) {
   if (!rawName) return '';
-  let s = String(rawName).trim().replace(/\s+/g, ' ');
-  s = s.replace(/^(?:mosha|mosa|most|mst|mosammat|musammat|মোছাঃ|মোসাঃ|মোছা|মোসা)[:.]?\s+/i, 'MST. ');
+  // Exact names (v4.9.174): internal spacing is preserved as printed
+  // — no collapse, and a no-space "MD.APTAB" never gains a space.
+  // Only the spelled-out prefix variants swap to MD./MST., keeping
+  // whatever whitespace followed them.
+  let s = String(rawName).trim();
+  s = s.replace(/^(?:mosha|mosa|most|mst|mosammat|musammat|মোছাঃ|মোসাঃ|মোছা|মোসা)[:.]?(\s+)/i, 'MST.$1');
   // A bare prefix (v4.9.55): মোসাঃ on its own is MST., not MOSAH.
   s = s.replace(/^(?:mosha|mosa|most|mst|mosammat|musammat|মোছাঃ|মোসাঃ|মোছা|মোসা)[:.]?$/i, 'MST.');
-  s = s.replace(/^(?:md|mohd|मोঃ|মোঃ|মো)[:.]?\s+/i, 'MD. ');
+  s = s.replace(/^(?:md|mohd|मोঃ|মোঃ|মো)[:.]?(\s+)/i, 'MD.$1');
   s = s.replace(/^(?:md|mohd|मोঃ|মোঃ|মো)[:.]?$/i, 'MD.');
   return s.toUpperCase();
 }
@@ -6203,6 +6324,19 @@ function updateAbroadHouseholdControls(data, active) {
   });
 }
 
+// Household Q22 select (v4.9.172): reflect agriculture derivation
+// live and lock while active, so hand pick never fights profession.
+function updatePmtOccupationControl(data, active) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const head = (data && data.head) || {};
+  document.querySelectorAll('select[data-field="pmt_occupation"]').forEach((sel) => {
+    const v = head.pmt_occupation;
+    sel.value = (v === undefined || v === null || String(v).trim() === '') ? '' : String(v);
+    sel.disabled = !!active;
+    sel.title = active ? 'কৃষিকাজ থেকে অটো' : '';
+  });
+}
+
 function recalculateHouseholdSummary(data) {
   if (!data) return;
   if (typeof uppercaseEnglishNames === 'function') uppercaseEnglishNames(data);
@@ -6336,8 +6470,12 @@ function recalculateHouseholdSummary(data) {
   // flow into form_defaults.pmt — the injector's existing override
   // path. Preserved pmt entries for questions the panel does not own
   // stay; the head's picks win for the leftover questions.
+  const occupationDerived = (typeof applyPmtOccupationDerivation === 'function') ? applyPmtOccupationDerivation(data) : false;
   const prevPmt = (prevDefaults.pmt && typeof prevDefaults.pmt === 'object') ? { ...prevDefaults.pmt } : {};
   Object.assign(prevPmt, pmtOverridesFromHead(data.head || {}));
+  // Q22 blank on head record means no override: drop a stale derived
+  // 402 left in form_defaults when agriculture was removed.
+  if (!data.head || data.head.pmt_occupation === undefined || data.head.pmt_occupation === null || String(data.head.pmt_occupation).trim() === '') delete prevPmt['22'];
   data.form_defaults = {
     total_members: effTotal,
     male_count: effMale,
@@ -6381,6 +6519,7 @@ function recalculateHouseholdSummary(data) {
   // Abroad (v4.9.156): household Q29/count selects reflect the
   // derivation live and lock while it is active.
   if (typeof updateAbroadHouseholdControls === 'function') updateAbroadHouseholdControls(data, abroad.active);
+  if (typeof updatePmtOccupationControl === 'function') updatePmtOccupationControl(data, occupationDerived);
   // PMT score line (v4.9.69): refresh the head card's running total.
   updatePmtScoreLine();
 }
@@ -6914,6 +7053,33 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
     });
+  } else if (f.type === 'abroad_country_select') {
+    // Country (v4.9.173): panel-only pick under the abroad toggle,
+    // shown only when abroad Yes (row hidden in buildEditableCard).
+    // Default Other country; a change re-derives a guess income by
+    // the new country, a hand income never moves.
+    inputEl = document.createElement('select');
+    inputEl.setAttribute('data-field', 'abroad_country');
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
+    ABROAD_COUNTRY_OPTIONS.forEach((opt) => {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      inputEl.appendChild(o);
+    });
+    inputEl.value = normalizeAbroadCountry(targetObj.abroad_country);
+    inputEl.addEventListener('change', (e) => {
+      const oldMid = ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(targetObj.abroad_country)];
+      targetObj.abroad_country = normalizeAbroadCountry(e.target.value);
+      if (rederiveMemberIncome(targetObj, [oldMid]) && cardContainer) {
+        const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
+        if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
+      }
+      toggleWarning(inputEl);
+      if (onUpdateMeta) onUpdateMeta();
+      syncJsonOutput();
+      notifyChange('abroad_country', targetObj.abroad_country);
+    });
   } else if (f.type === 'yesno_select') {
     // Yes / No (v4.9.36): SSNP and DSS. Blank means "not set" — the
     // injector then uses its default (No).
@@ -6935,8 +7101,31 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.value = (targetObj[f.key] === 0 || targetObj[f.key] === 1 || targetObj[f.key] === '0' || targetObj[f.key] === '1') ? String(targetObj[f.key]) : (f.key === 'is_abroad' ? '0' : '');
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
+      // Country income (v4.9.173): capture the OLD guess ranges
+      // before the toggle flips, so abroad Yes re-derives a
+      // profession guess to the country guess and abroad No
+      // restores the profession guess — hand income never moves.
+      const abroadOldMids = f.key === 'is_abroad'
+        ? [incomeGuessMidForMember(targetObj, targetObj.livelihood_profession_id),
+           legacyIncomeMidForMember(targetObj, targetObj.livelihood_profession_id),
+           ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(targetObj.abroad_country)]]
+        : null;
       if (v === '') { delete targetObj[f.key]; }
       else { targetObj[f.key] = Number(v); }
+      if (f.key === 'is_abroad') {
+        if (Number(v) === 1) targetObj.abroad_country = normalizeAbroadCountry(targetObj.abroad_country);
+        rederiveMemberIncome(targetObj, abroadOldMids);
+        if (cardContainer) {
+          const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
+          if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
+          const countrySel = cardContainer.querySelector('select[data-field="abroad_country"]');
+          if (countrySel) {
+            countrySel.value = normalizeAbroadCountry(targetObj.abroad_country);
+            const countryRow = countrySel.closest('.record-row');
+            if (countryRow) countryRow.style.display = Number(v) === 1 ? '' : 'none';
+          }
+        }
+      }
       // Abroad (v4.9.156): touching a member toggle makes the toggles
       // the source of truth for Q29 + counts from now on.
       if (f.key === 'is_abroad' && typeof state !== 'undefined' && state.lastExtracted && state.lastExtracted.head) {
@@ -7109,6 +7298,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       && abroadDerivationActive(targetObj, typeof state !== 'undefined' && state.lastExtracted ? state.lastExtracted.family_members : [])) {
       inputEl.disabled = true;
       inputEl.title = 'সদস্যদের বিদেশে আছে কিনা থেকে অটো';
+    }
+    // Agriculture Q22 lock (v4.9.172): profession drives 402.
+    if (f.key === 'pmt_occupation' && typeof hasAgricultureProfession === 'function'
+      && hasAgricultureProfession(typeof state !== 'undefined' ? state.lastExtracted : null)) {
+      inputEl.value = '402';
+      inputEl.disabled = true;
+      inputEl.title = 'কৃষিকাজ থেকে অটো';
     }
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
@@ -7344,20 +7540,30 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const oldProf = targetObj.livelihood_profession_id;
       const oldMid = incomeGuessMidForMember(targetObj, oldProf);
       const oldLegacyMid = legacyIncomeMidForMember(targetObj, oldProf);
-      const curIncome = targetObj.estimate_annual_income;
       // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes; a normal
       // profession afterwards leaves the abroad toggle as-is.
       applyMemberProfessionSelection(targetObj, v);
-      if (v === BIDESHI_PROFESSION_VALUE && cardContainer) {
-        const abroadSel = cardContainer.querySelector('select[data-field="is_abroad"]');
-        if (abroadSel) { abroadSel.value = '1'; toggleWarning(abroadSel); }
-      }
-      if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid) || isLegacyGuessedIncome(Number(curIncome), oldLegacyMid)) {
-        targetObj.estimate_annual_income = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
+      if (v === BIDESHI_PROFESSION_VALUE) {
+        // Country income (v4.9.173): default Other country, show
+        // the country row under the abroad toggle.
+        targetObj.abroad_country = normalizeAbroadCountry(targetObj.abroad_country);
         if (cardContainer) {
-          const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
-          if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
+          const abroadSel = cardContainer.querySelector('select[data-field="is_abroad"]');
+          if (abroadSel) { abroadSel.value = '1'; toggleWarning(abroadSel); }
+          const countrySel = cardContainer.querySelector('select[data-field="abroad_country"]');
+          if (countrySel) {
+            countrySel.value = targetObj.abroad_country;
+            const countryRow = countrySel.closest('.record-row');
+            if (countryRow) countryRow.style.display = '';
+          }
         }
+      }
+      // Re-derive only a recognized guess (blank/0/old range); while
+      // abroad the new guess is the country income, kept exact when
+      // already rolled (v4.9.173).
+      if (rederiveMemberIncome(targetObj, [oldMid, oldLegacyMid]) && cardContainer) {
+        const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
+        if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
       }
       // Student flag (v4.9.78): the profession drives it — picking
       // Student (220) marks "Student? Yes", picking anything else
@@ -7383,9 +7589,15 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // current profession; a real income never moves.
     const refillMemberIncome = () => {
       const cur = targetObj.estimate_annual_income;
+      const curMid = incomeGuessMidForMember(targetObj, targetObj.livelihood_profession_id);
       const legacyOnly = isLegacyGuessedIncome(Number(cur), legacyIncomeMidForMember(targetObj, targetObj.livelihood_profession_id))
-        && !isGuessedIncome(Number(cur), incomeGuessMidForMember(targetObj, targetObj.livelihood_profession_id));
-      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0 || legacyOnly)) return;
+        && !isGuessedIncome(Number(cur), curMid);
+      // Stale profession guess while abroad (v4.9.173): the country
+      // guess is the current one, so tapping refreshes to it.
+      const staleProfessionGuess = abroadCountryIncomeMid(targetObj) > 0
+        && isGuessedIncome(Number(cur), incomeForProfession(targetObj.livelihood_profession_id))
+        && !isGuessedIncome(Number(cur), curMid);
+      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0 || legacyOnly || staleProfessionGuess)) return;
       const guess = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
       if (!guess) return;
       targetObj.estimate_annual_income = guess;
@@ -7687,12 +7899,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // right after, so a portal spelling never becomes one. A blank
     // clears the correction (a blank never wipes a filled name).
     inputEl.addEventListener('input', () => {
-      if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].includes(f.key)) {
+      if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en', 'mobile_number'].includes(f.key)) {
         notifyChange(f.key, targetObj[f.key]);
       }
     });
     inputEl.addEventListener('change', () => {
-      if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].includes(f.key)) {
+      if (['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en', 'mobile_number'].includes(f.key)) {
         notifyChange(f.key, targetObj[f.key]);
       }
     });
@@ -10781,9 +10993,10 @@ INTELLIGENT DOCUMENT DETECTION ('doc_type'):
 
 STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 1. NEVER READ FROM SIGNATURE: Extract 'name_bn' and 'name_en' ONLY from the printed "নাম:" and "Name:" text fields.
-2. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
-3. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. The Husband MUST be the FIRST item in 'family_members' ("relation": "Husband").
-4. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
+2. EXACT NAME COPY: Copy every name character-for-character exactly as printed on the card, including every space, dot and punctuation mark. This applies to 'name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn' and 'mother_name_en' for the head and every family member. Do not add or remove a space after MD./MST./Mst. or between name parts: if the card prints "MD.APTAB" with no space, return "MD.APTAB", never "MD. APTAB"; if the card prints a space, keep that space. Do not normalize, correct or respell any name, even if the printed spelling looks wrong.
+3. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
+4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. The Husband MUST be the FIRST item in 'family_members' ("relation": "Husband").
+5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 
 JSON SCHEMA:
 {
@@ -10869,11 +11082,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     gender_id: GENDER_ID_MAP[headGender] || 2,
     religion: s(h.religion) || 'Islam',
     religion_id: RELIGION_ID_MAP[s(h.religion)] || 1,
-    name_bn: stripLatinLetters(s(h.name_bn)),
+    name_bn: isDigitsOnlyName(h.name_bn) ? '' : stripLatinLetters(s(h.name_bn)),
     name_en: stripNonEnglishName(formatEnglishName(h.name_en)),
-    father_name_bn: stripLatinLetters(s(h.father_name_bn)),
+    father_name_bn: isDigitsOnlyName(h.father_name_bn) ? '' : stripLatinLetters(s(h.father_name_bn)),
     father_name_en: stripNonEnglishName(formatEnglishName(h.father_name_en)),
-    mother_name_bn: stripLatinLetters(s(h.mother_name_bn)),
+    mother_name_bn: isDigitsOnlyName(h.mother_name_bn) ? '' : stripLatinLetters(s(h.mother_name_bn)),
     mother_name_en: stripNonEnglishName(formatEnglishName(h.mother_name_en)),
     nid: cleanHeadId,
     dob: headDob,
@@ -11089,7 +11302,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // owns it (v4.9.72).
   const importedAssets = (raw?.form_defaults && raw.form_defaults.pmt && raw.form_defaults.pmt['47'] !== undefined && raw.form_defaults.pmt['47'] !== null)
     ? raw.form_defaults.pmt['47'] : undefined;
-  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets));
+  const importedOccupation = (raw?.form_defaults && raw.form_defaults.pmt) ? raw.form_defaults.pmt['22'] : undefined;
+  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets, importedOccupation));
   // Abroad derivation marker (v4.9.156): rides the head record
   // through session/export/import. A previous record's marker only
   // carries on an AI extract (not preserveOrder) — a Pull's own
@@ -11097,6 +11311,17 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   if (h.abroad_derived_from_members === true || h.abroad_derived_from_members === 1 || h.abroad_derived_from_members === 'true'
     || (!preserveOrder && headHouseholdPrev && headHouseholdPrev.abroad_derived_from_members === true)) {
     head.abroad_derived_from_members = true;
+  }
+  // Agriculture Q22 derivation state (v4.9.172): rides head record
+  // through session/export/import/restore so removing agriculture
+  // later restores prior value instead of stale derived 402. Previous
+  // record carries only on AI extract, like abroad marker.
+  const occSrc = (h.pmt_occupation_derived_from_agriculture === true || h.pmt_occupation_derived_from_agriculture === 1 || h.pmt_occupation_derived_from_agriculture === 'true')
+    ? h : (!preserveOrder && headHouseholdPrev && headHouseholdPrev.pmt_occupation_derived_from_agriculture === true ? headHouseholdPrev : null);
+  if (occSrc) {
+    head.pmt_occupation_derived_from_agriculture = true;
+    const beforeOcc = Number(occSrc.pmt_occupation_before_agriculture);
+    if ([402, 403, 404].includes(beforeOcc)) head.pmt_occupation_before_agriculture = beforeOcc;
   }
 
   const members = Array.isArray(raw?.family_members) ? raw.family_members : [];
@@ -11148,10 +11373,10 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       religion_id: RELIGION_ID_MAP[s(m?.religion)] || 1,
       // A 13-digit number is always an old NID (a BRN is 17 digits).
       doc_type: rawMemId.length === 13 ? 'NID' : inferDocType(cleanMemId, m?.doc_type),
-      name_bn: stripLatinLetters(rawNameBn),
+      name_bn: isDigitsOnlyName(rawNameBn) ? '' : stripLatinLetters(rawNameBn),
       name_en: stripNonEnglishName(formatEnglishName(rawNameEn)),
-      father_name_bn: stripLatinLetters(s(m?.father_name_bn)),
-      mother_name_bn: stripLatinLetters(s(m?.mother_name_bn)),
+      father_name_bn: isDigitsOnlyName(m?.father_name_bn) ? '' : stripLatinLetters(s(m?.father_name_bn)),
+      mother_name_bn: isDigitsOnlyName(m?.mother_name_bn) ? '' : stripLatinLetters(s(m?.mother_name_bn)),
       nid_or_brn: cleanMemId,
       dob: memDob,
       age: memAge,
@@ -11295,16 +11520,55 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // restored earning member carrying 0 kept showing 0 and picking
     // the same profession again fired no change to fix it. A real
     // non-zero income still wins; a 0-value profession keeps its 0.
+    // Abroad + country (v4.9.156, v4.9.173): resolved BEFORE the
+    // income, because the country guess is the income while abroad.
+    // Raw wins, then the same person's previous toggle/country
+    // (pull-merge / re-extract), else No / Other country default.
+    if (m?.is_abroad === 0 || m?.is_abroad === 1 || m?.is_abroad === '0' || m?.is_abroad === '1') {
+      entry.is_abroad = Number(m.is_abroad);
+    } else if (prevM2 && (prevM2.is_abroad === 0 || prevM2.is_abroad === 1)) {
+      entry.is_abroad = Number(prevM2.is_abroad);
+    } else {
+      entry.is_abroad = 0;
+    }
+    if (ABROAD_COUNTRY_INCOME[m?.abroad_country] !== undefined) {
+      entry.abroad_country = m.abroad_country;
+    } else if (prevM2 && ABROAD_COUNTRY_INCOME[prevM2.abroad_country] !== undefined) {
+      entry.abroad_country = prevM2.abroad_country;
+    } else if (entry.is_abroad === 1) {
+      entry.abroad_country = 'other';
+    } else {
+      delete entry.abroad_country;
+    }
     const memIncRaw = m?.estimate_annual_income;
     const memIncKnown = memIncRaw !== undefined && memIncRaw !== null && String(memIncRaw).trim() !== '' && Number(memIncRaw) !== 0;
     const prevIncRaw = prevM2 ? prevM2.estimate_annual_income : undefined;
     const prevIncKnown = prevIncRaw !== undefined && prevIncRaw !== null && String(prevIncRaw).trim() !== '' && Number(prevIncRaw) !== 0;
+    // Country income (v4.9.173): a recognized OLD guess re-derives —
+    // abroad Yes: a profession/legacy/previous-country guess becomes
+    // the country guess (the old প্রবাসী 0 falls through below);
+    // abroad No: a stale country guess becomes the profession
+    // guess. A hand income outside every range, and an income
+    // already inside the current guess range (rolled once, kept),
+    // never moves.
+    const notAbroadEntry = { ...entry, is_abroad: 0 };
+    const prevCountryMid = prevM2 && Number(prevM2.is_abroad) === 1
+      ? ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(prevM2.abroad_country)] : 0;
+    const storedCountryMid = entry.abroad_country
+      ? ABROAD_COUNTRY_INCOME[entry.abroad_country] : 0;
+    const incomeOldMids = entry.is_abroad === 1
+      ? [incomeGuessMidForMember(notAbroadEntry, entry.livelihood_profession_id),
+         legacyIncomeMidForMember(notAbroadEntry, entry.livelihood_profession_id),
+         prevCountryMid]
+      : [storedCountryMid, prevCountryMid];
     if (memIncKnown) {
       entry.estimate_annual_income = Number(memIncRaw);
+      rederiveMemberIncome(entry, incomeOldMids);
     } else if (entry.livelihood_profession_id !== undefined && entry.livelihood_profession_id !== null && String(entry.livelihood_profession_id).trim() !== '' && incomeGuessMidForMember(entry, entry.livelihood_profession_id) === 0) {
       entry.estimate_annual_income = 0;
     } else if (prevIncKnown) {
       entry.estimate_annual_income = Number(prevIncRaw);
+      rederiveMemberIncome(entry, incomeOldMids);
     } else {
       entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
     }
@@ -11362,15 +11626,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     if (entry.is_ssnp_covered !== 1 && Array.isArray(entry.facilities_ids) && entry.facilities_ids.length) entry.facilities_ids = [];
     // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
     syncDssFromGovCards(entry);
-    // Abroad (v4.9.156): the member toggle — raw wins, then the same
-    // person's previous toggle (pull-merge / re-extract), else No.
-    if (m?.is_abroad === 0 || m?.is_abroad === 1 || m?.is_abroad === '0' || m?.is_abroad === '1') {
-      entry.is_abroad = Number(m.is_abroad);
-    } else if (prevM && (prevM.is_abroad === 0 || prevM.is_abroad === 1)) {
-      entry.is_abroad = Number(prevM.is_abroad);
-    } else {
-      entry.is_abroad = 0;
-    }
+    // (Abroad + country resolved above, before the income.)
 
     if (preserveOrder) {
       deduped.push(entry);
@@ -11455,6 +11711,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     : (prev && prev.corrections && headSamePerson ? prev.corrections : null);
   if (corrSource) {
     try { result.corrections = JSON.parse(JSON.stringify(corrSource)); } catch (_) {}
+    // (v4.9.171) A pending mobile correction is the hand-edited
+    // number — it wins over a pulled/restored old number on the
+    // head record too, or the card would show the old one again.
+    const corrMobile = result.corrections && result.corrections.head
+      ? checkMobileNumber(result.corrections.head.mobile_number).value : '';
+    if (corrMobile && result.head) result.head.mobile_number = corrMobile;
     const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && headSamePerson ? prev.nameCorrectionPicker : null);
     if (pickerSource) {
       try { result.nameCorrectionPicker = JSON.parse(JSON.stringify(pickerSource)); } catch (_) {}
@@ -11483,6 +11745,10 @@ function copyValueForField(f, targetObj) {
     if (v === 1 || v === '1') return 'Yes';
     if (v === 0 || v === '0') return 'No';
     return '';
+  }
+  if (f.key === 'abroad_country') {
+    const opt = ABROAD_COUNTRY_OPTIONS.find((o) => o.value === normalizeAbroadCountry(targetObj.abroad_country));
+    return opt ? opt.label : '';
   }
   const v = displayTextValue(targetObj[f.key]);
   if (f.key !== 'dob') return v;
@@ -11761,7 +12027,7 @@ function livelihoodForHeadProfession(professionId) {
 // resolveHeadPmtPicks.
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
-  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
+  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
@@ -11786,15 +12052,19 @@ const HEAD_ONLY_KEYS = [
 // is never overwritten by a stale one.
 const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'marital_status', 'is_currently_student'];
 const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
+// Mobile (v4.9.171): same text-correction path — halnagad locks the
+// head mobile, so a hand-edited number never landed without one.
+const HEAD_TEXT_CORRECTION_KEYS = [...HEAD_NAME_CORRECTION_KEYS, 'mobile_number'];
 function recordHeadCorrection(key, value, fromPicker) {
   const isName = HEAD_NAME_CORRECTION_KEYS.includes(key);
-  if (!isName && !HEAD_CORRECTION_KEYS.includes(key)) return;
+  const isText = HEAD_TEXT_CORRECTION_KEYS.includes(key);
+  if (!isText && !HEAD_CORRECTION_KEYS.includes(key)) return;
   if (!state.lastExtracted) return;
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.head = d.corrections.head || {};
-  if (isName) {
-    // Text path (v4.9.120): a name is stored as trimmed text — the
+  if (isText) {
+    // Text path (v4.9.120): a name/mobile is stored as trimmed text — the
     // option path's Number(value) would turn it into NaN. A blank
     // clears the correction (a blank never wipes a filled name).
     const text = (value === null || value === undefined) ? '' : String(value).trim();
@@ -12005,7 +12275,9 @@ function makeMemberHead(memberIdx) {
   // Abroad (v4.9.156): the toggle is member-only — the new head
   // drops hers, the old head starts as a member at No.
   delete headRec.is_abroad;
+  delete headRec.abroad_country;
   oldHeadRec.is_abroad = 0;
+  delete oldHeadRec.abroad_country;
   const members = data.family_members.map((m, i) => {
     if (i === memberIdx) return oldHeadRec;
     const nr = recalc.relsByIdx[i];
@@ -12212,6 +12484,32 @@ function addManualMember() {
   });
   renderExtractedCards(data);
   setStatus('Blank member added — type the details by hand. Gender and religion fill themselves from the name (মোঃ / মোছাঃ).', 'ok');
+}
+
+// Member order (v4.9.174): ↑/↓ on a member card swaps it with the
+// adjacent member. The order IS data.family_members order — the
+// session save, Export JSON and the Auto-Fill payload all carry the
+// array as-is, and a restore/import (preserveOrder) keeps it. Every
+// per-person extra is keyed by the person's NID/BRN, not position
+// (corrections, verdicts, portal names, student-flag hand marks),
+// and income/country/photos ride on the record itself, so all of it
+// follows the person. The head never moves. A pending typed edit is
+// flushed first: inputs write to the record on 'input', but the DOB
+// normalize / ID conversion run on blur, and the re-render would
+// drop the focused field before that blur ever fired.
+function moveMember(memberIdx, dir) {
+  const data = state.lastExtracted;
+  if (!data || !Array.isArray(data.family_members)) return;
+  const targetIdx = memberIdx + dir;
+  if (!data.family_members[memberIdx] || targetIdx < 0 || targetIdx >= data.family_members.length) return;
+  const active = document.activeElement;
+  const cardsEl = $('visualCards');
+  if (active && active !== document.body && typeof active.blur === 'function'
+      && cardsEl && cardsEl.contains(active)) active.blur();
+  const tmp = data.family_members[memberIdx];
+  data.family_members[memberIdx] = data.family_members[targetIdx];
+  data.family_members[targetIdx] = tmp;
+  renderExtractedCards(data);
 }
 
 // Remove a member card from the panel (not from the form — a re-pull
@@ -12450,6 +12748,25 @@ function renderExtractedCards(data) {
     if (isMember) {
       const btnWrap = document.createElement('span');
       btnWrap.style.cssText = 'display:inline-flex; gap:4px; margin-left:auto;';
+      // Member order (v4.9.174): ↑/↓ swap with the adjacent member;
+      // disabled at the ends. The head card gets no arrows.
+      const memberCount = Array.isArray(data.family_members) ? data.family_members.length : 0;
+      const mkMoveBtn = (dir, glyph, label) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-xs';
+        b.dataset.memberMove = dir < 0 ? 'up' : 'down';
+        b.textContent = glyph;
+        b.title = label;
+        b.setAttribute('aria-label', label);
+        b.disabled = dir < 0 ? memberIdx <= 0 : memberIdx >= memberCount - 1;
+        b.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);'
+          + (b.disabled ? ' opacity:0.35; cursor:default;' : '');
+        b.addEventListener('click', () => moveMember(memberIdx, dir));
+        return b;
+      };
+      const upBtn = mkMoveBtn(-1, '↑', 'Move this member up (সদস্যকে উপরে নিন)');
+      const downBtn = mkMoveBtn(1, '↓', 'Move this member down (সদস্যকে নিচে নিন)');
       const headBtn = document.createElement('button');
       headBtn.type = 'button';
       headBtn.className = 'btn btn-xs';
@@ -12464,8 +12781,8 @@ function renderExtractedCards(data) {
       rmBtn.title = 'Remove this member from the panel (a re-pull brings it back)';
       rmBtn.style.cssText = 'padding:2px 7px; font-size:10px; color:#dc2626; border:1px solid #fecaca;';
       rmBtn.addEventListener('click', () => removeMember(memberIdx));
-      if (nidBtn) btnWrap.append(nidBtn, checkStatus, headBtn, rmBtn);
-      else btnWrap.append(headBtn, rmBtn);
+      if (nidBtn) btnWrap.append(upBtn, downBtn, nidBtn, checkStatus, headBtn, rmBtn);
+      else btnWrap.append(upBtn, downBtn, headBtn, rmBtn);
       headEl.appendChild(btnWrap);
     } else if (nidBtn) {
       // (v4.9.131) Head card: Check button + Checking… in the head
@@ -12649,6 +12966,10 @@ function renderExtractedCards(data) {
         pickRow.append(pkEl, pickSel, pickSpacer);
         pickRow.style.display = (targetObj.relation === 'Grandson' || targetObj.relation === 'Granddaughter') ? '' : 'none';
         body.appendChild(pickRow);
+      }
+      // Country (v4.9.173): the row only shows when abroad Yes.
+      if (f.key === 'abroad_country' && Number(targetObj.is_abroad) !== 1) {
+        r.style.display = 'none';
       }
       // Benefit (v4.9.36): the card row only shows when SSNP is Yes.
       if (f.key === 'facilities_ids' && targetObj.is_ssnp_covered !== 1 && targetObj.is_ssnp_covered !== '1') {

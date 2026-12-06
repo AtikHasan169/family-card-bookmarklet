@@ -24,7 +24,9 @@
   // draft load reverts the photo after the 1.5s recheck, concurrent
   // main/watcher uploads cannot race, halnagad old-preview return over
   // a replace capture re-applies, late-mounted media VM is re-scanned.
-  const FC_INJECT_VERSION = 'v83';
+  // v87: exact names — payload name cleaning never collapses or
+  // removes internal name spaces ("MD.APTAB" stays as printed).
+  const FC_INJECT_VERSION = 'v87';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -72,26 +74,41 @@
     const v = PROFESSION_INCOME[Number(professionId)];
     return v === undefined ? 0 : v;
   }
+  function incomeRollStepFor(mid) {
+    // Country income (v4.9.173): bigger roll step — midpoints are
+    // >= 360000, far above every profession/head midpoint (<= 200000),
+    // so magnitude alone picks the tier and normal guesses keep 5000.
+    const m = Number(mid) || 0;
+    if (m >= 1000000) return 50000;
+    if (m >= 300000) return 20000;
+    return INCOME_ROLL_STEP;
+  }
   function incomeRangeFor(mid) {
     const m = Number(mid) || 0;
     if (m === 0) return { low: 0, high: 0 };
+    const step = incomeRollStepFor(m);
     return {
-      low: Math.round(m * (1 - INCOME_RANGE_PCT) / INCOME_ROLL_STEP) * INCOME_ROLL_STEP,
-      high: Math.round(m * (1 + INCOME_RANGE_PCT) / INCOME_ROLL_STEP) * INCOME_ROLL_STEP
+      low: Math.round(m * (1 - INCOME_RANGE_PCT) / step) * step,
+      high: Math.round(m * (1 + INCOME_RANGE_PCT) / step) * step
     };
   }
   function rollIncome(mid) {
     const r = incomeRangeFor(mid);
     if (r.low === r.high) return r.low;
-    const steps = Math.round((r.high - r.low) / INCOME_ROLL_STEP);
-    return r.low + Math.floor(Math.random() * (steps + 1)) * INCOME_ROLL_STEP;
+    const step = incomeRollStepFor(mid);
+    const steps = Math.round((r.high - r.low) / step);
+    return r.low + Math.floor(Math.random() * (steps + 1)) * step;
   }
   function incomeGuessForProfession(professionId) {
     return rollIncome(incomeForProfession(professionId));
   }
   function isGuessedIncome(value, mid) {
     const r = incomeRangeFor(mid);
-    return Number(value) >= r.low && Number(value) <= r.high;
+    if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
+    // Country guess values land on the tiered step (v4.9.173) — a
+    // hand income inside the range but off-step is not a guess.
+    if (Number(mid) >= 300000) return Number(value) % incomeRollStepFor(mid) === 0;
+    return true;
   }
   // Head profession income (type-34 ids, v52): the head card never
   // had an income row, so the head always got 0 on Auto-Fill.
@@ -127,7 +144,31 @@
   // known profession whose table value is 0 (Unemployed, Homemaker,
   // Others) stays 0 — only "no profession on file" falls back to
   // the husband default.
+  // প্রবাসী country income (v86, panel v4.9.173): a member abroad
+  // earns by country (panel-only abroad_country, default Other) —
+  // Others 226 table 0 must never force a প্রবাসী income to 0. The
+  // panel normally sends the rolled country income; this is the
+  // fallback for a payload carrying 0/blank.
+  function abroadCountryIncomeMid(member) {
+    const ABROAD_COUNTRY_INCOME = {
+      saudi: 420000, uae: 420000, qatar: 360000, kuwait: 480000,
+      oman: 360000, malaysia: 480000, singapore: 600000,
+      south_korea: 2160000, japan: 1800000, italy_europe: 1440000,
+      china: 600000, other: 360000
+    };
+    if (!member || Number(member.is_abroad) !== 1) return 0;
+    let ageYears = member.age;
+    if (ageYears === null || ageYears === undefined) {
+      const y = String(member.dob || '').match(/(\d{4})/);
+      ageYears = y ? new Date().getFullYear() - Number(y[1]) : null;
+    }
+    if (ageYears !== null && ageYears !== undefined && ageYears < 18) return 0;
+    const mid = ABROAD_COUNTRY_INCOME[member.abroad_country];
+    return mid === undefined ? ABROAD_COUNTRY_INCOME.other : mid;
+  }
   function incomeGuessForMember(member, relName) {
+    const countryMid = abroadCountryIncomeMid(member);
+    if (countryMid) return rollIncome(countryMid);
     const raw = member && member.livelihood_profession_id;
     const profId = (raw !== undefined && raw !== null && String(raw).trim() !== '') ? Number(raw) : undefined;
     if (profId !== undefined) return incomeGuessForProfession(profId);
@@ -206,13 +247,24 @@
 
   const toBnDigits = (str) => String(str ?? '').replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[d]);
   const toEnDigits = (str) => String(str ?? '').replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d));
+  // Digits-only "name" (v84): halnagad's self_member_source merge can
+  // reassert someone's NID digits in father_name_bn on 2nd fill/load,
+  // locked. Never a real name: panel real name may replace it even
+  // locked, and Pull must not store it as a name.
+  function isDigitsOnlyName(v) {
+    const t = toEnDigits(String(v ?? '')).trim();
+    return t !== '' && /^[+\d][\d\s-]*$/.test(t) && t.replace(/\D/g, '').length >= 4;
+  }
+  function cleanPulledName(v) { return isDigitsOnlyName(v) ? '' : (v || ''); }
 
   // The site's name rules (app.js: bangla_character / english): a Bangla
   // name holds only Bangla letters, spaces and . : ( ) - , — no English
   // letters; an English name holds only English letters, dots, spaces,
   // commas, hyphens, parentheses. Strip anything else.
-  const stripLatinLetters = (str) => String(str ?? '').replace(/[A-Za-z]/g, '').replace(/\s+/g, ' ').trim();
-  const stripNonEnglishName = (str) => String(str ?? '').replace(/[^a-zA-Z. ,()\-]/g, '').replace(/\s+/g, ' ').trim();
+  // Exact names (v87): strip wrong-script characters and trim the
+  // ends only — internal spaces are never collapsed or removed.
+  const stripLatinLetters = (str) => String(str ?? '').replace(/[A-Za-z]/g, '').trim();
+  const stripNonEnglishName = (str) => String(str ?? '').replace(/[^a-zA-Z. ,()\-]/g, '').trim();
 
   // v32: normalize script-sensitive fields once, up front, so every
   // downstream use (row matching, refill check, writing) sees the same
@@ -244,7 +296,7 @@
         }
       });
       ['name_bn', 'father_name_bn', 'mother_name_bn'].forEach((k) => {
-        if (p[k] !== undefined && p[k] !== null) p[k] = stripLatinLetters(p[k]);
+        if (p[k] !== undefined && p[k] !== null) p[k] = isDigitsOnlyName(p[k]) ? '' : stripLatinLetters(p[k]);
       });
       ['name_en', 'father_name_en', 'mother_name_en'].forEach((k) => {
         if (p[k] !== undefined && p[k] !== null) p[k] = stripNonEnglishName(p[k]);
@@ -1869,6 +1921,10 @@
   // parent fields), so member corrections carry only the four keys
   // the member card shows.
   const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
+  // Mobile (v84): same text-correction path — halnagad locks the
+  // head mobile_number, so a hand-edited panel number was skipped
+  // by every fill and load() kept restoring the old one.
+  const HEAD_TEXT_CORRECTION_KEYS = [...HEAD_NAME_CORRECTION_KEYS, 'mobile_number'];
   const MEMBER_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn'];
   const HEAD_CORRECTION_MAP = {
     // Literacy follows the education (v23 rule), so a corrected
@@ -1889,6 +1945,7 @@
     // option key. A blank one counts as nothing — the panel never
     // sends one; correctionLanding reports it stale instead.
     const name = new Map();
+    const text = name; // names + mobile_number (v84), same map
     let count = 0;
     if (correctionsHead && typeof correctionsHead === 'object') {
       for (const key of Object.keys(correctionsHead)) {
@@ -1900,7 +1957,7 @@
           map.pmt.forEach(q => pmtQids.add(q));
           continue;
         }
-        if (HEAD_NAME_CORRECTION_KEYS.includes(key)) {
+        if (HEAD_TEXT_CORRECTION_KEYS.includes(key)) {
           const v = correctionsHead[key];
           if (v !== undefined && v !== null && String(v).trim() !== '') {
             name.set(key, String(v).trim());
@@ -1909,7 +1966,7 @@
         }
       }
     }
-    return { headKeys, rowKeys, pmtQids, name, count };
+    return { headKeys, rowKeys, pmtQids, name, text, count };
   }
 
   // Member corrections (v53): the member-card equivalent of
@@ -2056,9 +2113,18 @@
       for (const key of Object.keys(correctionsHead)) {
         const map = HEAD_CORRECTION_MAP[key];
         const val = correctionsHead[key];
-        if (!map && !HEAD_NAME_CORRECTION_KEYS.includes(key)) { stale.push('head:' + key); continue; }
+        if (!map && !HEAD_TEXT_CORRECTION_KEYS.includes(key)) { stale.push('head:' + key); continue; }
         if (val === undefined || val === null || String(val).trim() === '') { stale.push('head:' + key); continue; }
         if (!map) {
+          if (key === 'mobile_number') {
+            // Mobile correction (v84): head form data.mobile AND head
+            // row mobile_number must both hold the new digits.
+            const want = toEnDigits(String(val)).replace(/\D+/g, '');
+            const gotForm = toEnDigits(String((headTarget && headTarget.mobile) || '')).replace(/\D+/g, '');
+            const gotRow = toEnDigits(String((headRow && headRow.mobile_number) || '')).replace(/\D+/g, '');
+            (want && gotForm === want && gotRow === want ? landed : pending).push('head:' + key);
+            continue;
+          }
           // Name correction (v62): the head form AND the head member
           // row must both hold the corrected spelling.
           const eq = key.endsWith('_en') ? textEqEn : textEq;
@@ -2130,10 +2196,27 @@
   // blank correction never reaches here (the panel never sends one).
   function applyNameCorrections(headName, memberNameByIdx, vmHead, vmMembers, headTarget, targetMemberList) {
     if (headName && headName.size && headTarget) {
-      for (const [k, v] of headName) setReactive(vmHead, headTarget, k, v);
+      for (const [k, v] of headName) {
+        if (k === 'mobile_number') {
+          // Mobile correction (v84): form key is data.mobile, row key
+          // mobile_number. An account_number that was following the
+          // old mobile (site watcher semantics) follows the new one;
+          // a different real account number is preserved.
+          const mob = toEnDigits(String(v)).replace(/\D+/g, '');
+          if (!mob) continue;
+          const oldMob = toEnDigits(String(headTarget.mobile || '')).replace(/\D+/g, '');
+          setReactive(vmHead, headTarget, 'mobile', mob);
+          const acct = toEnDigits(String(headTarget.account_number || '')).replace(/\D+/g, '');
+          if ('account_number' in headTarget && (!acct || acct === oldMob)) {
+            setReactive(vmHead, headTarget, 'account_number', mob);
+          }
+        } else setReactive(vmHead, headTarget, k, v);
+      }
       const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
       const headRow = (headRowIdx >= 0 && vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers[headRowIdx] : null;
-      if (headRow) for (const [k, v] of headName) setReactive(vmMembers, headRow, k, v);
+      if (headRow) for (const [k, v] of headName) {
+        setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v);
+      }
     }
     if (memberNameByIdx && memberNameByIdx.size && vmMembers && Array.isArray(vmMembers.familyMembers)) {
       for (const [idx, nm] of memberNameByIdx) {
@@ -3100,12 +3183,25 @@
     return true;
   }
 
+  // Agriculture Q22 (v85): any member কৃষিকাজ (210) or head Farmer
+  // (151) forces PMT Q22 কৃষি খাতে শ্রম (402), even over a filled
+  // wrong/pulled answer. Panel sends same derivation; injector
+  // re-derives from payload/live rows so stale override cannot win.
+  function hasAgricultureProfession(headMember, targetMemberList, memberRows, headTarget) {
+    if (headMember && (Number(headMember.profession) === 151 || Number(headMember.livelihood_profession_id) === 210)) return true;
+    if (headTarget && Number(headTarget.profession) === 151) return true;
+    if ((targetMemberList || []).some((m) => m && (Number(m.livelihood_profession_id) === 210 || Number(m.profession) === 151))) return true;
+    return (memberRows || []).some((r) => r && Number(r.livelihood_profession_id) === 210);
+  }
   async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt) {
     const unfilled = [];
     const gridNotes = [];
     const seenPmt = new Set();
     const seenProgram = new Set();
-    const pmtOverrides = (defs && defs.pmt) || {};
+    const agricultureOccupation = hasAgricultureProfession(headMember, targetMemberList, memberRows, headTarget);
+    const pmtOverrides = agricultureOccupation
+      ? { ...((defs && defs.pmt) || {}), 22: 402, '22': 402 }
+      : ((defs && defs.pmt) || {});
     const progOverrides = (defs && defs.program_fields) || {};
     const pulledPmt = (defs && defs.pulledPmt instanceof Map) ? defs.pulledPmt : null;
     const hasSpouseInHousehold = targetMemberList.some(mm => mm.relation === 'Husband' || mm.relation === 'Wife');
@@ -3159,6 +3255,7 @@
     // fuel preset is wood 550; an LPG fuel override 556 leaves the
     // amount for a manual pick).
     if (Number(pmtOverrides[548] ?? 550) !== 556) derivedPmt.set(579, 590);
+    if (agricultureOccupation) derivedPmt.set(22, 402); // কৃষি খাতে শ্রম
 
     const derivedProg = new Map();
     derivedProg.set(75, { number: counts.maleCount });
@@ -3285,6 +3382,7 @@
         // Q1 Household Size (v77): derived total wins over a stale
         // 0/wrong selection, like the rooms pick.
         const housePick = ident.id === 1 && householdSizeNumber(counts.totalMembers) > 0;
+        const occupationPick = ident.id === 22 && agricultureOccupation;
         // Home made of (v75): floor Q536 is ft=2 multi, wall Q30 /
         // roof Q393 single — the panel combo pick is exactly one
         // material each and REPLACES any existing selection (the
@@ -3292,7 +3390,7 @@
         const homePick = [536, 30, 393].includes(ident.id)
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== undefined
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== null;
-        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick) continue;
+        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, pulledPmt ? pulledPmt.get(ident.id) : undefined);
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
         const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
@@ -3360,7 +3458,8 @@
           // education. Every other question stays empty-only here.
           const panelOverride = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
           const overrideWins = (qid === 500 && Number(panelOverride) > 0)
-            || (qid === 1 && householdSizeNumber(counts.totalMembers) > 0);
+            || (qid === 1 && householdSizeNumber(counts.totalMembers) > 0)
+            || (qid === 22 && agricultureOccupation);
           if (!isEmptyModelVal(entry.sub_variables) && !overrideWins && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
           setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
         }
@@ -3591,6 +3690,8 @@
   // derivable id has been seen and filled, or 30s pass.
   function watchDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, forcePmt) {
     const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41];
+    const agricultureOccupation = hasAgricultureProfession(headMember, targetMemberList, memberRows, headTarget);
+    if (agricultureOccupation) wantPmt.push(22);
     const wantProg = [75, 142, 96, 139, 140, 141];
     if (Number(counts.femaleCount) > 0) wantProg.push(77); // field 77 has no 0 option
     let seenAny = false;
@@ -3617,6 +3718,7 @@
           });
           const pmtOk = (!pa0 || wantPmt.every(id => {
             const e = findPmtEntryIn(pa0, id);
+            if (id === 22 && agricultureOccupation) return e && Number(e.sub_variables) === 402;
             return !e || !isEmptyModelVal(e.sub_variables);
           })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs, counts.totalMembers);
           if (progOk && pmtOk) return;
@@ -3637,6 +3739,7 @@
         const { values: progVals } = resolveProgramState(vh, fresh.allVms || allVms, ht);
         const pmtVerified = wantPmt.every(id => {
           const e = findPmtEntryIn(pmtArray, id);
+          if (id === 22 && agricultureOccupation) return e && Number(e.sub_variables) === 402;
           return e && !isEmptyModelVal(e.sub_variables);
         }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs, counts.totalMembers);
         let progVerified;
@@ -3762,7 +3865,7 @@
       if (wantId && !rowId) return true;
       if (wantId && Number(row.verification_type) !== (determineIsNID(m.doc_type, wantId, m.dob) ? 1 : 2)) return true;
       if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)) return true;
-      if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) return true;
+      if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
       // Student radio (v72): lone wipe must trigger re-apply — it was
       // missing from the key list below, so '' survived when every
       // other field was filled. Panel flag / Student profession wins
@@ -3930,7 +4033,8 @@
     const roomsRaw = ov[500] ?? ov['500'];
     const rooms = roomsOptionId(roomsRaw);
     const houseSize = householdSizeNumber(totalRaw) || householdSizeNumber(defs && defs.total_members);
-    return { assets, rooms, houseSize };
+    const occupation = Number(ov[22] ?? ov['22']) === 402 ? 402 : null;
+    return { assets, rooms, houseSize, occupation };
   }
   function halnagadPmtWiped(vm, allVms, defs, totalRaw) {
     const w = halnagadPmtWants(defs, totalRaw);
@@ -3951,6 +4055,8 @@
       const got = (Array.isArray(e47.sub_variables) ? e47.sub_variables : [e47.sub_variables]).map(Number);
       if (!w.assets.every((id) => got.includes(id))) return true;
     }
+    const e22 = findPmtEntryIn(pmtArray, 22);
+    if (w.occupation && (!e22 || Number(e22.sub_variables) !== w.occupation)) return true;
     const e500 = findPmtEntryIn(pmtArray, 500);
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
@@ -3970,6 +4076,10 @@
       const existing = (Array.isArray(e47.sub_variables) ? e47.sub_variables : []).map(Number).filter(Number.isFinite);
       const merged = [...new Set([...existing, ...w.assets])];
       if (merged.length !== existing.length) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', merged); done = true; }
+    }
+    const e22 = findPmtEntryIn(pmtArray, 22);
+    if (e22 && w.occupation && Number(e22.sub_variables) !== w.occupation) {
+      setReactive(pmtOwnerVm || vm, e22, 'sub_variables', w.occupation); done = true;
     }
     const e500 = findPmtEntryIn(pmtArray, 500);
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) {
@@ -3991,7 +4101,8 @@
         ['mobile', head.mobile_number]
       ];
       for (const [k, v] of pairs) {
-        if (hasTextVal(v) && isEmptyModelVal(vm.form[k])) {
+        if (hasTextVal(v) && (isEmptyModelVal(vm.form[k])
+          || (k !== 'mobile' && isDigitsOnlyName(vm.form[k]) && !isDigitsOnlyName(v)))) {
           setReactive(vm, vm.form, k, k === 'mobile' ? String(v).replace(/\D+/g, '') : v);
           done.head = true;
         }
@@ -4015,7 +4126,7 @@
         const relId = Number(m.relationship_id || RELATION_ID_MAP[m.relation] || 0);
         const put = (k, v) => {
           if (v === undefined || v === null || v === '') return;
-          if (isEmptyModelVal(row[k])) { setReactive(vm, row, k, v); done.members = true; }
+          if (isEmptyModelVal(row[k]) || (isDigitsOnlyName(row[k]) && !isDigitsOnlyName(v))) { setReactive(vm, row, k, v); done.members = true; }
         };
         // Panel doc type wins: empty rows default verification_type
         // to 1 (NID), so empty-only put() never landed BRN (v71).
@@ -4029,10 +4140,10 @@
         }
         const dobParts = parseDobParts(m.dob);
         if (!locked.has('dob') && dobParts) { put('dob', dobParts.iso); put('date_of_birth', dobParts.iso); }
-        if (!locked.has('name_bn')) put('name_bn', m.name_bn);
-        if (!locked.has('name_en')) put('name_en', m.name_en);
-        if (!locked.has('father_name_bn')) put('father_name_bn', m.father_name_bn);
-        if (!locked.has('mother_name_bn')) put('mother_name_bn', m.mother_name_bn);
+        if (!locked.has('name_bn') || isDigitsOnlyName(row.name_bn)) put('name_bn', m.name_bn);
+        if (!locked.has('name_en') || isDigitsOnlyName(row.name_en)) put('name_en', m.name_en);
+        if (!locked.has('father_name_bn') || isDigitsOnlyName(row.father_name_bn)) put('father_name_bn', m.father_name_bn);
+        if (!locked.has('mother_name_bn') || isDigitsOnlyName(row.mother_name_bn)) put('mother_name_bn', m.mother_name_bn);
         if (relId) put('relationship_id', relId);
         if (!locked.has('gender_id')) put('gender_id', resolveGenderId(m));
         if (!locked.has('religion_id')) put('religion_id', resolveReligionId(m, familyReligionId));
@@ -4063,8 +4174,9 @@
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
         // Income: site 0 is a wipe/default, not a hand edit — panel
         // value wins over 0 (empty-only otherwise).
-        if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) {
-          setReactive(vm, row, 'estimate_annual_income', panelIncomeValue(m));
+        if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) {
+          setReactive(vm, row, 'estimate_annual_income',
+            panelIncomeValue(m) > 0 ? panelIncomeValue(m) : rollIncome(abroadCountryIncomeMid(m)));
           done.members = true;
         }
       });
@@ -4072,8 +4184,8 @@
         await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force);
       } catch (_) {}
     }
-    // (v76) A site reload can restore the OLD locked name over a
-    // landed correction; re-apply the recorded name corrections
+    // (v76, v84) A site reload can restore the OLD locked name/mobile
+    // over a landed correction; re-apply the recorded text corrections
     // (explicit hand edits only) on every watcher re-apply.
     try {
       if (force && ((force.name && force.name.size) || (force.memberNameByIdx && force.memberNameByIdx.size))) {
@@ -4108,9 +4220,33 @@
         && vm.form && k in vm.form && isEmptyModelVal(vm.form[k]));
     })();
     if (headWiped) return true;
+    // Digits-only name reasserted by load() (v84) needs re-apply.
+    try {
+      const h2 = (payload && payload.head) || {};
+      for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn']) {
+        if (vm.form && isDigitsOnlyName(vm.form[k]) && hasTextVal(h2[k]) && !isDigitsOnlyName(h2[k])) return true;
+      }
+      if (Array.isArray(vm.familyMembers)) {
+        for (let i = 0; i < targetMemberList.length; i++) {
+          const r = vm.familyMembers[i], m = targetMemberList[i];
+          if (!r || !m) continue;
+          for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn']) {
+            if (isDigitsOnlyName(r[k]) && hasTextVal(m[k]) && !isDigitsOnlyName(m[k])) return true;
+          }
+        }
+      }
+    } catch (_) {}
     try {
       if (force && force.name && force.name.size && vm.form) {
         for (const [k, v] of force.name) {
+          if (k === 'mobile_number') {
+            const want = toEnDigits(String(v)).replace(/\D+/g, '');
+            const got = toEnDigits(String(vm.form.mobile || '')).replace(/\D+/g, '');
+            const row0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
+            const gotRow = toEnDigits(String((row0 && row0.mobile_number) || '')).replace(/\D+/g, '');
+            if (want && (got !== want || (row0 && gotRow !== want))) return true;
+            continue;
+          }
           if (String(vm.form[k] || '').trim() !== String(v).trim()) return true;
         }
       }
@@ -4366,12 +4502,12 @@
       dob: m.date_of_birth || m.dob || '',
       // (No member mobile: the form never renders a mobile input on a
       // member row. v4.9.50.)
-      name_bn: m.name_bn || '',
-      name_en: m.name_en || '',
-      father_name_bn: m.father_name_bn || '',
-      father_name_en: m.father_name_en || '',
-      mother_name_bn: m.mother_name_bn || '',
-      mother_name_en: m.mother_name_en || '',
+      name_bn: cleanPulledName(m.name_bn),
+      name_en: cleanPulledName(m.name_en),
+      father_name_bn: cleanPulledName(m.father_name_bn),
+      father_name_en: cleanPulledName(m.father_name_en),
+      mother_name_bn: cleanPulledName(m.mother_name_bn),
+      mother_name_en: cleanPulledName(m.mother_name_en),
       is_disabled: Number(m.is_member_disabled) === 1 ? 1 : 0,
       // Dropdown values (v36): the pull never read these, so the
       // panel showed the DOB guess (or blank) instead of what the
@@ -4430,7 +4566,7 @@
       if (!row) return false;
       for (const k of mKeys) if (isEmptyModelVal(row[k])) return false;
       if (Number(row.is_member_disabled) === 1 && isEmptyModelVal(row.disability_type_id)) return false;
-      if (panelIncomeValue(targetMemberList[idx]) > 0 && !(Number(row.estimate_annual_income) > 0)) return false;
+      if ((panelIncomeValue(targetMemberList[idx]) > 0 || abroadCountryIncomeMid(targetMemberList[idx]) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86) country income must land
     }
     if (!headTarget) return false;
     for (const k of ['education_status', 'profession', 'marital_status']) {
@@ -4449,6 +4585,10 @@
         if (ov === null || ov === false) continue;
         const e = findPmtEntryIn(pmtArray, qid);
         if (!e || isEmptyModelVal(e.sub_variables)) return false;
+      }
+      if (hasAgricultureProfession(targetMemberList[0], targetMemberList, rows, headTarget)) {
+        const e22 = findPmtEntryIn(pmtArray, 22);
+        if (!e22 || Number(e22.sub_variables) !== 402) return false;
       }
       // Q47 completeness: it is multi-answer, so non-empty is not
       // enough — the full wanted set must be present (default set,
@@ -4522,10 +4662,10 @@
     // different person, locked or not.
     const locked = lockedFieldSet(row);
     if (!locked.has('dob') && s(row.dob || row.date_of_birth) !== ctx.memModelDob) return false;
-    if (!locked.has('name_bn') && s(row.name_bn) !== s(m.name_bn)) return false;
-    if (!locked.has('name_en') && s(row.name_en) !== s(m.name_en)) return false;
-    if (!locked.has('father_name_bn') && s(row.father_name_bn) !== s(m.father_name_bn)) return false;
-    if (!locked.has('mother_name_bn') && s(row.mother_name_bn) !== s(m.mother_name_bn)) return false;
+    if ((!locked.has('name_bn') || isDigitsOnlyName(row.name_bn)) && s(row.name_bn) !== s(m.name_bn)) return false;
+    if ((!locked.has('name_en') || isDigitsOnlyName(row.name_en)) && s(row.name_en) !== s(m.name_en)) return false;
+    if ((!locked.has('father_name_bn') || isDigitsOnlyName(row.father_name_bn)) && s(row.father_name_bn) !== s(m.father_name_bn)) return false;
+    if ((!locked.has('mother_name_bn') || isDigitsOnlyName(row.mother_name_bn)) && s(row.mother_name_bn) !== s(m.mother_name_bn)) return false;
     if (n(row.relationship_id) !== ctx.relId || s(row.relation) !== ctx.relName) return false;
     if (!locked.has('gender_id') && n(row.gender_id ?? row.gender ?? row.sex) !== ctx.genderId) return false;
     if (!locked.has('religion_id') && n(row.religion_id ?? row.religion) !== ctx.memReligionId) return false;
@@ -4544,7 +4684,7 @@
     // income writes are empty-only, so a hand-typed income is never
     // overwritten.)
     if (isEmptyModelVal(row.estimate_annual_income)) return false;
-    if (panelIncomeValue(m) > 0 && !(Number(row.estimate_annual_income) > 0)) return false;
+    if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86) country income
     return true;
   }
 
@@ -4675,8 +4815,12 @@
           Object.entries(dump.head_data).forEach(([k, v]) => {
             // (v47) Never write a blank string from a dump — '' means
             // "empty in the source", not "clear the target".
-            if (dumpNameKeys.includes(k) && (dumpHeadLocked.has(k)
+            if (dumpNameKeys.includes(k) && (isDigitsOnlyName(v) || dumpHeadLocked.has(k)
               || (payload.head && hasTextVal(payload.head[k]) && String(payload.head[k]).trim() !== String(v).trim()))) return;
+            // Stale dump mobile never overwrites the panel/corrected
+            // number (v84) — the correction pass writes it after.
+            if ((k === 'mobile' || k === 'mobile_number') && payload.head && hasTextVal(payload.head.mobile_number)
+              && toEnDigits(String(v)).replace(/\D+/g, '') !== toEnDigits(String(payload.head.mobile_number)).replace(/\D+/g, '')) return;
             // Stale dump Household Size 0/blank never overwrites.
             if (k === 'house_size' && !householdSizeNumber(v)) return;
             if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
@@ -4698,6 +4842,7 @@
               // (v76) Same stale-name guard: locked row names and
               // names the panel record holds differently stay.
               if (dumpNameKeys.includes(k)) {
+                if (isDigitsOnlyName(v)) return;
                 const panelRec = idx === 0 ? payload.head
                   : (Array.isArray(payload.family_members) ? payload.family_members[idx - 1] : null);
                 if (lockedFieldSet(targetRow).has(k)
@@ -4753,13 +4898,13 @@
             setReactive(vmHead, headTarget, 'dob', headModelDob);
           }
 
-          if (!headLocked.has('name_bn') && hasTextVal(h.name_bn)) setReactive(vmHead, headTarget, 'name_bn', h.name_bn);
-          if (!headLocked.has('name_en') && hasTextVal(h.name_en)) setReactive(vmHead, headTarget, 'name_en', h.name_en);
-          if (!headLocked.has('father_name_bn')) {
+          if ((!headLocked.has('name_bn') || isDigitsOnlyName(headTarget.name_bn)) && hasTextVal(h.name_bn)) setReactive(vmHead, headTarget, 'name_bn', h.name_bn);
+          if ((!headLocked.has('name_en') || isDigitsOnlyName(headTarget.name_en)) && hasTextVal(h.name_en)) setReactive(vmHead, headTarget, 'name_en', h.name_en);
+          if (!headLocked.has('father_name_bn') || isDigitsOnlyName(headTarget.father_name_bn)) {
             if (hasTextVal(h.father_name_bn)) setReactive(vmHead, headTarget, 'father_name_bn', h.father_name_bn);
             if (hasTextVal(h.father_name_en)) setReactive(vmHead, headTarget, 'father_name_en', h.father_name_en);
           }
-          if (!headLocked.has('mother_name_bn')) {
+          if (!headLocked.has('mother_name_bn') || isDigitsOnlyName(headTarget.mother_name_bn)) {
             if (hasTextVal(h.mother_name_bn)) setReactive(vmHead, headTarget, 'mother_name_bn', h.mother_name_bn);
             if (hasTextVal(h.mother_name_en)) setReactive(vmHead, headTarget, 'mother_name_en', h.mother_name_en);
           }
@@ -5095,6 +5240,7 @@
             }
             const isHeadRowM = relId === 260 || relName === 'Head/Self';
             const isStudentRowM = memAge !== null && memAge >= 6 && memAge <= 24 && (memAge < 18 || (isHeadRowM ? Number(m.profession) === 106 : (m.livelihood_profession_id === undefined || m.livelihood_profession_id === null || String(m.livelihood_profession_id).trim() === '' || Number(m.livelihood_profession_id) === 220))); // (v81) explicit earning profession at student age earns
+            const abroadAdultM = abroadCountryIncomeMid(m) > 0; // (v86) abroad adult earns by country, never student 0
             const benM = (benefits && benefits.byIdx[idx]) || null;
             if (benM && benM.ssnpProvided && Number(row.is_ssnp_covered) !== benM.ssnp) setReactive(vmMembers, row, 'is_ssnp_covered', benM.ssnp);
             if (benM && benM.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benM.dss) setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', benM.dss);
@@ -5117,8 +5263,10 @@
                 const zeroValueProf = isHeadRowM
                   ? (m.profession !== undefined && m.profession !== null && String(m.profession).trim() !== '' && HEAD_PROFESSION_INCOME[Number(m.profession)] === 0)
                   : (m.livelihood_profession_id !== undefined && m.livelihood_profession_id !== null && String(m.livelihood_profession_id).trim() !== '' && PROFESSION_INCOME[Number(m.livelihood_profession_id)] === 0);
-                if (panelIncNum !== 0 || isStudentRowM || zeroValueProf) {
+                if (panelIncNum !== 0 || (isStudentRowM && !abroadAdultM) || (zeroValueProf && !abroadAdultM)) {
                   setReactive(vmMembers, row, 'estimate_annual_income', panelIncNum);
+                } else if (abroadAdultM && !(Number(row.estimate_annual_income) > 0)) {
+                  setReactive(vmMembers, row, 'estimate_annual_income', rollIncome(abroadCountryIncomeMid(m)));
                 }
               }
             }
@@ -5150,10 +5298,10 @@
             }
           }
 
-          if (!locked.has('name_bn') && hasTextVal(m.name_bn)) setReactive(vmMembers, row, 'name_bn', m.name_bn);
-          if (!locked.has('name_en') && hasTextVal(m.name_en)) setReactive(vmMembers, row, 'name_en', m.name_en);
-          if (!locked.has('father_name_bn') && hasTextVal(m.father_name_bn)) setReactive(vmMembers, row, 'father_name_bn', m.father_name_bn);
-          if (!locked.has('mother_name_bn') && hasTextVal(m.mother_name_bn)) setReactive(vmMembers, row, 'mother_name_bn', m.mother_name_bn);
+          if ((!locked.has('name_bn') || isDigitsOnlyName(row.name_bn)) && hasTextVal(m.name_bn)) setReactive(vmMembers, row, 'name_bn', m.name_bn);
+          if ((!locked.has('name_en') || isDigitsOnlyName(row.name_en)) && hasTextVal(m.name_en)) setReactive(vmMembers, row, 'name_en', m.name_en);
+          if ((!locked.has('father_name_bn') || isDigitsOnlyName(row.father_name_bn)) && hasTextVal(m.father_name_bn)) setReactive(vmMembers, row, 'father_name_bn', m.father_name_bn);
+          if ((!locked.has('mother_name_bn') || isDigitsOnlyName(row.mother_name_bn)) && hasTextVal(m.mother_name_bn)) setReactive(vmMembers, row, 'mother_name_bn', m.mother_name_bn);
 
           // Relationship is locked for the self/head row — but an empty
           // one still gets filled (filling is not overwriting).
@@ -5223,7 +5371,8 @@
           // form. The student 0-rule still applies after it.
           const isHeadRow = relId === 260 || relName === 'Head/Self';
           const isStudentRow = memAge !== null && memAge >= 6 && memAge <= 24 && (memAge < 18 || (isHeadRow ? Number(m.profession) === 106 : (m.livelihood_profession_id === undefined || m.livelihood_profession_id === null || String(m.livelihood_profession_id).trim() === '' || Number(m.livelihood_profession_id) === 220))); // (v81) explicit earning profession at student age earns
-          if (!isStudentRow && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
+          const abroadAdult = abroadCountryIncomeMid(m) > 0; // (v86) country income beats student 0
+          if ((!isStudentRow || abroadAdult) && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
             setReactive(vmMembers, row, 'estimate_annual_income', panelIncomeValue(m));
           }
 
@@ -5249,7 +5398,7 @@
             if (isEmptyModelVal(row.estimate_annual_income) || (Number(row.estimate_annual_income) === 0 && incomeForHeadProfession(m.profession) !== 0)) {
               setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForHeadProfession(m.profession));
             }
-          } else if (isStudentRow) {
+          } else if (isStudentRow && !abroadAdult) {
             setReactive(vmMembers, row, 'estimate_annual_income', 0);
           } else if (relName === 'Husband' && !row.estimate_annual_income) {
             setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForMember(m, relName));
@@ -6710,12 +6859,12 @@
         religion_id: normalizeReligionId(hSource.religion_id || hSource.religion || 96),
         nid: String(d.verification_number || d.nid || (row0IsHead ? r0Id : '') || '').trim(),
         dob: d.date_of_birth || d.dob || (row0IsHead ? (row0.date_of_birth || row0.dob) : '') || '',
-        name_bn: d.name_bn || (row0IsHead ? row0.name_bn : '') || '',
-        name_en: d.name_en || (row0IsHead ? row0.name_en : '') || '',
-        father_name_bn: d.father_name_bn || (row0IsHead ? row0.father_name_bn : '') || '',
-        father_name_en: d.father_name_en || (row0IsHead ? row0.father_name_en : '') || '',
-        mother_name_bn: d.mother_name_bn || (row0IsHead ? row0.mother_name_bn : '') || '',
-        mother_name_en: d.mother_name_en || (row0IsHead ? row0.mother_name_en : '') || '',
+        name_bn: cleanPulledName(d.name_bn) || (row0IsHead ? cleanPulledName(row0.name_bn) : ''),
+        name_en: cleanPulledName(d.name_en) || (row0IsHead ? cleanPulledName(row0.name_en) : ''),
+        father_name_bn: cleanPulledName(d.father_name_bn) || (row0IsHead ? cleanPulledName(row0.father_name_bn) : ''),
+        father_name_en: cleanPulledName(d.father_name_en) || (row0IsHead ? cleanPulledName(row0.father_name_en) : ''),
+        mother_name_bn: cleanPulledName(d.mother_name_bn) || (row0IsHead ? cleanPulledName(row0.mother_name_bn) : ''),
+        mother_name_en: cleanPulledName(d.mother_name_en) || (row0IsHead ? cleanPulledName(row0.mother_name_en) : ''),
         // Education / profession / marital (v36): the head form's own
         // dropdowns (data.education_status / profession /
         // marital_status) — the pull never read them, so the panel
