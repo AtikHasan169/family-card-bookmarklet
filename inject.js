@@ -26,7 +26,7 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v87';
+  const FC_INJECT_VERSION = 'v88';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -262,9 +262,16 @@
   // letters; an English name holds only English letters, dots, spaces,
   // commas, hyphens, parentheses. Strip anything else.
   // Exact names (v87): strip wrong-script characters and trim the
-  // ends only — internal spaces are never collapsed or removed.
-  const stripLatinLetters = (str) => String(str ?? '').replace(/[A-Za-z]/g, '').trim();
-  const stripNonEnglishName = (str) => String(str ?? '').replace(/[^a-zA-Z. ,()\-]/g, '').trim();
+  // ends only — internal spaces are never collapsed or removed
+  // ("MD.APTAB" stays as printed); only the gap a removed
+  // wrong-script run leaves behind is closed to one space.
+  const stripWrongScript = (str, wrongRun) => String(str ?? '')
+    .replace(wrongRun, '\u0001')
+    .replace(/[ \t]*\u0001[ \t]*/g, (m, offset, whole) =>
+      (offset === 0 || offset + m.length === whole.length) ? '' : ' ')
+    .trim();
+  const stripLatinLetters = (str) => stripWrongScript(str, /[A-Za-z]+/g);
+  const stripNonEnglishName = (str) => stripWrongScript(str, /[^a-zA-Z. ,()\-]+/g);
 
   // v32: normalize script-sensitive fields once, up front, so every
   // downstream use (row matching, refill check, writing) sees the same
@@ -3834,9 +3841,34 @@
   // photo placeholders, cash all 0. Watch for the wipe and re-apply
   // empty-only, so hand edits on the form survive.
   function isHalnagadUpdateVm(vm) {
+    // (v88) beneficiary is null/absent before load() finishes and a
+    // shape variant may lack imageDataUrl — neither is required.
+    // activeTab + cashUsageRows still exclude the create VM (it has
+    // familyMembers/cashUsageRows/imageDataUrl but no activeTab).
     return !!(vm && vm.form && Array.isArray(vm.familyMembers)
-      && Array.isArray(vm.cashUsageRows) && 'imageDataUrl' in vm
-      && 'activeTab' in vm && 'beneficiary' in vm);
+      && Array.isArray(vm.cashUsageRows) && 'activeTab' in vm
+      && ('imageDataUrl' in vm || typeof vm.goNextTab === 'function'
+        || Array.isArray(vm.visibleTabDefs)));
+  }
+  function isHalnagadUpdatePath() {
+    try {
+      const loc = (typeof location !== 'undefined' && location) || {};
+      const here = String(loc.pathname || '') + String(loc.hash || '');
+      return /\/online-application-family-card\/update(?=$|[\/?#])/.test(here);
+    } catch (_) { return false; }
+  }
+  function halnagadAutoNextNote(autoNext) {
+    if (!autoNext) return '';
+    if (autoNext.skipped) {
+      // (v88) Surface the reason on a halnagad-like page (path or
+      // detected update VM); the normal form stays silent.
+      return autoNext.halnagad
+        ? ` Halnagad auto-Next did not run: ${autoNext.reason || 'skipped'}.` : '';
+    }
+    if (autoNext.done) {
+      return ` Halnagad auto-Next: saved ${autoNext.savedTabs.length} tab(s), stopped on last tab — Submit not clicked.`;
+    }
+    return ` Halnagad auto-Next stopped at ${autoNext.stoppedTitle || autoNext.stoppedTab || 'tab'}: ${autoNext.reason || 'error'} (${autoNext.savedTabs.length} tab(s) saved).`;
   }
   function halnagadEmptyMemberRow(vm) {
     if (vm && typeof vm.createEmptyFamilyMember === 'function') {
@@ -4335,8 +4367,24 @@
   }
   function halnagadToastText() {
     try {
-      const els = document.querySelectorAll('.v-toast, .toast, [class*="toast"]');
+      // (v88) Bundle uses Vue-Toastification ($toast.error/success,
+      // newestOnTop). Take the newest error toast; never report a
+      // stale success ('Draft updated.') as the failure reason, and
+      // never the toast container (no [class*="toast"] catch-all).
+      const els = document.querySelectorAll('.Vue-Toastification__toast, .v-toast, .toast');
+      const items = [];
       for (const el of els) {
+        const t = String(el.textContent || '').trim();
+        if (!t) continue;
+        const cls = String(el.className || '');
+        if (/--success/.test(cls)
+          || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(t)) continue;
+        items.push({ t, error: /--error/.test(cls) });
+      }
+      for (let i = items.length - 1; i >= 0; i--) if (items[i].error) return items[i].t;
+      if (items.length) return items[items.length - 1].t;
+      const fields = document.querySelectorAll('.v-messages__message, .error--text');
+      for (const el of fields) {
         const t = String(el.textContent || '').trim();
         if (t) return t;
       }
@@ -4348,14 +4396,8 @@
     const pollMs = o.pollMs || 200;
     const timeoutMs = o.timeoutMs || 60000;
     const validationGraceMs = o.validationGraceMs === undefined ? 5000 : o.validationGraceMs;
+    const buttonWaitMs = o.buttonWaitMs === undefined ? 5000 : o.buttonWaitMs;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const path = String((typeof location !== 'undefined' && location.pathname) || '');
-    if (!/\/online-application-family-card\/update\b/.test(path)) {
-      return { done: false, skipped: true, reason: 'not halnagad update page', savedTabs: [] };
-    }
-    if (halnagadAutoNextRunning) {
-      return { done: false, skipped: true, reason: 'auto-next already running', savedTabs: [] };
-    }
     const findVm = () => {
       const fresh = getVueNodes();
       const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
@@ -4363,32 +4405,102 @@
         || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
       return { vm, allVms: fresh.allVms || (vm ? [vm] : []) };
     };
-    if (!findVm().vm) {
-      return { done: false, skipped: true, reason: 'halnagad update form not detected', savedTabs: [] };
+    // (v88) Halnagad intent = update path (trailing slash / hash
+    // route ok) OR a detected update VM. Neither = normal form:
+    // skipped silently. Path without VM = skipped with the reason
+    // surfaced, instead of looking like nothing happened.
+    const onPath = isHalnagadUpdatePath();
+    if (!onPath && !findVm().vm) {
+      return { done: false, skipped: true, halnagad: false, reason: 'not halnagad update page', savedTabs: [] };
     }
-    const busy = (vm) => !!(vm && (vm.loading || vm.saving
-      || vm.imageProcessing || vm.signProcessing || vm.houseProcessing));
+    if (halnagadAutoNextRunning) {
+      return { done: false, skipped: true, halnagad: true, reason: 'auto-next already running', savedTabs: [] };
+    }
+    if (!findVm().vm) {
+      return { done: false, skipped: true, halnagad: true, reason: 'halnagad update form not detected', savedTabs: [] };
+    }
+    const busyFlags = (vm) => ['loading', 'saving', 'imageProcessing', 'signProcessing', 'houseProcessing']
+      .filter((k) => vm && vm[k]);
+    const busy = (vm) => busyFlags(vm).length > 0;
     const savedTabs = [];
     halnagadAutoNextRunning = true;
     try {
+      // Wait until any save/load/processing already in flight
+      // settles. Returns null on timeout (reason names the flags).
+      const waitSettled = async () => {
+        let cur = findVm();
+        const t0 = Date.now();
+        while (cur.vm && busy(cur.vm)) {
+          if (Date.now() - t0 > timeoutMs) return { timeout: busyFlags(cur.vm) };
+          await sleep(pollMs);
+          cur = findVm();
+        }
+        return cur;
+      };
+      const stopReason = (vm) => {
+        if (!vm) return 'halnagad form disappeared';
+        // (v88) Bundle goNextTab: view-only just advances without
+        // saving; missing token returns silently. Never fake-save.
+        if (vm.isViewOnly) return 'view-only draft — nothing can be saved';
+        if ('token' in vm && !vm.token) return 'token missing — Next cannot save';
+        if (vm.eligibilityError || vm.bootError) {
+          return String(vm.bootError || (vm.eligibilityError && vm.eligibilityError.message) || 'eligibility error');
+        }
+        return '';
+      };
+      // (v88) load() restores last_saved_tab (goToFamilyMembers
+      // lands on the last tab), so the current tab may not be the
+      // first. Move silently to tab 0 and save every tab from
+      // there; moving does not reload, hand edits stay (re-apply
+      // below is empty-only as before).
+      {
+        let cur = await waitSettled();
+        if (cur.timeout) {
+          const st = halnagadTabState(findVm().vm);
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `timeout waiting for load (${cur.timeout.join(', ')})`, savedTabs };
+        }
+        let vm = cur.vm;
+        if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
+        const blocked = stopReason(vm);
+        if (blocked) {
+          const st = halnagadTabState(vm);
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: blocked, savedTabs };
+        }
+        if (halnagadTabState(vm).index > 0) {
+          try {
+            if (typeof vm.setActiveTabSilently === 'function') vm.setActiveTabSilently(0);
+            else vm.activeTab = 0;
+          } catch (_) { try { vm.activeTab = 0; } catch (_) {} }
+          if (vm.$nextTick) { try { await vm.$nextTick(); } catch (_) {} }
+          const t0 = Date.now();
+          for (;;) {
+            cur = findVm();
+            vm = cur.vm;
+            if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
+            if (halnagadTabState(vm).index === 0 && !busy(vm)) break;
+            if (Date.now() - t0 > Math.max(buttonWaitMs, timeoutMs > buttonWaitMs ? buttonWaitMs : timeoutMs)) {
+              const st = halnagadTabState(vm);
+              return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `could not return to first tab (${busyFlags(vm).join(', ') || 'tab did not move'})`, savedTabs };
+            }
+            await sleep(pollMs);
+          }
+        }
+      }
       // Bounded by tab count + slack: never loop forever.
       for (let guard = 0; guard < 30; guard++) {
         let { vm, allVms } = findVm();
         if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
-        // Wait until any save/load already in flight settles.
-        let t0 = Date.now();
-        while (busy(vm)) {
-          if (Date.now() - t0 > timeoutMs) {
-            const st = halnagadTabState(vm);
-            return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'timeout waiting for load', savedTabs };
-          }
-          await sleep(pollMs);
-          ({ vm, allVms } = findVm());
-          if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
+        const settled = await waitSettled();
+        if (settled.timeout) {
+          const st = halnagadTabState(findVm().vm || vm);
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `timeout waiting for load (${settled.timeout.join(', ')})`, savedTabs };
         }
+        vm = settled.vm; allVms = settled.allVms;
+        if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
         const st = halnagadTabState(vm);
-        if (vm.eligibilityError || vm.bootError) {
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: String(vm.bootError || (vm.eligibilityError && vm.eligibilityError.message) || 'eligibility error'), savedTabs };
+        const blocked = stopReason(vm);
+        if (blocked) {
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: blocked, savedTabs };
         }
         if (st.isLast) return { done: true, savedTabs, lastTab: st.key };
         // Re-apply whatever the previous load() wiped (empty-only,
@@ -4411,15 +4523,33 @@
         if (before.index !== st.index || before.key !== st.key) {
           return { done: false, stoppedTab: before.key, stoppedTitle: before.title, reason: 'unexpected tab change before Next', savedTabs };
         }
-        const btn = findHalnagadNextButton();
+        // (v88) Next is disabled while !token or processing. Wait
+        // briefly for it to enable after busy clears; never click
+        // a disabled button, and say why it stayed disabled.
+        let btn = findHalnagadNextButton();
+        {
+          const t0 = Date.now();
+          while ((!btn || btn.disabled) && Date.now() - t0 <= buttonWaitMs) {
+            await sleep(pollMs);
+            const cur = findVm();
+            if (cur.vm) { vm = cur.vm; allVms = cur.allVms; }
+            const again = stopReason(vm);
+            if (again) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: again, savedTabs };
+            btn = findHalnagadNextButton();
+          }
+        }
         if (!btn || btn.disabled) {
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'Next button not found', savedTabs };
+          const flags = busyFlags(vm);
+          const why = !btn ? 'Next button not found'
+            : flags.length ? `Next button disabled — still processing (${flags.join(', ')})`
+            : 'Next button disabled';
+          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: why, savedTabs };
         }
         btn.click();
         // Wait until load: validation -> saving -> tab advances ->
         // load() rebuild -> saving clears. Settled = next tab active
         // and nothing busy.
-        t0 = Date.now();
+        const t0 = Date.now();
         let sawSaving = false;
         for (;;) {
           await sleep(pollMs);
@@ -4450,7 +4580,8 @@
             }
           }
           if (Date.now() - t0 > timeoutMs) {
-            return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'timeout waiting for save/load', savedTabs };
+            const flags = busyFlags(vm);
+            return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `timeout waiting for save/load${flags.length ? ` (${flags.join(', ')})` : ''}`, savedTabs };
           }
         }
       }
@@ -5567,11 +5698,10 @@
       // second Auto-Fill click cannot race it; the halnagad watcher
       // skips while it runs. Never clicks final Submit.
       let autoNext = null;
-      try { autoNext = await halnagadAutoNext(payload, targetMemberList, defs, correctionSets); } catch (_) { autoNext = null; }
-      const autoNextNote = !autoNext || autoNext.skipped ? ''
-        : autoNext.done
-          ? ` Halnagad auto-Next: saved ${autoNext.savedTabs.length} tab(s), stopped on last tab — Submit not clicked.`
-          : ` Halnagad auto-Next stopped at ${autoNext.stoppedTitle || autoNext.stoppedTab || 'tab'}: ${autoNext.reason || 'error'} (${autoNext.savedTabs.length} tab(s) saved).`;
+      try { autoNext = await halnagadAutoNext(payload, targetMemberList, defs, correctionSets); } catch (e) {
+        autoNext = { done: false, skipped: true, halnagad: isHalnagadUpdatePath(), reason: 'error: ' + String(e && e.message || e), savedTabs: [] };
+      }
+      const autoNextNote = halnagadAutoNextNote(autoNext);
       const unfilledNote = optionUnfilled.length
         ? ` Needs manual selection: ${optionUnfilled.join('; ')}.`
         : '';

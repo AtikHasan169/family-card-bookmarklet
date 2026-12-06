@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.174-live';
+const CURRENT_VERSION_TAG = 'v4.9.175-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -3230,14 +3230,23 @@ function isDigitsOnlyName(str) {
 }
 // Exact names (v4.9.174): only wrong-script characters are stripped
 // and the ends trimmed — internal spaces are never collapsed or
-// removed, so "MD.APTAB" / "MD.  APTAB" survive as printed.
+// removed, so "MD.APTAB" / "MD.  APTAB" survive as printed. The one
+// exception is the gap a removed wrong-script run leaves behind
+// ("ফাতেমা Karim বেগম" -> "ফাতেমা বেগম", not a double space).
+function stripWrongScript(str, wrongRun) {
+  return String(str)
+    .replace(wrongRun, '\u0001')
+    .replace(/[ \t]*\u0001[ \t]*/g, (m, offset, whole) =>
+      (offset === 0 || offset + m.length === whole.length) ? '' : ' ')
+    .trim();
+}
 function stripLatinLetters(str) {
   if (!str) return '';
-  return String(str).replace(/[A-Za-z]/g, '').trim();
+  return stripWrongScript(str, /[A-Za-z]+/g);
 }
 function stripNonEnglishName(str) {
   if (!str) return '';
-  return String(str).replace(/[^a-zA-Z. ,()\-]/g, '').trim();
+  return stripWrongScript(str, /[^a-zA-Z. ,()\-]+/g);
 }
 
 function normalizeDob(rawDob) {
