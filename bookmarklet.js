@@ -14,9 +14,15 @@
   const cleanScriptSrc = scriptSrc.split('?')[0];
   const baseUrl = new URL('.', cleanScriptSrc).href;
 
-  const panelUrl = new URL('sidepanel.html?t=' + Date.now(), baseUrl).href;
+  // (v4.9.177) Cacheable version URLs: bump FC_PANEL_VERSION with
+  // every panel/inject release instead of Date.now() on every open,
+  // so the browser cache can serve the panel. The panel's Update
+  // button fetches fresh and reloads to the new ?v= URL.
+  const FC_PANEL_VERSION = '4.9.181';
+  const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
+    + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
-  const injectUrl = new URL('inject.js?t=' + Date.now(), baseUrl).href;
+  const injectUrl = new URL('inject.js?v=' + FC_PANEL_VERSION, baseUrl).href;
 
   const existingRoot = document.getElementById('fc-floating-root');
   if (existingRoot) existingRoot.remove();
@@ -175,6 +181,7 @@
       if (Array.isArray(copy.pulledImages)) copy.pulledImages = copy.pulledImages.map(stripItem);
       if (Array.isArray(copy.head)) copy.head = copy.head.map(stripItem);
       if (Array.isArray(copy.other)) copy.other = copy.other.map(stripItem);
+      if (copy.lastExtracted && typeof copy.lastExtracted === 'object') delete copy.lastExtracted.images;
       return copy;
     } catch (e) { return data; }
   }
@@ -193,11 +200,12 @@
     // Refresh the shared backup for the halnagad handoff; a tab
     // that already owns a session never reads it back, and a normal
     // new tab never seeds from it (loadPanelSession).
+    // (v4.9.177) The localStorage backup NEVER carries photo bytes:
+    // citizen photos stay only in the per-tab sessionStorage copy.
+    // The halnagad handoff restores the record data; photos are
+    // re-pulled from the form there.
     let backedUp = false;
-    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); backedUp = true; } catch (e) {}
-    if (!backedUp) {
-      try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); backedUp = true; } catch (e) {}
-    }
+    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); backedUp = true; } catch (e) {}
     saved = saved || backedUp;
     return saved;
   }
@@ -217,8 +225,9 @@
     if (!raw) return null;
     try {
       const data = JSON.parse(raw);
-      // Stale session (7 days) does not restore over a fresh start.
-      if (data && data._savedAt && Date.now() - data._savedAt > 7 * 24 * 3600 * 1000) {
+      // Stale session (24h, v4.9.177 — was 7 days) does not
+      // restore over a fresh start; citizen data is not kept longer.
+      if (data && data._savedAt && Date.now() - data._savedAt > 24 * 3600 * 1000) {
         savePanelSession(null);
         return null;
       }
@@ -233,7 +242,11 @@
   root.__fcSession = { save: savePanelSession, load: loadPanelSession };
 
   function sendToPanel(message) {
-    if (iframe.contentWindow) iframe.contentWindow.postMessage(message, '*');
+    // Exact panel origin (github.io live; localhost/file dummy).
+    // A file: panel has origin 'null' — '*' is the only target
+    // that reaches it, and the source check on replies still holds.
+    const target = (panelOrigin && panelOrigin !== 'null') ? panelOrigin : '*';
+    if (iframe.contentWindow) iframe.contentWindow.postMessage(message, target);
   }
 
   // --- bhata page info capture ---
