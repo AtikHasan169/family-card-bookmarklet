@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.179-live';
+const CURRENT_VERSION_TAG = 'v4.9.177-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -1808,12 +1808,12 @@ function ensureDeviceModal() {
   activateBtn.id = 'deviceActivateBtn';
   activateBtn.type = 'button';
   activateBtn.textContent = 'Activate';
-  activateBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent-fill,#1d4ed8); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px; min-height:48px;';
+  activateBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent,#2563eb); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px;';
   const anotherBtn = document.createElement('button');
   anotherBtn.id = 'deviceEnterAnotherKeyBtn';
   anotherBtn.type = 'button';
   anotherBtn.textContent = 'Enter another key';
-  anotherBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent-fill,#1d4ed8); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px; min-height:48px; display:none;';
+  anotherBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent,#2563eb); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px; display:none;';
   const whatsappStyle = document.createElement('style');
   whatsappStyle.textContent = '#deviceWhatsAppContact.fc-wa-pulse{animation:fcWaPulse 2.4s ease-in-out infinite}'
     + '@keyframes fcWaPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 rgba(37,211,102,0)}'
@@ -1838,10 +1838,10 @@ function ensureDeviceModal() {
   closeBtn.id = 'deviceActivationCloseBtn';
   closeBtn.type = 'button';
   closeBtn.textContent = 'Close';
-  closeBtn.style.cssText = 'width:100%; padding:9px; font-size:13px; font-weight:700; background:transparent; color:var(--text-muted,#52525b); border:1px solid var(--border-strong,#d4d4d8); border-radius:8px; cursor:pointer; min-height:48px;';
+  closeBtn.style.cssText = 'width:100%; padding:9px; font-size:13px; font-weight:700; background:transparent; color:var(--muted,#666); border:1px solid var(--border,#ccc); border-radius:8px; cursor:pointer;';
   const note = document.createElement('div');
   note.textContent = 'Extract and Auto-Fill stay blocked until this device is activated.';
-  note.style.cssText = 'font-size:11.5px; color:var(--text-muted,#52525b); margin-top:10px; text-align:center;';
+  note.style.cssText = 'font-size:11.5px; color:var(--muted,#666); margin-top:10px; text-align:center;';
   card.appendChild(title);
   card.appendChild(msg);
   card.appendChild(input);
@@ -2605,7 +2605,7 @@ function bindQuickCopyBtn(btnId, getValFn) {
     await copyTextSafe(String(getValFn() ?? ''));
     const orig = btn.textContent;
     btn.textContent = 'Copied';
-    btn.style.color = 'var(--success)';
+    btn.style.color = '#059669';
     setTimeout(() => {
       btn.textContent = orig;
       btn.style.color = '';
@@ -2956,7 +2956,7 @@ function initApp() {
   // English name (the v4.9.40 behaviour); off = the English fields
   // stay blank for hand-typing. Remembered across sessions.
   const banglishBtn = $('banglishToggleBtn');
-  const paintBanglishBtn = () => { if (banglishBtn) { banglishBtn.textContent = banglishEnabled ? 'Banglish: On' : 'Banglish: Off'; banglishBtn.setAttribute('aria-pressed', banglishEnabled ? 'true' : 'false'); banglishBtn.classList.toggle('is-on', !!banglishEnabled); } };
+  const paintBanglishBtn = () => { if (banglishBtn) banglishBtn.textContent = banglishEnabled ? 'Banglish: On' : 'Banglish: Off'; };
   paintBanglishBtn();
   if (banglishBtn) banglishBtn.addEventListener('click', () => {
     banglishEnabled = !banglishEnabled;
@@ -2971,7 +2971,7 @@ function initApp() {
   // off hides the button and stops the auto-check. Remembered across
   // sessions.
   const nidCheckToggleBtn = $('nidCheckToggleBtn');
-  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN যাচাই: On' : 'NID/BRN যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); nidCheckToggleBtn.classList.toggle('is-on', !!nidCheckEnabled); } };
+  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN যাচাই: On' : 'NID/BRN যাচাই: Off'; };
   paintNidCheckBtn();
   if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
     nidCheckEnabled = !nidCheckEnabled;
@@ -3902,9 +3902,9 @@ function classifyMobileCheckResult(input) {
 function setMobileVerdict(el, result) {
   if (!el) return;
   el.textContent = result.text || '';
-  el.style.color = result.verdict === 'belongs' ? 'var(--success)'
-    : (result.verdict === 'invalid' ? 'var(--danger)'
-    : (result.verdict === 'checking' ? 'var(--text-muted)' : 'var(--warning)'));
+  el.style.color = result.verdict === 'belongs' ? '#059669'
+    : (result.verdict === 'invalid' ? '#dc2626'
+    : (result.verdict === 'checking' ? 'var(--muted)' : '#d97706'));
 }
 function headMobileForCheck(data) {
   const head = data && data.head ? data.head
@@ -4141,7 +4141,7 @@ function createMobileCheckRows(headRecord, members) {
   btn.dataset.mobileCheckBtn = '1';
   btn.textContent = 'Check Mobile';
   btn.title = 'Check the head mobile number against the head NID and every member NID + DOB (Income Tax TIN register)';
-  btn.style.cssText = 'padding:8px 10px; font-size:11.5px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
+  btn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
   btn.addEventListener('click', () => runMobileManualCheck(entries));
   row.append(kEl, verdictEl, btn);
   mobileCheckSummary = { entries, verdictEl, results: new Map(), pending: new Map() };
@@ -4201,7 +4201,7 @@ function setNidVerdict(cardEl, nid, verdict, reason, dob) {
   const span = cardEl.querySelector('[data-nid-verdict="1"]');
   if (!span) return;
   span.textContent = nidVerdictText(verdict, reason);
-  span.style.color = verdict === 'correct' ? 'var(--success)' : (verdict === 'mismatch' ? 'var(--danger)' : (verdict === 'checking' ? 'var(--text-muted)' : 'var(--warning)'));
+  span.style.color = verdict === 'correct' ? '#059669' : (verdict === 'mismatch' ? '#dc2626' : (verdict === 'checking' ? 'var(--muted)' : '#d97706'));
 }
 function findNidCardForRecord(record, isHead, idx) {
   if (typeof document === 'undefined' || !document.querySelectorAll) return null;
@@ -4450,7 +4450,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   wrap.appendChild(inputEl);
   const verdict = document.createElement('span');
   verdict.dataset.nidVerdict = '1';
-  verdict.style.cssText = 'font-size:11.5px; font-weight:600; white-space:nowrap; display:none;';
+  verdict.style.cssText = 'font-size:11px; font-weight:600; white-space:nowrap; display:none;';
   verdict.style.display = 'none';
   const storedIdValue = String(checkIdNumber(identityRecordId(targetObj, !!isHeadCard), targetObj.dob, targetObj.doc_type).value || '').replace(/\s+/g, '');
   // (v4.9.100) A BRN card reads its stored verdict from the BRN map
@@ -4468,7 +4468,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   const canPaintCard = !isHeadCard || !isBrnCard || manualHeadCard;
   if (stored && canPaintCard) {
     verdict.textContent = verdictTextFn(stored.verdict, stored.reason);
-    verdict.style.color = stored.verdict === 'correct' ? 'var(--success)' : ((stored.verdict === 'mismatch' || stored.verdict === 'not_found') ? 'var(--danger)' : 'var(--warning)');
+    verdict.style.color = stored.verdict === 'correct' ? '#059669' : ((stored.verdict === 'mismatch' || stored.verdict === 'not_found') ? '#dc2626' : '#d97706');
   }
   wrap.appendChild(verdict);
   // (v4.9.104) Name note: a small Bangla line under the ID row,
@@ -4478,7 +4478,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   // dataset so clearing one never touches the other.
   const nameNote = document.createElement('div');
   nameNote.dataset.brnNameNote = '1';
-  nameNote.style.cssText = 'flex-basis:100%; font-size:11.5px; font-weight:600; color:var(--warning); white-space:pre-line; display:none;';
+  nameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nameNote.style.display = 'none';
   if (isBrnCard && canPaintCard && typeof brnNameNotes !== 'undefined') {
     const storedNote = brnNameNotes.get(storedIdValue);
@@ -4487,7 +4487,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   wrap.appendChild(nameNote);
   const nidNameNote = document.createElement('div');
   nidNameNote.dataset.nidNameNote = '1';
-  nidNameNote.style.cssText = 'flex-basis:100%; font-size:11.5px; font-weight:600; color:var(--warning); white-space:pre-line; display:none;';
+  nidNameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nidNameNote.style.display = 'none';
   if (!isBrnCard && canPaintCard && typeof nidNameNotes !== 'undefined') {
     const storedNote = nidNameNotes.get(storedIdValue);
@@ -4598,7 +4598,7 @@ async function runBrnCaptchaFlow(cfg) {
   box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
   const hint = document.createElement('div');
   hint.textContent = cfg.hintText;
-  hint.style.cssText = 'font-size:11.5px; color:var(--text-muted); width:100%;';
+  hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
   box.appendChild(hint);
   // (v4.9.125) start returned ok but no captcha image: a src-less
   // <img> shows a broken-image cross, so do not create one — show a
@@ -4613,7 +4613,7 @@ async function runBrnCaptchaFlow(cfg) {
   } else {
     const noCaptcha = document.createElement('div');
     noCaptcha.textContent = "couldn't load captcha — tap Check again";
-    noCaptcha.style.cssText = 'font-size:11.5px; color:var(--text-muted); width:100%;';
+    noCaptcha.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
     box.appendChild(noCaptcha);
   }
   const capInput = document.createElement('input');
@@ -4621,12 +4621,12 @@ async function runBrnCaptchaFlow(cfg) {
   capInput.dataset.brnCaptchaInput = '1';
   capInput.placeholder = cfg.placeholder || 'Captcha';
   if (cfg.inputTitle) capInput.title = cfg.inputTitle;
-  capInput.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:8px; width:110px;';
+  capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
   const submitBtn = document.createElement('button');
   submitBtn.type = 'button';
   submitBtn.dataset.brnCaptchaSubmit = '1';
   submitBtn.textContent = 'Submit';
-  submitBtn.style.cssText = 'padding:10px 14px; min-height:44px; font-size:12px; font-weight:700; background:var(--accent-fill); color:#fff; border:none; border-radius:8px; cursor:pointer;';
+  submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
   async function submitAnswer(answer) {
     if (state.dead) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
     if (state.submitted) return flowPromise;
@@ -4671,7 +4671,7 @@ async function runBrnCaptchaFlow(cfg) {
         chip.type = 'button';
         chip.dataset.brnCaptchaGuess = '1';
         chip.textContent = 'AI: ' + g.guess;
-        chip.style.cssText = 'padding:10px 14px; min-height:44px; font-size:12px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:8px; cursor:pointer;';
+        chip.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:5px; cursor:pointer;';
         chip.addEventListener('click', () => {
           capInput.value = g.guess;
           box._brnValidatePromise = submitAnswer(g.guess);
@@ -4814,7 +4814,7 @@ function setBrnVerdict(cardEl, brn, verdict, reason, dob) {
   const span = cardEl.querySelector('[data-nid-verdict="1"]');
   if (!span) return;
   span.textContent = brnVerdictText(verdict, reason);
-  span.style.color = verdict === 'correct' ? 'var(--success)' : ((verdict === 'mismatch' || verdict === 'not_found') ? 'var(--danger)' : (verdict === 'checking' ? 'var(--text-muted)' : 'var(--warning)'));
+  span.style.color = verdict === 'correct' ? '#059669' : ((verdict === 'mismatch' || verdict === 'not_found') ? '#dc2626' : (verdict === 'checking' ? 'var(--muted)' : '#d97706'));
 }
 // (v4.9.104) BRN name check: the AI-extracted Bangla names on the
 // card (own, father, mother) against the BDRIS response, EXACT —
@@ -5284,7 +5284,7 @@ function renderIdentityNamePickers(kind, rootEl, id, record, opts) {
     {
       const sel = document.createElement('select');
       sel.dataset[kind + 'NamePicker'] = who;
-      sel.style.cssText = 'flex:1; min-width:0; font-size:11.5px; padding:2px 4px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text-main); width:100%;';
+      sel.style.cssText = 'flex:1; min-width:0; font-size:11px; padding:2px 4px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); width:100%;';
       const optCard = document.createElement('option');
       optCard.value = aiVal;
       optCard.textContent = aiVal + ' — card';
@@ -5332,7 +5332,7 @@ function renderIdentityNamePickers(kind, rootEl, id, record, opts) {
     if (isPicked) {
       const line = document.createElement('div');
       line.dataset[kind + 'NamePicked'] = '1';
-      line.style.cssText = 'font-size:11.5px; font-weight:600; color:var(--success);';
+      line.style.cssText = 'font-size:11px; font-weight:600; color:#059669;';
       line.textContent = (aiVal && aiVal !== portalVal)
         ? '✓ ' + who + ': ‘' + aiVal + '’ → ‘' + portalVal + '’ — portal spelling used'
         : '✓ ' + who + ' — portal spelling used';
@@ -7166,7 +7166,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
   let inputEl;
   if (f.type === 'rel_select') {
     inputEl = document.createElement('select');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     RELATION_OPTIONS.filter((opt) => opt.id !== null).forEach((opt) => {
       const o = document.createElement('option');
       o.value = opt.value;
@@ -7230,7 +7230,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
   } else if (f.type === 'gender_select') {
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'gender');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     // The head is always a woman (v4.9.47): the head card offers
     // Female only — a male head is not possible any more.
     const isHeadCard = state.lastExtracted && state.lastExtracted.head === targetObj;
@@ -7262,7 +7262,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
   } else if (f.type === 'religion_select') {
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'religion');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border-strong); background:var(--surface); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid #bbf7d0; background:var(--emerald-soft); color:var(--emerald); border-radius:5px; cursor:pointer; width:100%;';
     RELIGION_OPTIONS.forEach((opt) => {
       const o = document.createElement('option');
       o.value = opt.value;
@@ -7285,7 +7285,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // but the card kept showing NID (Pull Draft re-renders the whole
     // card, which is why Pull looked right and typing did not).
     inputEl.setAttribute('data-field', 'doc_type');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:700; border:1px solid #cbd5e1; background:var(--accent-soft); color:var(--accent); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:700; border:1px solid #cbd5e1; background:var(--accent-soft); color:var(--accent); border-radius:5px; cursor:pointer; width:100%;';
     DOC_TYPE_OPTIONS.forEach((opt) => {
       const o = document.createElement('option');
       o.value = opt.value;
@@ -7313,7 +7313,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.setAttribute('data-field', 'facilities_ids');
     inputEl.multiple = true;
     inputEl.size = 3;
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     GOV_CARD_OPTIONS.forEach((opt) => {
       const o = document.createElement('option');
       o.value = String(opt.id);
@@ -7342,7 +7342,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // the new country, a hand income never moves.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'abroad_country');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     ABROAD_COUNTRY_OPTIONS.forEach((opt) => {
       const o = document.createElement('option');
       o.value = opt.value;
@@ -7367,7 +7367,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // injector then uses its default (No).
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', f.key);
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     // Abroad (v4.9.156): default No — no blank option, the toggle is
     // always Yes or No.
     if (f.key !== 'is_abroad') {
@@ -7484,7 +7484,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // injector overwrites the form's education with it on the next fill.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'education_status_id');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7509,7 +7509,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // injector fills it from the member record on Auto-Fill.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'disability_type_id');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7537,7 +7537,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // (wired in recalculateHouseholdSummary).
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'mfs_provider_id');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7563,7 +7563,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // form_defaults.pmt (wired in recalculateHouseholdSummary).
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', f.key);
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7629,7 +7629,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // it used to sit under the combo dropdown).
       const warnEl = document.createElement('div');
       warnEl.setAttribute('data-pmt-warning', '1');
-      warnEl.style.cssText = 'font-size:11.5px; color:var(--warning); margin-top:4px;';
+      warnEl.style.cssText = 'font-size:11px; color:var(--warning, #d97706); margin-top:4px;';
       warnEl.textContent = homeComboWarningText(targetObj);
       warnEl.style.display = warnEl.textContent ? '' : 'none';
       const wrap = document.createElement('div');
@@ -7651,12 +7651,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     const boxes = [];
     (PMT_ASSET_OPTIONS || []).forEach((opt) => {
       const lab = document.createElement('label');
-      lab.style.cssText = 'display:flex; gap:6px; align-items:center; font-size:12px; font-weight:600; color:var(--text-main); cursor:pointer; padding:6px 2px; min-height:44px;';
+      lab.style.cssText = 'display:flex; gap:4px; align-items:center; font-size:11px; font-weight:600; color:var(--text-main); cursor:pointer; padding:3px 2px;';
       const box = document.createElement('input');
       box.type = 'checkbox';
       box.value = String(opt.id);
       box.checked = picked.includes(Number(opt.id));
-      box.style.cssText = 'width:22px; height:22px; flex:0 0 auto; accent-color:var(--accent-fill); cursor:pointer;';
+      box.style.cssText = 'width:16px; height:16px; flex:0 0 auto; accent-color:#2563eb; cursor:pointer;';
       const txt = document.createElement('span');
       txt.textContent = opt.label;
       lab.appendChild(box);
@@ -7678,7 +7678,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // recalculateHouseholdSummary whenever anything changes.
     inputEl = document.createElement('div');
     inputEl.setAttribute('data-field', 'pmt_score_total');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; color:var(--text-main);';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; color:var(--text-main);';
     inputEl.textContent = pmtScoreLineText();
   } else if (f.type === 'health_select') {
     // Health (type 43, v4.9.49, v4.9.51). Default কর্মক্ষম (203) when the
@@ -7688,7 +7688,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // Disabled toggle sets.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'health_condition_id');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7714,7 +7714,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // this is never blank for a real head record.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'profession');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7794,7 +7794,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // preferring it over its own age/gender derivation.
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'livelihood_profession_id');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7901,7 +7901,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // `maritial_status_id` (head member row).
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', 'marital_status');
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7937,7 +7937,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     const opts = f.type === 'account_type_select' ? ACCOUNT_TYPE_OPTIONS : LOCATION_TYPE_OPTIONS;
     inputEl = document.createElement('select');
     inputEl.setAttribute('data-field', f.key);
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
     const blank = document.createElement('option');
     blank.value = ''; blank.textContent = '—';
     inputEl.appendChild(blank);
@@ -7967,7 +7967,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // resolved through LABEL_MAPS (so the lists stay load-order safe).
     inputEl = document.createElement('div');
     inputEl.setAttribute('data-field', f.key);
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; color:var(--text-main);';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; color:var(--text-main);';
     const v = targetObj[f.key];
     let shown = '—';
     if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -7988,7 +7988,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.setAttribute('data-field', f.key);
     inputEl.value = displayTextValue(f.key.endsWith('_en') && typeof targetObj[f.key] === 'string' ? targetObj[f.key].toUpperCase() : targetObj[f.key]);
     inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : '—';
-    inputEl.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:8px; width:100%;';
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
 
     inputEl.addEventListener('blur', () => {
@@ -8219,14 +8219,14 @@ function setupImageViewerModal() {
   modal.innerHTML = `
     <div style="position:relative; width:100%; max-width:680px; display:flex; flex-direction:column; gap:10px; margin:auto;">
       <div style="display:flex; justify-content:space-between; align-items:center; color:#fff; padding:2px 4px;">
-        <span id="fcViewerTitle" style="font-weight:700; font-size:13.5px; color:#fafafa;">Card Inspector</span>
+        <span id="fcViewerTitle" style="font-weight:700; font-size:13.5px; color:#38bdf8;">Card Inspector</span>
         <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" id="fcCropImgBtn" aria-label="CropImg" style="background:var(--accent-fill,#1d4ed8); color:#fff; border:none; border-radius:6px; min-height:44px; padding:6px 12px; font-size:12px; font-weight:700; cursor:pointer; margin-right:4px;">Crop</button>
-          <button type="button" id="fcRestoreOrigBtn" aria-label="RestoreOrig" style="display:none; background:#475569; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11.5px; font-weight:700; cursor:pointer; margin-right:4px;" title="Undo the crop — bring back the original photo">↩ Original</button>
-          <button type="button" id="fcZoomOutBtn" aria-label="ZoomOut" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; min-height:44px; padding:6px 12px; font-size:13px; font-weight:700; cursor:pointer;">−</button>
-          <button type="button" id="fcZoomResetBtn" aria-label="ZoomReset" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; min-height:44px; padding:6px 12px; font-size:12px; cursor:pointer;">100%</button>
-          <button type="button" id="fcZoomInBtn" aria-label="ZoomIn" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; min-height:44px; padding:6px 12px; font-size:13px; font-weight:700; cursor:pointer;">+</button>
-          <button type="button" id="fcViewerClose" aria-label="ViewerClose" style="background:transparent; color:#f87171; border:1px solid #f87171; border-radius:6px; width:44px; height:44px; min-width:44px; min-height:44px; font-weight:bold; font-size:14px; cursor:pointer; margin-left:4px;">✕</button>
+          <button type="button" id="fcCropImgBtn" aria-label="CropImg" style="background:#059669; color:#fff; border:none; border-radius:6px; min-height:40px; padding:3px 10px; font-size:11px; font-weight:700; cursor:pointer; margin-right:4px;">Crop</button>
+          <button type="button" id="fcRestoreOrigBtn" aria-label="RestoreOrig" style="display:none; background:#475569; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; font-weight:700; cursor:pointer; margin-right:4px;" title="Undo the crop — bring back the original photo">↩ Original</button>
+          <button type="button" id="fcZoomOutBtn" aria-label="ZoomOut" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 9px; font-size:12px; font-weight:700; cursor:pointer;">−</button>
+          <button type="button" id="fcZoomResetBtn" aria-label="ZoomReset" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 8px; font-size:11px; cursor:pointer;">100%</button>
+          <button type="button" id="fcZoomInBtn" aria-label="ZoomIn" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 9px; font-size:12px; font-weight:700; cursor:pointer;">+</button>
+          <button type="button" id="fcViewerClose" aria-label="ViewerClose" style="background:#dc2626; color:#fff; border:none; border-radius:6px; width:40px; height:40px; min-width:40px; min-height:40px; font-weight:bold; font-size:14px; cursor:pointer; margin-left:4px;">✕</button>
         </div>
       </div>
       <div style="width:100%; max-height:60vh; overflow:auto; display:flex; align-items:center; justify-content:center; border-radius:8px;">
@@ -8294,8 +8294,8 @@ function showImageViewer(item) {
       : `Card Inspector — Edit`;
 
     const headerNote = document.createElement('div');
-    headerNote.style.cssText = 'font-size:11.5px; color:#94a3b8; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center;';
-    headerNote.innerHTML = `<span>Showing ${refs.length} person(s) linked to this photo</span><span style="color:#a1a1aa; font-weight:600;">● Manual Mode</span>`;
+    headerNote.style.cssText = 'font-size:11px; color:#94a3b8; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center;';
+    headerNote.innerHTML = `<span>Showing ${refs.length} person(s) linked to this photo</span><span style="color:#38bdf8; font-weight:600;">● Manual Mode</span>`;
     metaBox.appendChild(headerNote);
 
     const multiContainer = document.createElement('div');
@@ -8310,14 +8310,14 @@ function showImageViewer(item) {
       personBox.style.cssText = 'background:#09090b; border:1px solid #27272a; border-radius:8px; padding:10px;';
 
       const personHeader = document.createElement('div');
-      personHeader.style.cssText = 'font-size:12.5px; font-weight:700; color:#fafafa; margin-bottom:8px; padding-bottom:5px; border-bottom:1px solid #27272a; display:flex; justify-content:space-between;';
+      personHeader.style.cssText = 'font-size:12px; font-weight:700; color:#38bdf8; margin-bottom:8px; padding-bottom:5px; border-bottom:1px solid #27272a; display:flex; justify-content:space-between;';
 
       const updatePersonTitle = () => {
         const age = calculateAgeYears(targetObj.dob);
         const ageTxt = age !== null ? ` • ${age} yrs${age < 18 ? ' (শিশু <18)' : ''}` : '';
         personHeader.innerHTML = isHead
-          ? `<span>Person #${refIdx + 1}: Primary Applicant (Wife)</span><span style="color:#a1a1aa; font-size:11.5px;">${escapeHtml(targetObj.doc_type || 'NID')}${escapeHtml(ageTxt)}</span>`
-          : `<span>Person #${refIdx + 1}: Member #${ref.index + 2} (${escapeHtml(targetObj.relation)})</span><span style="color:#a1a1aa; font-size:11.5px;">${escapeHtml(targetObj.gender)} • ${escapeHtml(targetObj.doc_type || 'NID')}${escapeHtml(ageTxt)}</span>`;
+          ? `<span>Person #${refIdx + 1}: Primary Applicant (Wife)</span><span style="color:#a1a1aa; font-size:11px;">${escapeHtml(targetObj.doc_type || 'NID')}${escapeHtml(ageTxt)}</span>`
+          : `<span>Person #${refIdx + 1}: Member #${ref.index + 2} (${escapeHtml(targetObj.relation)})</span><span style="color:#a1a1aa; font-size:11px;">${escapeHtml(targetObj.gender)} • ${escapeHtml(targetObj.doc_type || 'NID')}${escapeHtml(ageTxt)}</span>`;
       };
       updatePersonTitle();
       personBox.appendChild(personHeader);
@@ -8330,7 +8330,7 @@ function showImageViewer(item) {
         const row = document.createElement('div');
         row.style.cssText = 'display:grid; grid-template-columns:105px 1fr auto; align-items:center; gap:6px;';
         const lbl = document.createElement('label');
-        lbl.style.cssText = 'color:#a1a1aa; font-size:11.5px; font-weight:500;';
+        lbl.style.cssText = 'color:#a1a1aa; font-size:11px; font-weight:500;';
         lbl.textContent = f.label;
 
         const inputEl = createFieldControl(f, targetObj, updatePersonTitle, formList, isHead ? recordHeadCorrection : (k, v) => recordMemberCorrection(targetObj, k, v), isHead);
@@ -8343,16 +8343,16 @@ function showImageViewer(item) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.textContent = 'Copy';
-        copyBtn.style.cssText = 'background:#27272a; color:#e4e4e7; border:1px solid #3f3f46; border-radius:6px; padding:6px 10px; font-size:11.5px; min-height:44px; font-weight:600; cursor:pointer;';
+        copyBtn.style.cssText = 'background:#27272a; color:#cbd5e1; border:1px solid #3f3f46; border-radius:5px; padding:4px 7px; font-size:10.5px; font-weight:600; cursor:pointer;';
         copyBtn.addEventListener('click', async () => {
           await copyTextSafe(copyValueForField(f, targetObj));
           copyBtn.textContent = 'Copied!';
-          copyBtn.style.background = '#047857';
+          copyBtn.style.background = '#059669';
           copyBtn.style.color = '#fff';
           setTimeout(() => {
             copyBtn.textContent = 'Copy';
             copyBtn.style.background = '#27272a';
-            copyBtn.style.color = '#e4e4e7';
+            copyBtn.style.color = '#cbd5e1';
           }, 800);
         });
 
@@ -8546,7 +8546,7 @@ function renderPulledImages() {
     if (badge) badge.textContent = '0 photo(s)';
     return;
   }
-  const list = (state.pulledImages || []).filter((im) => im && ['image', 'signature', 'house_image'].includes(im.slot));
+  const list = state.pulledImages || [];
   // (v4.9.83) The card collapses to its header when it holds no
   // photos: the empty rows took three rows of screen on every blank
   // form. The header stays visible (badge + Reset + chevron) and
@@ -8586,10 +8586,9 @@ function togglePulledCard() {
 // goes through the crop editor, and lands in state.pulledImages, so
 // Auto-Fill uploads it with the pulled photos (uploadPulledPhotos).
 // Captures NEVER enter state.head/state.other, so the AI never tries
-// to read an ID card from a house photo. Nominee photo/signature
-// slots do NOT exist for Atik's users (removed v4.9.178): pulled
-// nominee photo data, if a draft ever carries it, stays invisible
-// in state.pulledImages and still rides Auto-Fill — no visible slot.
+// to read an ID card from a house photo. (v4.9.177) Nominee photo /
+// signature slots too: the injector already pulls and fills them,
+// so a pulled nominee photo must be visible/capturable here.
 // Size limits are the site's own, verified in app.ea9222ad:
 // previewImage/previewSign reject a file over 200 KB (204800) and
 // previewHouseImage over 512 KB (524288); applyWebcamCapture enforces
@@ -8598,7 +8597,9 @@ function togglePulledCard() {
 const PHOTO_SLOTS = [
   { slot: 'image', name: 'Applicant photo', maxBytes: 204800 },
   { slot: 'signature', name: 'Signature', maxBytes: 204800 },
-  { slot: 'house_image', name: 'House photo', maxBytes: 524288 }
+  { slot: 'house_image', name: 'House photo', maxBytes: 524288 },
+  { slot: 'nominee_image', name: 'Nominee photo', maxBytes: 204800 },
+  { slot: 'nominee_signature', name: 'Nominee signature', maxBytes: 204800 }
 ];
 function photoSlotDef(slot) {
   return PHOTO_SLOTS.find((s) => s.slot === slot) || null;
@@ -8715,7 +8716,7 @@ function renderFormPhotoSlots() {
       thumb.appendChild(img);
     } else {
       const ph = document.createElement('span');
-      ph.style.cssText = 'font-size:11.5px; color:var(--text-sub); text-align:center; padding:4px;';
+      ph.style.cssText = 'font-size:11px; color:var(--text-sub); text-align:center; padding:4px;';
       ph.textContent = 'No photo yet';
       thumb.appendChild(ph);
     }
@@ -8727,7 +8728,7 @@ function renderFormPhotoSlots() {
     name.textContent = def.name;
     mid.appendChild(name);
     const hint = document.createElement('div');
-    hint.style.cssText = 'font-size:11.5px; color:var(--text-sub);';
+    hint.style.cssText = 'font-size:11px; color:var(--text-sub);';
     hint.textContent = entry && entry.replace
       ? 'Replaces the pulled photo on Auto-Fill'
       : `Max ${Math.round(def.maxBytes / 1024)} KB — Auto-Fill uploads it to the form`;
@@ -8736,19 +8737,20 @@ function renderFormPhotoSlots() {
     const camBtn = document.createElement('button');
     camBtn.type = 'button';
     camBtn.className = 'btn btn-xs';
-    camBtn.textContent = 'Camera';
+    camBtn.style.cssText = 'background:#059669; color:#fff; border-color:#059669;';
+    camBtn.textContent = '📷 Camera';
     camBtn.addEventListener('click', () => openPhotoSlotCamera(def.slot));
     row.appendChild(camBtn);
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
     upBtn.className = 'btn btn-xs';
-    upBtn.textContent = 'Upload';
+    upBtn.textContent = '📁 Upload';
     upBtn.addEventListener('click', () => openPhotoSlotUpload(def.slot));
     row.appendChild(upBtn);
     if (entry) {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
-      rmBtn.className = 'btn btn-xs btn-danger';
+      rmBtn.className = 'btn btn-xs';
       rmBtn.textContent = '✕';
       rmBtn.title = 'Remove this photo from the panel';
       rmBtn.addEventListener('click', () => removePulledPhoto(def.slot));
@@ -9671,12 +9673,12 @@ function showBurstPicker() {
     if (i === sharpest) {
       const star = document.createElement('span');
       star.textContent = '★ Sharpest';
-      star.style.cssText = 'position:absolute; left:2px; top:2px; background:#047857; color:#fff; font-size:11.5px; font-weight:700; padding:2px 5px; border-radius:999px;';
+      star.style.cssText = 'position:absolute; left:2px; top:2px; background:rgba(22,163,74,.92); color:#fff; font-size:10px; font-weight:700; padding:2px 5px; border-radius:999px;';
       wrap.appendChild(star);
     }
     const zoom = document.createElement('span');
     zoom.textContent = '🔍';
-    zoom.style.cssText = 'position:absolute; right:2px; bottom:2px; background:rgba(15,23,42,.75); color:#fff; font-size:11.5px; padding:2px 5px; border-radius:999px;';
+    zoom.style.cssText = 'position:absolute; right:2px; bottom:2px; background:rgba(15,23,42,.75); color:#fff; font-size:10px; padding:2px 5px; border-radius:999px;';
     wrap.appendChild(zoom);
     wrap.addEventListener('click', () => { burstSelected = i; showBurstPreview(i); });
     row.appendChild(wrap);
@@ -9688,7 +9690,7 @@ function showBurstPicker() {
   useBtn.type = 'button';
   useBtn.className = 'btn';
   useBtn.textContent = 'Use this shot';
-  useBtn.style.cssText = 'flex:1; background:var(--accent-fill,#1d4ed8); color:#fff; border-color:var(--accent-fill,#1d4ed8);';
+  useBtn.style.cssText = 'flex:1; background:#2563eb; color:#fff;';
   useBtn.addEventListener('click', useBurstShot);
   btnRow.appendChild(useBtn);
   const retakeBtn = document.createElement('button');
@@ -9754,7 +9756,7 @@ function showBurstPreview(i) {
   useBtn.type = 'button';
   useBtn.className = 'btn';
   useBtn.textContent = 'Use this shot';
-  useBtn.style.cssText = 'flex:1; background:var(--accent-fill,#1d4ed8); color:#fff; border-color:var(--accent-fill,#1d4ed8);';
+  useBtn.style.cssText = 'flex:1; background:#2563eb; color:#fff;';
   useBtn.addEventListener('click', () => { burstSelected = i; useBurstShot(); });
   btnRow.appendChild(useBtn);
   const backBtn = document.createElement('button');
@@ -12172,10 +12174,12 @@ function renderHouseholdSummaryCard(data) {
 
   const card = document.createElement('div');
   card.className = 'record-card';
+  card.style.borderColor = '#bfdbfe';
 
   const headEl = document.createElement('div');
   headEl.className = 'record-head';
-  headEl.innerHTML = `<span>Household Counts, Gender &amp; Religion</span><span class="record-tag child-badge">${escapeHtml(defs.religion_label)}</span>`;
+  headEl.style.background = 'var(--accent-soft)';
+  headEl.innerHTML = `<span style="color:var(--accent);">Household Counts, Gender &amp; Religion</span><span class="record-tag child-badge">${escapeHtml(defs.religion_label)}</span>`;
   card.appendChild(headEl);
 
   const pills = document.createElement('div');
@@ -12205,7 +12209,7 @@ function renderHouseholdSummaryCard(data) {
   // on every recalculation.
   const breakdown = document.createElement('div');
   breakdown.id = 'fcCountBreakdown';
-  breakdown.style.cssText = 'padding:8px 12px; font-size:12.5px; line-height:1.7; color:var(--text-main); border-bottom:1px solid var(--border);';
+  breakdown.style.cssText = 'padding:8px 10px; font-size:12px; line-height:1.7; color:var(--text-main); background:var(--surface-muted); border-radius:6px; margin:0 10px 8px;';
   breakdown.innerHTML = countBreakdownHtml(data);
   // No members yet: hide the box entirely (v4.9.41) — an empty box
   // with "কেউ নেই" lines is noise when the counts are on the pills.
@@ -12220,7 +12224,7 @@ function renderHouseholdSummaryCard(data) {
     inp.id = id;
     inp.type = 'number';
     inp.value = String(defs[key] ?? 0);
-    inp.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:700; border:1px solid var(--border-hover); background:var(--surface); color:var(--text-main); border-radius:8px; width:100%;';
+    inp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:700; border:1px solid var(--border-hover); background:var(--surface); color:var(--text-main); border-radius:5px; width:100%;';
     inp.addEventListener('input', () => {
       // A hand-typed count is an override (v4.9.40): it is stored in
       // form_defaults.count_overrides so the next recalculation keeps
@@ -12262,7 +12266,7 @@ function renderHouseholdSummaryCard(data) {
   // Religion Selector for Entire Family
   const relSel = document.createElement('select');
   relSel.id = 'fcSummaryReligion';
-  relSel.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:700; border:1px solid var(--border-strong); background:var(--surface); color:var(--text-main); border-radius:8px; width:100%; cursor:pointer;';
+  relSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:700; border:1px solid #bbf7d0; background:var(--emerald-soft); color:var(--emerald); border-radius:5px; width:100%; cursor:pointer;';
   RELIGION_OPTIONS.forEach(opt => {
     const o = document.createElement('option');
     o.value = opt.value;
@@ -12295,7 +12299,7 @@ function renderHouseholdSummaryCard(data) {
   postInp.type = 'text';
   postInp.placeholder = 'e.g. 7030';
   postInp.value = defs.post_code || areaPresets.post_code || '';
-  postInp.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:700; border:1px solid var(--border-hover); background:var(--surface); color:var(--text-main); border-radius:8px; width:100%;';
+  postInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:700; border:1px solid var(--border-hover); background:var(--surface); color:var(--text-main); border-radius:5px; width:100%;';
   postInp.addEventListener('input', () => {
     const cleanPost = toEnglishDigits(postInp.value).replace(/\D+/g, '');
     postInp.value = cleanPost;
@@ -12866,7 +12870,7 @@ function buildCashUsageCard(data) {
     const usages = Array.isArray(data.cash_usages) ? data.cash_usages : [];
     const total = usages.reduce((s, u) => s + (Number(u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
     tagSpan.textContent = `মোট ${total} / ${cap} টাকা`;
-    tagSpan.style.color = total > cap ? 'var(--danger)' : '';
+    tagSpan.style.color = total > cap ? '#dc2626' : '';
     return total;
   };
 
@@ -12893,7 +12897,7 @@ function buildCashUsageCard(data) {
     amt.min = '0';
     amt.step = '1';
     amt.placeholder = 'টাকা';
-    amt.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; width:100%;';
+    amt.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; width:100%;';
     const cur = Array.isArray(data.cash_usages) ? data.cash_usages.find((u) => Number(u.lookup_id) === opt.id) : null;
     amt.value = cur && Number(cur.amount || 0) > 0 ? String(cur.amount) : '';
     amt.addEventListener('input', () => {
@@ -12920,7 +12924,7 @@ function buildCashUsageCard(data) {
       const oIn = document.createElement('input');
       oIn.type = 'text';
       oIn.placeholder = 'অন্যান্য হলে এখানে লিখুন (specify)';
-      oIn.style.cssText = 'padding:8px 10px; font-size:12.5px; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; width:100%;';
+      oIn.style.cssText = 'padding:4px 8px; font-size:12.5px; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; width:100%;';
       const curO = Array.isArray(data.cash_usages) ? data.cash_usages.find((u) => Number(u.lookup_id) === opt.id) : null;
       oIn.value = (curO && curO.other_detail) || '';
       oIn.addEventListener('input', () => {
@@ -13026,7 +13030,7 @@ function renderExtractedCards(data) {
         if (!checkBtnEligible()) nidBtn.style.display = 'none';
       };
       paintCheckBtn();
-      nidBtn.style.cssText = 'padding:8px 10px; font-size:11.5px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent); display:none;';
+      nidBtn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent); display:none;';
       nidBtn.addEventListener('click', () => {
         paintCheckBtn();
         if (!checkBtnEligible()) return;
@@ -13042,7 +13046,7 @@ function renderExtractedCards(data) {
       const checkStatusEl = document.createElement('span');
       checkStatusEl.dataset.checkStatus = '1';
       checkStatusEl.textContent = 'Checking…';
-      checkStatusEl.style.cssText = 'font-size:11.5px; color:var(--text-muted); align-self:center; display:none;';
+      checkStatusEl.style.cssText = 'font-size:10px; color:var(--muted); align-self:center; display:none;';
       checkStatus = checkStatusEl;
       const checkAvailableFn = () => {
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
@@ -13076,7 +13080,7 @@ function renderExtractedCards(data) {
         b.title = label;
         b.setAttribute('aria-label', label);
         b.disabled = dir < 0 ? memberIdx <= 0 : memberIdx >= memberCount - 1;
-        b.style.cssText = 'padding:8px 10px; font-size:11.5px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);'
+        b.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);'
           + (b.disabled ? ' opacity:0.35; cursor:default;' : '');
         b.addEventListener('click', () => moveMember(memberIdx, dir));
         return b;
@@ -13088,14 +13092,14 @@ function renderExtractedCards(data) {
       headBtn.className = 'btn btn-xs';
       headBtn.textContent = 'প্রধান করুন';
       headBtn.title = 'Make this member the family head — relations are recalculated for the new head';
-      headBtn.style.cssText = 'padding:8px 10px; font-size:11.5px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
+      headBtn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
       headBtn.addEventListener('click', () => makeMemberHead(memberIdx));
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'btn btn-xs';
       rmBtn.textContent = 'মুছুন';
       rmBtn.title = 'Remove this member from the panel (a re-pull brings it back)';
-      rmBtn.style.cssText = 'padding:8px 10px; font-size:11.5px; color:var(--danger); border:1px solid var(--danger); background:var(--surface);';
+      rmBtn.style.cssText = 'padding:2px 7px; font-size:10px; color:#dc2626; border:1px solid #fecaca;';
       rmBtn.addEventListener('click', () => removeMember(memberIdx));
       if (nidBtn) btnWrap.append(upBtn, downBtn, nidBtn, checkStatus, headBtn, rmBtn);
       else btnWrap.append(upBtn, downBtn, headBtn, rmBtn);
@@ -13154,7 +13158,7 @@ function renderExtractedCards(data) {
         const comboCell = mkCell('দেয়াল+ছাদ', 'খানার প্রধান ঘরের দেয়াল ও ছাদ');
         const comboSel = document.createElement('select');
         comboSel.setAttribute('data-field', 'wall_roof_combo');
-        comboSel.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+        comboSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
         const comboBlank = document.createElement('option');
         comboBlank.value = ''; comboBlank.textContent = '—';
         comboSel.appendChild(comboBlank);
@@ -13237,7 +13241,7 @@ function renderExtractedCards(data) {
       copyBtn.addEventListener('click', async () => {
         await copyTextSafe(copyValueForField(f, targetObj));
         copyBtn.textContent = 'Copied';
-        copyBtn.style.color = 'var(--success)';
+        copyBtn.style.color = '#059669';
         setTimeout(() => {
           copyBtn.textContent = 'Copy';
           copyBtn.style.color = '';
@@ -13265,7 +13269,7 @@ function renderExtractedCards(data) {
         pkEl.textContent = 'Father — বেছে নিন';
         const pickSel = document.createElement('select');
         pickSel.dataset.field = 'father_pick';
-        pickSel.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+        pickSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
         rebuildFatherPickOptions(pickSel, targetObj.father_name_bn);
         // Options go stale when a Son's name is typed — rebuild them
         // every time the dropdown is opened, so the list is fresh.
@@ -13306,7 +13310,7 @@ function renderExtractedCards(data) {
       if (f.key === 'disability_type_id') {
         const typeHint = document.createElement('div');
         typeHint.dataset.disabilityTypeHint = '1';
-        typeHint.style.cssText = 'font-size:11.5px; color:var(--danger); padding:0 0 2px 105px;';
+        typeHint.style.cssText = 'font-size:11px; color:var(--danger); padding:0 0 2px 105px;';
         typeHint.textContent = 'প্রতিবন্ধিতার ধরণ বাছুন';
         body.appendChild(typeHint);
         refreshDisabilityTypeAsk(body, targetObj);
@@ -13352,7 +13356,7 @@ function renderExtractedCards(data) {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex; gap:8px; font-size:12px;';
         const l = document.createElement('span');
-        l.style.cssText = 'flex:0 0 55%; color:var(--text-muted);';
+        l.style.cssText = 'flex:0 0 55%; color:var(--muted);';
         l.textContent = label;
         const v = document.createElement('span');
         v.style.cssText = 'font-weight:600; color:var(--text-main);';
@@ -13474,12 +13478,12 @@ function buildCopyRow(labelStr, controlEl, getCopyValueFn) {
   copyBtn.type = 'button';
   copyBtn.className = 'btn btn-xs';
   copyBtn.textContent = 'Copy';
-  copyBtn.style.padding = '8px 10px';
-  copyBtn.style.fontSize = '11.5px';
+  copyBtn.style.padding = '2px 7px';
+  copyBtn.style.fontSize = '10px';
   copyBtn.addEventListener('click', async () => {
     await copyTextSafe(String(getCopyValueFn() ?? ''));
     copyBtn.textContent = 'Copied';
-    copyBtn.style.color = 'var(--success)';
+    copyBtn.style.color = '#059669';
     setTimeout(() => {
       copyBtn.textContent = 'Copy';
       copyBtn.style.color = '';
@@ -13496,7 +13500,7 @@ function createDumpFieldControl(targetObj, key, vueOptions) {
 
   if (opts && opts.length) {
     const sel = document.createElement('select');
-    sel.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:600; border:1px solid var(--border-hover); background:var(--surface-muted); color:var(--text-main); border-radius:8px; cursor:pointer; width:100%;';
+    sel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border-hover); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
 
     const currentStr = String(val ?? '');
     let matched = false;
@@ -13537,7 +13541,7 @@ function createDumpFieldControl(targetObj, key, vueOptions) {
   const isObj = val !== null && typeof val === 'object';
   inp.value = isObj ? JSON.stringify(val) : (val ?? '');
   inp.placeholder = '—';
-  inp.style.cssText = 'padding:8px 10px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:8px; width:100%;';
+  inp.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
 
   inp.addEventListener('input', () => {
     if (typeof val === 'number' && inp.value.trim() !== '' && !isNaN(Number(inp.value))) {

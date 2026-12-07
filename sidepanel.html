@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <!-- CSP (v4.9.178): inline script/style are the panel's own;
+  <!-- CSP (v4.9.177): inline script/style are the panel's own;
        connect allows the configured https gateways + localhost dummy. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*; media-src 'self' blob: data:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Family Card Pro</title>
@@ -11,416 +11,499 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    /* Family Card Pro panel — v4.9.179 design system (Operate mode).
-       One accent (blue) on neutral surfaces. Filled accent is reserved
-       for the primary workflow (Extract / Auto-Fill, and the single
-       confirm action inside a dialog). Everything else is a neutral
-       secondary; Reset/Stop/Cancel are destructive outlines. Success,
-       danger and warning appear only as semantic text/soft tints.
-       Type scale 11.5 / 12 / 13.5 / 14 / 15, 4px spacing rhythm,
-       every touch target >= 44px, AA contrast in both themes. */
     :root {
-      color-scheme: light;
-      --bg: #f4f4f5;
+      --bg: #f8fafc;
       --surface: #ffffff;
-      --surface-muted: #f4f4f5;
-      --border: #e4e4e7;
-      --border-strong: #d4d4d8;
-      --border-hover: #d4d4d8;
-      --text-main: #18181b;
-      --text-sub: #3f3f46;
+      --surface-muted: #f1f5f9;
+      --border: #e2e8f0;
+      --border-hover: #cbd5e1;
+      --text-main: #09090b;
+      --text-sub: #52525b;
       --text-muted: #52525b;
-      --accent: #1d4ed8;
-      --accent-fill: #1d4ed8;
-      --accent-fill-hover: #1e40af;
+      --primary: #18181b;
+      --primary-hover: #27272a;
+      --accent: #2563eb;
       --accent-soft: #eff6ff;
-      --accent-strong: #1d4ed8;
-      --on-accent: #ffffff;
-      --success: #047857;
-      --success-soft: #ecfdf5;
-      --emerald: #047857;
+      --emerald: #059669;
       --emerald-soft: #ecfdf5;
-      --emerald-strong: #047857;
-      --danger: #b91c1c;
+      --danger: #dc2626;
       --danger-soft: #fef2f2;
-      --warning: #92400e;
-      --warning-soft: #fffbeb;
-      --ring: rgba(29, 78, 216, 0.35);
+      --ring: rgba(37, 99, 235, 0.18);
       --radius-lg: 12px;
       --radius-md: 8px;
-      --radius-sm: 8px;
-      --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px;
-      --shadow-lg: 0 16px 40px -12px rgba(9, 9, 11, 0.35);
-      --transition: 140ms ease;
-    }
-    html[data-theme="dark"] {
-      color-scheme: dark;
-      --bg: #09090b;
-      --surface: #18181b;
-      --surface-muted: #27272a;
-      --border: #3f3f46;
-      --border-strong: #52525b;
-      --border-hover: #52525b;
-      --text-main: #fafafa;
-      --text-sub: #e4e4e7;
-      --text-muted: #a1a1aa;
-      --accent: #93c5fd;
-      --accent-fill: #2563eb;
-      --accent-fill-hover: #1d4ed8;
-      --accent-soft: rgba(59, 130, 246, 0.16);
-      --accent-strong: #93c5fd;
-      --success: #34d399;
-      --success-soft: rgba(52, 211, 153, 0.12);
-      --emerald: #34d399;
-      --emerald-soft: rgba(52, 211, 153, 0.12);
-      --emerald-strong: #34d399;
-      --danger: #f87171;
-      --danger-soft: rgba(248, 113, 113, 0.12);
-      --warning: #fbbf24;
-      --warning-soft: rgba(251, 191, 36, 0.12);
-      --ring: rgba(147, 197, 253, 0.45);
-      --shadow-lg: 0 16px 40px -12px rgba(0, 0, 0, 0.7);
+      --radius-sm: 6px;
+      --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.04);
+      --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.07), 0 1px 2px -1px rgba(0, 0, 0, 0.06);
+      --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.08);
+      --transition: 160ms cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     * { box-sizing: border-box; }
-    html { height: 100%; overscroll-behavior-y: none; }
+
+    html {
+      height: 100%;
+      overscroll-behavior-y: none;
+    }
+
     body {
       margin: 0;
-      font-family: "Hind Siliguri", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: Inter, "Hind Siliguri", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text-main);
-      font-size: 13.5px;
-      line-height: 1.55;
+      font-size: 13px;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+      
       display: flex;
       flex-direction: column;
       height: 100vh;
       width: 100vw;
       overflow: hidden;
     }
-    ::selection { background: var(--accent-soft); color: var(--text-main); }
 
-    /* ---- Header: brand row, then one toggle row. Nothing wraps ragged. ---- */
     .navbar {
       flex-shrink: 0;
       display: flex;
-      flex-direction: column;
-      gap: var(--space-3);
-      padding: var(--space-3) var(--space-4);
-      background: var(--surface);
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: rgba(255, 255, 255, 0.98);
       border-bottom: 1px solid var(--border);
       z-index: 40;
     }
-    .nav-main { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .brand-logo { width: 32px; height: 32px; flex: none; border-radius: 8px; background: #18181b; color: #ffffff; display: grid; place-items: center; font-weight: 700; font-size: 13px; letter-spacing: -0.02em; }
-    html[data-theme="dark"] .brand-logo { background: #fafafa; color: #09090b; }
-    .brand-text h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.3; }
-    .brand-text span { display: block; font-size: 11.5px; color: var(--text-muted); }
-    .nav-right { display: flex; align-items: center; gap: var(--space-2); flex: none; }
-    .conn-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); white-space: nowrap; }
-    .conn-dot { width: 7px; height: 7px; flex: none; border-radius: 999px; background: var(--text-muted); }
-    .conn-pill.online { background: var(--success-soft); color: var(--success); }
-    .conn-pill.online .conn-dot { background: var(--success); }
-    .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-sub); display: grid; place-items: center; cursor: pointer; transition: background-color var(--transition), color var(--transition), border-color var(--transition); }
+
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-logo { width: 28px; height: 28px; border-radius: 7px; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; letter-spacing: -0.03em; }
+    .brand-text h1 { margin: 0; font-size: 13.5px; font-weight: 650; letter-spacing: -0.02em; }
+    .brand-text span { display: block; font-size: 11px; color: var(--text-muted); }
+    .nav-right { display: flex; align-items: center; gap: 8px; }
+    
+    .conn-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); color: var(--text-sub); }
+    .conn-dot { width: 6px; height: 6px; border-radius: 999px; background: #94a3b8; }
+    .conn-pill.online { border-color: #a7f3d0; background: var(--emerald-soft); color: var(--emerald); }
+    .conn-pill.online .conn-dot { background: var(--emerald); box-shadow: 0 0 6px var(--emerald); }
+
+    .icon-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--text-sub); display: grid; place-items: center; cursor: pointer; transition: all var(--transition); }
     .icon-btn:hover { background: var(--surface-muted); color: var(--text-main); }
-    #closeSheetBtn:hover { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
-    #themeToggleBtn .icon-sun { display: none; }
-    html[data-theme="dark"] #themeToggleBtn .icon-sun { display: block; }
-    html[data-theme="dark"] #themeToggleBtn .icon-moon { display: none; }
-    /* Unequal columns sized to the labels (status / Update /
-       Banglish / NID-BRN যাচাই) so every label stays on one line at
-       phone and tablet-drawer widths; equal columns wrapped the
-       longest label. সব যাচাই takes a full-width second row. */
-    .nav-toggles { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1.28fr); gap: 6px; }
-    .nav-toggles > * { min-width: 0; }
-    .nav-toggles .btn { padding: 6px 4px; font-size: 11.5px; line-height: 1.35; white-space: nowrap; }
-    /* Update's transient Checking.../Up to Date label may wrap
-       briefly instead of spilling over its neighbours. */
-    #updateCheckBtn { white-space: normal; }
-    .nav-toggles .conn-pill { justify-content: center; min-height: 44px; border-radius: var(--radius-md); padding: 4px 6px; gap: 5px; }
-    #universalCheckBtn { grid-column: 1 / -1; }
 
-    /* ---- Buttons: primary / secondary / destructive, nothing else ---- */
-    button { min-height: 44px; min-width: 44px; font: inherit; }
-    .btn {
-      min-height: 44px;
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 10px 14px; border-radius: var(--radius-md);
-      font-size: 13px; font-weight: 600; line-height: 1.35;
-      border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-main);
-      cursor: pointer;
-      transition: background-color var(--transition), color var(--transition), border-color var(--transition);
-    }
-    .btn:hover:not(:disabled) { background: var(--surface-muted); }
-    .btn:active:not(:disabled) { transform: scale(0.99); }
-    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
-    .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
-    .btn-xs { padding: 8px 10px; font-size: 12px; }
-    .btn-xs svg { width: 13px; height: 13px; }
-    /* Primary: the only filled buttons in the panel. */
-    .btn-primary, .btn-accent { background: var(--accent-fill); color: var(--on-accent); border-color: var(--accent-fill); font-weight: 700; }
-    .btn-primary:hover:not(:disabled), .btn-accent:hover:not(:disabled) { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); }
-    .btn-primary:disabled, .btn-accent:disabled { background: var(--surface-muted); color: var(--text-muted); border-color: var(--border); opacity: 1; }
-    /* Legacy names now mean secondary, so no caller can reintroduce a
-       competing fill: Upload/Camera/Pull/New/Import/Export/Copy. */
-    .btn-dark, .btn-emerald { background: var(--surface); color: var(--text-main); border-color: var(--border-strong); }
-    .btn-dark:hover:not(:disabled), .btn-emerald:hover:not(:disabled) { background: var(--surface-muted); }
-    /* Destructive: outline only, never a red fill competing with primary. */
-    .btn-danger, .btn-destructive { background: var(--surface); color: var(--danger); border-color: var(--danger); }
-    .btn-danger:hover:not(:disabled), .btn-destructive:hover:not(:disabled) { background: var(--danger-soft); }
-    /* Toggle ON state: accent tint, not a fill. */
-    .btn.is-on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-    /* Dialog-context buttons (crop/camera sit on a dark stage). */
-    .btn-modal { background: #27272a; color: #fafafa; border-color: #3f3f46; }
-    .btn-modal:hover:not(:disabled) { background: #3f3f46; }
-    .btn-modal-danger { background: transparent; color: #f87171; border-color: #f87171; }
-    .btn-modal-danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.14); }
-
-    button:focus-visible, a:focus-visible, summary:focus-visible,
-    input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
-      outline: 2px solid var(--accent); outline-offset: 2px;
-    }
-
-    /* ---- Layout ---- */
     .container {
-      flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
-      padding: var(--space-4) var(--space-4) 136px;
-      max-width: 640px; margin: 0 auto; width: 100%;
-      display: flex; flex-direction: column; gap: var(--space-4);
-      scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 14px 14px 90px 14px;
+      max-width: 640px;
+      margin: 0 auto;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
-    .container::-webkit-scrollbar { width: 6px; }
-    .container::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
-    .container::-webkit-scrollbar-track { background: transparent; }
-    .bottom-dock {
-      position: absolute; bottom: 0; left: 0; right: 0; z-index: 40;
-      background: var(--surface); border-top: 1px solid var(--border);
-      padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
-      display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
-    }
-    .bottom-dock .btn { min-height: 48px; font-size: 14px; border-radius: 10px; }
-    .credit-line { grid-column: 1 / -1; text-align: center; font-size: 11.5px; color: var(--text-muted); }
-    .credit-line a { color: var(--accent); font-weight: 650; text-decoration: none; }
-    .credit-line a:hover { text-decoration: underline; text-underline-offset: 2px; }
 
-    /* ---- Cards: one flat level, no card-in-card ---- */
-    .card, .settings-drawer { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4); }
-    .settings-drawer { display: none; }
+    .bottom-dock {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-top: 1px solid var(--border);
+      padding: 10px 14px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .credit-line { grid-column: 1 / -1; text-align: center; font-size: 11px; color: var(--text-muted); padding-top: 2px; }
+    .credit-line a { color: var(--accent); font-weight: 650; text-decoration: none; }
+    .credit-line a:hover { text-decoration: underline; }
+    .credit-line .heart-beat { display: inline-block; transform-origin: center; animation: fc-heartbeat 1.5s ease-in-out infinite; }
+    @keyframes fc-heartbeat {
+      0% { transform: scale(1); }
+      14% { transform: scale(1.35); }
+      28% { transform: scale(1); }
+      42% { transform: scale(1.25); }
+      70%, 100% { transform: scale(1); }
+    }
+
+    .settings-drawer { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px; box-shadow: var(--shadow-sm); }
     .settings-drawer.open { display: block; }
-    .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
-    .card-title-group { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-    .card-title-group > svg { width: 15px; height: 15px; color: var(--text-muted); flex-shrink: 0; }
-    .step-badge { width: 24px; height: 24px; flex: none; border-radius: 6px; background: var(--surface-muted); border: 1px solid var(--border); color: var(--text-sub); font-size: 12px; font-weight: 700; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
-    .card-title { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.4; }
-    .badge { font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface-muted); color: var(--text-sub); border: 1px solid var(--border); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .card-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; flex: 1 1 100%; }
-    .card-actions .btn { flex: 1 1 96px; white-space: nowrap; }
+    .form-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+    .settings-divider { border-top: 1px dashed var(--border); margin: 4px 0 2px; padding-top: 8px; font-size: 11.5px; font-weight: 700; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+    .field-label { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: var(--text-sub); margin-bottom: 4px; }
+    .input-group { display: flex; gap: 6px; }
+    input[type="text"], input[type="number"], input[type="password"], select { width: 100%; min-height: 40px; padding: 7px 10px; font: inherit; font-size: 12.5px; color: var(--text-main); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); transition: border-color var(--transition), box-shadow var(--transition); }
+    input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+    .field-warning { border-color: var(--danger) !important; background: var(--danger-soft) !important; }
+
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px; box-shadow: var(--shadow-xs); transition: border-color var(--transition); }
+    .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 6px; flex-wrap: wrap; }
+    /* (v4.9.83) The Form Photos card collapses to its header when it
+       holds no photos: the header stays, the rows and grid hide, and
+       the chevron shows which way it goes. Tapping the header toggles. */
     #pulledCard .card-head { cursor: pointer; }
     #pulledCard.collapsed .card-head { margin-bottom: 0; }
     #pulledCard.collapsed #formPhotoSlots { display: none; }
     .pulled-chevron { font-size: 15px; line-height: 1; color: var(--text-sub); }
+    .card-title-group { display: flex; align-items: center; gap: 8px; }
+    .step-badge { width: 20px; height: 20px; border-radius: 5px; background: var(--surface-muted); border: 1px solid var(--border); color: var(--text-main); font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+    .card-title { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: -0.01em; }
+    .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--surface-muted); color: var(--text-sub); border: 1px solid var(--border); }
 
-    /* Upload row sits directly in the card — no dashed box inside a box.
-       Drag-over is the only state that draws the zone. */
-    .upload-Zone { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); border-radius: var(--radius-md); }
-    .upload-Zone .btn { min-height: 48px; }
-    .upload-Zone.drag-over { outline: 2px dashed var(--accent); outline-offset: 6px; background: var(--accent-soft); }
+    .upload-Zone { border: 2px dashed var(--border-hover); background: #fcfcfd; border-radius: var(--radius-md); padding: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; transition: all var(--transition); }
+    .upload-Zone.drag-over { background: #e0e7ff; border-color: var(--accent); }
+    .btn { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px; border-radius: var(--radius-sm); font: inherit; font-size: 12.5px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); color: var(--text-main); cursor: pointer; transition: all var(--transition); box-shadow: var(--shadow-xs); }
+    .btn:hover:not(:disabled) { background: var(--surface-muted); border-color: var(--border-hover); }
+    .btn:active:not(:disabled) { transform: scale(0.99); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-    .thumb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-3); }
+    .btn-dark { background: var(--primary); color: #ffffff; border-color: var(--primary); }
+    .btn-dark:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .btn-accent { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+    .btn-accent:hover:not(:disabled) { background: #1d4ed8; }
+    .btn-emerald { background: var(--emerald); color: #ffffff; border-color: var(--emerald); }
+    .btn-emerald:hover:not(:disabled) { background: #047857; }
+    .btn-danger { background: var(--danger); color: #ffffff; border-color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { background: #b91c1c; }
+    .btn-xs { padding: 4px 8px; font-size: 11px; min-height: 40px; }
+
+    .thumb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
     .thumb-grid:empty { display: none; }
     .thumb-item { position: relative; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); padding: 6px; display: flex; flex-direction: column; gap: 5px; }
-    .thumb-item.has-data { border-color: var(--success); background: var(--success-soft); }
+    .thumb-item.has-data { border-color: #a7f3d0; background: #f0fdf4; }
     .thumb-item img { width: 100%; height: 76px; object-fit: contain; border-radius: 4px; background: #000000; border: 1px solid var(--border); }
-    .thumb-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 11.5px; color: var(--text-muted); }
-    .thumb-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-    .thumb-moves { display: flex; gap: 4px; }
-    .thumb-moves button { border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-main); border-radius: 6px; padding: 4px; font-size: 12px; cursor: pointer; min-width: 44px; min-height: 44px; }
-    .thumb-remove, .thumb-crop { position: absolute; top: 6px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 6px; border: none; background: rgba(9, 9, 11, 0.8); color: #ffffff; font-size: 13px; padding: 0; cursor: pointer; }
-    .thumb-remove { right: 6px; }
-    .thumb-remove:hover { background: #b91c1c; }
-    .thumb-crop { right: 54px; font-size: 11.5px; }
-    .thumb-crop:hover { background: #1d4ed8; }
+    .thumb-bar { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text-muted); }
+    .thumb-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 85px; font-weight: 500; }
+    .thumb-moves { display: flex; gap: 2px; }
+    .thumb-moves button { border: 1px solid var(--border); background: var(--surface); border-radius: 4px; padding: 1px 5px; font-size: 10px; cursor: pointer; min-width: 40px; min-height: 40px; }
+    .thumb-remove { position: absolute; top: 6px; right: 6px; width: 40px; height: 40px; min-width: 40px; min-height: 40px; border-radius: 4px; border: none; background: rgba(9, 9, 11, 0.75); color: #fff; font-size: 13px; line-height: 22px; padding: 0; cursor: pointer; }
+    .thumb-remove:hover { background: var(--danger); }
+    .thumb-crop { position: absolute; top: 6px; right: 50px; width: 40px; height: 40px; min-width: 40px; min-height: 40px; border-radius: 4px; border: none; background: rgba(9, 9, 11, 0.75); color: #fff; font-size: 11px; cursor: pointer; padding: 0; }
+    .thumb-crop:hover { background: var(--accent); }
 
-    /* ---- Status ---- */
-    .status-banner { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 10px var(--space-3); border-radius: var(--radius-md); font-size: 12.5px; font-weight: 500; line-height: 1.45; background: var(--surface); border: 1px solid var(--border); color: var(--text-sub); }
-    .status-banner.ok { background: var(--success-soft); color: var(--success); }
-    .status-banner.err { background: var(--danger-soft); color: var(--danger); }
-    .status-banner .status-icon { width: 15px; height: 15px; flex-shrink: 0; }
-    .status-banner.loading .status-icon { display: none; }
-    .halnagad-note { padding: 10px var(--space-3); border-radius: var(--radius-md); font-size: 12.5px; font-weight: 500; line-height: 1.5; background: var(--accent-soft); border: 1px solid var(--border); color: var(--text-main); }
-    .spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite; display: none; }
+    .status-banner { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--radius-md); font-size: 12px; font-weight: 500; background: var(--surface); border: 1px solid var(--border); color: var(--text-sub); }
+    .status-banner.ok { background: var(--emerald-soft); border-color: #a7f3d0; color: var(--emerald); }
+    .status-banner.err { background: var(--danger-soft); border-color: #fecaca; color: var(--danger); }
+    .halnagad-note { padding: 8px 12px; border-radius: var(--radius-md); font-size: 12px; font-weight: 500; background: var(--accent-soft); border: 1px solid #c7d2fe; color: var(--accent); margin-top: 6px; }
+    .spinner { width: 13px; height: 13px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite; display: none; }
     .status-banner.loading .spinner { display: inline-block; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* ---- Records / results ---- */
-    .results-wrap { display: none; flex-direction: column; gap: var(--space-3); }
+    .results-wrap { display: none; flex-direction: column; gap: 10px; }
     .results-wrap.visible { display: flex; }
-    .results-head { display: flex; flex-direction: column; gap: var(--space-2); }
-    .results-title { font-size: 13px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; }
-    .results-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
-    .results-actions .btn { flex: 1 1 96px; white-space: nowrap; }
-    .record-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
-    .record-head { display: flex; justify-content: space-between; align-items: center; padding: 10px var(--space-3); border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 650; gap: 6px; flex-wrap: wrap; }
-    .record-tag { font-size: 11.5px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: var(--surface-muted); border: 1px solid var(--border); color: var(--text-sub); }
-    .record-tag.child-badge { background: var(--accent-soft); border-color: var(--border); color: var(--accent); }
+    .record-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-xs); }
+    .record-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: var(--surface-muted); border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 650; gap: 6px; flex-wrap: wrap; }
+    .record-tag { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); color: var(--text-sub); }
+    .record-tag.child-badge { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
     .record-rows { display: flex; flex-direction: column; }
-    .record-row { display: grid; grid-template-columns: 112px 1fr; align-items: center; border-bottom: 1px solid var(--border); padding: 6px var(--space-3); gap: var(--space-2); line-height: 1.5; }
+    .record-row { display: grid; grid-template-columns: 110px 1fr; align-items: center; border-bottom: 1px solid #f1f5f9; padding: 5px 10px; gap: 8px; }
     .record-row:last-child { border-bottom: none; }
-    .row-key { font-size: 11.5px; font-weight: 500; color: var(--text-muted); }
-    .summary-pills { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 var(--space-4); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
-    .summary-pill { padding: 6px 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-    .summary-pill-label { font-size: 11.5px; color: var(--text-muted); font-weight: 600; }
-    .summary-pill-val { font-size: 14px; font-weight: 700; color: var(--text-main); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    pre { background: #09090b; color: #e4e4e7; padding: var(--space-3); border-radius: var(--radius-md); font-size: 11.5px; overflow-x: auto; margin: var(--space-2) 0 0; scrollbar-width: thin; scrollbar-color: #52525b transparent; }
+    .row-key { font-size: 11px; font-weight: 500; color: var(--text-muted); }
+
+    .summary-pills { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 10px; background: #f8fafc; border-bottom: 1px solid var(--border); }
+    .summary-pill { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; display: flex; align-items: center; justify-content: space-between; }
+    .summary-pill-label { font-size: 11px; color: var(--text-sub); font-weight: 600; }
+    .summary-pill-val { font-size: 13px; font-weight: 700; color: var(--accent); }
+
+    pre { background: #09090b; color: #e4e4e7; padding: 12px; border-radius: var(--radius-md); font-size: 11.5px; overflow-x: auto; margin: 8px 0 0; }
+
+    .modal { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(9, 9, 11, 0.92); flex-direction: column; padding: 12px; }
+    .modal.open { display: flex; }
+    .crop-container { flex: 1; width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; }
+    #cropCanvas { max-width: 100%; max-height: 100%; cursor: grab; touch-action: none; }
+    #cropCanvas:active { cursor: grabbing; }
+
+    /* ---- Dark theme (toggle in the header, saved for next time) ---- */
+    html[data-theme="dark"] { color-scheme: dark; }
+    html[data-theme="dark"] {
+      --bg: #09090b;
+      --surface: #18181b;
+      --surface-muted: #27272a;
+      --border: #3f3f46;
+      --border-hover: #52525b;
+      --text-main: #fafafa;
+      --text-sub: #d4d4d8;
+      --text-muted: #a1a1aa;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --ring: rgba(59, 130, 246, 0.28);
+      --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
+      --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.35), 0 1px 2px -1px rgba(0, 0, 0, 0.3);
+      --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+    }
+    html[data-theme="dark"] .navbar { background: rgba(24, 24, 27, 0.98); }
+    html[data-theme="dark"] .brand-logo { background: #fafafa; color: #09090b; }
+    html[data-theme="dark"] .bottom-dock { background: rgba(24, 24, 27, 0.95); }
+    html[data-theme="dark"] .btn-dark { background: #fafafa; color: #09090b; border-color: #fafafa; }
+    html[data-theme="dark"] .btn-dark:hover:not(:disabled) { background: #e4e4e7; border-color: #e4e4e7; }
+    html[data-theme="dark"] .upload-Zone { background: #131316; }
+    html[data-theme="dark"] .upload-Zone.drag-over { background: rgba(59, 130, 246, 0.16); }
+    html[data-theme="dark"] .thumb-item.has-data { border-color: rgba(52, 211, 153, 0.5); background: rgba(5, 150, 105, 0.14); }
+    html[data-theme="dark"] .record-tag.child-badge { background: rgba(59, 130, 246, 0.16); border-color: rgba(59, 130, 246, 0.45); color: #93c5fd; }
+    html[data-theme="dark"] .summary-pills { background: #131316; }
+    html[data-theme="dark"] #customSettingsGroup { background: var(--surface-muted) !important; }
+    html[data-theme="dark"] ::selection { background: rgba(59, 130, 246, 0.35); }
+    #themeToggleBtn .icon-sun { display: none; }
+    html[data-theme="dark"] #themeToggleBtn .icon-sun { display: block; }
+    html[data-theme="dark"] #themeToggleBtn .icon-moon { display: none; }
+
+    /* ---- Polish: entrance, focus, scrollbars ---- */
+    @keyframes fc-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    .container > * { animation: fc-rise 0.3s ease both; }
+    .container > *:nth-child(2) { animation-delay: 0.04s; }
+    .container > *:nth-child(3) { animation-delay: 0.08s; }
+    .container > *:nth-child(4) { animation-delay: 0.12s; }
+    .container > *:nth-child(5) { animation-delay: 0.16s; }
+    .card:hover { border-color: var(--border-hover); }
+    .status-banner, .conn-pill { transition: all var(--transition); }
+    button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    ::selection { background: rgba(37, 99, 235, 0.2); }
+    .container { scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
+    .container::-webkit-scrollbar { width: 6px; }
+    .container::-webkit-scrollbar-thumb { background: var(--border-hover); border-radius: 999px; }
+    .container::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---- Mobile: larger touch targets ---- */
+    @media (max-width: 480px) {
+      body { font-size: 13.5px; }
+      .navbar { padding: 12px 14px; }
+      input[type="text"], input[type="number"], input[type="password"], select { padding: 9px 12px; font-size: 14px; }
+      .upload-Zone { padding: 14px; gap: 10px; }
+      .thumb-item img { height: 90px; }
+      .record-row { grid-template-columns: 96px 1fr; }
+      .credit-line { font-size: 11.5px; }
+      .container { padding: 12px 12px 90px 12px; }
+    }
+
+    /* Respect reduced-motion settings: no heartbeat, no entrance animation. */
+    @media (prefers-reduced-motion: reduce) {
+      .credit-line .heart-beat, .container > * { animation: none; }
+    }
+
+    /* ---- CSS upgrade round 2: theme fade, lively feedback, gradients, modal + type polish ---- */
+    body, .navbar, .card, .bottom-dock, .btn, .icon-btn,
+    input[type="text"], input[type="number"], input[type="password"], select,
+    .status-banner, .record-card, .record-head, .settings-drawer,
+    .upload-Zone, .thumb-item, .conn-pill, .badge, .summary-pill, .record-tag {
+      transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease, transform 0.15s ease;
+    }
+
+    /* Lively feedback */
+    .btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+    .btn:active:not(:disabled) { transform: translateY(0) scale(0.99); }
+    .upload-Zone:hover:not(.drag-over) { border-color: var(--accent); background: var(--accent-soft); }
+    .thumb-item:hover { border-color: var(--border-hover); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+    .record-card:hover { border-color: var(--border-hover); box-shadow: var(--shadow-sm); }
+    @keyframes fc-pulse { 0% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.45); } 70% { box-shadow: 0 0 0 6px rgba(5, 150, 105, 0); } 100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0); } }
+    .conn-pill.online .conn-dot { animation: fc-pulse 2s ease-out infinite; }
+
+    /* Gradient accents */
+    body { background: linear-gradient(180deg, #ffffff 0%, var(--bg) 180px); }
+    html[data-theme="dark"] body { background: linear-gradient(180deg, #18181b 0%, var(--bg) 180px); }
+    .brand-logo { background: linear-gradient(135deg, #27272a 0%, #09090b 100%); box-shadow: var(--shadow-sm); }
+    html[data-theme="dark"] .brand-logo { background: linear-gradient(135deg, #fafafa 0%, #d4d4d8 100%); }
+    .btn-accent { background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%); }
+    .btn-accent:hover:not(:disabled) { background: linear-gradient(180deg, #1d4ed8 0%, #1e40af 100%); }
+
+    /* Crop modal polish */
+    .modal { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+    .crop-container { box-shadow: var(--shadow-lg); }
+    #zoomRange { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px; background: #334155; outline: none; }
+    #zoomRange::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; border: 2px solid var(--accent); box-shadow: var(--shadow-sm); cursor: pointer; }
+    #zoomRange::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: #ffffff; border: 2px solid var(--accent); box-shadow: var(--shadow-sm); cursor: pointer; }
+    #zoomRange::-moz-range-track { height: 6px; border-radius: 999px; background: #334155; }
+
+    /* Typography details */
+    .badge, .conn-pill, .record-tag, .summary-pill-val, .step-badge { font-variant-numeric: tabular-nums; }
+    input[type="text"], input[type="number"], input[type="password"], select { caret-color: var(--accent); }
+    .field-label, .record-row { line-height: 1.6; }
+    pre { scrollbar-width: thin; scrollbar-color: #52525b transparent; }
     pre::-webkit-scrollbar { height: 6px; width: 6px; }
     pre::-webkit-scrollbar-thumb { background: #52525b; border-radius: 999px; }
     pre::-webkit-scrollbar-track { background: transparent; }
-    summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 
-    /* ---- Forms ---- */
-    .form-grid { display: grid; grid-template-columns: 1fr; gap: var(--space-3); }
-    .settings-divider { border-top: 1px solid var(--border); margin-top: var(--space-1); padding-top: var(--space-3); font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center; }
-    #customSettingsGroup { padding: var(--space-3) 0 0; border-top: 1px solid var(--border); }
-    .field-label { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); font-size: 12px; font-weight: 600; color: var(--text-sub); margin-bottom: 6px; line-height: 1.5; }
-    .field-label > span:first-child { display: inline-flex; align-items: center; }
-    .field-label a { color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-    .field-label a svg { width: 11px; height: 11px; margin-right: 3px; }
-    .input-group { display: flex; gap: 6px; }
-    .input-group input { flex: 1; min-width: 0; }
-    input[type="text"], input[type="number"], input[type="password"], select {
-      width: 100%; min-height: 44px; padding: 10px 12px; font: inherit; font-size: 13.5px;
-      color: var(--text-main); background: var(--surface);
-      border: 1px solid var(--border-strong); border-radius: var(--radius-md);
-      caret-color: var(--accent);
-      transition: border-color var(--transition), box-shadow var(--transition);
+    @media (prefers-reduced-motion: reduce) {
+      .conn-pill.online .conn-dot { animation: none; }
     }
-    input[type="number"] { font-variant-numeric: tabular-nums; }
-    input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
-    .field-warning { border-color: var(--danger) !important; background: var(--danger-soft) !important; }
-    input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; accent-color: var(--accent-fill); flex-shrink: 0; }
-    input[type="range"] { min-height: 44px; accent-color: var(--accent-fill); }
-    .lbl-ic { width: 14px; height: 14px; vertical-align: -2px; margin-right: 5px; flex-shrink: 0; color: var(--text-muted); }
 
-    /* CSS ::before icons survive JS textContent rewrites. */
-    .btn-ic::before { content: ""; flex-shrink: 0; width: 13px; height: 13px; background-repeat: no-repeat; background-position: center; background-size: contain; }
-    .ic-refresh::before, .ic-refresh-indigo::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='23 4 23 10 17 10'/%3E%3Cpolyline points='1 20 1 14 7 14'/%3E%3Cpath d='M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'/%3E%3C/svg%3E"); }
-    .ic-eye::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
-    .ic-copy::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='2' ry='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E"); }
-    html[data-theme="dark"] .ic-refresh::before, html[data-theme="dark"] .ic-refresh-indigo::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e4e4e7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='23 4 23 10 17 10'/%3E%3Cpolyline points='1 20 1 14 7 14'/%3E%3Cpath d='M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'/%3E%3C/svg%3E"); }
-    html[data-theme="dark"] .ic-eye::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e4e4e7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
-    html[data-theme="dark"] .ic-copy::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e4e4e7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='2' ry='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E"); }
+    /* ---- Small icons ---- */
+    .btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+    .btn-xs svg { width: 12px; height: 12px; }
+    .lbl-ic { width: 13px; height: 13px; vertical-align: -2px; margin-right: 5px; flex-shrink: 0; }
+    .card-title-group > svg { width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; }
+    .field-label > span:first-child { display: inline-flex; align-items: center; }
+    .field-label a svg { width: 11px; height: 11px; vertical-align: -1px; margin-right: 3px; }
+    .status-banner .status-icon { width: 14px; height: 14px; flex-shrink: 0; }
+    .status-banner.loading .status-icon { display: none; }
+    /* Icons for buttons whose text JS rewrites (an inline SVG would be wiped):
+       CSS ::before icons survive textContent changes. */
+    .btn-ic::before { content: ""; flex-shrink: 0; width: 12px; height: 12px; background-repeat: no-repeat; background-position: center; background-size: contain; }
+    .ic-refresh::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='23 4 23 10 17 10'/%3E%3Cpolyline points='1 20 1 14 7 14'/%3E%3Cpath d='M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'/%3E%3C/svg%3E"); }
+    .ic-refresh-indigo::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234f46e5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='23 4 23 10 17 10'/%3E%3Cpolyline points='1 20 1 14 7 14'/%3E%3Cpath d='M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'/%3E%3C/svg%3E"); }
+    .ic-eye::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+    .ic-copy::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='2' ry='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E"); }
+    html[data-theme="dark"] .ic-refresh::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='23 4 23 10 17 10'/%3E%3Cpolyline points='1 20 1 14 7 14'/%3E%3Cpath d='M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'/%3E%3C/svg%3E"); }
+    html[data-theme="dark"] .ic-eye::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+    html[data-theme="dark"] .ic-copy::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='2' ry='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E"); }
+    /* Crop modal title icon (JS rewrites the title text during the crop queue). */
     #cropModalTitle::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; background-repeat: no-repeat; background-position: center; background-size: contain; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.13 1L6 16a2 2 0 0 0 2 2h15'/%3E%3Cpath d='M1 6.13L16 6a2 2 0 0 1 2 2v15'/%3E%3C/svg%3E"); }
+  
+    /* ---- Day-mode richness (light theme only; dark theme untouched) ---- */
+    html:not([data-theme="dark"]) body {
+      background:
+        radial-gradient(420px 170px at 88% -50px, rgba(37, 99, 235, 0.16), rgba(37, 99, 235, 0) 70%),
+        linear-gradient(180deg, #dbeafe 0%, #eef2ff 130px, #f8fafc 330px, #f1f5f9 100%);
+    }
+    html:not([data-theme="dark"]) .card,
+    html:not([data-theme="dark"]) .record-card,
+    html:not([data-theme="dark"]) .settings-drawer {
+      background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+      border-color: #dbe4f0;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 10px 28px -14px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    html:not([data-theme="dark"]) .card:hover,
+    html:not([data-theme="dark"]) .record-card:hover {
+      border-color: #c3d2ee;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 14px 32px -14px rgba(37, 99, 235, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    html:not([data-theme="dark"]) .navbar {
+      background: linear-gradient(180deg, #ffffff 0%, #f7faff 100%) padding-box,
+        linear-gradient(90deg, #3b82f6 0%, #6366f1 50%, #10b981 100%) border-box;
+      border-bottom: 2px solid transparent;
+      box-shadow: 0 8px 24px -16px rgba(37, 99, 235, 0.4);
+    }
+    html:not([data-theme="dark"]) .bottom-dock {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(239, 246, 255, 0.96) 100%);
+      border-top-color: #dbe4f0;
+      box-shadow: 0 -10px 30px -12px rgba(37, 99, 235, 0.35);
+    }
+    html:not([data-theme="dark"]) .btn-accent {
+      box-shadow: 0 6px 16px -6px rgba(37, 99, 235, 0.55), var(--shadow-xs);
+    }
+    html:not([data-theme="dark"]) .btn-accent:hover:not(:disabled) {
+      box-shadow: 0 8px 20px -6px rgba(37, 99, 235, 0.6), var(--shadow-sm);
+    }
+    html:not([data-theme="dark"]) .btn-emerald {
+      background: linear-gradient(180deg, #047857 0%, #065f46 100%);
+      border-color: #059669;
+      box-shadow: 0 6px 16px -6px rgba(5, 150, 105, 0.55), var(--shadow-xs);
+    }
+    html:not([data-theme="dark"]) .btn-emerald:hover:not(:disabled) {
+      background: linear-gradient(180deg, #047857 0%, #065f46 100%);
+      box-shadow: 0 8px 20px -6px rgba(5, 150, 105, 0.6), var(--shadow-sm);
+    }
+  
+    /* Close button: red icon so it reads as dismiss, distinct from the neutral navbar icons. */
+    #closeSheetBtn { color: var(--danger); }
+    #closeSheetBtn:hover { background: var(--danger-soft); color: var(--danger); }
+  
+    /* Navbar safety: never push a button off-screen on narrow panels — wrap instead. */
+    .navbar { flex-wrap: wrap; row-gap: 8px; }
+    .nav-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 
-    /* ---- Dialogs: crop + camera ---- */
-    .modal { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(9, 9, 11, 0.94); flex-direction: column; padding: var(--space-3); }
-    .modal.open { display: flex; }
-    .crop-container { flex: 1; width: 100%; background: #000000; border-radius: var(--radius-md); overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; }
-    #cropCanvas { max-width: 100%; max-height: 100%; cursor: grab; touch-action: none; }
-    #cropCanvas:active { cursor: grabbing; }
-    #zoomRange { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px; background: #3f3f46; outline: none; }
-    #zoomRange::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 28px; height: 28px; border-radius: 50%; background: #ffffff; border: 2px solid #2563eb; cursor: pointer; }
-    #zoomRange::-moz-range-track { height: 6px; border-radius: 999px; background: #3f3f46; }
-    #zoomRange::-moz-range-thumb { width: 26px; height: 26px; border-radius: 50%; background: #ffffff; border: 2px solid #2563eb; cursor: pointer; }
+    /* Camera dialog: a centred popup card like the website's camera dialog,
+       not a full-screen takeover. */
     .modal.dialog-modal { align-items: center; justify-content: center; }
-    .dialog-card { width: min(860px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
-    .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-2); }
-    .dialog-head h3 { color: var(--text-main); margin: 0; font-size: 15px; font-weight: 700; }
-    .camera-stage { position: relative; margin: 0 var(--space-4); border-radius: 10px; overflow: hidden; background: #000000; aspect-ratio: 4 / 3; }
+    .dialog-card { width: min(860px, calc(100vw - 24px)); max-height: calc(100vh - 24px); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
+    .dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; }
+    .dialog-head h3 { color: var(--text-main); margin: 0; font-size: 15px; }
+    .camera-stage { position: relative; margin: 0 14px; border-radius: 10px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
     .camera-stage video { width: 100%; height: 100%; object-fit: cover; display: block; }
     .camera-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-    #cameraHint { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: rgba(9, 9, 11, 0.78); color: #ffffff; font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 999px; white-space: nowrap; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; }
-    #cameraHint.found { background: #047857; }
-    #cameraHint.warn { background: #92400e; }
-    #cameraZoomRow input[type="range"] { -webkit-appearance: none; appearance: none; height: 44px; background: transparent; cursor: pointer; }
-    #cameraZoomRow input[type="range"]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--border-strong); }
-    #cameraZoomRow input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-fill); border: 2px solid #ffffff; margin-top: -10px; }
-    #cameraZoomRow input[type="range"]::-moz-range-track { height: 8px; border-radius: 4px; background: var(--border-strong); }
-    #cameraZoomRow input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-fill); border: 2px solid #ffffff; }
-    #cameraZoomChips .camera-zoom-chip { min-height: 44px; padding: 8px 16px; font-size: 13px; font-weight: 700; border-radius: 999px; background: var(--surface); color: var(--text-main); border: 1px solid var(--border-strong); }
-    #cameraZoomChips .camera-zoom-chip.active { background: var(--accent-fill); color: var(--on-accent); border-color: var(--accent-fill); }
-    .dialog-actions { display: flex; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-4); flex-wrap: wrap; }
-    .dialog-actions .btn { flex: 1 1 120px; }
+    #cameraHint { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: rgba(0,0,0,.65); color: #fff; font-size: 12px; padding: 5px 10px; border-radius: 999px; white-space: nowrap; }
+    #cameraHint.found { background: rgba(22,163,74,.88); }
+    #cameraHint.warn { background: rgba(234,179,8,.88); }
+    /* Camera zoom slider: big and finger-friendly, so the zoom is easy to
+       adjust on a tablet — a large round thumb on a tall track. */
+    #cameraZoomRow input[type="range"] { -webkit-appearance: none; appearance: none; height: 28px; background: transparent; cursor: pointer; }
+    #cameraZoomRow input[type="range"]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: #cbd5e1; }
+    #cameraZoomRow input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 28px; height: 28px; border-radius: 50%; background: #2563eb; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3); margin-top: -10px; }
+    #cameraZoomRow input[type="range"]::-moz-range-track { height: 8px; border-radius: 4px; background: #cbd5e1; }
+    #cameraZoomRow input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: #2563eb; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+    /* Camera zoom preset chips: one tap jumps to 1× / 2× / 3× … */
+    #cameraZoomChips .camera-zoom-chip { padding: 6px 14px; font-size: 13px; font-weight: 700; border-radius: 999px; background: #475569; color: #fff; }
+    #cameraZoomChips .camera-zoom-chip.active { background: #2563eb; }
+    .dialog-actions { display: flex; gap: 8px; padding: 12px 14px 14px; }
 
-    /* ---- Responsive: tablet air, mobile structure ---- */
+    /* ---- v4.9.177 design polish (Impeccable, Operate mode) ----
+       Refinement only: same Step 1 People / Step 2 Household workflow,
+       Form Photos last, hidden sections stay hidden. Clearer hierarchy,
+       4px spacing rhythm, >=40px touch targets, stronger focus,
+       AA contrast on filled buttons, consistent light/dark tokens. */
+    :root {
+      --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px;
+      --text-muted: #475569;
+      --emerald-strong: #047857;
+      --accent-strong: #1d4ed8;
+    }
+    html[data-theme="dark"] { --text-muted: #cbd5e1; --emerald-strong: #059669; --accent-strong: #2563eb; }
+    body { font-size: 13.5px; line-height: 1.55; }
+    .navbar { padding: 10px var(--space-4); }
+    .brand-logo { width: 32px; height: 32px; border-radius: 8px; font-size: 14px; }
+    .brand-text h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .container { gap: 14px; padding: var(--space-4) var(--space-4) 118px; }
+    .card, .settings-drawer { padding: var(--space-4); border-radius: 14px; }
+    .card-head { margin-bottom: var(--space-3); }
+    .card-title { font-size: 14px; font-weight: 700; }
+    .step-badge { width: 24px; height: 24px; border-radius: 7px; background: var(--accent-soft); border-color: var(--border); color: var(--accent-strong); font-size: 12px; }
+    html[data-theme="dark"] .step-badge { color: #93c5fd; }
+    .field-label { font-size: 12px; margin-bottom: 6px; }
+    .record-head { padding: 10px var(--space-3); font-size: 13px; }
+    .record-row { padding: 7px var(--space-3); border-bottom-color: var(--border); }
+    .row-key { font-size: 11.5px; }
+    .status-banner { min-height: 42px; padding: 10px var(--space-3); font-size: 12.5px; line-height: 1.45; }
+    .summary-pills { background: var(--surface-muted); }
+    .bottom-dock { padding: 10px var(--space-4) calc(10px + env(safe-area-inset-bottom, 0px)); gap: 10px; }
+    .bottom-dock .btn { min-height: 46px; font-size: 13.5px; font-weight: 700; border-radius: 10px; }
+    /* Every tappable control reaches 40px, including JS-built small buttons. */
+    button { min-height: 40px; }
+    .btn-xs { font-size: 11.5px; padding: 6px 10px; }
+    input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; accent-color: var(--accent); flex-shrink: 0; }
+    input[type="range"] { min-height: 40px; }
+    summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; }
+    #cameraZoomChips .camera-zoom-chip { min-height: 40px; }
+    .dialog-actions { flex-wrap: wrap; }
+    .dialog-actions .btn { flex: 1 1 140px; }
+    /* Filled-button contrast: white text needs the darker emerald/accent. */
+    .btn-emerald { background: var(--emerald-strong); border-color: var(--emerald-strong); }
+    html:not([data-theme="dark"]) .btn-emerald { background: linear-gradient(180deg, #047857 0%, #065f46 100%); }
+    html[data-theme="dark"] .btn-accent { background: #2563eb; border-color: #2563eb; color: #fff; }
+    html[data-theme="dark"] .btn-emerald { background: #047857; border-color: #047857; color: #fff; }
+    html[data-theme="dark"] .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+    /* Visible keyboard/touch focus everywhere, both themes. */
+    button:focus-visible, a:focus-visible, summary:focus-visible,
+    input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+      outline: 3px solid var(--ring); outline-offset: 2px; border-color: var(--accent);
+    }
+    input:focus, select:focus { box-shadow: 0 0 0 3px var(--ring); }
+    /* Tablet: a little more air. Mobile: structural reflow, no squeeze. */
     @media (min-width: 700px) {
-      .container { max-width: 680px; padding: var(--space-5) var(--space-5) 140px; }
+      .container { max-width: 680px; padding: 18px 18px 122px; gap: 16px; }
       .thumb-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     @media (max-width: 480px) {
-      .navbar { padding: var(--space-3); }
-      .container { padding: var(--space-3) var(--space-3) 136px; gap: var(--space-3); }
+      .container { padding: 12px 12px 118px; gap: 12px; }
       .card, .settings-drawer { padding: 14px; }
-      .bottom-dock { padding-left: var(--space-3); padding-right: var(--space-3); }
-      .record-row { grid-template-columns: 96px 1fr; }
-      .thumb-item img { height: 90px; }
-      input[type="text"], input[type="number"], input[type="password"], select { font-size: 14px; }
+      .bottom-dock { padding-left: 12px; padding-right: 12px; }
     }
     @media (max-width: 380px) {
-      .record-row { grid-template-columns: 88px 1fr; }
-      .conn-pill { padding: 4px 8px; }
-    }
-    @media (max-width: 340px) {
+      .navbar { padding: 10px 12px; }
       .upload-Zone { grid-template-columns: 1fr; }
       .summary-pills { grid-template-columns: 1fr; }
+      .record-row { grid-template-columns: 88px 1fr; }
       .thumb-grid { grid-template-columns: 1fr; }
     }
-
-
-    /* Phone scale (Atik): keep the previous compact size on phones —
-       hierarchy/colour carry the design, not bigger UI. Keyed on
-       device-width, not panel width, so the 420px tablet drawer keeps
-       the comfortable 44px scale above while a phone stays compact. */
-    @media (max-device-width: 600px) {
-      body { font-size: 13px; line-height: 1.5; }
-      .navbar { padding: 10px 12px; gap: 8px; }
-      .brand-logo { width: 28px; height: 28px; font-size: 12px; }
-      .brand-text h1 { font-size: 14px; }
-      .nav-toggles { gap: 4px; }
-      .nav-toggles .btn { font-size: 11.5px; padding: 5px 2px; }
-      .nav-toggles .conn-pill { min-height: 40px; padding: 4px 4px; }
-      button { min-height: 40px !important; min-width: 40px; }
-      .btn { min-height: 40px; padding: 7px 10px; font-size: 12.5px; }
-      .btn-xs { padding: 6px 8px; font-size: 11.5px; }
-      .icon-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
-      .container { padding: 10px 10px 118px; gap: 10px; }
-      .card, .settings-drawer { padding: 12px; }
-      .card-head { margin-bottom: 10px; }
-      .card-title { font-size: 13.5px; }
-      .card-actions, .results-actions { gap: 6px; }
-      .upload-Zone { gap: 6px; }
-      .upload-Zone .btn { min-height: 40px !important; }
-      .status-banner { min-height: 40px; padding: 8px 10px; font-size: 12px; }
-      .halnagad-note { padding: 8px 10px; font-size: 12px; }
-      .record-head { padding: 8px 10px; font-size: 12.5px; }
-      .record-row { padding: 5px 10px; }
-      .summary-pill-val { font-size: 13px; }
-      input[type="text"], input[type="number"], input[type="password"], select { min-height: 40px; padding: 8px 10px; font-size: 13px; }
-      input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
-      input[type="range"] { min-height: 40px; }
-      summary { min-height: 40px; }
-      .thumb-moves button, .thumb-remove, .thumb-crop { min-width: 40px; min-height: 40px; width: 40px; height: 40px; }
-      .thumb-crop { right: 50px; }
-      .bottom-dock { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); gap: 8px; }
-      .bottom-dock .btn { min-height: 44px !important; font-size: 13px; }
-      .dialog-actions .btn { flex-basis: 104px; }
-    }
-
-    /* Very narrow panels: the state row splits into two columns so
-       no label wraps or clips; scale unchanged, only the row splits. */
-    @media (max-width: 380px) {
-      .nav-toggles { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.25fr); }
-    }
-
-    /* Reduced motion: no decorative motion at all; the loading spinner
-       only slows, since it is the progress signal itself. */
+    /* Reduced motion: kill entrance, heartbeat, pulse and hover lifts. */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important; scroll-behavior: auto !important;
       }
-      .spinner { animation-duration: 1.6s !important; animation-iteration-count: infinite !important; }
-      .btn:active:not(:disabled) { transform: none; }
+      .btn:hover:not(:disabled), .thumb-item:hover { transform: none; }
     }
   </style>
   <script>
@@ -435,15 +518,22 @@
 <body>
 
   <nav class="navbar">
-    <div class="nav-main">
     <div class="brand">
       <div class="brand-logo">FC</div>
       <div class="brand-text">
         <h1>Family Card Pro</h1>
       </div>
     </div>
-      <div class="nav-right">
-      <button type="button" class="icon-btn" id="themeToggleBtn" title="Toggle dark mode" aria-label="Toggle dark mode" aria-pressed="false">
+    <div class="nav-right">
+      <button type="button" class="btn btn-xs btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates" style="font-size:11.5px; padding:6px 10px; background:#eef2ff; color:#4f46e5; border-color:#c7d2fe;">Update</button>
+      <button type="button" class="btn btn-xs" id="banglishToggleBtn" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing" style="font-size:11.5px; padding:6px 10px;">Banglish: On</button>
+      <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first" style="font-size:11.5px; padding:6px 10px;">NID/BRN যাচাই: Off</button>
+      <button type="button" class="btn btn-xs" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="font-size:11.5px; padding:6px 10px; display:none;">সব যাচাই</button>
+      <div class="conn-pill" id="connStatus">
+        <span class="conn-dot"></span>
+        <span id="connText">Checking...</span>
+      </div>
+      <button type="button" class="icon-btn" id="themeToggleBtn" title="Toggle dark mode" aria-label="Toggle dark mode">
         <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
         <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
       </button>
@@ -453,17 +543,6 @@
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
       </button>
-      </div>
-    </div>
-    <div class="nav-toggles">
-      <div class="conn-pill" id="connStatus">
-        <span class="conn-dot"></span>
-        <span id="connText">Checking...</span>
-      </div>
-      <button type="button" class="btn btn-xs btn-ic ic-refresh" id="updateCheckBtn" title="Check for script updates">Update</button>
-      <button type="button" class="btn btn-xs" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing">Banglish: On</button>
-      <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first">NID/BRN যাচাই: Off</button>
-      <button type="button" class="btn btn-xs" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="display:none;">সব যাচাই</button>
     </div>
   </nav>
 
@@ -491,7 +570,7 @@
           </div>
         </div>
         
-        <div id="customSettingsGroup" style="display: none;">
+        <div id="customSettingsGroup" style="display: none; padding: 10px; background: #f1f5f9; border-radius: 6px; margin-bottom: 8px;">
           <div class="field-label"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>Base URL</span></div>
           <input id="customBaseUrl" aria-label="Custom gateway base URL" type="text" value="" placeholder="https://your-gateway.example" style="margin-bottom: 6px;">
           
@@ -499,7 +578,7 @@
           <input id="customBearerToken" aria-label="Bearer token" type="password" style="margin-bottom: 6px;">
           
           <div class="field-label"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>Thinking Mode</span></div>
-          <select id="customThinkingMode" aria-label="Thinking mode" style="margin-bottom: 6px;">
+          <select id="customThinkingMode" aria-label="Thinking mode" style="width: 100%; margin-bottom: 6px; padding: 5px;">
             <option value="off">Off (Fastest)</option>
             <option value="auto">Auto</option>
             <option value="minimal">Minimal</option>
@@ -511,7 +590,7 @@
         <div>
           <div class="field-label" style="display:flex; justify-content:space-between; align-items:center;">
             <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>Model Endpoint</span>
-            <button type="button" class="btn btn-xs btn-ic ic-refresh" id="refreshModelsBtn" style="display:none;">Refresh</button>
+            <button type="button" class="btn btn-xs btn-ic ic-refresh" id="refreshModelsBtn" style="display:none; padding: 2px 6px; font-size: 10px;">Refresh</button>
           </div>
           <select id="modelSelect" aria-label="Model">
             <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
@@ -526,11 +605,11 @@
         <div>
           <div class="field-label"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>NID/BRN যাচাই — Proxy Address</span></div>
           <input id="checkProxyInput" aria-label="NID BRN check proxy address" type="text" placeholder="https://your-gateway.example" autocomplete="off" spellcheck="false" title="Address of the server that answers /api/nid/* and /api/brn/* — paste your gateway deployment address. Leave empty to use the same-site proxy (dummy only).">
-          <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">Empty = same-site proxy (dummy only). On the live site, paste your gateway address above so the Check buttons appear.</div>
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;">Empty = same-site proxy (dummy only). On the live site, paste your gateway address above so the Check buttons appear.</div>
         </div>
 
         <div class="settings-divider">
-          <span>Saved Area &amp; Defaults (Auto-Saved)</span>
+          <span>📌 Saved Area &amp; Defaults (Auto-Saved)</span>
         </div>
 
         <div>
@@ -585,17 +664,17 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
           <h2 class="card-title">Household Head (Wife) &amp; Husband</h2>
         </div>
-        <div class="card-actions">
-          <button type="button" class="btn btn-xs" id="pullFromWebBtn" title="Pull every field and tab from web form"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 17 12 21 16 17"></polyline><line x1="12" y1="12" x2="12" y2="21"></line><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"></path></svg>Pull Draft</button>
-          <button type="button" class="btn btn-xs" id="newFormBtn" title="Start a blank form — type every name by hand, no photos or AI extract needed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>New Form</button>
-          <button type="button" class="btn btn-xs" id="importJsonBtn" title="Import JSON backup file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>Import</button>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="btn btn-xs" id="pullFromWebBtn" title="Pull every field and tab from web form" style="background:#0369a1; color:#ffffff; border-color:#0369a1;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 17 12 21 16 17"></polyline><line x1="12" y1="12" x2="12" y2="21"></line><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"></path></svg>Pull Draft</button>
+          <button type="button" class="btn btn-xs" id="newFormBtn" title="Start a blank form — type every name by hand, no photos or AI extract needed" style="background:#047857; color:#ffffff; border-color:#047857;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>New Form</button>
+          <button type="button" class="btn btn-xs" id="importJsonBtn" title="Import JSON backup file" style="background:#7c3aed; color:#ffffff; border-color:#7c3aed;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>Import</button>
           <input type="file" id="importJsonInput" accept=".json,application/json" hidden>
           <span class="badge" id="headCount">0 files</span>
         </div>
       </div>
       <div class="upload-Zone" id="headDropZone">
-        <button type="button" class="btn" id="uploadHeadBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>Upload Photos</button>
-        <button type="button" class="btn" id="captureHeadBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>Live Camera</button>
+        <button type="button" class="btn btn-dark" id="uploadHeadBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>Upload Photos</button>
+        <button type="button" class="btn btn-emerald" id="captureHeadBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>Live Camera</button>
         <input type="file" id="headUpload" accept="image/*" multiple hidden>
       </div>
       <div class="thumb-grid" id="headPreviews"></div>
@@ -611,8 +690,8 @@
         <span class="badge" id="otherCount">0 files</span>
       </div>
       <div class="upload-Zone" id="otherDropZone">
-        <button type="button" class="btn" id="uploadOtherBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>Upload Photos</button>
-        <button type="button" class="btn" id="captureOtherBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>Live Camera</button>
+        <button type="button" class="btn btn-dark" id="uploadOtherBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>Upload Photos</button>
+        <button type="button" class="btn btn-emerald" id="captureOtherBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>Live Camera</button>
         <input type="file" id="otherUpload" accept="image/*" multiple hidden>
       </div>
       <div class="thumb-grid" id="otherPreviews"></div>
@@ -631,11 +710,11 @@
     <div class="halnagad-note" id="halnagadNote" style="display:none"></div>
 
     <section class="results-wrap" id="resultsWrap">
-      <div class="results-head">
-        <span class="results-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>Extracted &amp; Website Records</span>
-        <div class="results-actions">
-          <button type="button" class="btn btn-xs" id="exportJsonBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>Export JSON</button>
-          <button type="button" class="btn btn-xs" id="copyJsonBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>Copy JSON</button>
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span style="font-size:12px; font-weight:650; color:var(--text-sub);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>Extracted &amp; Website Records</span>
+        <div style="display:flex; gap:5px;">
+          <button type="button" class="btn btn-xs" id="exportJsonBtn" style="background:#2563eb; color:#ffffff; border-color:#2563eb;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>Export JSON</button>
+          <button type="button" class="btn btn-xs" id="copyJsonBtn" style="background:#b45309; color:#ffffff; border-color:#b45309;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>Copy JSON</button>
           <button type="button" class="btn btn-xs btn-danger" id="clearAllBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>Reset</button>
         </div>
       </div>
@@ -646,7 +725,7 @@
       <div id="visualCards" style="display:flex; flex-direction:column; gap:10px;"></div>
 
       <details>
-        <summary style="font-size:12px; color:var(--text-muted); font-weight:600;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>Raw JSON Payload</summary>
+        <summary style="cursor:pointer; font-size:11.5px; color:var(--text-muted); font-weight:600;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>Raw JSON Payload</summary>
         <pre id="rawJsonOutput"></pre>
       </details>
     </section>
@@ -656,10 +735,10 @@
         <div class="card-title-group">
           <span class="step-badge">3</span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-          <h2 class="card-title">Form Photos — Applicant, Signature &amp; House</h2>
+          <h2 class="card-title">Form Photos — Applicant, Signature, House &amp; Nominee</h2>
         </div>
         <span class="badge" id="pulledCount">0 photos</span>
-        <button type="button" class="btn btn-xs btn-danger" id="pulledResetBtn" title="Clear the form photos">Reset</button>
+        <button type="button" class="btn btn-xs" id="pulledResetBtn" title="Clear the form photos">Reset</button>
         <span class="pulled-chevron" id="pulledChevron" aria-hidden="true">▸</span>
       </div>
       <div id="formPhotoSlots"></div>
@@ -669,38 +748,38 @@
   <footer class="bottom-dock">
     <button type="button" class="btn btn-accent" id="extractBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>1. Extract with AI</button>
     <button type="button" class="btn btn-danger" id="stopExtractBtn" style="display:none;"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>Stop Extraction</button>
-    <button type="button" class="btn btn-accent" id="autofillBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>2. Auto-Fill Form</button>
-    <div class="credit-line">Made with <span aria-hidden="true">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div>
+    <button type="button" class="btn btn-emerald" id="autofillBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>2. Auto-Fill Form</button>
+    <div class="credit-line">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div>
   </footer>
 
   <div class="modal" id="cropModal" role="dialog" aria-modal="true" aria-label="Crop image">
     <div style="display:flex; align-items:center; gap:8px; margin:0 0 8px;">
       <h3 id="cropModalTitle" style="color:#fff; margin:0; font-size:14px; text-align:center; flex:1;">Crop, Scan, Rotate &amp; Zoom Image</h3>
-      <button type="button" class="btn btn-modal" id="undoScanBtn" style="display:none;" title="Undo the auto-crop — bring back the photo as it was"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg><span>Undo</span></button>
+      <button type="button" class="btn" id="undoScanBtn" style="display:none; background:#475569; color:#fff; padding: 6px 10px; font-size:12px; font-weight:600; gap:6px;" title="Undo the auto-crop — bring back the photo as it was"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg><span>Undo</span></button>
     </div>
     <div class="crop-container">
       <canvas id="cropCanvas"></canvas>
     </div>
     
     <div style="padding: 10px 14px; background: #18181b; display: flex; align-items: center; gap: 12px; border-top: 1px solid #334155;">
-      <span style="color: #a1a1aa; font-size: 11.5px; font-weight: 600; min-width: 35px; display: inline-flex; align-items: center; gap: 5px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>ZOOM</span>
-      <input type="range" id="zoomRange" aria-label="Crop zoom" min="0.5" max="3.5" step="0.05" value="1" style="flex: 1; cursor: pointer;">
+      <span style="color: #94a3b8; font-size: 11px; font-weight: 600; min-width: 35px; display: inline-flex; align-items: center; gap: 5px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>ZOOM</span>
+      <input type="range" id="zoomRange" aria-label="Crop zoom" min="0.5" max="3.5" step="0.05" value="1" style="flex: 1; accent-color: #2563eb; cursor: pointer;">
     </div>
 
     <div id="cropRatioRow" style="display:flex; gap:8px; align-items:center; padding: 8px 14px; background: #18181b; border-top: 1px solid #334155;">
-      <span style="color: #a1a1aa; font-size: 11.5px; font-weight: 600;">FRAME</span>
-      <button type="button" class="btn btn-modal" id="cropRatio43Btn" title="Crop frame 4:3 — landscape card">4:3</button>
-      <button type="button" class="btn btn-modal" id="cropRatio34Btn" title="Crop frame 3:4 — portrait card">3:4</button>
-      <button type="button" class="btn btn-modal" id="cropRatioFreeBtn" title="Free crop — the photo as it is">Free</button>
+      <span style="color: #94a3b8; font-size: 11px; font-weight: 600;">FRAME</span>
+      <button type="button" class="btn" id="cropRatio43Btn" style="background:#2563eb; color:#fff; padding: 6px 12px; font-size:12px; font-weight:600;" title="Crop frame 4:3 — landscape card">4:3</button>
+      <button type="button" class="btn" id="cropRatio34Btn" style="background:#475569; color:#fff; padding: 6px 12px; font-size:12px; font-weight:600;" title="Crop frame 3:4 — portrait card">3:4</button>
+      <button type="button" class="btn" id="cropRatioFreeBtn" style="background:#475569; color:#fff; padding: 6px 12px; font-size:12px; font-weight:600;" title="Free crop — the photo as it is">Free</button>
     </div>
 
     <div style="display:flex; gap:8px; padding-top: 10px; background: #09090b;">
-      <button type="button" class="btn btn-accent" id="scanCropBtn" title="Auto-scan document"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><line x1="7" y1="12" x2="17" y2="12"></line></svg></button>
-      <button type="button" class="btn" id="perspectiveToggleBtn" title="Perspective detection: On — tap to turn off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M4 18 L8 6 H16 L20 18 Z"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg><span class="persp-state">On</span></button>
-      <button type="button" class="btn btn-modal" id="rotateLeftCropBtn" title="Rotate left 90°"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg></button>
-      <button type="button" class="btn btn-modal" id="rotateCropBtn" title="Rotate right 90°"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg></button>
-      <button type="button" class="btn btn-modal-danger" id="cancelCropBtn" style="flex:1;"><svg class="retake-ic-cam" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg><svg class="retake-ic-up" style="display:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg><span class="retake-label">Retake</span></button>
-      <button type="button" class="btn btn-accent" id="saveCropBtn" style="flex:1;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>Apply Crop</button>
+      <button type="button" class="btn" id="scanCropBtn" style="background:#2563eb; color:#fff; padding: 8px 14px; font-size:16px;" title="Auto-scan document"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><line x1="7" y1="12" x2="17" y2="12"></line></svg></button>
+      <button type="button" class="btn" id="perspectiveToggleBtn" style="background:#2563eb; color:#fff; padding: 8px 10px; font-size:12px; font-weight:600; gap:6px;" title="Perspective detection: On — tap to turn off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M4 18 L8 6 H16 L20 18 Z"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg><span class="persp-state">On</span></button>
+      <button type="button" class="btn" id="rotateLeftCropBtn" style="background:#475569; color:#fff; padding: 8px 14px; font-size:16px;" title="Rotate left 90°"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg></button>
+      <button type="button" class="btn" id="rotateCropBtn" style="background:#475569; color:#fff; padding: 8px 14px; font-size:16px;" title="Rotate right 90°"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg></button>
+      <button type="button" class="btn" id="cancelCropBtn" style="flex:1; background:#dc2626; color:#fff;"><svg class="retake-ic-cam" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg><svg class="retake-ic-up" style="display:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg><span class="retake-label">Retake</span></button>
+      <button type="button" class="btn" id="saveCropBtn" style="flex:1; background:#15803d; color:#fff;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>Apply Crop</button>
     </div>
   </div>
 
@@ -716,29 +795,29 @@
         <div id="cameraHint">Point the camera at the card…</div>
       </div>
       <div class="camera-zoom-row" id="cameraZoomRow" style="display:none; align-items:center; gap:10px; padding:10px 4px 0;">
-        <button type="button" class="btn" id="zoomOutBtn" style="font-size:16px; font-weight:700;" title="Zoom out">−</button>
+        <button type="button" class="btn" id="zoomOutBtn" style="background:#475569; color:#fff; padding:8px 14px; font-size:16px; font-weight:700;" title="Zoom out">−</button>
         <input type="range" id="cameraZoomRange" aria-label="Camera zoom" min="1" max="1" step="0.1" value="1" style="flex:1;">
-        <button type="button" class="btn" id="zoomInBtn" style="font-size:16px; font-weight:700;" title="Zoom in">+</button>
+        <button type="button" class="btn" id="zoomInBtn" style="background:#475569; color:#fff; padding:8px 14px; font-size:16px; font-weight:700;" title="Zoom in">+</button>
         <span id="zoomLabel" style="min-width:42px; text-align:center; font-size:12px; font-weight:600;">1.0×</span>
       </div>
       <div class="camera-zoom-chips" id="cameraZoomChips" style="display:none; align-items:center; justify-content:center; gap:8px; padding:8px 4px 0;"></div>
       <div class="dialog-actions">
-      <button type="button" class="btn" id="perspectiveToggleCamBtn" title="Perspective detection: On — tap to turn off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M4 18 L8 6 H16 L20 18 Z"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg><span class="persp-state">On</span></button>
-      <button type="button" class="btn" id="frameRotateBtn" title="Photo frame: landscape 4:3 — tap for portrait 3:4"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span class="frame-state">4:3</span></button>
-      <button type="button" class="btn" id="switchCameraBtn" title="Switch front/back camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="1 4 1 10 7 10"></polyline><polyline points="23 20 23 14 17 14"></polyline><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"></path></svg></button>
-      <button type="button" class="btn btn-accent" id="capturePhotoBtn" style="flex:1;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>Capture</button>
-      <button type="button" class="btn btn-danger" id="cancelCameraBtn" style="flex:1;">Cancel</button>
+      <button type="button" class="btn" id="perspectiveToggleCamBtn" style="background:#2563eb; color:#fff; padding: 8px 10px; font-size:12px; font-weight:600; gap:6px;" title="Perspective detection: On — tap to turn off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M4 18 L8 6 H16 L20 18 Z"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg><span class="persp-state">On</span></button>
+      <button type="button" class="btn" id="frameRotateBtn" style="background:#475569; color:#fff; padding: 8px 10px; font-size:12px; font-weight:600; gap:6px;" title="Photo frame: landscape 4:3 — tap for portrait 3:4"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span class="frame-state">4:3</span></button>
+      <button type="button" class="btn" id="switchCameraBtn" style="background:#475569; color:#fff; padding: 8px 14px; font-size:16px;" title="Switch front/back camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><polyline points="1 4 1 10 7 10"></polyline><polyline points="23 20 23 14 17 14"></polyline><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"></path></svg></button>
+      <button type="button" class="btn" id="capturePhotoBtn" style="flex:1; background:#2563eb; color:#fff;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>Capture</button>
+      <button type="button" class="btn" id="cancelCameraBtn" style="flex:1; background:#dc2626; color:#fff;">Cancel</button>
       </div>
     </div>
   </div>
 
-  <!-- Cacheable version URL (v4.9.178): ?v= is sanitized to
+  <!-- Cacheable version URL (v4.9.177): ?v= is sanitized to
        [A-Za-z0-9._-] only — an unsanitized ?t= used to be written
        into a script tag (XSS). Default is the shipped version. -->
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.179';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.177';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
@@ -749,12 +828,10 @@
     (function () {
       var btn = document.getElementById('themeToggleBtn');
       if (!btn) return;
-      btn.setAttribute('aria-pressed', document.documentElement.getAttribute('data-theme') === 'dark' ? 'true' : 'false');
       btn.addEventListener('click', function () {
         var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
         if (isDark) document.documentElement.removeAttribute('data-theme');
         else document.documentElement.setAttribute('data-theme', 'dark');
-        btn.setAttribute('aria-pressed', isDark ? 'false' : 'true');
         try { localStorage.setItem('fc_pro_theme', isDark ? 'light' : 'dark'); } catch (e) {}
       });
     })();
