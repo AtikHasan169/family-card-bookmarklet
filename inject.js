@@ -26,7 +26,7 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v92';
+  const FC_INJECT_VERSION = 'v94';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -6004,7 +6004,7 @@
     }
     if (!valueName) {
       if (fid === 96) valueName = vid === 650 ? 'হ্যা (Yes)' : vid === 651 ? 'না (No)' : String(vid);
-      else if (fid === 138) valueName = ({ 679: 'বিকাশ (Bkash)', 680: 'নগদ (Nagad)', 681: 'রকেট (Rocket)', 682: 'উপায় (Upay)', 683: 'এমক্যাশ (MCash)', 684: 'কোনো হিসাব নেই (No Account)' })[vid] || String(vid);
+      else if (fid === 138) valueName = ({ 679: 'বিকাশ (Bkash)', 680: 'নগদ (Nagad)', 681: 'রকেট (Rocket)', 682: 'উপায় (Upay)', 683: 'এমক্যাশ (MCash)', 684: 'কোন হিসাব খোলা নাই (No Account)' })[vid] || String(vid);
       else if (PROGRAM_COUNT_BASE[fid] !== undefined) valueName = String(vid - PROGRAM_COUNT_BASE[fid]);
       else valueName = String(vid);
     }

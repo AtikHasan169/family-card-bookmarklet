@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.184-live';
+const CURRENT_VERSION_TAG = 'v4.9.186-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -108,15 +108,15 @@ const RELATION_OPTIONS = [
   { value: 'Brother', label: 'Brother (ভাই)', id: 175, gender: 'Male' },
   { value: 'Sister', label: 'Sister (বোন)', id: 176, gender: 'Female' },
   { value: 'Father-in-law', label: 'Father-in-law (শ্বশুর)', id: 177, gender: 'Male' },
-  { value: 'Mother-in-law', label: 'Mother-in-law (শাশুড়ি)', id: 178, gender: 'Female' },
+  { value: 'Mother-in-law', label: 'Mother-in-law (শ্বাশুড়ি)', id: 178, gender: 'Female' },
   { value: 'Brother-in-law', label: 'Brother-in-law (দেবর)', id: 179, gender: 'Male' },
   { value: 'Sister-in-law', label: 'Sister-in-law (ননদ)', id: 180, gender: 'Female' },
   { value: 'Son-in-law', label: 'Son-in-law (জামাতা)', id: 187, gender: 'Male' },
-  { value: 'Daughter-in-law', label: 'Daughter-in-law (পুত্রবধূ)', id: 182, gender: 'Female' },
+  { value: 'Daughter-in-law', label: 'Daughter-in-law (ছেলের বউ)', id: 182, gender: 'Female' },
   { value: 'Grandson', label: 'Grandson (নাতি)', id: 183, gender: 'Male' },
-  { value: 'Granddaughter', label: 'Granddaughter (নাতনি)', id: 184, gender: 'Female' },
+  { value: 'Granddaughter', label: 'Granddaughter (নাতিন)', id: 184, gender: 'Female' },
   { value: 'Paid Domestic Worker', label: 'Paid Domestic Worker (বেতনভুক্ত গৃহকর্মী)', id: 262, gender: null },
-  { value: 'Other Relative', label: 'Other Relative (অন্যান্য)', id: 263, gender: null },
+  { value: 'Other Relative', label: 'Other Relative (অন্যান্য আত্মীয়)', id: 263, gender: null },
   { value: 'Non-Relative', label: 'Non-Relative (অনাত্মীয়)', id: 264, gender: null },
   { value: 'Brother/Sister-in-law', label: 'Brother/Sister-in-law (শ্যালক/শ্যালিকা)', id: 265, gender: null }
 ];
@@ -128,8 +128,8 @@ const DOC_TYPE_OPTIONS = [
 
 const GENDER_OPTIONS = [
   { value: 'Male', label: 'Male (পুরুষ)', id: 1 },
-  { value: 'Female', label: 'Female (মহিলা)', id: 2 },
-  { value: 'Other', label: 'Other (অন্যান্য)', id: 3 }
+  { value: 'Female', label: 'Female (নারী)', id: 2 },
+  { value: 'Other', label: 'Other (হিজড়া)', id: 3 }
 ];
 
 const RELIGION_OPTIONS = [
@@ -168,11 +168,11 @@ const PROFESSION_OPTIONS = [
 // Member livelihood/profession (type-44 list, real ids from the site's
 // lookup — DIFFERENT from the head's type-34 profession list above).
 const LIVELIHOOD_OPTIONS = [
-  { id: 210, label: 'কৃষিকাজ / Agriculture' },
+  { id: 210, label: 'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture' },
   { id: 211, label: 'ব্যবসা / Business' },
   { id: 212, label: 'বেসরকারি চাকরি / Private Job' },
   { id: 213, label: 'সরকারি চাকরি / Govt Job' },
-  { id: 214, label: 'দিনমজুর / Day Laborer' },
+  { id: 214, label: 'কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer' },
   { id: 215, label: 'গার্মেন্টস কর্মী / Garment Worker' },
   { id: 216, label: 'রিকশা/ভ্যানচালক / Rickshaw/Van Driver' },
   { id: 217, label: 'পরিবহন শ্রমিক / Transport Worker' },
@@ -181,10 +181,10 @@ const LIVELIHOOD_OPTIONS = [
   { id: 220, label: 'ছাত্র/ছাত্রী / Student' },
   { id: 221, label: 'শিক্ষানবিশ / Apprentice' },
   { id: 222, label: 'বেকার / Unemployed' },
-  { id: 223, label: 'অবসরপ্রাপ্ত / Retired' },
+  { id: 223, label: 'অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner' },
   { id: 224, label: 'বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick' },
   { id: 225, label: 'গৃহিণী / Homemaker' },
-  { id: 275, label: 'প্রযোজ্য নয় / Not Applicable' },
+  { id: 275, label: 'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)' },
   { id: 226, label: 'অন্যান্য / Others' }
 ];
 // প্রবাসী (Bideshi) profession (v4.9.160): panel-only dropdown option
@@ -1368,17 +1368,17 @@ const MEMBER_FIELDS = [
 // Government Card types (lookup type 42). 185 (NO Card) is not offered
 // — it means "no card", which is SSNP No.
 const GOV_CARD_OPTIONS = [
-  { id: 162, label: 'Social Welfare Allowance (সমাজকল্যাণ ভাতা)' },
-  { id: 163, label: 'VGF / VGD' },
-  { id: 164, label: 'Ration Card' },
-  { id: 165, label: 'Fertilizer Card' },
-  { id: 166, label: 'TCB Card' },
-  { id: 167, label: 'Muktijoddha Card' },
-  { id: 168, label: 'Scholarship Card' },
-  { id: 169, label: 'Migrant Workers Welfare Card' },
-  { id: 170, label: 'Pension Card' },
-  { id: 171, label: 'Agriculture Card' },
-  { id: 172, label: 'Fishermen Card' }
+  { id: 162, label: 'সমাজসেবা ভাতা কার্ড  (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার) / Social Welfare Allowance Card' },
+  { id: 163, label: 'ভিজিএফ/ভিজিডি / VGF / VGD' },
+  { id: 164, label: 'রেশন কার্ড (যে কোন প্রকার) / Ration Card' },
+  { id: 165, label: 'সার প্রদান কার্ড / Fertilizer Card' },
+  { id: 166, label: 'টিসিবি কার্ড / TCB Card' },
+  { id: 167, label: 'মুক্তিযোদ্ধা কার্ড (ভাতা) / Muktijoddha Card' },
+  { id: 168, label: 'উপবৃত্তি কার্ড (শিক্ষা) / Scholarship Card' },
+  { id: 169, label: 'প্রবাসী কল্যান কার্ড / Migrant Workers Welfare Card' },
+  { id: 170, label: 'পেনশন কার্ড / Pension Card' },
+  { id: 171, label: 'কৃষি কার্ড / Agriculture Card' },
+  { id: 172, label: 'মৎস্যজীবী কার্ড / Fishermen Card' }
 ];
 // SSNP 162 -> DSS (v4.9.159): the first Govt Card, Social Welfare
 // Allowance (সমাজকল্যাণ ভাতা), is a DSS benefit, so SSNP Yes + card
@@ -1478,9 +1478,9 @@ const MFS_PROVIDER_OPTIONS = [
   { id: 679, label: 'বিকাশ (Bkash)' },
   { id: 680, label: 'নগদ (Nagad)' },
   { id: 681, label: 'রকেট (Rocket)' },
-  { id: 682, label: 'উপায় (Upay)' },
+  { id: 682, label: 'উপায় (Upay)' },
   { id: 683, label: 'এমক্যাশ (MCash)' },
-  { id: 684, label: 'কোনো হিসাব নেই (No Account)' }
+  { id: 684, label: 'কোন হিসাব খোলা নাই (No Account)' }
 ];
 // Health conditions (lookup type 43, v4.9.49): কর্মক্ষম (Able-bodied,
 // 203) is the default — the form's health field — the other options
@@ -1506,9 +1506,9 @@ const LOCATION_TYPE_OPTIONS = [
 // Literacy (lookup type 45, v38): 241 read and write, 242 read only,
 // 243 cannot read or write — shown as a label on member cards.
 const LITERACY_LABELS = {
-  241: 'পড়তে ও লিখতে পারে (Read & write)',
-  242: 'শুধু পড়তে পারে (Read only)',
-  243: 'পড়তে/লিখতে পারে না (Cannot read or write)'
+  241: 'পড়তে ও লিখতে পারেন (Read & write)',
+  242: 'শুধু পড়তে পারেন (Read only)',
+  243: 'কোনোটিই পারেন না (Cannot read or write)'
 };
 // (v38) Label maps the 'info' field type resolves BY NAME — the field
 // lists reference them as strings, so a test that loads HEAD_FIELDS /
@@ -1521,14 +1521,14 @@ const LABEL_MAPS = { DISABILITY_TYPE_OPTIONS, LITERACY_LABELS };
 // (274) carries an extra other_detail text.
 const CASH_USAGE_OPTIONS = [
   { id: 266, label: 'খাদ্য ও পরিবারের ভরণপোষণ (Food and family subsistence)' },
-  { id: 267, label: 'চিকিৎসা (Medical — self or family)' },
+  { id: 267, label: 'চিকিৎসা (নিজের বা পরিবারের সদস্যদের) (Medical — self or family)' },
   { id: 268, label: 'সন্তানের শিক্ষা (Children education)' },
   { id: 269, label: 'বাসস্থান নির্মান/মেরামত (Housing construction/repair)' },
   { id: 270, label: 'পোশাক/বস্ত্র/কাপড় ক্রয় (Clothing purchase)' },
-  { id: 271, label: 'আয়বর্ধক কর্মসূচি (Income generating activities)' },
+  { id: 271, label: 'আয়বর্ধক কর্মসূচি (ক্ষুদ্র ব্যবসা+ হাঁস-মুরগি/গবাদি পশু পালন + সবজি বাগান + কৃষি উপকরণ ক্রয় ইত্যাদি) (Income generating activities)' },
   { id: 272, label: 'সঞ্চয় (Savings)' },
   { id: 273, label: 'ঋণ পরিশোধ (Loan repayment)' },
-  { id: 274, label: 'অন্যান্য (Other — please specify)', other: true }
+  { id: 274, label: 'অন্যান্য (উল্লেখ করুন) (Other — please specify)', other: true }
 ];
 const CASH_USAGE_CAP = 2500;
 const CASH_USAGE_OTHER_ID = 274;
@@ -4394,7 +4394,7 @@ async function runNidBatchCheck(data, findCard) {
 }
 
 // BENEFIT_CHECK_START
-// Benefit check (v4.9.183): head + ALL members with NID/BRN+DOB via
+// Benefit check (v4.9.183, manual visible v4.9.186): head + ALL members with NID/BRN+DOB via
 // bhata halnagad eligibility preview (no token). Panel origin is
 // GitHub Pages, so the request goes through the bookmarklet/injector
 // bridge on the bhata page (CORS); direct fetch is the fallback
@@ -4473,18 +4473,35 @@ function applyBenefitToRecord(rec, result) {
   }
   return true;
 }
-function paintBenefitNote(cardEl, rec, result) {
+function paintBenefitNote(cardEl, rec, result, opts) {
   if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
   let el = cardEl.querySelector ? cardEl.querySelector('[data-benefit-note]') : null;
+  const manual = !!(opts && opts.manual);
+  const verdict = result && result.verdict;
   const program = (result && result.program) || (rec && rec.benefit_program) || '';
-  if (!program || (result && result.verdict !== 'benefit')) { if (el) el.style.display = 'none'; return; }
+  // Manual Check NID/BRN (v4.9.186) always shows the benefit state:
+  // checking, then the program, Benefit: nai, or couldn't verify.
+  // Auto batch keeps the old behaviour — only a benefit program note.
+  if (verdict === 'checking' || (manual && (verdict === 'none' || verdict === 'application' || verdict === 'unverifiable'))) {
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.benefitNote = '1';
+      el.style.cssText = 'font-size:11px; font-weight:600; color:var(--accent); padding:4px 8px;';
+      cardEl.appendChild(el);
+    }
+    el.textContent = verdict === 'checking' ? 'Benefit checking…'
+      : verdict === 'unverifiable' ? "Benefit: couldn't verify" : 'Benefit: nai';
+    el.style.display = '';
+    return;
+  }
+  if ((result && verdict !== 'benefit') || (!program && !manual)) { if (el) el.style.display = 'none'; return; }
   if (!el) {
     el = document.createElement('div');
     el.dataset.benefitNote = '1';
     el.style.cssText = 'font-size:11px; font-weight:600; color:var(--accent); padding:4px 8px;';
     cardEl.appendChild(el);
   }
-  let txt = 'অন্য প্রোগ্রাম: ' + program + ' (পাচ্ছেন) — SSNP Yes';
+  let txt = program ? 'অন্য প্রোগ্রাম: ' + program + ' (পাচ্ছেন) — SSNP Yes' : 'Benefit: ache — SSNP Yes';
   if (rec && Number(rec.is_disabled) === 1 && !(rec.disability_type_id !== undefined && rec.disability_type_id !== null && String(rec.disability_type_id).trim() !== '')) {
     txt += ' — Disability Type select করুন';
   }
@@ -4537,39 +4554,54 @@ async function benefitCheckFetch(nid, dob, verificationType) {
 }
 async function checkSingleBenefit(record, cardEl, opts) {
   opts = opts || {};
+  const manual = !!opts.manual;
   const chk = checkIdNumber(identityRecordId(record, !!opts.isHead), record.dob, record.doc_type);
-  if (!chk.ok || !chk.value) return { verdict: 'unverifiable' };
-  const dob = parseNidDob(record.dob);
-  if (!dob) return { verdict: 'unverifiable' };
+  const dob = chk.ok && chk.value ? parseNidDob(record.dob) : null;
+  if (!chk.ok || !chk.value || !dob) {
+    const out = { verdict: 'unverifiable' };
+    if (manual) paintBenefitNote(cardEl, record, out, opts);
+    return out;
+  }
   const verificationType = String(record.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
   const key = verificationType + '|' + chk.value + '|' + normalizeVerdictDob(dob);
+  // Auto batch reuses the stored verdict; a manual Check NID/BRN tap
+  // always fresh-checks the benefit and shows its state on the card.
   const stored = benefitVerdicts.get(key);
-  if (stored && stored.verdict && stored.verdict !== 'unverifiable') {
+  if (!manual && stored && stored.verdict && stored.verdict !== 'unverifiable') {
     applyBenefitToRecord(record, stored);
-    paintBenefitNote(cardEl, record, stored);
+    paintBenefitNote(cardEl, record, stored, opts);
     return stored;
   }
+  if (manual) paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts);
+  const settle = (out, showManual) => {
+    if (out && (out.verdict === 'none' || out.verdict === 'application')) {
+      record.benefit_program = ''; record.benefit_card_id = 0; record.benefit_is_disability = false;
+    }
+    applyBenefitToRecord(record, out);
+    paintBenefitNote(cardEl, record, out, { manual: showManual });
+    return out;
+  };
   if (benefitCheckInFlight.has(key)) {
-    const joined = await benefitCheckInFlight.get(key);
-    applyBenefitToRecord(record, joined);
-    paintBenefitNote(cardEl, record, joined);
-    return joined;
+    const entry = benefitCheckInFlight.get(key);
+    if (manual) entry.manual = true;
+    const joined = await entry.promise;
+    return settle(joined, manual || entry.manual);
   }
   const task = (async () => {
     const out = await benefitCheckFetch(chk.value, dob, verificationType);
     if (out.verdict !== 'unverifiable') benefitVerdicts.set(key, out);
     return out;
   })();
-  benefitCheckInFlight.set(key, task);
+  const entry = { promise: task, manual };
+  benefitCheckInFlight.set(key, entry);
   try {
     const out = await task;
-    applyBenefitToRecord(record, out);
-    paintBenefitNote(cardEl, record, out);
+    settle(out, manual || entry.manual);
     if (typeof saveSessionState === 'function') saveSessionState();
     if (typeof syncJsonOutput === 'function') syncJsonOutput();
     return out;
   } finally {
-    if (benefitCheckInFlight.get(key) === task) benefitCheckInFlight.delete(key);
+    if (benefitCheckInFlight.get(key) === entry) benefitCheckInFlight.delete(key);
   }
 }
 async function runBenefitBatchCheck(data, findCard) {
@@ -13649,8 +13681,8 @@ function renderExtractedCards(data) {
 
 const KNOWN_KEY_OPTIONS = {
   verification_type: [{ value: 1, label: 'NID (জাতীয় পরিচয়পত্র)' }, { value: 2, label: 'BRN (জন্ম নিবন্ধন)' }],
-  gender: [{ value: 1, label: 'Male (পুরুষ)' }, { value: 2, label: 'Female (মহিলা)' }, { value: 3, label: 'Other (অন্যান্য)' }],
-  gender_id: [{ value: 1, label: 'Male (পুরুষ)' }, { value: 2, label: 'Female (মহিলা)' }, { value: 3, label: 'Other (অন্যান্য)' }],
+  gender: [{ value: 1, label: 'Male (পুরুষ)' }, { value: 2, label: 'Female (নারী)' }, { value: 3, label: 'Other (হিজড়া)' }],
+  gender_id: [{ value: 1, label: 'Male (পুরুষ)' }, { value: 2, label: 'Female (নারী)' }, { value: 3, label: 'Other (হিজড়া)' }],
   religion: RELIGION_OPTIONS.map(r => ({ value: r.id, label: r.label })),
   religion_id: RELIGION_OPTIONS.map(r => ({ value: r.id, label: r.label })),
   relationship_id: RELATION_OPTIONS.filter(r => r.id !== null).map(r => ({ value: r.id, label: r.label })),
@@ -14731,18 +14763,18 @@ async function runExtraction() {
 
 // Education options for the card dropdowns (type-8 ids).
 const EDUCATION_OPTIONS = [
-  { id: 88, label: 'নিরক্ষর / Didn\'t study' },
-  { id: 188, label: 'প্রাক-প্রাথমিক / Pre-Primary' },
-  { id: 189, label: '১ম শ্রেণি / Class 1' },
-  { id: 190, label: '১ম–৪র্থ শ্রেণি / Class 1-4' },
-  { id: 191, label: '৫ম / Class 5' },
+  { id: 88, label: 'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি / Illiterate' },
+  { id: 188, label: 'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক / Pre-Primary' },
+  { id: 189, label: '১ম শ্রেণির শিক্ষার্থী / Class 1' },
+  { id: 190, label: '১ম–৪র্থ শ্রেণি পাশ / Class 1-4' },
+  { id: 191, label: '৫ম/পিইসি/ইবতেদায়ী / Class 5/PSC/Ebtedayi' },
   { id: 192, label: '৬ষ্ঠ–৭ম / Class 6-7' },
-  { id: 89, label: 'অষ্টম / JSC' },
+  { id: 89, label: 'অষ্টম শ্রেণি / জেএসসি / জেডিসি / JSC' },
   { id: 193, label: '৯ম / Class 9' },
-  { id: 90, label: 'এসএসসি / SSC' },
-  { id: 91, label: 'এইচএসসি / HSC' },
-  { id: 92, label: 'স্নাতক / Graduate' },
-  { id: 93, label: 'স্নাতকোত্তর / Post Graduate' }
+  { id: 90, label: 'এসএসসি / দাখিল / ও-লেভেল / SSC' },
+  { id: 91, label: 'এইচএসসি / আলিম / এ-লেভেল / HSC' },
+  { id: 92, label: 'স্নাতক (সম্মান) / Graduate' },
+  { id: 93, label: 'স্নাতকোত্তর / কামিল / Post Graduate' }
 ];
 
 function sendAutofillPayload() {
