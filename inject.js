@@ -26,7 +26,7 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v89';
+  const FC_INJECT_VERSION = 'v88';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1256,23 +1256,14 @@
   // another watcher set and an already-filled form keeps refilling.
   const activeWatchTimers = new Set();
   function registerWatchTimer(t) { activeWatchTimers.add(t); return t; }
-  // Watchers pause while the tab is hidden (v89): no work, and the
-  // hidden span does not eat the watch window.
-  function watcherHidden() {
-    try { return typeof document !== 'undefined' && !!document.hidden; } catch (_) { return false; }
-  }
   function clearActiveWatchTimers() {
     for (const t of activeWatchTimers) { try { clearInterval(t); } catch (_) {} }
     activeWatchTimers.clear();
   }
 
   function watchSingleBranch(desiredBranchId) {
-    let t0 = Date.now();
-    let lastTick = t0;
+    const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(() => {
-      const nowTick = Date.now();
-      if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
-      lastTick = nowTick;
       try {
         // (v82) Keep watching ~10 minutes (like the halnagad
         // watcher): the reload wipe can land long after the value
@@ -2006,18 +1997,6 @@
     // it forces the row radio on a re-fill (and skips the fast path).
     is_currently_student: ['is_currently_student'],
   };
-  // Canonical correction key (v89): English digits, no spaces, a
-  // 13-digit NID converted with the DOB year — matches the panel.
-  function canonicalCorrectionIdKey(rawId, rawDob, docType) {
-    const digits = toEnDigits(String(rawId || '')).replace(/\s+/g, '');
-    if (!digits) return '';
-    if (String(docType || '').toUpperCase().trim() !== 'BRN' && digits.length === 13) {
-      const parts = (typeof parseDobParts === 'function') ? parseDobParts(rawDob) : null;
-      const year = parts && (parts.year || String(parts.iso || '').slice(0, 4));
-      if (year && /^(19|20)\d\d$/.test(String(year))) return String(year) + digits;
-    }
-    return digits;
-  }
   function memberCorrectionSets(correctionsMembers, targetMemberList) {
     const byIdx = new Map();
     // (v60) Landing detail: idx -> Map(normalised panel key -> Map(row key
@@ -2035,31 +2014,15 @@
     // strings, not option ids.
     const nameByIdx = new Map();
     const staleKeys = [];
-    const reportKeyByIdx = new Map();
     let count = 0;
     if (correctionsMembers && typeof correctionsMembers === 'object' && Array.isArray(targetMemberList)) {
       const matchedIdKeys = new Set();
-      // Canonical map: a legacy 13-digit key matches the converted
-      // 17-digit member; the ORIGINAL key is reported back so the
-      // panel clears the entry it actually stored.
-      const canonToOriginal = new Map();
-      for (const k of Object.keys(correctionsMembers)) {
-        const memberForKey = targetMemberList.find((mm) => mm
-          && canonicalCorrectionIdKey(mm.nid_or_brn || mm.nid || mm.brn_id || mm.verification_number || '', mm.dob, mm.doc_type)
-            === canonicalCorrectionIdKey(k, mm.dob, mm.doc_type));
-        const canon = memberForKey
-          ? canonicalCorrectionIdKey(k, memberForKey.dob, memberForKey.doc_type)
-          : canonicalCorrectionIdKey(k, null, null);
-        if (canon && !canonToOriginal.has(canon)) canonToOriginal.set(canon, k);
-      }
       for (let idx = 0; idx < targetMemberList.length; idx++) {
         const m = targetMemberList[idx];
         if (!m) continue;
-        const canonKey = canonicalCorrectionIdKey(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '', m.dob, m.doc_type);
-        if (!canonKey) continue;
-        const idKey = canonToOriginal.get(canonKey) || canonKey;
+        const idKey = String(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '').replace(/\s+/g, '');
+        if (!idKey) continue;
         matchedIdKeys.add(idKey);
-        reportKeyByIdx.set(idx, idKey);
         const corr = correctionsMembers[idKey];
         if (!corr || typeof corr !== 'object') continue;
         const keys = new Set();
@@ -2112,7 +2075,7 @@
         }
       }
     }
-    return { byIdx, byIdxDetail, nameByIdx, staleKeys, count, reportKeyByIdx };
+    return { byIdx, byIdxDetail, nameByIdx, staleKeys, count };
   }
 
   // Correction landing (v60): a correction counts as applied only when
@@ -2198,8 +2161,7 @@
       for (const [idx, detail] of memberSets.byIdxDetail) {
         const row = memberRows[idx];
         const m = targetMemberList[idx];
-        const idKey = (memberSets.reportKeyByIdx && memberSets.reportKeyByIdx.get(idx))
-          || (m ? canonicalCorrectionIdKey(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '', m.dob, m.doc_type) : '');
+        const idKey = m ? String(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '').replace(/\s+/g, '') : '';
         const eduVal = detail.has('education_status_id') ? detail.get('education_status_id').get('education_status_id') : undefined;
         for (const [normKey, targets] of detail) {
           let ok = !!row;
@@ -2220,8 +2182,7 @@
       for (const [idx, nm] of memberSets.nameByIdx) {
         const row = memberRows[idx];
         const m = targetMemberList[idx];
-        const idKey = (memberSets.reportKeyByIdx && memberSets.reportKeyByIdx.get(idx))
-          || (m ? canonicalCorrectionIdKey(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '', m.dob, m.doc_type) : '');
+        const idKey = m ? String(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '').replace(/\s+/g, '') : '';
         for (const [key, want] of nm) {
           const eq = key.endsWith('_en') ? textEqEn : textEq;
           const ok = !!row && eq(row[key], want);
@@ -2326,20 +2287,6 @@
   // empty-only guard, so a plain default never clobbers a hand-set Yes.
   // Picking cards implies covered (SSNP Yes) unless SSNP was explicitly
   // set to No; SSNP No always clears the cards.
-  // Benefit provenance (v89): ssnp_explicit / dss_explicit mark a
-  // hand-picked Yes/No (or a provided Yes/card). A default No (0
-  // with no flag) is UNKNOWN — it never overrides a halnagad
-  // beneficiary Yes/card or a hand Yes, while a hand No wins.
-  function benefitExplicit(person, kind) {
-    if (!person) return false;
-    if (kind === 'ssnp') {
-      return person.ssnp_explicit === true
-        || Number(person.is_ssnp_covered) === 1
-        || (Array.isArray(person.facilities_ids) && person.facilities_ids.length > 0);
-    }
-    return person.dss_explicit === true
-      || Number(person.is_dss_training_or_financial_benefit) === 1;
-  }
   function resolveMemberBenefits(vmMembers, targetMemberList, defs) {
     const over = (defs && defs.member_options) || {};
     const halnagadProgram = (vmMembers && typeof vmMembers.halnagadCurrentProgram === 'string') ? vmMembers.halnagadCurrentProgram : '';
@@ -2352,39 +2299,28 @@
     const byIdx = targetMemberList.map((m, idx) => {
       const b = { ssnp: 0, ssnpProvided: false, facilities: [], facilitiesProvided: false, dss: 0, dssProvided: false };
       const isHead = idx === headRowIdx;
+      // Halnagad (head only, beneficiary): SSNP Yes + the mapped card.
       if (isHead && halnagadIsBeneficiary) {
         b.ssnp = 1; b.ssnpProvided = true;
         if (halnagadCard) { b.facilities = [halnagadCard]; b.facilitiesProvided = true; }
       }
+      // Panel member fields win over Halnagad (the user can correct it).
       if (m) {
         const ss = (m.is_ssnp_covered === 0 || m.is_ssnp_covered === 1 || m.is_ssnp_covered === '0' || m.is_ssnp_covered === '1') ? Number(m.is_ssnp_covered) : null;
-        // Only an explicit panel SSNP wins over halnagad; an
-        // unknown/default No leaves the beneficiary Yes standing.
-        if (ss !== null && benefitExplicit(m, 'ssnp')) { b.ssnp = ss; b.ssnpProvided = true; }
-        if (Array.isArray(m.facilities_ids) && m.facilities_ids.length
-            && !(m.ssnp_explicit === true && ss === 0)) {
-          b.facilities = m.facilities_ids.slice(); b.facilitiesProvided = true;
-          if (!b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
-        }
+        if (ss !== null) { b.ssnp = ss; b.ssnpProvided = true; }
+        if (Array.isArray(m.facilities_ids) && m.facilities_ids.length) { b.facilities = m.facilities_ids.slice(); b.facilitiesProvided = true; }
         const ddRaw = (m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null) ? m.is_dss_training_or_financial_benefit : m.is_dss_training;
         const dd = (ddRaw === 0 || ddRaw === 1 || ddRaw === '0' || ddRaw === '1') ? Number(ddRaw) : null;
-        if (dd !== null && benefitExplicit(m, 'dss')) { b.dss = dd; b.dssProvided = true; }
+        if (dd !== null) { b.dss = dd; b.dssProvided = true; }
       }
-      if (!b.ssnpProvided && over.is_ssnp_covered !== undefined && over.is_ssnp_covered !== null
-          && benefitExplicit(over, 'ssnp')) { b.ssnp = Number(over.is_ssnp_covered); b.ssnpProvided = true; }
-      if (!b.facilitiesProvided && Array.isArray(over.facilities_ids) && over.facilities_ids.length
-          && !(over.ssnp_explicit === true && Number(over.is_ssnp_covered) === 0)) {
-        b.facilities = over.facilities_ids.slice(); b.facilitiesProvided = true;
-        if (!b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
-      }
-      if (!b.dssProvided && over.is_dss_training_or_financial_benefit !== undefined && over.is_dss_training_or_financial_benefit !== null
-          && benefitExplicit(over, 'dss')) { b.dss = Number(over.is_dss_training_or_financial_benefit); b.dssProvided = true; }
+      // Global member_options override (fills what is still unprovided).
+      if (!b.ssnpProvided && over.is_ssnp_covered !== undefined && over.is_ssnp_covered !== null) { b.ssnp = Number(over.is_ssnp_covered); b.ssnpProvided = true; }
+      if (!b.facilitiesProvided && Array.isArray(over.facilities_ids) && over.facilities_ids.length) { b.facilities = over.facilities_ids.slice(); b.facilitiesProvided = true; }
+      if (!b.dssProvided && over.is_dss_training_or_financial_benefit !== undefined && over.is_dss_training_or_financial_benefit !== null) { b.dss = Number(over.is_dss_training_or_financial_benefit); b.dssProvided = true; }
+      // Picking cards implies covered — unless SSNP was explicitly No.
       if (!b.ssnpProvided && b.facilities.length) { b.ssnp = 1; b.ssnpProvided = true; }
-      // Card 162 is a DSS benefit: DSS Yes unless hand-explicit No.
-      if (b.ssnp === 1 && b.facilities.map(Number).includes(162) && !b.dssProvided) {
-        b.dss = 1; b.dssProvided = true;
-      }
-      if (b.ssnp === 0 && b.ssnpProvided) { b.facilities = []; b.facilitiesProvided = false; }
+      // SSNP No means no cards.
+      if (b.ssnp === 0) { b.facilities = []; b.facilitiesProvided = false; }
       return b;
     });
     const anyDss = byIdx.some(b => b.dss === 1);
@@ -3035,14 +2971,6 @@
     });
     return { pmtArray, pmtOwnerVm, pmtVariables };
   }
-  // PMT multi-answer set equality (v89): an explicit Q47 override
-  // (including []) is exact — a removed asset must come off the
-  // form, not merely have the wanted ones present.
-  function pmtIdSetEqual(a, b) {
-    const norm = (v) => [...new Set((Array.isArray(v) ? v : [v]).map(Number).filter((n) => Number.isFinite(n) && n > 0))].sort((x, y) => x - y);
-    const aa = norm(a), bb = norm(b);
-    return aa.length === bb.length && aa.every((v, i) => v === bb[i]);
-  }
   function findPmtEntryIn(pmtArray, qid) {
     if (!Array.isArray(pmtArray)) return null;
     return pmtArray.find(e => e && (Number(e.variable_id) === Number(qid) || Number(e.id) === Number(qid))) || null;
@@ -3408,7 +3336,7 @@
           if (item) ids.push(optionItemId(vInst, item));
           else if (numeric) ids.push(Number(v)); // trust a numeric override id
         }
-        return (ids.length || Array.isArray(ov)) ? { ids } : null;
+        return ids.length ? { ids } : null;
       }
       if (derived !== undefined) {
         if (Array.isArray(derived)) {
@@ -3469,13 +3397,9 @@
         const homePick = [536, 30, 393].includes(ident.id)
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== undefined
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== null;
-        const assetsPick = ident.id === 47
-          && (pmtOverrides[47] ?? pmtOverrides['47']) !== undefined
-          && (pmtOverrides[47] ?? pmtOverrides['47']) !== null;
-        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick && !assetsPick) continue;
+        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, pulledPmt ? pulledPmt.get(ident.id) : undefined);
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
-        if (assetsPick && pmtIdSetEqual(currentVal, choice.ids)) continue;
         const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
         if (entry) setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? ids : ids[0]);
         if (isMulti) {
@@ -3528,18 +3452,13 @@
           // selection — never merge the old floor/wall/roof in.
           setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? [choice.ids[0]] : choice.ids[0]);
         } else if (isMulti) {
+          // Multi-answer: COMPLETE a partial entry — add the missing
+          // wanted ids, never remove existing ones. A draft load or a
+          // rebuild can leave a single stale id behind; "non-empty"
+          // must not count as done for a multi-answer question.
           const existing = Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number) : [];
-          const ovMulti = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
-          if (qid === 47 && ovMulti !== undefined && ovMulti !== null) {
-            // Explicit Q47 override is exact (v89): replace, so a
-            // removed asset (or explicit empty) lands.
-            if (!pmtIdSetEqual(existing, choice.ids)) setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids.map(Number));
-          } else {
-            // Derived multi-answer: COMPLETE a partial entry — add
-            // missing wanted ids, never remove existing ones.
-            const merged = [...new Set([...existing, ...choice.ids.map(Number)])];
-            if (merged.length !== existing.length) setReactive(pmtOwnerVm, entry, 'sub_variables', merged);
-          }
+          const merged = [...new Set([...existing, ...choice.ids.map(Number)])];
+          if (merged.length !== existing.length) setReactive(pmtOwnerVm, entry, 'sub_variables', merged);
         } else {
           // A corrected head education (v25) re-derives Q14 even when
           // it is already filled — the band must follow the new
@@ -3638,11 +3557,8 @@
       // Multi-answer completeness: "filled" means ALL wanted ids are
       // present, not merely non-empty — a single stale id (draft load,
       // rebuild) must be completed, not treated as done.
-      const assetsExact = qid === 47 && ov !== undefined;
-      const alreadyFilled = assetsExact
-        ? (entry && pmtIdSetEqual(entryIds, [...wantedIds]))
-        : (entry && entryIds.length > 0 && [...wantedIds].every(id => entryIds.includes(id))
-          && (!exactlyOne || entryIds.length === wantedIds.size));
+      const alreadyFilled = entry && entryIds.length > 0 && [...wantedIds].every(id => entryIds.includes(id))
+        && (!exactlyOne || entryIds.length === wantedIds.size);
       if (!(onlyEmpty && alreadyFilled)) {
       const entryIdSet = new Set(entryIds);
       const chosen = [];
@@ -3674,16 +3590,16 @@
       // ids — never shrink the array if one box failed to match (e.g.
       // an unreadable value), and never keep a loosely-matched id the
       // exact grid match rejected (e.g. ঢালাই for a মাটি override).
-      if (entry && (chosen.length || assetsExact)) {
-        const existing = (exactlyOne || assetsExact) ? [] : (Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number).filter(id => wantedIds.has(id)) : []);
+      if (chosen.length && entry) {
+        const existing = exactlyOne ? [] : (Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number).filter(id => wantedIds.has(id)) : []);
         const merged = [...new Set([...existing, ...chosen.map(Number)])].slice(0, exactlyOne ? 1 : undefined);
-        setReactive(pmtOwnerVm, entry, 'sub_variables', assetsExact ? [...wantedIds] : merged);
+        setReactive(pmtOwnerVm, entry, 'sub_variables', merged);
       }
       // Exactly-one deselect (v75): an unwanted box still showing
       // checked (old floor beside the new pick) is unchecked in the
       // DOM without a click — the model above is authoritative and
       // a click could toggle ids back through a stale binding.
-      if (exactlyOne || assetsExact) {
+      if (exactlyOne) {
         grid.querySelectorAll('.fc-pmt-multi-checkbox, .v-checkbox').forEach(box => {
           const bvm = box.__vue__;
           let bid = bvm ? Number(bvm.value ?? (bvm.$attrs && bvm.$attrs.value)) : NaN;
@@ -3718,7 +3634,7 @@
           }
           if (Number.isNaN(bid)) return;
           seenBoxIds.add(bid);
-          if ((exactlyOne || assetsExact) && !wantedIds.has(bid)) {
+          if (exactlyOne && !wantedIds.has(bid)) {
             const inp0 = box.querySelector('input[type="checkbox"]');
             if (inp0 && inp0.checked) inp0.checked = false;
             return;
@@ -3788,12 +3704,8 @@
     let seenAny = false;
     let inFlight = false;
     let verifiedTicks = 0;
-    let t0 = Date.now();
-    let lastTick = t0;
+    const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(async () => {
-      const nowTick = Date.now();
-      if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
-      lastTick = nowTick;
       if (inFlight) return;
       try {
         // (v64) Halnagad load()/save rebuilds applicationAllowanceValues
@@ -3814,8 +3726,6 @@
           const pmtOk = (!pa0 || wantPmt.every(id => {
             const e = findPmtEntryIn(pa0, id);
             if (id === 22 && agricultureOccupation) return e && Number(e.sub_variables) === 402;
-            if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
-                && (defs.pmt[47] ?? defs.pmt['47']).length === 0) return !e || isEmptyModelVal(e.sub_variables);
             return !e || !isEmptyModelVal(e.sub_variables);
           })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs, counts.totalMembers);
           if (progOk && pmtOk) return;
@@ -3837,8 +3747,6 @@
         const pmtVerified = wantPmt.every(id => {
           const e = findPmtEntryIn(pmtArray, id);
           if (id === 22 && agricultureOccupation) return e && Number(e.sub_variables) === 402;
-          if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
-              && (defs.pmt[47] ?? defs.pmt['47']).length === 0) return !!e && isEmptyModelVal(e.sub_variables);
           return e && !isEmptyModelVal(e.sub_variables);
         }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs, counts.totalMembers);
         let progVerified;
@@ -3893,12 +3801,8 @@
     let inFlight = false;
     let stableTicks = 0;
     let seenData = false;
-    let t0 = Date.now();
-    let lastTick = t0;
+    const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(async () => {
-      const nowTick = Date.now();
-      if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
-      lastTick = nowTick;
       if (inFlight) return;
       try {
         if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
@@ -4007,19 +3911,10 @@
       // explicit panel value / Govt Job profession wins over site No.
       const govExplicit = (m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '')
         || Number(m.livelihood_profession_id) === 213;
-      const ssnpExplicit = benefitExplicit(m, 'ssnp');
-      const dssExplicit = benefitExplicit(m, 'dss');
+      const ssnpExplicit = m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && String(m.is_ssnp_covered).trim() !== '';
       if (isEmptyModelVal(row.is_gov_job_holder) || isEmptyModelVal(row.is_ssnp_covered)) return true;
       if (govExplicit && Number(row.is_gov_job_holder) !== govtJobFlagForMember(m)) return true;
       if (ssnpExplicit && Number(row.is_ssnp_covered) !== Number(m.is_ssnp_covered)) return true;
-      if (dssExplicit && Number(row.is_dss_training_or_financial_benefit) !== Number(m.is_dss_training_or_financial_benefit)) return true;
-      // Halnagad beneficiary (head row): a wiped SSNP Yes/card/DSS
-      // counts even when the panel value is an unknown default No.
-      const benW = resolveMemberBenefits(vm, targetMemberList, {}).byIdx[idx];
-      if (benW && benW.ssnpProvided && Number(row.is_ssnp_covered) !== benW.ssnp) return true;
-      if (benW && benW.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benW.dss) return true;
-      if (benW && benW.facilitiesProvided && benW.facilities.length
-          && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benW.facilities.map(Number))) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
       }
@@ -4040,9 +3935,7 @@
     const keys = {
       image: ['imageDataUrl', 'imageUrl'],
       signature: ['signatureDataUrl', 'signUrl'],
-      house_image: ['houseDataUrl', 'houseImageUrl'],
-      nominee_image: ['nomineeImageDataUrl', 'nomineeImageUrl'],
-      nominee_signature: ['nomineeSignatureDataUrl', 'nomineeSignUrl']
+      house_image: ['houseDataUrl', 'houseImageUrl']
     };
     return images.some((im) => {
       const k = im && keys[im.slot];
@@ -4167,14 +4060,13 @@
   function halnagadPmtWants(defs, totalRaw) {
     const ov = (defs && defs.pmt) || {};
     const assetsRaw = ov[47] ?? ov['47'];
-    const assetsExplicit = assetsRaw !== undefined && assetsRaw !== null;
-    const assets = (Array.isArray(assetsRaw) ? assetsRaw : (assetsExplicit ? [assetsRaw] : [559, 563, 435, 591]))
+    const assets = (Array.isArray(assetsRaw) ? assetsRaw : [559, 563, 435, 591])
       .map(Number).filter((n) => Number.isFinite(n) && n > 0);
     const roomsRaw = ov[500] ?? ov['500'];
     const rooms = roomsOptionId(roomsRaw);
     const houseSize = householdSizeNumber(totalRaw) || householdSizeNumber(defs && defs.total_members);
     const occupation = Number(ov[22] ?? ov['22']) === 402 ? 402 : null;
-    return { assets, assetsExplicit, rooms, houseSize, occupation };
+    return { assets, rooms, houseSize, occupation };
   }
   function halnagadPmtWiped(vm, allVms, defs, totalRaw) {
     const w = halnagadPmtWants(defs, totalRaw);
@@ -4191,9 +4083,9 @@
       if (e1 && child && Number(e1.sub_variables) !== Number(child.id)) return true;
     }
     const e47 = findPmtEntryIn(pmtArray, 47);
-    if (e47 && (w.assets.length || w.assetsExplicit)) {
+    if (e47 && w.assets.length) {
       const got = (Array.isArray(e47.sub_variables) ? e47.sub_variables : [e47.sub_variables]).map(Number);
-      if (w.assetsExplicit ? !pmtIdSetEqual(got, w.assets) : !w.assets.every((id) => got.includes(id))) return true;
+      if (!w.assets.every((id) => got.includes(id))) return true;
     }
     const e22 = findPmtEntryIn(pmtArray, 22);
     if (w.occupation && (!e22 || Number(e22.sub_variables) !== w.occupation)) return true;
@@ -4212,14 +4104,10 @@
       return done || !!(w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms));
     }
     const e47 = findPmtEntryIn(pmtArray, 47);
-    if (e47 && (w.assets.length || w.assetsExplicit)) {
+    if (e47 && w.assets.length) {
       const existing = (Array.isArray(e47.sub_variables) ? e47.sub_variables : []).map(Number).filter(Number.isFinite);
-      if (w.assetsExplicit) {
-        if (!pmtIdSetEqual(existing, w.assets)) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', w.assets.slice()); done = true; }
-      } else {
-        const merged = [...new Set([...existing, ...w.assets])];
-        if (merged.length !== existing.length) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', merged); done = true; }
-      }
+      const merged = [...new Set([...existing, ...w.assets])];
+      if (merged.length !== existing.length) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', merged); done = true; }
     }
     const e22 = findPmtEntryIn(pmtArray, 22);
     if (e22 && w.occupation && Number(e22.sub_variables) !== w.occupation) {
@@ -4308,25 +4196,13 @@
             setReactive(vm, row, 'is_currently_student', studentFlagForMember(m)); done.members = true;
           }
         } else put('is_currently_student', studentFlagForMember(m));
-        // Resolved benefit (v89): beneficiary Yes/card wins over an
-        // unknown default No; a hand-explicit No wins over both.
-        const benH = resolveMemberBenefits(vm, targetMemberList, defs || {}).byIdx[idx];
-        if (benH && benH.ssnpProvided) {
-          if (Number(row.is_ssnp_covered) !== benH.ssnp || isEmptyModelVal(row.is_ssnp_covered)) {
-            setReactive(vm, row, 'is_ssnp_covered', benH.ssnp); done.members = true;
-          }
-          if (benH.ssnp === 1 && benH.facilities.length
-              && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benH.facilities.map(Number))) {
-            setReactive(vm, row, 'facilities_ids', benH.facilities.slice()); done.members = true;
-          } else if (benH.ssnp === 0 && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
-            setReactive(vm, row, 'facilities_ids', []); done.members = true;
+        const ssnpExplicit = m.is_ssnp_covered !== undefined && m.is_ssnp_covered !== null && String(m.is_ssnp_covered).trim() !== '';
+        if (ssnpExplicit) {
+          if (Number(row.is_ssnp_covered) !== Number(m.is_ssnp_covered) || isEmptyModelVal(row.is_ssnp_covered)) {
+            setReactive(vm, row, 'is_ssnp_covered', Number(m.is_ssnp_covered)); done.members = true;
           }
         } else put('is_ssnp_covered', 0);
-        if (benH && benH.dssProvided) {
-          if (Number(row.is_dss_training_or_financial_benefit) !== benH.dss || isEmptyModelVal(row.is_dss_training_or_financial_benefit)) {
-            setReactive(vm, row, 'is_dss_training_or_financial_benefit', benH.dss); done.members = true;
-          }
-        } else put('is_dss_training_or_financial_benefit', 0);
+        put('is_dss_training_or_financial_benefit', m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null && m.is_dss_training_or_financial_benefit !== '' ? Number(m.is_dss_training_or_financial_benefit) : 0);
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
         // Income: site 0 is a wipe/default, not a hand edit — panel
         // value wins over 0 (empty-only otherwise).
@@ -4424,12 +4300,8 @@
   }
   function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
     let inFlight = false;
-    let t0 = Date.now();
-    let lastTick = t0;
+    const t0 = Date.now();
     const timer = registerWatchTimer(setInterval(async () => {
-      const nowTick = Date.now();
-      if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
-      lastTick = nowTick;
       if (inFlight) return;
       // (v83) The auto-Next sequence owns re-apply while it runs.
       if (typeof halnagadAutoNextRunning !== 'undefined' && halnagadAutoNextRunning) return;
@@ -4790,10 +4662,8 @@
       is_gov_job_holder: (m.is_gov_job_holder === 0 || m.is_gov_job_holder === 1) ? Number(m.is_gov_job_holder) : undefined,
       // Benefit (v26): what the form itself holds for this member.
       is_ssnp_covered: (m.is_ssnp_covered === 0 || m.is_ssnp_covered === 1) ? Number(m.is_ssnp_covered) : null,
-      ssnp_explicit: Number(m.is_ssnp_covered) === 1 || (Array.isArray(m.facilities_ids) && m.facilities_ids.length > 0),
       facilities_ids: Array.isArray(m.facilities_ids) ? m.facilities_ids.slice() : [],
       is_dss_training_or_financial_benefit: (m.is_dss_training_or_financial_benefit === 0 || m.is_dss_training_or_financial_benefit === 1) ? Number(m.is_dss_training_or_financial_benefit) : null,
-      dss_explicit: Number(m.is_dss_training_or_financial_benefit) === 1,
       // Locked official fields (v26): the site's _lockedFields for this
       // row — the panel must take the pulled values for these, never its
       // own AI reading.
@@ -4842,9 +4712,8 @@
       const pmtOverrides = (defs && defs.pmt) || {};
       const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41];
       for (const qid of wantPmt) {
-        const ov = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
+        const ov = pmtOverrides[qid];
         if (ov === null || ov === false) continue;
-        if (qid === 47 && Array.isArray(ov) && ov.length === 0) continue;
         const e = findPmtEntryIn(pmtArray, qid);
         if (!e || isEmptyModelVal(e.sub_variables)) return false;
       }
@@ -4856,18 +4725,19 @@
       // enough — the full wanted set must be present (default set,
       // or the numeric override set; a label override forces the
       // normal passes to resolve it).
-      const ov47 = pmtOverrides[47] ?? pmtOverrides['47'];
+      const ov47 = pmtOverrides[47];
       if (ov47 !== null && ov47 !== false) {
         let want47 = [559, 563, 435, 591];
         if (ov47 !== undefined) {
           const list = Array.isArray(ov47) ? ov47 : [ov47];
           if (list.some(v => typeof v === 'string' && !/^\d+$/.test(String(v).trim()))) return false;
           want47 = list.map(v => Number(v)).filter(v => !Number.isNaN(v));
+          if (!want47.length) return false;
         }
         const e47 = findPmtEntryIn(pmtArray, 47);
         if (!e47) return false;
         const got47 = (Array.isArray(e47.sub_variables) ? e47.sub_variables : [e47.sub_variables]).map(Number);
-        if (ov47 !== undefined ? !pmtIdSetEqual(got47, want47) : !want47.every(id => got47.includes(id))) return false;
+        if (!want47.every(id => got47.includes(id))) return false;
       }
     }
     // Rooms scalar completeness (v71): panel pick must match.
@@ -5611,12 +5481,8 @@
           // panel / override) wins over the old always-0 default. The
           // radio sync below clicks the matching radio.
           const ben = (benefits && benefits.byIdx[idx]) || null;
-          if (!ben || ben.ssnpProvided || isEmptyModelVal(row.is_ssnp_covered)) {
-            setReactive(vmMembers, row, 'is_ssnp_covered', ben ? ben.ssnp : 0);
-          }
-          if (!ben || ben.dssProvided || isEmptyModelVal(row.is_dss_training_or_financial_benefit)) {
-            setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', ben ? ben.dss : 0);
-          }
+          setReactive(vmMembers, row, 'is_ssnp_covered', ben ? ben.ssnp : 0);
+          setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', ben ? ben.dss : 0);
           if (ben && ben.ssnp === 1 && ben.facilities.length) {
             setReactive(vmMembers, row, 'facilities_ids', ben.facilities.slice());
           } else if (ben && ben.ssnp === 0 && ben.ssnpProvided && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
@@ -5844,9 +5710,7 @@
         : '';
       const halnagadNote = (benefits && benefits.halnagad && benefits.halnagad.program)
         ? (benefits.halnagad.isBeneficiary
-            ? ((benefits.byIdx[0] && benefits.byIdx[0].ssnpProvided && benefits.byIdx[0].ssnp === 0)
-              ? ` Other programme: ${benefits.halnagad.program} (receiving) — SSNP hand-set No kept.`
-              : ` Other programme: ${benefits.halnagad.program} (receiving) — SSNP Yes${benefits.halnagad.cardId ? `, card ${benefits.halnagad.cardId}` : ''}.`)
+            ? ` Other programme: ${benefits.halnagad.program} (receiving) — SSNP Yes${benefits.halnagad.cardId ? `, card ${benefits.halnagad.cardId}` : ''}.`
             : ` Other programme: ${benefits.halnagad.program} (applied only, not receiving) — SSNP stays No.`)
         : '';
       const reorderNote = rowsReordered ? ' Head changed — member rows reordered to match.' : '';
@@ -6106,25 +5970,8 @@
     });
   }
 
-  // Trusted photo URL (v89): same-origin, https bhata/gateway, or
-  // localhost dummy. Only trusted URLs may receive the site's
-  // authenticated fetchers ($axios / fetchStorageFile) or be linked
-  // by storage key; arbitrary https gets a plain omit-credentials
-  // fetch, arbitrary http is refused.
-  function isTrustedPhotoUrl(value) {
-    const v = String(value || '');
-    if (/^data:image\//i.test(v)) return true;
-    try {
-      const u = new URL(v, (typeof location !== 'undefined' && location.href) || undefined);
-      if (typeof location !== 'undefined' && u.origin === location.origin) return true;
-      if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
-      if ((u.protocol === 'http:' || u.protocol === 'https:')
-        && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
-      return false;
-    } catch (_) { return false; }
-  }
   async function urlToDataUrl(url) {
-    const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const res = await fetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const blob = await res.blob();
     return downscaleDataUrl(await blobToDataUrl(blob));
@@ -6186,7 +6033,7 @@
           // (v37) Bytes unreachable, but the preview URL itself is
           // what the site's template puts in an <img> — return it so
           // the panel can still show the photo.
-          return isTrustedPhotoUrl(abs) ? abs : null;
+          return /^https?:\/\//i.test(abs) ? abs : null;
         }
       }
     }
@@ -6309,9 +6156,7 @@
   const HALNAGAD_PHOTO_KEYS = {
     image: { file: 'imageFile', dataUrl: 'imageDataUrl', preview: 'imageUrl' },
     signature: { file: 'signatureFile', dataUrl: 'signatureDataUrl', preview: 'signUrl' },
-    house_image: { file: 'houseFile', dataUrl: 'houseDataUrl', preview: 'houseImageUrl' },
-    nominee_image: { file: 'nomineeImageFile', dataUrl: 'nomineeImageDataUrl', preview: 'nomineeImageUrl' },
-    nominee_signature: { file: 'nomineeSignatureFile', dataUrl: 'nomineeSignatureDataUrl', preview: 'nomineeSignUrl' }
+    house_image: { file: 'houseFile', dataUrl: 'houseDataUrl', preview: 'houseImageUrl' }
   };
   function isHalnagadMediaVm(mediaVm) {
     return !!(mediaVm && typeof mediaVm.uploadMediaField !== 'function'
@@ -6351,7 +6196,7 @@
       const d = mediaVm && mediaVm.data;
       if (d && d[field] instanceof File) return true;
       // The newer form component keeps picked files in *File fields.
-      const fileKey = (HALNAGAD_PHOTO_KEYS[field] && HALNAGAD_PHOTO_KEYS[field].file) || null;
+      const fileKey = field === 'image' ? 'imageFile' : field === 'signature' ? 'signatureFile' : field === 'house_image' ? 'houseFile' : null;
       if (fileKey && mediaVm && mediaVm[fileKey] instanceof File) return true;
       // (v64) Halnagad: an existing beneficiary photo shows as a
       // preview/data URL with no stored-path key — empty-only guard
@@ -6395,17 +6240,13 @@
       if (!blob || !blob.size) return null;
       return new File([blob], name, { type: blob.type || 'image/jpeg' });
     };
-    const trustedPhoto = isTrustedPhotoUrl(dataUrl);
-    if (!trustedPhoto && !/^https:\/\//i.test(String(dataUrl || ''))) {
-      throw new Error('Untrusted photo URL refused');
-    }
-    if (trustedPhoto && mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
+    if (mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
       try {
         const f = await mediaVm.fetchStorageFile(dataUrl, name);
         if (f) return f;
       } catch (_) {}
     }
-    if (trustedPhoto && mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
+    if (mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
       try {
         const r = await mediaVm.$axios.get(dataUrl, { responseType: 'blob' });
         const f = toFile(r && r.data);
@@ -6413,7 +6254,7 @@
       } catch (_) {}
     }
     try {
-      const res = await fetch(dataUrl, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+      const res = await fetch(dataUrl, { credentials: 'omit' });
       if (res.ok) {
         const f = toFile(await res.blob());
         if (f) return f;
@@ -6441,7 +6282,6 @@
   }
 
   function linkPulledPhoto(mediaVm, dataUrl, field) {
-    if (!isTrustedPhotoUrl(dataUrl)) return false;
     const key = storageKeyFromPhotoUrl(dataUrl);
     if (!key || !mediaVm) return false;
     // The final submit's appendStoredMediaToFormData reads the
@@ -6501,9 +6341,7 @@
   const MEDIA_SLOT_KEYS = {
     image: { stored: ['storedImagePath', 'draftStoredImagePath'], preview: ['imageUrl'], dataUrl: ['imageDataUrl'], data: ['image', 'imageUrl'], file: ['imageFile'], missing: 'draftApplicantImageMissing' },
     signature: { stored: ['storedSignaturePath', 'draftStoredSignaturePath'], preview: ['signUrl'], dataUrl: ['signatureDataUrl'], data: ['signature', 'signUrl'], file: ['signatureFile'], missing: null },
-    house_image: { stored: ['draftStoredHouseImagePath'], preview: ['houseImageUrl'], dataUrl: ['houseDataUrl'], data: ['house_image', 'houseImageUrl'], file: ['houseFile'], missing: 'draftHouseImageMissing' },
-    nominee_image: { stored: ['storedNomineeImagePath', 'draftStoredNomineeImagePath'], preview: ['nomineeImageUrl'], dataUrl: ['nomineeImageDataUrl'], data: ['nominee_image', 'nomineeImageUrl'], file: ['nomineeImageFile'], missing: null },
-    nominee_signature: { stored: ['storedNomineeSignaturePath', 'draftStoredNomineeSignaturePath'], preview: ['nomineeSignUrl'], dataUrl: ['nomineeSignatureDataUrl'], data: ['nominee_signature', 'nomineeSignUrl'], file: ['nomineeSignatureFile'], missing: null }
+    house_image: { stored: ['draftStoredHouseImagePath'], preview: ['houseImageUrl'], dataUrl: ['houseDataUrl'], data: ['house_image', 'houseImageUrl'], file: ['houseFile'], missing: 'draftHouseImageMissing' }
   };
   function mediaSetKey(mediaVm, k, v) {
     if (!mediaVm || !k) return;
@@ -6607,12 +6445,8 @@
   function watchUploadedPhotos(records, mediaVm, reupload) {
     if (!records || !records.length) return;
     const pending = records.map((r) => ({ ...r, reuploads: 0 }));
-    let t0 = Date.now();
-    let lastTick = t0;
+    const t0 = Date.now();
     const timer = setInterval(async () => {
-      const nowTick = Date.now();
-      if (typeof document !== 'undefined' && document.hidden) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
-      lastTick = nowTick;
       if (Date.now() - t0 > 45000 || !pending.length) { clearInterval(timer); return; }
       if (photoUploadInFlight) return;
       let vm = mediaVm;
@@ -7177,10 +7011,8 @@
           disability_type_id: pullId(row0.disability_type_id),
           health_condition_id: pullId(row0.health_condition_id),
           is_ssnp_covered: (row0.is_ssnp_covered === 0 || row0.is_ssnp_covered === 1) ? Number(row0.is_ssnp_covered) : undefined,
-          ssnp_explicit: Number(row0.is_ssnp_covered) === 1 || (Array.isArray(row0.facilities_ids) && row0.facilities_ids.length > 0),
           facilities_ids: Array.isArray(row0.facilities_ids) ? row0.facilities_ids.map(Number).filter((n) => !Number.isNaN(n)) : [],
-          is_dss_training_or_financial_benefit: (row0.is_dss_training_or_financial_benefit === 0 || row0.is_dss_training_or_financial_benefit === 1) ? Number(row0.is_dss_training_or_financial_benefit) : undefined,
-          dss_explicit: Number(row0.is_dss_training_or_financial_benefit) === 1
+          is_dss_training_or_financial_benefit: (row0.is_dss_training_or_financial_benefit === 0 || row0.is_dss_training_or_financial_benefit === 1) ? Number(row0.is_dss_training_or_financial_benefit) : undefined
         } : {}),
         // MFS provider (v36): PMT 138's answer id (679 Bkash … 684 No
         // Account), or undefined when the question is unanswered.

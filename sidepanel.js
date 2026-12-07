@@ -1,20 +1,5 @@
 'use strict';
 
-// (v4.9.177) Photo URL trust: data:image bytes, https bhata /
-// gateway hosts, or localhost dummy only. Arbitrary http(s) photo
-// URLs from pull/import are dropped — rendering them would leak
-// the user's IP/referrer and could carry auth in the injector.
-function isTrustedPhotoDataUrl(value) {
-  const v = String(value || '');
-  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(v)) return true;
-  try {
-    const u = new URL(v);
-    if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
-    if ((u.protocol === 'http:' || u.protocol === 'https:')
-      && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
-    return false;
-  } catch (_) { return false; }
-}
 const STORAGE_KEY = 'fc_pro_api_key';
 const STORAGE_MODEL = 'fc_pro_model';
 const STORAGE_AREA_PRESETS = 'fc_pro_area_presets';
@@ -22,73 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.177-live';
-
-// (v4.9.177) Escape any record/dump/name text before innerHTML —
-// stored names come from AI/pull/import and must never become markup.
-function escapeHtml(v) {
-  return String(v === undefined || v === null ? '' : v)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-// (v4.9.177) Parent (bhata page / dummy) origin discipline: only
-// https *.bhata.gov.bd, localhost/127.0.0.1 (dummy), or a file:
-// parent ('null' origin, dummy file compat) may talk to the panel,
-// and replies go to that exact origin — never '*', except the
-// file: case where '*' is the only reachable target.
-let learnedParentOrigin = '';
-function isAllowedParentOrigin(origin) {
-  const o = String(origin || '');
-  if (o === 'null') {
-    try { return typeof location !== 'undefined' && location.protocol === 'file:'; } catch (_) { return false; }
-  }
-  try {
-    const u = new URL(o);
-    if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
-    if ((u.protocol === 'http:' || u.protocol === 'https:')
-      && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
-    return false;
-  } catch (_) { return false; }
-}
-function parentTargetOrigin() {
-  if (learnedParentOrigin && learnedParentOrigin !== 'null') return learnedParentOrigin;
-  try {
-    const q = new URLSearchParams(location.search).get('parent') || '';
-    if (q && isAllowedParentOrigin(q)) return q;
-    if (document.referrer) {
-      const refOrigin = new URL(document.referrer).origin;
-      if (isAllowedParentOrigin(refOrigin)) return refOrigin;
-    }
-    if (location.protocol === 'file:') return '*';
-  } catch (_) {}
-  return learnedParentOrigin === 'null' ? '*' : '';
-}
-function postToParent(message) {
-  try {
-    if (typeof window === 'undefined' || !window.parent) return false;
-    // Exact targetOrigin below is the guard; a top-level panel
-    // posting to itself is dropped by the browser on origin
-    // mismatch, and panel outgoing actions are never handled
-    // as incoming ones.
-    const target = parentTargetOrigin();
-    if (!target) return false;
-    window.parent.postMessage(message, target);
-    return true;
-  } catch (_) { return false; }
-}
-// (v4.9.177) Endpoint validation: https only, except localhost /
-// 127.0.0.1 dummy http. Returns {ok, url, error} — callers block
-// the fetch and warn instead of sending secrets over plain http.
-function validateEndpointUrl(raw, opts) {
-  const allowEmpty = !!(opts && opts.allowEmpty);
-  const text = String(raw || '').trim().replace(/\/+$/, '');
-  if (!text) return allowEmpty ? { ok: true, url: '', error: '' } : { ok: false, url: '', error: 'Endpoint address is empty — set it in Settings.' };
-  let u;
-  try { u = new URL(text); } catch (_) { return { ok: false, url: '', error: 'Endpoint address is not a valid URL: ' + text }; }
-  const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
-  if (u.protocol === 'https:' || (u.protocol === 'http:' && local)) return { ok: true, url: text, error: '' };
-  return { ok: false, url: '', error: 'Endpoint must be https (http only for localhost): ' + text };
-}
+const CURRENT_VERSION_TAG = 'v4.9.176-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -881,12 +800,6 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
   };
   const pickMulti = (key, qid, imported, defVal) =>
     toIds(raw[key]) ?? toIds(imported) ?? toIds(prev[key]) ?? pmtPulledAnswerIds(pulled, qid) ?? defVal;
-  // Explicit-empty assets (v4.9.177): "owns nothing" is a real pick
-  // when pmt_assets_explicit is set — it must not fall through to
-  // the default preset, and the injector removes every Q47 tick.
-  const assetsExplicit = (raw.pmt_assets_explicit === true && Array.isArray(raw.pmt_assets))
-    || (Array.isArray(importedAssets) && importedAssets.length === 0)
-    || (prev.pmt_assets_explicit === true && Array.isArray(prev.pmt_assets) && !Array.isArray(raw.pmt_assets));
   const out = {
     pmt_kitchen: pick('pmt_kitchen', 36, PMT_PICK_DEFAULTS.kitchen),
     pmt_dining: pick('pmt_dining', 33, PMT_PICK_DEFAULTS.dining),
@@ -896,10 +809,7 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
     pmt_lpg: pick('pmt_lpg', 579, Number(fuelId) === 556 ? undefined : PMT_PICK_DEFAULTS.lpg),
     pmt_diesel: pick('pmt_diesel', 595, PMT_PICK_DEFAULTS.diesel),
     pmt_remittance: pick('pmt_remittance', 29, PMT_PICK_DEFAULTS.remittance),
-    pmt_assets: assetsExplicit
-      ? ((Array.isArray(raw.pmt_assets) ? raw.pmt_assets : (Array.isArray(importedAssets) ? importedAssets : prev.pmt_assets)) || []).map(Number).filter((n) => Number.isFinite(n))
-      : pickMulti('pmt_assets', 47, importedAssets, PMT_ASSET_DEFAULT_IDS),
-    pmt_assets_explicit: assetsExplicit || undefined
+    pmt_assets: pickMulti('pmt_assets', 47, importedAssets, PMT_ASSET_DEFAULT_IDS)
   };
   // Floor/wall/roof (v4.9.156): three independent picks. An old
   // record's home_combo index migrates to its three parts, but an
@@ -922,11 +832,7 @@ function pmtOverridesFromHead(head) {
   const h = head || {};
   const out = {};
   const set = (qid, v) => { if (v !== undefined && v !== null && String(v).trim() !== '') out[String(qid)] = Number(v); };
-  const setMulti = (qid, v, explicit) => {
-    if (!Array.isArray(v)) return;
-    const ids = v.map(Number).filter((n) => Number.isFinite(n));
-    if (ids.length || explicit) out[String(qid)] = ids;
-  };
+  const setMulti = (qid, v) => { if (Array.isArray(v) && v.length) { const ids = v.map(Number).filter((n) => Number.isFinite(n)); if (ids.length) out[String(qid)] = ids; } };
   set(36, h.pmt_kitchen);
   set(33, h.pmt_dining);
   set(25, h.pmt_land);
@@ -939,7 +845,7 @@ function pmtOverridesFromHead(head) {
   set(536, h.pmt_floor);
   set(30, h.pmt_wall);
   set(393, h.pmt_roof);
-  setMulti(47, h.pmt_assets, h.pmt_assets_explicit === true);
+  setMulti(47, h.pmt_assets);
   return out;
 }
 // Warning text for the floor/wall/roof picks: the draft's own parts
@@ -1134,10 +1040,9 @@ function computePmtScoreTotal(data) {
   const ovAssets = overrideIds(47);
   const headAssets = Array.isArray(head.pmt_assets) && head.pmt_assets.length
     ? head.pmt_assets.map(Number).filter((n) => Number.isFinite(n)) : undefined;
-  const assetIds = (head.pmt_assets_explicit === true && Array.isArray(head.pmt_assets) ? head.pmt_assets.map(Number)
-    : (ovAssets && ovAssets.length ? ovAssets
+  const assetIds = (ovAssets && ovAssets.length ? ovAssets
     : (headAssets && headAssets.length ? headAssets
-    : (pmtPulledAnswerIds(pulled, 47) || PMT_ASSET_DEFAULT_IDS))));
+    : (pmtPulledAnswerIds(pulled, 47) || PMT_ASSET_DEFAULT_IDS)));
   assetIds.forEach((id) => { total += scoreOf(47, id); });
   // Leftover picks.
   total += scoreOf(36, pickId(36, 'pmt_kitchen', PMT_PICK_DEFAULTS.kitchen));
@@ -1385,55 +1290,12 @@ const GOV_CARD_OPTIONS = [
 // 162 turns DSS training/benefit Yes. One-way only — deselecting
 // 162 or SSNP No never forces DSS back to No (DSS training may
 // exist separately), and other cards never auto-set DSS.
-// Benefit provenance (v4.9.177): ssnp_explicit / dss_explicit mark a
-// HAND-picked Yes/No (or a provided Yes/card). The default No (0
-// with no flag) is UNKNOWN — it must never override a halnagad
-// beneficiary Yes/card in the injector, while a hand No must win.
-function benefitExplicit(person, kind) {
-  if (!person) return false;
-  if (kind === 'ssnp') {
-    return person.ssnp_explicit === true
-      || Number(person.is_ssnp_covered) === 1
-      || (Array.isArray(person.facilities_ids) && person.facilities_ids.length > 0);
-  }
-  return person.dss_explicit === true
-    || Number(person.is_dss_training_or_financial_benefit) === 1;
-}
-function normalizeBenefitProvenance(person, src, prev) {
-  const pick = (flag) => {
-    if (src && src[flag] === true) return true;
-    if (prev && prev[flag] === true) return true;
-    return false;
-  };
-  person.ssnp_explicit = pick('ssnp_explicit') || Number(person.is_ssnp_covered) === 1
-    || (Array.isArray(person.facilities_ids) && person.facilities_ids.length > 0);
-  person.dss_explicit = pick('dss_explicit')
-    || Number(person.is_dss_training_or_financial_benefit) === 1;
-  // A card with an unknown/default SSNP No means the benefit IS
-  // provided — SSNP becomes Yes instead of dropping the card.
-  if (Array.isArray(person.facilities_ids) && person.facilities_ids.length
-      && Number(person.is_ssnp_covered) !== 1 && !pick('ssnp_explicit')) {
-    person.is_ssnp_covered = 1;
-    person.ssnp_explicit = true;
-  }
-  // Only a hand-explicit SSNP No clears cards.
-  if (person.ssnp_explicit && Number(person.is_ssnp_covered) === 0
-      && Array.isArray(person.facilities_ids) && person.facilities_ids.length) {
-    person.facilities_ids = [];
-  }
-  return person;
-}
-function syncDssFromGovCards(person, force) {
+function syncDssFromGovCards(person) {
   if (!person) return false;
   const ids = Array.isArray(person.facilities_ids) ? person.facilities_ids.map(v => Number(v)) : [];
   if (Number(person.is_ssnp_covered) === 1 && ids.includes(162)
       && Number(person.is_dss_training_or_financial_benefit) !== 1) {
-    // A hand-picked DSS No stands against derivation (halnagad /
-    // normalize); only re-selecting card 162 by hand forces Yes.
-    if (!force && person.dss_explicit === true
-        && Number(person.is_dss_training_or_financial_benefit) === 0) return false;
     person.is_dss_training_or_financial_benefit = 1;
-    person.dss_explicit = true;
     return true;
   }
   return false;
@@ -1445,7 +1307,7 @@ function applyGovCardSelection(person, prevIds, nextIds) {
   // Only a newly added 162 auto-sets DSS: a hand-set DSS No stands
   // while 162 stays selected and other cards are added/removed;
   // re-selecting 162 after deselecting it sets Yes again.
-  if (!prev.includes(162) && next.includes(162)) return syncDssFromGovCards(person, true);
+  if (!prev.includes(162) && next.includes(162)) return syncDssFromGovCards(person);
   return false;
 }
 // Disability types (lookup type 11, v4.9.49). The form needs the type
@@ -1589,11 +1451,6 @@ try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catc
 // into the crop editor. A stored '0' (turned off before) turns it off.
 let burstEnabled = true;
 try { burstEnabled = localStorage.getItem('fc_pro_burst') !== '0'; } catch (_) {}
-// Declared early: initApp can run before the camera section below
-// is evaluated (readyState already past 'loading'), and
-// setupBurstToggle reads these — TDZ would break panel load.
-let burstToggleLabel = null;
-let burstToggleBuilt = false;
 let panX = 0;
 let panY = 0;
 let isDragging = false;
@@ -1687,9 +1544,9 @@ function deviceIsLocalBypass() {
 }
 function deviceBase() {
   const override = String(deviceStorageGet(DEVICE_BASE_OVERRIDE_KEY) || '').trim().replace(/\/+$/, '');
-  if (override && (typeof validateEndpointUrl !== 'function' || validateEndpointUrl(override).ok)) return override;
+  if (override) return override;
   const proxy = String(deviceStorageGet('fc_pro_check_proxy') || '').trim().replace(/\/+$/, '');
-  if (proxy && (typeof validateEndpointUrl !== 'function' || validateEndpointUrl(proxy).ok)) return proxy;
+  if (proxy) return proxy;
   return DEVICE_DEFAULT_BASE;
 }
 function deviceRandomId(prefix) {
@@ -2003,22 +1860,10 @@ async function deviceEnsureAllowed(opts) {
   }
   if (deviceStatusPromise) return deviceStatusPromise;
   deviceStatusPromise = (async () => {
-    // (v4.9.177) Identity/counts ride the POST body, never the
-    // query string (PII in URLs lands in logs). The server keeps a
-    // query fallback for old panels; an old server that 404/405s
-    // the POST gets a plain GET with no PII (heartbeat body still
-    // carries identity/counts).
-    let r = await deviceFetch('/api/device/status', {
-      method: 'POST',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, deviceAuthHeaders()),
-      body: devicePageInfoExtras(),
+    const r = await deviceFetch(deviceStatusPath(), {
+      method: 'GET',
+      headers: deviceAuthHeaders(),
     });
-    if (!r.networkError && (r.status === 404 || r.status === 405)) {
-      r = await deviceFetch('/api/device/status', {
-        method: 'GET',
-        headers: deviceAuthHeaders(),
-      });
-    }
     if (!r.networkError && r.payload && r.payload.ok === true && r.payload.device) {
       const blockCode = devicePayloadBlockCode(r.payload.device);
       if (blockCode) {
@@ -2066,7 +1911,7 @@ async function deviceEnsureAllowed(opts) {
 function deviceRequestBhataPageInfo() {
   try {
     if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
-      postToParent({ action: 'FC_REQUEST_BHATA_PAGE_INFO' });
+      window.parent.postMessage({ action: 'FC_REQUEST_BHATA_PAGE_INFO' }, '*');
     }
   } catch (_) {}
 }
@@ -2202,8 +2047,9 @@ function deviceFlushEventQueue() {
 // fields, re-sanitized here. Session-only (never cached across
 // panel opens, so a shared device cannot misattribute work); when
 // unavailable the fields are omitted and the key still works.
-// They ride activate/event/heartbeat/status JSON bodies, so daily
-// server snapshots stay fresh (v4.9.177: never in a URL query).
+// They ride activate/event/heartbeat JSON bodies; status (a GET)
+// carries bhataUserId/bhataUsername + counts as query params, so
+// daily server snapshots stay fresh.
 function deviceCleanText(v, max) {
   const t = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
   return t ? t.slice(0, max || 120) : '';
@@ -2310,9 +2156,29 @@ function devicePageInfoExtras() {
   if (deviceSidebarCounts) out.sidebarCounts = deviceSidebarCounts;
   return out;
 }
-// Status (v4.9.177) is a POST: full bhataUser + sidebarCounts ride
-// the JSON body (devicePageInfoExtras), like activate/event/
-// heartbeat. No identity/count PII in the URL query any more.
+// Status is a GET: the server takes identity/counts as query
+// params (bhataUserId, bhataUsername, draftNew, draftTransferred,
+// submittedNew, submittedTransferred, unlisted). Full bhataUser +
+// sidebarCounts ride activate/event/heartbeat JSON bodies.
+function deviceStatusPath() {
+  const extras = devicePageInfoExtras();
+  const params = [];
+  const add = (k, v) => {
+    if (v !== undefined && v !== null && String(v) !== '') {
+      params.push(k + '=' + encodeURIComponent(String(v)));
+    }
+  };
+  if (extras.bhataUser) {
+    add('bhataUserId', extras.bhataUser.id);
+    add('bhataUsername', extras.bhataUser.username || extras.bhataUser.name);
+  }
+  if (extras.sidebarCounts) {
+    for (const key of ['draftNew', 'draftTransferred', 'submittedNew', 'submittedTransferred', 'unlisted']) {
+      add(key, extras.sidebarCounts[key]);
+    }
+  }
+  return '/api/device/status' + (params.length ? '?' + params.join('&') : '');
+}
 // Work fingerprint (v4.9.136): identifies one family's completed
 // Auto-Fill for server-side dedupe without sending citizen data.
 // Draft/application id when the record carries one, else the head
@@ -2415,7 +2281,7 @@ let deviceSocketStop = false;
 function deviceSocketUrl() {
   const base = deviceBase();
   if (/^https:\/\//i.test(base)) return 'wss://' + base.slice(8) + '/api/device/socket';
-  if (/^http:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i.test(base)) return 'ws://' + base.slice(7) + '/api/device/socket';
+  if (/^http:\/\//i.test(base)) return 'ws://' + base.slice(7) + '/api/device/socket';
   return '';
 }
 function deviceSocketScheduleReconnect() {
@@ -2547,7 +2413,7 @@ function saveCredentialsEverywhere(apiKey, model, presetsObj) {
     if (model !== undefined) localStorage.setItem(STORAGE_MODEL, model);
     if (presetsObj !== undefined) localStorage.setItem(STORAGE_AREA_PRESETS, JSON.stringify(presetsObj));
   } catch (err) {}
-  postToParent({ action: 'FC_SAVE_API_KEY', apiKey, model, areaPresets: presetsObj });
+  window.parent.postMessage({ action: 'FC_SAVE_API_KEY', apiKey, model, areaPresets: presetsObj }, '*');
 }
 
 function loadAreaPresetsFromLocal() {
@@ -2636,11 +2502,8 @@ function getActiveModel() {
   const sel = $('modelSelect');
   const customInp = $('customModelInput');
   const prov = $('apiProviderSelect') ? $('apiProviderSelect').value : (localStorage.getItem(STORAGE_PROVIDER) || 'google');
-  // (v4.9.177) A custom model is used EXACTLY as typed — never
-  // silently swapped for a preset/default. Empty stays empty and
-  // extraction errors clearly instead of using another model.
   let chosen = (sel && sel.value === 'custom')
-    ? (customInp ? customInp.value.trim() : '')
+    ? ((customInp ? customInp.value.trim() : '') || 'gemini-2.5-flash')
     : ((sel ? sel.value.trim() : '') || 'gemini-2.5-flash');
 
   return chosen;
@@ -2654,7 +2517,7 @@ function initApp() {
     savedModel = localStorage.getItem(STORAGE_MODEL) || 'gemini-2.5-flash';
 
     if ($('apiProviderSelect')) $('apiProviderSelect').value = localStorage.getItem(STORAGE_PROVIDER) || 'google';
-    if ($('customBaseUrl')) $('customBaseUrl').value = localStorage.getItem(STORAGE_CUSTOM_URL) || '';
+    if ($('customBaseUrl')) $('customBaseUrl').value = localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app';
     if ($('checkProxyInput')) $('checkProxyInput').value = localStorage.getItem('fc_pro_check_proxy') || '';
     if ($('customBearerToken')) $('customBearerToken').value = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
     if ($('customThinkingMode')) $('customThinkingMode').value = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
@@ -2666,11 +2529,9 @@ function initApp() {
   async function fetchCustomApiModels() {
     const prov = $('apiProviderSelect').value;
     if (prov !== 'custom' && prov !== 'custom_fast') return;
-    const baseUrl = $('customBaseUrl').value.trim().replace(/\/$/, '');
+    const baseUrl = $('customBaseUrl').value.replace(/\/$/, '');
     const bearer = $('customBearerToken').value.trim();
     if (!baseUrl) return;
-    const endpointCheck = validateEndpointUrl(baseUrl);
-    if (!endpointCheck.ok) { setStatus(endpointCheck.error, 'err'); return; }
 
     const btn = $('refreshModelsBtn');
     if (btn) btn.textContent = '...';
@@ -2698,11 +2559,14 @@ function initApp() {
         }
       });
 
-      // (v4.9.177) Never silently swap the chosen model: a saved
-      // model not in the fetched list stays selected as Custom
-      // with its exact name; no server default is substituted.
       const sModel = localStorage.getItem(STORAGE_MODEL);
-      if (sModel) applyModelToUI(sModel);
+      if (sModel && Array.from(sel.options).some(o => o.value === sModel)) {
+        sel.value = sModel;
+        if ($('customModelInput')) $('customModelInput').style.display = 'none';
+      } else if (data.defaultModel && Array.from(sel.options).some(o => o.value === data.defaultModel)) {
+        sel.value = data.defaultModel;
+        if ($('customModelInput')) $('customModelInput').style.display = 'none';
+      }
       if (btn) { btn.textContent = '✓'; setTimeout(() => btn.textContent = 'Refresh', 1200); }
     } catch (e) {
       if (btn) { btn.textContent = 'Error'; setTimeout(() => btn.textContent = 'Refresh', 1500); }
@@ -2736,14 +2600,9 @@ function initApp() {
     });
   }
 
-  let fetchModelsTimer = null;
-  const fetchCustomApiModelsDebounced = () => {
-    if (fetchModelsTimer) clearTimeout(fetchModelsTimer);
-    fetchModelsTimer = setTimeout(() => { fetchModelsTimer = null; fetchCustomApiModels(); }, 900);
-  };
   if ($('customBaseUrl')) $('customBaseUrl').addEventListener('input', e => {
     localStorage.setItem(STORAGE_CUSTOM_URL, e.target.value.trim());
-    fetchCustomApiModelsDebounced();
+    fetchCustomApiModels();
   });
   // (v4.9.112) NID/BRN check proxy address: typing a new address
   // re-points every check URL at once. NID availability has no memo
@@ -2751,16 +2610,13 @@ function initApp() {
   // probe hits the new host instead of the old answer.
   if ($('checkProxyInput')) $('checkProxyInput').addEventListener('input', e => {
     checkProxyBase = (e.target.value || '').trim();
-    if (checkProxyBase && !validateEndpointUrl(checkProxyBase).ok) {
-      setStatus(validateEndpointUrl(checkProxyBase).error, 'err');
-    }
     try { localStorage.setItem('fc_pro_check_proxy', checkProxyBase); } catch (_) {}
     brnCheckAvailablePromise = null;
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
   });
   if ($('customBearerToken')) $('customBearerToken').addEventListener('input', e => {
     localStorage.setItem(STORAGE_CUSTOM_BEARER, e.target.value.trim());
-    fetchCustomApiModelsDebounced();
+    fetchCustomApiModels();
   });
   if ($('customThinkingMode')) $('customThinkingMode').addEventListener('change', e => localStorage.setItem(STORAGE_CUSTOM_THINKING, e.target.value));
 
@@ -2791,8 +2647,8 @@ function initApp() {
 
   if ($('customModelInput')) {
     $('customModelInput').addEventListener('input', (e) => {
-      const customVal = e.target.value.trim();
-      if (customVal) saveCredentialsEverywhere(undefined, customVal, undefined);
+      const customVal = e.target.value.trim() || 'gemini-2.5-flash';
+      saveCredentialsEverywhere(undefined, customVal, undefined);
     });
   }
 
@@ -2820,31 +2676,11 @@ function initApp() {
     closeBtn.title = 'Close panel';
     closeBtn.setAttribute('aria-label', 'Close panel');
     closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
-    closeBtn.addEventListener('click', () => { stopPanelCamera(); postToParent({ action: 'FC_CLOSE_SHEET' }); });
+    closeBtn.addEventListener('click', () => { stopPanelCamera(); window.parent.postMessage({ action: 'FC_CLOSE_SHEET' }, '*'); });
     navRight.append(closeBtn);
   }
 
-  $('settingsToggleBtn').addEventListener('click', () => {
-    const drawer = $('settingsDrawer');
-    drawer.classList.toggle('open');
-    $('settingsToggleBtn').setAttribute('aria-expanded', drawer.classList.contains('open') ? 'true' : 'false');
-  });
-  // (v4.9.177) Escape closes the top open dialog/drawer.
-  document.addEventListener('keydown', (e) => {
-    if (!(e.key === 'Escape')) return;
-    const viewer = $('fcViewerModal');
-    if (viewer && viewer.style.display && viewer.style.display !== 'none') {
-      viewer.style.display = 'none';
-      if (typeof setPanelWide === 'function') setPanelWide(false);
-      return;
-    }
-    const camera = $('cameraModal');
-    if (camera && camera.classList.contains('open')) { cancelPanelCamera(); return; }
-    const crop = $('cropModal');
-    if (crop && crop.classList.contains('open')) { crop.classList.remove('open'); return; }
-    const drawer = $('settingsDrawer');
-    if (drawer && drawer.classList.contains('open')) drawer.classList.remove('open');
-  });
+  $('settingsToggleBtn').addEventListener('click', () => $('settingsDrawer').classList.toggle('open'));
   $('toggleKeyBtn').addEventListener('click', () => {
     const inp = $('apiKeyInput');
     inp.type = inp.type === 'password' ? 'text' : 'password';
@@ -2905,7 +2741,7 @@ function initApp() {
   setupBurstToggle();
   const frameBtn = $('frameRotateBtn');
   if (frameBtn) frameBtn.addEventListener('click', toggleFrameOrientation);
-  const zoomRange = $('cameraZoomRange');
+  const zoomRange = $('zoomRange');
   if (zoomRange) zoomRange.addEventListener('input', (e) => { const v = parseFloat(e.target.value); if (!Number.isNaN(v)) applyCameraZoom(v); });
   const zoomOutBtn = $('zoomOutBtn');
   if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => applyCameraZoom(panelCameraZoom.value - Math.max(panelCameraZoom.step, 0.1)));
@@ -2943,7 +2779,7 @@ function initApp() {
   $('clearAllBtn').addEventListener('click', clearAll);
 
   $('pullFromWebBtn').addEventListener('click', () => {
-    postToParent({ action: 'FC_PULL_DRAFT' });
+    window.parent.postMessage({ action: 'FC_PULL_DRAFT' }, '*');
     setStatus('Pulling all tabs & fields from web form...', 'loading');
   });
 
@@ -2981,12 +2817,7 @@ function initApp() {
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
     if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
     setStatus(nidCheckEnabled ? 'NID/BRN check on — extracted NIDs and BRNs are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN check off — nothing is checked.', 'ok');
-    if (nidCheckEnabled && state.lastExtracted) {
-      // Toggle-on reruns the batches (v4.9.177): bump the landing so
-      // the once-per-landing guards pass; decided verdicts still skip.
-      state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
-      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted);
-    }
+    if (nidCheckEnabled && state.lastExtracted) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); }
   });
 
   // Universal Check (v4.9.121): one button that checks ALL
@@ -3053,27 +2884,20 @@ function initApp() {
   // (v4.9.136) Device activation check on open (modal when no
   // token, status check when one is stored; localhost bypass).
   if (typeof deviceInitOnOpen === 'function') void deviceInitOnOpen();
-  postToParent({ action: 'FC_CHECK_STATUS' });
-  postToParent({ action: 'FC_GET_API_KEY' });
+  window.parent.postMessage({ action: 'FC_CHECK_STATUS' }, '*');
+  window.parent.postMessage({ action: 'FC_GET_API_KEY' }, '*');
 }
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initApp);
 } else {
-  // Defer past the rest of this script: initApp touches lets
-  // declared further down (camera/burst state), which are still
-  // in TDZ if init runs synchronously mid-evaluation.
-  setTimeout(initApp, 0);
+  initApp();
 }
 
 let sessionRestored = false;
 
 function handleIncomingMessages(e) {
   if (e.source !== window.parent || !e.data) return;
-  // (v4.9.177) Origin check both directions: only the bhata parent
-  // (or localhost/file dummy) may drive the panel.
-  if (!isAllowedParentOrigin(e.origin)) return;
-  learnedParentOrigin = String(e.origin || '');
 
   if (e.data.action === 'FC_RESTORE_SESSION' && !sessionRestored) {
     sessionRestored = true;
@@ -3301,7 +3125,7 @@ function handleIncomingMessages(e) {
       // (gateway) when the byte fetch failed — both display in a
       // plain <img>, so keep both; anything else is dropped.
       const pulled = Array.isArray(res.payload.images)
-        ? res.payload.images.filter((im) => im && typeof im.dataUrl === 'string' && (isTrustedPhotoDataUrl(im.dataUrl)))
+        ? res.payload.images.filter((im) => im && typeof im.dataUrl === 'string' && (im.dataUrl.startsWith('data:image') || /^https?:\/\//i.test(im.dataUrl)))
         : [];
       const payloadForNorm = { ...res.payload };
       delete payloadForNorm.images;
@@ -3346,13 +3170,7 @@ function setStatus(message, mode = 'idle') {
 function halnagadNoteText(hg) {
   if (!hg || !hg.program) return '';
   const cardLabel = hg.cardId ? ` — card ${hg.cardId}` : ' — pick the card below';
-  if (hg.isBeneficiary) {
-    const head = state.lastExtracted && state.lastExtracted.head;
-    if (head && head.ssnp_explicit === true && Number(head.is_ssnp_covered) === 0) {
-      return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন) — SSNP হাতে No করা আছে, তাই Yes বসানো হয়নি।`;
-    }
-    return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন) — SSNP Yes${cardLabel}.`;
-  }
+  if (hg.isBeneficiary) return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন) — SSNP Yes${cardLabel}.`;
   return `অন্য প্রোগ্রাম: ${hg.program} (শুধু আবেদন করেছেন, এখনো পাননি) — SSNP No.`;
 }
 function renderHalnagadNote() {
@@ -3367,10 +3185,8 @@ function applyHalnagadBenefit(hg) {
   state.halnagad = hg;
   renderHalnagadNote();
   const d = state.lastExtracted;
-  if (d && d.head && hg.isBeneficiary
-      && !(d.head.ssnp_explicit === true && Number(d.head.is_ssnp_covered) === 0)) {
+  if (d && d.head && hg.isBeneficiary) {
     d.head.is_ssnp_covered = 1;
-    d.head.ssnp_explicit = true;
     if (hg.cardId) d.head.facilities_ids = [hg.cardId];
     // Card 162 beneficiary -> DSS Yes too (v4.9.159).
     syncDssFromGovCards(d.head);
@@ -3393,7 +3209,6 @@ function applyHalnagadBenefit(hg) {
     }
     syncJsonOutput();
   }
-  renderHalnagadNote();
 }
 
 function toEnglishDigits(str) {
@@ -3605,9 +3420,7 @@ function checkIdNumber(rawId, rawDob, docType) {
   const isBrn = String(docType || '').toUpperCase().trim() === 'BRN';
   if (!isBrn && /^[1-9][0-9]{9}$/.test(digits)) return { value: digits, ok: true, warning: '' };
   if (/^(19|20)[0-9]{15}$/.test(digits)) return { value: digits, ok: true, warning: '' };
-  // 13-digit conversion is NID-only (v4.9.177): a BRN is 17 digits
-  // starting 19/20 and a 13-digit BRN is never converted.
-  if (!isBrn && /^[0-9]{13}$/.test(digits)) {
+  if (/^[0-9]{13}$/.test(digits)) {
     const y = idBirthYear(rawDob);
     if (y) return { value: y + digits, ok: true, warning: '' };
     return { value: digits, ok: false, warning: '১৩ সংখ্যার NID — জন্মসাল লাগবে (DOB দিন)' };
@@ -3616,36 +3429,6 @@ function checkIdNumber(rawId, rawDob, docType) {
   return { value: digits, ok: false, warning: 'NID ভুল — ১০ বা ১৭ সংখ্যা হতে হবে' };
 }
 
-// Doc Type reconciler (v4.9.177), pure: manual typing reconciles
-// by length (17 -> BRN, correcting to 10/13 -> NID), a hand-picked
-// type for the EXACT value wins, a converted 13-digit NID stays
-// NID, and a trusted AI/site value is never flipped without a
-// manual edit.
-function reconcileDocType(opts) {
-  const o = opts || {};
-  const digits = toEnglishDigits(String(o.digits || '')).replace(/\s+/g, '');
-  const current = String(o.current || '').toUpperCase().trim() === 'BRN' ? 'BRN' : 'NID';
-  if (o.converted13) return 'NID';
-  const hand = String(o.handPicked || '').toUpperCase().trim();
-  if ((hand === 'NID' || hand === 'BRN')
-      && toEnglishDigits(String(o.handValue || '')).replace(/\s+/g, '') === digits && digits) return hand;
-  if (!o.manualEdit) return current;
-  if (digits.length === 17) return 'BRN';
-  if (digits.length === 10 || digits.length === 13) return 'NID';
-  return current;
-}
-// Canonical correction key (v4.9.177): English digits, no spaces,
-// and a 13-digit NID converted with the DOB year — so a correction
-// recorded before conversion still matches the converted person.
-function canonicalCorrectionIdKey(rawId, rawDob, docType) {
-  const digits = toEnglishDigits(String(rawId || '')).replace(/\s+/g, '');
-  if (!digits) return '';
-  if (String(docType || '').toUpperCase().trim() !== 'BRN' && digits.length === 13) {
-    const y = (typeof idBirthYear === 'function') ? idBirthYear(rawDob) : null;
-    if (y) return y + digits;
-  }
-  return digits;
-}
 function inferDocType(idStr, explicitType) {
   const up = String(explicitType || '').toUpperCase().trim();
   if (up === 'NID' || up === 'BRN') return up;
@@ -3701,9 +3484,6 @@ try { checkProxyBase = (localStorage.getItem('fc_pro_check_proxy') || '').trim()
 function checkProxyUrl(kind, action) {
   const base = String(checkProxyBase || '').replace(/\/+$/, '');
   if (!base) return '/__' + kind + '__/' + action;
-  // (v4.9.177) Never send identity checks to a plain-http remote
-  // proxy; an invalid base falls back to same-origin dummy paths.
-  if (typeof validateEndpointUrl === 'function' && !validateEndpointUrl(base).ok) return '/__' + kind + '__/' + action;
   return base + '/api/' + kind + '/' + action;
 }
 const nidCheckVerdicts = new Map();
@@ -4225,9 +4005,9 @@ async function checkSingleNid(record, cardEl, opts) {
   const chk = checkIdNumber(identityRecordId(record, typeof opts.isHead === 'boolean' ? opts.isHead
     : !!(cardEl && cardEl.dataset && cardEl.dataset.head)
       || (typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.head === record)), record.dob, record.doc_type);
-  if (!chk.ok) {
-    setNidVerdict(cardEl, '', 'unverifiable', chk.warning || 'NID needed');
-    return { verdict: 'unverifiable', reason: chk.warning || 'NID needed' };
+  if (!chk.value) {
+    setNidVerdict(cardEl, '', 'unverifiable', 'NID needed');
+    return { verdict: 'unverifiable', reason: 'NID needed' };
   }
   const dob = parseNidDob(record.dob);
   if (!dob) {
@@ -4275,7 +4055,7 @@ async function checkSingleNid(record, cardEl, opts) {
   // Join an overlapping check for the same NID instead of sending a
   // duplicate; this card still shows Checking… and paints/applies
   // the final result when the shared check settles.
-  const existing = nidCheckInFlight.get(nid + '|' + normalizeVerdictDob(dob));
+  const existing = nidCheckInFlight.get(nid);
   if (existing) {
     const joined = await existing;
     setNidVerdict(cardEl, nid, joined.verdict, joined.reason, dob);
@@ -4304,7 +4084,7 @@ async function checkSingleNid(record, cardEl, opts) {
     }
     return freshOut;
   });
-  nidCheckInFlight.set(nid + '|' + normalizeVerdictDob(dob), task);
+  nidCheckInFlight.set(nid, task);
   nidCheckQueue = task.catch(() => {});
   try {
     const out = await task;
@@ -4312,7 +4092,7 @@ async function checkSingleNid(record, cardEl, opts) {
     const applied = applyOut(out);
     return applied;
   } finally {
-    if (nidCheckInFlight.get(nid + '|' + normalizeVerdictDob(dob)) === task) nidCheckInFlight.delete(nid + '|' + normalizeVerdictDob(dob));
+    if (nidCheckInFlight.get(nid) === task) nidCheckInFlight.delete(nid);
   }
 }
 async function runNidBatchCheck(data, findCard) {
@@ -4350,7 +4130,7 @@ async function runNidBatchCheck(data, findCard) {
     // running — it lands its verdict in the map when it settles,
     // and the settle repaint puts it on the card; a second check
     // here would duplicate the same member.
-    if ((nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid + '|' + normalizeVerdictDob(dob)))) {
+    if ((nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid))) {
       // (v4.9.131) Stored-verdict skip repaints and fills/applies
       // stored portal names with no network, like the BRN skip.
       // In-flight members are untouched: their settle repaint owns
@@ -4722,15 +4502,10 @@ function brnCheckAvailable() {
         } finally {
           clearTimeout(timer);
         }
-        if (!res || !res.ok) {
-          brnCheckAvailablePromise = null; // transient failure: retry next call
-          return false;
-        }
+        if (!res || !res.ok) return false;
         const body = await res.json().catch(() => null);
-        if (!(body && body.ok === true)) brnCheckAvailablePromise = null; // transient
         return !!(body && body.ok === true);
       } catch (_) {
-        brnCheckAvailablePromise = null; // transient network failure: retry next call
         return false;
       }
     })();
@@ -4972,7 +4747,7 @@ function setIdentityNameField(cardEl, record, field, value, opts) {
           if (!Object.keys(corrections.head).length) delete corrections.head;
         }
       } else if (corrections.members) {
-        const idKey = canonicalCorrectionIdKey(identityRecordId(record, false) || '', record.dob, record.doc_type);
+        const idKey = String(identityRecordId(record, false) || '').replace(/\s+/g, '');
         const mem = idKey && corrections.members[idKey];
         if (mem && mem[field] !== undefined) {
           if (typeof recordMemberCorrection === 'function') recordMemberCorrection(record, field, '');
@@ -5009,7 +4784,7 @@ function pendingNameCorrection(record, field, cardEl, opts) {
       if (picker.head && picker.head[field]) return '';
       corr = String((corrections.head && corrections.head[field]) || '');
     } else {
-      const idKey = canonicalCorrectionIdKey(identityRecordId(record, false) || '', record.dob, record.doc_type);
+      const idKey = String(identityRecordId(record, false) || '').replace(/\s+/g, '');
       if (picker.members && picker.members[idKey] && picker.members[idKey][field]) return '';
       const mem = idKey && corrections.members && corrections.members[idKey];
       corr = String((mem && mem[field]) || '');
@@ -5373,9 +5148,9 @@ async function checkSingleBrn(record, cardEl, opts) {
     return { verdict: 'unverifiable', reason: 'not a birth certificate' };
   }
   const chk = checkIdNumber(identityRecordId(record, !!opts.isHead), record.dob, record.doc_type);
-  if (!chk.ok) {
-    setBrnVerdict(cardEl, '', 'unverifiable', chk.warning || 'BRN needed');
-    return { verdict: 'unverifiable', reason: chk.warning || 'BRN needed' };
+  if (!chk.value) {
+    setBrnVerdict(cardEl, '', 'unverifiable', 'BRN needed');
+    return { verdict: 'unverifiable', reason: 'BRN needed' };
   }
   const dob = parseNidDob(record.dob);
   if (!dob) {
@@ -5472,7 +5247,7 @@ async function runBrnBatchCheck(data, findCard) {
     // v4.9.117).
     // (v4.9.125) Or a mid-stream check for this BRN is still
     // running — same rule as the NID batch above.
-    if ((brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn + '|' + normalizeVerdictDob(dob)))) {
+    if ((brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn))) {
       // (v4.9.129) A skipped member keeps its stored verdict, but
       // its card may have no note + pickers — after a restore the
       // card rebuilds from the AI JSON, and সব যাচাই skips
@@ -5779,7 +5554,7 @@ function saveSessionState() {
       nidNamePicked: (typeof nidNamePicked !== 'undefined') ? [...nidNamePicked.entries()] : [],
       nidNameAi: (typeof nidNameAi !== 'undefined') ? [...nidNameAi.entries()] : [],
     };
-    postToParent({ action: 'FC_SAVE_SESSION', sessionData: payload });
+    window.parent.postMessage({ action: 'FC_SAVE_SESSION', sessionData: payload }, '*');
   } catch (e) {}
 }
 
@@ -6526,7 +6301,7 @@ function countBreakdownHtml(data) {
     if (!names.length) return '';
     const eff = overrides[key];
     const effNote = (eff !== undefined && eff !== null && eff !== auto) ? `, হাতে লেখা ${eff} জন` : '';
-    return `<div>${escapeHtml(label)} — অটো ${escapeHtml(auto)} জন${escapeHtml(effNote)}: ${names.map(escapeHtml).join(', ')}</div>`;
+    return `<div>${label} — অটো ${auto} জন${effNote}: ${names.join(', ')}</div>`;
   };
   return [
     line('পুরুষ', groups.male, groups.male.length, 'male_count'),
@@ -6871,17 +6646,7 @@ function setupUpdateChecker() {
         const remoteVer = match ? match[1] : CURRENT_VERSION_TAG;
         setStatus(`Up to Date (${remoteVer})!`, 'ok');
         updateBtn.textContent = 'Up to Date ✓';
-        if (remoteVer !== CURRENT_VERSION_TAG) {
-          // Reload to the NEW version URL so cacheable ?v= URLs
-          // still pick the update up at once (v4.9.177).
-          const num = String(remoteVer).replace(/^v/, '').replace(/-live$/, '');
-          const parentQ = new URLSearchParams(location.search).get('parent');
-          setTimeout(() => {
-            location.href = cleanUrl + '?v=' + encodeURIComponent(num)
-              + (parentQ ? '&parent=' + encodeURIComponent(parentQ) : '');
-          }, 600);
-          return;
-        }
+        if (remoteVer !== CURRENT_VERSION_TAG) { setTimeout(() => location.reload(), 600); return; }
         setTimeout(() => { updateBtn.textContent = originalText; updateBtn.disabled = false; }, 2500);
       } else throw new Error('HTTP ' + jsRes.status);
     } catch (err) {
@@ -6975,10 +6740,6 @@ const manualDocTypePicked = new WeakSet();
 // the birth year was prepended, so they are NIDs, not BRNs. A Set of
 // digit strings — it survives rebuilds, unlike a record flag.
 const converted13NidValues = new Set();
-// ID values the user actually typed on this card (v4.9.177): blur
-// reconciliation only flips for a manual edit — a trusted AI/site
-// 17-digit NID merely blurred through stays NID.
-const manualIdEditValues = new WeakMap();
 
 // The age a record's derived fields were last based on (v4.9.54):
 // deriveFromDob fills blank fields from the DOB as soon as it parses,
@@ -6993,11 +6754,13 @@ const dobDerivedAge = new WeakMap();
 // refreshes the input and the JSON. Only ever runs on blur / after a
 // DOB change, never while typing (a 17-digit number passes through
 // 13 digits mid-typing).
-function convertCardIdNumber(inputEl, targetObj, key, opts) {
+function convertCardIdNumber(inputEl, targetObj, key) {
   if (!inputEl || !targetObj) return false;
+  // How many digits the user actually typed (before any conversion):
+  // a 13-digit number is an old NID, so it must stay NID after the
+  // conversion below — it is not a birth certificate.
   const rawDigits = toEnglishDigits(String(targetObj[key] || '')).replace(/\s+/g, '');
-  const was13 = rawDigits.length === 13
-    && String(targetObj.doc_type || '').toUpperCase().trim() !== 'BRN';
+  const was13 = rawDigits.length === 13;
   const chk = checkIdNumber(targetObj[key], targetObj.dob, targetObj.doc_type);
   let changed = false;
   if (chk.value && chk.value !== targetObj[key]) {
@@ -7006,40 +6769,23 @@ function convertCardIdNumber(inputEl, targetObj, key, opts) {
     changed = true;
     if (was13) converted13NidValues.add(chk.value);
   }
-  // Doc Type reconciliation (v4.9.177): manual 17 -> BRN, correcting
-  // to 10/13 -> NID, hand-picked exact value and converted-13 stay,
-  // trusted AI/site values never flip on a plain blur.
+  // Manual 17-digit (v4.9.49): a 17-digit number typed by hand is
+  // mainly a birth certificate (BRN) — few have a 17-digit NID. The
+  // AI already gets this right, so this only fires on the card: when
+  // the number is 17 digits and it did NOT come from a 13-digit NID,
+  // flip the Doc Type to BRN. A hand-picked NID stays NID.
   const nowDigits = toEnglishDigits(String(targetObj[key] || '')).replace(/\s+/g, '');
-  const manualEdit = opts && typeof opts.manualEdit === 'boolean'
-    ? opts.manualEdit
-    : (manualIdEditValues.get(targetObj) === rawDigits || manualIdEditValues.get(targetObj) === nowDigits
-       || (!manualIdEditValues.has(targetObj) && !(opts && opts.trusted)));
-  const nextType = (typeof reconcileDocType === 'function')
-    ? reconcileDocType({
-        digits: nowDigits,
-        current: targetObj.doc_type,
-        manualEdit: manualEdit,
-        handPicked: targetObj.doc_type_hand_picked ? targetObj.doc_type : (manualDocTypePicked.has(targetObj) ? targetObj.doc_type : ''),
-        handValue: targetObj.doc_type_hand_value || (manualDocTypePicked.has(targetObj) ? nowDigits : ''),
-        trusted: !manualEdit,
-        converted13: was13 || converted13NidValues.has(nowDigits),
-      })
-    : targetObj.doc_type;
-  if (nextType && nextType !== targetObj.doc_type) {
-    targetObj.doc_type = nextType;
+  if (nowDigits.length === 17 && !was13 && !converted13NidValues.has(nowDigits)
+      && (targetObj.doc_type === 'NID' || !targetObj.doc_type)
+      && !manualDocTypePicked.has(targetObj)) {
+    targetObj.doc_type = 'BRN';
     const card = inputEl.closest ? inputEl.closest('.record-card') : null;
     const docSel = card ? card.querySelector('select[data-field="doc_type"]') : null;
-    if (docSel) docSel.value = nextType;
+    if (docSel) docSel.value = 'BRN';
+    // (v4.9.100) Keep the header Check button in step: a card flipped
+    // to BRN checks against BDRIS, not the NID portal.
     const checkBtn = card ? card.querySelector('[data-nid-check-btn="1"]') : null;
-    if (checkBtn) {
-      checkBtn.textContent = nextType === 'BRN' ? 'Check BRN' : 'Check NID';
-      checkBtn.title = nextType === 'BRN'
-        ? 'Check this BRN + DOB against the BDRIS birth register'
-        : 'Check this NID + DOB';
-      if (card.dataset && card.dataset.head && nextType === 'BRN'
-          && !(typeof state !== 'undefined' && state && state.manualNewForm)) checkBtn.style.display = 'none';
-      else if (checkBtn.style) checkBtn.style.display = '';
-    }
+    if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; if (card.dataset && card.dataset.head && !(typeof state !== 'undefined' && state && state.manualNewForm)) checkBtn.style.display = 'none'; }
     changed = true;
   }
   return changed;
@@ -7054,32 +6800,17 @@ function convertCardIdNumber(inputEl, targetObj, key, opts) {
 function flipDocTypeLive(inputEl, targetObj, key) {
   if (!inputEl || !targetObj) return false;
   const digits = toEnglishDigits(String(targetObj[key] || '')).replace(/\s+/g, '');
-  manualIdEditValues.set(targetObj, digits);
-  const nextType = (typeof reconcileDocType === 'function')
-    ? reconcileDocType({
-        digits: digits,
-        current: targetObj.doc_type,
-        manualEdit: true,
-        handPicked: targetObj.doc_type_hand_picked ? targetObj.doc_type : (manualDocTypePicked.has(targetObj) ? targetObj.doc_type : ''),
-        handValue: targetObj.doc_type_hand_value || (manualDocTypePicked.has(targetObj) ? digits : ''),
-        converted13: converted13NidValues.has(digits),
-      })
-    : targetObj.doc_type;
-  if (!nextType || nextType === targetObj.doc_type) return false;
-  targetObj.doc_type = nextType;
+  if (digits.length !== 17) return false;
+  if (converted13NidValues.has(digits)) return false;
+  if (manualDocTypePicked.has(targetObj)) return false;
+  if (!(targetObj.doc_type === 'NID' || !targetObj.doc_type)) return false;
+  targetObj.doc_type = 'BRN';
   const card = inputEl.closest ? inputEl.closest('.record-card') : null;
   const docSel = card ? card.querySelector('select[data-field="doc_type"]') : null;
-  if (docSel) docSel.value = nextType;
+  if (docSel) docSel.value = 'BRN';
+  // (v4.9.100) Keep the header Check button in step (see the blur flip).
   const checkBtn = card ? card.querySelector('[data-nid-check-btn="1"]') : null;
-  if (checkBtn) {
-    checkBtn.textContent = nextType === 'BRN' ? 'Check BRN' : 'Check NID';
-    checkBtn.title = nextType === 'BRN'
-      ? 'Check this BRN + DOB against the BDRIS birth register'
-      : 'Check this NID + DOB';
-    if (card.dataset && card.dataset.head && nextType === 'BRN'
-        && !(typeof state !== 'undefined' && state && state.manualNewForm)) checkBtn.style.display = 'none';
-    else if (checkBtn.style) checkBtn.style.display = '';
-  }
+  if (checkBtn) { checkBtn.textContent = 'Check BRN'; checkBtn.title = 'Check this BRN + DOB against the BDRIS birth register'; if (card.dataset && card.dataset.head && !(typeof state !== 'undefined' && state && state.manualNewForm)) checkBtn.style.display = 'none'; }
   return true;
 }
 
@@ -7297,11 +7028,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj.doc_type = e.target.value;
       // A hand pick wins over the 17-digit rule (v4.9.49): if the user
       // says this 17-digit number is an NID, it stays an NID.
-      // (v4.9.177) Persisted tied to the exact value, so it survives
-      // rebuilds and a changed number reconciles afresh.
       manualDocTypePicked.add(targetObj);
-      targetObj.doc_type_hand_picked = true;
-      targetObj.doc_type_hand_value = toEnglishDigits(String(targetObj.nid_or_brn || targetObj.nid || '')).replace(/\s+/g, '');
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -7394,9 +7121,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         : null;
       if (v === '') { delete targetObj[f.key]; }
       else { targetObj[f.key] = Number(v); }
-      // Hand pick provenance (v4.9.177): blank = unknown again.
-      if (f.key === 'is_ssnp_covered') targetObj.ssnp_explicit = v !== '';
-      if (f.key === 'is_dss_training_or_financial_benefit') targetObj.dss_explicit = v !== '';
       if (f.key === 'is_abroad') {
         if (Number(v) === 1) targetObj.abroad_country = normalizeAbroadCountry(targetObj.abroad_country);
         rederiveMemberIncome(targetObj, abroadOldMids);
@@ -7646,7 +7370,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl = document.createElement('div');
     inputEl.setAttribute('data-field', f.key);
     inputEl.style.cssText = 'display:grid; grid-template-columns:1fr 1fr 1fr; gap:4px; width:100%;';
-    const picked = Array.isArray(targetObj[f.key]) && (targetObj[f.key].length || targetObj.pmt_assets_explicit === true)
+    const picked = Array.isArray(targetObj[f.key]) && targetObj[f.key].length
       ? targetObj[f.key].map(Number) : PMT_ASSET_DEFAULT_IDS;
     const boxes = [];
     (PMT_ASSET_OPTIONS || []).forEach((opt) => {
@@ -7667,7 +7391,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', () => {
       const ids = boxes.filter((b) => b.checked).map((b) => Number(b.value));
       targetObj[f.key] = ids;
-      targetObj.pmt_assets_explicit = true;
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange(f.key, ids);
@@ -8020,7 +7743,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           const idIn = cardContainer.querySelector('input[data-field="nid"], input[data-field="nid_or_brn"]');
           if (idIn) {
             const idKey = idIn.getAttribute('data-field');
-            if (convertCardIdNumber(idIn, targetObj, idKey, { manualEdit: false, trusted: true })) syncJsonOutput();
+            if (convertCardIdNumber(idIn, targetObj, idKey)) syncJsonOutput();
             toggleIdWarning(idIn, targetObj, idKey);
           }
         }
@@ -8037,7 +7760,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // digits with the birth year; a wrong-length ID is flagged on
       // the card instead of failing on the form.
       if (f.key === 'nid' || f.key === 'nid_or_brn') {
-        if (convertCardIdNumber(inputEl, targetObj, f.key, { manualEdit: manualIdEditValues.has(targetObj) })) { syncJsonOutput(); if (onUpdateMeta) onUpdateMeta(); }
+        if (convertCardIdNumber(inputEl, targetObj, f.key)) { syncJsonOutput(); if (onUpdateMeta) onUpdateMeta(); }
         toggleIdWarning(inputEl, targetObj, f.key);
       }
       // Mobile (v4.9.49): Bangla digits convert to English on blur;
@@ -8211,9 +7934,6 @@ function setupImageViewerModal() {
   if ($('fcViewerModal')) return;
   const modal = document.createElement('div');
   modal.id = 'fcViewerModal';
-  modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-modal', 'true');
-  modal.setAttribute('aria-label', 'Photo viewer');
   modal.style.cssText = 'display:none; position:fixed; inset:0; z-index:99999; background:rgba(9,9,11,0.92); backdrop-filter:blur(6px); flex-direction:column; align-items:center; justify-content:flex-start; padding:12px; overflow-y:auto;';
 
   modal.innerHTML = `
@@ -8221,12 +7941,12 @@ function setupImageViewerModal() {
       <div style="display:flex; justify-content:space-between; align-items:center; color:#fff; padding:2px 4px;">
         <span id="fcViewerTitle" style="font-weight:700; font-size:13.5px; color:#38bdf8;">Card Inspector</span>
         <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" id="fcCropImgBtn" aria-label="CropImg" style="background:#059669; color:#fff; border:none; border-radius:6px; min-height:40px; padding:3px 10px; font-size:11px; font-weight:700; cursor:pointer; margin-right:4px;">Crop</button>
-          <button type="button" id="fcRestoreOrigBtn" aria-label="RestoreOrig" style="display:none; background:#475569; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; font-weight:700; cursor:pointer; margin-right:4px;" title="Undo the crop — bring back the original photo">↩ Original</button>
-          <button type="button" id="fcZoomOutBtn" aria-label="ZoomOut" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 9px; font-size:12px; font-weight:700; cursor:pointer;">−</button>
-          <button type="button" id="fcZoomResetBtn" aria-label="ZoomReset" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 8px; font-size:11px; cursor:pointer;">100%</button>
-          <button type="button" id="fcZoomInBtn" aria-label="ZoomIn" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 9px; font-size:12px; font-weight:700; cursor:pointer;">+</button>
-          <button type="button" id="fcViewerClose" aria-label="ViewerClose" style="background:#dc2626; color:#fff; border:none; border-radius:6px; width:40px; height:40px; min-width:40px; min-height:40px; font-weight:bold; font-size:14px; cursor:pointer; margin-left:4px;">✕</button>
+          <button type="button" id="fcCropImgBtn" style="background:#059669; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; font-weight:700; cursor:pointer; margin-right:4px;">Crop</button>
+          <button type="button" id="fcRestoreOrigBtn" style="display:none; background:#475569; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; font-weight:700; cursor:pointer; margin-right:4px;" title="Undo the crop — bring back the original photo">↩ Original</button>
+          <button type="button" id="fcZoomOutBtn" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 9px; font-size:12px; font-weight:700; cursor:pointer;">−</button>
+          <button type="button" id="fcZoomResetBtn" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 8px; font-size:11px; cursor:pointer;">100%</button>
+          <button type="button" id="fcZoomInBtn" style="background:#27272a; color:#fff; border:1px solid #3f3f46; border-radius:6px; padding:3px 9px; font-size:12px; font-weight:700; cursor:pointer;">+</button>
+          <button type="button" id="fcViewerClose" style="background:#dc2626; color:#fff; border:none; border-radius:6px; width:28px; height:28px; font-weight:bold; font-size:14px; cursor:pointer; margin-left:4px;">✕</button>
         </div>
       </div>
       <div style="width:100%; max-height:60vh; overflow:auto; display:flex; align-items:center; justify-content:center; border-radius:8px;">
@@ -8316,8 +8036,8 @@ function showImageViewer(item) {
         const age = calculateAgeYears(targetObj.dob);
         const ageTxt = age !== null ? ` • ${age} yrs${age < 18 ? ' (শিশু <18)' : ''}` : '';
         personHeader.innerHTML = isHead
-          ? `<span>Person #${refIdx + 1}: Primary Applicant (Wife)</span><span style="color:#a1a1aa; font-size:11px;">${escapeHtml(targetObj.doc_type || 'NID')}${escapeHtml(ageTxt)}</span>`
-          : `<span>Person #${refIdx + 1}: Member #${ref.index + 2} (${escapeHtml(targetObj.relation)})</span><span style="color:#a1a1aa; font-size:11px;">${escapeHtml(targetObj.gender)} • ${escapeHtml(targetObj.doc_type || 'NID')}${escapeHtml(ageTxt)}</span>`;
+          ? `<span>Person #${refIdx + 1}: Primary Applicant (Wife)</span><span style="color:#a1a1aa; font-size:11px;">${targetObj.doc_type || 'NID'}${ageTxt}</span>`
+          : `<span>Person #${refIdx + 1}: Member #${ref.index + 2} (${targetObj.relation})</span><span style="color:#a1a1aa; font-size:11px;">${targetObj.gender} • ${targetObj.doc_type || 'NID'}${ageTxt}</span>`;
       };
       updatePersonTitle();
       personBox.appendChild(personHeader);
@@ -8579,16 +8299,15 @@ function togglePulledCard() {
 
 // --- Form photos: capture the applicant photo, signature and house
 // photo in the panel (v4.9.82) ---
-// The form needs photos the AI never sees: the applicant's
+// The form needs three photos the AI never sees: the applicant's
 // portrait, her signature, and the house. Before this they could only
 // arrive via Pull Draft — there was no way to take or upload them in
 // the panel. Each slot takes the in-panel camera or a file upload,
 // goes through the crop editor, and lands in state.pulledImages, so
 // Auto-Fill uploads it with the pulled photos (uploadPulledPhotos).
 // Captures NEVER enter state.head/state.other, so the AI never tries
-// to read an ID card from a house photo. (v4.9.177) Nominee photo /
-// signature slots too: the injector already pulls and fills them,
-// so a pulled nominee photo must be visible/capturable here.
+// to read an ID card from a house photo. Family Card (programme 24)
+// disables the nominee section, so there are no nominee slots here.
 // Size limits are the site's own, verified in app.ea9222ad:
 // previewImage/previewSign reject a file over 200 KB (204800) and
 // previewHouseImage over 512 KB (524288); applyWebcamCapture enforces
@@ -8597,9 +8316,7 @@ function togglePulledCard() {
 const PHOTO_SLOTS = [
   { slot: 'image', name: 'Applicant photo', maxBytes: 204800 },
   { slot: 'signature', name: 'Signature', maxBytes: 204800 },
-  { slot: 'house_image', name: 'House photo', maxBytes: 524288 },
-  { slot: 'nominee_image', name: 'Nominee photo', maxBytes: 204800 },
-  { slot: 'nominee_signature', name: 'Nominee signature', maxBytes: 204800 }
+  { slot: 'house_image', name: 'House photo', maxBytes: 524288 }
 ];
 function photoSlotDef(slot) {
   return PHOTO_SLOTS.find((s) => s.slot === slot) || null;
@@ -8862,36 +8579,14 @@ function resetPulledImages() {
 // wiped too (sessionData: null), so a reload does not bring any of
 // it back. Saved Area settings are untouched. Top-level (not inside
 // initApp) so the reset test can extract it.
-// (v4.9.177) Identity verdicts/portal names belong to one family:
-// Clear All / New Form drop them so the next family never inherits
-// a verdict (and citizen names are not kept longer than needed).
-function clearIdentityVerdicts() {
-  const maps = [
-    typeof nidCheckVerdicts !== 'undefined' ? nidCheckVerdicts : null,
-    typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null,
-    typeof mobileCheckVerdicts !== 'undefined' ? mobileCheckVerdicts : null,
-    typeof nidNameNotes !== 'undefined' ? nidNameNotes : null,
-    typeof nidPortalData !== 'undefined' ? nidPortalData : null,
-    typeof nidNamePicked !== 'undefined' ? nidNamePicked : null,
-    typeof nidNameAi !== 'undefined' ? nidNameAi : null,
-    typeof brnNameNotes !== 'undefined' ? brnNameNotes : null,
-    typeof brnPortalData !== 'undefined' ? brnPortalData : null,
-    typeof brnNamePicked !== 'undefined' ? brnNamePicked : null,
-    typeof brnNameAi !== 'undefined' ? brnNameAi : null,
-  ];
-  for (const m of maps) { try { if (m && m.clear) m.clear(); } catch (_) {} }
-  try { if (typeof nidCheckInFlight !== 'undefined') nidCheckInFlight.clear(); } catch (_) {}
-  try { if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.clear(); } catch (_) {}
-}
 function clearAll() {
-  clearIdentityVerdicts();
   state.head = [];
   state.other = [];
   state.pulledImages = [];
   state.extractionAttempted = false;
   state.manualNewForm = false;
   state.lastExtracted = null;
-  postToParent({ action: 'FC_SAVE_SESSION', sessionData: null });
+  window.parent.postMessage({ action: 'FC_SAVE_SESSION', sessionData: null }, '*');
   renderPreviews('head');
   renderPreviews('other');
   renderPulledImages();
@@ -9017,7 +8712,7 @@ let panelCameraZoom = { min: 1, max: 1, step: 0.1, value: 1, supported: false };
 // is open, so the popup is bigger on a tablet/desktop. Phones already
 // show the panel full-width, so the wide class does nothing there.
 function setPanelWide(wide) {
-  try { postToParent({ action: 'FC_PRO_PANEL_WIDE', wide: !!wide }); } catch (_) {}
+  try { window.parent.postMessage({ action: 'FC_PRO_PANEL_WIDE', wide: !!wide }, '*'); } catch (_) {}
 }
 // Photo frame for Capture when there is no green-lock warp: landscape
 // 4:3 (the viewfinder) or portrait 3:4 (tall documents). Remembered
@@ -9298,7 +8993,7 @@ function cameraVideoTrack() {
 }
 function updateCameraZoomUI() {
   const row = $('cameraZoomRow');
-  const range = $('cameraZoomRange');
+  const range = $('zoomRange');
   const label = $('zoomLabel');
   const outBtn = $('zoomOutBtn');
   const inBtn = $('zoomInBtn');
@@ -9365,7 +9060,7 @@ async function applyCameraZoom(value) {
     await track.applyConstraints({ advanced: [{ zoom: v }] });
     const settings = track.getSettings ? track.getSettings() : null;
     z.value = (settings && typeof settings.zoom === 'number') ? settings.zoom : v;
-    const range = $('cameraZoomRange');
+    const range = $('zoomRange');
     if (range) range.value = z.value;
     const label = $('zoomLabel');
     if (label) label.textContent = `${Number(z.value).toFixed(1)}×`;
@@ -9373,7 +9068,7 @@ async function applyCameraZoom(value) {
     return true;
   } catch (_) {
     // The camera refused it — put the slider back where the zoom is.
-    const range = $('cameraZoomRange');
+    const range = $('zoomRange');
     if (range) range.value = z.value;
     return false;
   }
@@ -10811,6 +10506,8 @@ function togglePerspective() {
 // change), next to the perspective toggle in the camera actions row.
 // The toggle only affects the NEXT capture — a burst already running
 // finishes and shows its picker.
+let burstToggleLabel = null;
+let burstToggleBuilt = false;
 function updateBurstToggle() {
   const btn = $('burstToggleCamBtn');
   if (!btn) return;
@@ -11291,9 +10988,6 @@ function buildPrompt() {
   const allowedRelations = RELATION_OPTIONS.filter((r) => r.id !== null).map((r) => `"${r.value}"`).join(', ');
   return `Extract Bangladeshi NID and Birth Registration (BRN) data from the provided images into strict JSON.
 
-IMAGE TRACKING RULE:
-- Each uploaded image has a tag from the IMAGE TAG MAPPING above (S1_1, S1_2, ... for Section 1; S2_1, ... for Section 2). Put the exact tag(s) of the image(s) each person was read from in that person's "source_images" array — never invent a tag that is not in the mapping.
-
 MULTI-CARD / MULTI-PERSON SINGLE IMAGE RULE:
 - A single uploaded photo may contain TWO OR MORE NID/BRN cards side-by-side or stacked (for example, Husband and Wife in one photo, or multiple children in one photo, or Front + Back of an NID card).
 - Extract EVERY person visible in each image as a separate record, and assign the same image tag (e.g., "S1_1") to the "source_images" array of EACH person found in that image!
@@ -11392,10 +11086,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   const head = {
     // A 13-digit number is always an old NID (a BRN is 17 digits), so
     // a converted 13-digit ID stays NID even though it is 17 digits now.
-    doc_type: (toEnglishDigits(headIdRaw).replace(/\s+/g, '').length === 13
-      && String(h.doc_type || '').toUpperCase().trim() !== 'BRN') ? 'NID' : inferDocType(cleanHeadId, h.doc_type),
-    doc_type_hand_picked: h.doc_type_hand_picked === true,
-    doc_type_hand_value: h.doc_type_hand_value || '',
+    doc_type: toEnglishDigits(headIdRaw).replace(/\s+/g, '').length === 13 ? 'NID' : inferDocType(cleanHeadId, h.doc_type),
     gender: headGender,
     gender_id: GENDER_ID_MAP[headGender] || 2,
     religion: s(h.religion) || 'Islam',
@@ -11534,7 +11225,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   } else {
     head.is_dss_training_or_financial_benefit = 0;
   }
-  normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev);
+  // SSNP No can never carry a card (v4.9.49).
+  if (head.is_ssnp_covered !== 1 && Array.isArray(head.facilities_ids) && head.facilities_ids.length) head.facilities_ids = [];
   // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
   syncDssFromGovCards(head);
   // Phone + MFS (v4.9.49, v4.9.81): the head's mobile number and MFS provider.
@@ -11689,10 +11381,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       religion: s(m?.religion) || 'Islam',
       religion_id: RELIGION_ID_MAP[s(m?.religion)] || 1,
       // A 13-digit number is always an old NID (a BRN is 17 digits).
-      doc_type: (rawMemId.length === 13
-        && String(m?.doc_type || '').toUpperCase().trim() !== 'BRN') ? 'NID' : inferDocType(cleanMemId, m?.doc_type),
-      doc_type_hand_picked: m?.doc_type_hand_picked === true,
-      doc_type_hand_value: m?.doc_type_hand_value || '',
+      doc_type: rawMemId.length === 13 ? 'NID' : inferDocType(cleanMemId, m?.doc_type),
       name_bn: isDigitsOnlyName(rawNameBn) ? '' : stripLatinLetters(rawNameBn),
       name_en: stripNonEnglishName(formatEnglishName(rawNameEn)),
       father_name_bn: isDigitsOnlyName(m?.father_name_bn) ? '' : stripLatinLetters(s(m?.father_name_bn)),
@@ -11942,7 +11631,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     } else {
       entry.is_dss_training_or_financial_benefit = 0;
     }
-    normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM);
+    // SSNP No can never carry a card (v4.9.49).
+    if (entry.is_ssnp_covered !== 1 && Array.isArray(entry.facilities_ids) && entry.facilities_ids.length) entry.facilities_ids = [];
     // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
     syncDssFromGovCards(entry);
     // (Abroad + country resolved above, before the income.)
@@ -12087,7 +11777,7 @@ async function copyTextSafe(val) {
     }
     throw new Error('Fallback to parent window');
   } catch (err) {
-    postToParent({ action: 'FC_COPY_TEXT', text: val });
+    window.parent.postMessage({ action: 'FC_COPY_TEXT', text: val }, '*');
     try {
       const textarea = document.createElement('textarea');
       textarea.value = val;
@@ -12179,7 +11869,7 @@ function renderHouseholdSummaryCard(data) {
   const headEl = document.createElement('div');
   headEl.className = 'record-head';
   headEl.style.background = 'var(--accent-soft)';
-  headEl.innerHTML = `<span style="color:var(--accent);">Household Counts, Gender &amp; Religion</span><span class="record-tag child-badge">${escapeHtml(defs.religion_label)}</span>`;
+  headEl.innerHTML = `<span style="color:var(--accent);">Household Counts, Gender &amp; Religion</span><span class="record-tag child-badge">${defs.religion_label}</span>`;
   card.appendChild(headEl);
 
   const pills = document.createElement('div');
@@ -12187,19 +11877,19 @@ function renderHouseholdSummaryCard(data) {
   pills.innerHTML = `
     <div class="summary-pill">
       <span class="summary-pill-label">মোট সদস্য (Total)</span>
-      <span class="summary-pill-val" id="fcPillTotalMembers">${escapeHtml(defs.total_members)} জন</span>
+      <span class="summary-pill-val" id="fcPillTotalMembers">${defs.total_members} জন</span>
     </div>
     <div class="summary-pill">
       <span class="summary-pill-label">শিশু &lt;18 (Children)</span>
-      <span class="summary-pill-val" id="fcPillChildrenCount">${escapeHtml(defs.children_under_18)} জন</span>
+      <span class="summary-pill-val" id="fcPillChildrenCount">${defs.children_under_18} জন</span>
     </div>
     <div class="summary-pill">
       <span class="summary-pill-label">পুরুষ (Male)</span>
-      <span class="summary-pill-val" id="fcPillMaleCount">${escapeHtml(defs.male_count)} জন</span>
+      <span class="summary-pill-val" id="fcPillMaleCount">${defs.male_count} জন</span>
     </div>
     <div class="summary-pill">
       <span class="summary-pill-label">মহিলা (Female)</span>
-      <span class="summary-pill-val" id="fcPillFemaleCount">${escapeHtml(defs.female_count)} জন</span>
+      <span class="summary-pill-val" id="fcPillFemaleCount">${defs.female_count} জন</span>
     </div>
   `;
   card.appendChild(pills);
@@ -12457,7 +12147,7 @@ function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   const isName = MEMBER_NAME_CORRECTION_KEYS.includes(normKey);
   if (!isName && !MEMBER_CORRECTION_KEYS.includes(normKey)) return;
   if (!state.lastExtracted) return;
-  const idKey = canonicalCorrectionIdKey(memberRecord.nid_or_brn || memberRecord.nid || memberRecord.brn_id || '', memberRecord.dob, memberRecord.doc_type);
+  const idKey = String(memberRecord.nid_or_brn || memberRecord.nid || memberRecord.brn_id || '').replace(/\s+/g, '');
   if (!idKey) return; // no id — nothing to match the correction to
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
@@ -12625,8 +12315,8 @@ function makeMemberHead(memberIdx) {
   // head_options become member corrections keyed by her NID/BRN; the
   // new head's member corrections become head corrections and
   // head_options. Any other member's corrections are kept as-is.
-  const oldHeadIdKey = canonicalCorrectionIdKey(oldHead.nid_or_brn || oldHead.nid || oldHead.brn_id || '', oldHead.dob, oldHead.doc_type);
-  const newHeadIdKey = canonicalCorrectionIdKey(newHead.nid_or_brn || newHead.nid || newHead.brn_id || '', newHead.dob, newHead.doc_type);
+  const oldHeadIdKey = String(oldHead.nid_or_brn || oldHead.nid || oldHead.brn_id || '').replace(/\s+/g, '');
+  const newHeadIdKey = String(newHead.nid_or_brn || newHead.nid || newHead.brn_id || '').replace(/\s+/g, '');
   const nextMembers = (data.corrections && data.corrections.members) ? { ...data.corrections.members } : {};
   let nextHead = null;
   const oldHeadCorr = (data.corrections && data.corrections.head) || null;
@@ -12739,8 +12429,8 @@ function blankFormData() {
       // No (0) is the right default; a hand-picked Student (106)
       // flips it to Yes, and the DOB derivation syncs it.
       is_currently_student: 0,
-      is_ssnp_covered: 0, ssnp_explicit: false, facilities_ids: [],
-      is_dss_training_or_financial_benefit: 0, dss_explicit: false,
+      is_ssnp_covered: 0, facilities_ids: [],
+      is_dss_training_or_financial_benefit: 0,
       pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276,
       program_abroad_male: 0, program_abroad_female: 0, program_abroad_hijra: 0,
       pmt_assets: [559, 563, 435, 591],
@@ -12753,7 +12443,6 @@ function blankFormData() {
 }
 
 function newBlankForm() {
-  clearIdentityVerdicts();
   // A fresh form: clear the previous family's photos too, like Reset
   // does — the blank form starts with nothing attached to it.
   state.head = [];
@@ -12797,8 +12486,8 @@ function addManualMember() {
     // in the card, and 0 is what the form gets for a non-husband.
     estimate_annual_income: 0,
     // Benefit defaults are No (0) — the user asked for No as the default.
-    is_ssnp_covered: 0, ssnp_explicit: false, facilities_ids: [],
-    is_dss_training_or_financial_benefit: 0, dss_explicit: false,
+    is_ssnp_covered: 0, facilities_ids: [],
+    is_dss_training_or_financial_benefit: 0,
     is_abroad: 0,
     source_images: []
   });
@@ -13578,7 +13267,7 @@ function renderFullWebsiteTabs(container, dump) {
       const summary = document.createElement('summary');
       summary.className = 'record-head';
       summary.style.cursor = 'pointer';
-      summary.innerHTML = `<span>${escapeHtml(tabName)}</span><span class="record-tag">${escapeHtml(keys.length)} fields</span>`;
+      summary.innerHTML = `<span>${tabName}</span><span class="record-tag">${keys.length} fields</span>`;
       details.appendChild(summary);
 
       const body = document.createElement('div');
@@ -13604,7 +13293,7 @@ function renderFullWebsiteTabs(container, dump) {
       summary.className = 'record-head';
       summary.style.cursor = 'pointer';
       const memTitle = rawM.name_bn || rawM.name_en || `Row #${idx + 1}`;
-      summary.innerHTML = `<span>Tab — Member #${idx + 1} All Website Fields (${escapeHtml(memTitle)})</span><span class="record-tag">Full Data</span>`;
+      summary.innerHTML = `<span>Tab — Member #${idx + 1} All Website Fields (${memTitle})</span><span class="record-tag">Full Data</span>`;
       details.appendChild(summary);
 
       const body = document.createElement('div');
@@ -13787,7 +13476,7 @@ async function socketGenerateText(opts) {
   const baseUrl = String((opts && opts.baseUrl) || '').replace(/\/+$/, '');
   let wsUrl = '';
   if (/^https:\/\//i.test(baseUrl)) wsUrl = 'wss://' + baseUrl.slice(8) + '/api/ai/socket';
-  else if (/^http:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i.test(baseUrl)) wsUrl = 'ws://' + baseUrl.slice(7) + '/api/ai/socket';
+  else if (/^http:\/\//i.test(baseUrl)) wsUrl = 'ws://' + baseUrl.slice(7) + '/api/ai/socket';
   const fail = (message, fallback) => {
     const err = new Error(message);
     if (fallback) err.socketFallback = true;
@@ -14051,7 +13740,7 @@ async function startMidstreamCheck(cand, started) {
   const chk = checkIdNumber(id, dobRaw, kind === 'brn' ? 'BRN' : 'NID');
   if (!chk.ok || !chk.value) return false;
   const value = chk.value;
-  const key = kind + '|' + value + '|' + normalizeVerdictDob(dob);
+  const key = kind + '|' + value + '|' + dobRaw;
   if (started.has(key)) return false;
   if (kind === 'nid' && nidCheckVerdicts.has(value)) return false;
   if (kind === 'brn' && brnCheckVerdicts.has(value)) return false;
@@ -14067,9 +13756,9 @@ async function startMidstreamCheck(cand, started) {
   if (kind === 'brn' && brnCheckVerdicts.has(value)) return false;
   started.add(key);
   const record = { doc_type: kind === 'brn' ? 'BRN' : 'NID', nid_or_brn: value, dob: dobRaw };
-  if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.add(kind + '|' + value + '|' + normalizeVerdictDob(dob));
+  if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.add(kind + '|' + value);
   const done = () => {
-    if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.delete(kind + '|' + value + '|' + normalizeVerdictDob(dob));
+    if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.delete(kind + '|' + value);
     try { repaintMidstreamVerdict(kind, value); } catch (_) { /* card may be gone */ }
   };
   try {
@@ -14121,8 +13810,7 @@ function repaintMidstreamVerdict(kind, value) {
       // show "Checking..." on the card. 'checking' is never stored
       // as a verdict, so the landing batch is not blocked; the
       // settle repaint overwrites it with the final verdict.
-      if (typeof midstreamCheckInFlight !== 'undefined'
-          && Array.from(midstreamCheckInFlight).some((k) => k.indexOf(kind + '|' + value + '|') === 0)) setVerdict(cardEl, value, 'checking', '');
+      if (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has(kind + '|' + value)) setVerdict(cardEl, value, 'checking', '');
       continue;
     }
     setVerdict(cardEl, value, stored.verdict, stored.reason);
@@ -14194,19 +13882,6 @@ async function runExtraction() {
   const apiKey = getNextApiKey();
   const model = getActiveModel();
 
-  if (!model) {
-    $('settingsDrawer').classList.add('open');
-    setStatus('Custom model name is empty — type the exact model name in Settings (it is never swapped automatically).', 'err');
-    return;
-  }
-  if (provider === 'custom' || provider === 'custom_fast') {
-    const endpointCheck = validateEndpointUrl(localStorage.getItem(STORAGE_CUSTOM_URL) || '');
-    if (!endpointCheck.ok) {
-      $('settingsDrawer').classList.add('open');
-      setStatus(endpointCheck.error, 'err');
-      return;
-    }
-  }
   if (provider === 'google' && !apiKey) {
     $('settingsDrawer').classList.add('open');
     $('apiKeyInput').focus();
@@ -14273,7 +13948,7 @@ async function runExtraction() {
     // (v4.9.124) Live feel while the answer streams in: the status
     // line grows with what has arrived so far. The form still fills
     // only once, below, after the full JSON is parsed. On the old /
-    // gateway the whole answer arrives in one chunk, so this
+    // teal gateway the whole answer arrives in one chunk, so this
     // jumps 0 -> complete — that is the gateway, not the panel.
     // (v4.9.125) Mid-stream NID/BRN check: as soon as an ID + DOB
     // have both arrived (head NID included), that check starts —
@@ -14291,7 +13966,7 @@ async function runExtraction() {
     };
 
     if (provider === 'custom_fast' || provider === 'custom') {
-      const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '').replace(/\/$/, '');
+      const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app').replace(/\/$/, '');
       const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
       const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
 
@@ -14535,7 +14210,6 @@ function sendAutofillPayload() {
     for (const im of state.pulledImages) {
       if (!im || !['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'].includes(im.slot)) continue;
       if (typeof im.dataUrl !== 'string' || !im.dataUrl) continue;
-      if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(im.dataUrl)) continue;
       const entry = { slot: im.slot, name: im.name, dataUrl: im.dataUrl };
       if (im.replace || im.captured || im.source === 'camera' || im.source === 'upload') entry.replace = true;
       if (im.captured) entry.captured = true;
@@ -14544,7 +14218,7 @@ function sendAutofillPayload() {
     }
     if (bySlot.size) payload.images = [...bySlot.values()];
   }
-  postToParent({ action: 'FILL_VUE_FORM', payload });
+  window.parent.postMessage({ action: 'FILL_VUE_FORM', payload }, '*');
   setStatus('Filling form — please wait…', 'idle');
 }
 
@@ -14577,9 +14251,9 @@ function exportExtractedJson() {
     return;
   }
   handleAreaPresetChange();
-  // (v4.9.177) No head ID/name in the filename — it leaks into
-  // download folders and shares.
-  const filename = `FC_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  const h = state.lastExtracted.head || {};
+  const idPart = h.nid || (h.name_en ? h.name_en.replace(/[^A-Z0-9]+/gi, '_') : 'draft');
+  const filename = `FC_${idPart}_${new Date().toISOString().slice(0, 10)}.json`;
   // Save the photos inside the JSON so an import brings them back: the NID
   // uploads (head/other) as bare base64, the draft photos as full data URLs.
   // (v38) A pulled photo can also be the site's own https preview URL
@@ -14596,51 +14270,19 @@ function exportExtractedJson() {
   };
   const jsonString = JSON.stringify(exportObj, null, 2);
 
-  postToParent({ action: 'FC_DOWNLOAD_JSON', filename, jsonString });
+  window.parent.postMessage({ action: 'FC_DOWNLOAD_JSON', filename, jsonString }, '*');
   setStatus(`Exported ${filename}${photoCount ? ` (${photoCount} photo${photoCount > 1 ? 's' : ''} included)` : ''}!`, 'ok');
 }
 
-// Import limits (v4.9.177): a legitimate export with photos is a
-// few MB; anything bigger, or a shape that is not a Family Card
-// record, is refused before it can bloat/crash the panel.
-const IMPORT_MAX_BYTES = 16 * 1024 * 1024;
-function validateImportShape(parsed) {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'JSON is not an object.';
-  const badKey = (obj) => obj && typeof obj === 'object'
-    && Object.keys(obj).some((k) => k === '__proto__' || k === 'constructor' || k === 'prototype');
-  if (badKey(parsed) || badKey(parsed.head) || badKey(parsed.images)) return 'JSON has unsafe keys.';
-  const recognized = !!(parsed.head || parsed.family_members || parsed.full_form_dump
-    || parsed.verification_number || parsed.name_bn || parsed.name_en);
-  if (!recognized) return 'Unrecognized JSON structure.';
-  if (parsed.family_members !== undefined && !Array.isArray(parsed.family_members)) return 'family_members is not a list.';
-  if (Array.isArray(parsed.family_members) && parsed.family_members.length > 50) return 'Too many family members.';
-  if (parsed.head !== undefined && (typeof parsed.head !== 'object' || Array.isArray(parsed.head))) return 'head is not an object.';
-  const imgs = parsed.images;
-  if (imgs !== undefined) {
-    if (!imgs || typeof imgs !== 'object' || Array.isArray(imgs)) return 'images is not an object.';
-    for (const cat of ['head', 'other', 'pulled']) {
-      if (imgs[cat] !== undefined && !Array.isArray(imgs[cat])) return 'images.' + cat + ' is not a list.';
-      if (Array.isArray(imgs[cat]) && imgs[cat].length > 30) return 'Too many imported photos.';
-    }
-  }
-  return '';
-}
 function importExtractedJson(e) {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  if (file.size && file.size > IMPORT_MAX_BYTES) {
-    setStatus('Import error: file is too large (max 16 MB).', 'err');
-    e.target.value = '';
-    return;
-  }
 
   const reader = new FileReader();
   reader.onerror = () => setStatus('Could not read JSON file.', 'err');
   reader.onload = () => {
     try {
       const parsed = JSON.parse(reader.result);
-      const shapeError = validateImportShape(parsed);
-      if (shapeError) throw new Error(shapeError);
       // Photos ride separately: keep base64 out of lastExtracted (and the
       // Raw JSON view) and restore them into the photo lists below.
       const incomingImages = parsed.images && typeof parsed.images === 'object' ? parsed.images : null;
@@ -14692,7 +14334,6 @@ function restoreImportedImages(images) {
     if (!Array.isArray(list)) return;
     list.forEach((im) => {
       if (!im || typeof im.base64 !== 'string' || !im.base64) return;
-      if (im.base64.length > 8 * 1024 * 1024 || !/^[A-Za-z0-9+/=\s]+$/.test(im.base64)) return;
       if (state[category].some((it) => it.base64 === im.base64)) return;
       state[category].push({ id: nextId++, base64: im.base64, name: im.name || 'Card.jpg', relation: 'Auto', boundRef: null, boundRefs: [], source: 'upload' });
       restored++;
@@ -14708,9 +14349,7 @@ function restoreImportedImages(images) {
       // so keep both. Before v38 only data: URLs were restored, so a
       // photo exported as a gateway URL vanished on import ("we dont
       // get the photo") even though the export had it.
-      if (!im || typeof im.dataUrl !== 'string' || !(isTrustedPhotoDataUrl(im.dataUrl))) return;
-      if (!['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'].includes(im.slot || 'image')) return;
-      if (im.dataUrl.length > 8 * 1024 * 1024) return;
+      if (!im || typeof im.dataUrl !== 'string' || !(im.dataUrl.startsWith('data:image') || /^https?:\/\//i.test(im.dataUrl))) return;
       const sameBytes = (state.pulledImages || []).find((it) => it.dataUrl === im.dataUrl);
       if (sameBytes) {
         if (im.replace || im.captured) { sameBytes.replace = true; sameBytes.captured = true; }
