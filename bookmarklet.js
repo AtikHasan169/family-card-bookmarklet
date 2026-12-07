@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.181';
+  const FC_PANEL_VERSION = '4.9.183';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -561,6 +561,9 @@
       pushBhataPageInfo();
       window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL', { detail: data.payload }));
     }
+    if (data.action === 'FC_BENEFIT_CHECK') {
+      window.dispatchEvent(new CustomEvent('FC_PRO_BENEFIT_REQUEST', { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
+    }
     if (data.action === 'FC_PULL_DRAFT') {
       window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
     }
@@ -599,6 +602,10 @@
 
   window.addEventListener('FC_PRO_AUTOFILL_RESULT', (event) => {
     sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: event.detail });
+  });
+
+  window.addEventListener('FC_PRO_BENEFIT_RESULT', (event) => {
+    sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: event.detail });
   });
 
   window.addEventListener('FC_PRO_PULL_RESULT', (event) => {

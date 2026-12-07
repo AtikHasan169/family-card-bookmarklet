@@ -26,7 +26,7 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v90';
+  const FC_INJECT_VERSION = 'v92';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -6906,6 +6906,26 @@
     if (photos.skipped > 0) return ` Photos: already on form${slotDetail}.`;
     return '';
   }
+
+
+  // Benefit check bridge (v92): panel asks, injector fetches the
+  // halnagad eligibility preview from the bhata page origin (CORS),
+  // no token. Preview only — never confirms migration.
+  window.addEventListener('FC_PRO_BENEFIT_REQUEST', async (event) => {
+    const d = (event && event.detail) || {};
+    const reply = (detail) => window.dispatchEvent(new CustomEvent('FC_PRO_BENEFIT_RESULT', { detail: { requestId: d.requestId, ...detail } }));
+    try {
+      const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ verification_number: String(d.nid || ''), verification_type: Number(d.verification_type) === 2 ? 2 : 1, date_of_birth: String(d.dob || ''), preview: true }),
+      });
+      const payload = await res.json().catch(() => null);
+      reply({ status: res.status, payload });
+    } catch (err) {
+      reply({ status: 0, payload: null, error: String(err && err.message || err) });
+    }
+  });
 
   window.addEventListener('FC_PRO_PULL_REQUEST', async () => {
     let { vmHead, vmMembers, allVms } = getVueNodes();

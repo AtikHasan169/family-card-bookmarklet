@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.181-live';
+const CURRENT_VERSION_TAG = 'v4.9.183-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -1409,6 +1409,10 @@ function normalizeBenefitProvenance(person, src, prev) {
     || (Array.isArray(person.facilities_ids) && person.facilities_ids.length > 0);
   person.dss_explicit = pick('dss_explicit')
     || Number(person.is_dss_training_or_financial_benefit) === 1;
+  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','health_explicit','disabled_explicit']) {
+    const v = (src && src[k] !== undefined) ? src[k] : (prev ? prev[k] : undefined);
+    if (v !== undefined) person[k] = v;
+  }
   // A card with an unknown/default SSNP No means the benefit IS
   // provided — SSNP becomes Yes instead of dropping the card.
   if (Array.isArray(person.facilities_ids) && person.facilities_ids.length
@@ -2985,7 +2989,7 @@ function initApp() {
       // Toggle-on reruns the batches (v4.9.177): bump the landing so
       // the once-per-landing guards pass; decided verdicts still skip.
       state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
-      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted);
+      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted);
     }
   });
 
@@ -3025,7 +3029,7 @@ function initApp() {
     state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
     universalCheckBtn.disabled = true;
     try {
-      await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted)]);
+      await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted), runBenefitBatchCheck(state.lastExtracted)]);
     } finally {
       universalCheckBtn.disabled = false;
     }
@@ -3074,6 +3078,7 @@ function handleIncomingMessages(e) {
   // (or localhost/file dummy) may drive the panel.
   if (!isAllowedParentOrigin(e.origin)) return;
   learnedParentOrigin = String(e.origin || '');
+  if (e.data.action === 'FC_BENEFIT_RESPONSE') { if (typeof handleBenefitBridgeResponse === 'function') handleBenefitBridgeResponse(e.data.detail); return; }
 
   if (e.data.action === 'FC_RESTORE_SESSION' && !sessionRestored) {
     sessionRestored = true;
@@ -3105,6 +3110,9 @@ function handleIncomingMessages(e) {
       }
       if (Array.isArray(s.mobileVerdicts) && typeof mobileCheckVerdicts !== 'undefined') {
         try { mobileCheckVerdicts.clear(); for (const [k, v] of s.mobileVerdicts) if (k) mobileCheckVerdicts.set(String(k), v); } catch (_) {}
+      }
+      if (Array.isArray(s.benefitVerdicts) && typeof benefitVerdicts !== 'undefined') {
+        try { benefitVerdicts.clear(); for (const [k, v] of s.benefitVerdicts) if (k) benefitVerdicts.set(String(k), v); } catch (_) {}
       }
       if (Array.isArray(s.brnVerdicts) && typeof brnCheckVerdicts !== 'undefined') {
         try { brnCheckVerdicts.clear(); for (const [k, v] of s.brnVerdicts) if (k) brnCheckVerdicts.set(String(k), v); } catch (_) {}
@@ -3166,7 +3174,7 @@ function handleIncomingMessages(e) {
         // page — re-run the batches for the members who have no stored
         // verdict yet (the batches skip the ones already verdicted, so
         // a good verdict is never overwritten by a transient failure).
-        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); }
+        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted); }
       }
       // (v4.9.83) After lastExtracted is restored: the Form Photos
       // gate reads it, so a photo-less restored record still opens it.
@@ -4384,6 +4392,200 @@ async function runNidBatchCheck(data, findCard) {
   if (started > 0) identityCheckTrackFinish(checked, landing);
   return checked;
 }
+
+// BENEFIT_CHECK_START
+// Benefit check (v4.9.183): head + ALL members with NID/BRN+DOB via
+// bhata halnagad eligibility preview (no token). Panel origin is
+// GitHub Pages, so the request goes through the bookmarklet/injector
+// bridge on the bhata page (CORS); direct fetch is the fallback
+// (dummy / bridge absent). beneficiary_id = benefit YES even on
+// HTTP 422 gender_not_female / can_offer_migrate false;
+// application_id only = applied, not receiving.
+const benefitVerdicts = new Map();
+const benefitCheckInFlight = new Map();
+const benefitBridgePending = new Map();
+let benefitBridgeSeq = 0;
+const BENEFIT_CARD_KEYWORDS = [
+  [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
+  [/বয়স্ক|বিধবা|প্রতিবন্ধী|গর্ভবতী|মাতৃত্ব|old age|widow|disabilit|maternity/i, 162],
+  [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
+  [/রেশন|ration/i, 164],
+  [/সার|fertilizer/i, 165],
+  [/টিসিবি|\btcb\b/i, 166],
+  [/মুক্তিযোদ্ধা|muktijoddha|freedom fighter/i, 167],
+  [/প্রবাসী|migrant/i, 169],
+  [/পেনশন|pension/i, 170],
+  [/কৃষি|agricultur/i, 171],
+  [/মৎস্য|মৎস্যজীবী|fisher/i, 172],
+];
+function benefitCardId(programText) {
+  const s = String(programText || '');
+  if (!s.trim()) return 0;
+  for (const [re, id] of BENEFIT_CARD_KEYWORDS) if (re.test(s)) return id;
+  return 0;
+}
+function classifyBenefitResult(input) {
+  const inp = input || {};
+  const payload = (inp.payload && typeof inp.payload === 'object' && !Array.isArray(inp.payload)) ? inp.payload : null;
+  if (!payload) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
+  const cp = payload.current_program;
+  const programBn = cp && typeof cp === 'object' ? String(cp.name_bn || '') : '';
+  const programEn = cp && typeof cp === 'object' ? String(cp.name_en || '') : (typeof cp === 'string' ? cp : '');
+  const program = (programBn || programEn).trim();
+  const mainId = Number(payload.main_program_id || (cp && typeof cp === 'object' ? cp.id : 0) || 0);
+  const isDisability = mainId === 3 || /প্রতিবন্ধী|disabilit/i.test(programBn + ' ' + programEn);
+  const cardId = benefitCardId(programBn + ' ' + programEn) || (isDisability ? 162 : 0);
+  if (payload.beneficiary_id || payload.migrate_source === 'beneficiary') {
+    return { verdict: 'benefit', program, programEn, cardId, isDisability, mainProgramId: mainId };
+  }
+  const errCodes = Array.isArray(payload.errors) ? payload.errors.map(e => e && e.code) : [];
+  if (errCodes.includes('application_missing')) {
+    return { verdict: 'none', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
+  }
+  if (payload.application_id || payload.migrate_source === 'application' || payload.can_offer_migrate) {
+    return { verdict: 'application', program, programEn, cardId, isDisability, mainProgramId: mainId };
+  }
+  if (Number(inp.status || 0) === 200 || Number(inp.status || 0) === 422) {
+    return { verdict: 'none', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
+  }
+  return { verdict: 'unverifiable', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
+}
+function applyBenefitToRecord(rec, result) {
+  if (!rec || !result || result.verdict !== 'benefit') return false;
+  rec.benefit_program = result.program || '';
+  rec.benefit_card_id = result.cardId || 0;
+  rec.benefit_is_disability = !!result.isDisability;
+  const handSsnpNo = rec.ssnp_explicit === true && Number(rec.is_ssnp_covered) === 0;
+  if (!handSsnpNo) {
+    rec.is_ssnp_covered = 1;
+    rec.ssnp_explicit = true;
+    if (result.cardId) {
+      const ids = Array.isArray(rec.facilities_ids) ? rec.facilities_ids.map(v => Number(v)) : [];
+      if (!ids.includes(result.cardId)) ids.push(result.cardId);
+      rec.facilities_ids = ids;
+    }
+    if (typeof syncDssFromGovCards === 'function') syncDssFromGovCards(rec);
+  }
+  if (result.isDisability) {
+    if (!(rec.disabled_explicit === true && Number(rec.is_disabled) === 0)) rec.is_disabled = 1;
+    if (!(rec.health_explicit === true && Number(rec.health_condition_id) !== 206)) rec.health_condition_id = 206;
+    // disability_type_id stays blank for hand pick (warning shows).
+  }
+  return true;
+}
+function paintBenefitNote(cardEl, rec, result) {
+  if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
+  let el = cardEl.querySelector ? cardEl.querySelector('[data-benefit-note]') : null;
+  const program = (result && result.program) || (rec && rec.benefit_program) || '';
+  if (!program || (result && result.verdict !== 'benefit')) { if (el) el.style.display = 'none'; return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.dataset.benefitNote = '1';
+    el.style.cssText = 'font-size:11px; font-weight:600; color:var(--accent); padding:4px 8px;';
+    cardEl.appendChild(el);
+  }
+  let txt = 'অন্য প্রোগ্রাম: ' + program + ' (পাচ্ছেন) — SSNP Yes';
+  if (rec && Number(rec.is_disabled) === 1 && !(rec.disability_type_id !== undefined && rec.disability_type_id !== null && String(rec.disability_type_id).trim() !== '')) {
+    txt += ' — Disability Type select করুন';
+  }
+  el.textContent = txt;
+  el.style.display = '';
+  // Reflect applied values on the card controls in place.
+  const setSel = (field, val) => { const s = cardEl.querySelector('[data-field="' + field + '"]'); if (s && val !== undefined && val !== null) { s.value = String(val); const row = s.closest ? s.closest('.record-row') : null; if (row) row.style.display = ''; } };
+  if (rec) {
+    setSel('is_ssnp_covered', rec.is_ssnp_covered);
+    setSel('is_dss_training_or_financial_benefit', rec.is_dss_training_or_financial_benefit);
+    setSel('is_disabled', rec.is_disabled);
+    setSel('health_condition_id', rec.health_condition_id);
+    const fac = cardEl.querySelector('[data-field="facilities_ids"]');
+    if (fac && Array.isArray(rec.facilities_ids)) {
+      Array.from(fac.options || []).forEach(o => { o.selected = rec.facilities_ids.map(Number).includes(Number(o.value)); });
+      const row = fac.closest ? fac.closest('.record-row') : null; if (row) row.style.display = '';
+    }
+    if (typeof refreshDisabilityTypeAsk === 'function') { try { refreshDisabilityTypeAsk(cardEl, rec); } catch (_) {} }
+  }
+}
+function handleBenefitBridgeResponse(detail) {
+  if (!detail || !detail.requestId) return;
+  const pending = benefitBridgePending.get(detail.requestId);
+  if (!pending) return;
+  benefitBridgePending.delete(detail.requestId);
+  pending(detail);
+}
+async function benefitCheckFetch(nid, dob, verificationType) {
+  const body = { verification_number: nid, verification_type: verificationType, date_of_birth: formatNidDobForEpassport(dob), preview: true };
+  // Bridge first (bhata page origin passes CORS, no token).
+  if (typeof postToParent === 'function') {
+    const requestId = 'ben' + (++benefitBridgeSeq) + '-' + Date.now();
+    const bridged = await new Promise((resolve) => {
+      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve(null); }, 8000);
+      benefitBridgePending.set(requestId, (detail) => { clearTimeout(timer); resolve(detail); });
+      const sent = postToParent({ action: 'FC_BENEFIT_CHECK', requestId, nid, verification_type: verificationType, dob: body.date_of_birth });
+      if (!sent) { clearTimeout(timer); benefitBridgePending.delete(requestId); resolve(null); }
+    });
+    if (bridged && bridged.payload !== undefined) return classifyBenefitResult(bridged);
+  }
+  try {
+    const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
+    });
+    const payload = await res.json().catch(() => null);
+    return classifyBenefitResult({ status: res.status, payload });
+  } catch (_) {
+    return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
+  }
+}
+async function checkSingleBenefit(record, cardEl, opts) {
+  opts = opts || {};
+  const chk = checkIdNumber(identityRecordId(record, !!opts.isHead), record.dob, record.doc_type);
+  if (!chk.ok || !chk.value) return { verdict: 'unverifiable' };
+  const dob = parseNidDob(record.dob);
+  if (!dob) return { verdict: 'unverifiable' };
+  const verificationType = String(record.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
+  const key = verificationType + '|' + chk.value + '|' + normalizeVerdictDob(dob);
+  const stored = benefitVerdicts.get(key);
+  if (stored && stored.verdict && stored.verdict !== 'unverifiable') {
+    applyBenefitToRecord(record, stored);
+    paintBenefitNote(cardEl, record, stored);
+    return stored;
+  }
+  if (benefitCheckInFlight.has(key)) {
+    const joined = await benefitCheckInFlight.get(key);
+    applyBenefitToRecord(record, joined);
+    paintBenefitNote(cardEl, record, joined);
+    return joined;
+  }
+  const task = (async () => {
+    const out = await benefitCheckFetch(chk.value, dob, verificationType);
+    if (out.verdict !== 'unverifiable') benefitVerdicts.set(key, out);
+    return out;
+  })();
+  benefitCheckInFlight.set(key, task);
+  try {
+    const out = await task;
+    applyBenefitToRecord(record, out);
+    paintBenefitNote(cardEl, record, out);
+    if (typeof saveSessionState === 'function') saveSessionState();
+    if (typeof syncJsonOutput === 'function') syncJsonOutput();
+    return out;
+  } finally {
+    if (benefitCheckInFlight.get(key) === task) benefitCheckInFlight.delete(key);
+  }
+}
+async function runBenefitBatchCheck(data, findCard) {
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
+  const people = [];
+  if (data && data.head) people.push({ record: data.head, isHead: true, idx: -1 });
+  if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  const jobs = people.map(async (p) => {
+    const cardEl = (typeof findCard === 'function') ? findCard(p.record, p.isHead, p.idx)
+      : (typeof findNidCardForRecord === 'function' ? findNidCardForRecord(p.record, p.isHead, p.idx) : null);
+    return checkSingleBenefit(p.record, cardEl, { isHead: p.isHead });
+  });
+  return Promise.all(jobs);
+}
+// BENEFIT_CHECK_END
+
 // (v4.9.102) Shared status-line tracker for both identity batches.
 // The NID and BRN batches run independently and concurrently, so they
 // share one count through `state`: while any check runs the top status
@@ -5757,6 +5959,7 @@ function saveSessionState() {
       // Serialised as [key, value] arrays (a Map stringifies to {}).
       nidVerdicts: (typeof nidCheckVerdicts !== 'undefined') ? [...nidCheckVerdicts.entries()] : [],
       mobileVerdicts: (typeof mobileCheckVerdicts !== 'undefined') ? [...mobileCheckVerdicts.entries()] : [],
+      benefitVerdicts: (typeof benefitVerdicts !== 'undefined') ? [...benefitVerdicts.entries()] : [],
       brnVerdicts: (typeof brnCheckVerdicts !== 'undefined') ? [...brnCheckVerdicts.entries()] : [],
       // (v4.9.104) The BRN name notes ride with the verdicts, so a
       // close + reopen re-shows them without re-checking.
@@ -7398,6 +7601,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // Hand pick provenance (v4.9.177): blank = unknown again.
       if (f.key === 'is_ssnp_covered') targetObj.ssnp_explicit = v !== '';
       if (f.key === 'is_dss_training_or_financial_benefit') targetObj.dss_explicit = v !== '';
+      if (f.key === 'is_disabled') targetObj.disabled_explicit = v !== '';
       if (f.key === 'is_abroad') {
         if (Number(v) === 1) targetObj.abroad_country = normalizeAbroadCountry(targetObj.abroad_country);
         rederiveMemberIncome(targetObj, abroadOldMids);
@@ -7704,6 +7908,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj.health_condition_id = v === '' ? undefined : Number(v);
+      targetObj.health_explicit = v !== '';
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -8737,13 +8942,14 @@ function renderFormPhotoSlots() {
     const camBtn = document.createElement('button');
     camBtn.type = 'button';
     camBtn.className = 'btn btn-xs';
-    camBtn.textContent = 'Camera';
+    camBtn.style.cssText = 'background:#059669; color:#fff; border-color:#059669;';
+    camBtn.textContent = '📷 Camera';
     camBtn.addEventListener('click', () => openPhotoSlotCamera(def.slot));
     row.appendChild(camBtn);
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
     upBtn.className = 'btn btn-xs';
-    upBtn.textContent = 'Upload';
+    upBtn.textContent = '📁 Upload';
     upBtn.addEventListener('click', () => openPhotoSlotUpload(def.slot));
     row.appendChild(upBtn);
     if (entry) {
@@ -8869,6 +9075,7 @@ function clearIdentityVerdicts() {
     typeof nidCheckVerdicts !== 'undefined' ? nidCheckVerdicts : null,
     typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null,
     typeof mobileCheckVerdicts !== 'undefined' ? mobileCheckVerdicts : null,
+    typeof benefitVerdicts !== 'undefined' ? benefitVerdicts : null,
     typeof nidNameNotes !== 'undefined' ? nidNameNotes : null,
     typeof nidPortalData !== 'undefined' ? nidPortalData : null,
     typeof nidNamePicked !== 'undefined' ? nidNamePicked : null,
@@ -13055,8 +13262,8 @@ function renderExtractedCards(data) {
         paintCheckBtn();
         if (!checkBtnEligible()) return;
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
-        if (isBrn) checkSingleBrn(targetObj, card, { manual: true, isHead: !isMember });
-        else checkSingleNid(targetObj, card, { manual: true, isHead: !isMember });
+        if (isBrn) { checkSingleBrn(targetObj, card, { manual: true, isHead: !isMember }); checkSingleBenefit(targetObj, card, { manual: true, isHead: !isMember }); }
+        else { checkSingleNid(targetObj, card, { manual: true, isHead: !isMember }); checkSingleBenefit(targetObj, card, { manual: true, isHead: !isMember }); }
       });
       // (v4.9.103) "Checking…" beside the Check button in the header
       // while this card's check runs — the verdict by the number stays,
@@ -13389,6 +13596,7 @@ function renderExtractedCards(data) {
       det.appendChild(list);
       card.appendChild(det);
     }
+    if (!opts.title && !opts.household && typeof paintBenefitNote === 'function') paintBenefitNote(card, targetObj, null);
     return card;
   };
 
@@ -14495,6 +14703,7 @@ async function runExtraction() {
     runNidBatchCheck(normalized);
     runBrnBatchCheck(normalized);
     runMobileBatchCheck(normalized);
+    runBenefitBatchCheck(normalized);
     $('autofillBtn').disabled = false;
     const defs = normalized.form_defaults;
     setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
