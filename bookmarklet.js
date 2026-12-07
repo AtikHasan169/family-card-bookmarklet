@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.177';
+  const FC_PANEL_VERSION = '4.9.179';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -49,43 +49,33 @@
       from { opacity: 0; transform: translateY(14px) scale(0.94); }
       to { opacity: 1; transform: translateY(0) scale(1); }
     }
-    @keyframes fc-ping {
-      0% { opacity: 0.7; transform: scale(1); }
-      80%, 100% { opacity: 0; transform: scale(1.35); }
-    }
     #fc-trigger-btn {
       position: fixed; bottom: 20px; right: 20px;
       bottom: calc(20px + env(safe-area-inset-bottom, 0px));
       right: calc(20px + env(safe-area-inset-right, 0px));
       pointer-events: auto;
-      display: flex; align-items: center; gap: 8px; padding: 10px 16px;
-      background: linear-gradient(135deg, #2563eb, #4f46e5); color: #ffffff;
-      border: 1px solid rgba(255,255,255,0.28);
+      display: flex; align-items: center; gap: 8px; padding: 12px 18px; min-height: 48px;
+      background: #1d4ed8; color: #ffffff;
+      border: 1px solid #1d4ed8;
       border-radius: 999px; font-family: inherit; font-size: 13px; font-weight: 650; letter-spacing: 0.01em; cursor: pointer;
-      box-shadow: 0 12px 28px -6px rgba(37,99,235,0.55), 0 4px 10px rgba(15,23,42,0.25);
+      box-shadow: 0 8px 20px -6px rgba(9,9,11,0.4);
       transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
       animation: fc-rise-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.1s backwards;
     }
-    #fc-trigger-btn::after {
-      content: ""; position: absolute; inset: -3px; border-radius: 999px; opacity: 0;
-      border: 2px solid rgba(99,102,241,0.55); pointer-events: none;
-      animation: fc-ping 1.5s ease-out 0.7s 2;
-    }
-    #fc-trigger-btn:hover { transform: translateY(-2px) scale(1.04); box-shadow: 0 16px 32px -6px rgba(37,99,235,0.6), 0 6px 14px rgba(15,23,42,0.28); filter: brightness(1.06); }
-    #fc-trigger-btn:active { transform: scale(0.94); }
-    #fc-trigger-btn.active { transform: scale(0.92); box-shadow: 0 8px 20px -6px rgba(37,99,235,0.45); }
-    #fc-trigger-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; }
+    #fc-trigger-btn:hover { background: #1e40af; }
+    #fc-trigger-btn:active { transform: scale(0.98); }
+    #fc-trigger-btn.active { background: #1e40af; }
+    #fc-trigger-btn:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
     #fc-trigger-btn svg { flex: none; }
     #fc-trigger-btn .fc-dot {
       position: absolute; top: -1px; right: -1px; z-index: 1; width: 11px; height: 11px;
-      border-radius: 50%; background: #22c55e; border: 2px solid #ffffff;
-      box-shadow: 0 0 0 2px rgba(34,197,94,0.25);
+      border-radius: 50%; background: #047857; border: 2px solid #ffffff;
     }
     @media (max-width: 768px) {
       #fc-trigger-btn { padding: 12px 18px; font-size: 14px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      #fc-trigger-btn, #fc-trigger-btn::after { animation: none; }
+      #fc-trigger-btn { animation: none; transition: none; }
       #fc-drawer-iframe { transition: none; }
     }
 
