@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.183-live';
+const CURRENT_VERSION_TAG = 'v4.9.184-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -14800,15 +14800,49 @@ async function triggerFormAutofill() {
   sendAutofillPayload();
 }
 
+// EXPORT_FILENAME_START
+// Export JSON filename (v4.9.184): by head + area + NID so saved
+// families are easy to find — HeadName_AreaName_NID_date.json.
+// English head name preferred, Bangla fallback; area is the
+// per-family village, else the preset village, else address_text /
+// union; NID from head.nid (nid_or_brn / brn_id fallback), digits
+// only. Filesystem-safe (letters/marks/numbers kept, everything
+// else one underscore), date suffix so same-name exports do not
+// overwrite silently, blank parts omitted. No head name at all
+// keeps the FC_backup fallback part.
+function exportJsonFilename(record, datePart, presetVillage) {
+  const date = (typeof datePart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(datePart))
+    ? datePart : new Date().toISOString().slice(0, 10);
+  const clean = (value, max) => String(value == null ? '' : value)
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, max)
+    .replace(/_+$/g, '');
+  const head = (record && record.head && typeof record.head === 'object') ? record.head : (record || {});
+  const defs = (record && record.form_defaults && typeof record.form_defaults === 'object') ? record.form_defaults : {};
+  const name = clean(head.name_en, 80) || clean(head.name_bn, 80);
+  const area = clean(defs.village, 40) || clean(presetVillage, 40)
+    || clean(head.address_text, 40) || clean(head.address_union_name, 40)
+    || clean(head.permanent_address_text, 40) || clean(head.permanent_address_union_name, 40);
+  const nid = String(head.nid || head.nid_or_brn || head.brn_id || '')
+    .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d))
+    .replace(/\D+/g, '');
+  const parts = [name || 'FC_backup'];
+  if (area) parts.push(area);
+  if (nid) parts.push(nid);
+  parts.push(date);
+  return parts.join('_') + '.json';
+}
+// EXPORT_FILENAME_END
+
 function exportExtractedJson() {
   if (!state.lastExtracted) {
     setStatus('Nothing to export yet — Extract or Pull Draft first.', 'err');
     return;
   }
   handleAreaPresetChange();
-  // (v4.9.177) No head ID/name in the filename — it leaks into
-  // download folders and shares.
-  const filename = `FC_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  const filename = exportJsonFilename(state.lastExtracted, undefined, areaPresets.village);
   // Save the photos inside the JSON so an import brings them back: the NID
   // uploads (head/other) as bare base64, the draft photos as full data URLs.
   // (v38) A pulled photo can also be the site's own https preview URL
