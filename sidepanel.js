@@ -7,7 +7,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.175-live';
+const CURRENT_VERSION_TAG = 'v4.9.176-live';
 
 const RELATION_OPTIONS = [
   { value: 'Auto', label: 'Auto (Son / Daughter)', id: null, gender: null },
@@ -13451,6 +13451,182 @@ async function readStreamedText(res, onProgress) {
   }
 }
 
+// (v4.9.176) Socket extraction: the custom gateways also answer
+// generation over a WebSocket (baseUrl http->ws / https->wss +
+// /api/ai/socket). Auth is the first message ({type:'auth', token:
+// customBearer, deviceToken}) — never in the URL — then one
+// generate ({type:'generate', id, fast, model, prompt,
+// thinking_mode, thinking, json_mode:true, temporary:true,
+// stream:true, images:[data URLs]}). The server answers accepted,
+// progress, chunk deltas (text appended, thoughts ignored; each
+// chunk feeds the caller's onProgress — the chars status +
+// mid-stream identity checks) and a terminal done (its text is the
+// extraction text) or error. Fallback rule: an error thrown with
+// socketFallback set means the socket failed BEFORE 'accepted'
+// (connect / auth / protocol) and no generation was accepted, so
+// the caller may run the HTTP path. After accepted/chunks there is
+// never a fallback and never a duplicate generation; a server
+// error terminal throws that error as-is. Abort (Stop button /
+// 120 s timeout, same extractionController) sends
+// {type:'cancel', id} when the generate went out, closes the
+// socket and rejects AbortError. A dummy/localhost http base maps
+// to ws://; a dummy without the socket endpoint fails
+// pre-accepted and the HTTP fallback covers it.
+async function socketGenerateText(opts) {
+  const baseUrl = String((opts && opts.baseUrl) || '').replace(/\/+$/, '');
+  let wsUrl = '';
+  if (/^https:\/\//i.test(baseUrl)) wsUrl = 'wss://' + baseUrl.slice(8) + '/api/ai/socket';
+  else if (/^http:\/\//i.test(baseUrl)) wsUrl = 'ws://' + baseUrl.slice(7) + '/api/ai/socket';
+  const fail = (message, fallback) => {
+    const err = new Error(message);
+    if (fallback) err.socketFallback = true;
+    return err;
+  };
+  if (!wsUrl) throw fail('Socket extraction: unsupported gateway address', true);
+  if (typeof WebSocket === 'undefined') throw fail('Socket extraction: WebSocket unavailable', true);
+  const signal = (opts && opts.signal) || null;
+  if (signal && signal.aborted) {
+    const aborted = new Error('Socket extraction aborted');
+    aborted.name = 'AbortError';
+    throw aborted;
+  }
+  const id = 'gen-' + Date.now().toString(36) + '-'
+    + Math.floor(Math.random() * 0xffffffff).toString(36);
+  return await new Promise((resolve, reject) => {
+    let ws = null;
+    let settled = false;
+    let accepted = false;
+    let generateSent = false;
+    let text = '';
+    const cleanup = () => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        try { signal.removeEventListener('abort', onAbort); } catch (_) { /* already gone */ }
+      }
+    };
+    const settleResolve = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+      resolve(value);
+    };
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+      reject(err);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        if (ws && generateSent && ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: 'cancel', id: id }));
+        }
+      } catch (_) { /* socket already gone */ }
+      try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+      const aborted = new Error('Socket extraction aborted');
+      aborted.name = 'AbortError';
+      reject(aborted);
+    };
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      settleReject(fail('Socket extraction: ' + ((err && err.message) || 'connect failed'), true));
+      return;
+    }
+    ws.onopen = () => {
+      try {
+        ws.send(JSON.stringify({
+          type: 'auth',
+          token: (opts && opts.customBearer) || '',
+          deviceToken: (typeof deviceToken === 'function' ? deviceToken() : '')
+        }));
+      } catch (err) {
+        settleReject(fail('Socket extraction: ' + ((err && err.message) || 'auth send failed'), !accepted));
+      }
+    };
+    ws.onmessage = (event) => {
+      let msg = null;
+      try { msg = JSON.parse(String((event && event.data) || '')); } catch (_) { msg = null; }
+      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
+        settleReject(fail('Socket extraction: unexpected message', !accepted));
+        return;
+      }
+      if (msg.type === 'auth_ok') {
+        if (generateSent) return;
+        generateSent = true;
+        try {
+          ws.send(JSON.stringify({
+            type: 'generate',
+            id: id,
+            fast: !!(opts && opts.fast),
+            model: opts && opts.model,
+            prompt: opts && opts.prompt,
+            thinking_mode: opts && opts.thinkingMode,
+            thinking: !!(opts && opts.thinkingMode && opts.thinkingMode !== 'off'),
+            json_mode: true,
+            temporary: true,
+            stream: true,
+            images: (opts && opts.images) || []
+          }));
+        } catch (err) {
+          settleReject(fail('Socket extraction: ' + ((err && err.message) || 'generate send failed'), !accepted));
+        }
+        return;
+      }
+      if (msg.type === 'auth_error') {
+        const detail = (msg.error && msg.error.message) || msg.message || 'auth failed';
+        settleReject(fail('Socket extraction: ' + detail, !accepted));
+        return;
+      }
+      if (msg.id && msg.id !== id) return;
+      if (msg.type === 'accepted' || msg.type === 'progress') {
+        accepted = true;
+        return;
+      }
+      if (msg.type === 'chunk') {
+        accepted = true;
+        if (typeof msg.text === 'string' && msg.text) {
+          text += msg.text;
+          if (opts && typeof opts.onProgress === 'function') {
+            try { opts.onProgress(text); } catch (_) { /* progress must not kill the generation */ }
+          }
+        }
+        return;
+      }
+      if (msg.type === 'done') {
+        settleResolve((typeof msg.text === 'string' && msg.text) ? msg.text : text);
+        return;
+      }
+      if (msg.type === 'error') {
+        const detail = (msg.error && msg.error.message)
+          || (typeof msg.error === 'string' ? msg.error : '')
+          || msg.message || 'Socket extraction failed';
+        const err = new Error(detail);
+        if (msg.error && typeof msg.error === 'object') {
+          if (msg.error.code !== undefined) err.code = msg.error.code;
+          if (msg.error.status !== undefined) err.status = msg.error.status;
+        }
+        settleReject(err);
+        return;
+      }
+      settleReject(fail('Socket extraction: unexpected message', !accepted));
+    };
+    ws.onerror = () => {
+      settleReject(fail('Socket extraction: connection failed', !accepted));
+    };
+    ws.onclose = () => {
+      settleReject(fail('Socket extraction: connection closed', !accepted));
+    };
+  });
+}
+
 // --- Mid-stream NID/BRN check (v4.9.125) ---
 // During the streaming photo extraction, an identity check starts
 // MID-STREAM — as soon as the ID number AND date of birth have both
@@ -13789,10 +13965,42 @@ async function runExtraction() {
       }
     };
 
-    if (provider === 'custom_fast') {
+    if (provider === 'custom_fast' || provider === 'custom') {
       const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app').replace(/\/$/, '');
       const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
       const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
+
+      // (v4.9.176) Socket first (see socketGenerateText): chunks
+      // feed onStreamProgress, the done text is the extraction
+      // text. The HTTP paths below (SSE, then plain) run ONLY when
+      // the socket fails before 'accepted' (socketFallback) — after
+      // accepted there is never a second generation, and a server
+      // error terminal throws. The typeof guard keeps vm test
+      // harnesses that extract runExtraction alone on the HTTP
+      // path; the real panel always defines the helper.
+      let socketText = null;
+      let socketDone = false;
+      if (typeof socketGenerateText === 'function') {
+        try {
+          socketText = await socketGenerateText({
+            baseUrl: baseUrl,
+            customBearer: customBearer,
+            fast: provider === 'custom_fast',
+            model: model,
+            prompt: systemPrompt,
+            thinkingMode: thinkingMode,
+            images: allImagesBase64.map(img => `data:image/jpeg;base64,${img}`),
+            onProgress: onStreamProgress,
+            signal: extractionController.signal
+          });
+          socketDone = true;
+        } catch (socketErr) {
+          if (!socketErr || !socketErr.socketFallback) throw socketErr;
+        }
+      }
+      if (socketDone) {
+        text = socketText;
+      } else if (provider === 'custom_fast') {
 
       // (v4.9.124) Stream first (json_mode + temporary + stream),
       // fall back to one plain request when the endpoint does not
@@ -13839,10 +14047,7 @@ async function runExtraction() {
         text = payload?.text || payload?.response || '';
       }
 
-    } else if (provider === 'custom') {
-      const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || 'https://geminiwebapi-teal.vercel.app').replace(/\/$/, '');
-      const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
-      const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
+      } else {
 
       // (v4.9.124) Stream first (json_mode + temporary + stream),
       // fall back to one plain request when the endpoint does not
@@ -13884,6 +14089,7 @@ async function runExtraction() {
         text = payload?.text || payload?.response || '';
       }
 
+      }
     } else {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       const res = await fetch(endpoint, {
