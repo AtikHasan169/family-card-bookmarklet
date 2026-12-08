@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.209-live';
+const CURRENT_VERSION_TAG = 'v4.9.210-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.

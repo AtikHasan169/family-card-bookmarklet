@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.209';
+  const FC_PANEL_VERSION = '4.9.210';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -162,13 +162,15 @@
       #fc-drawer-iframe { transition: none; }
     }
 
-    /* Drawer (v4.9.209): syncPanelViewport() sizes/positions this
-       from the visual viewport and sets --fc-comp = 1/visualViewport
-       .scale, so a desktop-scaled host page (layout viewport wider
-       than the phone) cannot shrink, zoom or cut the panel: the
-       iframe's own viewport stays device-sized and the transform
-       scale cancels the host page scale. CSS below is the no-JS-size
-       fallback (full height, never a capped half sheet). */
+    /* Drawer (v4.9.210): previous long-used size restored —
+       mobile bottom sheet 100% x 90vh (max 850px), desktop 420px
+       right drawer full height. syncPanelViewport() applies that
+       size from the visual viewport and sets --fc-comp =
+       1/visualViewport.scale, so a desktop-scaled host page
+       (layout viewport wider than the phone) cannot shrink, zoom
+       or cut the panel: the iframe's own viewport stays
+       device-sized and the transform scale cancels the host page
+       scale. CSS below is the no-JS-size fallback. */
     #fc-drawer-iframe {
       position: fixed; top: 0; left: 0; background: #ffffff; border: none;
       pointer-events: auto; will-change: transform;
@@ -177,7 +179,8 @@
     }
 
     .fc-mobile-view #fc-drawer-iframe {
-      width: 100%; height: 100vh; height: 100dvh; max-height: none;
+      width: 100%; height: 90vh; height: 90dvh; max-height: 850px;
+      border-top-left-radius: 20px; border-top-right-radius: 20px;
       box-shadow: 0 -12px 40px rgba(15,23,42,0.3);
       transform: translateY(calc(105% * var(--fc-comp, 1))) scale(var(--fc-comp, 1));
     }
@@ -208,16 +211,17 @@
   // keeps the right shape (a 768px-wide tablet is a sheet in portrait, a
   // drawer in landscape).
   //
-  // (v4.9.209) Size/position from the VISUAL viewport with scale
+  // (v4.9.210) Previous size, from the VISUAL viewport with scale
   // compensation. On a desktop-scaled host page the layout viewport
   // is ~980px wide on a ~412px phone (visualViewport.scale ~0.42):
   // a plain fixed 100%/90vh iframe renders at desktop layout size,
   // shrunk to the top of the screen with the trigger showing below.
   // Here the iframe gets device-sized CSS pixels
   // (visualViewport size x scale) and transform scale(1/scale)
-  // cancels the host zoom, so the panel fills the visual viewport
-  // exactly, its own layout stays phone-sized, and nothing is cut
-  // on the right or at the footer. Pinch-zoom and the on-screen
+  // cancels the host zoom, so the previous sheet/drawer size
+  // renders at true device size, its own layout stays
+  // phone-sized, and nothing is cut on the right or at the
+  // footer. Pinch-zoom and the on-screen
   // keyboard fire visualViewport resize/scroll, so the panel stays
   // glued to what the user actually sees.
   function syncPanelViewport() {
@@ -236,11 +240,18 @@
     const wide = iframe.classList.contains('fc-wide');
     const panelWidth = mobile ? visualWidth
       : Math.min(wide ? 900 : 420, visualWidth * (wide ? 0.94 : 1));
+    // Previous long-used size: mobile sheet 90% height (max
+    // 850px) anchored to the visual-viewport bottom; desktop
+    // drawer full height. Not device full-screen on mobile.
+    const panelHeight = mobile ? Math.min(visualHeight * 0.9, 850)
+      : visualHeight;
     iframe.style.width = panelWidth + 'px';
-    iframe.style.height = visualHeight + 'px';
+    iframe.style.height = panelHeight + 'px';
     iframe.style.left = (mobile ? offsetLeft
       : offsetLeft + vvWidth - panelWidth * comp) + 'px';
-    iframe.style.top = offsetTop + 'px';
+    iframe.style.top = (mobile
+      ? offsetTop + vvHeight - panelHeight * comp
+      : offsetTop) + 'px';
     iframe.style.right = 'auto';
     iframe.style.bottom = 'auto';
     iframe.style.setProperty('--fc-comp', String(comp));
