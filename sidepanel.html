@@ -410,7 +410,7 @@
        (missing helper = panel unchanged). */
     .brand-text { display: flex; align-items: center; gap: 7px; min-width: 0; }
     .brand-text h1 { white-space: nowrap; }
-    .helper-switch { display: none; align-items: center; gap: 2px; height: 26px; padding: 2px; border: 1px solid #dbe4f0; border-radius: 999px; background: #e8eef7; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06); flex: none; }
+    .helper-switch { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 2px; border: 1px solid #dbe4f0; border-radius: 999px; background: #e8eef7; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06); flex: none; }
     .helper-switch.helper-ready { display: inline-flex; }
     .helper-switch-btn { height: 22px; padding: 0 9px; border: 0; border-radius: 999px; background: transparent; color: #64748b; font: inherit; font-size: 10.5px; font-weight: 700; line-height: 1; cursor: pointer; white-space: nowrap; transition: background var(--transition), color var(--transition), box-shadow var(--transition), filter var(--transition); }
     #helperOpenBtn:not(.active) { color: #2563eb; }
@@ -424,6 +424,139 @@
     html[data-theme="dark"] #helperOpenBtn:not(.active) { color: #93c5fd; }
     html[data-theme="dark"] .helper-switch-btn:hover:not(.active) { background: rgba(255, 255, 255, 0.06); color: #e4e4e7; }
     html[data-theme="dark"] #aiTabBtn.active { background: linear-gradient(135deg, #fafafa 0%, #d4d4d8 100%); color: #09090b; }
+
+    /* Liquid Glass (v4.9.194): scoped only to navbar, AI|Helper
+       switch, and bottom Extract/Auto-Fill. Form/cards stay solid. */
+    .navbar {
+      position: relative; isolation: isolate; overflow: hidden;
+      background:
+        radial-gradient(220px 90px at 12% -35px, rgba(59,130,246,.28), rgba(59,130,246,0) 70%),
+        radial-gradient(220px 90px at 92% -40px, rgba(16,185,129,.22), rgba(16,185,129,0) 70%),
+        linear-gradient(180deg, rgba(255,255,255,.72), rgba(247,250,255,.58)) padding-box,
+        linear-gradient(90deg, rgba(59,130,246,.75), rgba(99,102,241,.65) 50%, rgba(16,185,129,.75)) border-box;
+      -webkit-backdrop-filter: blur(16px) saturate(165%);
+      backdrop-filter: blur(16px) saturate(165%);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(37,99,235,.14), 0 10px 28px -18px rgba(37,99,235,.55);
+    }
+    .navbar::after, .bottom-dock::after {
+      content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; opacity: .75;
+      background: radial-gradient(150px 70px at var(--shine-x, 18%) var(--shine-y, 0%), rgba(255,255,255,.72), rgba(255,255,255,0) 68%);
+    }
+    .navbar > *, .bottom-dock > * { position: relative; z-index: 1; }
+    .brand { flex: 1 1 auto; min-width: 0; }
+    .helper-switch {
+      position: relative; isolation: isolate; overflow: hidden; flex: none;
+      background:
+        radial-gradient(70px 28px at 82% 0%, rgba(59,130,246,.34), rgba(59,130,246,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.68), rgba(226,232,240,.46));
+      border-color: rgba(255,255,255,.78);
+      -webkit-backdrop-filter: blur(14px) saturate(160%);
+      backdrop-filter: blur(14px) saturate(160%);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(100,116,139,.18), 0 6px 16px -10px rgba(15,23,42,.45);
+      transition: transform .3s cubic-bezier(.2,1.6,.3,1);
+      --shine-x: 50%; --shine-y: 0%;
+    }
+    .helper-switch::after {
+      content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+      background: radial-gradient(54px 24px at var(--shine-x) var(--shine-y), rgba(255,255,255,.78), rgba(255,255,255,0) 70%);
+    }
+    .helper-switch-droplet {
+      position: absolute; left: 2px; top: 2px; z-index: 0; width: 34px; height: 22px;
+      border-radius: 999px; pointer-events: none; transform-origin: left center;
+      transform: translate3d(var(--drop-x, 0px), 0, 0) scaleX(var(--drop-scale, 1));
+      transition: transform .34s cubic-bezier(.2,1.6,.3,1), background .22s ease, box-shadow .22s ease;
+      background:
+        radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.5), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(63,63,70,.96), rgba(9,9,11,.94));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.42), inset 0 -1px 0 rgba(0,0,0,.35), 0 5px 12px -6px rgba(9,9,11,.75);
+    }
+    #helperSwitch[data-mode="helper"] .helper-switch-droplet {
+      background:
+        radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.62), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(59,130,246,.94), rgba(37,99,235,.9));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(30,64,175,.35), 0 6px 14px -6px rgba(37,99,235,.8);
+    }
+    .helper-switch-btn { position: relative; z-index: 1; transition: color .18s ease, transform .28s cubic-bezier(.2,1.6,.3,1); }
+    .helper-switch-btn.active, #helperOpenBtn.active { background: transparent; box-shadow: none; color: #fff; }
+    .helper-switch.helper-pending { opacity: .78; }
+    .helper-switch.helper-pending #helperOpenBtn { color: #60a5fa; }
+    .helper-switch.helper-missing { display: none; }
+    .helper-switch:active { transform: scale(.97,.93); }
+    .helper-switch-btn:active { transform: scale(.95); }
+    .bottom-dock {
+      isolation: isolate; overflow: hidden;
+      background:
+        radial-gradient(260px 100px at 12% 115%, rgba(59,130,246,.3), rgba(59,130,246,0) 70%),
+        radial-gradient(260px 100px at 88% 115%, rgba(16,185,129,.28), rgba(16,185,129,0) 70%),
+        linear-gradient(180deg, rgba(255,255,255,.66), rgba(239,246,255,.58));
+      -webkit-backdrop-filter: blur(16px) saturate(165%);
+      backdrop-filter: blur(16px) saturate(165%);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.92), 0 -12px 32px -16px rgba(37,99,235,.5);
+    }
+    #extractBtn, #autofillBtn {
+      position: relative; isolation: isolate; overflow: hidden; border-radius: 10px;
+      border-color: rgba(255,255,255,.58); color: #fff;
+      transition: transform .3s cubic-bezier(.2,1.6,.3,1), box-shadow .22s ease, filter .18s ease;
+      --shine-x: 50%; --shine-y: 0%;
+    }
+    #extractBtn::before, #autofillBtn::before {
+      content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+      background: radial-gradient(130px 54px at var(--shine-x) var(--shine-y), rgba(255,255,255,.58), rgba(255,255,255,0) 70%);
+    }
+    #extractBtn {
+      background: linear-gradient(180deg, rgba(96,165,250,.94), rgba(37,99,235,.92));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.58), inset 0 -1px 0 rgba(30,64,175,.32), 0 8px 20px -9px rgba(37,99,235,.85);
+    }
+    #autofillBtn {
+      background: linear-gradient(180deg, rgba(52,211,153,.94), rgba(5,150,105,.92));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.58), inset 0 -1px 0 rgba(6,95,70,.32), 0 8px 20px -9px rgba(5,150,105,.85);
+    }
+    #extractBtn:hover:not(:disabled), #autofillBtn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.04); }
+    #extractBtn:active:not(:disabled), #autofillBtn:active:not(:disabled) { transform: scale(.975,.94); }
+    @keyframes fc-liquid-jelly {
+      0% { transform: scale(.975,.94); }
+      45% { transform: scale(1.025,1.045); }
+      72% { transform: scale(.992,.982); }
+      100% { transform: scale(1,1); }
+    }
+    .liquid-jelly { animation: fc-liquid-jelly .34s cubic-bezier(.2,1.6,.3,1); }
+    html[data-theme="dark"] .navbar {
+      background:
+        radial-gradient(220px 90px at 12% -35px, rgba(59,130,246,.3), rgba(59,130,246,0) 70%),
+        radial-gradient(220px 90px at 92% -40px, rgba(16,185,129,.22), rgba(16,185,129,0) 70%),
+        linear-gradient(180deg, rgba(39,39,42,.72), rgba(24,24,27,.62));
+      border-bottom: 1px solid rgba(255,255,255,.14);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 10px 28px -18px rgba(0,0,0,.8);
+    }
+    html[data-theme="dark"] .bottom-dock {
+      background:
+        radial-gradient(260px 100px at 12% 115%, rgba(59,130,246,.3), rgba(59,130,246,0) 70%),
+        radial-gradient(260px 100px at 88% 115%, rgba(16,185,129,.26), rgba(16,185,129,0) 70%),
+        linear-gradient(180deg, rgba(39,39,42,.68), rgba(24,24,27,.6));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 -12px 32px -16px rgba(0,0,0,.85);
+    }
+    html[data-theme="dark"] .helper-switch {
+      background: radial-gradient(70px 28px at 82% 0%, rgba(59,130,246,.36), rgba(59,130,246,0) 72%), linear-gradient(180deg, rgba(63,63,70,.66), rgba(39,39,42,.52));
+      border-color: rgba(255,255,255,.2);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.24), inset 0 -1px 0 rgba(0,0,0,.35), 0 6px 16px -10px rgba(0,0,0,.8);
+    }
+    html[data-theme="dark"] #aiTabBtn.active { background: transparent; color: #09090b; }
+    html[data-theme="dark"] .helper-switch-droplet {
+      background: radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.72), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(250,250,250,.96), rgba(212,212,216,.92));
+    }
+    html[data-theme="dark"] #helperSwitch[data-mode="helper"] .helper-switch-droplet {
+      background: radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.62), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(96,165,250,.96), rgba(37,99,235,.92));
+    }
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .navbar, .bottom-dock { background-color: rgba(255,255,255,.96); }
+      .helper-switch { background-color: rgba(232,238,247,.97); }
+      html[data-theme="dark"] .navbar, html[data-theme="dark"] .bottom-dock { background-color: rgba(24,24,27,.97); }
+      html[data-theme="dark"] .helper-switch { background-color: rgba(39,39,42,.97); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .helper-switch, .helper-switch-droplet, .helper-switch-btn, #extractBtn, #autofillBtn { transition: none !important; animation: none !important; }
+      .helper-switch:active, .helper-switch-btn:active, #extractBtn:active:not(:disabled), #autofillBtn:active:not(:disabled) { transform: none; }
+    }
 
     /* Camera dialog: a centred popup card like the website's camera dialog,
        not a full-screen takeover. */
@@ -465,7 +598,7 @@
       <div class="brand-logo">FC</div>
       <div class="brand-text">
         <h1>Family Card Pro</h1>
-        <div class="helper-switch" id="helperSwitch" role="tablist" aria-label="Panel mode">
+        <div class="helper-switch helper-pending" id="helperSwitch" data-mode="ai" role="tablist" aria-label="Panel mode"><span class="helper-switch-droplet" aria-hidden="true"></span>
           <button type="button" class="helper-switch-btn active" id="aiTabBtn" role="tab" aria-selected="true" title="AI panel">AI</button>
           <button type="button" class="helper-switch-btn" id="helperOpenBtn" role="tab" aria-selected="false" title="Open Helper in this panel">Helper</button>
         </div>
@@ -765,7 +898,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.193';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.194';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

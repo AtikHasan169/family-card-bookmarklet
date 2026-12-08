@@ -22,7 +22,55 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.193-live';
+const CURRENT_VERSION_TAG = 'v4.9.194-live';
+
+// Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
+// opacity only; shine vars are rAF-throttled.
+function positionHelperSwitchDroplet() {
+  try {
+    const sw = document.getElementById('helperSwitch');
+    if (!sw) return;
+    const active = sw.querySelector('.helper-switch-btn.active');
+    if (!active || !active.offsetWidth) return;
+    sw.style.setProperty('--drop-x', Math.max(0, active.offsetLeft - 2) + 'px');
+    sw.style.setProperty('--drop-scale', String(active.offsetWidth / 34));
+  } catch (_) {}
+}
+function scheduleHelperSwitchDroplet() {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(positionHelperSwitchDroplet);
+  else positionHelperSwitchDroplet();
+}
+function bindLiquidGlassPointer() {
+  try {
+    if (window.__fcLiquidGlassBound) return;
+    window.__fcLiquidGlassBound = true;
+    document.querySelectorAll('.navbar, .helper-switch, #extractBtn, #autofillBtn').forEach((el) => {
+      let frame = 0;
+      const update = (e) => {
+        if (frame) return;
+        frame = (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => { cb(); return 0; })(() => {
+          frame = 0;
+          const r = el.getBoundingClientRect();
+          if (!r.width || !r.height) return;
+          el.style.setProperty('--shine-x', (((e.clientX - r.left) / r.width) * 100).toFixed(1) + '%');
+          el.style.setProperty('--shine-y', (((e.clientY - r.top) / r.height) * 100).toFixed(1) + '%');
+        });
+      };
+      el.addEventListener('pointermove', update, { passive: true });
+      el.addEventListener('pointerdown', update, { passive: true });
+      el.addEventListener('pointerup', (e) => {
+        update(e);
+        if (el.classList.contains('navbar')) return;
+        el.classList.remove('liquid-jelly');
+        void el.offsetWidth;
+        el.classList.add('liquid-jelly');
+      }, { passive: true });
+      el.addEventListener('animationend', () => el.classList.remove('liquid-jelly'));
+    });
+    window.addEventListener('resize', positionHelperSwitchDroplet, { passive: true });
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(positionHelperSwitchDroplet).catch(() => {});
+  } catch (_) {}
+}
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -2956,8 +3004,14 @@ function initApp() {
   const helperSwitch = $('helperSwitch');
   const aiTabBtn = $('aiTabBtn');
   const helperOpenBtn = $('helperOpenBtn');
+  // Switch is visible instantly (pending); Helper activates on page
+  // info. A pending click queues the open instead of doing nothing.
+  let helperReady = !!(helperSwitch && helperSwitch.classList.contains('helper-ready'));
+  let helperOpenQueued = false;
+  let helperMissingTimer = 0;
   function setHelperSwitch(mode) {
     const helperActive = mode === 'helper';
+    if (helperSwitch) helperSwitch.dataset.mode = helperActive ? 'helper' : 'ai';
     if (aiTabBtn) {
       aiTabBtn.classList.toggle('active', !helperActive);
       aiTabBtn.setAttribute('aria-selected', helperActive ? 'false' : 'true');
@@ -2966,9 +3020,42 @@ function initApp() {
       helperOpenBtn.classList.toggle('active', helperActive);
       helperOpenBtn.setAttribute('aria-selected', helperActive ? 'true' : 'false');
     }
+    scheduleHelperSwitchDroplet();
   }
-  if (aiTabBtn) aiTabBtn.addEventListener('click', () => setHelperSwitch('ai'));
+  // Exposed for FC_HELPER_SWITCH_STATE (drawer return / panel reopen):
+  // without this the message handler could not reach the init-local
+  // function and Helper stayed blue after clicking AI.
+  window.setHelperSwitch = setHelperSwitch;
+  window.__fcHelperReady = () => {
+    helperReady = true;
+    if (helperMissingTimer) { clearTimeout(helperMissingTimer); helperMissingTimer = 0; }
+    if (helperSwitch) {
+      helperSwitch.classList.add('helper-ready');
+      helperSwitch.classList.remove('helper-pending', 'helper-missing');
+    }
+    scheduleHelperSwitchDroplet();
+    if (helperOpenQueued) {
+      helperOpenQueued = false;
+      if (helperOpenBtn) helperOpenBtn.click();
+    }
+  };
+  if (helperReady) window.__fcHelperReady();
+  else {
+    helperMissingTimer = setTimeout(() => {
+      if (helperReady) return;
+      helperOpenQueued = false;
+      if (helperSwitch) helperSwitch.classList.add('helper-missing');
+    }, 6000);
+  }
+  bindLiquidGlassPointer();
+  setHelperSwitch(helperSwitch && helperSwitch.dataset.mode === 'helper' ? 'helper' : 'ai');
+  if (aiTabBtn) aiTabBtn.addEventListener('click', () => { helperOpenQueued = false; setHelperSwitch('ai'); });
   if (helperOpenBtn) helperOpenBtn.addEventListener('click', () => {
+    if (!helperReady) {
+      helperOpenQueued = true;
+      setStatus('Helper loading…', 'loading');
+      return;
+    }
     const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
     setHelperSwitch('helper');
     if (!postToParent({ action: 'FC_HELPER_OPEN', theme })) {
@@ -3125,7 +3212,12 @@ function handleIncomingMessages(e) {
     const btn = $('helperTestPdfBtn');
     if (btn) btn.style.display = kind === 'form' ? '' : 'none';
     const helperSwitchEl = $('helperSwitch');
-    if (helperSwitchEl) helperSwitchEl.classList.add('helper-ready');
+    if (helperSwitchEl) {
+      helperSwitchEl.classList.add('helper-ready');
+      helperSwitchEl.classList.remove('helper-pending', 'helper-missing');
+    }
+    if (typeof window.__fcHelperReady === 'function') window.__fcHelperReady();
+    else scheduleHelperSwitchDroplet();
     return;
   }
   if (e.data.action === 'FC_HELPER_SWITCH_STATE') {

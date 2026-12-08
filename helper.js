@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v6';
+    var HELPER_VERSION = 'helper-v7';
     var busy = false;
     var lastPageJson = '';
 
@@ -83,6 +83,17 @@
             iframe.contentWindow.postMessage({ action: 'FC_HELPER_PAGE_INFO', page: page }, target);
           }
         }
+      } catch (e) {}
+    }
+
+    function positionHelperDroplet() {
+      try {
+        var tabs = document.querySelector('#fc-helper-panel .fch-tabs');
+        if (!tabs) return;
+        var active = tabs.querySelector('.fch-tab.active');
+        if (!active || !active.offsetWidth) return;
+        tabs.style.setProperty('--drop-x', Math.max(0, active.offsetLeft - 2) + 'px');
+        tabs.style.setProperty('--drop-scale', String(active.offsetWidth / 34));
       } catch (e) {}
     }
 
@@ -802,6 +813,21 @@
         '#fc-helper-root.fch-dark .fch-tabs{background:#27272a;border-color:#3f3f46}' +
         '#fc-helper-root.fch-dark .fch-tab{color:#a1a1aa}' +
         '#fc-helper-root.fch-dark .fch-tab.active{background:linear-gradient(180deg,#3b82f6 0%,#2563eb 100%);color:#fff}' +
+        '.fch-navbar{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(220px 90px at 12% -35px,rgba(59,130,246,.28),rgba(59,130,246,0) 70%),radial-gradient(220px 90px at 92% -40px,rgba(16,185,129,.22),rgba(16,185,129,0) 70%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(247,250,255,.58)) padding-box,linear-gradient(90deg,rgba(59,130,246,.75),rgba(99,102,241,.65) 50%,rgba(16,185,129,.75)) border-box;-webkit-backdrop-filter:blur(16px) saturate(165%);backdrop-filter:blur(16px) saturate(165%);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),inset 0 -1px 0 rgba(37,99,235,.14),0 10px 28px -18px rgba(37,99,235,.55)}' +
+        '.fch-navbar::after{content:"";position:absolute;inset:0;z-index:0;pointer-events:none;opacity:.75;background:radial-gradient(150px 70px at var(--shine-x,18%) var(--shine-y,0%),rgba(255,255,255,.72),rgba(255,255,255,0) 68%)}' +
+        '.fch-navbar>*{position:relative;z-index:1}' +
+        '#fc-helper-root.fch-dark .fch-navbar{background:radial-gradient(220px 90px at 12% -35px,rgba(59,130,246,.3),rgba(59,130,246,0) 70%),radial-gradient(220px 90px at 92% -40px,rgba(16,185,129,.22),rgba(16,185,129,0) 70%),linear-gradient(180deg,rgba(39,39,42,.72),rgba(24,24,27,.62));border-bottom:1px solid rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}' +
+        '.fch-tabs{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(70px 28px at 82% 0%,rgba(59,130,246,.34),rgba(59,130,246,0) 72%),linear-gradient(180deg,rgba(255,255,255,.68),rgba(226,232,240,.46));border-color:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);box-shadow:inset 0 1px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(100,116,139,.18),0 6px 16px -10px rgba(15,23,42,.45);transition:transform .3s cubic-bezier(.2,1.6,.3,1);--shine-x:50%;--shine-y:0%}' +
+        '.fch-tabs::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;background:radial-gradient(54px 24px at var(--shine-x) var(--shine-y),rgba(255,255,255,.78),rgba(255,255,255,0) 70%)}' +
+        '.fch-tab-droplet{position:absolute;left:2px;top:2px;z-index:0;width:34px;height:22px;border-radius:999px;pointer-events:none;transform-origin:left center;transform:translate3d(var(--drop-x,0px),0,0) scaleX(var(--drop-scale,1));transition:transform .34s cubic-bezier(.2,1.6,.3,1),background .22s ease;background:radial-gradient(26px 10px at 35% 0%,rgba(255,255,255,.62),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(59,130,246,.94),rgba(37,99,235,.9));box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(30,64,175,.35),0 6px 14px -6px rgba(37,99,235,.8)}' +
+        '.fch-tab{position:relative;z-index:1;transition:color .18s ease,transform .28s cubic-bezier(.2,1.6,.3,1)}' +
+        '.fch-tab.active{background:transparent;box-shadow:none;color:#fff}' +
+        '.fch-tabs:active{transform:scale(.97,.93)}.fch-tab:active{transform:scale(.95)}' +
+        '@keyframes fch-liquid-jelly{0%{transform:scale(.975,.94)}45%{transform:scale(1.025,1.045)}72%{transform:scale(.992,.982)}100%{transform:scale(1,1)}}' +
+        '.fch-tabs.liquid-jelly{animation:fch-liquid-jelly .34s cubic-bezier(.2,1.6,.3,1)}' +
+        '#fc-helper-root.fch-dark .fch-tabs{background:radial-gradient(70px 28px at 82% 0%,rgba(59,130,246,.36),rgba(59,130,246,0) 72%),linear-gradient(180deg,rgba(63,63,70,.66),rgba(39,39,42,.52));border-color:rgba(255,255,255,.2)}' +
+        '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.fch-navbar{background-color:rgba(255,255,255,.96)}.fch-tabs{background-color:rgba(232,238,247,.97)}#fc-helper-root.fch-dark .fch-navbar{background-color:rgba(24,24,27,.97)}}' +
+        '@media(prefers-reduced-motion:reduce){.fch-tabs,.fch-tab-droplet,.fch-tab{transition:none!important;animation:none!important}.fch-tabs:active,.fch-tab:active{transform:none}}' +
         '.fch-conn{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #a7f3d0;background:var(--fch-emerald-soft);color:var(--fch-emerald)}' +
         '.fch-dot{width:6px;height:6px;border-radius:999px;background:var(--fch-emerald);box-shadow:0 0 6px var(--fch-emerald)}' +
         '.fch-icon-btn{width:30px;height:30px;border-radius:6px;border:1px solid var(--fch-border);background:var(--fch-surface);color:var(--fch-danger);display:grid;place-items:center;cursor:pointer;font-size:15px;line-height:1}' +
@@ -835,6 +861,30 @@
         '</style>' +
         '<section id="fc-helper-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
+      try {
+        var shineFrame = 0;
+        var shine = function (e) {
+          var el = e.target && e.target.closest ? e.target.closest('.fch-navbar,.fch-tabs') : null;
+          if (!el || shineFrame) return;
+          shineFrame = (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function (cb) { cb(); return 0; })(function () {
+            shineFrame = 0;
+            var r = el.getBoundingClientRect();
+            if (!r.width || !r.height) return;
+            el.style.setProperty('--shine-x', (((e.clientX - r.left) / r.width) * 100).toFixed(1) + '%');
+            el.style.setProperty('--shine-y', (((e.clientY - r.top) / r.height) * 100).toFixed(1) + '%');
+          });
+        };
+        root.addEventListener('pointermove', shine, { passive: true });
+        root.addEventListener('pointerdown', shine, { passive: true });
+        root.addEventListener('pointerup', function (e) {
+          shine(e);
+          var tabs = e.target && e.target.closest ? e.target.closest('.fch-tabs') : null;
+          if (!tabs) return;
+          tabs.classList.remove('liquid-jelly');
+          void tabs.offsetWidth;
+          tabs.classList.add('liquid-jelly');
+        }, { passive: true });
+      } catch (e) {}
       applyHelperTheme('');
       if (settings().desktopLayout) setDesktopLayout(true);
     }
@@ -872,7 +922,7 @@
       panel.innerHTML =
         '<nav class="fch-navbar"><div class="fch-brand"><div class="fch-logo">FC</div>' +
         '<div><h1>Family Card Pro</h1><span>Helper · ' + esc(pageLabel) + '</span></div></div>' +
-        '<div class="fch-nav-right"><div class="fch-tabs" role="tablist">' +
+        '<div class="fch-nav-right"><div class="fch-tabs" data-mode="helper" role="tablist"><span class="fch-tab-droplet" aria-hidden="true"></span>' +
         '<button type="button" class="fch-tab" data-act="ai" role="tab" aria-selected="false">AI</button>' +
         '<button type="button" class="fch-tab active" role="tab" aria-selected="true">Helper</button></div>' +
         '<span class="fch-conn"><span class="fch-dot"></span>' + esc(pageLabel) + '</span>' +
@@ -985,6 +1035,8 @@
           }
         });
       });
+      positionHelperDroplet();
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(positionHelperDroplet);
     }
     function augmentSiteTable() {
       try {
@@ -1037,7 +1089,8 @@
     ensureHelperUi();
     loadStored().then(function () { augmentSiteTable(); });
     sendPageInfo(true);
-    setInterval(function () { sendPageInfo(false); ensureHelperUi(); augmentSiteTable(); }, 1500);
+    [100, 300, 700, 1500].forEach(function (ms) { setTimeout(function () { sendPageInfo(true); }, ms); });
+    setInterval(function () { sendPageInfo(true); ensureHelperUi(); augmentSiteTable(); }, 1500);
     window.addEventListener('popstate', function () { sendPageInfo(true); });
     window.addEventListener('hashchange', function () { sendPageInfo(true); });
   } catch (e) {

@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.193';
+  const FC_PANEL_VERSION = '4.9.194';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -28,14 +28,6 @@
   if (existingRoot) existingRoot.remove();
   document.querySelectorAll('script[src*="sidepanel"], script[data-fc-inject], style[data-fc]').forEach(el => el.remove());
 
-  // Load inject.js once
-  if (!window.__FC_INJECTOR_LOADED__) {
-    const injectScript = document.createElement('script');
-    injectScript.src = injectUrl;
-    injectScript.setAttribute('data-fc-inject', 'true');
-    (document.head || document.documentElement).appendChild(injectScript);
-  }
-
   // Optional helper (Phase 1): isolated in helper.js. Tiny
   // fail-soft hook only — missing/failing helper never affects
   // the main bookmarklet; delete helper.js + this hook to remove.
@@ -44,10 +36,19 @@
       const helperScript = document.createElement('script');
       helperScript.src = new URL('helper.js?v=' + FC_PANEL_VERSION, baseUrl).href;
       helperScript.setAttribute('data-fc-helper', 'true');
+      try { helperScript.fetchPriority = 'high'; } catch (e) {}
       helperScript.onerror = () => helperScript.remove();
       (document.head || document.documentElement).appendChild(helperScript);
     }
   } catch (e) {}
+
+  // Load inject.js once
+  if (!window.__FC_INJECTOR_LOADED__) {
+    const injectScript = document.createElement('script');
+    injectScript.src = injectUrl;
+    injectScript.setAttribute('data-fc-inject', 'true');
+    (document.head || document.documentElement).appendChild(injectScript);
+  }
 
   const isMobileDevice = window.screen.width <= 768;
   const viewClass = isMobileDevice ? 'fc-mobile-view' : 'fc-desktop-view';
