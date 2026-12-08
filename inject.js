@@ -26,7 +26,7 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v94';
+  const FC_INJECT_VERSION = 'v95';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -211,6 +211,103 @@
     'Head/Self': 24, 'Wife': 24
   };
 
+  // Previous JSON used পুত্রবধূ / Putro Bondhu for the current
+  // Daughter-in-law (ছেলের বউ, id 182). Canonicalise that legacy
+  // alias before gender/relation writes so old exports stay valid
+  // and a stale relationship_id cannot revive the wrong relation.
+  const canonicalRelationName = (value) => {
+    const rawValue = value && typeof value === 'object'
+      ? (value.value || value.name || value.label || value.name_bn || value.name_en || value.relation || '')
+      : value;
+    const raw = String(rawValue ?? '').normalize('NFC').trim();
+    if (!raw || RELATION_ID_MAP[raw] || raw === 'Auto' || raw === 'Head/Self' || raw === 'Self') return raw;
+    const key = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (key.includes('পুত্রবধূ') || key.includes('পুত্রবধু') || key.includes('ছেলের বউ')
+      || key.includes('putro bondhu') || key.includes('putrobodhu')
+      || key.includes('putro bodhu') || key.includes('putra bodhu')
+      || key === 'daughter in law') return 'Daughter-in-law';
+    const bnRel = { 'পিতা': 'Father', 'মাতা': 'Mother', 'স্বামী': 'Husband', 'পুত্র': 'Son', 'কন্যা': 'Daughter',
+      'দাদা': 'Grandfather', 'দাদী': 'Grandmother', 'ভাই': 'Brother', 'বোন': 'Sister', 'শ্বশুর': 'Father-in-law',
+      'শাশুড়ি': 'Mother-in-law', 'শ্বাশুড়ি': 'Mother-in-law', 'দেবর': 'Brother-in-law', 'ননদ': 'Sister-in-law',
+      'জামাতা': 'Son-in-law', 'নাতি': 'Grandson', 'নাতনি': 'Granddaughter', 'নাতিন': 'Granddaughter',
+      'স্ত্রী': 'Wife', 'অন্যান্য': 'Other Relative', 'অন্যান্য আত্মীয়': 'Other Relative',
+      'বেতনভুক্ত গৃহকর্মী': 'Paid Domestic Worker', 'অনাত্মীয়': 'Non-Relative',
+      'শ্যালক': 'Brother/Sister-in-law', 'শ্যালিকা': 'Brother/Sister-in-law', 'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law' };
+    if (bnRel[raw]) return bnRel[raw];
+    for (const name of Object.keys(RELATION_ID_MAP).sort((a, b) => b.length - a.length)) {
+      const vKey = name.toLowerCase().replace(/[_-]+/g, ' ');
+      if (key === vKey || key.startsWith(vKey + ' ')) return name;
+    }
+    for (const bn of Object.keys(bnRel).sort((a, b) => b.length - a.length)) if (key.includes(bn)) return bnRel[bn];
+    return raw;
+  };
+  const relationIdForMember = (m) => {
+    const relName = canonicalRelationName(m && (m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en));
+    if (RELATION_ID_MAP[relName]) return RELATION_ID_MAP[relName];
+    return Number((m && (m.relationship_id || m.relation_id)) || 0);
+  };
+
+  // Previous JSON label-as-value validity (v95): old/short/full
+  // option labels Auto-Fill-map to the same ids as numeric exports.
+  const LEGACY_OPTION_LABELS = {
+    education: [[88,'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি / Illiterate','নিরক্ষর',"Didn't study","নিরক্ষর / Didn't study"],[188,'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক / Pre-Primary','প্রাক-প্রাথমিক'],[189,'১ম শ্রেণির শিক্ষার্থী / Class 1'],[190,'১ম–৪র্থ শ্রেণি পাশ / Class 1-4'],[191,'৫ম/পিইসি/ইবতেদায়ী / Class 5/PSC/Ebtedayi','৫ম'],[192,'৬ষ্ঠ–৭ম / Class 6-7'],[89,'অষ্টম শ্রেণি / জেএসসি / জেডিসি / JSC','অষ্টম'],[193,'৯ম / Class 9'],[90,'এসএসসি / দাখিল / ও-লেভেল / SSC','এসএসসি / SSC'],[91,'এইচএসসি / আলিম / এ-লেভেল / HSC','এইচএসসি / HSC'],[92,'স্নাতক (সম্মান) / Graduate','স্নাতক / Graduate'],[93,'স্নাতকোত্তর / কামিল / Post Graduate','স্নাতকোত্তর / Post Graduate']],
+    livelihood: [[210,'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture','কৃষিকাজ'],[211,'ব্যবসা / Business'],[212,'বেসরকারি চাকরি / Private Job'],[213,'সরকারি চাকরি / Govt Job'],[214,'কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer','দিনমজুর / Day Laborer'],[215,'গার্মেন্টস কর্মী / Garment Worker'],[216,'রিকশা/ভ্যানচালক / Rickshaw/Van Driver'],[217,'পরিবহন শ্রমিক / Transport Worker'],[218,'হোটেল/রেস্টুরেন্ট কর্মী / Hotel/Restaurant Worker'],[219,'গৃহকর্মী / Domestic Worker'],[220,'ছাত্র/ছাত্রী / Student'],[221,'শিক্ষানবিশ / Apprentice'],[222,'বেকার / Unemployed'],[223,'অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner','অবসরপ্রাপ্ত / Retired'],[224,'বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick'],[225,'গৃহিণী / Homemaker'],[275,'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)','প্রযোজ্য নয় / Not Applicable','প্রযোজ্য নয় / Not Applicable'],[226,'অন্যান্য / Others']],
+    profession: [[109,'শ্রমজীবী / Laborer'],[181,'গৃহীনি / House Wife','গৃহিণী / Housewife'],[150,'দিনমজুর / Day Laborer'],[151,'কৃষিকাজ / Farmer'],[149,'ব্যবসা / Business'],[107,'চাকুরি / Service'],[106,'শিক্ষার্থী / Student'],[108,'কর্মহীন / Unemployed'],[110,'অন্যান্য / Others']],
+    marital: [[101,'বিবাহিত / Married'],[102,'অবিবাহিত / Unmarried'],[103,'বিধবা / Widow'],[104,'স্বামী নিগৃহীতা / Separated'],[244,'তালাকপ্রাপ্ত / Divorced'],[245,'দাম্পত্য বিচ্ছিন্ন / Maritally Separated'],[276,'বিপত্নীক / Widower']],
+    cards: [[162,'সমাজসেবা ভাতা কার্ড  (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার) / Social Welfare Allowance Card','Social Welfare Allowance (সমাজকল্যাণ ভাতা)'],[163,'ভিজিএফ/ভিজিডি / VGF / VGD'],[164,'রেশন কার্ড (যে কোন প্রকার) / Ration Card'],[165,'সার প্রদান কার্ড / Fertilizer Card'],[166,'টিসিবি কার্ড / TCB Card'],[167,'মুক্তিযোদ্ধা কার্ড (ভাতা) / Muktijoddha Card'],[168,'উপবৃত্তি কার্ড (শিক্ষা) / Scholarship Card'],[169,'প্রবাসী কল্যান কার্ড / Migrant Workers Welfare Card'],[170,'পেনশন কার্ড / Pension Card'],[171,'কৃষি কার্ড / Agriculture Card'],[172,'মৎস্যজীবী কার্ড / Fishermen Card']],
+    mfs: [[679,'বিকাশ (Bkash)'],[680,'নগদ (Nagad)'],[681,'রকেট (Rocket)'],[682,'উপায় (Upay)','উপায় (Upay)'],[683,'এমক্যাশ (MCash)'],[684,'কোন হিসাব খোলা নাই (No Account)','কোনো হিসাব নেই (No Account)']],
+    health: [[203,'কর্মক্ষম (Able-bodied)'],[204,'সম্পূর্ণ অক্ষম (Completely Disabled)'],[205,'আংশিক কর্মক্ষম (Partially Able-bodied)'],[206,'প্রতিবন্ধী (Person with Disability)']],
+    disability: [[247,'শারীরিক প্রতিবন্ধিতা (Physical)'],[248,'দৃষ্টি প্রতিবন্ধিতা (Visual)'],[249,'শ্রবণ প্রতিবন্ধিতা (Hearing)'],[250,'বাক প্রতিবন্ধিতা (Speech)'],[251,'বুদ্ধি প্রতিবন্ধিতা (Intellectual)'],[252,'মানসিক প্রতিবন্ধিতা (Mental)'],[253,'অটিজম (Autism)'],[254,'শ্রবণ-দৃষ্টিপ্রতিবন্ধিতা (Deaf-blind)'],[255,'মস্তিষ্কের ক্ষতিজনিত (Cerebral palsy)'],[256,'বহুমাত্রিক (Multiple)'],[257,'ডাউন সিনড্রোম (Down Syndrome)'],[258,'অন্যান্য (Others)']],
+    literacy: [[241,'পড়তে ও লিখতে পারেন (Read & write)','পড়তে ও লিখতে পারে (Read & write)'],[242,'শুধু পড়তে পারেন (Read only)','শুধু পড়তে পারে (Read only)'],[243,'কোনোটিই পারেন না (Cannot read or write)','পড়তে/লিখতে পারে না (Cannot read or write)']],
+    cash: [[266,'খাদ্য ও পরিবারের ভরণপোষণ (Food and family subsistence)'],[267,'চিকিৎসা (নিজের বা পরিবারের সদস্যদের) (Medical — self or family)','চিকিৎসা (Medical — self or family)'],[268,'সন্তানের শিক্ষা (Children education)'],[269,'বাসস্থান নির্মান/মেরামত (Housing construction/repair)'],[270,'পোশাক/বস্ত্র/কাপড় ক্রয় (Clothing purchase)'],[271,'আয়বর্ধক কর্মসূচি (ক্ষুদ্র ব্যবসা+ হাঁস-মুরগি/গবাদি পশু পালন + সবজি বাগান + কৃষি উপকরণ ক্রয় ইত্যাদি) (Income generating activities)','আয়বর্ধক কর্মসূচি (Income generating activities)'],[272,'সঞ্চয় (Savings)'],[273,'ঋণ পরিশোধ (Loan repayment)'],[274,'অন্যান্য (উল্লেখ করুন) (Other — please specify)','অন্যান্য (Other — please specify)']]
+  };
+  const legacyLabelKey = (v) => String(v ?? '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  const legacyOptionId = (value, kind) => {
+    if (value === undefined || value === null || String(value).trim() === '') return NaN;
+    const raw = value && typeof value === 'object' ? (value.id ?? value.value ?? value.label ?? value.name ?? '') : value;
+    if (/^\d+(\.\d+)?$/.test(String(raw).trim())) return Number(raw);
+    const key = legacyLabelKey(raw);
+    for (const row of (LEGACY_OPTION_LABELS[kind] || [])) {
+      for (const label of row.slice(1)) {
+        const parts = [label, ...String(label).split('/'),
+          ...(String(label).match(/\(([^)]+)\)/g) || []).map((x) => x.slice(1, -1)),
+          String(label).replace(/\([^)]*\)/g, '').trim()];
+        if (parts.some((part) => legacyLabelKey(part) === key)) return row[0];
+      }
+    }
+    return NaN;
+  };
+  const canonicalGenderName = (value) => {
+    const raw = String(value && typeof value === 'object' ? (value.value || value.label || value.name || '') : (value ?? '')).normalize('NFC').trim();
+    const key = raw.toLowerCase();
+    if (key === 'female' || key === '2' || key === '24' || raw.includes('মহিলা') || raw.includes('নারী') || key.includes('female')) return 'Female';
+    if (key === 'male' || key === '1' || key === '23' || raw.includes('পুরুষ') || key.includes('male')) return 'Male';
+    if (key === 'other' || key === '3' || key === '95' || raw.includes('হিজড়া') || key.includes('other') || key.includes('trans')) return 'Other';
+    return '';
+  };
+  const convertLegacyPersonFields = (p) => {
+    if (!p || typeof p !== 'object') return;
+    const setId = (key, kind, fallbackKind) => {
+      if (p[key] === undefined || p[key] === null || String(p[key]).trim() === '') return;
+      let id = legacyOptionId(p[key], kind);
+      if (Number.isNaN(id) && fallbackKind) id = legacyOptionId(p[key], fallbackKind);
+      if (!Number.isNaN(id)) p[key] = id;
+    };
+    setId('education_status_id', 'education'); setId('education_id', 'education');
+    setId('livelihood_profession_id', 'livelihood', 'profession');
+    setId('profession', 'profession', 'livelihood'); setId('profession_id', 'profession', 'livelihood');
+    setId('marital_status', 'marital'); setId('maritial_status_id', 'marital'); setId('marital_status_id', 'marital');
+    setId('mfs_provider_id', 'mfs'); setId('health_condition_id', 'health'); setId('health_status_id', 'health');
+    setId('disability_type_id', 'disability'); setId('literacy_id', 'literacy');
+    if (Array.isArray(p.facilities_ids)) p.facilities_ids = p.facilities_ids.map((v) => legacyOptionId(v, 'cards')).filter((v) => !Number.isNaN(v));
+    const relText = String(p.religion || '');
+    if (/ইসলাম|islam|muslim/i.test(relText)) { p.religion = 'Islam'; p.religion_id = 96; }
+    else if (/হিন্দু|hindu|সনাতন/i.test(relText)) { p.religion = 'Hinduism'; p.religion_id = 97; }
+    else if (/বৌদ্ধ|buddh/i.test(relText)) { p.religion = 'Buddhism'; p.religion_id = 98; }
+    else if (/খ্রিস্টান|christ/i.test(relText)) { p.religion = 'Christianity'; p.religion_id = 99; }
+    else if (/অন্যান্য|other/i.test(relText)) { p.religion = 'Other'; p.religion_id = 100; }
+  };
+
   // Religion ids are the site's lookup type 9.
   const RELIGION_ID_MAP = { Islam: 96, Hinduism: 97, Buddhism: 98, Christianity: 99, Other: 100 };
 
@@ -308,6 +405,10 @@
       ['name_en', 'father_name_en', 'mother_name_en'].forEach((k) => {
         if (p[k] !== undefined && p[k] !== null) p[k] = stripNonEnglishName(p[k]);
       });
+      const canonicalRel = canonicalRelationName(p.relation || p.relationship || p.relation_name || p.relation_bn || p.relation_en);
+      if (canonicalRel) p.relation = canonicalRel;
+      if (RELATION_ID_MAP[canonicalRel]) { p.relationship_id = RELATION_ID_MAP[canonicalRel]; p.relation_id = RELATION_ID_MAP[canonicalRel]; }
+      convertLegacyPersonFields(p);
       // (v65) Relation gender + adult NA profession fix.
       const gid = resolveGenderId(p);
       p.gender_id = gid;
@@ -334,26 +435,36 @@
     };
     cleanPerson(payload.head);
     (Array.isArray(payload.family_members) ? payload.family_members : []).forEach(cleanPerson);
+    if (Array.isArray(payload.cash_usages)) payload.cash_usages.forEach((u) => { if (u && typeof u === 'object') { const id = legacyOptionId(u.lookup_id ?? u.id, 'cash'); if (!Number.isNaN(id)) u.lookup_id = id; } });
+    const dumpRows = payload.full_form_dump && payload.full_form_dump.family_members_raw;
+    if (Array.isArray(dumpRows)) dumpRows.forEach((row) => {
+      if (!row || typeof row !== 'object') return;
+      const rel = canonicalRelationName(row.relation || row.relationship || row.relation_name || row.relation_bn || row.relation_en);
+      if (rel) row.relation = rel;
+      if (RELATION_ID_MAP[rel]) { row.relationship_id = RELATION_ID_MAP[rel]; row.relation_id = RELATION_ID_MAP[rel]; }
+      convertLegacyPersonFields(row);
+    });
     return payload;
   }
 
   function resolveGenderId(memberObj) {
     if (!memberObj) return GENDER_MALE;
     // (v65) Relation-implied gender wins over AI/name/explicit gender.
+    const canonicalRel = canonicalRelationName(memberObj.relation || memberObj.relationship || memberObj.relation_name || memberObj.relation_bn || memberObj.relation_en);
     const relById = ID_TO_RELATION_MAP[Number(memberObj.relationship_id || memberObj.relation_id)];
-    const relName = RELATION_GENDER_MAP[memberObj.relation] ? memberObj.relation : relById;
+    const relName = RELATION_GENDER_MAP[canonicalRel] ? canonicalRel : relById;
     if (relName && RELATION_GENDER_MAP[relName]) return RELATION_GENDER_MAP[relName];
+    const explicitGender = canonicalGenderName(memberObj.gender || memberObj.gender_id);
+    const explicitRaw = String(memberObj.gender || '').trim();
+    if (explicitGender && (explicitGender === 'Other' || /[^\x00-\x7F()]/.test(explicitRaw) || explicitRaw.includes('('))) return explicitGender === 'Female' ? GENDER_FEMALE : (explicitGender === 'Other' ? GENDER_OTHER : GENDER_MALE);
     const combined = `${memberObj.name_en || ''} ${memberObj.name_bn || ''}`;
     if (/\b(?:mst|mosammat|mosa|mosha|begum|khatun|akter|akhter|bibi|parvin|pervin|sultana|rani|bala|devi|kumari)\b|মোছা|মোসা|বেগম|খাতুন|আক্তার|বিবি|পারভীন|সুলতানা|রানী|রাণী|বালা|দেবী|কুমারী/i.test(combined)) {
       return GENDER_FEMALE;
     }
     if (memberObj.gender_id) return normalizeGenderId(memberObj.gender_id);
-    const g = String(memberObj.gender || '').toLowerCase();
-    if (g === 'female' || g === '2' || g === '24' || g === 'মহিলা') return GENDER_FEMALE;
-    if (g === 'male' || g === '1' || g === '23' || g === 'পুরুষ') return GENDER_MALE;
-    if (g === 'other' || g === '3' || g === '95') return GENDER_OTHER;
-    if (memberObj.relation && RELATION_GENDER_MAP[memberObj.relation]) {
-      return RELATION_GENDER_MAP[memberObj.relation];
+    if (explicitGender) return explicitGender === 'Female' ? GENDER_FEMALE : (explicitGender === 'Other' ? GENDER_OTHER : GENDER_MALE);
+    if (canonicalRel && RELATION_GENDER_MAP[canonicalRel]) {
+      return RELATION_GENDER_MAP[canonicalRel];
     }
     return GENDER_MALE;
   }
@@ -1355,11 +1466,11 @@
         const targetEntry = relationSelectVms[idx];
         if (!targetEntry || targetEntry.wrap.closest('.bg-gray-cursor-not-allowed')) return;
         const gid = resolveGenderId(m);
-        let relName = m.relation;
+        let relName = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en);
         if (!relName || relName === 'Auto' || !RELATION_ID_MAP[relName]) {
           relName = isFemaleGenderId(gid) ? 'Daughter' : 'Son';
         }
-        const relId = Number(m.relationship_id || RELATION_ID_MAP[relName] || (isFemaleGenderId(gid) ? 161 : 160));
+        const relId = relName === 'Daughter-in-law' ? 182 : Number(m.relationship_id || RELATION_ID_MAP[relName] || (isFemaleGenderId(gid) ? 161 : 160));
         selectVuetifyItem(targetEntry.vInst, it => {
           if (typeof it === 'object' && it !== null && Number(it.id ?? it.value) === relId) return true;
           return itemToStr(it).toLowerCase().includes(relName.toLowerCase());
@@ -1788,7 +1899,7 @@
   }
 
   function memberOptionPatterns(m, age, genderId, hasSpouseInHousehold, spousePresence) {
-    const relName = m.relation || '';
+    const relName = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en);
     const isChild = age !== null && age < 18;
     const isLittleChild = age !== null && age < 6;
     // Student age for profession/livelihood: 6-24 covers Class 1
@@ -2434,7 +2545,7 @@
     // — but only when there is exactly ONE son / daughter. With
     // several, nobody knows which one is married, so they stay
     // Unmarried and the user picks it by hand.
-    const countRel = (rel) => targetMemberList.filter((mm) => mm && mm.relation === rel).length;
+    const countRel = (rel) => targetMemberList.filter((mm) => mm && canonicalRelationName(mm.relation) === rel).length;
     const spousePresence = {
       son: countRel('Daughter-in-law') > 0 && countRel('Son') === 1,
       daughter: countRel('Son-in-law') > 0 && countRel('Daughter') === 1
@@ -4268,7 +4379,7 @@
         const locked = lockedFieldSet(row);
         const cleanId = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
         const isNID = determineIsNID(m.doc_type, cleanId, m.dob);
-        const relId = Number(m.relationship_id || RELATION_ID_MAP[m.relation] || 0);
+        const relId = relationIdForMember(m);
         const put = (k, v) => {
           if (v === undefined || v === null || v === '') return;
           if (isEmptyModelVal(row[k]) || (isDigitsOnlyName(row[k]) && !isDigitsOnlyName(v))) { setReactive(vm, row, k, v); done.members = true; }
@@ -4735,8 +4846,9 @@
   }
 
   function parseMemberRow(m) {
-    const relId = Number(m.relationship_id || m.relation_id || 0);
-    const relName = ID_TO_RELATION_MAP[relId] || m.relation || 'Son';
+    const canonicalRel = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en);
+    const relId = canonicalRel === 'Daughter-in-law' ? 182 : Number(m.relationship_id || m.relation_id || 0);
+    const relName = canonicalRel === 'Daughter-in-law' ? canonicalRel : (ID_TO_RELATION_MAP[relId] || canonicalRel || 'Son');
     const finalRelId = relId || RELATION_ID_MAP[relName] || 160;
 
     const verType = Number(m.verification_type);
@@ -4746,7 +4858,8 @@
     const gVal = Number(m.gender_id || m.gender || 0);
     let genderStr = 'Male';
     const normG = gVal ? normalizeGenderId(gVal) : 0;
-    if (normG === GENDER_FEMALE) genderStr = 'Female';
+    if (relName === 'Daughter-in-law') genderStr = 'Female';
+    else if (normG === GENDER_FEMALE) genderStr = 'Female';
     else if (normG === GENDER_OTHER) genderStr = 'Other';
     else if (!gVal && RELATION_GENDER_MAP[relName] === GENDER_FEMALE) genderStr = 'Female';
 
@@ -4754,7 +4867,7 @@
       relation: relName === 'Head/Self' ? 'Wife' : relName,
       relationship_id: finalRelId,
       gender: genderStr,
-      gender_id: normG || (genderStr === 'Female' ? GENDER_FEMALE : GENDER_MALE),
+      gender_id: relName === 'Daughter-in-law' ? GENDER_FEMALE : (normG || (genderStr === 'Female' ? GENDER_FEMALE : GENDER_MALE)),
       religion: 'Islam',
       religion_id: 96,
       doc_type: isBRN ? 'BRN' : 'NID',
@@ -5472,11 +5585,11 @@
           const isNID = determineIsNID(m.doc_type, cleanId, m.dob);
           const genderId = resolveGenderId(m);
           const memReligionId = resolveReligionId(m, familyReligionId);
-          let relName = m.relation;
+          let relName = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en);
           if (!relName || relName === 'Auto' || !RELATION_ID_MAP[relName]) {
             relName = isFemaleGenderId(genderId) ? 'Daughter' : 'Son';
           }
-          const relId = Number(m.relationship_id || RELATION_ID_MAP[relName] || (isFemaleGenderId(genderId) ? 161 : 160));
+          const relId = relName === 'Daughter-in-law' ? 182 : Number(m.relationship_id || RELATION_ID_MAP[relName] || (isFemaleGenderId(genderId) ? 161 : 160));
           const memAge = calculateAgeYears(m.dob);
           const memDobParts = parseDobParts(m.dob);
           const memModelDob = memDobParts ? memDobParts.iso : String(m.dob || '').replace(/\[.*?\]/g, '').replace(/-/g, '/');

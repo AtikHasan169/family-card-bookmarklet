@@ -1021,6 +1021,152 @@
       .conn-pill { padding-inline: 7px; font-size: 10.5px; }
       .nav-icons .icon-btn { width: 29px; height: 29px; }
     }
+
+    /* Liquid Glass leftovers (v4.9.200): camera/crop/preview/upload
+       and remaining surfaces. Selects stay clean solid below. */
+    .upload-Zone, .upload-Zone:hover:not(.drag-over), .upload-Zone.drag-over,
+    .thumb-item, .thumb-item.has-data, .status-banner, .status-banner.ok,
+    .status-banner.err, .halnagad-note, .summary-pills, .summary-pill,
+    .record-head, .record-tag, .badge, .step-badge, .conn-pill,
+    .settings-drawer, .helper-check-result, .helper-check-score,
+    .helper-check-meta, [data-brn-captcha-box="1"] {
+      background: radial-gradient(180px 54px at 12% 0%, rgba(255,255,255,.92), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.74), rgba(239,246,255,.54)) !important;
+      border: 1px solid rgba(255,255,255,.86) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(100,116,139,.14), 0 12px 26px -20px rgba(37,99,235,.55) !important;
+      backdrop-filter: blur(12px) saturate(160%); -webkit-backdrop-filter: blur(12px) saturate(160%);
+    }
+    .upload-Zone.drag-over { border-color: rgba(59,130,246,.85) !important; box-shadow: inset 0 1px 0 #fff, 0 0 0 3px rgba(59,130,246,.2), 0 14px 30px -20px rgba(37,99,235,.7) !important; }
+    .thumb-item.has-data { border-color: rgba(110,231,183,.95) !important; }
+    .thumb-item img { background: radial-gradient(120px 50px at 50% 0%, rgba(255,255,255,.24), rgba(255,255,255,0) 70%), linear-gradient(180deg, rgba(39,39,42,.96), rgba(9,9,11,.96)) !important; border: 1px solid rgba(255,255,255,.72) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 10px 22px -16px rgba(15,23,42,.75); }
+    .thumb-bar { padding: 3px 5px; border-radius: 8px; background: linear-gradient(180deg, rgba(255,255,255,.66), rgba(241,245,249,.42)); border: 1px solid rgba(255,255,255,.72); box-shadow: inset 0 1px 0 rgba(255,255,255,.95); }
+    .thumb-moves button, .thumb-remove, .thumb-crop,
+    [data-brn-captcha-submit="1"], [data-brn-captcha-guess="1"],
+    .helper-check-close, .fc-viewer-copy {
+      background: radial-gradient(54px 20px at 50% 0%, rgba(255,255,255,.9), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.72), rgba(226,232,240,.56)) !important;
+      color: #0f172a !important; border: 1px solid rgba(255,255,255,.86) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), 0 8px 18px -12px rgba(15,23,42,.55) !important;
+      backdrop-filter: blur(10px) saturate(160%); -webkit-backdrop-filter: blur(10px) saturate(160%);
+    }
+    .thumb-remove:hover { background: radial-gradient(54px 20px at 50% 0%, rgba(255,255,255,.65), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(248,113,113,.92), rgba(220,38,38,.88)) !important; color: #fff !important; }
+    .thumb-crop:hover, [data-brn-captcha-submit="1"] { background: radial-gradient(70px 24px at 50% 0%, rgba(255,255,255,.62), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(96,165,250,.94), rgba(37,99,235,.9)) !important; color: #fff !important; }
+    #uploadHeadBtn, #uploadOtherBtn {
+      background: radial-gradient(120px 38px at 35% 0%, rgba(255,255,255,.46), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(63,63,70,.96), rgba(9,9,11,.94)) !important;
+      border: 1px solid rgba(255,255,255,.72) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 12px 24px -16px rgba(15,23,42,.8) !important;
+    }
+    #captureHeadBtn, #captureOtherBtn {
+      background: radial-gradient(120px 38px at 35% 0%, rgba(255,255,255,.58), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(52,211,153,.95), rgba(5,150,105,.92)) !important;
+      border: 1px solid rgba(167,243,208,.9) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.75), 0 12px 24px -16px rgba(5,150,105,.75) !important;
+    }
+    .dialog-card, #deviceActivationModal .device-activation-card {
+      background: radial-gradient(340px 130px at 8% -50px, rgba(59,130,246,.3), rgba(59,130,246,0) 72%), radial-gradient(300px 120px at 96% -45px, rgba(16,185,129,.26), rgba(16,185,129,0) 72%), linear-gradient(180deg, rgba(255,255,255,.88), rgba(239,246,255,.78)) !important;
+      border: 1px solid rgba(255,255,255,.88) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), 0 24px 54px -24px rgba(15,23,42,.65) !important;
+      backdrop-filter: blur(16px) saturate(165%); -webkit-backdrop-filter: blur(16px) saturate(165%);
+    }
+    .camera-stage, .crop-container {
+      border: 1px solid rgba(255,255,255,.72) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 0 0 1px rgba(15,23,42,.18), 0 18px 38px -24px rgba(15,23,42,.85) !important;
+    }
+    #cameraHint, #cameraHint.found, #cameraHint.warn, .burst-badge {
+      background: radial-gradient(90px 28px at 50% 0%, rgba(255,255,255,.42), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(39,39,42,.72), rgba(9,9,11,.66)) !important;
+      border: 1px solid rgba(255,255,255,.55) !important; color: #fff !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 10px 22px -14px rgba(0,0,0,.8) !important;
+      backdrop-filter: blur(10px) saturate(160%); -webkit-backdrop-filter: blur(10px) saturate(160%);
+    }
+    #cameraHint.found, .burst-badge-sharp { background: radial-gradient(90px 28px at 50% 0%, rgba(255,255,255,.5), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(52,211,153,.88), rgba(22,163,74,.82)) !important; }
+    #cameraHint.warn { background: radial-gradient(90px 28px at 50% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(250,204,21,.9), rgba(234,179,8,.84)) !important; color: #422006 !important; }
+    #cameraZoomChips .camera-zoom-chip, #cropModal .btn, #cameraModal .dialog-actions .btn,
+    #burstPicker .btn, #burstPreview .btn, #pullFromWebBtn, #helperTestPdfBtn,
+    #newFormBtn, #importJsonBtn, #exportJsonBtn, #copyJsonBtn,
+    #deviceActivateBtn, #deviceEnterAnotherKeyBtn, #deviceWhatsAppContact,
+    #deviceActivationCloseBtn, #fcViewerModal button {
+      background: radial-gradient(100px 32px at 35% 0%, rgba(255,255,255,.5), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(100,116,139,.94), rgba(71,85,105,.9)) !important;
+      color: #fff !important; border: 1px solid rgba(255,255,255,.72) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.62), 0 10px 22px -15px rgba(15,23,42,.75) !important;
+      backdrop-filter: blur(10px) saturate(160%); -webkit-backdrop-filter: blur(10px) saturate(160%);
+    }
+    #cameraZoomChips .camera-zoom-chip.active, #capturePhotoBtn, #scanCropBtn,
+    #perspectiveToggleBtn[data-state="on"], #perspectiveToggleCamBtn[data-state="on"],
+    #burstToggleCamBtn[data-state="on"], #cropRatio43Btn[data-state="on"],
+    #cropRatio34Btn[data-state="on"], #cropRatioFreeBtn[data-state="on"],
+    #pullFromWebBtn, #exportJsonBtn, #deviceActivateBtn, #deviceEnterAnotherKeyBtn {
+      background: radial-gradient(110px 34px at 35% 0%, rgba(255,255,255,.58), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(96,165,250,.95), rgba(37,99,235,.92)) !important;
+    }
+    #saveCropBtn, #newFormBtn, #fcCropImgBtn, #deviceWhatsAppContact {
+      background: radial-gradient(110px 34px at 35% 0%, rgba(255,255,255,.58), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(52,211,153,.95), rgba(5,150,105,.92)) !important;
+    }
+    #cancelCropBtn, #cancelCameraBtn, #helperTestPdfBtn, #fcViewerClose {
+      background: radial-gradient(110px 34px at 35% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(248,113,113,.95), rgba(220,38,38,.92)) !important;
+    }
+    #importJsonBtn { background: radial-gradient(110px 34px at 35% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(167,139,250,.95), rgba(124,58,237,.92)) !important; }
+    #copyJsonBtn { background: radial-gradient(110px 34px at 35% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(251,191,36,.95), rgba(217,119,6,.92)) !important; }
+    #cropModal > div, #cropRatioRow { background: radial-gradient(260px 90px at 10% 0%, rgba(59,130,246,.28), rgba(59,130,246,0) 72%), linear-gradient(180deg, rgba(39,39,42,.78), rgba(9,9,11,.72)) !important; border-color: rgba(255,255,255,.22) !important; backdrop-filter: blur(12px) saturate(160%); -webkit-backdrop-filter: blur(12px) saturate(160%); }
+    #cropModal > div:first-child, #cropModal > div:last-child { background: transparent !important; backdrop-filter: none; -webkit-backdrop-filter: none; }
+    #zoomRange, #cameraZoomRange { accent-color: #2563eb; }
+    #cameraZoomRow input[type="range"]::-webkit-slider-runnable-track, #zoomRange::-webkit-slider-runnable-track { background: linear-gradient(180deg, rgba(255,255,255,.85), rgba(148,163,184,.65)) !important; box-shadow: inset 0 1px 0 #fff; }
+    #cameraZoomRow input[type="range"]::-webkit-slider-thumb, #zoomRange::-webkit-slider-thumb { background: radial-gradient(circle at 35% 25%, rgba(255,255,255,.95), rgba(96,165,250,.95) 55%, rgba(37,99,235,.95)) !important; border: 2px solid rgba(255,255,255,.95) !important; box-shadow: inset 0 1px 0 #fff, 0 8px 18px -10px rgba(37,99,235,.8) !important; }
+    #fcViewerModal { background: radial-gradient(520px 260px at 8% -80px, rgba(59,130,246,.42), rgba(59,130,246,0) 70%), radial-gradient(460px 240px at 96% 8%, rgba(16,185,129,.34), rgba(16,185,129,0) 72%), rgba(9,9,11,.9) !important; backdrop-filter: blur(14px) saturate(160%) !important; -webkit-backdrop-filter: blur(14px) saturate(160%) !important; }
+    #fcViewerMeta, #fcViewerModal .fc-viewer-person {
+      background: radial-gradient(260px 90px at 8% 0%, rgba(56,189,248,.24), rgba(56,189,248,0) 72%), linear-gradient(180deg, rgba(39,39,42,.78), rgba(9,9,11,.72)) !important;
+      border: 1px solid rgba(255,255,255,.24) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 18px 38px -24px rgba(0,0,0,.9) !important;
+      backdrop-filter: blur(12px) saturate(160%); -webkit-backdrop-filter: blur(12px) saturate(160%);
+    }
+    #burstPicker, #burstPreview { background: radial-gradient(220px 80px at 10% 0%, rgba(255,255,255,.8), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.62), rgba(239,246,255,.44)); border: 1px solid rgba(255,255,255,.8); border-radius: 12px; box-shadow: inset 0 1px 0 rgba(255,255,255,.95); }
+    #burstPicker img, #burstPreview img { box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 12px 26px -18px rgba(15,23,42,.8); }
+    #rawJsonOutput, pre { background: radial-gradient(260px 90px at 8% 0%, rgba(59,130,246,.28), rgba(59,130,246,0) 72%), linear-gradient(180deg, rgba(39,39,42,.94), rgba(9,9,11,.94)) !important; border: 1px solid rgba(255,255,255,.2) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.24) !important; }
+    .record-row input:not([type="checkbox"]), .record-row textarea {
+      background: radial-gradient(120px 38px at 18% 0%, rgba(255,255,255,.92), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.8), rgba(239,246,255,.64)) !important;
+      border-color: rgba(148,163,184,.42) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), 0 7px 16px -13px rgba(37,99,235,.65) !important;
+    }
+    html[data-theme="dark"] .upload-Zone, html[data-theme="dark"] .thumb-item,
+    html[data-theme="dark"] .thumb-item.has-data, html[data-theme="dark"] .status-banner,
+    html[data-theme="dark"] .summary-pills, html[data-theme="dark"] .summary-pill,
+    html[data-theme="dark"] .record-head, html[data-theme="dark"] .record-tag,
+    html[data-theme="dark"] .badge, html[data-theme="dark"] .step-badge,
+    html[data-theme="dark"] .conn-pill, html[data-theme="dark"] .settings-drawer,
+    html[data-theme="dark"] [data-brn-captcha-box="1"] {
+      background: radial-gradient(180px 54px at 12% 0%, rgba(255,255,255,.22), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(63,63,70,.66), rgba(39,39,42,.54)) !important;
+      border-color: rgba(255,255,255,.2) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 12px 26px -20px rgba(0,0,0,.9) !important;
+    }
+    html[data-theme="dark"] .dialog-card, html[data-theme="dark"] #deviceActivationModal .device-activation-card {
+      background: radial-gradient(340px 130px at 8% -50px, rgba(59,130,246,.34), rgba(59,130,246,0) 72%), radial-gradient(300px 120px at 96% -45px, rgba(16,185,129,.28), rgba(16,185,129,0) 72%), linear-gradient(180deg, rgba(39,39,42,.88), rgba(24,24,27,.82)) !important;
+      border-color: rgba(255,255,255,.2) !important;
+    }
+    html[data-theme="dark"] .thumb-bar { background: linear-gradient(180deg, rgba(63,63,70,.62), rgba(39,39,42,.48)); border-color: rgba(255,255,255,.18); }
+    html[data-theme="dark"] .record-row input:not([type="checkbox"]), html[data-theme="dark"] .record-row textarea {
+      background: linear-gradient(180deg, rgba(39,39,42,.92), rgba(24,24,27,.88)) !important; color: #fafafa !important; border-color: rgba(255,255,255,.18) !important;
+    }
+    /* MFS select (v4.9.200): same clean solid dropdown as every
+       other select — never stuck solid blue. */
+    select, select[data-field="mfs_provider_id"] {
+      -webkit-appearance: none !important; appearance: none !important;
+      color: #0f172a !important; background-color: #ffffff !important;
+      background-image: linear-gradient(45deg, transparent 50%, #64748b 50%), linear-gradient(135deg, #64748b 50%, transparent 50%) !important;
+      background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50% !important;
+      background-size: 5px 5px, 5px 5px !important; background-repeat: no-repeat !important;
+      border: 1px solid #d7dee9 !important; border-radius: 9px !important;
+      box-shadow: 0 1px 2px rgba(15,23,42,.04) !important; color-scheme: light;
+    }
+    select:focus, select:active, select[data-field="mfs_provider_id"]:focus, select[data-field="mfs_provider_id"]:active {
+      color: #0f172a !important; background-color: #ffffff !important;
+      background-image: linear-gradient(45deg, transparent 50%, #2563eb 50%), linear-gradient(135deg, #2563eb 50%, transparent 50%) !important;
+      border-color: #2563eb !important; box-shadow: 0 0 0 3px rgba(37,99,235,.16) !important;
+    }
+    select.field-warning, select[data-field="mfs_provider_id"].field-warning { background-color: #fff1f2 !important; border-color: #fda4af !important; }
+    html[data-theme="dark"] select, html[data-theme="dark"] select[data-field="mfs_provider_id"] {
+      color: #fafafa !important; background-color: #27272a !important;
+      background-image: linear-gradient(45deg, transparent 50%, #d4d4d8 50%), linear-gradient(135deg, #d4d4d8 50%, transparent 50%) !important;
+      border-color: #3f3f46 !important; box-shadow: none !important; color-scheme: dark;
+    }
+    html[data-theme="dark"] select:focus, html[data-theme="dark"] select:active,
+    html[data-theme="dark"] select[data-field="mfs_provider_id"]:focus, html[data-theme="dark"] select[data-field="mfs_provider_id"]:active {
+      color: #fafafa !important; background-color: #27272a !important;
+      background-image: linear-gradient(45deg, transparent 50%, #93c5fd 50%), linear-gradient(135deg, #93c5fd 50%, transparent 50%) !important;
+      border-color: #3b82f6 !important; box-shadow: 0 0 0 3px rgba(59,130,246,.24) !important;
+    }
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
@@ -1346,7 +1492,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.199';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.200';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

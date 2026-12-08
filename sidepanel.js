@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.199-live';
+const CURRENT_VERSION_TAG = 'v4.9.200-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -606,13 +606,52 @@ function maritalIdForGender(id, gender) {
 }
 const RELATION_ID_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.id !== null).map((r) => [r.value, r.id]));
 const ID_TO_RELATION_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.id !== null).map((r) => [r.id, r.value]));
-const RELATION_GENDER_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.gender !== null).map((r) => [r.value, r.gender]));
+const RELATION_GENDER_MAP = Object.fromEntries(RELATION_OPTIONS.filter((r) => r.gender !== null).map((r) => [r.value, r.gender])),
+  // Previous JSON used পুত্রবধূ / Putro Bondhu for the current
+  // Daughter-in-law (ছেলের বউ, id 182). Canonicalise that legacy
+  // alias on every import/normalize/recalculate path so old exports
+  // stay valid instead of falling back to Son/Daughter.
+  canonicalRelationName = (value) => {
+    const rawValue = value && typeof value === 'object'
+      ? (value.value || value.name || value.label || value.name_bn || value.name_en || value.relation || '')
+      : value;
+    const raw = String(rawValue ?? '').normalize('NFC').trim();
+    if (!raw || RELATION_ID_MAP[raw] || raw === 'Auto' || raw === 'Head/Self' || raw === 'Self') return raw;
+    const key = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (key.includes('পুত্রবধূ') || key.includes('পুত্রবধু') || key.includes('ছেলের বউ')
+      || key.includes('putro bondhu') || key.includes('putrobodhu')
+      || key.includes('putro bodhu') || key.includes('putra bodhu')
+      || key === 'daughter in law') return 'Daughter-in-law';
+    // Old/short/full label-as-value relations (previous JSON):
+    // 'Mother-in-law (শাশুড়ি/শ্বাশুড়ি)', bare নাতনি/নাতিন, etc.
+    const bnRel = { 'পুত্র': 'Son', 'কন্যা': 'Daughter', 'স্বামী': 'Husband', 'স্ত্রী': 'Wife',
+      'পিতা': 'Father', 'মাতা': 'Mother', 'দাদা': 'Grandfather', 'দাদী': 'Grandmother',
+      'ভাই': 'Brother', 'বোন': 'Sister', 'শ্বশুর': 'Father-in-law',
+      'শাশুড়ি': 'Mother-in-law', 'শ্বাশুড়ি': 'Mother-in-law', 'দেবর': 'Brother-in-law',
+      'ননদ': 'Sister-in-law', 'জামাতা': 'Son-in-law', 'নাতি': 'Grandson',
+      'নাতনি': 'Granddaughter', 'নাতিন': 'Granddaughter',
+      'বেতনভুক্ত গৃহকর্মী': 'Paid Domestic Worker', 'অন্যান্য': 'Other Relative',
+      'অন্যান্য আত্মীয়': 'Other Relative', 'অনাত্মীয়': 'Non-Relative',
+      'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law', 'শ্যালক': 'Brother/Sister-in-law', 'শ্যালিকা': 'Brother/Sister-in-law' };
+    if (bnRel[raw]) return bnRel[raw];
+    const enKey = key.replace(/\s+/g, ' ');
+    for (const opt of RELATION_OPTIONS.slice().sort((a, b) => String(b.value || '').length - String(a.value || '').length)) {
+      if (!opt.value || opt.value === 'Auto') continue;
+      const vKey = opt.value.toLowerCase().replace(/[_-]+/g, ' ');
+      if (enKey === vKey || enKey.startsWith(vKey + ' ')) return opt.value;
+      const bn = (opt.label.match(/\(([^)]+)\)/) || [])[1];
+      if (bn && (raw === bn || key.includes(bn))) return opt.value;
+    }
+    for (const bn of Object.keys(bnRel)) if (key.includes(bn)) return bnRel[bn];
+    return raw;
+  };
 
 const GENDER_ID_MAP = { Male: 1, Female: 2, Other: 3 };
 // (v4.9.140) Relation-implied gender wins over AI/name/hand gender;
 // adult Not Applicable profession must not stick.
 function enforceRelationGenderAndProfession(rec, isHead) {
   if (!rec) return rec;
+  if (!isHead && rec.relation) rec.relation = canonicalRelationName(rec.relation);
   const rel = rec.relation === 'Head/Self' ? 'Wife' : (rec.relation || '');
   if (RELATION_GENDER_MAP[rel]) {
     rec.gender = RELATION_GENDER_MAP[rel];
@@ -632,6 +671,82 @@ function enforceRelationGenderAndProfession(rec, isHead) {
   return rec;
 }
 const RELIGION_ID_MAP = { Islam: 1, Hinduism: 2, Buddhism: 3, Christianity: 4, Other: 5 };
+
+// Previous JSON label-as-value validity (v4.9.200): old/short/full
+// option labels in ID fields map back to the same numeric id on
+// import/normalize, so a label-era export stays valid. Numeric ids
+// pass through untouched; unknown labels return NaN like Number().
+const LEGACY_OPTION_ALIASES = {
+  88: ['নিরক্ষর', 'Illiterate', "Didn't study", 'নিরক্ষর / Didn\'t study'],
+  89: ['অষ্টম', 'JSC', 'অষ্টম / JSC'], 90: ['এসএসসি', 'SSC', 'এসএসসি / SSC'],
+  91: ['এইচএসসি', 'HSC', 'এইচএসসি / HSC'], 92: ['স্নাতক', 'Graduate', 'স্নাতক / Graduate'],
+  93: ['স্নাতকোত্তর', 'Post Graduate', 'স্নাতকোত্তর / Post Graduate'],
+  162: ['Social Welfare Allowance', 'সমাজকল্যাণ ভাতা', 'Social Welfare Allowance (সমাজকল্যাণ ভাতা)', 'সমাজসেবা ভাতা কার্ড', 'Social Welfare Allowance Card'],
+  163: ['VGF / VGD', 'ভিজিএফ/ভিজিডি'], 164: ['Ration Card', 'রেশন কার্ড'],
+  165: ['Fertilizer Card', 'সার প্রদান কার্ড'], 166: ['TCB Card', 'টিসিবি কার্ড'],
+  167: ['Muktijoddha Card', 'মুক্তিযোদ্ধা কার্ড'], 168: ['Scholarship Card', 'উপবৃত্তি কার্ড'],
+  169: ['Migrant Workers Welfare Card', 'প্রবাসী কল্যান কার্ড'], 170: ['Pension Card', 'পেনশন কার্ড'],
+  171: ['Agriculture Card', 'কৃষি কার্ড'], 172: ['Fishermen Card', 'মৎস্যজীবী কার্ড'],
+  188: ['প্রাক-প্রাথমিক', 'Pre-Primary', 'প্রাক-প্রাথমিক / Pre-Primary'],
+  189: ['১ম শ্রেণি', 'Class 1', '১ম শ্রেণি / Class 1'],
+  190: ['১ম–৪র্থ শ্রেণি', 'Class 1-4', '১ম–৪র্থ শ্রেণি / Class 1-4'],
+  191: ['৫ম', 'Class 5', '৫ম / Class 5'],
+  210: ['কৃষিকাজ', 'Agriculture', 'কৃষিকাজ / Agriculture'],
+  214: ['দিনমজুর', 'Day Laborer', 'দিনমজুর / Day Laborer'],
+  223: ['অবসরপ্রাপ্ত', 'Retired', 'অবসরপ্রাপ্ত / Retired'],
+  241: ['পড়তে ও লিখতে পারে (Read & write)', 'Read & write'],
+  242: ['শুধু পড়তে পারে (Read only)', 'Read only'],
+  243: ['পড়তে/লিখতে পারে না (Cannot read or write)', 'Cannot read or write'],
+  267: ['চিকিৎসা', 'Medical', 'চিকিৎসা (Medical — self or family)'],
+  271: ['আয়বর্ধক কর্মসূচি', 'আয়বর্ধক কর্মসূচি', 'Income generating activities', 'আয়বর্ধক কর্মসূচি (Income generating activities)'],
+  274: ['অন্যান্য (Other — please specify)', 'Other — please specify'],
+  275: ['প্রযোজ্য নয়', 'প্রযোজ্য নয়', 'Not Applicable', 'প্রযোজ্য নয় / Not Applicable'],
+  682: ['উপায় (Upay)', 'উপায়', 'Upay'],
+  684: ['কোনো হিসাব নেই (No Account)', 'কোনো হিসাব নেই', 'No Account'],
+};
+function legacyLabelKey(v) {
+  return String(v ?? '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+function optionIdFromLabel(value, options) {
+  if (value === undefined || value === null || String(value).trim() === '') return NaN;
+  const rawValue = value && typeof value === 'object'
+    ? (value.id ?? value.value ?? value.label ?? value.name ?? '') : value;
+  const num = Number(rawValue);
+  if (Number.isFinite(num) && /^\d+(\.\d+)?$/.test(String(rawValue).trim())) return num;
+  const key = legacyLabelKey(rawValue);
+  const opts = Array.isArray(options) ? options : [];
+  for (const opt of opts) {
+    const id = Number(opt && (opt.id ?? opt.value));
+    if (!Number.isFinite(id)) continue;
+    const label = String((opt && opt.label) || '');
+    const parts = [label, String((opt && opt.value) || '')]
+      .concat(label.split('/'), (label.match(/\(([^)]+)\)/g) || []).map((x) => x.slice(1, -1)),
+        [label.replace(/\([^)]*\)/g, '').trim()]);
+    if (parts.some((part) => legacyLabelKey(part) === key)) return id;
+    if ((LEGACY_OPTION_ALIASES[id] || []).some((a) => legacyLabelKey(a) === key)) return id;
+  }
+  return NaN;
+}
+function canonicalGenderName(value) {
+  const raw = String(value && typeof value === 'object' ? (value.value || value.label || value.name || '') : (value ?? '')).normalize('NFC').trim();
+  const key = raw.toLowerCase();
+  if (key === 'female' || key === '2' || key === '24' || key === 'f' || raw.includes('মহিলা') || raw.includes('নারী') || key.includes('female')) return 'Female';
+  if (key === 'male' || key === '1' || key === '23' || key === 'm' || raw.includes('পুরুষ') || key.includes('male')) return 'Male';
+  if (key === 'other' || key === '3' || key === '95' || raw.includes('হিজড়া') || key.includes('other') || key.includes('trans')) return 'Other';
+  return '';
+}
+function canonicalReligionName(value) {
+  const raw = String(value && typeof value === 'object' ? (value.value || value.label || value.name || '') : (value ?? '')).normalize('NFC').trim();
+  if (RELIGION_ID_MAP[raw]) return raw;
+  if (/ইসলাম|islam|muslim/i.test(raw)) return 'Islam';
+  if (/হিন্দু|hindu|সনাতন/i.test(raw)) return 'Hinduism';
+  if (/বৌদ্ধ|buddh/i.test(raw)) return 'Buddhism';
+  if (/খ্রিস্টান|christ/i.test(raw)) return 'Christianity';
+  if (/অন্যান্য|other/i.test(raw)) return 'Other';
+  const n = Number(raw);
+  return ({ 1: 'Islam', 2: 'Hinduism', 3: 'Buddhism', 4: 'Christianity', 5: 'Other',
+    96: 'Islam', 97: 'Hinduism', 98: 'Buddhism', 99: 'Christianity', 100: 'Other' })[n] || '';
+}
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // (v4.9.135) The v38 sections (Bank / Address / Permanent Address /
@@ -1019,7 +1134,7 @@ function abroadCountsFromMembers(members) {
     if (!m || Number(m.is_abroad) !== 1) return;
     counts.any = true;
     counts.total += 1;
-    const g = (typeof RELATION_GENDER_MAP !== 'undefined' && RELATION_GENDER_MAP[m.relation]) || m.gender || '';
+    const g = (typeof RELATION_GENDER_MAP !== 'undefined' && RELATION_GENDER_MAP[typeof canonicalRelationName !== 'undefined' ? canonicalRelationName(m.relation) : m.relation]) || m.gender || '';
     if (g === 'Male') counts.male += 1;
     else if (g === 'Female') counts.female += 1;
     else if (g === 'Other') counts.hijra += 1;
@@ -1842,6 +1957,7 @@ function ensureDeviceModal() {
   modal.id = 'deviceActivationModal';
   modal.style.cssText = 'position:fixed; inset:0; z-index:9999; display:none; align-items:center; justify-content:center; background:rgba(9,9,11,0.72); padding:16px; box-sizing:border-box;';
   const card = document.createElement('div');
+  card.className = 'device-activation-card';
   card.style.cssText = 'width:min(420px,100%); background:var(--surface,#fff); color:var(--text-main,#111); border:1px solid var(--border,#ddd); border-radius:14px; padding:18px; box-sizing:border-box; box-shadow:0 18px 50px rgba(0,0,0,.35);';
   const title = document.createElement('div');
   title.textContent = 'Activate Family Card Pro';
@@ -6091,9 +6207,13 @@ function invalidateVerdictOnDobEdit(record, cardEl, isHead) {
 
 // Pure code Gender detection (no neutral surnames like mondol/sarkar/das/roy)
 function inferGender(relation, explicitGender, nameEn, nameBn) {
+  relation = canonicalRelationName(relation);
   if (relation && relation !== 'Auto' && RELATION_GENDER_MAP[relation]) {
     return RELATION_GENDER_MAP[relation];
   }
+  const explicitCanon = typeof canonicalGenderName === 'function' ? canonicalGenderName(explicitGender) : '';
+  const explicitRaw = String(explicitGender || '').trim();
+  if (explicitCanon && (explicitCanon === 'Other' || /[^\x00-\x7F()]/.test(explicitRaw) || explicitRaw.includes('('))) return explicitCanon;
   const combined = `${nameEn || ''} ${nameBn || ''}`;
   // 1. Female name markers (মোছাঃ, মোসাঃ, খাতুন, বেগম, আক্তার, রানি, দেবী, etc.)
   if (/\b(?:mst|mosammat|mosa|mosha|begum|khatun|akter|akhter|bibi|parvin|pervin|sultana|jahan|nahar|yasmin|sharmin|nasrin|fatema|ayesha|khadija|rani|bala|devi|kumari)\b|মোছা|মোসা|বেগম|খাতুন|আক্তার|বিবি|পারভীন|সুলতানা|জাহান|নাহার|ইয়াসমিন|শারমিন|নাসরিন|ফাতেমা|আয়েশা|খাদিজা|রানী|রাণী|বালা|দেবী|কুমারী/i.test(combined)) {
@@ -6104,9 +6224,7 @@ function inferGender(relation, explicitGender, nameEn, nameBn) {
     return 'Male';
   }
   // 3. Explicit gender fallback from card
-  const g = String(explicitGender || '').trim().toLowerCase();
-  if (g === 'female' || g === '2' || g === 'f' || g === 'মহিলা' || g === 'নারী') return 'Female';
-  if (g === 'male' || g === '1' || g === 'm' || g === 'পুরুষ') return 'Male';
+  if (explicitCanon) return explicitCanon;
   return 'Male';
 }
 
@@ -6209,6 +6327,8 @@ const RELATION_RECALC = {
 };
 
 function deriveRelationToNewHead(memberOldRel, memberGender, newHeadOldRel, newHeadGender, oldHeadGender) {
+  memberOldRel = canonicalRelationName(memberOldRel);
+  newHeadOldRel = canonicalRelationName(newHeadOldRel);
   if (!memberOldRel || !newHeadOldRel) return null;
   // Non-kinship roles describe the person's place, not a kinship to
   // the head — they carry over unchanged.
@@ -6387,7 +6507,7 @@ function professionIdForAgeGender(age, gender, isHead) {
 // panel's family_members list. Returns { son, daughter }.
 function spousePresenceFlags(members) {
   const list = Array.isArray(members) ? members : [];
-  const count = (rel) => list.filter((m) => m && m.relation === rel).length;
+  const count = (rel) => list.filter((m) => m && canonicalRelationName(m.relation) === rel).length;
   return {
     son: count('Daughter-in-law') > 0 && count('Son') === 1,
     daughter: count('Son-in-law') > 0 && count('Daughter') === 1
@@ -6395,6 +6515,7 @@ function spousePresenceFlags(members) {
 }
 
 function maritalIdForAgeGenderRel(age, gender, relation, isHead, hasSpouse, flags) {
+  relation = canonicalRelationName(relation);
   if (age === null || age === undefined || age < 0) return null;
   if (age < 18) return 102; // Unmarried
   // Head: Married / বিবাহিত (101) is the default, with or without a
@@ -7724,6 +7845,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
+    if (targetObj.relation) targetObj.relation = canonicalRelationName(targetObj.relation);
     inputEl.value = targetObj.relation || 'Son';
     inputEl.addEventListener('change', (e) => {
       const oldRel = targetObj.relation;
@@ -8099,10 +8221,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
-    inputEl.value = targetObj.mfs_provider_id !== undefined && targetObj.mfs_provider_id !== null && String(targetObj.mfs_provider_id).trim() !== '' ? String(targetObj.mfs_provider_id) : '';
+    const mfsId = typeof optionIdFromLabel === 'function' ? optionIdFromLabel(targetObj.mfs_provider_id, MFS_PROVIDER_OPTIONS) : Number(targetObj.mfs_provider_id);
+    targetObj.mfs_provider_id = MFS_PROVIDER_OPTIONS.some((opt) => opt.id === mfsId) ? mfsId : undefined;
+    inputEl.value = targetObj.mfs_provider_id !== undefined ? String(targetObj.mfs_provider_id) : '';
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj.mfs_provider_id = v === '' ? undefined : Number(v);
+      e.target.blur();
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -8860,6 +8985,7 @@ function showImageViewer(item) {
       if (!targetObj) return;
 
       const personBox = document.createElement('div');
+      personBox.className = 'fc-viewer-person';
       personBox.style.cssText = 'background:#09090b; border:1px solid #27272a; border-radius:8px; padding:10px;';
 
       const personHeader = document.createElement('div');
@@ -8896,6 +9022,7 @@ function showImageViewer(item) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.textContent = 'Copy';
+        copyBtn.className = 'fc-viewer-copy';
         copyBtn.style.cssText = 'background:#27272a; color:#cbd5e1; border:1px solid #3f3f46; border-radius:5px; padding:4px 7px; font-size:10.5px; font-weight:600; cursor:pointer;';
         copyBtn.addEventListener('click', async () => {
           await copyTextSafe(copyValueForField(f, targetObj));
@@ -10220,11 +10347,13 @@ function showBurstPicker() {
     if (i === sharpest) {
       const star = document.createElement('span');
       star.textContent = '★ Sharpest';
+      star.className = 'burst-badge burst-badge-sharp';
       star.style.cssText = 'position:absolute; left:2px; top:2px; background:rgba(22,163,74,.92); color:#fff; font-size:10px; font-weight:700; padding:2px 5px; border-radius:999px;';
       wrap.appendChild(star);
     }
     const zoom = document.createElement('span');
     zoom.textContent = '🔍';
+    zoom.className = 'burst-badge';
     zoom.style.cssText = 'position:absolute; right:2px; bottom:2px; background:rgba(15,23,42,.75); color:#fff; font-size:10px; padding:2px 5px; border-radius:999px;';
     wrap.appendChild(zoom);
     wrap.addEventListener('click', () => { burstSelected = i; showBurstPreview(i); });
@@ -11331,6 +11460,7 @@ function updatePerspectiveToggle() {
     const btn = $(id);
     if (!btn) continue;
     btn.style.background = perspectiveEnabled ? '#2563eb' : '#475569';
+    if (btn.dataset) btn.dataset.state = perspectiveEnabled ? 'on' : 'off';
     btn.title = perspectiveEnabled ? 'Perspective detection: On — tap to turn off' : 'Perspective detection: Off — tap to turn on';
     const label = btn.querySelector('.persp-state');
     if (label) label.textContent = perspectiveEnabled ? 'On' : 'Off';
@@ -11362,6 +11492,7 @@ function updateBurstToggle() {
   const btn = $('burstToggleCamBtn');
   if (!btn) return;
   btn.style.background = burstEnabled ? '#2563eb' : '#475569';
+  if (btn.dataset) btn.dataset.state = burstEnabled ? 'on' : 'off';
   btn.title = burstEnabled ? 'Burst: On — one tap takes 3 shots, pick the sharpest' : 'Burst: Off — one tap takes a single photo';
   const label = burstToggleLabel || btn.querySelector('.burst-state');
   if (label) label.textContent = burstEnabled ? 'On' : 'Off';
@@ -11451,7 +11582,7 @@ function updateCropRatioButtons() {
   const map = { '4:3': 'cropRatio43Btn', '3:4': 'cropRatio34Btn', 'free': 'cropRatioFreeBtn' };
   Object.entries(map).forEach(([ratio, id]) => {
     const btn = $(id);
-    if (btn) btn.style.background = cropRatio === ratio ? '#2563eb' : '#475569';
+    if (btn) { btn.style.background = cropRatio === ratio ? '#2563eb' : '#475569'; if (btn.dataset) btn.dataset.state = cropRatio === ratio ? 'on' : 'off'; }
   });
 }
 function setCropRatio(r) {
@@ -11914,6 +12045,9 @@ function prevMemberBenefitById(prev, nidOrBrn) {
 
 function normalizeOutput(raw, preserveOrder = false, prev = null) {
   const s = (v) => (v == null ? '' : String(v).trim());
+  const legacyId = (v, opts) => (typeof optionIdFromLabel === 'function' ? optionIdFromLabel(v, opts) : Number(v));
+  const legacyIds = (arr, opts) => (Array.isArray(arr) ? arr.map((v) => legacyId(v, opts)).filter((v) => !Number.isNaN(v)) : []);
+  const literacyOpts = typeof LITERACY_LABELS !== 'undefined' ? Object.entries(LITERACY_LABELS).map(([id, label]) => ({ id: Number(id), label })) : null;
   // Student flag (v4.9.78): a Pull / Import / session restore carries
   // the form's own flag values, so any hand-set marks from the
   // previous session are stale — clear them (the values themselves
@@ -11933,7 +12067,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // Remember a converted 13-digit NID (v4.9.49): this 17-digit value
   // is an NID, so the manual 17-digit rule must not flip it to BRN.
   if (toEnglishDigits(headIdRaw).replace(/\s+/g, '').length === 13 && cleanHeadId && cleanHeadId.length === 17) converted13NidValues.add(cleanHeadId);
-  const headGender = inferGender('Wife', preserveOrder ? (h.gender || 'Female') : null, h.name_en, h.name_bn);
+  const headGender = inferGender('Wife', preserveOrder ? (h.gender || h.gender_id || 'Female') : null, h.name_en, h.name_bn);
   const headAge = calculateAgeYears(headDob);
 
   const head = {
@@ -11945,8 +12079,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     doc_type_hand_value: h.doc_type_hand_value || '',
     gender: headGender,
     gender_id: GENDER_ID_MAP[headGender] || 2,
-    religion: s(h.religion) || 'Islam',
-    religion_id: RELIGION_ID_MAP[s(h.religion)] || 1,
+    religion: (typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion)) || 'Islam',
+    religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion))] || 1,
     name_bn: isDigitsOnlyName(h.name_bn) ? '' : stripLatinLetters(s(h.name_bn)),
     name_en: stripNonEnglishName(formatEnglishName(h.name_en)),
     father_name_bn: isDigitsOnlyName(h.father_name_bn) ? '' : stripLatinLetters(s(h.father_name_bn)),
@@ -11961,7 +12095,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // An explicit education pick lives on the head record — keep it
   // through rebuilds, or a session restore drops it.
   if (h.education_status_id !== undefined && h.education_status_id !== null && String(h.education_status_id).trim() !== '') {
-    head.education_status_id = Number(h.education_status_id);
+    head.education_status_id = legacyId(h.education_status_id, typeof EDUCATION_OPTIONS !== 'undefined' ? EDUCATION_OPTIONS : null);
   }
   // Profession (v4.9.167): resolve BOTH head ids from every source —
   // raw profession / profession_id / head-row livelihood (Pull,
@@ -11982,17 +12116,19 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     head.livelihood_profession_id = h.livelihood_profession_id !== undefined && h.livelihood_profession_id !== null && String(h.livelihood_profession_id).trim() !== ''
       ? h.livelihood_profession_id
       : (sameHead0 ? prev.head.livelihood_profession_id : undefined);
+    if (head.profession !== undefined && head.profession !== null && String(head.profession).trim() !== '') { const hp = legacyId(head.profession, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null); head.profession = Number.isNaN(hp) ? legacyId(head.profession, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null) : hp; }
+    if (head.livelihood_profession_id !== undefined && head.livelihood_profession_id !== null && String(head.livelihood_profession_id).trim() !== '') { const hl = legacyId(head.livelihood_profession_id, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null); head.livelihood_profession_id = Number.isNaN(hl) ? legacyId(head.livelihood_profession_id, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null) : hl; }
     syncHeadProfession(head);
   }
   if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
-    head.marital_status = maritalIdForGender(Number(h.marital_status), head.gender || h.gender);
+    head.marital_status = maritalIdForGender(legacyId(h.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), head.gender || h.gender);
     head.maritial_status_id = head.marital_status;
   } else if (prev && prev.head && prev.head.marital_status !== undefined && prev.head.marital_status !== null && String(prev.head.marital_status).trim() !== '') {
-    head.marital_status = Number(prev.head.marital_status);
-    head.maritial_status_id = Number(prev.head.marital_status);
+    head.marital_status = legacyId(prev.head.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
+    head.maritial_status_id = head.marital_status;
   } else if (h.maritial_status_id !== undefined && h.maritial_status_id !== null && String(h.maritial_status_id).trim() !== '') {
-    head.marital_status = Number(h.maritial_status_id);
-    head.maritial_status_id = Number(h.maritial_status_id);
+    head.marital_status = legacyId(h.maritial_status_id, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
+    head.maritial_status_id = head.marital_status;
   }
   // Student flag (v4.9.78): the profession drives it — Student (106)
   // => Yes at any age, so a hand-picked 25+ student still gets Yes.
@@ -12070,9 +12206,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     head.is_ssnp_covered = 0;
   }
   if (preserveOrder && Array.isArray(h.facilities_ids) && h.facilities_ids.length) {
-    head.facilities_ids = h.facilities_ids.map(v => Number(v)).filter(v => !Number.isNaN(v));
+    head.facilities_ids = legacyIds(h.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
   } else if (headPrev && Array.isArray(headPrev.facilities_ids) && headPrev.facilities_ids.length) {
-    head.facilities_ids = headPrev.facilities_ids.map(v => Number(v)).filter(v => !Number.isNaN(v));
+    head.facilities_ids = legacyIds(headPrev.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
   }
   if (preserveOrder && (h.is_dss_training_or_financial_benefit === 0 || h.is_dss_training_or_financial_benefit === 1 || h.is_dss_training_or_financial_benefit === '0' || h.is_dss_training_or_financial_benefit === '1')) {
     head.is_dss_training_or_financial_benefit = Number(h.is_dss_training_or_financial_benefit);
@@ -12094,9 +12230,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   if (cleanHeadMobile) head.mobile_number = cleanHeadMobile;
   else if (headHouseholdPrev && headHouseholdPrev.mobile_number) head.mobile_number = checkMobileNumber(headHouseholdPrev.mobile_number).value || headHouseholdPrev.mobile_number;
   if (h.mfs_provider_id !== undefined && h.mfs_provider_id !== null && String(h.mfs_provider_id).trim() !== '') {
-    head.mfs_provider_id = Number(h.mfs_provider_id);
+    head.mfs_provider_id = legacyId(h.mfs_provider_id, typeof MFS_PROVIDER_OPTIONS !== 'undefined' ? MFS_PROVIDER_OPTIONS : null);
   } else if (headHouseholdPrev && headHouseholdPrev.mfs_provider_id !== undefined && headHouseholdPrev.mfs_provider_id !== null && String(headHouseholdPrev.mfs_provider_id).trim() !== '') {
-    head.mfs_provider_id = Number(headHouseholdPrev.mfs_provider_id);
+    head.mfs_provider_id = legacyId(headHouseholdPrev.mfs_provider_id, typeof MFS_PROVIDER_OPTIONS !== 'undefined' ? MFS_PROVIDER_OPTIONS : null);
   }
   // Disability + Health (v4.9.50): the head card carries the same
   // Disabled / Disability Type / Health fields as a member card — they
@@ -12110,9 +12246,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     head.is_disabled = 0;
   }
   if (h.disability_type_id !== undefined && h.disability_type_id !== null && String(h.disability_type_id).trim() !== '') {
-    head.disability_type_id = Number(h.disability_type_id);
+    head.disability_type_id = legacyId(h.disability_type_id, typeof DISABILITY_TYPE_OPTIONS !== 'undefined' ? DISABILITY_TYPE_OPTIONS : null);
   } else if (headPrev && headPrev.disability_type_id !== undefined && headPrev.disability_type_id !== null && String(headPrev.disability_type_id).trim() !== '') {
-    head.disability_type_id = Number(headPrev.disability_type_id);
+    head.disability_type_id = legacyId(headPrev.disability_type_id, typeof DISABILITY_TYPE_OPTIONS !== 'undefined' ? DISABILITY_TYPE_OPTIONS : null);
   }
   // (v4.9.97) A stored type implies Disabled — an import carrying a
   // type but no flag must not hide the type row or skip the fill.
@@ -12120,9 +12256,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     head.is_disabled = 1;
   }
   if (h.health_condition_id !== undefined && h.health_condition_id !== null && String(h.health_condition_id).trim() !== '') {
-    head.health_condition_id = Number(h.health_condition_id);
+    head.health_condition_id = legacyId(h.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
   } else if (headPrev && headPrev.health_condition_id !== undefined && headPrev.health_condition_id !== null && String(headPrev.health_condition_id).trim() !== '') {
-    head.health_condition_id = Number(headPrev.health_condition_id);
+    head.health_condition_id = legacyId(headPrev.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
   }
   // (v38, v4.9.81) All-tabs pull: the extra head fields the injector now
   // sends — general extras, bank, address, nominee, program counts,
@@ -12209,13 +12345,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     if (rawMemId.length === 13 && cleanMemId && cleanMemId.length === 17) converted13NidValues.add(cleanMemId);
     if (!rawNameBn && !rawNameEn && !cleanMemId) continue;
 
-    let rel = s(m?.relation);
-    if ((!rel || !RELATION_ID_MAP[rel]) && m?.relationship_id && ID_TO_RELATION_MAP[Number(m.relationship_id)]) {
-      rel = ID_TO_RELATION_MAP[Number(m.relationship_id)];
+    let rel = canonicalRelationName(m?.relation || m?.relationship || m?.relation_name || m?.relation_bn || m?.relation_en);
+    if ((!rel || !RELATION_ID_MAP[rel]) && (m?.relationship_id || m?.relation_id) && ID_TO_RELATION_MAP[Number(m.relationship_id || m.relation_id)]) {
+      rel = ID_TO_RELATION_MAP[Number(m.relationship_id || m.relation_id)];
     }
 
     // Infer gender BEFORE defaulting relation so female children (মোছাঃ/খাতুন) become Daughter, not Son!
-    const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? m?.gender : null, rawNameEn, rawNameBn);
+    const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? (m?.gender || m?.gender_id) : null, rawNameEn, rawNameBn);
 
     if (!rel || rel === 'Auto' || !RELATION_ID_MAP[rel]) {
       rel = memGender === 'Female' ? 'Daughter' : 'Son';
@@ -12233,8 +12369,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       relationship_id: RELATION_ID_MAP[rel] || Number(m?.relationship_id) || 263,
       gender: memGender,
       gender_id: GENDER_ID_MAP[memGender] || 1,
-      religion: s(m?.religion) || 'Islam',
-      religion_id: RELIGION_ID_MAP[s(m?.religion)] || 1,
+      religion: (typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion)) || 'Islam',
+      religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion))] || 1,
       // A 13-digit number is always an old NID (a BRN is 17 digits).
       doc_type: (rawMemId.length === 13
         && String(m?.doc_type || '').toUpperCase().trim() !== 'BRN') ? 'NID' : inferDocType(cleanMemId, m?.doc_type),
@@ -12253,7 +12389,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     };
     // Same: keep a member's explicit education through rebuilds.
     if (m?.education_status_id !== undefined && m?.education_status_id !== null && String(m.education_status_id).trim() !== '') {
-      entry.education_status_id = Number(m.education_status_id);
+      entry.education_status_id = legacyId(m.education_status_id, typeof EDUCATION_OPTIONS !== 'undefined' ? EDUCATION_OPTIONS : null);
     }
     // Livelihood / marital (v4.9.39): keep an explicit pick through
     // rebuilds — a Pull payload carries neither for a member, so the
@@ -12279,14 +12415,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       else if (banglishEnabled) entry.name_en = transliterateBanglaToEnglish(entry.name_bn);
     }
     if (m?.livelihood_profession_id !== undefined && m?.livelihood_profession_id !== null && String(m.livelihood_profession_id).trim() !== '') {
-      entry.livelihood_profession_id = Number(m.livelihood_profession_id);
+      entry.livelihood_profession_id = (() => { const v = legacyId(m.livelihood_profession_id, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null); return Number.isNaN(v) ? legacyId(m.livelihood_profession_id, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null) : v; })();
     } else if (prevM2 && prevM2.livelihood_profession_id !== undefined && prevM2.livelihood_profession_id !== null && String(prevM2.livelihood_profession_id).trim() !== '') {
-      entry.livelihood_profession_id = Number(prevM2.livelihood_profession_id);
+      entry.livelihood_profession_id = legacyId(prevM2.livelihood_profession_id, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null);
     }
     if (m?.profession !== undefined && m?.profession !== null && String(m.profession).trim() !== '') {
-      entry.profession = Number(m.profession);
+      entry.profession = (() => { const v = legacyId(m.profession, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null); return Number.isNaN(v) ? legacyId(m.profession, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null) : v; })();
     } else if (prevM2 && prevM2.profession !== undefined && prevM2.profession !== null && String(prevM2.profession).trim() !== '') {
-      entry.profession = Number(prevM2.profession);
+      entry.profession = legacyId(prevM2.profession, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null);
     }
     // Cross-list rescue (v4.9.167): a type-34 id in the livelihood
     // key, or only a head profession on a member record, maps to the
@@ -12322,17 +12458,17 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       entry.is_currently_student = studentFlagForRecord(entry, false);
     }
     if (m?.maritial_status_id !== undefined && m?.maritial_status_id !== null && String(m.maritial_status_id).trim() !== '') {
-      entry.maritial_status_id = maritalIdForGender(Number(m.maritial_status_id), entry.gender || m.gender);
+      entry.maritial_status_id = maritalIdForGender(legacyId(m.maritial_status_id, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), entry.gender || m.gender);
       entry.marital_status = entry.maritial_status_id;
     } else if (m?.marital_status !== undefined && m?.marital_status !== null && String(m.marital_status).trim() !== '') {
-      entry.marital_status = maritalIdForGender(Number(m.marital_status), entry.gender || m.gender);
+      entry.marital_status = maritalIdForGender(legacyId(m.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), entry.gender || m.gender);
       entry.maritial_status_id = entry.marital_status;
     } else if (prevM2 && prevM2.maritial_status_id !== undefined && prevM2.maritial_status_id !== null && String(prevM2.maritial_status_id).trim() !== '') {
-      entry.maritial_status_id = Number(prevM2.maritial_status_id);
-      entry.marital_status = Number(prevM2.maritial_status_id);
+      entry.maritial_status_id = legacyId(prevM2.maritial_status_id, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
+      entry.marital_status = entry.maritial_status_id;
     } else if (prevM2 && prevM2.marital_status !== undefined && prevM2.marital_status !== null && String(prevM2.marital_status).trim() !== '') {
-      entry.marital_status = Number(prevM2.marital_status);
-      entry.maritial_status_id = Number(prevM2.marital_status);
+      entry.marital_status = legacyId(prevM2.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
+      entry.maritial_status_id = entry.marital_status;
     }
     // Disability type (v4.9.49): keep an explicit pick through
     // rebuilds, same as livelihood/marital — the AI cannot know the
@@ -12340,9 +12476,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // Pull). The previous record's pick (matched by NID, else name)
     // is the fallback.
     if (m?.disability_type_id !== undefined && m?.disability_type_id !== null && String(m.disability_type_id).trim() !== '') {
-      entry.disability_type_id = Number(m.disability_type_id);
+      entry.disability_type_id = legacyId(m.disability_type_id, typeof DISABILITY_TYPE_OPTIONS !== 'undefined' ? DISABILITY_TYPE_OPTIONS : null);
     } else if (prevM2 && prevM2.disability_type_id !== undefined && prevM2.disability_type_id !== null && String(prevM2.disability_type_id).trim() !== '') {
-      entry.disability_type_id = Number(prevM2.disability_type_id);
+      entry.disability_type_id = legacyId(prevM2.disability_type_id, typeof DISABILITY_TYPE_OPTIONS !== 'undefined' ? DISABILITY_TYPE_OPTIONS : null);
     }
     // (v4.9.97) A stored type implies Disabled — an import carrying a
     // type but no flag must not hide the type row or skip the fill.
@@ -12356,9 +12492,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // as disability — blank means the injector derives কর্মক্ষম (203)
     // for a non-disabled member.
     if (m?.health_condition_id !== undefined && m?.health_condition_id !== null && String(m.health_condition_id).trim() !== '') {
-      entry.health_condition_id = Number(m.health_condition_id);
+      entry.health_condition_id = legacyId(m.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
     } else if (prevM2 && prevM2.health_condition_id !== undefined && prevM2.health_condition_id !== null && String(prevM2.health_condition_id).trim() !== '') {
-      entry.health_condition_id = Number(prevM2.health_condition_id);
+      entry.health_condition_id = legacyId(prevM2.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
     }
     // (v38) The rest of the member row's own fields: literacy (the
     // form's own answer — the panel derives it from education, but
@@ -12367,9 +12503,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // panel's 0 / 60000 guess), and the government-job flag. Same
     // person only (prevM2, matched by NID/BRN).
     if (m?.literacy_id !== undefined && m?.literacy_id !== null && String(m.literacy_id).trim() !== '') {
-      entry.literacy_id = Number(m.literacy_id);
+      entry.literacy_id = legacyId(m.literacy_id, literacyOpts);
     } else if (prevM2 && prevM2.literacy_id !== undefined && prevM2.literacy_id !== null && String(prevM2.literacy_id).trim() !== '') {
-      entry.literacy_id = Number(prevM2.literacy_id);
+      entry.literacy_id = legacyId(prevM2.literacy_id, literacyOpts);
     }
     // (v4.9.66) Annual income ALWAYS shows a value in the panel so it
     // can be edited: a blank income gets the red field-warning in the
@@ -12478,9 +12614,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       entry.is_ssnp_covered = 0;
     }
     if (preserveOrder && Array.isArray(m?.facilities_ids) && m.facilities_ids.length) {
-      entry.facilities_ids = m.facilities_ids.map(v => Number(v)).filter(v => !Number.isNaN(v));
+      entry.facilities_ids = legacyIds(m.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
     } else if (prevM && Array.isArray(prevM.facilities_ids) && prevM.facilities_ids.length) {
-      entry.facilities_ids = prevM.facilities_ids.map(v => Number(v)).filter(v => !Number.isNaN(v));
+      entry.facilities_ids = legacyIds(prevM.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
     }
     if (preserveOrder && (m?.is_dss_training_or_financial_benefit === 0 || m?.is_dss_training_or_financial_benefit === 1 || m?.is_dss_training_or_financial_benefit === '0' || m?.is_dss_training_or_financial_benefit === '1')) {
       entry.is_dss_training_or_financial_benefit = Number(m.is_dss_training_or_financial_benefit);
@@ -12555,8 +12691,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   // values carry over.
   if (Array.isArray(raw?.cash_usages) && raw.cash_usages.length) {
     result.cash_usages = raw.cash_usages
-      .filter((u) => u && Number(u.lookup_id || u.id || 0) > 0 && Number(u.amount || 0) > 0)
-      .map((u) => ({ lookup_id: Number(u.lookup_id || u.id), amount: Number(u.amount), other_detail: u.other_detail || null }));
+      .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null }))
+      .filter((u) => u.lookup_id > 0 && u.amount > 0);
   } else if (prev && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
     result.cash_usages = prev.cash_usages;
   }
@@ -12566,7 +12702,15 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   recalculateHouseholdSummary(result);
 
   if (raw && raw.full_form_dump && typeof raw.full_form_dump === 'object') {
-    result.full_form_dump = raw.full_form_dump;
+    try { result.full_form_dump = JSON.parse(JSON.stringify(raw.full_form_dump)); }
+    catch (_) { result.full_form_dump = raw.full_form_dump; }
+    const dumpRows = result.full_form_dump && result.full_form_dump.family_members_raw;
+    if (Array.isArray(dumpRows)) dumpRows.forEach((row) => {
+      if (!row || typeof row !== 'object') return;
+      const rel = canonicalRelationName(row.relation || row.relationship || row.relation_name || row.relation_bn || row.relation_en);
+      if (rel) row.relation = rel;
+      if (rel && RELATION_ID_MAP[rel]) { row.relationship_id = RELATION_ID_MAP[rel]; row.relation_id = RELATION_ID_MAP[rel]; }
+    });
   }
   // (v4.9.162) Pending hand corrections ride through a rebuild
   // (session restore / Pull / Import): normalizeOutput used to drop
@@ -13092,7 +13236,7 @@ function canMakeHead(member) {
   if (!member) return false;
   const g = (member.gender && GENDER_ID_MAP[member.gender])
     ? member.gender
-    : (RELATION_GENDER_MAP[member.relation] || '');
+    : (RELATION_GENDER_MAP[canonicalRelationName(member.relation)] || '');
   return g !== 'Male';
 }
 

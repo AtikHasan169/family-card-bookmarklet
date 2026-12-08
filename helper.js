@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v12';
+    var HELPER_VERSION = 'helper-v13';
     var busy = false;
     var lastPageJson = '';
 
@@ -514,22 +514,125 @@
       return (d.length === 10 && d[0] !== '0') || (d.length === 17 && /^(19|20)/.test(d));
     }
 
+    function severityLabel(sev) {
+      return { high: 'গুরুতর', medium: 'মাঝারি', low: 'সাধারণ' }[String(sev || '')] || String(sev || '');
+    }
+    // Previous JSON label-as-value validity (v4.9.200): old/short/full
+    // labels audit to the same ids as numeric exports.
+    var AUDIT_RELATION_IDS = { Father: 157, Mother: 158, Husband: 159, Son: 160, Daughter: 161,
+      Grandfather: 173, Grandmother: 174, Brother: 175, Sister: 176, 'Father-in-law': 177,
+      'Mother-in-law': 178, 'Brother-in-law': 179, 'Sister-in-law': 180, 'Son-in-law': 187,
+      'Daughter-in-law': 182, Grandson: 183, Granddaughter: 184, Self: 260, 'Head/Self': 260,
+      Wife: 186, 'Other Relative': 263, 'Paid Domestic Worker': 262, 'Non-Relative': 264,
+      'Brother/Sister-in-law': 265 };
+    var AUDIT_RELATION_BN = { 'পিতা': 'Father', 'মাতা': 'Mother', 'স্বামী': 'Husband', 'পুত্র': 'Son',
+      'কন্যা': 'Daughter', 'দাদা': 'Grandfather', 'দাদী': 'Grandmother', 'ভাই': 'Brother', 'বোন': 'Sister',
+      'শ্বশুর': 'Father-in-law', 'শাশুড়ি': 'Mother-in-law', 'শ্বাশুড়ি': 'Mother-in-law',
+      'দেবর': 'Brother-in-law', 'ননদ': 'Sister-in-law', 'জামাতা': 'Son-in-law',
+      'পুত্রবধূ': 'Daughter-in-law', 'পুত্রবধু': 'Daughter-in-law', 'ছেলের বউ': 'Daughter-in-law',
+      'নাতি': 'Grandson', 'নাতনি': 'Granddaughter', 'নাতিন': 'Granddaughter', 'স্ত্রী': 'Wife',
+      'অন্যান্য': 'Other Relative', 'অন্যান্য আত্মীয়': 'Other Relative',
+      'বেতনভুক্ত গৃহকর্মী': 'Paid Domestic Worker', 'অনাত্মীয়': 'Non-Relative',
+      'শ্যালক': 'Brother/Sister-in-law', 'শ্যালিকা': 'Brother/Sister-in-law', 'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law' };
+    var AUDIT_OPTION_LABELS = {
+      education: [[88,'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি / Illiterate','নিরক্ষর',"Didn't study","নিরক্ষর / Didn't study"],[188,'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক / Pre-Primary','প্রাক-প্রাথমিক'],[189,'১ম শ্রেণির শিক্ষার্থী / Class 1'],[190,'১ম–৪র্থ শ্রেণি পাশ / Class 1-4'],[191,'৫ম/পিইসি/ইবতেদায়ী / Class 5/PSC/Ebtedayi','৫ম'],[192,'৬ষ্ঠ–৭ম / Class 6-7'],[89,'অষ্টম শ্রেণি / জেএসসি / জেডিসি / JSC','অষ্টম'],[193,'৯ম / Class 9'],[90,'এসএসসি / দাখিল / ও-লেভেল / SSC','এসএসসি / SSC'],[91,'এইচএসসি / আলিম / এ-লেভেল / HSC','এইচএসসি / HSC'],[92,'স্নাতক (সম্মান) / Graduate','স্নাতক / Graduate'],[93,'স্নাতকোত্তর / কামিল / Post Graduate','স্নাতকোত্তর / Post Graduate']],
+      livelihood: [[210,'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture','কৃষিকাজ'],[211,'ব্যবসা / Business'],[212,'বেসরকারি চাকরি / Private Job'],[213,'সরকারি চাকরি / Govt Job'],[214,'কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer','দিনমজুর / Day Laborer'],[215,'গার্মেন্টস কর্মী / Garment Worker'],[216,'রিকশা/ভ্যানচালক / Rickshaw/Van Driver'],[217,'পরিবহন শ্রমিক / Transport Worker'],[218,'হোটেল/রেস্টুরেন্ট কর্মী / Hotel/Restaurant Worker'],[219,'গৃহকর্মী / Domestic Worker'],[220,'ছাত্র/ছাত্রী / Student'],[221,'শিক্ষানবিশ / Apprentice'],[222,'বেকার / Unemployed'],[223,'অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner','অবসরপ্রাপ্ত / Retired'],[224,'বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick'],[225,'গৃহিণী / Homemaker'],[275,'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)','প্রযোজ্য নয় / Not Applicable','প্রযোজ্য নয় / Not Applicable'],[226,'অন্যান্য / Others']],
+      profession: [[109,'শ্রমজীবী / Laborer'],[181,'গৃহীনি / House Wife','গৃহিণী / Housewife'],[150,'দিনমজুর / Day Laborer'],[151,'কৃষিকাজ / Farmer'],[149,'ব্যবসা / Business'],[107,'চাকুরি / Service'],[106,'শিক্ষার্থী / Student'],[108,'কর্মহীন / Unemployed'],[110,'অন্যান্য / Others']],
+      marital: [[101,'বিবাহিত / Married'],[102,'অবিবাহিত / Unmarried'],[103,'বিধবা / Widow'],[104,'স্বামী নিগৃহীতা / Separated'],[244,'তালাকপ্রাপ্ত / Divorced'],[245,'দাম্পত্য বিচ্ছিন্ন / Maritally Separated'],[276,'বিপত্নীক / Widower']],
+      cards: [[162,'সমাজসেবা ভাতা কার্ড  (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার) / Social Welfare Allowance Card','Social Welfare Allowance (সমাজকল্যাণ ভাতা)'],[163,'ভিজিএফ/ভিজিডি / VGF / VGD'],[164,'রেশন কার্ড (যে কোন প্রকার) / Ration Card'],[165,'সার প্রদান কার্ড / Fertilizer Card'],[166,'টিসিবি কার্ড / TCB Card'],[167,'মুক্তিযোদ্ধা কার্ড (ভাতা) / Muktijoddha Card'],[168,'উপবৃত্তি কার্ড (শিক্ষা) / Scholarship Card'],[169,'প্রবাসী কল্যান কার্ড / Migrant Workers Welfare Card'],[170,'পেনশন কার্ড / Pension Card'],[171,'কৃষি কার্ড / Agriculture Card'],[172,'মৎস্যজীবী কার্ড / Fishermen Card']],
+      mfs: [[679,'বিকাশ (Bkash)'],[680,'নগদ (Nagad)'],[681,'রকেট (Rocket)'],[682,'উপায় (Upay)','উপায় (Upay)'],[683,'এমক্যাশ (MCash)'],[684,'কোন হিসাব খোলা নাই (No Account)','কোনো হিসাব নেই (No Account)']],
+      health: [[203,'কর্মক্ষম (Able-bodied)'],[204,'সম্পূর্ণ অক্ষম (Completely Disabled)'],[205,'আংশিক কর্মক্ষম (Partially Able-bodied)'],[206,'প্রতিবন্ধী (Person with Disability)']],
+      disability: [[247,'শারীরিক প্রতিবন্ধিতা (Physical)'],[248,'দৃষ্টি প্রতিবন্ধিতা (Visual)'],[249,'শ্রবণ প্রতিবন্ধিতা (Hearing)'],[250,'বাক প্রতিবন্ধিতা (Speech)'],[251,'বুদ্ধি প্রতিবন্ধিতা (Intellectual)'],[252,'মানসিক প্রতিবন্ধিতা (Mental)'],[253,'অটিজম (Autism)'],[254,'শ্রবণ-দৃষ্টিপ্রতিবন্ধিতা (Deaf-blind)'],[255,'মস্তিষ্কের ক্ষতিজনিত (Cerebral palsy)'],[256,'বহুমাত্রিক (Multiple)'],[257,'ডাউন সিনড্রোম (Down Syndrome)'],[258,'অন্যান্য (Others)']],
+      literacy: [[241,'পড়তে ও লিখতে পারেন (Read & write)','পড়তে ও লিখতে পারে (Read & write)'],[242,'শুধু পড়তে পারেন (Read only)','শুধু পড়তে পারে (Read only)'],[243,'কোনোটিই পারেন না (Cannot read or write)','পড়তে/লিখতে পারে না (Cannot read or write)']],
+      cash: [[266,'খাদ্য ও পরিবারের ভরণপোষণ (Food and family subsistence)'],[267,'চিকিৎসা (নিজের বা পরিবারের সদস্যদের) (Medical — self or family)','চিকিৎসা (Medical — self or family)'],[268,'সন্তানের শিক্ষা (Children education)'],[269,'বাসস্থান নির্মান/মেরামত (Housing construction/repair)'],[270,'পোশাক/বস্ত্র/কাপড় ক্রয় (Clothing purchase)'],[271,'আয়বর্ধক কর্মসূচি (ক্ষুদ্র ব্যবসা+ হাঁস-মুরগি/গবাদি পশু পালন + সবজি বাগান + কৃষি উপকরণ ক্রয় ইত্যাদি) (Income generating activities)','আয়বর্ধক কর্মসূচি (Income generating activities)'],[272,'সঞ্চয় (Savings)'],[273,'ঋণ পরিশোধ (Loan repayment)'],[274,'অন্যান্য (উল্লেখ করুন) (Other — please specify)','অন্যান্য (Other — please specify)']]
+    };
+    function auditLabelKey(v) { return String(v == null ? '' : v).normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' '); }
+    function auditOptionId(value, kind) {
+      if (value === undefined || value === null || String(value).trim() === '') return NaN;
+      var raw = value && typeof value === 'object' ? (value.id != null ? value.id : (value.value != null ? value.value : (value.label || value.name || ''))) : value;
+      if (/^\d+(\.\d+)?$/.test(String(raw).trim())) return Number(raw);
+      var key = auditLabelKey(raw), rows = AUDIT_OPTION_LABELS[kind] || [];
+      for (var i = 0; i < rows.length; i++) {
+        for (var j = 1; j < rows[i].length; j++) {
+          var label = String(rows[i][j]);
+          var parts = [label].concat(label.split('/'), (label.match(/\(([^)]+)\)/g) || []).map(function (x) { return x.slice(1, -1); }), [label.replace(/\([^)]*\)/g, '').trim()]);
+          if (parts.some(function (part) { return auditLabelKey(part) === key; })) return rows[i][0];
+        }
+      }
+      return NaN;
+    }
+    function auditGenderName(value) {
+      var raw = String(value && typeof value === 'object' ? (value.value || value.label || value.name || '') : (value == null ? '' : value)).normalize('NFC').trim();
+      var key = raw.toLowerCase();
+      if (key === 'female' || key === '2' || key === '24' || raw.indexOf('মহিলা') >= 0 || raw.indexOf('নারী') >= 0 || key.indexOf('female') >= 0) return 'Female';
+      if (key === 'male' || key === '1' || key === '23' || raw.indexOf('পুরুষ') >= 0 || key.indexOf('male') >= 0) return 'Male';
+      if (key === 'other' || key === '3' || key === '95' || raw.indexOf('হিজড়া') >= 0 || key.indexOf('other') >= 0 || key.indexOf('trans') >= 0) return 'Other';
+      return '';
+    }
     function siteGenderId(m) {
-      var g = pick(m, ['gender_id', 'gender']);
-      if (g === 1 || g === '1' || /^male$/i.test(String(g))) return 23;
-      if (g === 2 || g === '2' || /^female$/i.test(String(g))) return 24;
-      if (g === 3 || g === '3' || /other|trans/i.test(String(g))) return 95;
-      return Number(g) || 0;
+      var name = auditGenderName(pick(m, ['gender'])) || auditGenderName(pick(m, ['gender_id']));
+      if (name === 'Male') return 23;
+      if (name === 'Female') return 24;
+      if (name === 'Other') return 95;
+      return Number(pick(m, ['gender_id', 'gender'])) || 0;
+    }
+    function canonicalAuditRelation(value) {
+      var rawValue = value && typeof value === 'object'
+        ? (value.value || value.name || value.label || value.name_bn || value.name_en || value.relation || '')
+        : value;
+      var raw = String(rawValue == null ? '' : rawValue).normalize('NFC').trim();
+      if (AUDIT_RELATION_IDS[raw]) return raw;
+      if (AUDIT_RELATION_BN[raw]) return AUDIT_RELATION_BN[raw];
+      var key = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (key.indexOf('পুত্রবধূ') >= 0 || key.indexOf('পুত্রবধু') >= 0 || key.indexOf('ছেলের বউ') >= 0
+        || key.indexOf('putro bondhu') >= 0 || key.indexOf('putrobodhu') >= 0
+        || key.indexOf('putro bodhu') >= 0 || key.indexOf('putra bodhu') >= 0
+        || key === 'daughter in law') return 'Daughter-in-law';
+      var names = Object.keys(AUDIT_RELATION_IDS).sort(function (a, b) { return b.length - a.length; });
+      for (var i = 0; i < names.length; i++) {
+        var vKey = names[i].toLowerCase().replace(/[_-]+/g, ' ');
+        if (key === vKey || key.indexOf(vKey + ' ') === 0) return names[i];
+      }
+      var bns = Object.keys(AUDIT_RELATION_BN).sort(function (a, b) { return b.length - a.length; });
+      for (var j = 0; j < bns.length; j++) if (key.indexOf(bns[j]) >= 0) return AUDIT_RELATION_BN[bns[j]];
+      return raw;
     }
     function normalizeAuditMember(m, isHead) {
       var out = Object.assign({}, m || {});
-      out.relation_id = isHead ? 260 : Number(pick(out, ['relation_id', 'relationship_id']) || ({ Self: 260, Husband: 159, Wife: 186, Son: 160, Daughter: 161 }[String(out.relation || '')] || 0));
-      out.gender_id = siteGenderId(out);
+      out.relation = canonicalAuditRelation(out.relation || out.relationship || out.relation_name || out.relation_bn || out.relation_en);
+      var relId = AUDIT_RELATION_IDS[out.relation] || 0;
+      out.relation_id = isHead ? 260 : (relId || Number(pick(out, ['relation_id', 'relationship_id']) || 0));
+      out.relationship_id = out.relation_id;
+      var relGender = { Father: 23, Mother: 24, Husband: 23, Son: 23, Daughter: 24, Grandfather: 23,
+        Grandmother: 24, Brother: 23, Sister: 24, 'Father-in-law': 23, 'Mother-in-law': 24,
+        'Brother-in-law': 23, 'Sister-in-law': 24, 'Son-in-law': 23, 'Daughter-in-law': 24,
+        Grandson: 23, Granddaughter: 24, Wife: 24 }[out.relation];
+      out.gender_id = (!isHead && relGender) ? relGender : siteGenderId(out);
+      var genderName = auditGenderName(out.gender) || auditGenderName(out.gender_id);
+      if (!isHead && relGender) out.gender = relGender === 24 ? 'Female' : 'Male';
+      else if (genderName) out.gender = genderName;
       out.nid_or_brn = pick(out, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
       var rawDob = pick(out, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']); out.date_of_birth = parseDobValue(rawDob) || rawDob; out.dob = out.date_of_birth;
-      out.education_id = pick(out, ['education_id', 'education_status_id']);
+      out.education_id = auditOptionId(pick(out, ['education_id', 'education_status_id']), 'education');
+      out.education_status_id = out.education_id;
+      var liv = auditOptionId(out.livelihood_profession_id, 'livelihood');
+      if (Number.isNaN(liv)) liv = auditOptionId(out.livelihood_profession_id, 'profession');
+      if (!Number.isNaN(liv)) out.livelihood_profession_id = liv;
+      var prof = auditOptionId(out.profession, 'profession');
+      if (Number.isNaN(prof)) prof = auditOptionId(out.profession, 'livelihood');
+      if (!Number.isNaN(prof)) out.profession = prof;
+      var marital = auditOptionId(pick(out, ['maritial_status_id', 'marital_status_id', 'marital_status']), 'marital');
+      if (!Number.isNaN(marital)) { out.maritial_status_id = marital; out.marital_status_id = marital; out.marital_status = marital; }
+      if (Array.isArray(out.facilities_ids)) out.facilities_ids = out.facilities_ids.map(function (v) { return auditOptionId(v, 'cards'); }).filter(function (v) { return !Number.isNaN(v); });
+      var mfsId = auditOptionId(pick(out, ['mfs_provider_id', 'mfs_id']), 'mfs');
+      if (!Number.isNaN(mfsId)) out.mfs_provider_id = mfsId;
+      var lit = auditOptionId(out.literacy_id, 'literacy'); if (!Number.isNaN(lit)) out.literacy_id = lit;
       out.income = pick(out, ['income', 'yearly_income', 'estimate_annual_income']);
-      out.health_status_id = pick(out, ['health_status_id', 'health_condition_id']);
+      var health = auditOptionId(pick(out, ['health_status_id', 'health_condition_id']), 'health');
+      out.health_status_id = Number.isNaN(health) ? pick(out, ['health_status_id', 'health_condition_id']) : health;
+      out.health_condition_id = out.health_status_id;
+      var disType = auditOptionId(out.disability_type_id, 'disability');
+      if (!Number.isNaN(disType)) out.disability_type_id = disType;
       if (isHead && !out.livelihood_profession_id && out.profession && Number(out.profession) >= 210) {
         out.livelihood_profession_id = out.profession;
       }
@@ -638,6 +741,10 @@
       head.post_code = pick(head, ['post_code', 'postcode', 'address_post_code']) || defaults.post_code || '';
       head.bank_account_number = pick(head, ['bank_account_number', 'account_number', 'bank_account_no']);
       var explicitMfsNumber = pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']);
+      var headMfsId = auditOptionId(pick(head, ['mfs_provider_id', 'mfs_id']), 'mfs');
+      if (!Number.isNaN(headMfsId)) head.mfs_provider_id = headMfsId;
+      var headMaritalId = auditOptionId(pick(head, ['maritial_status_id', 'marital_status_id', 'marital_status']), 'marital');
+      if (!Number.isNaN(headMaritalId)) { head.maritial_status_id = headMaritalId; head.marital_status_id = headMaritalId; head.marital_status = headMaritalId; }
       var mfsProvider = pick(head, ['mfs_provider_id', 'mfs_id'])
         || pick(defaults.program_fields, ['138'])
         || pick(app.program_fields, ['138']);
@@ -673,17 +780,17 @@
         if (fieldIds) for (var i = 0; i < fieldIds.length; i++) if (fields[fieldIds[i]] !== undefined && fields[fieldIds[i]] !== '') return fields[fieldIds[i]];
         return '';
       }
-      if (!pick(head, ['name_en', 'name']) && !pick(head, ['name_bn'])) add('high', 'Head name missing');
-      if (!pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])) add('high', 'Head mobile missing');
-      else if (!/^01\d{9}$/.test(normalizeMobileValue(pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])))) add('medium', 'Head mobile format looks wrong');
-      if (!pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'Address/village missing');
-      if (!pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'Ward missing');
+      if (!pick(head, ['name_en', 'name']) && !pick(head, ['name_bn'])) add('high', 'প্রধানের নাম নেই');
+      if (!pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])) add('high', 'প্রধানের মোবাইল নম্বর নেই');
+      else if (!/^01\d{9}$/.test(normalizeMobileValue(pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])))) add('medium', 'প্রধানের মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না');
+      if (!pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'ঠিকানা/গ্রাম নেই');
+      if (!pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'ওয়ার্ড নেই');
       // Postcode is intentionally ignored: official-site postcode errors are not an audit issue.
       var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
       var mfsNumber = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number'])
         || (mfs && Number(mfs) !== 684 ? pick(head, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number']) : ''));
-      if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS selected but MFS number missing');
-      if (mfsNumber && !/^01\d{9}$/.test(digits(mfsNumber))) add('medium', 'MFS number format looks wrong');
+      if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS বেছে নেওয়া হয়েছে, কিন্তু MFS নম্বর নেই');
+      if (mfsNumber && !/^01\d{9}$/.test(digits(mfsNumber))) add('medium', 'MFS নম্বরের ধরন ঠিক মনে হচ্ছে না');
       var seenIds = {}, hashes = { nid: [], mobile: [], bank: [], dob: [] };
       var headMobile = normalizeMobileValue(pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number']));
       if (headMobile) hashes.mobile.push(hashValue(headMobile));
@@ -691,7 +798,7 @@
       if (bank) hashes.bank.push(hashValue(bank));
       var hasSpouse = false, hasHusband = false, hasWife = false;
       members.forEach(function (m, idx) {
-        var label = 'Member ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+        var label = 'সদস্য ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
         var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
         var dob = pick(m, ['date_of_birth', 'dob']); var dobIso = parseDobValue(dob); if (dobIso) hashes.dob.push(hashValue(dobIso));
         var age = ageFromDob(dob);
@@ -701,59 +808,59 @@
         var profession = Number(pick(m, ['livelihood_profession_id', 'profession_id']) || 0);
         if (relation === 159 || m.relation === 'Husband') { hasSpouse = true; hasHusband = true; }
         if (relation === 186 || m.relation === 'Wife') { hasSpouse = true; hasWife = true; }
-        if (!pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': name missing');
-        if (!dob) add('high', label + ': date of birth missing');
-        else if (age === null || age < 0 || age > 120) add('high', label + ': date of birth looks wrong');
-        if (!id) add('medium', label + ': NID/BRN missing');
-        else if (!validId(id)) add('high', label + ': NID/BRN format looks wrong');
+        if (!pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': নাম নেই');
+        if (!dob) add('high', label + ': জন্ম তারিখ নেই');
+        else if (age === null || age < 0 || age > 120) add('high', label + ': জন্ম তারিখ ঠিক মনে হচ্ছে না');
+        if (!id) add('medium', label + ': NID/BRN নেই');
+        else if (!validId(id)) add('high', label + ': NID/BRN-এর ধরন ঠিক মনে হচ্ছে না');
         else {
           var h = hashValue(id); hashes.nid.push(h);
-          if (seenIds[h]) add('high', label + ': duplicate NID/BRN inside household');
+          if (seenIds[h]) add('high', label + ': একই পরিবারে একই NID/BRN একাধিকবার আছে');
           seenIds[h] = true;
         }
         if (idx > 0 || relation !== 260) {
-          if (!pick(m, ['father_name_bn', 'father_name'])) add('medium', label + ': father name missing');
-          if (!pick(m, ['mother_name_bn', 'mother_name'])) add('medium', label + ': mother name missing');
+          if (!pick(m, ['father_name_bn', 'father_name'])) add('medium', label + ': বাবার নাম নেই');
+          if (!pick(m, ['mother_name_bn', 'mother_name'])) add('medium', label + ': মায়ের নাম নেই');
         }
-        if ((relation === 159 && gender === 24) || (relation === 186 && gender === 23)) add('high', label + ': relation/gender mismatch');
-        if (relation === 260 && gender === 23) add('high', label + ': Family Card head is male');
-        if (age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': under 18 but marital status is not unmarried');
-        if (age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': Student profession but student flag is No');
-        if (age !== null && age < 6 && profession === 220) add('medium', label + ': under 6 but profession is Student');
+        if ((relation === 159 && gender === 24) || (relation === 186 && gender === 23)) add('high', label + ': সম্পর্ক ও লিঙ্গ মিলছে না');
+        if (relation === 260 && gender === 23) add('high', label + ': ফ্যামিলি কার্ডের প্রধান পুরুষ');
+        if (age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': বয়স ১৮ বছরের কম, কিন্তু বৈবাহিক অবস্থা অবিবাহিত নয়');
+        if (age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': পেশা শিক্ষার্থী, কিন্তু শিক্ষার্থী কিনা ‘না’ দেওয়া আছে');
+        if (age !== null && age < 6 && profession === 220) add('medium', label + ': বয়স ৬ বছরের কম, কিন্তু পেশা শিক্ষার্থী');
         var edu = Number(pick(m, ['education_id', 'education_status_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
-        if (edu === 88 && lit === 243) add('medium', label + ': illiterate education but literacy says literate');
-        if (edu > 88 && lit === 241) add('low', label + ': education present but literacy says illiterate');
+        if (edu === 88 && lit === 243) add('medium', label + ': শিক্ষা নিরক্ষর, কিন্তু সাক্ষরতার তথ্যে পড়তে/লিখতে পারেন বলা আছে');
+        if (edu > 88 && lit === 241) add('low', label + ': শিক্ষা আছে, কিন্তু সাক্ষরতার তথ্যে কোনোটিই পারেন না বলা আছে');
         var income = Number(pick(m, ['income', 'yearly_income', 'estimate_annual_income']) || 0);
-        if ([210,211,212,213,214,215,216,217,218,219,221].indexOf(profession) >= 0 && age !== null && age >= 18 && income === 0) add('medium', label + ': earning profession but income 0');
-        if (income < 0 || income > 10000000) add('medium', label + ': income looks unusual');
+        if ([210,211,212,213,214,215,216,217,218,219,221].indexOf(profession) >= 0 && age !== null && age >= 18 && income === 0) add('medium', label + ': উপার্জনের পেশা, কিন্তু আয় ০');
+        if (income < 0 || income > 10000000) add('medium', label + ': আয় অস্বাভাবিক মনে হচ্ছে');
         var ssnp = Number(pick(m, ['is_ssnp_covered']) || 0), dss = Number(pick(m, ['is_dss_training_or_financial_benefit']) || 0);
         var cards = pick(m, ['facilities_ids', 'govt_card_ids', 'card_ids']);
         var cardList = Array.isArray(cards) ? cards.map(Number) : (cards ? [Number(cards)] : []);
-        if (cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': Govt card selected but SSNP is No');
-        if (ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP + Social Welfare Allowance but DSS is No');
-        if (dss && !ssnp) add('medium', label + ': DSS Yes but SSNP No');
+        if (cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': সরকারি কার্ড বেছে নেওয়া হয়েছে, কিন্তু SSNP ‘না’ দেওয়া আছে');
+        if (ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP ও সমাজসেবা ভাতা আছে, কিন্তু DSS ‘না’ দেওয়া আছে');
+        if (dss && !ssnp) add('medium', label + ': DSS ‘হ্যাঁ’, কিন্তু SSNP ‘না’');
         var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id', 'health_condition_id']) || 0);
-        if (disabled && health && health !== 206) add('medium', label + ': disabled Yes but health is not disability');
-        if (health === 206 && !disabled) add('medium', label + ': health disability but disabled flag No');
-        if (disabled && !pick(m, ['disability_type_id'])) add('low', label + ': disability type missing');
+        if (disabled && health && health !== 206) add('medium', label + ': প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়');
+        if (health === 206 && !disabled) add('medium', label + ': স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা ‘না’ দেওয়া আছে');
+        if (disabled && !pick(m, ['disability_type_id'])) add('low', label + ': প্রতিবন্ধিতার ধরন নেই');
       });
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
-      if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'Head married but no spouse member found');
-      if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'Spouse member present but head marital status is not married');
-      var cash = app.cash_usages || head.cash_usages || [];
+      if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
+      if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
+      var cash = (app.cash_usages || head.cash_usages || []).map(function (c) { var o = Object.assign({}, c || {}); var cid = auditOptionId(o.lookup_id != null ? o.lookup_id : o.id, 'cash'); if (!Number.isNaN(cid)) o.lookup_id = cid; return o; });
       if (Array.isArray(cash) && cash.length) {
         var total = cash.reduce(function (sum, c) { return sum + Number(c.amount || c.value || 0); }, 0);
-        if (total !== 2500) add('high', 'Cash usage total is ' + total + ', expected 2500');
+        if (total !== 2500) add('high', 'নগদ অর্থ ব্যবহারের মোট ' + total + ' টাকা, হওয়ার কথা 2500 টাকা');
       }
       var pmtText = JSON.stringify(fields);
-      if (!Object.keys(fields).length) add('low', 'PMT/form field data not found in application JSON');
+      if (!Object.keys(fields).length) add('low', 'আবেদনের JSON-এ PMT/ফর্মের তথ্য পাওয়া যায়নি');
       else {
-        if (/559/.test(pmtText) && /568/.test(pmtText) === false) add('low', 'PMT asset/electricity combination should be checked');
+        if (/559/.test(pmtText) && /568/.test(pmtText) === false) add('low', 'PMT-তে সম্পদ ও বিদ্যুতের তথ্যের মিল যাচাই করা দরকার');
       }
       if (normalized.photos.known) {
-        if (!normalized.photos.applicant) add('low', 'Applicant photo missing');
-        if (!normalized.photos.signature) add('low', 'Signature photo missing');
-        if (!normalized.photos.house) add('low', 'House photo missing');
+        if (!normalized.photos.applicant) add('low', 'আবেদনকারীর ছবি নেই');
+        if (!normalized.photos.signature) add('low', 'স্বাক্ষরের ছবি নেই');
+        if (!normalized.photos.house) add('low', 'বাড়ির ছবি নেই');
       }
       var weights = { high: 18, medium: 9, low: 4 };
       var penalty = findings.reduce(function (s, f) { return s + (weights[f.severity] || 5); }, 0);
@@ -796,8 +903,8 @@
                 reported[reportKey] = true;
                 out.push({
                   type: type, hash: h, keys: [seen[k].key, a.key],
-                  message: 'Duplicate ' + (type === 'nid' ? 'NID/BRN' : type) + ' across '
-                    + (seen[k].label || seen[k].key) + ' and ' + (a.label || a.key)
+                  message: 'একই ' + (type === 'nid' ? 'NID/BRN' : (type === 'mobile' ? 'মোবাইল নম্বর' : 'ব্যাংক হিসাব')) + ' একাধিক ফাইলে আছে: '
+                    + (seen[k].label || seen[k].key) + ' ও ' + (a.label || a.key)
                 });
               }
             } else if (!seen[k]) seen[k] = a;
@@ -1153,36 +1260,36 @@
           var sections = pdfSections(info.text, info.metadata);
           var findings = [];
           function add(sev, msg) { findings.push({ severity: sev, message: msg }); }
-          if (!info.hasEof) add('medium', 'PDF EOF marker missing; file may be incomplete.');
-          if (info.encrypted) add('medium', 'PDF is encrypted; text extraction may be limited.');
-          if (!info.pages) add('medium', 'PDF page count could not be read.');
-          else if (info.pages !== 5) add('low', 'PDF has ' + info.pages + ' page(s); official Family Card PDF is usually 5 pages.');
-          if (!/family card/i.test(info.metadata.title || '')) add('low', 'PDF title does not say Family Card application.');
+          if (!info.hasEof) add('medium', 'PDF-এর শেষের চিহ্ন নেই; ফাইলটি অসম্পূর্ণ হতে পারে।');
+          if (info.encrypted) add('medium', 'PDF-টি এনক্রিপ্ট করা; লেখা বের করা সীমিত হতে পারে।');
+          if (!info.pages) add('medium', 'PDF-এর পৃষ্ঠা সংখ্যা পড়া যায়নি।');
+          else if (info.pages !== 5) add('low', 'PDF-এ ' + info.pages + 'টি পৃষ্ঠা আছে; সরকারি ফ্যামিলি কার্ড PDF সাধারণত ৫ পৃষ্ঠার হয়।');
+          if (!/family card/i.test(info.metadata.title || '')) add('low', 'PDF-এর শিরোনামে ফ্যামিলি কার্ড আবেদনের কথা নেই।');
           if (!info.textAvailable) {
-            add('medium', 'PDF text unavailable (scanned/image PDF or broken glyph mapping); only file, metadata, page and image checks were done.');
+            add('medium', 'PDF-এর লেখা পাওয়া যায়নি (স্ক্যান/ছবির PDF অথবা অক্ষর মিলছে না); শুধু ফাইল, তথ্য, পৃষ্ঠা ও ছবি যাচাই করা হয়েছে।');
           } else {
-            if (!fields.ids.length) add('medium', 'No extractable NID/BRN found in PDF text.');
-            if (!fields.mobiles.length) add('medium', 'No extractable mobile number found in PDF text.');
-            if (!fields.dobs.length) add('low', 'No extractable date of birth found in PDF text.');
-            if (!fields.hasEnglishName) add('low', 'No extractable English name found in PDF text.');
-            if (sections.length < 4) add('low', 'Only ' + sections.length + ' expected PDF section(s) recognized from extractable text.');
+            if (!fields.ids.length) add('medium', 'PDF-এর লেখা থেকে NID/BRN বের করা যায়নি।');
+            if (!fields.mobiles.length) add('medium', 'PDF-এর লেখা থেকে মোবাইল নম্বর বের করা যায়নি।');
+            if (!fields.dobs.length) add('low', 'PDF-এর লেখা থেকে জন্ম তারিখ বের করা যায়নি।');
+            if (!fields.hasEnglishName) add('low', 'PDF-এর লেখা থেকে ইংরেজি নাম বের করা যায়নি।');
+            if (sections.length < 4) add('low', 'PDF-এর লেখা থেকে প্রত্যাশিত অংশের মধ্যে মাত্র ' + sections.length + 'টি চেনা গেছে।');
           }
-          if (!info.images) add('low', 'No embedded photo/signature image found in PDF.');
+          if (!info.images) add('low', 'PDF-এ ছবি/স্বাক্ষরের ছবি পাওয়া যায়নি।');
           if (reference && info.textAvailable) {
             var refHashes = reference.hashes || {};
             function intersects(values, hashes) {
               return values.some(function (v) { return (hashes || []).indexOf(hashValue(v)) >= 0; });
             }
-            if (fields.ids.length && refHashes.nid && refHashes.nid.length && !intersects(fields.ids, refHashes.nid)) add('high', 'PDF NID/BRN does not match the checked JSON/current family.');
-            if (fields.mobiles.length && refHashes.mobile && refHashes.mobile.length && !intersects(fields.mobiles, refHashes.mobile)) add('high', 'PDF mobile does not match the checked JSON/current family.');
-            if (fields.dobs.length && refHashes.dob && refHashes.dob.length && !intersects(fields.dobs, refHashes.dob)) add('medium', 'PDF date of birth does not match the checked JSON/current family.');
+            if (fields.ids.length && refHashes.nid && refHashes.nid.length && !intersects(fields.ids, refHashes.nid)) add('high', 'PDF-এর NID/BRN যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+            if (fields.mobiles.length && refHashes.mobile && refHashes.mobile.length && !intersects(fields.mobiles, refHashes.mobile)) add('high', 'PDF-এর মোবাইল নম্বর যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+            if (fields.dobs.length && refHashes.dob && refHashes.dob.length && !intersects(fields.dobs, refHashes.dob)) add('medium', 'PDF-এর জন্ম তারিখ যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
             var refName = String(reference.summary && reference.summary.headName || '');
             if (/[A-Za-z]/.test(refName)) {
               var compactText = info.text.toUpperCase().replace(/[^A-Z]/g, '');
               var compactName = refName.toUpperCase().replace(/[^A-Z]/g, '');
-              if (compactName && compactText.indexOf(compactName) < 0) add('medium', 'PDF English head name does not match the checked JSON/current family.');
+              if (compactName && compactText.indexOf(compactName) < 0) add('medium', 'PDF-এ প্রধানের ইংরেজি নাম যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
             }
-            if (fields.memberCount !== null && reference.summary && fields.memberCount !== reference.summary.memberCount) add('medium', 'PDF member count does not match the checked JSON/current family.');
+            if (fields.memberCount !== null && reference.summary && fields.memberCount !== reference.summary.memberCount) add('medium', 'PDF-এর সদস্য সংখ্যা যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
           }
           var weights = { high: 18, medium: 9, low: 4 };
           var score = Math.max(0, 100 - findings.reduce(function (s, f) { return s + (weights[f.severity] || 5); }, 0));
@@ -1322,7 +1429,7 @@
     async function checkRow(row) {
       var payload = await fetchApplication(row);
       var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
-      if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON unavailable; PDF exists but detailed audit could not run' });
+      if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON পাওয়া যায়নি; PDF আছে, কিন্তু বিস্তারিত যাচাই করা যায়নি' });
       var stored = {
         key: audit.key, listKind: audit.listKind, id: audit.id, score: audit.score,
         counts: audit.counts, topFindings: audit.findings.slice(0, 8), summary: audit.summary,
@@ -1560,6 +1667,11 @@
         '.fch-credit{text-align:center;font-size:11px;color:var(--fch-muted);padding-top:2px}.fch-credit a{color:var(--fch-accent);font-weight:650;text-decoration:none}.fch-credit a:hover{text-decoration:underline}.fch-credit .heart-beat{display:inline-block;transform-origin:center;animation:fch-heartbeat 1.5s ease-in-out infinite}@keyframes fch-heartbeat{0%{transform:scale(1)}14%{transform:scale(1.35)}28%{transform:scale(1)}42%{transform:scale(1.25)}70%,100%{transform:scale(1)}}@media(prefers-reduced-motion:reduce){.fch-credit .heart-beat{animation:none}}' +
         '@media(max-width:480px){.fch-navbar{padding:12px 14px}.fch-body{padding:12px}.fch-card{padding:12px}.fch-filter-grid{gap:7px}.fch-field input,.fch-field select{height:38px;font-size:13.5px}.fch-field select{padding-right:31px}.fch-action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.fch-tools input,.fch-tools select{padding:9px 12px;font-size:14px}}' +
         '@media(prefers-reduced-motion:reduce){#fc-helper-panel{transition:none}}' +
+        '.fch-conn-pill,.fch-badge,.fch-step-badge,.fch-status,.fch-json-result,.fch-logo,.fch-icon-btn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(239,246,255,.54));border:1px solid rgba(255,255,255,.86);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 10px 22px -16px rgba(37,99,235,.55);-webkit-backdrop-filter:blur(10px) saturate(160%);backdrop-filter:blur(10px) saturate(160%)}' +
+        '.fch-badge.fch-ok{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.85),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(209,250,229,.82),rgba(167,243,208,.58));border-color:rgba(110,231,183,.9)}.fch-badge.fch-warn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.85),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(254,243,199,.86),rgba(253,230,138,.6));border-color:rgba(252,211,77,.9)}.fch-badge.fch-bad{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.85),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(254,226,226,.86),rgba(254,202,202,.6));border-color:rgba(252,165,165,.9)}' +
+        '.fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(239,246,255,.72),rgba(219,234,254,.48))}.fch-tools input{background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.92),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.8),rgba(239,246,255,.64));border:1px solid rgba(148,163,184,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 7px 16px -13px rgba(37,99,235,.65)}' +
+        '.fch-btn:hover:not(:disabled),.fch-icon-btn:hover{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.94),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.86),rgba(226,232,240,.66))}.fch-btn-dark,.fch-logo{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.42),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.96),rgba(9,9,11,.94));color:#fff;border-color:rgba(255,255,255,.66)}.fch-btn-danger{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(248,113,113,.95),rgba(220,38,38,.92));color:#fff;border-color:rgba(254,202,202,.9)}' +
+        '#fc-helper-root.fch-dark .fch-conn-pill,#fc-helper-root.fch-dark .fch-badge,#fc-helper-root.fch-dark .fch-step-badge,#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.66),rgba(39,39,42,.54));border-color:rgba(255,255,255,.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(0,0,0,.9)}#fc-helper-root.fch-dark .fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(63,63,70,.58),rgba(39,39,42,.44))}#fc-helper-root.fch-dark .fch-tools input{background:linear-gradient(180deg,rgba(39,39,42,.92),rgba(24,24,27,.88));color:#fafafa;border-color:rgba(255,255,255,.18)}' +
         '</style>' +
         '<section id="fc-helper-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -1639,7 +1751,7 @@
         (audits.length || errors.length || pdfAudits.length || pdfErrors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json">Clear results</button>' : '') +
         '</div>' +
         (helperState.jsonProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.jsonProgress) + '</div>' : '') +
-        (dups.length ? '<div class="fch-json-result"><span class="fch-badge fch-bad">Cross-file duplicates: ' + dups.length + '</span><ul class="fch-findings">' +
+        (dups.length ? '<div class="fch-json-result"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dups.length + '</span><ul class="fch-findings">' +
           dups.map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></div>' : '') +
         errors.map(function (e) {
           return '<div class="fch-json-result"><span class="fch-badge fch-bad">Could not check</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
@@ -1648,14 +1760,14 @@
           var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
           return '<details class="fch-json-result" open><summary>' + esc(a.label || a.key) +
             ' <span class="fch-badge ' + badge + '">Score ' + a.score + '</span></summary>' +
-            '<div class="fch-json-meta"><span class="fch-badge">' + esc(a.summary.headName || 'Head name missing') + '</span>' +
+            '<div class="fch-json-meta"><span class="fch-badge">' + esc(a.summary.headName || 'প্রধানের নাম নেই') + '</span>' +
             '<span class="fch-badge">Members ' + a.summary.memberCount + '</span>' +
             '<span class="fch-badge fch-bad">High ' + a.counts.high + '</span>' +
             '<span class="fch-badge fch-warn">Medium ' + a.counts.medium + '</span>' +
             '<span class="fch-badge">Low ' + a.counts.low + '</span>' + photoBadges(a) + '</div>' +
             (a.findings.length
-              ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>'
-              : '<p style="margin:8px 0 0">No findings.</p>') +
+              ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>'
+              : '<p style="margin:8px 0 0">কোনো সমস্যা পাওয়া যায়নি।</p>') +
             '</details>';
         }).join('') +
         (helperState.pdfProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.pdfProgress) + '</div>' : '') +
@@ -1674,7 +1786,7 @@
             '<span class="fch-badge">Mobiles ' + Number(fields.mobiles || 0) + '</span>' +
             '<span class="fch-badge">Dates ' + Number(fields.dobs || 0) + '</span>' +
             '<span class="fch-badge">Sections ' + esc((pdf.sections || []).join(', ') || 'none recognized') + '</span></div>' +
-            (a.findings.length ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>' : '<p style="margin:8px 0 0">No findings.</p>') +
+            (a.findings.length ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>' : '<p style="margin:8px 0 0">কোনো সমস্যা পাওয়া যায়নি।</p>') +
             '</details>';
         }).join('') +
         '</section>';
@@ -1716,7 +1828,7 @@
         '<button class="fch-btn fch-btn-xs" data-act="desktop">Desktop layout</button><button class="fch-btn fch-btn-xs" data-act="clear">Clear Helper Data</button>' +
         '</div></section>' +
         '<div class="fch-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
-        (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">Cross duplicates: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
+        (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
         '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
         '<span class="fch-step">2</span><h2 class="fch-title">Applications</h2></div>' +
         '<span class="fch-badge">' + selectedRows().length + ' selected</span></div>' +
@@ -1736,7 +1848,7 @@
           '<span class="fch-step">3</span><h2 class="fch-title">Audit ' + esc(audit.key) + '</h2></div>' +
           '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
           '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p><ul class="fch-findings">' +
-          audit.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
+          audit.findings.map(function (f) { return '<li><b>' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
           '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit">Print audit</button></div></section>' : '') +
         '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
       panel.querySelectorAll('[data-f]').forEach(function (el) {
@@ -1828,7 +1940,7 @@
             else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
             else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
             else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
-            else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit ' + esc(helperState.lastAudit.key) + '</h2><p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(f.severity + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
+            else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit ' + esc(helperState.lastAudit.key) + '</h2><p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(severityLabel(f.severity) + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
             else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
             else if (act === 'clear' && confirm('Clear all Helper notes, marks, tags and audit index on this browser?')) await clearHelperData();
           } catch (e) {
