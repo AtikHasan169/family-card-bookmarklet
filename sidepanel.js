@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.211-live';
+const CURRENT_VERSION_TAG = 'v4.9.212-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -7516,9 +7516,19 @@ function recalculateHouseholdSummary(data) {
   updatePmtScoreLine();
 }
 
+let deferSyncJsonOutput = false;
+let deferredSyncScheduled = false;
 function syncJsonOutput() {
   if (!state.lastExtracted) return;
   recalculateHouseholdSummary(state.lastExtracted);
+  if (deferSyncJsonOutput) {
+    if (!deferredSyncScheduled) {
+      deferredSyncScheduled = true;
+      const run = () => { deferredSyncScheduled = false; if (!state.lastExtracted) return; $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2); saveSessionState(); };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(run, 0)); else setTimeout(run, 0);
+    }
+    return;
+  }
   $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2);
   saveSessionState();
 }
@@ -7557,6 +7567,7 @@ function addImage(category, base64, name, source) {
   // keep it hidden until member+household are both visible.
   renderPulledImages();
   saveSessionState();
+  if (typeof socketPreconnectExtraction === 'function') socketPreconnectExtraction();
 }
 
 // Downscale a base64 JPEG for keeping as the pre-crop original. The crop
@@ -14247,11 +14258,6 @@ function renderExtractedCards(data) {
   // re-check its gate here. renderPulledImages only builds DOM and
   // attaches handlers — it never calls back here, so no cycle.
   renderPulledImages();
-  const nowCards = container.querySelectorAll('.record-card');
-  for (let ci = prevCardCount; ci < nowCards.length; ci++) {
-    nowCards[ci].classList.add('fc-card-enter');
-    nowCards[ci].style.animationDelay = Math.min((ci - prevCardCount) * 45, 270) + 'ms';
-  }
   syncJsonOutput();
 }
 
@@ -14623,154 +14629,154 @@ async function socketGenerateText(opts) {
   let wsUrl = '';
   if (/^https:\/\//i.test(baseUrl)) wsUrl = 'wss://' + baseUrl.slice(8) + '/api/ai/socket';
   else if (/^http:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i.test(baseUrl)) wsUrl = 'ws://' + baseUrl.slice(7) + '/api/ai/socket';
-  const fail = (message, fallback) => {
-    const err = new Error(message);
-    if (fallback) err.socketFallback = true;
-    return err;
-  };
+  const fail = (message, fallback) => { const err = new Error(message); if (fallback) err.socketFallback = true; return err; };
   if (!wsUrl) throw fail('Socket extraction: unsupported gateway address', true);
   if (typeof WebSocket === 'undefined') throw fail('Socket extraction: WebSocket unavailable', true);
   const signal = (opts && opts.signal) || null;
-  if (signal && signal.aborted) {
-    const aborted = new Error('Socket extraction aborted');
-    aborted.name = 'AbortError';
-    throw aborted;
-  }
-  const id = 'gen-' + Date.now().toString(36) + '-'
-    + Math.floor(Math.random() * 0xffffffff).toString(36);
-  return await new Promise((resolve, reject) => {
-    let ws = null;
-    let settled = false;
-    let accepted = false;
-    let generateSent = false;
-    let text = '';
-    const cleanup = () => {
-      if (signal && typeof signal.removeEventListener === 'function') {
-        try { signal.removeEventListener('abort', onAbort); } catch (_) { /* already gone */ }
+  if (signal && signal.aborted) { const a = new Error('Socket extraction aborted'); a.name = 'AbortError'; throw a; }
+  const token = (opts && opts.customBearer) || '';
+  const devToken = (typeof deviceToken === 'function' ? deviceToken() : '');
+  const cacheKey = wsUrl + '|' + token + '|' + devToken;
+  // Reused authenticated socket (v4.9.212): connect+auth once, then
+  // sequential generates on it. entry.busyId tracks a generation the
+  // server still considers active (early-complete cancel in flight);
+  // the next generate waits for its terminal before sending.
+  let entry = socketGenerateText._entry;
+  if (!entry || entry.key !== cacheKey || !entry.ws || entry.ws.readyState > 1) {
+    if (entry && entry.ws && entry.ws.readyState <= 1) { try { entry.ws.close(); } catch (_) {} }
+    entry = { key: cacheKey, ws: null, authed: false, authWaiters: [], busyId: null, busyWaiters: [], handler: null };
+    socketGenerateText._entry = entry;
+    let ws;
+    try { ws = new WebSocket(wsUrl); } catch (err) { socketGenerateText._entry = null; throw fail('Socket extraction: ' + ((err && err.message) || 'connect failed'), true); }
+    entry.ws = ws;
+    ws.onopen = () => { try { ws.send(JSON.stringify({ type: 'auth', token: token, deviceToken: devToken })); } catch (_) {} };
+    ws.onmessage = (event) => {
+      let msg = null;
+      try { msg = JSON.parse(String((event && event.data) || '')); } catch (_) {}
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'auth_ok') { entry.authed = true; entry.authWaiters.splice(0).forEach((w) => w(null)); return; }
+      if (msg.type === 'auth_error') { const e = fail('Socket extraction: ' + ((msg.error && msg.error.message) || msg.message || 'auth failed'), true); if (socketGenerateText._entry === entry) socketGenerateText._entry = null; entry.authWaiters.splice(0).forEach((w) => w(e)); try { ws.close(); } catch (_) {} return; }
+      if (entry.busyId && msg.id === entry.busyId && (msg.type === 'done' || msg.type === 'error')) {
+        entry.busyId = null;
+        entry.busyWaiters.splice(0).forEach((w) => w());
+        // fall through: current handler (if any) ignores old id
       }
+      if (entry.handler) entry.handler(msg);
     };
-    const settleResolve = (value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+    const drop = () => {
+      if (socketGenerateText._entry === entry) socketGenerateText._entry = null;
+      const e = fail('Socket extraction: connection closed', true);
+      entry.authWaiters.splice(0).forEach((w) => w(e));
+      entry.busyId = null; entry.busyWaiters.splice(0).forEach((w) => w());
+      if (entry.handler) entry.handler({ type: '_closed' });
+    };
+    ws.onerror = drop;
+    ws.onclose = drop;
+  }
+  // Wait auth (preconnect warmOnly resolves here).
+  if (!entry.authed) {
+    await new Promise((resolve, reject) => {
+      const onAbort = () => reject(Object.assign(new Error('Socket extraction aborted'), { name: 'AbortError' }));
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      entry.authWaiters.push((err) => { if (signal) signal.removeEventListener('abort', onAbort); err ? reject(err) : resolve(); });
+    });
+  }
+  if (opts && opts.warmOnly) return '';
+  if (entry.busyId) {
+    await new Promise((resolve) => {
+      const onAbort = () => resolve();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      entry.busyWaiters.push(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve(); });
+    });
+    if (signal && signal.aborted) { const a = new Error('Socket extraction aborted'); a.name = 'AbortError'; throw a; }
+    if (!entry.ws || entry.ws.readyState !== 1) throw fail('Socket extraction: connection closed', true);
+  }
+  const id = 'gen-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 0xffffffff).toString(36);
+  return await new Promise((resolve, reject) => {
+    let settled = false, accepted = false, generateSent = false, text = '';
+    let lastProgressAt = 0, progressTimer = null;
+    const flushProgress = () => {
+      if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
+      lastProgressAt = Date.now();
+      if (opts && typeof opts.onProgress === 'function') { try { opts.onProgress(text); } catch (_) {} }
+    };
+    const reportProgress = () => {
+      const wait = 120 - (Date.now() - lastProgressAt);
+      if (wait <= 0) { flushProgress(); return; }
+      if (!progressTimer) progressTimer = setTimeout(flushProgress, wait);
+    };
+    const completeJson = () => {
+      const t = text.trim();
+      if (!t.endsWith('}') && !t.endsWith('```')) return false;
+      try {
+        const cleaned = t.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        const parsed = JSON.parse(cleaned);
+        return !!(parsed && typeof parsed === 'object' && ('head' in parsed || 'family_members' in parsed));
+      } catch (_) { return false; }
+    };
+    const cleanup = () => {
+      if (progressTimer) clearTimeout(progressTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (entry.handler === handler) entry.handler = null;
+    };
+    const settleResolve = (value, cancelUpstream) => {
+      if (settled) return; settled = true; flushProgress(); cleanup();
+      if (cancelUpstream && generateSent && entry.ws.readyState === 1) {
+        entry.busyId = id;
+        try { entry.ws.send(JSON.stringify({ type: 'cancel', id: id })); } catch (_) { entry.busyId = null; }
+      }
       resolve(value);
     };
-    const settleReject = (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+    const settleReject = (err, dropSocket) => {
+      if (settled) return; settled = true; cleanup();
+      if (dropSocket) { if (socketGenerateText._entry === entry) socketGenerateText._entry = null; try { entry.ws.close(); } catch (_) {} }
       reject(err);
     };
     const onAbort = () => {
+      if (settled) return; settled = true; cleanup();
+      if (generateSent && entry.ws.readyState === 1) { entry.busyId = id; try { entry.ws.send(JSON.stringify({ type: 'cancel', id: id })); } catch (_) { entry.busyId = null; } }
+      const a = new Error('Socket extraction aborted'); a.name = 'AbortError'; reject(a);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const handler = (msg) => {
       if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        if (ws && generateSent && ws.readyState === 1) {
-          ws.send(JSON.stringify({ type: 'cancel', id: id }));
-        }
-      } catch (_) { /* socket already gone */ }
-      try { if (ws) ws.close(); } catch (_) { /* already closed */ }
-      const aborted = new Error('Socket extraction aborted');
-      aborted.name = 'AbortError';
-      reject(aborted);
-    };
-    if (signal && typeof signal.addEventListener === 'function') {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    try {
-      ws = new WebSocket(wsUrl);
-    } catch (err) {
-      settleReject(fail('Socket extraction: ' + ((err && err.message) || 'connect failed'), true));
-      return;
-    }
-    ws.onopen = () => {
-      try {
-        ws.send(JSON.stringify({
-          type: 'auth',
-          token: (opts && opts.customBearer) || '',
-          deviceToken: (typeof deviceToken === 'function' ? deviceToken() : '')
-        }));
-      } catch (err) {
-        settleReject(fail('Socket extraction: ' + ((err && err.message) || 'auth send failed'), !accepted));
-      }
-    };
-    ws.onmessage = (event) => {
-      let msg = null;
-      try { msg = JSON.parse(String((event && event.data) || '')); } catch (_) { msg = null; }
-      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
-        settleReject(fail('Socket extraction: unexpected message', !accepted));
-        return;
-      }
-      if (msg.type === 'auth_ok') {
-        if (generateSent) return;
-        generateSent = true;
-        try {
-          ws.send(JSON.stringify({
-            type: 'generate',
-            id: id,
-            fast: !!(opts && opts.fast),
-            model: opts && opts.model,
-            prompt: opts && opts.prompt,
-            thinking_mode: opts && opts.thinkingMode,
-            thinking: !!(opts && opts.thinkingMode && opts.thinkingMode !== 'off'),
-            json_mode: true,
-            temporary: true,
-            stream: true,
-            images: (opts && opts.images) || []
-          }));
-        } catch (err) {
-          settleReject(fail('Socket extraction: ' + ((err && err.message) || 'generate send failed'), !accepted));
-        }
-        return;
-      }
-      if (msg.type === 'auth_error') {
-        const detail = (msg.error && msg.error.message) || msg.message || 'auth failed';
-        settleReject(fail('Socket extraction: ' + detail, !accepted));
-        return;
-      }
+      if (msg.type === '_closed') { settleReject(fail('Socket extraction: connection closed', !accepted)); return; }
       if (msg.id && msg.id !== id) return;
-      if (msg.type === 'accepted' || msg.type === 'progress') {
-        accepted = true;
-        return;
-      }
+      if (msg.type === 'accepted' || msg.type === 'progress') { accepted = true; return; }
       if (msg.type === 'chunk') {
         accepted = true;
         if (typeof msg.text === 'string' && msg.text) {
           text += msg.text;
-          if (opts && typeof opts.onProgress === 'function') {
-            try { opts.onProgress(text); } catch (_) { /* progress must not kill the generation */ }
-          }
+          // Complete JSON in hand: fill now, do not wait done/upstream close.
+          if (msg.text.indexOf('}') !== -1 && completeJson()) { settleResolve(text, true); return; }
+          reportProgress();
         }
         return;
       }
-      if (msg.type === 'done') {
-        settleResolve((typeof msg.text === 'string' && msg.text) ? msg.text : text);
-        return;
-      }
+      if (msg.type === 'done') { settleResolve((typeof msg.text === 'string' && msg.text) ? msg.text : text, false); return; }
       if (msg.type === 'error') {
-        const detail = (msg.error && msg.error.message)
-          || (typeof msg.error === 'string' ? msg.error : '')
-          || msg.message || 'Socket extraction failed';
+        const detail = (msg.error && msg.error.message) || (typeof msg.error === 'string' ? msg.error : '') || msg.message || 'Socket extraction failed';
         const err = new Error(detail);
-        if (msg.error && typeof msg.error === 'object') {
-          if (msg.error.code !== undefined) err.code = msg.error.code;
-          if (msg.error.status !== undefined) err.status = msg.error.status;
-        }
-        settleReject(err);
-        return;
+        if (msg.error && typeof msg.error === 'object') { if (msg.error.code !== undefined) err.code = msg.error.code; if (msg.error.status !== undefined) err.status = msg.error.status; }
+        settleReject(err, false); return;
       }
-      settleReject(fail('Socket extraction: unexpected message', !accepted));
+      settleReject(fail('Socket extraction: unexpected message', !accepted), !accepted);
     };
-    ws.onerror = () => {
-      settleReject(fail('Socket extraction: connection failed', !accepted));
-    };
-    ws.onclose = () => {
-      settleReject(fail('Socket extraction: connection closed', !accepted));
-    };
+    entry.handler = handler;
+    generateSent = true;
+    try {
+      entry.ws.send(JSON.stringify({ type: 'generate', id: id, fast: !!(opts && opts.fast), model: opts && opts.model, prompt: opts && opts.prompt, thinking_mode: opts && opts.thinkingMode, thinking: !!(opts && opts.thinkingMode && opts.thinkingMode !== 'off'), json_mode: true, temporary: true, stream: true, images: (opts && opts.images) || [] }));
+    } catch (err) { settleReject(fail('Socket extraction: ' + ((err && err.message) || 'generate send failed'), !accepted), true); }
   });
+}
+function socketPreconnectExtraction() {
+  try {
+    const provider = localStorage.getItem(STORAGE_PROVIDER) || 'google';
+    if (provider !== 'custom' && provider !== 'custom_fast') return;
+    const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '').replace(/\/$/, '');
+    if (!baseUrl) return;
+    void socketGenerateText({ baseUrl: baseUrl, customBearer: localStorage.getItem(STORAGE_CUSTOM_BEARER) || '', warmOnly: true }).catch(() => {});
+  } catch (_) {}
 }
 
 // --- Mid-stream NID/BRN check (v4.9.125) ---
@@ -15289,7 +15295,8 @@ async function runExtraction() {
     state.extractionAttempted = true;
     landed = true;
 
-    renderExtractedCards(normalized);
+    deferSyncJsonOutput = true;
+    try { renderExtractedCards(normalized); } finally { deferSyncJsonOutput = false; }
     // (v4.9.125) Mid-stream verdicts that already landed: repaint
     // them onto the cards that have just rendered (the checks ran
     // headless — no card existed yet). Verdicts still in flight

@@ -2053,10 +2053,8 @@
       from { opacity: 0; transform: translate3d(0, 10px, 0); }
       to { opacity: 1; transform: translate3d(0, 0, 0); }
     }
-    .fc-card-enter { animation: fc-card-enter .34s cubic-bezier(.16, 1, .3, 1) both; }
     .settings-drawer.open { animation: fc-card-enter .3s cubic-bezier(.16, 1, .3, 1) both; }
     .helper-check-result:not([hidden]) { animation: fc-card-enter .3s cubic-bezier(.16, 1, .3, 1) both; }
-    .container > * { animation: fc-card-enter .34s cubic-bezier(.16, 1, .3, 1) both; }
     @media (prefers-reduced-motion: reduce) {
       .fc-card-enter, .container > * { animation: none !important; }
       .container .card, .container .record-card, .container .btn { transition: none !important; }
@@ -2554,7 +2552,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.211';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.212';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
