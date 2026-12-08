@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.208';
+  const FC_PANEL_VERSION = '4.9.209';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -68,23 +68,24 @@
        and function preserved; panel theme syncs via FC_PANEL_THEME,
        OS colour scheme is the pre-panel fallback. */
     @keyframes fc-rise-in {
-      from { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.96); }
-      to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      from { opacity: 0; transform: translate3d(0, calc(16px * var(--fc-comp, 1)), 0) scale(calc(0.96 * var(--fc-comp, 1))); }
+      to { opacity: 1; transform: translate3d(0, 0, 0) scale(var(--fc-comp, 1)); }
     }
     @keyframes fc-ping {
       0% { opacity: 0.55; transform: scale(1); }
       80%, 100% { opacity: 0; transform: scale(1.28); }
     }
     @keyframes fc-trigger-jelly {
-      0% { transform: scale(0.96, 0.94); }
-      45% { transform: scale(1.02, 1.025); }
-      72% { transform: scale(0.995, 0.99); }
-      100% { transform: scale(1, 1); }
+      0% { transform: scale(calc(0.96 * var(--fc-comp, 1)), calc(0.94 * var(--fc-comp, 1))); }
+      45% { transform: scale(calc(1.02 * var(--fc-comp, 1)), calc(1.025 * var(--fc-comp, 1))); }
+      72% { transform: scale(calc(0.995 * var(--fc-comp, 1)), calc(0.99 * var(--fc-comp, 1))); }
+      100% { transform: scale(var(--fc-comp, 1), var(--fc-comp, 1)); }
     }
     #fc-trigger-btn {
       position: fixed; bottom: 20px; right: 20px;
-      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
-      right: calc(20px + env(safe-area-inset-right, 0px));
+      bottom: calc((20px + env(safe-area-inset-bottom, 0px)) * var(--fc-comp, 1));
+      right: calc((20px + env(safe-area-inset-right, 0px)) * var(--fc-comp, 1));
+      transform: scale(var(--fc-comp, 1)); transform-origin: bottom right;
       pointer-events: auto; isolation: isolate;
       display: flex; align-items: center; gap: 8px; padding: 10px 16px;
       background:
@@ -96,11 +97,11 @@
       border: 1px solid rgba(255,255,255,0.34);
       border-radius: 999px; font-family: inherit; font-size: 13px; font-weight: 650; letter-spacing: 0.01em; line-height: 1; cursor: pointer;
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.42), inset 0 -1px 0 rgba(2,6,23,0.55), inset 1px 0 0 rgba(255,255,255,0.14), 0 16px 34px -10px rgba(2,6,23,0.72), 0 5px 14px rgba(15,23,42,0.30);
-      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease, border-color 0.18s ease;
+      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease, border-color 0.18s ease, opacity 0.18s ease, visibility 0.18s ease;
       animation: fc-rise-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.08s backwards;
       touch-action: manipulation; user-select: none; -webkit-user-select: none;
       -webkit-tap-highlight-color: transparent; will-change: transform;
-      --shine-x: 28%; --shine-y: 0%;
+      --shine-x: 28%; --shine-y: 0%; --fc-comp: 1;
     }
     #fc-trigger-btn.fc-theme-dark {
       background:
@@ -129,11 +130,14 @@
       animation: fc-ping 1.4s ease-out 0.65s 1;
     }
     @media (hover: hover) {
-      #fc-trigger-btn:hover { transform: translateY(-1.5px) scale(1.02); border-color: rgba(147,197,253,0.55); filter: brightness(1.07); }
+      #fc-trigger-btn:hover { transform: translateY(calc(-1.5px * var(--fc-comp, 1))) scale(calc(1.02 * var(--fc-comp, 1))); border-color: rgba(147,197,253,0.55); filter: brightness(1.07); }
     }
-    #fc-trigger-btn:active { transform: scale(0.96, 0.94); transition-duration: 0.1s; }
+    #fc-trigger-btn:active { transform: scale(calc(0.96 * var(--fc-comp, 1)), calc(0.94 * var(--fc-comp, 1))); transition-duration: 0.1s; }
     #fc-trigger-btn.fc-jelly { animation: fc-trigger-jelly 0.34s cubic-bezier(0.16, 1, 0.3, 1); }
-    #fc-trigger-btn.active { border-color: rgba(96,165,250,0.62); filter: brightness(1.08); }
+    #fc-trigger-btn.active {
+      border-color: rgba(96,165,250,0.62); filter: brightness(1.08);
+      opacity: 0; visibility: hidden; pointer-events: none;
+    }
     #fc-trigger-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; box-shadow: 0 0 0 4px rgba(59,130,246,0.30), inset 0 1px 0 rgba(255,255,255,0.42), 0 16px 34px -10px rgba(2,6,23,0.72); }
     #fc-trigger-btn svg, #fc-trigger-btn > span:not(.fc-dot) { position: relative; z-index: 1; pointer-events: none; }
     #fc-trigger-btn svg { flex: none; color: #bfdbfe; filter: drop-shadow(0 1px 4px rgba(59,130,246,0.45)); }
@@ -154,38 +158,41 @@
     }
     @media (prefers-reduced-motion: reduce) {
       #fc-trigger-btn, #fc-trigger-btn::after, #fc-trigger-btn.fc-jelly { animation: none; transition: none; }
-      #fc-trigger-btn:hover, #fc-trigger-btn:active, #fc-trigger-btn.active { transform: none; }
+      #fc-trigger-btn:hover, #fc-trigger-btn:active, #fc-trigger-btn.active { transform: scale(var(--fc-comp, 1)); }
       #fc-drawer-iframe { transition: none; }
     }
 
-    #fc-drawer-iframe { transition: none; }
-    }
-
+    /* Drawer (v4.9.209): syncPanelViewport() sizes/positions this
+       from the visual viewport and sets --fc-comp = 1/visualViewport
+       .scale, so a desktop-scaled host page (layout viewport wider
+       than the phone) cannot shrink, zoom or cut the panel: the
+       iframe's own viewport stays device-sized and the transform
+       scale cancels the host page scale. CSS below is the no-JS-size
+       fallback (full height, never a capped half sheet). */
     #fc-drawer-iframe {
-      position: fixed; background: #ffffff; border: none;
+      position: fixed; top: 0; left: 0; background: #ffffff; border: none;
       pointer-events: auto; will-change: transform;
-      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+      transform-origin: top left; --fc-comp: 1;
+      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     .fc-mobile-view #fc-drawer-iframe {
-      bottom: 0; bottom: env(safe-area-inset-bottom, 0px); left: 0; right: 0; width: 100%; height: 90vh; max-height: 850px;
-      border-top-left-radius: 20px; border-top-right-radius: 20px;
+      width: 100%; height: 100vh; height: 100dvh; max-height: none;
       box-shadow: 0 -12px 40px rgba(15,23,42,0.3);
-      transform: translateY(105%);
+      transform: translateY(calc(105% * var(--fc-comp, 1))) scale(var(--fc-comp, 1));
     }
-    .fc-mobile-view #fc-drawer-iframe.open { transform: translateY(0); }
+    .fc-mobile-view #fc-drawer-iframe.open { transform: translateY(0) scale(var(--fc-comp, 1)); }
 
     .fc-desktop-view #fc-drawer-iframe {
-      top: 0; bottom: 0; right: 0; left: auto;
-      width: 420px; height: 100%; max-height: none;
+      width: 420px; height: 100vh; height: 100dvh; max-height: none;
       border-top-left-radius: 16px; border-bottom-left-radius: 16px; border-left: 1px solid #e2e8f0;
       box-shadow: -16px 0 48px rgba(15,23,42,0.22);
-      transform: translateX(105%);
+      transform: translateX(calc(105% * var(--fc-comp, 1))) scale(var(--fc-comp, 1));
     }
-    .fc-desktop-view #fc-drawer-iframe.open { transform: translateX(0); }
+    .fc-desktop-view #fc-drawer-iframe.open { transform: translateX(0) scale(var(--fc-comp, 1)); }
 
     /* Wide panel while the in-panel camera is open (tablet/desktop only):
-       the phone sheet is already full-width, so this changes nothing there. */
+       syncPanelViewport() applies the wide width; this is fallback. */
     .fc-desktop-view #fc-drawer-iframe.fc-wide {
       width: min(900px, 94vw);
     }
@@ -200,13 +207,51 @@
   // width at load; re-pick it when the orientation changes so the panel
   // keeps the right shape (a 768px-wide tablet is a sheet in portrait, a
   // drawer in landscape).
-  function syncPanelViewClass() {
+  //
+  // (v4.9.209) Size/position from the VISUAL viewport with scale
+  // compensation. On a desktop-scaled host page the layout viewport
+  // is ~980px wide on a ~412px phone (visualViewport.scale ~0.42):
+  // a plain fixed 100%/90vh iframe renders at desktop layout size,
+  // shrunk to the top of the screen with the trigger showing below.
+  // Here the iframe gets device-sized CSS pixels
+  // (visualViewport size x scale) and transform scale(1/scale)
+  // cancels the host zoom, so the panel fills the visual viewport
+  // exactly, its own layout stays phone-sized, and nothing is cut
+  // on the right or at the footer. Pinch-zoom and the on-screen
+  // keyboard fire visualViewport resize/scroll, so the panel stays
+  // glued to what the user actually sees.
+  function syncPanelViewport() {
     const mobile = window.screen.width <= 768;
     root.classList.toggle('fc-mobile-view', mobile);
     root.classList.toggle('fc-desktop-view', !mobile);
+    const vv = window.visualViewport;
+    const scale = (vv && vv.scale) || 1;
+    const comp = 1 / scale;
+    const vvWidth = vv ? vv.width : window.innerWidth;
+    const vvHeight = vv ? vv.height : window.innerHeight;
+    const offsetLeft = vv ? (vv.offsetLeft || 0) : 0;
+    const offsetTop = vv ? (vv.offsetTop || 0) : 0;
+    const visualWidth = vvWidth * scale;
+    const visualHeight = vvHeight * scale;
+    const wide = iframe.classList.contains('fc-wide');
+    const panelWidth = mobile ? visualWidth
+      : Math.min(wide ? 900 : 420, visualWidth * (wide ? 0.94 : 1));
+    iframe.style.width = panelWidth + 'px';
+    iframe.style.height = visualHeight + 'px';
+    iframe.style.left = (mobile ? offsetLeft
+      : offsetLeft + vvWidth - panelWidth * comp) + 'px';
+    iframe.style.top = offsetTop + 'px';
+    iframe.style.right = 'auto';
+    iframe.style.bottom = 'auto';
+    iframe.style.setProperty('--fc-comp', String(comp));
+    trigger.style.setProperty('--fc-comp', String(comp));
   }
-  window.addEventListener('orientationchange', syncPanelViewClass);
-  window.addEventListener('resize', syncPanelViewClass);
+  window.addEventListener('orientationchange', syncPanelViewport);
+  window.addEventListener('resize', syncPanelViewport);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncPanelViewport);
+    window.visualViewport.addEventListener('scroll', syncPanelViewport);
+  }
 
   const trigger = document.createElement('button');
   trigger.id = 'fc-trigger-btn';
@@ -222,6 +267,7 @@
   iframe.setAttribute('allow', 'camera; clipboard-read; clipboard-write');
 
   root.append(trigger, iframe);
+  syncPanelViewport();
   (document.body || document.documentElement).appendChild(root);
 
   const STORAGE_KEY = 'fc_pro_api_key';
@@ -586,6 +632,7 @@
   }
 
   function toggleSheet() {
+    syncPanelViewport();
     isOpen = !isOpen;
     if (isOpen) {
       iframe.classList.add('open');
@@ -631,7 +678,7 @@
       trigger.classList.toggle('fc-theme-light', data.theme !== 'dark');
     }
     if (data.action === 'FC_REQUEST_BHATA_PAGE_INFO') pushBhataPageInfo(true);
-    if (data.action === 'FC_PRO_PANEL_WIDE') iframe.classList.toggle('fc-wide', !!data.wide);
+    if (data.action === 'FC_PRO_PANEL_WIDE') { iframe.classList.toggle('fc-wide', !!data.wide); syncPanelViewport(); }
     if (data.action === 'FC_CHECK_STATUS' || data.action === 'FC_GET_API_KEY') {
       sendToPanel({ action: 'FC_STATUS_REPLY', online: true });
       pushSavedCredentials();
