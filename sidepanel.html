@@ -2061,6 +2061,175 @@
       .fc-card-enter, .container > * { animation: none !important; }
       .container .card, .container .record-card, .container .btn { transition: none !important; }
     }
+
+    /* Dropdown + Copy final (v4.9.211, from v4.9.206 base):
+       selects never fill/highlight blue in any state — clean solid
+       like the other dropdowns; Copy is white/light, Copied green. */
+    html body select, html body select:hover, html body select:focus,
+    html body select:active, html body select:focus-visible,
+    html body .thumb-grid .thumb-item select,
+    html body .thumb-grid .thumb-item select:focus,
+    html body .thumb-grid .thumb-item select:active {
+      -webkit-appearance:none !important; appearance:none !important;
+      color:#0f172a !important; background-color:#ffffff !important;
+      background-image:linear-gradient(45deg,transparent 50%,#64748b 50%),linear-gradient(135deg,#64748b 50%,transparent 50%) !important;
+      background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50% !important;
+      background-size:5px 5px,5px 5px !important; background-repeat:no-repeat !important;
+      border:1px solid #d7dee9 !important; outline:none !important;
+      box-shadow:0 1px 2px rgba(15,23,42,.04) !important;
+      -webkit-tap-highlight-color:transparent; color-scheme:light;
+    }
+    html body select.field-warning, html body select.field-warning:focus,
+    html body select.field-warning:active {
+      background-color:#fff1f2 !important; border-color:#fda4af !important;
+    }
+    html body select:disabled {
+      color:#94a3b8 !important; background-color:#f8fafc !important; cursor:not-allowed !important;
+    }
+    html body select::selection { background:transparent !important; color:inherit !important; }
+    html body select option, html body select option:checked {
+      background-color:#ffffff; color:#0f172a;
+    }
+    html[data-theme="dark"] body select, html[data-theme="dark"] body select:hover,
+    html[data-theme="dark"] body select:focus, html[data-theme="dark"] body select:active,
+    html[data-theme="dark"] body select:focus-visible,
+    html[data-theme="dark"] body .thumb-grid .thumb-item select,
+    html[data-theme="dark"] body .thumb-grid .thumb-item select:focus,
+    html[data-theme="dark"] body .thumb-grid .thumb-item select:active {
+      color:#fafafa !important; background-color:#27272a !important;
+      background-image:linear-gradient(45deg,transparent 50%,#d4d4d8 50%),linear-gradient(135deg,#d4d4d8 50%,transparent 50%) !important;
+      border-color:#3f3f46 !important; outline:none !important;
+      box-shadow:none !important; color-scheme:dark;
+    }
+    html[data-theme="dark"] body select:disabled {
+      color:#71717a !important; background-color:#18181b !important;
+    }
+    html[data-theme="dark"] body select option,
+    html[data-theme="dark"] body select option:checked {
+      background-color:#27272a; color:#fafafa;
+    }
+    html body button.field-copy-btn:not(.is-copied),
+    html[data-theme="dark"] body button.field-copy-btn:not(.is-copied) {
+      color:#334155 !important; border:1px solid #cbd5e1 !important;
+      background:linear-gradient(180deg,#ffffff,#f1f5f9) !important;
+      text-shadow:none !important;
+      box-shadow:inset 0 1px 0 #ffffff,0 1px 2px rgba(15,23,42,.06) !important;
+    }
+    html body button.field-copy-btn.ic-copy::before { filter:none !important; }
+
+    /* Camera mobile final (v4.9.211): phone-width only. Dialog fits
+       the screen, hint wraps inside the stage (never cut right),
+       controls wrap at readable size, professional muted colours.
+       Cancel stays before Capture (DOM order unchanged). */
+    @media (max-width: 640px) {
+      html body #cameraModal {
+        padding:8px !important; box-sizing:border-box !important;
+        align-items:center !important; justify-content:center !important;
+        background:rgba(15,23,42,.82) !important;
+      }
+      html body #cameraModal .dialog-card {
+        width:calc(100vw - 16px) !important; max-width:calc(100vw - 16px) !important;
+        max-height:calc(100vh - 16px) !important;
+        max-height:calc(100dvh - 16px) !important;
+        overflow-y:auto !important; border-radius:14px !important;
+        background:linear-gradient(180deg,#f8fafc,#e2e8f0) !important;
+        border:1px solid #94a3b8 !important;
+      }
+      html[data-theme="dark"] body #cameraModal .dialog-card {
+        background:linear-gradient(180deg,#1e293b,#0f172a) !important;
+        border-color:#475569 !important;
+      }
+      html body #cameraModal .dialog-head {
+        padding:10px 12px !important; margin:0 !important;
+        background:linear-gradient(180deg,#1e293b,#0f172a) !important;
+      }
+      html body #cameraModal .camera-stage {
+        margin:10px 10px 0 !important; width:calc(100% - 20px) !important;
+        box-sizing:border-box !important; border:2px solid #334155 !important;
+        border-radius:12px !important;
+      }
+      html body #cameraModal #cameraHint {
+        left:8px !important; right:8px !important; bottom:8px !important;
+        transform:none !important; max-width:calc(100% - 16px) !important;
+        white-space:normal !important; text-align:center !important;
+        line-height:1.35 !important; font-size:12.5px !important;
+        padding:6px 10px !important; border-radius:12px !important;
+        box-sizing:border-box !important;
+        background:rgba(15,23,42,.92) !important; color:#f8fafc !important;
+        border:1px solid rgba(148,163,184,.5) !important;
+      }
+      html body #cameraModal #cameraHint.found {
+        background:rgba(22,101,52,.94) !important; color:#f0fdf4 !important;
+      }
+      html body #cameraModal #cameraHint.warn {
+        background:rgba(180,83,9,.96) !important; color:#fffbeb !important;
+      }
+      html body #cameraModal #cameraZoomRow,
+      html body #cameraModal #cameraZoomChips {
+        margin:8px 10px 0 !important; padding:8px !important;
+        flex-wrap:wrap !important; gap:8px !important;
+        box-sizing:border-box !important; border-radius:12px !important;
+        background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(226,232,240,.8)) !important;
+        border:1px solid #b6c2d2 !important;
+      }
+      html[data-theme="dark"] body #cameraModal #cameraZoomRow,
+      html[data-theme="dark"] body #cameraModal #cameraZoomChips,
+      html[data-theme="dark"] body #cameraModal .dialog-actions {
+        background:linear-gradient(180deg,#334155,#1e293b) !important;
+        border-color:#475569 !important;
+      }
+      html body #cameraModal #cameraZoomRange {
+        flex:1 1 140px !important; min-width:0 !important;
+      }
+      html body #cameraModal .dialog-actions {
+        margin:10px !important; padding:8px !important;
+        flex-wrap:wrap !important; gap:8px !important;
+        box-sizing:border-box !important; border-radius:12px !important;
+        background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(226,232,240,.8)) !important;
+        border:1px solid #b6c2d2 !important;
+      }
+      html body #cameraModal .dialog-actions button.btn,
+      html body #cameraModal #cameraZoomRow button.btn,
+      html body #cameraModal #cameraZoomChips button.camera-zoom-chip {
+        flex:1 1 auto !important; min-height:44px !important;
+        padding:10px 12px !important; font-size:13px !important;
+        line-height:1.2 !important; white-space:normal !important;
+        background:linear-gradient(180deg,#f1f5f9,#dbe3ec) !important;
+        color:#1e293b !important; border:1px solid #b6c2d2 !important;
+        text-shadow:none !important;
+      }
+      html[data-theme="dark"] body #cameraModal .dialog-actions button.btn,
+      html[data-theme="dark"] body #cameraModal #cameraZoomRow button.btn,
+      html[data-theme="dark"] body #cameraModal #cameraZoomChips button.camera-zoom-chip {
+        background:linear-gradient(180deg,#475569,#334155) !important;
+        color:#f8fafc !important; border-color:#64748b !important;
+      }
+      html body #cameraModal .dialog-actions button#cancelCameraBtn {
+        flex:1 1 42% !important;
+        background:linear-gradient(180deg,#dc2626,#991b1b) !important;
+        color:#fff !important; border-color:#7f1d1d !important;
+      }
+      html body #cameraModal .dialog-actions button#capturePhotoBtn {
+        flex:1 1 42% !important;
+        background:linear-gradient(180deg,#16a34a,#166534) !important;
+        color:#fff !important; border-color:#14532d !important;
+      }
+      html body #cameraModal .dialog-actions button#perspectiveToggleCamBtn[data-state="on"],
+      html body #cameraModal #cameraZoomChips button.camera-zoom-chip.active {
+        background:linear-gradient(180deg,#2563eb,#1d4ed8) !important;
+        color:#fff !important; border-color:#1e40af !important;
+      }
+      html body #cameraModal #zoomLabel {
+        background:#1e293b !important; color:#f8fafc !important;
+        border:1px solid #64748b !important;
+      }
+      html body #cameraModal input[type="range"]::-webkit-slider-runnable-track {
+        background:linear-gradient(90deg,#64748b,#2563eb) !important;
+      }
+      html body #cameraModal input[type="range"]::-moz-range-track {
+        background:linear-gradient(90deg,#64748b,#2563eb) !important;
+      }
+    }
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
@@ -2385,7 +2554,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.206';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.211';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

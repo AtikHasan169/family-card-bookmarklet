@@ -22,7 +22,19 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.206-live';
+const CURRENT_VERSION_TAG = 'v4.9.211-live';
+
+// Dropdowns never stay focused/blue after a pick (v4.9.211):
+// Android Chrome paints a focused select solid blue, so every
+// select blurs on change (MFS already did; now all of them do).
+try {
+  if (typeof document !== 'undefined' && document && document.addEventListener) {
+    document.addEventListener('change', (e) => {
+      const t = e && e.target;
+      if (t && t.tagName === 'SELECT' && typeof t.blur === 'function') t.blur();
+    });
+  }
+} catch (_) {}
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
