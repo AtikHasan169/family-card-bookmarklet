@@ -10,7 +10,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v19';
+    var HELPER_VERSION = 'helper-v20';
     var lastPageJson = '';
 
     function detectPage(pathname) {

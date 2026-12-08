@@ -2385,15 +2385,37 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.206';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.207';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
     })();
   </script>
   <script>
-    // Dark mode toggle (saved for next time).
+    // Dark mode toggle (saved for next time). The floating trigger
+    // on the host page follows the panel theme (FC_PANEL_THEME).
     (function () {
+      function notifyTriggerTheme() {
+        try {
+          if (!window.parent || window.parent === window) return;
+          var theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+          var target = '';
+          var q = new URLSearchParams(window.location.search).get('parent') || '';
+          var candidates = [q];
+          try { if (document.referrer) candidates.push(new URL(document.referrer).origin); } catch (e) {}
+          for (var i = 0; i < candidates.length && !target; i++) {
+            try {
+              var u = new URL(candidates[i]);
+              if ((u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd')))
+                || ((u.protocol === 'http:' || u.protocol === 'https:')
+                  && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'))) target = u.origin;
+            } catch (e) {}
+          }
+          if (!target && window.location.protocol === 'file:') target = '*';
+          if (target) window.parent.postMessage({ action: 'FC_PANEL_THEME', theme: theme }, target);
+        } catch (e) {}
+      }
+      notifyTriggerTheme();
       var btn = document.getElementById('themeToggleBtn');
       if (!btn) return;
       btn.setAttribute('aria-pressed', document.documentElement.getAttribute('data-theme') === 'dark' ? 'true' : 'false');
@@ -2403,6 +2425,7 @@
         else document.documentElement.setAttribute('data-theme', 'dark');
         btn.setAttribute('aria-pressed', isDark ? 'false' : 'true');
         try { localStorage.setItem('fc_pro_theme', isDark ? 'light' : 'dark'); } catch (e) {}
+        notifyTriggerTheme();
       });
     })();
   </script>

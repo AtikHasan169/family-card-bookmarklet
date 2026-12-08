@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.206';
+  const FC_PANEL_VERSION = '4.9.207';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -63,18 +63,22 @@
     #fc-floating-root {
       position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; font-family: Inter, system-ui, sans-serif;
     }
+    /* Floating trigger (v4.9.207): professional rich navy/black
+       glass, one blue accent, no rainbow. Position, compact size
+       and function preserved; panel theme syncs via FC_PANEL_THEME,
+       OS colour scheme is the pre-panel fallback. */
     @keyframes fc-rise-in {
-      from { opacity: 0; transform: translateY(14px) scale(0.94); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
+      from { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.96); }
+      to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
     @keyframes fc-ping {
-      0% { opacity: 0.7; transform: scale(1); }
-      80%, 100% { opacity: 0; transform: scale(1.35); }
+      0% { opacity: 0.55; transform: scale(1); }
+      80%, 100% { opacity: 0; transform: scale(1.28); }
     }
     @keyframes fc-trigger-jelly {
-      0% { transform: scale(0.94, 0.9); }
-      45% { transform: scale(1.035, 1.055); }
-      72% { transform: scale(0.99, 0.98); }
+      0% { transform: scale(0.96, 0.94); }
+      45% { transform: scale(1.02, 1.025); }
+      72% { transform: scale(0.995, 0.99); }
       100% { transform: scale(1, 1); }
     }
     #fc-trigger-btn {
@@ -84,44 +88,67 @@
       pointer-events: auto; isolation: isolate;
       display: flex; align-items: center; gap: 8px; padding: 10px 16px;
       background:
-        radial-gradient(90px 38px at 18% 0%, rgba(255,255,255,0.62), rgba(255,255,255,0) 72%),
-        radial-gradient(110px 52px at 92% 110%, rgba(16,185,129,0.58), rgba(16,185,129,0) 72%),
-        linear-gradient(135deg, rgba(59,130,246,0.78), rgba(79,70,229,0.72));
-      -webkit-backdrop-filter: blur(16px) saturate(175%);
-      backdrop-filter: blur(16px) saturate(175%);
-      color: #ffffff; text-shadow: 0 1px 8px rgba(30,64,175,0.35);
-      border: 1px solid rgba(255,255,255,0.72);
-      border-radius: 999px; font-family: inherit; font-size: 13px; font-weight: 650; letter-spacing: 0.01em; cursor: pointer;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.78), inset 0 -1px 0 rgba(30,64,175,0.38), inset 1px 0 0 rgba(255,255,255,0.28), 0 14px 32px -8px rgba(37,99,235,0.62), 0 5px 14px rgba(15,23,42,0.26);
-      transition: transform 0.3s cubic-bezier(0.2, 1.6, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
-      animation: fc-rise-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.1s backwards;
+        radial-gradient(90px 38px at 16% 0%, rgba(147,197,253,0.34), rgba(147,197,253,0) 72%),
+        linear-gradient(145deg, rgba(30,41,59,0.92), rgba(15,23,42,0.90) 55%, rgba(2,6,23,0.92));
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      backdrop-filter: blur(16px) saturate(150%);
+      color: #f8fafc; text-shadow: 0 1px 6px rgba(2,6,23,0.55);
+      border: 1px solid rgba(255,255,255,0.34);
+      border-radius: 999px; font-family: inherit; font-size: 13px; font-weight: 650; letter-spacing: 0.01em; line-height: 1; cursor: pointer;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.42), inset 0 -1px 0 rgba(2,6,23,0.55), inset 1px 0 0 rgba(255,255,255,0.14), 0 16px 34px -10px rgba(2,6,23,0.72), 0 5px 14px rgba(15,23,42,0.30);
+      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease, border-color 0.18s ease;
+      animation: fc-rise-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.08s backwards;
+      touch-action: manipulation; user-select: none; -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent; will-change: transform;
       --shine-x: 28%; --shine-y: 0%;
+    }
+    #fc-trigger-btn.fc-theme-dark {
+      background:
+        radial-gradient(90px 38px at 16% 0%, rgba(96,165,250,0.30), rgba(96,165,250,0) 72%),
+        linear-gradient(145deg, rgba(39,39,42,0.94), rgba(24,24,27,0.93) 55%, rgba(9,9,11,0.95));
+      border-color: rgba(255,255,255,0.24);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.30), inset 0 -1px 0 rgba(0,0,0,0.65), inset 1px 0 0 rgba(255,255,255,0.10), 0 16px 34px -10px rgba(0,0,0,0.82), 0 5px 14px rgba(0,0,0,0.42);
+    }
+    @media (prefers-color-scheme: dark) {
+      #fc-trigger-btn:not(.fc-theme-light) {
+        background:
+          radial-gradient(90px 38px at 16% 0%, rgba(96,165,250,0.30), rgba(96,165,250,0) 72%),
+          linear-gradient(145deg, rgba(39,39,42,0.94), rgba(24,24,27,0.93) 55%, rgba(9,9,11,0.95));
+        border-color: rgba(255,255,255,0.24);
+        box-shadow: inset 0 1px 0 rgba(255,255,255,0.30), inset 0 -1px 0 rgba(0,0,0,0.65), inset 1px 0 0 rgba(255,255,255,0.10), 0 16px 34px -10px rgba(0,0,0,0.82), 0 5px 14px rgba(0,0,0,0.42);
+      }
     }
     #fc-trigger-btn::before {
       content: ""; position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none;
-      background: radial-gradient(72px 34px at var(--shine-x) var(--shine-y), rgba(255,255,255,0.72), rgba(255,255,255,0) 70%);
-      opacity: 0.82;
+      background: radial-gradient(72px 34px at var(--shine-x) var(--shine-y), rgba(255,255,255,0.30), rgba(255,255,255,0) 70%);
+      opacity: 0.65;
     }
     #fc-trigger-btn::after {
       content: ""; position: absolute; inset: -3px; border-radius: 999px; opacity: 0;
-      border: 2px solid rgba(99,102,241,0.55); pointer-events: none;
-      animation: fc-ping 1.5s ease-out 0.7s 2;
+      border: 1.5px solid rgba(96,165,250,0.48); pointer-events: none;
+      animation: fc-ping 1.4s ease-out 0.65s 1;
     }
-    #fc-trigger-btn:hover { transform: translateY(-2px) scale(1.035); box-shadow: inset 0 1px 0 rgba(255,255,255,0.88), inset 0 -1px 0 rgba(30,64,175,0.4), 0 18px 36px -8px rgba(37,99,235,0.68), 0 7px 16px rgba(15,23,42,0.28); filter: brightness(1.06) saturate(1.08); }
-    #fc-trigger-btn:active { transform: scale(0.94, 0.9); }
-    #fc-trigger-btn.fc-jelly { animation: fc-trigger-jelly 0.38s cubic-bezier(0.2, 1.6, 0.3, 1); }
-    #fc-trigger-btn.active { transform: scale(0.96); box-shadow: inset 0 1px 0 rgba(255,255,255,0.72), inset 0 -1px 0 rgba(6,95,70,0.38), 0 10px 24px -8px rgba(5,150,105,0.55); }
-    #fc-trigger-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; box-shadow: 0 0 0 4px rgba(59,130,246,0.28), inset 0 1px 0 rgba(255,255,255,0.82), 0 14px 32px -8px rgba(37,99,235,0.62); }
-    #fc-trigger-btn svg, #fc-trigger-btn > span:not(.fc-dot) { position: relative; z-index: 1; }
-    #fc-trigger-btn svg { flex: none; filter: drop-shadow(0 1px 5px rgba(255,255,255,0.45)); }
+    @media (hover: hover) {
+      #fc-trigger-btn:hover { transform: translateY(-1.5px) scale(1.02); border-color: rgba(147,197,253,0.55); filter: brightness(1.07); }
+    }
+    #fc-trigger-btn:active { transform: scale(0.96, 0.94); transition-duration: 0.1s; }
+    #fc-trigger-btn.fc-jelly { animation: fc-trigger-jelly 0.34s cubic-bezier(0.16, 1, 0.3, 1); }
+    #fc-trigger-btn.active { border-color: rgba(96,165,250,0.62); filter: brightness(1.08); }
+    #fc-trigger-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; box-shadow: 0 0 0 4px rgba(59,130,246,0.30), inset 0 1px 0 rgba(255,255,255,0.42), 0 16px 34px -10px rgba(2,6,23,0.72); }
+    #fc-trigger-btn svg, #fc-trigger-btn > span:not(.fc-dot) { position: relative; z-index: 1; pointer-events: none; }
+    #fc-trigger-btn svg { flex: none; color: #bfdbfe; filter: drop-shadow(0 1px 4px rgba(59,130,246,0.45)); }
+    #fc-trigger-btn .fc-label { white-space: nowrap; }
     @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-      #fc-trigger-btn { background: linear-gradient(135deg, rgba(37,99,235,0.96), rgba(79,70,229,0.94)); }
+      #fc-trigger-btn { background: linear-gradient(145deg, #1e293b, #0f172a 55%, #020617); }
+      #fc-trigger-btn.fc-theme-dark { background: linear-gradient(145deg, #27272a, #18181b 55%, #09090b); }
     }
     #fc-trigger-btn .fc-dot {
-      position: absolute; top: -1px; right: -1px; z-index: 1; width: 11px; height: 11px;
-      border-radius: 50%; background: #22c55e; border: 2px solid #ffffff;
-      box-shadow: 0 0 0 2px rgba(34,197,94,0.25);
+      position: absolute; top: -1px; right: -1px; z-index: 1; width: 10px; height: 10px;
+      border-radius: 50%; background: #22c55e; border: 2px solid #0f172a;
+      box-shadow: 0 0 0 2px rgba(34,197,94,0.22), 0 1px 4px rgba(2,6,23,0.45);
+      pointer-events: none;
     }
+    #fc-trigger-btn.fc-theme-dark .fc-dot { border-color: #18181b; }
     @media (max-width: 768px) {
       #fc-trigger-btn { padding: 12px 18px; font-size: 14px; }
     }
@@ -129,6 +156,9 @@
       #fc-trigger-btn, #fc-trigger-btn::after, #fc-trigger-btn.fc-jelly { animation: none; transition: none; }
       #fc-trigger-btn:hover, #fc-trigger-btn:active, #fc-trigger-btn.active { transform: none; }
       #fc-drawer-iframe { transition: none; }
+    }
+
+    #fc-drawer-iframe { transition: none; }
     }
 
     #fc-drawer-iframe {
@@ -183,7 +213,7 @@
   trigger.type = 'button';
   trigger.setAttribute('aria-label', 'Open Family Card AI panel');
   trigger.setAttribute('aria-expanded', 'false');
-  trigger.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2 5.8 5.8 2-5.8 2-2 5.8-2-5.8-5.8-2 5.8-2z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" opacity="0.65"/></svg><span>Family Card AI</span><span class="fc-dot" aria-hidden="true"></span>';
+  trigger.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2 5.8 5.8 2-5.8 2-2 5.8-2-5.8-5.8-2 5.8-2z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" opacity="0.65"/></svg><span class="fc-label">Family Card AI</span><span class="fc-dot" aria-hidden="true"></span>';
 
   const iframe = document.createElement('iframe');
   iframe.id = 'fc-drawer-iframe';
@@ -596,6 +626,10 @@
 
     const data = event.data;
     if (data.action === 'FC_CLOSE_SHEET') closeSheet();
+    if (data.action === 'FC_PANEL_THEME') {
+      trigger.classList.toggle('fc-theme-dark', data.theme === 'dark');
+      trigger.classList.toggle('fc-theme-light', data.theme !== 'dark');
+    }
     if (data.action === 'FC_REQUEST_BHATA_PAGE_INFO') pushBhataPageInfo(true);
     if (data.action === 'FC_PRO_PANEL_WIDE') iframe.classList.toggle('fc-wide', !!data.wide);
     if (data.action === 'FC_CHECK_STATUS' || data.action === 'FC_GET_API_KEY') {
