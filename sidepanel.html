@@ -405,6 +405,16 @@
     .navbar { flex-wrap: wrap; row-gap: 8px; }
     .nav-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 
+    /* Helper entry: one small coloured pill beside the Family Card Pro
+       title, in the panel blue. Hidden until helper.js reports in
+       (missing helper = panel unchanged). */
+    .brand-text { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .brand-text h1 { white-space: nowrap; }
+    .helper-open-btn { display: none; align-items: center; height: 24px; padding: 0 10px; border: 1px solid #2563eb; border-radius: 999px; background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%); color: #fff; font: inherit; font-size: 10.5px; font-weight: 700; line-height: 1; cursor: pointer; white-space: nowrap; box-shadow: 0 4px 10px -4px rgba(37, 99, 235, 0.65); transition: filter var(--transition), box-shadow var(--transition); }
+    .helper-open-btn.helper-ready { display: inline-flex; }
+    .helper-open-btn:hover { filter: brightness(1.07); }
+    .helper-open-btn:active { filter: brightness(0.96); }
+
     /* Camera dialog: a centred popup card like the website's camera dialog,
        not a full-screen takeover. */
     .modal.dialog-modal { align-items: center; justify-content: center; }
@@ -445,10 +455,10 @@
       <div class="brand-logo">FC</div>
       <div class="brand-text">
         <h1>Family Card Pro</h1>
+        <button type="button" class="helper-open-btn" id="helperOpenBtn" title="Open Helper in this panel">Helper</button>
       </div>
     </div>
     <div class="nav-right">
-      <button type="button" class="btn btn-xs" id="helperOpenBtn" title="Open Helper in this panel" style="display:none; font-size:10.5px; padding:3px 8px; background:#eff6ff; color:#2563eb; border-color:#bfdbfe;">Helper</button>
       <button type="button" class="btn btn-xs btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates" style="font-size:10.5px; padding:3px 8px; background:#eef2ff; color:#4f46e5; border-color:#c7d2fe;">Update</button>
       <button type="button" class="btn btn-xs" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing" style="font-size:10.5px; padding:3px 8px;">Banglish: On</button>
       <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first" style="font-size:10.5px; padding:3px 8px;">NID/BRN যাচাই: Off</button>
@@ -742,7 +752,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.189';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.192';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.189-live';
+const CURRENT_VERSION_TAG = 'v4.9.192-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -3107,7 +3107,7 @@ function handleIncomingMessages(e) {
     const btn = $('helperTestPdfBtn');
     if (btn) btn.style.display = kind === 'form' ? '' : 'none';
     const helperBtn = $('helperOpenBtn');
-    if (helperBtn) helperBtn.style.display = '';
+    if (helperBtn) helperBtn.classList.add('helper-ready');
     return;
   }
   if (e.data.action === 'FC_HELPER_TEST_PDF_RESPONSE') {
