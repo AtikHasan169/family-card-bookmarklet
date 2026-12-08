@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.204-live';
+const CURRENT_VERSION_TAG = 'v4.9.206-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -3420,15 +3420,6 @@ function initApp() {
     if (detail && detail.success && detail.audit) setStatus('Current family check score ' + detail.audit.score + ' — family unchanged.', 'ok');
     else setStatus((detail && detail.message) || 'Current check failed — family unchanged.', 'err');
   };
-  const helperTestPdfBtn = $('helperTestPdfBtn');
-  if (helperTestPdfBtn) helperTestPdfBtn.addEventListener('click', () => {
-    helperTestPdfBtn.disabled = true;
-    setStatus('Test PDF: saving current draft, then checking PDF...', 'loading');
-    if (!postToParent({ action: 'FC_HELPER_TEST_PDF' })) {
-      helperTestPdfBtn.disabled = false;
-      setStatus('Test PDF helper not available on this page.', 'err');
-    }
-  });
 
   // New Form (v4.9.48): a blank form to type every name by hand —
   // replaces the Pull All button (the user asked for New Form, not a
@@ -3573,8 +3564,6 @@ function handleIncomingMessages(e) {
     const pill = $('connStatus');
     if (pill) pill.classList.add('online');
     if ($('connText')) $('connText').textContent = helperPageLabel;
-    const btn = $('helperTestPdfBtn');
-    if (btn) btn.style.display = kind === 'form' ? '' : 'none';
     const helperSwitchEl = $('helperSwitch');
     if (helperSwitchEl) {
       helperSwitchEl.classList.add('helper-ready');
@@ -3586,13 +3575,6 @@ function handleIncomingMessages(e) {
   }
   if (e.data.action === 'FC_HELPER_SWITCH_STATE') {
     if (typeof setHelperSwitch === 'function') setHelperSwitch(e.data.mode === 'helper' ? 'helper' : 'ai');
-    return;
-  }
-  if (e.data.action === 'FC_HELPER_TEST_PDF_RESPONSE') {
-    const btn = $('helperTestPdfBtn');
-    if (btn) btn.disabled = false;
-    const d = e.data.detail || {};
-    setStatus(d.message || 'Test PDF finished.', d.success ? 'ok' : 'err');
     return;
   }
   if (e.data.action === 'FC_HELPER_CHECK_CURRENT_RESPONSE') {

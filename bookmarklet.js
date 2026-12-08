@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.204';
+  const FC_PANEL_VERSION = '4.9.206';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -625,9 +625,6 @@
     if (data.action === 'FC_HELPER_OPEN') {
       window.dispatchEvent(new CustomEvent('FC_HELPER_OPEN_REQUEST', { detail: { theme: data.theme } }));
     }
-    if (data.action === 'FC_HELPER_TEST_PDF') {
-      window.dispatchEvent(new CustomEvent('FC_HELPER_TEST_PDF_REQUEST'));
-    }
     if (data.action === 'FC_HELPER_CHECK_CURRENT') {
       window.dispatchEvent(new CustomEvent('FC_HELPER_CHECK_CURRENT_REQUEST', { detail: data.detail || {} }));
     }
@@ -696,9 +693,6 @@
     }
   });
 
-  window.addEventListener('FC_HELPER_TEST_PDF_RESULT', (event) => {
-    sendToPanel({ action: 'FC_HELPER_TEST_PDF_RESPONSE', detail: event.detail });
-  });
 
   window.addEventListener('FC_HELPER_CHECK_CURRENT_RESULT', (event) => {
     sendToPanel({ action: 'FC_HELPER_CHECK_CURRENT_RESPONSE', detail: event.detail });

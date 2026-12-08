@@ -1,9 +1,8 @@
 /* Family Card Pro — Helper (all phases), isolated optional file.
- * List helper, audit, bulk/search, print/export, desktop layout, and current-draft Test PDF. Loaded by a tiny
+ * List helper, audit, bulk/search, print/export, and desktop layout. Loaded by a tiny
  * fail-soft hook in bookmarklet.js: if this file is missing or
- * fails, the main bookmarklet/panel work normally and the Test
- * PDF button simply never appears. Delete this file (and the
- * loader hook) to remove the helper completely.
+ * fails, the main bookmarklet/panel work normally. Delete this
+ * file (and the loader hook) to remove the helper completely.
  * Independent implementation; no third-party helper code copied. */
 (function () {
   'use strict';
@@ -11,8 +10,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v17';
-    var busy = false;
+    var HELPER_VERSION = 'helper-v19';
     var lastPageJson = '';
 
     function detectPage(pathname) {
@@ -164,55 +162,6 @@
       }, 1000);
     }
 
-    async function testCurrentDraftPdf() {
-      if (busy) return { success: false, message: 'Test PDF is already running — please wait.' };
-      busy = true;
-      try {
-        var vm = findFormVm();
-        if (!vm) return { success: false, message: 'Current draft form not found on this page.' };
-        if (vm.pdfLoading) return { success: false, message: 'PDF is already loading — please wait.' };
-        // Mirror the site's View PDF: save the whole current draft
-        // first, so the PDF tests on-screen data, never a stale copy.
-        var saved = await vm.saveDraftModule('all', { silent: true, showSuccessToast: false });
-        if (!saved || !saved.success) {
-          var saveMsg = (saved && saved.data && saved.data.message)
-            || (saved && saved.error && errorMessage(saved.error, ''))
-            || 'Could not save draft before generating PDF.';
-          return { success: false, message: 'Save failed: ' + saveMsg };
-        }
-        var draftId = '';
-        try { draftId = vm.getActiveDraftId ? vm.getActiveDraftId() : ''; } catch (e) {}
-        if (!draftId) draftId = vm.editingDraftId || currentPage().draftId || '';
-        draftId = String(draftId || '').trim();
-        if (!/^[A-Za-z0-9_-]+$/.test(draftId)) {
-          return { success: false, message: 'Draft application not found after save.' };
-        }
-        var res = await vm.$axios.get(
-          apiUrl(vm, 'family-card/applications/draft/' + encodeURIComponent(draftId) + '/pdf'),
-          { params: { lang: 'bn' }, responseType: 'blob', timeout: 120000 }
-        );
-        var blob = toPdfBlob(res && res.data);
-        if (!(await validatePdfBlob(blob))) {
-          return { success: false, draftId: draftId, message: 'PDF check failed: server did not return a PDF.' };
-        }
-        downloadBlob(blob, 'family-card-draft-' + draftId + '.pdf');
-        return { success: true, draftId: draftId, message: 'PDF OK — draft ' + draftId + ' saved and PDF downloaded.' };
-      } catch (err) {
-        return { success: false, message: 'Test PDF failed: ' + errorMessage(err, 'unknown error') };
-      } finally {
-        busy = false;
-      }
-    }
-
-    window.addEventListener('FC_HELPER_TEST_PDF_REQUEST', function () {
-      testCurrentDraftPdf().then(function (result) {
-        window.dispatchEvent(new CustomEvent('FC_HELPER_TEST_PDF_RESULT', { detail: result }));
-      }).catch(function (err) {
-        window.dispatchEvent(new CustomEvent('FC_HELPER_TEST_PDF_RESULT', {
-          detail: { success: false, message: 'Test PDF failed: ' + errorMessage(err, 'unknown error') }
-        }));
-      });
-    });
 
 
     /* ===== Helper phases 2-5 (isolated in this file) ===== */
@@ -2511,7 +2460,6 @@
       detectPage: detectPage,
       currentPage: currentPage,
       findFormVm: findFormVm,
-      testCurrentDraftPdf: testCurrentDraftPdf,
       validatePdfBlob: validatePdfBlob,
       listEndpoint: listEndpoint,
       normalizeListResponse: normalizeListResponse,
