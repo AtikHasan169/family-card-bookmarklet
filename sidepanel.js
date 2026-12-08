@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.198-live';
+const CURRENT_VERSION_TAG = 'v4.9.199-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -9091,13 +9091,13 @@ function renderPulledImages() {
   const card = $('pulledCard');
   const badge = $('pulledCount');
   if (!card) return;
-  // (v4.9.198) Form Photos always shows, even on a blank form with
-  // no upload/capture yet — Camera/Upload must stay reachable. It
-  // defaults expanded/open; the user can minimize it manually with
-  // the control (or header tap). Photo presence never forces it
-  // open, minimized, or hidden.
+  // (v4.9.199) Form Photos appears at the same time/condition as
+  // the member and household cards: people visible AND household
+  // gate open. It defaults expanded/open; the user can minimize it
+  // manually with the control (or header tap).
   const list = (state.pulledImages || []).filter((im) => im && ['image', 'signature', 'house_image'].includes(im.slot));
-  card.style.display = '';
+  const data = state.lastExtracted;
+  card.style.display = (peopleCardsVisible(data) && formCardsGateOpen(data)) ? '' : 'none';
   const collapsed = state.pulledCardExpanded === false;
   if (collapsed) card.classList.add('collapsed'); else card.classList.remove('collapsed');
   const chev = $('pulledChevron');
