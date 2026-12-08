@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v13';
+    var HELPER_VERSION = 'helper-v14';
     var busy = false;
     var lastPageJson = '';
 
@@ -515,9 +515,9 @@
     }
 
     function severityLabel(sev) {
-      return { high: 'গুরুতর', medium: 'মাঝারি', low: 'সাধারণ' }[String(sev || '')] || String(sev || '');
+      return { high: 'High', medium: 'Medium', low: 'Low' }[String(sev || '')] || String(sev || '');
     }
-    // Previous JSON label-as-value validity (v4.9.200): old/short/full
+    // Previous JSON label-as-value validity (v4.9.201): old/short/full
     // labels audit to the same ids as numeric exports.
     var AUDIT_RELATION_IDS = { Father: 157, Mother: 158, Husband: 159, Son: 160, Daughter: 161,
       Grandfather: 173, Grandmother: 174, Brother: 175, Sister: 176, 'Father-in-law': 177,
@@ -533,7 +533,7 @@
       'নাতি': 'Grandson', 'নাতনি': 'Granddaughter', 'নাতিন': 'Granddaughter', 'স্ত্রী': 'Wife',
       'অন্যান্য': 'Other Relative', 'অন্যান্য আত্মীয়': 'Other Relative',
       'বেতনভুক্ত গৃহকর্মী': 'Paid Domestic Worker', 'অনাত্মীয়': 'Non-Relative',
-      'শ্যালক': 'Brother/Sister-in-law', 'শ্যালিকা': 'Brother/Sister-in-law', 'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law' };
+      'নিজ': 'Self', 'নজি': 'Self', 'শ্যালক': 'Brother/Sister-in-law', 'শ্যালিকা': 'Brother/Sister-in-law', 'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law' };
     var AUDIT_OPTION_LABELS = {
       education: [[88,'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি / Illiterate','নিরক্ষর',"Didn't study","নিরক্ষর / Didn't study"],[188,'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক / Pre-Primary','প্রাক-প্রাথমিক'],[189,'১ম শ্রেণির শিক্ষার্থী / Class 1'],[190,'১ম–৪র্থ শ্রেণি পাশ / Class 1-4'],[191,'৫ম/পিইসি/ইবতেদায়ী / Class 5/PSC/Ebtedayi','৫ম'],[192,'৬ষ্ঠ–৭ম / Class 6-7'],[89,'অষ্টম শ্রেণি / জেএসসি / জেডিসি / JSC','অষ্টম'],[193,'৯ম / Class 9'],[90,'এসএসসি / দাখিল / ও-লেভেল / SSC','এসএসসি / SSC'],[91,'এইচএসসি / আলিম / এ-লেভেল / HSC','এইচএসসি / HSC'],[92,'স্নাতক (সম্মান) / Graduate','স্নাতক / Graduate'],[93,'স্নাতকোত্তর / কামিল / Post Graduate','স্নাতকোত্তর / Post Graduate']],
       livelihood: [[210,'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture','কৃষিকাজ'],[211,'ব্যবসা / Business'],[212,'বেসরকারি চাকরি / Private Job'],[213,'সরকারি চাকরি / Govt Job'],[214,'কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer','দিনমজুর / Day Laborer'],[215,'গার্মেন্টস কর্মী / Garment Worker'],[216,'রিকশা/ভ্যানচালক / Rickshaw/Van Driver'],[217,'পরিবহন শ্রমিক / Transport Worker'],[218,'হোটেল/রেস্টুরেন্ট কর্মী / Hotel/Restaurant Worker'],[219,'গৃহকর্মী / Domestic Worker'],[220,'ছাত্র/ছাত্রী / Student'],[221,'শিক্ষানবিশ / Apprentice'],[222,'বেকার / Unemployed'],[223,'অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner','অবসরপ্রাপ্ত / Retired'],[224,'বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick'],[225,'গৃহিণী / Homemaker'],[275,'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)','প্রযোজ্য নয় / Not Applicable','প্রযোজ্য নয় / Not Applicable'],[226,'অন্যান্য / Others']],
@@ -1155,7 +1155,7 @@
       };
     }
     function pdfFieldPresence(text) {
-      var compactDigits = String(text || '');
+      var compactDigits = repairPdfBangla(String(text || ''));
       for (var i = 0; i < 4; i++) compactDigits = compactDigits.replace(/(\d)\s+(?=\d)/g, '$1');
       var ids = [], mobiles = [], dobs = [], m;
       var idRe = /(?:^|\D)(\d{17}|\d{10})(?!\d)/g;
@@ -1167,25 +1167,32 @@
         var iso = parseDobValue(m[1]);
         if (iso) dobs.push(iso);
       }
-      var memberMatch = String(text || '').match(/(?:family\s*)?members?\s*[:\-]?\s*(\d{1,2})\b/i)
-        || String(text || '').match(/total\s*(?:family\s*)?members?\s*[:\-]?\s*(\d{1,2})\b/i);
+      var banglaDateRe = /(\d{1,2})\s+(জানুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর)\s+(\d{4})/g;
+      while ((m = banglaDateRe.exec(compactDigits))) {
+        var banglaIso = pdfDobValue(m[0]);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(banglaIso)) dobs.push(banglaIso);
+      }
+      var memberMatch = compactDigits.match(/(?:family\s*)?members?\s*[:\-]?\s*(\d{1,2})\b/i)
+        || compactDigits.match(/total\s*(?:family\s*)?members?\s*[:\-]?\s*(\d{1,2})\b/i)
+        || compactDigits.match(/পরিবারের সদস্য সংখ্যা\s*(\d{1,2})\b/)
+        || compactDigits.match(/খানার সদস্য সংখ্যা\s*(\d{1,2})\b/);
       return {
         ids: Array.from(new Set(ids)), mobiles: Array.from(new Set(mobiles)),
         dobs: Array.from(new Set(dobs)), memberCount: memberMatch ? Number(memberMatch[1]) : null,
-        hasApplicationId: /application\s*(?:id|no|number)|tracking\s*(?:id|no|number)/i.test(text),
-        hasEnglishName: /[A-Z][A-Z .'-]{4,}/.test(text)
+        hasApplicationId: /application\s*(?:id|no|number)|tracking\s*(?:id|no|number)|আবেদন আইডি/i.test(compactDigits),
+        hasEnglishName: /[A-Za-z][A-Za-z .'-]{4,}/.test(compactDigits)
       };
     }
     function pdfSections(text, metadata) {
       var hay = (String(text || '') + ' ' + String(metadata && metadata.title || '')).toLowerCase();
       var defs = [
-        ['programme', /programme|program|family card/],
-        ['photos/signature', /photo|signature|applicant image/],
-        ['personal', /personal|applicant|father|mother/],
-        ['permanent/collection address', /permanent|collection|address|village|ward/],
-        ['bank/MFS', /bank|mfs|bkash|nagad|rocket|account/],
-        ['PMT', /\bpmt\b|electricity|latrine|cooking|drinking water|assets/],
-        ['members/cash', /member|cash|allowance|2500/]
+        ['programme', /programme|program|family card|কার্যক্রম|কাযক্রম|পরিবার কার্ড|ফ্যামিলি কার্ড/],
+        ['photos/signature', /photo|signature|applicant image|ছবি|স্বাক্ষর/],
+        ['personal', /personal|applicant|father|mother|ব্যক্তিগত|ব্যিক্তগত|পিতার নাম|মাতার নাম/],
+        ['permanent/collection address', /permanent|collection|address|village|ward|স্থায়ী ঠিকানা|ওয়ার্ড|ওয়াডর্/],
+        ['bank/MFS', /bank|mfs|bkash|nagad|rocket|account|ব্যাংক|বিকাশ|হিসাব/],
+        ['PMT', /\bpmt\b|electricity|latrine|cooking|drinking water|assets|পিএমটি|ল্যাট্রিন|বিদ্যুৎ/],
+        ['members/cash', /member|cash|allowance|2500|পরিবারের সদস্য|সদস্য \d|অথর্ ব্যবহার|অর্থ ব্যবহার/]
       ];
       return defs.filter(function (d) { return d[1].test(hay); }).map(function (d) { return d[0]; });
     }
@@ -1235,6 +1242,335 @@
       if (lastError) throw lastError;
       return best;
     }
+    // Full official-PDF audit (v4.9.201): PDF.js (Apache-2.0,
+    // PDFJS-LICENSE.txt) is loaded lazily as a separate fail-soft
+    // file; if it is missing the legacy text check still runs.
+    var pdfJsLoadPromise = null, pdfJsLoadFailedAt = 0;
+    function pdfJsUrls() {
+      var urls = window.__FC_PDFJS_URLS__ || {};
+      return { lib: urls.lib || 'pdf.min.js', worker: urls.worker || 'pdf.worker.min.js' };
+    }
+    function loadPdfJs() {
+      if (window.pdfjsLib && window.pdfjsLib.getDocument) return Promise.resolve(window.pdfjsLib);
+      if (pdfJsLoadPromise && (!pdfJsLoadFailedAt || Date.now() - pdfJsLoadFailedAt < 30000)) return pdfJsLoadPromise;
+      pdfJsLoadPromise = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        var timer = setTimeout(function () { reject(new Error('PDF.js load timed out.')); }, 6000);
+        script.src = pdfJsUrls().lib;
+        script.async = true;
+        script.onload = function () {
+          clearTimeout(timer);
+          if (window.pdfjsLib && window.pdfjsLib.getDocument) resolve(window.pdfjsLib);
+          else reject(new Error('PDF.js did not load.'));
+        };
+        script.onerror = function () { clearTimeout(timer); reject(new Error('PDF.js file missing.')); };
+        (document.head || document.documentElement).appendChild(script);
+      });
+      pdfJsLoadPromise.catch(function () { pdfJsLoadFailedAt = Date.now(); });
+      return pdfJsLoadPromise;
+    }
+    function repairPdfBangla(value) {
+      var map = {
+        '\ue002': '্য', '\ue11c': 'ো', '\ue11e': 'র্', '\ue09f': 'প্র', '\ue00d': 'ক্ষ',
+        '\ue0fb': 'স্থ', '\ue0bf': 'ম্ব', '\ue102': 'স্ব', '\ue11d': 'বৈ', '\ue090': 'ন্ধ',
+        '\ue094': 'ন্ম', '\ue01d': 'গ্র', '\ue0bb': 'ম্প', '\ue093': 'ন্ন', '\ue063': 'ত্র',
+        '\ue00a': 'ক্র', '\ue0f8': 'স্তু', '\ue05e': 'ত্ত', '\ue02a': 'ঙ্গ', '\ue0c6': 'রু',
+        '\ue082': 'ন্ট্রি', '\ue005': 'ক্ত', '\ue0f9': 'স্ত্র', '\ue004': 'ক্ট', '\ue0e6': 'ষ্ট',
+        '\ue040': 'ঞ্চ', '\ue0f4': 'ষ্ট', '\ue0d8': 'শু', '\ue02f': 'চ্চ', '\ue0df': 'শ্র',
+        '\ue087': 'ন্ত', '\ue081': 'ন্ট', '\ue04f': 'ড্র', '\ue03e': 'জ্ব', '\ue077': 'দ্র',
+        '\ue0e8': 'ষ্ঠ', '\ue089': 'ন্ত্র', '\ue08d': 'ন্দ', '\ue00b': 'ক্ল', '\ue049': 'ট্র',
+        '\ue015': 'গু', '\ue0d7': 'ল্ল', '\ue0a6': 'া', '\ue099': 'প্ত'
+      };
+      var s = String(value == null ? '' : value).normalize('NFC');
+      // Split ো/ে glyphs: marker + consonant + া/ি is one vowel.
+      s = s.replace(/\ue11c([ক-হড়ঢ়য়](?:্য|্র)?)া/g, '$1ো');
+      s = s.replace(/\ue11c([ক-হড়ঢ়য়])ি/g, '$1ে');
+      s = s.replace(/ে([ক-হড়ঢ়য়](?:্[ক-হড়ঢ়য়])*(?:্য|্র)?)া/g, '$1ো');
+      s = s.replace(/\ue11d([ক-হড়ঢ়য়])/g, '$1ৈ');
+      Object.keys(map).forEach(function (k) { s = s.split(k).join(map[k]); });
+      s = s.replace(/[\ue000-\uf8ff]/g, '');
+      // mPDF emits ি/ে/ৈ before the consonant cluster they belong
+      // to; one left-to-right pass restores logical order.
+      s = s.replace(/([িেৈ])([ক-হড়ঢ়য়](?:্[ক-হড়ঢ়য়])*(?:্য|্র)?)/g, '$2$1');
+      return s.replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).replace(/\s+/g, ' ').trim();
+    }
+    function pdfRowsFromItems(items) {
+      var rows = [];
+      (items || []).forEach(function (it) {
+        if (!it || !String(it.str || '').trim()) return;
+        var y = Number(it.y || 0);
+        var row = null;
+        for (var i = 0; i < rows.length; i++) if (Math.abs(rows[i].y - y) <= 2.5) { row = rows[i]; break; }
+        if (!row) { row = { y: y, cells: [] }; rows.push(row); }
+        row.cells.push({ x: Number(it.x || 0), y: y, width: Number(it.width || 0), text: repairPdfBangla(it.str) });
+      });
+      rows.sort(function (a, b) { return b.y - a.y; });
+      rows.forEach(function (r) {
+        r.cells.sort(function (a, b) { return a.x - b.x; });
+        r.text = r.cells.map(function (c) { return c.text; }).join(' ').replace(/\s+/g, ' ').trim();
+      });
+      return rows;
+    }
+    function pdfRowPairs(row) {
+      var cells = (row && row.cells || []).filter(function (c) { return c.text; });
+      function join(list) { return list.map(function (c) { return c.text; }).join(' ').replace(/\s+/g, ' ').trim(); }
+      var leftLabel = cells.filter(function (c) { return c.x < 130; });
+      var leftValue = cells.filter(function (c) { return c.x >= 130 && c.x < 300; });
+      var rightLabel = cells.filter(function (c) { return c.x >= 300 && c.x < 390; });
+      var rightValue = cells.filter(function (c) { return c.x >= 390; });
+      if (leftLabel.length && rightLabel.length && (leftValue.length || rightValue.length)) {
+        return [
+          { label: join(leftLabel), value: join(leftValue), side: 'left' },
+          { label: join(rightLabel), value: join(rightValue), side: 'right' }
+        ];
+      }
+      var label = cells.filter(function (c) { return c.x < 215; });
+      var value = cells.filter(function (c) { return c.x >= 215; });
+      if (label.length && value.length) return [{ label: join(label), value: join(value), side: 'single' }];
+      return [];
+    }
+    function pdfCleanValue(v) {
+      var s = repairPdfBangla(v);
+      if (/প্রযোজ্য\s*নয়|প্রযোজ্য\s*নয়/.test(s)) return '';
+      return s;
+    }
+    function pdfYesNo(v) {
+      var s = repairPdfBangla(v);
+      if (/^হ্যাঁ/.test(s)) return 1;
+      if (/^না/.test(s)) return 0;
+      return '';
+    }
+    function pdfDobValue(v) {
+      var s = repairPdfBangla(v).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); });
+      var months = { 'জানু': 1, 'ফেব্রু': 2, 'মার্চ': 3, 'এপ্রি': 4, 'মে': 5, 'জুন': 6, 'জুলা': 7, 'আগ': 8, 'সেপ্টে': 9, 'অক্টো': 10, 'অক্ট': 10, 'নভে': 11, 'ডিসে': 12 };
+      var m = s.match(/(\d{1,2})\s+([^\d\s]+)\s+(\d{4})/);
+      if (m) {
+        var key = Object.keys(months).find(function (k) { return m[2].indexOf(k) === 0; });
+        if (key) return m[3] + '-' + String(months[key]).padStart(2, '0') + '-' + String(+m[1]).padStart(2, '0');
+      }
+      return parseDobValue(s) || s;
+    }
+    function structuredApplicationFromPdfPages(pages) {
+      var head = {}, members = [], cash = [], pmt = {}, program = {};
+      var section = '', member = null, cashMode = false;
+      var allText = [];
+      function setMember(label, value) {
+        if (!member) return;
+        var v = pdfCleanValue(value);
+        if (/পিতার নাম/.test(label)) member.father_name_bn = v;
+        else if (/মাতার নাম/.test(label)) member.mother_name_bn = v;
+        else if (/নাম \(বাংলা\)/.test(label)) member.name_bn = v;
+        else if (/নাম \(ইংরেজি\)/.test(label)) member.name_en = v;
+        else if (/যাচাইকরণের ধরন/.test(label)) member.verification_type_label = v;
+        else if (/এনআইডি নম্বর|জন্ম নিবন্ধন নম্বর/.test(label)) member.nid_or_brn = digits(v);
+        else if (/জন্ম তারিখ/.test(label)) member.dob = pdfDobValue(v);
+        else if (/^সম্পর্ক|^সম্পকর্/.test(label)) member.relation = v === 'নজি' ? 'নিজ' : v;
+        else if (/পিতার নাম/.test(label)) member.father_name_bn = v;
+        else if (/মাতার নাম/.test(label)) member.mother_name_bn = v;
+        else if (/^লিঙ্গ/.test(label)) member.gender = v;
+        else if (/বৈবাহিক অবস্থা/.test(label)) member.marital_status = v;
+        else if (/^ধর্ম|^ধমর্/.test(label)) member.religion = v;
+        else if (/^মোবাইল/.test(label)) member.mobile_number = normalizeMobileValue(v);
+        else if (/আনুমানিক বার্ষিক আয়/.test(label)) member.income = Number(digits(v) || 0);
+        else if (/সরকারি চাকরিজীবী/.test(label)) member.is_govt_job = pdfYesNo(v);
+        else if (/প্রতিবন্ধীর ধরন/.test(label)) member.disability_type_id = v;
+        else if (/^প্রতিবন্ধী/.test(label)) member.is_disabled = pdfYesNo(v);
+        else if (/সাক্ষরতা/.test(label)) member.literacy_id = v;
+        else if (/বর্তমানে শিক্ষার্থী/.test(label)) member.is_currently_student = pdfYesNo(v);
+        else if (/শিক্ষাগত যোগ্যতা/.test(label)) member.education_id = v;
+        else if (/স্বাস্থ্য অবস্থা/.test(label)) member.health_condition_id = v;
+        else if (/জীবিকার পেশা/.test(label)) member.livelihood_profession_id = v;
+        else if (/^পেশা/.test(label)) member.profession = v;
+        else if (/সামাজিক নিরাপত্তা/.test(label)) member.is_ssnp_covered = pdfYesNo(v);
+        else if (/^ডিএসএস/.test(label)) member.is_dss_training_or_financial_benefit = pdfYesNo(v);
+        else if (/সরকারি কার্ডের ধরন/.test(label)) member.facilities_ids = v ? [v] : [];
+      }
+      function setHead(label, value, side) {
+        var v = pdfCleanValue(value);
+        if (/আবেদন আইডি/.test(label)) head.application_id = digits(v);
+        else if (/পরিবারের সদস্য সংখ্যা/.test(label)) head.household_size = Number(digits(v) || 0);
+        else if (/পিতার নাম \(ইংরেজি\)/.test(label)) head.father_name_en = v;
+        else if (/পিতার নাম \(বাংলা\)/.test(label)) head.father_name_bn = v;
+        else if (/মাতার নাম \(ইংরেজি\)/.test(label)) head.mother_name_en = v;
+        else if (/মাতার নাম \(বাংলা\)/.test(label)) head.mother_name_bn = v;
+        else if (/স্বামী\/স্ত্রীর নাম \(ইংরেজি\)/.test(label)) head.spouse_name_en = v;
+        else if (/স্বামী\/স্ত্রীর নাম \(বাংলা\)/.test(label)) head.spouse_name_bn = v;
+        else if (/নাম \(ইংরেজি\)/.test(label)) head.name_en = v;
+        else if (/নাম \(বাংলা\)/.test(label)) head.name_bn = v;
+        else if (/^লিঙ্গ/.test(label)) head.gender = v;
+        else if (/এনআইডি নম্বর/.test(label)) head.nid = digits(v);
+        else if (/জাতীয়তা/.test(label)) head.nationality = v;
+        else if (/বৈবাহিক অবস্থা/.test(label)) head.marital_status = v;
+        else if (/স্বামী\/স্ত্রীর নাম \(ইংরেজি\)/.test(label)) head.spouse_name_en = v;
+        else if (/স্বামী\/স্ত্রীর নাম \(বাংলা\)/.test(label)) head.spouse_name_bn = v;
+        else if (/^মোবাইল/.test(label)) head.mobile_number = normalizeMobileValue(v);
+        else if (/ইমেইল/.test(label)) head.email = v;
+        else if (/জন্ম তারিখ/.test(label)) head.dob = pdfDobValue(v);
+        else if (/^ধর্ম/.test(label)) head.religion = v;
+        else if (section === 'address' && side !== 'right') {
+          if (/বিভাগ/.test(label)) head.division = v;
+          else if (/জেলা/.test(label)) head.district = v;
+          else if (/উপজেলা/.test(label)) head.upazila = v;
+          else if (/ইউনিয়ন/.test(label)) head.union = v;
+          else if (/ওয়ার্ড|ওয়াডর্|ওয়ারড/.test(label)) head.ward_no = digits(v);
+          else if (/^ঠিকানা/.test(label)) { head.village = v; head.address_text = v; }
+          else if (/পোস্ট কোড/.test(label)) head.post_code = digits(v);
+        } else if (section === 'bank') {
+          if (/হিসাবের ধরন/.test(label)) head.account_type = v;
+          else if (/^ব্যাংক/.test(label)) head.bank_name = v;
+          else if (/শাখা/.test(label)) head.bank_branch = v;
+          else if (/হিসাবের নাম/.test(label)) head.bank_account_name = v;
+          else if (/হিসাব নম্বর/.test(label)) head.bank_account_number = digits(v) || v;
+          else if (/হিসাবের মালিক/.test(label)) head.bank_account_owner = v;
+        }
+      }
+      (pages || []).forEach(function (page) {
+        (page.rows || []).forEach(function (row) {
+          allText.push(row.text);
+          var text = row.text;
+          if (/কার্যক্রমের তথ্য/.test(text)) section = 'programme';
+          else if (/ছবি ও স্বাক্ষর|ছবি ও নথিপত্র/.test(text)) section = 'photos';
+          else if (/ব্যক্তিগত তথ্য/.test(text)) section = 'personal';
+          else if (/স্থায়ী ঠিকানা/.test(text)) section = 'address';
+          else if (/ব্যাংক \/ এমএফএস/.test(text)) section = 'bank';
+          else if (/পিএমটি তথ্য/.test(text)) section = 'pmt';
+          else if (/অতিরিক্ত ভাতার তথ্য/.test(text)) section = 'allowance';
+          else if (/পরিবারের সদস্য/.test(text) && !/সদস্য\s*\d/.test(text)) section = 'members';
+          else if (/অর্থ ব্যবহার|অথর্ ব্যবহার/.test(text)) { section = 'cash'; cashMode = true; }
+          else if (/এন্ট্রি ব্যবহারকারীর তথ্য/.test(text)) section = 'entry';
+          var memberHead = text.match(/সদস্য\s*(\d+)\s*[—-]\s*(.+?)\s*\/\s*([A-Za-z][A-Za-z .'-]*)$/);
+          if (memberHead) {
+            member = { name_bn: pdfCleanValue(memberHead[2]), name_en: pdfCleanValue(memberHead[3]) };
+            members.push(member); section = 'member'; cashMode = false; return;
+          }
+          if (cashMode) {
+            var amountCell = row.cells.filter(function (c) { return c.x >= 380 && c.x < 445 && /^\d+$/.test(digits(c.text)) && digits(c.text); })[0];
+            var labelCell = row.cells.filter(function (c) { return c.x < 380; }).map(function (c) { return c.text; }).join(' ');
+            if (amountCell && labelCell && !/ব্যবহারের খাত|মোট/.test(labelCell)) {
+              cash.push({ lookup_id: labelCell, amount: Number(digits(amountCell.text) || 0) });
+              return;
+            }
+          }
+          pdfRowPairs(row).forEach(function (pair) {
+            if (section === 'member') setMember(pair.label, pair.value);
+            else if (section === 'pmt' || section === 'allowance') {
+              var key = pair.label.replace(/\s+/g, ' ').trim();
+              if (key) { pmt[key] = pdfCleanValue(pair.value); program[key] = pdfCleanValue(pair.value); }
+              if (/মোবাইল ব্যাংকিং/.test(key)) head.mfs_provider_id = pdfCleanValue(pair.value);
+              if (/ডিএসএস|প্রশিক্ষণ বা আর্থিক/.test(key)) program['96'] = pdfYesNo(pair.value) ? 650 : 651;
+            } else setHead(pair.label, pair.value, pair.side);
+          });
+        });
+      });
+      if (!head.nid && members[0] && members[0].nid_or_brn) head.nid = members[0].nid_or_brn;
+      if (!members.length && (head.name_en || head.name_bn)) {
+        members = [{ name_en: head.name_en || '', name_bn: head.name_bn || '', nid_or_brn: head.nid || '',
+          dob: head.dob || '', relation: 'Self', gender: head.gender || '', marital_status: head.marital_status || '',
+          father_name_bn: head.father_name_bn || '', mother_name_bn: head.mother_name_bn || '',
+          mobile_number: head.mobile_number || '' }];
+      }
+      return {
+        head: head, family_members: members, cash_usages: cash,
+        form_defaults: { village: head.village || '', ward_no: head.ward_no || '', post_code: head.post_code || '', pmt: pmt, program_fields: program },
+        program_fields: program, _pdfText: allText.join('\n')
+      };
+    }
+    async function parseOfficialPdfWithPdfJs(bytes) {
+      var pdfjs = await loadPdfJs();
+      if (pdfjs.GlobalWorkerOptions) pdfjs.GlobalWorkerOptions.workerSrc = pdfJsUrls().worker;
+      var task = pdfjs.getDocument({ data: new Uint8Array(bytes), disableFontFace: true,
+        useSystemFonts: false, isEvalSupported: false, verbosity: 0 });
+      var doc = await task.promise;
+      var metadata = {};
+      try {
+        var meta = await doc.getMetadata();
+        var info = meta && meta.info || {};
+        metadata = { title: info.Title || '', creator: info.Creator || '', producer: info.Producer || '',
+          creationDate: info.CreationDate || '', modDate: info.ModDate || '' };
+      } catch (e) {}
+      var pages = [], imageCount = 0, textItems = 0;
+      var imageOps = {};
+      if (pdfjs.OPS) [pdfjs.OPS.paintImageXObject, pdfjs.OPS.paintInlineImageXObject,
+        pdfjs.OPS.paintImageMaskXObject, pdfjs.OPS.paintJpegXObject].forEach(function (op) { if (op != null) imageOps[op] = true; });
+      for (var p = 1; p <= doc.numPages; p++) {
+        var page = await doc.getPage(p);
+        var tc = await page.getTextContent();
+        var items = (tc.items || []).filter(function (it) { return it && it.str; }).map(function (it) {
+          return { str: it.str, x: it.transform ? it.transform[4] : 0, y: it.transform ? it.transform[5] : 0,
+            width: it.width || 0, height: it.height || 0, fontName: it.fontName || '' };
+        });
+        textItems += items.length;
+        var images = [];
+        try {
+          var ops = await page.getOperatorList();
+          var ctm = [1, 0, 0, 1, 0, 0], stack = [];
+          function multiply(a, b) {
+            return [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+              a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+              a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+          }
+          (ops.fnArray || []).forEach(function (fn, idx) {
+            var args = ops.argsArray[idx] || [];
+            if (pdfjs.OPS && fn === pdfjs.OPS.save) stack.push(ctm.slice());
+            else if (pdfjs.OPS && fn === pdfjs.OPS.restore) ctm = stack.pop() || ctm;
+            else if (pdfjs.OPS && fn === pdfjs.OPS.transform) ctm = multiply(ctm, args);
+            else if (imageOps[fn]) images.push({ page: p, x: Math.round(ctm[4]), y: Math.round(ctm[5]),
+              width: Math.round(Math.abs(ctm[0])), height: Math.round(Math.abs(ctm[3])) });
+          });
+        } catch (e) {}
+        imageCount += images.length;
+        pages.push({ page: p, width: page.view ? page.view[2] : 0, height: page.view ? page.view[3] : 0,
+          items: items, rows: pdfRowsFromItems(items), images: images });
+        if (page.cleanup) page.cleanup();
+      }
+      var structured = structuredApplicationFromPdfPages(pages);
+      if (doc.destroy) await doc.destroy();
+      return { pages: pages, pageCount: pages.length, images: imageCount, textItems: textItems,
+        metadata: metadata, structured: structured, text: structured._pdfText || '' };
+    }
+    function comparePdfToReference(pdfPayload, referencePayload) {
+      if (!referencePayload) return [];
+      var pdf = normalizeAuditPayload(pdfPayload, {}), ref = normalizeAuditPayload(referencePayload, {});
+      var diffs = [];
+      function norm(v) {
+        if (v === undefined || v === null || v === '') return '';
+        if (typeof v === 'number') return String(v);
+        return repairPdfBangla(v).toLowerCase().replace(/[^a-z0-9\u0980-\u09ff]/g, '');
+      }
+      function cmp(label, a, b, severity) {
+        var av = norm(a), bv = norm(b);
+        if (!av && !bv) return;
+        if (!av || !bv || av !== bv) diffs.push({ severity: severity || 'medium', field: label,
+          status: !av ? 'pdf-missing' : (!bv ? 'reference-missing' : 'mismatch'),
+          message: 'PDF ও JSON/বর্তমান পরিবারের মধ্যে মিল নেই: ' + label });
+      }
+      cmp('প্রধানের ইংরেজি নাম', pdf.head.name_en, ref.head.name_en, 'medium');
+      cmp('প্রধানের বাংলা নাম', pdf.head.name_bn, ref.head.name_bn, 'low');
+      cmp('প্রধানের মোবাইল', digits(pdf.head.mobile_number), digits(ref.head.mobile_number), 'high');
+      cmp('গ্রাম/ঠিকানা', pdf.head.village || pdf.head.address_text, ref.head.village || ref.head.address_text, 'low');
+      cmp('ওয়ার্ড', digits(pdf.head.ward_no), digits(ref.head.ward_no), 'low');
+      cmp('সদস্য সংখ্যা', pdf.members.length, ref.members.length, 'medium');
+      var max = Math.max(pdf.members.length, ref.members.length);
+      for (var i = 0; i < max; i++) {
+        var a = pdf.members[i] || {}, b = ref.members[i] || {}, prefix = 'সদস্য ' + (i + 1) + ' ';
+        cmp(prefix + 'ইংরেজি নাম', a.name_en, b.name_en, 'medium');
+        cmp(prefix + 'বাংলা নাম', a.name_bn, b.name_bn, 'low');
+        cmp(prefix + 'NID/BRN', digits(a.nid_or_brn), digits(b.nid_or_brn), 'high');
+        cmp(prefix + 'জন্ম তারিখ', parseDobValue(a.dob), parseDobValue(b.dob), 'medium');
+        cmp(prefix + 'সম্পর্ক', a.relation_id, b.relation_id, 'medium');
+        cmp(prefix + 'লিঙ্গ', a.gender_id, b.gender_id, 'medium');
+        cmp(prefix + 'বৈবাহিক অবস্থা', a.maritial_status_id, b.maritial_status_id, 'medium');
+        cmp(prefix + 'বাবার নাম', a.father_name_bn, b.father_name_bn, 'low');
+        cmp(prefix + 'মায়ের নাম', a.mother_name_bn, b.mother_name_bn, 'low');
+        cmp(prefix + 'শিক্ষা', a.education_id, b.education_id, 'low');
+        cmp(prefix + 'পেশা', a.livelihood_profession_id, b.livelihood_profession_id, 'low');
+        cmp(prefix + 'আয়', Number(a.income || 0), Number(b.income || 0), 'low');
+      }
+      var pdfCash = (pdfPayload.cash_usages || []).reduce(function (s, c) { return s + Number(c.amount || 0); }, 0);
+      var refCash = ((referencePayload.cash_usages || ref.app.cash_usages || [])).reduce(function (s, c) { return s + Number(c.amount || c.value || 0); }, 0);
+      if (pdfCash || refCash) cmp('নগদ অর্থ ব্যবহারের মোট', pdfCash, refCash, 'medium');
+      return diffs;
+    }
     async function auditPdfFiles(files) {
       var list = Array.prototype.slice.call(files || []);
       var audits = [], errors = [], totalBytes = 0;
@@ -1256,21 +1592,66 @@
           if (headerAt < 0) throw new Error('Not a valid PDF file.');
           if (headerAt > 0) bytes = bytes.subarray(headerAt);
           var info = await extractPdfInfo(bytes);
+          var pdfJs = null, structuredAudit = null, comparison = [];
+          try {
+            pdfJs = await parseOfficialPdfWithPdfJs(bytes);
+            if (pdfJs && pdfJs.structured && (pdfJs.structured.family_members.length || pdfJs.structured.head.name_en)) {
+              info.pages = pdfJs.pageCount || info.pages;
+              info.images = Math.max(info.images || 0, pdfJs.images || 0);
+              info.text = pdfJs.text || info.text;
+              info.textAvailable = pdfJs.textItems > 0;
+              info.metadata = Object.assign({}, info.metadata, pdfJs.metadata);
+              structuredAudit = auditApplication(pdfJs.structured, {
+                key: 'pdf:' + i + ':' + name, label: name, source: 'pdf', checkPhotos: true,
+                photoPresence: { applicant: pdfJs.images >= 1, signature: pdfJs.images >= 2, house: pdfJs.images >= 3, nidUploads: 0 }
+              });
+              comparison = comparePdfToReference(pdfJs.structured, helperState.referencePayload);
+            }
+          } catch (pdfJsError) { pdfJs = null; }
           var fields = pdfFieldPresence(info.text);
           var sections = pdfSections(info.text, info.metadata);
+          if (structuredAudit && pdfJs && pdfJs.structured) {
+            var sp = pdfJs.structured, sh = sp.head || {}, sm = sp.family_members || [];
+            function unionField(list, value) {
+              var v = String(value || '').trim();
+              if (v && list.indexOf(v) < 0) list.push(v);
+            }
+            unionField(fields.ids, sh.nid);
+            sm.forEach(function (m) {
+              unionField(fields.ids, m.nid_or_brn);
+              unionField(fields.mobiles, normalizeMobileValue(m.mobile_number));
+              if (m.dob) unionField(fields.dobs, parseDobValue(m.dob) || m.dob);
+              if (/[A-Za-z]{3,}/.test(m.name_en || '')) fields.hasEnglishName = true;
+            });
+            unionField(fields.mobiles, normalizeMobileValue(sh.mobile_number));
+            if (sh.dob) unionField(fields.dobs, parseDobValue(sh.dob) || sh.dob);
+            if (/[A-Za-z]{3,}/.test(sh.name_en || '')) fields.hasEnglishName = true;
+            if (sh.application_id) fields.hasApplicationId = true;
+            if (sm.length) fields.memberCount = sm.length;
+            else if (sh.household_size) fields.memberCount = sh.household_size;
+            function addSection(name, present) { if (present && sections.indexOf(name) < 0) sections.push(name); }
+            addSection('programme', !!(sh.application_id || sh.household_size));
+            addSection('photos/signature', info.images > 0);
+            addSection('personal', !!(sh.name_en || sh.name_bn || sm.length));
+            addSection('permanent/collection address', !!(sh.village || sh.address_text || sh.division || sh.district));
+            addSection('bank/MFS', !!(sh.bank_name || sh.bank_account_number || sh.mfs_provider_id));
+            addSection('PMT', !!(sp.form_defaults && sp.form_defaults.pmt && Object.keys(sp.form_defaults.pmt).length));
+            addSection('members/cash', !!(sm.length || (sp.cash_usages || []).length));
+            info.textAvailable = true;
+          }
           var findings = [];
           function add(sev, msg) { findings.push({ severity: sev, message: msg }); }
           if (!info.hasEof) add('medium', 'PDF-এর শেষের চিহ্ন নেই; ফাইলটি অসম্পূর্ণ হতে পারে।');
           if (info.encrypted) add('medium', 'PDF-টি এনক্রিপ্ট করা; লেখা বের করা সীমিত হতে পারে।');
           if (!info.pages) add('medium', 'PDF-এর পৃষ্ঠা সংখ্যা পড়া যায়নি।');
           else if (info.pages !== 5) add('low', 'PDF-এ ' + info.pages + 'টি পৃষ্ঠা আছে; সরকারি ফ্যামিলি কার্ড PDF সাধারণত ৫ পৃষ্ঠার হয়।');
-          if (!/family card/i.test(info.metadata.title || '')) add('low', 'PDF-এর শিরোনামে ফ্যামিলি কার্ড আবেদনের কথা নেই।');
+          if (!structuredAudit && !/family card|পরিবার কার্ড|ফ্যামিলি কার্ড/i.test(repairPdfBangla(info.metadata.title || ''))) add('low', 'PDF-এর শিরোনামে ফ্যামিলি কার্ড আবেদনের কথা নেই।');
           if (!info.textAvailable) {
             add('medium', 'PDF-এর লেখা পাওয়া যায়নি (স্ক্যান/ছবির PDF অথবা অক্ষর মিলছে না); শুধু ফাইল, তথ্য, পৃষ্ঠা ও ছবি যাচাই করা হয়েছে।');
           } else {
             if (!fields.ids.length) add('medium', 'PDF-এর লেখা থেকে NID/BRN বের করা যায়নি।');
             if (!fields.mobiles.length) add('medium', 'PDF-এর লেখা থেকে মোবাইল নম্বর বের করা যায়নি।');
-            if (!fields.dobs.length) add('low', 'PDF-এর লেখা থেকে জন্ম তারিখ বের করা যায়নি।');
+            if (!fields.dobs.length && !(structuredAudit && pdfJs.structured.family_members.some(function (m) { return m.dob; }))) add('low', 'PDF-এর লেখা থেকে জন্ম তারিখ বের করা যায়নি।');
             if (!fields.hasEnglishName) add('low', 'PDF-এর লেখা থেকে ইংরেজি নাম বের করা যায়নি।');
             if (sections.length < 4) add('low', 'PDF-এর লেখা থেকে প্রত্যাশিত অংশের মধ্যে মাত্র ' + sections.length + 'টি চেনা গেছে।');
           }
@@ -1291,6 +1672,14 @@
             }
             if (fields.memberCount !== null && reference.summary && fields.memberCount !== reference.summary.memberCount) add('medium', 'PDF-এর সদস্য সংখ্যা যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
           }
+          if (structuredAudit) {
+            var seenFinding = {};
+            findings = structuredAudit.findings.concat(findings, comparison).filter(function (f) {
+              var k = f.severity + '|' + f.message;
+              if (seenFinding[k]) return false;
+              seenFinding[k] = true; return true;
+            });
+          }
           var weights = { high: 18, medium: 9, low: 4 };
           var score = Math.max(0, 100 - findings.reduce(function (s, f) { return s + (weights[f.severity] || 5); }, 0));
           audits.push({
@@ -1300,11 +1689,17 @@
               medium: findings.filter(function (f) { return f.severity === 'medium'; }).length,
               low: findings.filter(function (f) { return f.severity === 'low'; }).length
             },
-            summary: { headName: 'Official PDF', memberCount: fields.memberCount || 0 },
+            summary: structuredAudit ? structuredAudit.summary : { headName: 'Official PDF', memberCount: fields.memberCount || 0 },
+            photos: structuredAudit ? structuredAudit.photos : undefined,
+            hashes: structuredAudit ? structuredAudit.hashes : undefined,
+            comparison: comparison,
             pdf: {
               version: info.version, pages: info.pages, images: info.images,
               textAvailable: info.textAvailable, encrypted: info.encrypted,
               metadata: info.metadata, sections: sections,
+              parser: pdfJs ? 'pdf.js' : 'fallback', textItems: pdfJs ? pdfJs.textItems : 0,
+              structuredMembers: pdfJs && pdfJs.structured ? pdfJs.structured.family_members.length : 0,
+              comparisonCount: comparison.length,
               fields: {
                 ids: fields.ids.length, mobiles: fields.mobiles.length, dobs: fields.dobs.length,
                 memberCount: fields.memberCount, applicationId: fields.hasApplicationId,
@@ -1337,7 +1732,7 @@
     }
     async function auditJsonFiles(files) {
       var list = Array.prototype.slice.call(files || []);
-      var audits = [], errors = [], totalBytes = 0;
+      var audits = [], errors = [], totalBytes = 0, payloads = [];
       if (list.length > 50) {
         errors.push({ name: 'Selection', message: 'Too many files; first 50 checked.' });
         list = list.slice(0, 50);
@@ -1366,6 +1761,7 @@
               family_members: []
             };
           }
+          payloads.push(payload);
           audits.push(auditApplication(payload, {
             key: 'json:' + i + ':' + name, label: name, source: 'json', checkPhotos: true
           }));
@@ -1375,6 +1771,7 @@
       }
       var duplicates = findCrossDuplicates(audits);
       helperState.jsonAudits = audits;
+      helperState.referencePayload = payloads[0] || null;
       helperState.jsonErrors = errors;
       helperState.jsonDuplicates = duplicates;
       helperState.jsonProgress = audits.length + ' JSON checked'
@@ -1390,6 +1787,7 @@
         var audit = auditPanelRecord(detail.payload, {
           key: 'panel:current', label: 'Current panel', source: 'panel', photoPresence: detail.photoPresence
         });
+        helperState.referencePayload = detail.payload;
         helperState.jsonAudits = [audit];
         helperState.jsonErrors = [];
         helperState.jsonDuplicates = [];
@@ -1403,6 +1801,13 @@
           detail: { success: false, requestId: detail && detail.requestId || '', message: errorMessage(e, 'Current check failed.') }
         }));
       }
+    });
+    window.addEventListener('FC_HELPER_CLEAR_CURRENT_CHECK_REQUEST', function () {
+      helperState.referencePayload = null;
+      helperState.jsonAudits = (helperState.jsonAudits || []).filter(function (a) { return a.key !== 'panel:current'; });
+      if (/^Current panel checked/.test(helperState.jsonProgress || '')) helperState.jsonProgress = '';
+      if (helperState.lastAudit && helperState.lastAudit.key === 'panel:current') helperState.lastAudit = null;
+      renderHelper();
     });
     async function fetchApplication(row) {
       var vm = findAxiosVm();
@@ -1669,6 +2074,7 @@
         '@media(prefers-reduced-motion:reduce){#fc-helper-panel{transition:none}}' +
         '.fch-conn-pill,.fch-badge,.fch-step-badge,.fch-status,.fch-json-result,.fch-logo,.fch-icon-btn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(239,246,255,.54));border:1px solid rgba(255,255,255,.86);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 10px 22px -16px rgba(37,99,235,.55);-webkit-backdrop-filter:blur(10px) saturate(160%);backdrop-filter:blur(10px) saturate(160%)}' +
         '.fch-badge.fch-ok{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.85),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(209,250,229,.82),rgba(167,243,208,.58));border-color:rgba(110,231,183,.9)}.fch-badge.fch-warn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.85),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(254,243,199,.86),rgba(253,230,138,.6));border-color:rgba(252,211,77,.9)}.fch-badge.fch-bad{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.85),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(254,226,226,.86),rgba(254,202,202,.6));border-color:rgba(252,165,165,.9)}' +
+        '.fch-badge.fch-bad{color:#b91c1c}.fch-badge.fch-warn{color:#b45309}.fch-badge.fch-ok{color:#047857}#fc-helper-root.fch-dark .fch-badge.fch-bad{color:#fca5a5}#fc-helper-root.fch-dark .fch-badge.fch-warn{color:#fcd34d}#fc-helper-root.fch-dark .fch-badge.fch-ok{color:#6ee7b7}.fch-findings{list-style:none;padding-left:0;display:flex;flex-direction:column;gap:6px}.fch-findings li{margin:0;padding:7px 9px;border-radius:11px;border:1px solid rgba(255,255,255,.78);border-left-width:5px;box-shadow:inset 0 1px 0 rgba(255,255,255,.78),0 9px 20px -16px rgba(15,23,42,.72)}.fch-findings li.fch-finding-high{background:linear-gradient(135deg,rgba(255,228,230,.92),rgba(254,205,211,.72));border-left-color:#dc2626}.fch-findings li.fch-finding-medium{background:linear-gradient(135deg,rgba(254,243,199,.94),rgba(253,230,138,.72));border-left-color:#d97706}.fch-findings li.fch-finding-low{background:linear-gradient(135deg,rgba(209,250,229,.92),rgba(167,243,208,.72));border-left-color:#059669}#fc-helper-root.fch-dark .fch-findings li.fch-finding-high{background:linear-gradient(135deg,rgba(127,29,29,.72),rgba(69,10,10,.62))}#fc-helper-root.fch-dark .fch-findings li.fch-finding-medium{background:linear-gradient(135deg,rgba(120,53,15,.72),rgba(69,26,3,.62))}#fc-helper-root.fch-dark .fch-findings li.fch-finding-low{background:linear-gradient(135deg,rgba(6,78,59,.72),rgba(2,44,34,.62))}.fch-severity{display:inline-block;color:#fff;font-weight:850;padding:2px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.84);text-shadow:0 1px 2px rgba(15,23,42,.5);box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 8px 18px -12px rgba(15,23,42,.8)}.fch-severity-high{background:linear-gradient(135deg,rgba(251,113,133,.98),rgba(220,38,38,.96))}.fch-severity-medium{background:linear-gradient(135deg,rgba(251,191,36,.98),rgba(217,119,6,.96))}.fch-severity-low{background:linear-gradient(135deg,rgba(52,211,153,.97),rgba(5,150,105,.95))}.fch-severity-chip{color:#fff!important;font-weight:850;border:1px solid rgba(255,255,255,.84);text-shadow:0 1px 2px rgba(15,23,42,.5);box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 9px 20px -13px rgba(15,23,42,.8)}.fch-severity-chip-high{background:linear-gradient(135deg,rgba(251,113,133,.98),rgba(220,38,38,.96))!important}.fch-severity-chip-medium{background:linear-gradient(135deg,rgba(251,191,36,.98),rgba(217,119,6,.96))!important}.fch-severity-chip-low{background:linear-gradient(135deg,rgba(52,211,153,.97),rgba(5,150,105,.95))!important}' +
         '.fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(239,246,255,.72),rgba(219,234,254,.48))}.fch-tools input{background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.92),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.8),rgba(239,246,255,.64));border:1px solid rgba(148,163,184,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 7px 16px -13px rgba(37,99,235,.65)}' +
         '.fch-btn:hover:not(:disabled),.fch-icon-btn:hover{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.94),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.86),rgba(226,232,240,.66))}.fch-btn-dark,.fch-logo{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.42),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.96),rgba(9,9,11,.94));color:#fff;border-color:rgba(255,255,255,.66)}.fch-btn-danger{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(248,113,113,.95),rgba(220,38,38,.92));color:#fff;border-color:rgba(254,202,202,.9)}' +
         '#fc-helper-root.fch-dark .fch-conn-pill,#fc-helper-root.fch-dark .fch-badge,#fc-helper-root.fch-dark .fch-step-badge,#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.66),rgba(39,39,42,.54));border-color:rgba(255,255,255,.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(0,0,0,.9)}#fc-helper-root.fch-dark .fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(63,63,70,.58),rgba(39,39,42,.44))}#fc-helper-root.fch-dark .fch-tools input{background:linear-gradient(180deg,rgba(39,39,42,.92),rgba(24,24,27,.88));color:#fafafa;border-color:rgba(255,255,255,.18)}' +
@@ -1743,7 +2149,7 @@
       return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
          '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON / PDF</h2></div>' +
          '<span class="fch-badge">' + audits.length + ' JSON · ' + pdfAudits.length + ' PDF checked</span></div>' +
-        '<p style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF check uses extractable English names/IDs/dates/numbers and section presence; broken Bangla glyphs are tolerated.</p>' +
+        '<p style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF.js reads every page, text position and image, runs the full Bangla audit, and compares field-by-field with checked JSON/current family.</p>' +
          '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json">Check JSON</button>' +
         '<button class="fch-btn fch-btn-emerald" data-act="check-pdf">Check PDF</button>' +
         '<input type="file" data-json-input accept=".json,application/json" multiple hidden>' +
@@ -1762,11 +2168,11 @@
             ' <span class="fch-badge ' + badge + '">Score ' + a.score + '</span></summary>' +
             '<div class="fch-json-meta"><span class="fch-badge">' + esc(a.summary.headName || 'প্রধানের নাম নেই') + '</span>' +
             '<span class="fch-badge">Members ' + a.summary.memberCount + '</span>' +
-            '<span class="fch-badge fch-bad">High ' + a.counts.high + '</span>' +
-            '<span class="fch-badge fch-warn">Medium ' + a.counts.medium + '</span>' +
-            '<span class="fch-badge">Low ' + a.counts.low + '</span>' + photoBadges(a) + '</div>' +
+            '<span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + a.counts.high + '</span>' +
+            '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + a.counts.medium + '</span>' +
+            '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + a.counts.low + '</span>' + photoBadges(a) + '</div>' +
             (a.findings.length
-              ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>'
+              ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li class="fch-finding-' + esc(f.severity) + '"><b class="fch-severity fch-severity-' + esc(f.severity) + '">' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>'
               : '<p style="margin:8px 0 0">কোনো সমস্যা পাওয়া যায়নি।</p>') +
             '</details>';
         }).join('') +
@@ -1785,8 +2191,14 @@
             '<span class="fch-badge">IDs ' + Number(fields.ids || 0) + '</span>' +
             '<span class="fch-badge">Mobiles ' + Number(fields.mobiles || 0) + '</span>' +
             '<span class="fch-badge">Dates ' + Number(fields.dobs || 0) + '</span>' +
-            '<span class="fch-badge">Sections ' + esc((pdf.sections || []).join(', ') || 'none recognized') + '</span></div>' +
-            (a.findings.length ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>' : '<p style="margin:8px 0 0">কোনো সমস্যা পাওয়া যায়নি।</p>') +
+            '<span class="fch-badge">Sections ' + esc((pdf.sections || []).join(', ') || 'none recognized') + '</span>' +
+            '<span class="fch-badge">Parser ' + esc(pdf.parser || 'fallback') + '</span>' +
+            '<span class="fch-badge">Members ' + Number(pdf.structuredMembers || (a.summary && a.summary.memberCount) || 0) + '</span>' +
+            '<span class="fch-badge ' + (pdf.comparisonCount ? 'fch-warn' : 'fch-ok') + '">JSON diff ' + Number(pdf.comparisonCount || 0) + '</span>' +
+            '<span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + a.counts.high + '</span>' +
+            '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + a.counts.medium + '</span>' +
+            '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + a.counts.low + '</span></div>' +
+            (a.findings.length ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li class="fch-finding-' + esc(f.severity) + '"><b class="fch-severity fch-severity-' + esc(f.severity) + '">' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>' : '<p style="margin:8px 0 0">কোনো সমস্যা পাওয়া যায়নি।</p>') +
             '</details>';
         }).join('') +
         '</section>';
@@ -1847,8 +2259,11 @@
         (audit ? '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
           '<span class="fch-step">3</span><h2 class="fch-title">Audit ' + esc(audit.key) + '</h2></div>' +
           '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
-          '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p><ul class="fch-findings">' +
-          audit.findings.map(function (f) { return '<li><b>' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
+          '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p>' +
+          '<div class="fch-json-meta"><span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + audit.counts.high + '</span>' +
+          '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + audit.counts.medium + '</span>' +
+          '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + audit.counts.low + '</span></div><ul class="fch-findings">' +
+          audit.findings.map(function (f) { return '<li class="fch-finding-' + esc(f.severity) + '"><b class="fch-severity fch-severity-' + esc(f.severity) + '">' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
           '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit">Print audit</button></div></section>' : '') +
         '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
       panel.querySelectorAll('[data-f]').forEach(function (el) {
@@ -1920,7 +2335,7 @@
           try {
             if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
             else if (act === 'check-pdf') { var pi = panel.querySelector('[data-pdf-input]'); if (pi) pi.click(); }
-            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfProgress = ''; renderHelper(); }
+            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfProgress = ''; helperState.referencePayload = null; renderHelper(); }
             else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
             else if (act === 'refresh') await refreshList();
@@ -1984,6 +2399,10 @@
       auditJsonFiles: auditJsonFiles,
       auditPdfFiles: auditPdfFiles,
       extractPdfInfo: extractPdfInfo,
+      parseOfficialPdfWithPdfJs: parseOfficialPdfWithPdfJs,
+      structuredApplicationFromPdfPages: structuredApplicationFromPdfPages,
+      comparePdfToReference: comparePdfToReference,
+      repairPdfBangla: repairPdfBangla,
       photoPresence: photoPresence,
       batchCheck: batchCheck,
       wholeListSearch: wholeListSearch,

@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.200';
+  const FC_PANEL_VERSION = '4.9.201';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -31,6 +31,10 @@
   // Optional helper (Phase 1): isolated in helper.js. Tiny
   // fail-soft hook only — missing/failing helper never affects
   // the main bookmarklet; delete helper.js + this hook to remove.
+  window.__FC_PDFJS_URLS__ = {
+    lib: new URL('pdf.min.js?v=' + FC_PANEL_VERSION, baseUrl).href,
+    worker: new URL('pdf.worker.min.js?v=' + FC_PANEL_VERSION, baseUrl).href
+  };
   try {
     if (!window.__FC_HELPER_LOADED__ && !document.querySelector('script[data-fc-helper]')) {
       const helperScript = document.createElement('script');
@@ -626,6 +630,9 @@
     }
     if (data.action === 'FC_HELPER_CHECK_CURRENT') {
       window.dispatchEvent(new CustomEvent('FC_HELPER_CHECK_CURRENT_REQUEST', { detail: data.detail || {} }));
+    }
+    if (data.action === 'FC_HELPER_CLEAR_CURRENT_CHECK') {
+      window.dispatchEvent(new CustomEvent('FC_HELPER_CLEAR_CURRENT_CHECK_REQUEST'));
     }
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
       window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_REQUEST'));

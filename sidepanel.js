@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.200-live';
+const CURRENT_VERSION_TAG = 'v4.9.201-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -672,7 +672,7 @@ function enforceRelationGenderAndProfession(rec, isHead) {
 }
 const RELIGION_ID_MAP = { Islam: 1, Hinduism: 2, Buddhism: 3, Christianity: 4, Other: 5 };
 
-// Previous JSON label-as-value validity (v4.9.200): old/short/full
+// Previous JSON label-as-value validity (v4.9.201): old/short/full
 // option labels in ID fields map back to the same numeric id on
 // import/normalize, so a label-era export stays valid. Numeric ids
 // pass through untouched; unknown labels return NaN like Number().
@@ -2815,6 +2815,8 @@ function getActiveModel() {
 }
 
 function initApp() {
+  // Form Photos starts hidden; only member+household timing opens it.
+  if ($('pulledCard')) $('pulledCard').style.display = 'none';
   let savedKey = '';
   let savedModel = 'gemini-2.5-flash';
   try {
@@ -3257,17 +3259,18 @@ function initApp() {
     meta.className = 'helper-check-meta';
     const photos = audit.photos || {};
     [
-      (audit.summary && audit.summary.headName) || 'Head name missing',
-      'Members ' + ((audit.summary && audit.summary.memberCount) || 0),
-      'High ' + ((audit.counts && audit.counts.high) || 0),
-      'Medium ' + ((audit.counts && audit.counts.medium) || 0),
-      'Low ' + ((audit.counts && audit.counts.low) || 0),
-      'Applicant photo ' + (photos.applicant ? '✓' : 'missing'),
-      'Signature ' + (photos.signature ? '✓' : 'missing'),
-      'House photo ' + (photos.house ? '✓' : 'missing'),
-      'NID uploads ' + (photos.nidUploads || 0),
-    ].forEach((text) => {
+      [(audit.summary && audit.summary.headName) || 'Head name missing', 'chip-head'],
+      ['Members ' + ((audit.summary && audit.summary.memberCount) || 0), 'chip-members'],
+      ['High ' + ((audit.counts && audit.counts.high) || 0), 'chip-high'],
+      ['Medium ' + ((audit.counts && audit.counts.medium) || 0), 'chip-medium'],
+      ['Low ' + ((audit.counts && audit.counts.low) || 0), 'chip-low'],
+      ['Applicant photo ' + (photos.applicant ? '✓' : 'missing'), photos.applicant ? 'chip-photo-ok' : 'chip-photo-missing'],
+      ['Signature ' + (photos.signature ? '✓' : 'missing'), photos.signature ? 'chip-photo-ok' : 'chip-photo-missing'],
+      ['House photo ' + (photos.house ? '✓' : 'missing'), photos.house ? 'chip-photo-ok' : 'chip-photo-missing'],
+      ['NID uploads ' + (photos.nidUploads || 0), 'chip-uploads'],
+    ].forEach(([text, cls]) => {
       const chip = document.createElement('span');
+      chip.className = cls;
       chip.textContent = text;
       meta.appendChild(chip);
     });
@@ -3275,10 +3278,14 @@ function initApp() {
     if (Array.isArray(audit.findings) && audit.findings.length) {
       const list = document.createElement('ul');
       list.className = 'helper-check-findings';
+      const severityLabels = { high: 'High', medium: 'Medium', low: 'Low' };
       audit.findings.forEach((f) => {
         const li = document.createElement('li');
+        const sevKey = ['high', 'medium', 'low'].includes(f.severity) ? f.severity : 'low';
+        li.className = 'finding-' + sevKey;
         const sev = document.createElement('b');
-        sev.textContent = String(f.severity || '');
+        sev.className = 'helper-check-severity severity-' + sevKey;
+        sev.textContent = severityLabels[sevKey];
         li.append(sev, document.createTextNode(' ' + String(f.message || '')));
         list.appendChild(li);
       });
@@ -3293,6 +3300,18 @@ function initApp() {
     try { box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
   }
   window.__fcRenderHelperCheckResult = renderHelperCheckResult;
+  window.__fcClearHelperCheckResult = () => {
+    helperCheckQueued = false;
+    helperCheckPendingId = '';
+    if (helperCheckTimer) { clearTimeout(helperCheckTimer); helperCheckTimer = 0; }
+    if (helperCheckCurrentBtn) {
+      helperCheckCurrentBtn.disabled = false;
+      helperCheckCurrentBtn.textContent = '✓ Check';
+    }
+    const box = $('helperCheckResult');
+    if (box) { box.textContent = ''; box.hidden = true; }
+    postToParent({ action: 'FC_HELPER_CLEAR_CURRENT_CHECK' });
+  };
   if (helperCheckCurrentBtn) helperCheckCurrentBtn.addEventListener('click', () => {
     if (!helperReady) {
       helperCheckQueued = true;
@@ -3327,7 +3346,7 @@ function initApp() {
     }
   });
   window.__fcFinishHelperCheck = (detail) => {
-    if (detail && detail.requestId && helperCheckPendingId && detail.requestId !== helperCheckPendingId) return;
+    if (detail && detail.requestId && detail.requestId !== helperCheckPendingId) return;
     helperCheckPendingId = '';
     if (helperCheckTimer) { clearTimeout(helperCheckTimer); helperCheckTimer = 0; }
     if (helperCheckCurrentBtn) {
@@ -3436,8 +3455,12 @@ function initApp() {
     const zone = $(id);
     if (!zone) return;
     const category = id === 'headDropZone' ? 'head' : 'other';
+    zone.addEventListener('dragenter', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
     zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
-    zone.addEventListener('dragleave', (e) => { e.preventDefault(); zone.classList.remove('drag-over'); });
+    zone.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      if (!e.relatedTarget || !zone.contains(e.relatedTarget)) zone.classList.remove('drag-over');
+    });
     zone.addEventListener('drop', (e) => {
       e.preventDefault();
       zone.classList.remove('drag-over');
@@ -3445,6 +3468,9 @@ function initApp() {
     });
   });
 
+  ['dragend', 'drop'].forEach((type) => window.addEventListener(type, () => {
+    document.querySelectorAll('.upload-Zone.drag-over').forEach((zone) => zone.classList.remove('drag-over'));
+  }));
   setupNativeCropper();
   setupImageViewerModal();
   setupUpdateChecker();
@@ -7467,9 +7493,8 @@ function addImage(category, base64, name, source) {
     // never overwritten.
     renderExtractedCards(state.lastExtracted);
   }
-  // (v4.9.84) Re-render the Form Photos card too: the gate may have
-  // opened with this photo, and it must show exactly when Household
-  // / 2500 do — same timing, same conditions.
+  // Re-render Form Photos too: an NID photo before extraction must
+  // keep it hidden until member+household are both visible.
   renderPulledImages();
   saveSessionState();
 }
@@ -9100,17 +9125,22 @@ function renderPreviews(category) {
     label.className = 'thumb-label';
     const countTag = refs.length > 1 ? `✓${refs.length} ` : (hasData ? '✓ ' : '');
     label.textContent = `${idx + 1}. ${countTag}${item.name}`;
+    label.title = item.name || '';
 
     const moves = document.createElement('div');
     moves.className = 'thumb-moves';
     const left = document.createElement('button');
     left.type = 'button';
+    left.className = 'thumb-move thumb-move-left';
+    left.title = 'Move photo left';
     left.textContent = '←';
     left.disabled = idx === 0;
     left.addEventListener('click', (e) => { e.stopPropagation(); moveImage(category, idx, -1); });
 
     const right = document.createElement('button');
     right.type = 'button';
+    right.className = 'thumb-move thumb-move-right';
+    right.title = 'Move photo right';
     right.textContent = '→';
     right.disabled = idx === state[category].length - 1;
     right.addEventListener('click', (e) => { e.stopPropagation(); moveImage(category, idx, 1); });
@@ -9176,13 +9206,7 @@ function showPulledPhoto(item) {
 // so hand-typed names or an imported family also open it — that is
 // the escape hatch for a photo-less manual form, which would
 // otherwise never reach the Household fields at all.
-function formCardsGateOpen(data) {
-  // (v4.9.85) A manual New Form shows all four cards from the start
-  // (Photo, Members, Household, 2500) — the user types everything by
-  // hand there, so the gate never hides them for it.
-  if (state.manualNewForm) return true;
-  const anyPhoto = (state.head || []).length + (state.other || []).length + (state.pulledImages || []).length > 0;
-  if (anyPhoto) return true;
+function recordHasFamilyContent(data) {
   if (!data) return false;
   const head = data.head || {};
   if (String(head.name_bn || '').trim() || String(head.name_en || '').trim()
@@ -9194,6 +9218,26 @@ function formCardsGateOpen(data) {
   if (Array.isArray(data.cash_usages) && data.cash_usages.length > 0) return true;
   if (data.full_form_dump) return true;
   return false;
+}
+function formCardsGateOpen(data) {
+  // (v4.9.85) A manual New Form shows all four cards from the start
+  // (Photo, Members, Household, 2500) — the user types everything by
+  // hand there, so the gate never hides them for it.
+  if (state.manualNewForm) return true;
+  const anyPhoto = (state.head || []).length + (state.other || []).length + (state.pulledImages || []).length > 0;
+  if (anyPhoto) return true;
+  return recordHasFamilyContent(data);
+}
+// Form Photos has a stricter gate than Household: it must appear only
+// with member+household. Initial/blank/restore-with-only-form-photos
+// and NID-photo-before-extraction stay hidden. Manual New Form, a real
+// landed/pulled/imported record, or extraction-ended blank hand-entry
+// (member+household both visible) opens it.
+function formPhotosVisible(data) {
+  if (!data || !peopleCardsVisible(data)) return false;
+  if (state.manualNewForm || recordHasFamilyContent(data)) return true;
+  return !!state.extractionAttempted
+    && ((state.head || []).length + (state.other || []).length > 0);
 }
 
 // (v4.9.84) People visibility: after an NID photo lands but before
@@ -9224,7 +9268,7 @@ function renderPulledImages() {
   // manually with the control (or header tap).
   const list = (state.pulledImages || []).filter((im) => im && ['image', 'signature', 'house_image'].includes(im.slot));
   const data = state.lastExtracted;
-  card.style.display = (peopleCardsVisible(data) && formCardsGateOpen(data)) ? '' : 'none';
+  card.style.display = formPhotosVisible(data) ? '' : 'none';
   const collapsed = state.pulledCardExpanded === false;
   if (collapsed) card.classList.add('collapsed'); else card.classList.remove('collapsed');
   const chev = $('pulledChevron');
@@ -9409,21 +9453,21 @@ function renderFormPhotoSlots() {
     row.appendChild(mid);
     const camBtn = document.createElement('button');
     camBtn.type = 'button';
-    camBtn.className = 'btn btn-xs';
+    camBtn.className = 'btn btn-xs form-photo-camera';
     camBtn.style.cssText = 'background:#059669; color:#fff; border-color:#059669;';
     camBtn.textContent = '📷 Camera';
     camBtn.addEventListener('click', () => openPhotoSlotCamera(def.slot));
     row.appendChild(camBtn);
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
-    upBtn.className = 'btn btn-xs';
+    upBtn.className = 'btn btn-xs form-photo-upload';
     upBtn.textContent = '📁 Upload';
     upBtn.addEventListener('click', () => openPhotoSlotUpload(def.slot));
     row.appendChild(upBtn);
     if (entry) {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
-      rmBtn.className = 'btn btn-xs';
+      rmBtn.className = 'btn btn-xs form-photo-remove';
       rmBtn.textContent = '✕';
       rmBtn.title = 'Remove this photo from the panel';
       rmBtn.addEventListener('click', () => removePulledPhoto(def.slot));
@@ -9523,6 +9567,7 @@ function openCropForPhotoSlot(slot, b64, name, source) {
 // bring the stale photos back. A re-pull re-fills it.
 function resetPulledImages() {
   state.pulledImages = [];
+  state.pulledCardExpanded = true;
   renderPulledImages();
   saveSessionState();
 }
@@ -9557,13 +9602,27 @@ function clearIdentityVerdicts() {
   try { if (typeof nidCheckInFlight !== 'undefined') nidCheckInFlight.clear(); } catch (_) {}
   try { if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.clear(); } catch (_) {}
 }
+function clearCurrentFamilyCheckResult() {
+  try {
+    if (typeof window !== 'undefined' && window.__fcClearHelperCheckResult) {
+      window.__fcClearHelperCheckResult();
+      return;
+    }
+  } catch (_) {}
+  try {
+    const box = document.getElementById('helperCheckResult');
+    if (box) { box.textContent = ''; box.hidden = true; }
+  } catch (_) {}
+}
 function clearAll() {
+  if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
   clearIdentityVerdicts();
   state.head = [];
   state.other = [];
   state.pulledImages = [];
   state.extractionAttempted = false;
   state.manualNewForm = false;
+  state.pulledCardExpanded = true;
   state.lastExtracted = null;
   postToParent({ action: 'FC_SAVE_SESSION', sessionData: null });
   renderPreviews('head');
@@ -13465,6 +13524,7 @@ function blankFormData() {
 }
 
 function newBlankForm() {
+  if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
   clearIdentityVerdicts();
   // A fresh form: clear the previous family's photos too, like Reset
   // does — the blank form starts with nothing attached to it.
@@ -13476,6 +13536,7 @@ function newBlankForm() {
   // (v4.9.85) A manual New Form: the Form Photos / Household / 2500
   // gate stays open from the start, so all four cards show.
   state.manualNewForm = true;
+  state.pulledCardExpanded = true;
   state.lastExtracted = blankFormData();
   renderPreviews('head');
   renderPreviews('other');
