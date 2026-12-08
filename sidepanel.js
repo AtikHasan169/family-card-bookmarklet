@@ -13762,11 +13762,6 @@ function buildCashUsageCard(data) {
 
 function renderExtractedCards(data) {
   const container = $('visualCards');
-  // (v4.9.204) Smooth entrance only for cards that newly appear
-  // (first extraction/import, added member, household gate opening);
-  // re-renders for verdicts/edits keep the same count and never
-  // replay the animation.
-  const prevCardCount = container.querySelectorAll('.record-card').length;
   container.replaceChildren();
   $('resultsWrap').classList.add('visible');
 
@@ -14235,11 +14230,6 @@ function renderExtractedCards(data) {
   // re-check its gate here. renderPulledImages only builds DOM and
   // attaches handlers — it never calls back here, so no cycle.
   renderPulledImages();
-  const nowCards = container.querySelectorAll('.record-card');
-  for (let ci = prevCardCount; ci < nowCards.length; ci++) {
-    nowCards[ci].classList.add('fc-card-enter');
-    nowCards[ci].style.animationDelay = Math.min((ci - prevCardCount) * 45, 270) + 'ms';
-  }
   syncJsonOutput();
 }
 

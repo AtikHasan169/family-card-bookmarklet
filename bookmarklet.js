@@ -213,7 +213,7 @@
   trigger.type = 'button';
   trigger.setAttribute('aria-label', 'Open Family Card AI panel');
   trigger.setAttribute('aria-expanded', 'false');
-  trigger.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2 5.8 5.8 2-5.8 2-2 5.8-2-5.8-5.8-2 5.8-2z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" opacity="0.65"/></svg><span class="fc-label">Family Card AI</span><span class="fc-dot" aria-hidden="true"></span>';
+  trigger.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="17" height="14" rx="2.5"/><path d="M6 10h5M6 14h3.5"/><path d="M18.2 2.8l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z" fill="currentColor" stroke="none"/></svg><span class="fc-label">Family Card AI</span><span class="fc-dot" aria-hidden="true"></span>';
 
   const iframe = document.createElement('iframe');
   iframe.id = 'fc-drawer-iframe';

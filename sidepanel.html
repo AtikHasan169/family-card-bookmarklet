@@ -251,13 +251,7 @@
     html[data-theme="dark"] #themeToggleBtn .icon-sun { display: block; }
     html[data-theme="dark"] #themeToggleBtn .icon-moon { display: none; }
 
-    /* ---- Polish: entrance, focus, scrollbars ---- */
-    @keyframes fc-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-    .container > * { animation: fc-rise 0.3s ease both; }
-    .container > *:nth-child(2) { animation-delay: 0.04s; }
-    .container > *:nth-child(3) { animation-delay: 0.08s; }
-    .container > *:nth-child(4) { animation-delay: 0.12s; }
-    .container > *:nth-child(5) { animation-delay: 0.16s; }
+    /* ---- Polish: focus, scrollbars (no card float/rise) ---- */
     .card:hover { border-color: var(--border-hover); }
     .status-banner, .conn-pill { transition: all var(--transition); }
     button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -279,9 +273,9 @@
       .container { padding: 12px 12px 90px 12px; }
     }
 
-    /* Respect reduced-motion settings: no heartbeat, no entrance animation. */
+    /* Respect reduced-motion settings: no heartbeat animation. */
     @media (prefers-reduced-motion: reduce) {
-      .credit-line .heart-beat, .container > * { animation: none; }
+      .credit-line .heart-beat { animation: none; }
     }
 
     /* ---- CSS upgrade round 2: theme fade, lively feedback, gradients, modal + type polish ---- */
@@ -2026,14 +2020,15 @@
       box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 12px 22px -14px rgba(0,0,0,.9) !important;
     }
 
-    /* Smooth scroll + card entrance (v4.9.204): the scroll jank came
-       from backdrop-filter on dozens of elements INSIDE the scrolling
-       .container (upload zone, thumbs, badges, check buttons, form
-       photo rows...) — every scroll frame repainted each blur on the
-       tablet GPU. Glass gradients stay; real blur stays only on the
-       fixed navbar/bottom-dock and modals, which do not scroll.
-       Card entrance is transform/opacity only (GPU, no layout), and
-       JS marks only newly-appearing cards so re-renders never replay. */
+    /* Smooth scroll performance (v4.9.204, float revert v4.9.207):
+       the scroll jank came from backdrop-filter on dozens of elements
+       INSIDE the scrolling .container (upload zone, thumbs, badges,
+       check buttons, form photo rows...) — every scroll frame
+       repainted each blur on the tablet GPU. Glass gradients stay;
+       real blur stays only on the fixed navbar/bottom-dock and
+       modals, which do not scroll. Cards/settings/check do not
+       float or rise; only the floating Family Card AI trigger has
+       an appearance animation. */
     .container { overscroll-behavior: contain; scroll-padding-bottom: 96px; }
     .container *, .container *::before, .container *::after {
       backdrop-filter: none !important;
@@ -2049,16 +2044,7 @@
     .container input[type="password"], .container select {
       transition: border-color .14s ease, box-shadow .14s ease;
     }
-    @keyframes fc-card-enter {
-      from { opacity: 0; transform: translate3d(0, 10px, 0); }
-      to { opacity: 1; transform: translate3d(0, 0, 0); }
-    }
-    .fc-card-enter { animation: fc-card-enter .34s cubic-bezier(.16, 1, .3, 1) both; }
-    .settings-drawer.open { animation: fc-card-enter .3s cubic-bezier(.16, 1, .3, 1) both; }
-    .helper-check-result:not([hidden]) { animation: fc-card-enter .3s cubic-bezier(.16, 1, .3, 1) both; }
-    .container > * { animation: fc-card-enter .34s cubic-bezier(.16, 1, .3, 1) both; }
     @media (prefers-reduced-motion: reduce) {
-      .fc-card-enter, .container > * { animation: none !important; }
       .container .card, .container .record-card, .container .btn { transition: none !important; }
     }
   </style>
