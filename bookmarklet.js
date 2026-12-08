@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.186';
+  const FC_PANEL_VERSION = '4.9.187';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -35,6 +35,19 @@
     injectScript.setAttribute('data-fc-inject', 'true');
     (document.head || document.documentElement).appendChild(injectScript);
   }
+
+  // Optional helper (Phase 1): isolated in helper.js. Tiny
+  // fail-soft hook only — missing/failing helper never affects
+  // the main bookmarklet; delete helper.js + this hook to remove.
+  try {
+    if (!window.__FC_HELPER_LOADED__ && !document.querySelector('script[data-fc-helper]')) {
+      const helperScript = document.createElement('script');
+      helperScript.src = new URL('helper.js?v=' + FC_PANEL_VERSION, baseUrl).href;
+      helperScript.setAttribute('data-fc-helper', 'true');
+      helperScript.onerror = () => helperScript.remove();
+      (document.head || document.documentElement).appendChild(helperScript);
+    }
+  } catch (e) {}
 
   const isMobileDevice = window.screen.width <= 768;
   const viewClass = isMobileDevice ? 'fc-mobile-view' : 'fc-desktop-view';
@@ -567,6 +580,9 @@
     if (data.action === 'FC_PULL_DRAFT') {
       window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
     }
+    if (data.action === 'FC_HELPER_TEST_PDF') {
+      window.dispatchEvent(new CustomEvent('FC_HELPER_TEST_PDF_REQUEST'));
+    }
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
       window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_REQUEST'));
     }
@@ -614,6 +630,10 @@
 
   window.addEventListener('FC_PRO_LIVE_EDUCATION_RESULT', (event) => {
     sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: event.detail });
+  });
+
+  window.addEventListener('FC_HELPER_TEST_PDF_RESULT', (event) => {
+    sendToPanel({ action: 'FC_HELPER_TEST_PDF_RESPONSE', detail: event.detail });
   });
 
 })();

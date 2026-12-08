@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.186-live';
+const CURRENT_VERSION_TAG = 'v4.9.187-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -2951,6 +2951,18 @@ function initApp() {
     setStatus('Pulling all tabs & fields from web form...', 'loading');
   });
 
+  // Optional helper Phase 1: button stays hidden unless helper.js
+  // reports the current-draft form page (missing helper = no button).
+  const helperTestPdfBtn = $('helperTestPdfBtn');
+  if (helperTestPdfBtn) helperTestPdfBtn.addEventListener('click', () => {
+    helperTestPdfBtn.disabled = true;
+    setStatus('Test PDF: saving current draft, then checking PDF...', 'loading');
+    if (!postToParent({ action: 'FC_HELPER_TEST_PDF' })) {
+      helperTestPdfBtn.disabled = false;
+      setStatus('Test PDF helper not available on this page.', 'err');
+    }
+  });
+
   // New Form (v4.9.48): a blank form to type every name by hand —
   // replaces the Pull All button (the user asked for New Form, not a
   // second pull). Purely panel-side: no message to the injector.
@@ -3071,6 +3083,7 @@ if (document.readyState === 'loading') {
 }
 
 let sessionRestored = false;
+let helperPageLabel = '';
 
 function handleIncomingMessages(e) {
   if (e.source !== window.parent || !e.data) return;
@@ -3079,6 +3092,24 @@ function handleIncomingMessages(e) {
   if (!isAllowedParentOrigin(e.origin)) return;
   learnedParentOrigin = String(e.origin || '');
   if (e.data.action === 'FC_BENEFIT_RESPONSE') { if (typeof handleBenefitBridgeResponse === 'function') handleBenefitBridgeResponse(e.data.detail); return; }
+  if (e.data.action === 'FC_HELPER_PAGE_INFO') {
+    const kind = e.data.page && e.data.page.kind;
+    helperPageLabel = kind === 'form' ? 'Form Ready' : kind === 'list' ? 'List Page'
+      : kind === 'preview' ? 'Preview' : kind === 'halnagad' ? 'Halnagad Update' : 'Bhata Page';
+    const pill = $('connStatus');
+    if (pill) pill.classList.add('online');
+    if ($('connText')) $('connText').textContent = helperPageLabel;
+    const btn = $('helperTestPdfBtn');
+    if (btn) btn.style.display = kind === 'form' ? '' : 'none';
+    return;
+  }
+  if (e.data.action === 'FC_HELPER_TEST_PDF_RESPONSE') {
+    const btn = $('helperTestPdfBtn');
+    if (btn) btn.disabled = false;
+    const d = e.data.detail || {};
+    setStatus(d.message || 'Test PDF finished.', d.success ? 'ok' : 'err');
+    return;
+  }
 
   if (e.data.action === 'FC_RESTORE_SESSION' && !sessionRestored) {
     sessionRestored = true;
@@ -3295,7 +3326,7 @@ function handleIncomingMessages(e) {
     const pill = $('connStatus');
     if (e.data.online) {
       pill.classList.add('online');
-      $('connText').textContent = 'Form Ready';
+      $('connText').textContent = helperPageLabel || 'Form Ready';
     }
   }
 
