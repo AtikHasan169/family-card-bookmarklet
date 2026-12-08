@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v9';
+    var HELPER_VERSION = 'helper-v10';
     var busy = false;
     var lastPageJson = '';
 
@@ -482,9 +482,14 @@
     function parseDobValue(value) {
       var raw = String(value == null ? '' : value).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).trim();
       if (!raw) return '';
-      var m = raw.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T ].*)?$/);
+      var m = raw.match(/^(\d{1,2})-(\d{1,2})\s*\[([A-Za-z]{3,9})\]\s*-\s*(\d{4})$/);
       var y, mo, d;
-      if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+      if (m) {
+        d = +m[1]; mo = +m[2]; y = +m[4];
+        var bracketMonth = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }[m[3].slice(0, 3).toLowerCase()];
+        if (bracketMonth !== mo) return '';
+      }
+      else if ((m = raw.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T ].*)?$/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
       else if ((m = raw.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
       else if ((m = raw.match(/^(\d{4})(\d{2})(\d{2})$/)) && +m[2] >= 1 && +m[2] <= 12) { y = +m[1]; mo = +m[2]; d = +m[3]; }
       else if ((m = raw.match(/^(\d{2})(\d{2})(\d{4})$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
@@ -632,7 +637,12 @@
       head.ward_no = pick(head, ['ward_no', 'ward', 'address_ward_name']) || defaults.ward_no || '';
       head.post_code = pick(head, ['post_code', 'postcode', 'address_post_code']) || defaults.post_code || '';
       head.bank_account_number = pick(head, ['bank_account_number', 'account_number', 'bank_account_no']);
-      head.mfs_number = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']));
+      var explicitMfsNumber = pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']);
+      var mfsProvider = pick(head, ['mfs_provider_id', 'mfs_id'])
+        || pick(defaults.program_fields, ['138'])
+        || pick(app.program_fields, ['138']);
+      head.mfs_number = normalizeMobileValue(explicitMfsNumber
+        || (mfsProvider && Number(mfsProvider) !== 684 ? head.mobile_number : ''));
       var rawMembers = app.family_members || app.members || head.family_members
         || (dump && dump.family_members_raw) || [];
       if (!Array.isArray(rawMembers)) rawMembers = [];
@@ -670,7 +680,8 @@
       if (!pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'Ward missing');
       // Postcode is intentionally ignored: official-site postcode errors are not an audit issue.
       var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
-      var mfsNumber = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']));
+      var mfsNumber = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number'])
+        || (mfs && Number(mfs) !== 684 ? pick(head, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number']) : ''));
       if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS selected but MFS number missing');
       if (mfsNumber && !/^01\d{9}$/.test(digits(mfsNumber))) add('medium', 'MFS number format looks wrong');
       var seenIds = {}, hashes = { nid: [], mobile: [], bank: [], dob: [] };
