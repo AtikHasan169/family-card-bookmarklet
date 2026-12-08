@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v7';
+    var HELPER_VERSION = 'helper-v8';
     var busy = false;
     var lastPageJson = '';
 
@@ -225,7 +225,7 @@
     };
     var helperState = {
       rows: [], total: 0, page: 1, selected: {}, audits: {}, notes: {},
-      running: false, stop: false, lastAudit: null, query: '', status: 'all',
+      running: false, stop: false, lastAudit: null, jsonAudits: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: ''
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
@@ -457,8 +457,11 @@
 
     function fieldMap(app) {
       var map = {};
-      ['form_fields', 'fields', 'allowance_values', 'pmt_values'].forEach(function (name) {
-        var arr = app && app[name];
+      var sources = [app, app && app.head, app && app.application, app && app.full_form_dump && app.full_form_dump.head_data];
+      sources.forEach(function (src) {
+        if (!src || typeof src !== 'object') return;
+        ['form_fields', 'fields', 'allowance_values', 'pmt_values', 'program_fields', 'pmt_answers'].forEach(function (name) {
+        var arr = src[name];
         if (Array.isArray(arr)) arr.forEach(function (f) {
           if (!f || typeof f !== 'object') return;
           var id = f.field_id || f.question_id || f.id || f.name || f.key;
@@ -466,7 +469,14 @@
           if (f.name) map[String(f.name)] = f.value;
         });
         else if (arr && typeof arr === 'object') Object.keys(arr).forEach(function (k) { map[k] = arr[k]; });
+        });
+        if (src.form_defaults && src.form_defaults.pmt && typeof src.form_defaults.pmt === 'object') {
+          Object.keys(src.form_defaults.pmt).forEach(function (k) { map[k] = src.form_defaults.pmt[k]; });
+        }
       });
+      if (app && app.form_defaults && app.form_defaults.pmt && typeof app.form_defaults.pmt === 'object') {
+        Object.keys(app.form_defaults.pmt).forEach(function (k) { map[k] = app.form_defaults.pmt[k]; });
+      }
       return map;
     }
     function ageFromDob(dob) {
@@ -478,13 +488,100 @@
       var d = digits(v);
       return (d.length === 10 && d[0] !== '0') || (d.length === 17 && /^(19|20)/.test(d));
     }
-    function auditApplication(payload, meta) {
+
+    function siteGenderId(m) {
+      var g = pick(m, ['gender_id', 'gender']);
+      if (g === 1 || g === '1' || /^male$/i.test(String(g))) return 23;
+      if (g === 2 || g === '2' || /^female$/i.test(String(g))) return 24;
+      if (g === 3 || g === '3' || /other|trans/i.test(String(g))) return 95;
+      return Number(g) || 0;
+    }
+    function normalizeAuditMember(m, isHead) {
+      var out = Object.assign({}, m || {});
+      out.relation_id = isHead ? 260 : Number(pick(out, ['relation_id', 'relationship_id']) || 0);
+      out.gender_id = siteGenderId(out);
+      out.nid_or_brn = pick(out, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
+      out.date_of_birth = pick(out, ['date_of_birth', 'dob', 'birth_date']);
+      out.education_id = pick(out, ['education_id', 'education_status_id']);
+      out.income = pick(out, ['income', 'yearly_income', 'estimate_annual_income']);
+      out.health_status_id = pick(out, ['health_status_id', 'health_condition_id']);
+      if (isHead && !out.livelihood_profession_id && out.profession && Number(out.profession) >= 210) {
+        out.livelihood_profession_id = out.profession;
+      }
+      return out;
+    }
+    function photoPresence(payload, meta) {
       meta = meta || {};
       var app = unwrap(payload);
-      var head = app.application || app.head || app.applicant || app;
-      var members = app.family_members || app.members || head.family_members || [];
-      if (!Array.isArray(members)) members = [];
-      if (!members.length && head && (head.name_en || head.name_bn)) members = [head];
+      var images = app && app.images && typeof app.images === 'object' ? app.images : null;
+      var pulled = images && Array.isArray(images.pulled) ? images.pulled : [];
+      var slots = {};
+      pulled.forEach(function (im) { if (im && im.slot) slots[im.slot] = true; });
+      var head = app.application || app.head || app.applicant || app || {};
+      var dumpHead = app.full_form_dump && app.full_form_dump.head_data || {};
+      function hasPhoto(obj, keys) {
+        return keys.some(function (k) { return !!(obj && obj[k]); });
+      }
+      var applicantKeys = ['image', 'photo', 'applicant_photo', 'image_url', 'photo_url', 'applicant_photo_url'];
+      var signatureKeys = ['signature', 'signature_image', 'signature_url'];
+      var houseKeys = ['house_image', 'house_photo', 'house_image_url', 'house_photo_url'];
+      var known = !!images || !!meta.photoPresence || hasPhoto(head, applicantKeys.concat(signatureKeys, houseKeys))
+        || hasPhoto(dumpHead, applicantKeys.concat(signatureKeys, houseKeys));
+      var nidUploads = images
+        ? (Array.isArray(images.head) ? images.head.length : 0) + (Array.isArray(images.other) ? images.other.length : 0)
+        : 0;
+      var out = {
+        known: known,
+        applicant: !!(slots.image || hasPhoto(head, applicantKeys) || hasPhoto(dumpHead, applicantKeys)),
+        signature: !!(slots.signature || hasPhoto(head, signatureKeys) || hasPhoto(dumpHead, signatureKeys)),
+        house: !!(slots.house_image || hasPhoto(head, houseKeys) || hasPhoto(dumpHead, houseKeys)),
+        nidUploads: nidUploads
+      };
+      if (meta.photoPresence && typeof meta.photoPresence === 'object') {
+        out.known = true;
+        out.applicant = !!meta.photoPresence.applicant;
+        out.signature = !!meta.photoPresence.signature;
+        out.house = !!meta.photoPresence.house;
+        out.nidUploads = Number(meta.photoPresence.nidUploads || 0);
+      }
+      out.total = (out.applicant ? 1 : 0) + (out.signature ? 1 : 0) + (out.house ? 1 : 0) + out.nidUploads;
+      return out;
+    }
+    function normalizeAuditPayload(payload, meta) {
+      var app = unwrap(payload);
+      if (!app || typeof app !== 'object' || Array.isArray(app)) app = {};
+      var dump = app.full_form_dump && typeof app.full_form_dump === 'object' ? app.full_form_dump : null;
+      var panelRecord = !!(app.head && !app.application);
+      var rawHead = app.application || app.head || app.applicant || (dump && dump.head_data) || app;
+      var head = Object.assign({}, rawHead || {});
+      var defaults = app.form_defaults && typeof app.form_defaults === 'object' ? app.form_defaults : {};
+      head.mobile = pick(head, ['mobile', 'mobile_number', 'phone']);
+      head.village = pick(head, ['village', 'village_name']) || defaults.village || '';
+      head.address_text = pick(head, ['address_text', 'address']) || head.village;
+      head.ward_no = pick(head, ['ward_no', 'ward', 'address_ward_name']) || defaults.ward_no || '';
+      head.post_code = pick(head, ['post_code', 'postcode', 'address_post_code']) || defaults.post_code || '';
+      head.bank_account_number = pick(head, ['bank_account_number', 'account_number']);
+      var rawMembers = app.family_members || app.members || head.family_members
+        || (dump && dump.family_members_raw) || [];
+      if (!Array.isArray(rawMembers)) rawMembers = [];
+      var members = rawMembers.map(function (m) { return normalizeAuditMember(m, false); });
+      if (panelRecord) {
+        var headId = digits(pick(head, ['nid', 'nid_or_brn', 'brn_id', 'verification_number']));
+        var alreadyHead = members.some(function (m) {
+          return m.relation_id === 260 || (headId && digits(m.nid_or_brn) === headId);
+        });
+        if (!alreadyHead) members = [normalizeAuditMember(head, true)].concat(members);
+      } else if (!members.length && (head.name_en || head.name_bn)) {
+        members = [normalizeAuditMember(head, true)];
+      }
+      return { app: app, head: head, members: members, photos: photoPresence(payload, meta), panelRecord: panelRecord };
+    }
+    function auditApplication(payload, meta) {
+      meta = meta || {};
+      var normalized = normalizeAuditPayload(payload, meta);
+      var app = normalized.app;
+      var head = normalized.head;
+      var members = normalized.members;
       var fields = fieldMap(app);
       var findings = [];
       function add(sev, msg) { findings.push({ severity: sev, message: msg }); }
@@ -498,8 +595,8 @@
       if (!pick(head, ['mobile', 'mobile_number', 'phone'])) add('high', 'Head mobile missing');
       else if (!/^01\d{9}$/.test(digits(pick(head, ['mobile', 'mobile_number', 'phone'])))) add('medium', 'Head mobile format looks wrong');
       if (!pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'Address/village missing');
-      if (!pick(head, ['ward_no', 'ward'])) add('low', 'Ward missing');
-      if (!pick(head, ['post_code', 'postcode'])) add('low', 'Post code missing');
+      if (!pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'Ward missing');
+      if (!pick(head, ['post_code', 'postcode', 'address_post_code'])) add('low', 'Post code missing');
       var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
       var mfsNumber = pick(head, ['mfs_number', 'mfs_account_number']);
       if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS selected but MFS number missing');
@@ -512,15 +609,15 @@
       var hasSpouse = false, hasHusband = false, hasWife = false;
       members.forEach(function (m, idx) {
         var label = 'Member ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
-        var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'verification_number']);
+        var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
         var dob = pick(m, ['date_of_birth', 'dob']);
         var age = ageFromDob(dob);
         var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
         var gender = Number(pick(m, ['gender_id', 'gender']) || 0);
         var marital = Number(pick(m, ['maritial_status_id', 'marital_status_id']) || 0);
         var profession = Number(pick(m, ['livelihood_profession_id', 'profession_id']) || 0);
-        if (relation === 159) { hasSpouse = true; hasHusband = true; }
-        if (relation === 186) { hasSpouse = true; hasWife = true; }
+        if (relation === 159 || m.relation === 'Husband') { hasSpouse = true; hasHusband = true; }
+        if (relation === 186 || m.relation === 'Wife') { hasSpouse = true; hasWife = true; }
         if (!pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': name missing');
         if (!dob) add('high', label + ': date of birth missing');
         else if (age === null || age < 0 || age > 120) add('high', label + ': date of birth looks wrong');
@@ -540,10 +637,10 @@
         if (age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': under 18 but marital status is not unmarried');
         if (age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': Student profession but student flag is No');
         if (age !== null && age < 6 && profession === 220) add('medium', label + ': under 6 but profession is Student');
-        var edu = Number(pick(m, ['education_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
+        var edu = Number(pick(m, ['education_id', 'education_status_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
         if (edu === 88 && lit === 243) add('medium', label + ': illiterate education but literacy says literate');
         if (edu > 88 && lit === 241) add('low', label + ': education present but literacy says illiterate');
-        var income = Number(pick(m, ['income', 'yearly_income']) || 0);
+        var income = Number(pick(m, ['income', 'yearly_income', 'estimate_annual_income']) || 0);
         if ([210,211,212,213,214,215,216,217,218,219,221].indexOf(profession) >= 0 && age !== null && age >= 18 && income === 0) add('medium', label + ': earning profession but income 0');
         if (income < 0 || income > 10000000) add('medium', label + ': income looks unusual');
         var ssnp = Number(pick(m, ['is_ssnp_covered']) || 0), dss = Number(pick(m, ['is_dss_training_or_financial_benefit']) || 0);
@@ -552,7 +649,7 @@
         if (cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': Govt card selected but SSNP is No');
         if (ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP + Social Welfare Allowance but DSS is No');
         if (dss && !ssnp) add('medium', label + ': DSS Yes but SSNP No');
-        var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id']) || 0);
+        var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id', 'health_condition_id']) || 0);
         if (disabled && health && health !== 206) add('medium', label + ': disabled Yes but health is not disability');
         if (health === 206 && !disabled) add('medium', label + ': health disability but disabled flag No');
         if (disabled && !pick(m, ['disability_type_id'])) add('low', label + ': disability type missing');
@@ -570,11 +667,19 @@
       else {
         if (/559/.test(pmtText) && /568/.test(pmtText) === false) add('low', 'PMT asset/electricity combination should be checked');
       }
+      if (normalized.photos.known || meta.checkPhotos) {
+        if (!normalized.photos.applicant) add('low', 'Applicant photo missing');
+        if (!normalized.photos.signature) add('low', 'Signature photo missing');
+        if (!normalized.photos.house) add('low', 'House photo missing');
+      }
       var weights = { high: 18, medium: 9, low: 4 };
       var penalty = findings.reduce(function (s, f) { return s + (weights[f.severity] || 5); }, 0);
       var score = Math.max(0, 100 - penalty);
       return {
-        key: meta.key || ((meta.listKind || 'applied') + ':' + (meta.id || pick(head, ['id']) || '')),
+        key: meta.key || ((meta.listKind || meta.source || 'applied') + ':' + (meta.id || meta.label || pick(head, ['id']) || '')),
+        label: String(meta.label || meta.key || ''),
+        source: String(meta.source || meta.listKind || ''),
+        photos: normalized.photos,
         listKind: meta.listKind || '', id: String(meta.id || pick(head, ['id']) || ''),
         score: score, findings: findings,
         counts: {
@@ -595,19 +700,134 @@
       };
     }
     function findCrossDuplicates(audits) {
-      var out = [], seen = {};
+      var out = [], seen = {}, reported = {};
       (audits || []).forEach(function (a) {
         if (!a || !a.hashes) return;
         ['nid', 'mobile', 'bank'].forEach(function (type) {
           (a.hashes[type] || []).forEach(function (h) {
             var k = type + ':' + h;
-            if (seen[k] && seen[k] !== a.key) out.push({ type: type, hash: h, keys: [seen[k], a.key], message: 'Duplicate ' + type + ' across ' + seen[k] + ' and ' + a.key });
-            else seen[k] = a.key;
+            if (seen[k] && seen[k].key !== a.key) {
+              var pair = [seen[k].key, a.key].sort().join('|');
+              var reportKey = k + '|' + pair;
+              if (!reported[reportKey]) {
+                reported[reportKey] = true;
+                out.push({
+                  type: type, hash: h, keys: [seen[k].key, a.key],
+                  message: 'Duplicate ' + (type === 'nid' ? 'NID/BRN' : type) + ' across '
+                    + (seen[k].label || seen[k].key) + ' and ' + (a.label || a.key)
+                });
+              }
+            } else if (!seen[k]) seen[k] = a;
           });
         });
       });
       return out;
     }
+    function auditPanelRecord(payload, meta) {
+      meta = Object.assign({}, meta || {});
+      if (!meta.source) meta.source = 'panel';
+      if (!meta.label) meta.label = 'Current panel';
+      meta.checkPhotos = true;
+      return auditApplication(payload, meta);
+    }
+    function jsonShapeError(parsed) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'JSON is not an object.';
+      function badKey(obj) {
+        return !!(obj && typeof obj === 'object'
+          && Object.keys(obj).some(function (k) { return k === '__proto__' || k === 'constructor' || k === 'prototype'; }));
+      }
+      if (badKey(parsed) || badKey(parsed.head) || badKey(parsed.application) || badKey(parsed.images)
+        || (Array.isArray(parsed.family_members) && parsed.family_members.some(badKey))) return 'JSON has unsafe keys.';
+      var recognized = !!(parsed.head || parsed.family_members || parsed.full_form_dump || parsed.application
+        || parsed.verification_number || parsed.name_bn || parsed.name_en);
+      if (!recognized) return 'Unrecognized JSON structure.';
+      if (parsed.family_members !== undefined && !Array.isArray(parsed.family_members)) return 'family_members is not a list.';
+      if (Array.isArray(parsed.family_members) && parsed.family_members.length > 50) return 'Too many family members.';
+      if (parsed.head !== undefined && (!parsed.head || typeof parsed.head !== 'object' || Array.isArray(parsed.head))) return 'head is not an object.';
+      return '';
+    }
+    async function readJsonFileText(file) {
+      if (!file) return '';
+      if (typeof file.text === 'string') return file.text;
+      if (typeof file.text === 'function') return await file.text();
+      return await new Promise(function (resolve, reject) {
+        try {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(String(reader.result || '')); };
+          reader.onerror = function () { reject(new Error('Could not read file.')); };
+          reader.readAsText(file);
+        } catch (e) { reject(e); }
+      });
+    }
+    async function auditJsonFiles(files) {
+      var list = Array.prototype.slice.call(files || []);
+      var audits = [], errors = [], totalBytes = 0;
+      if (list.length > 50) {
+        errors.push({ name: 'Selection', message: 'Too many files; first 50 checked.' });
+        list = list.slice(0, 50);
+      }
+      for (var i = 0; i < list.length; i++) {
+        var file = list[i] || {};
+        var name = String(file.name || ('JSON ' + (i + 1)));
+        try {
+          var size = Number(file.size || (typeof file.text === 'string' ? file.text.length : 0));
+          totalBytes += size;
+          if (size > 16 * 1024 * 1024) throw new Error('File is too large (max 16 MB).');
+          if (totalBytes > 64 * 1024 * 1024) throw new Error('Selection is too large (max 64 MB total).');
+          var text = await readJsonFileText(file);
+          var parsed = JSON.parse(text);
+          var shapeError = jsonShapeError(parsed);
+          if (shapeError) throw new Error(shapeError);
+          var payload = parsed;
+          if (!parsed.head && !parsed.family_members && !parsed.full_form_dump && !parsed.application) {
+            payload = {
+              head: {
+                nid: parsed.verification_number || parsed.nid || '',
+                dob: parsed.date_of_birth || parsed.dob || '',
+                name_bn: parsed.name_bn || '', name_en: parsed.name_en || '',
+                father_name_bn: parsed.father_name_bn || '', mother_name_bn: parsed.mother_name_bn || ''
+              },
+              family_members: []
+            };
+          }
+          audits.push(auditApplication(payload, {
+            key: 'json:' + i + ':' + name, label: name, source: 'json', checkPhotos: true
+          }));
+        } catch (e) {
+          errors.push({ name: name, message: errorMessage(e, 'Could not check JSON.') });
+        }
+      }
+      var duplicates = findCrossDuplicates(audits);
+      helperState.jsonAudits = audits;
+      helperState.jsonErrors = errors;
+      helperState.jsonDuplicates = duplicates;
+      helperState.jsonProgress = audits.length + ' JSON checked'
+        + (errors.length ? ', ' + errors.length + ' failed' : '')
+        + (duplicates.length ? ', ' + duplicates.length + ' cross-file duplicate(s)' : '');
+      if (audits.length) helperState.lastAudit = audits[0];
+      return { audits: audits, errors: errors, duplicates: duplicates };
+    }
+    window.addEventListener('FC_HELPER_CHECK_CURRENT_REQUEST', function (event) {
+      try {
+        var detail = event && event.detail || {};
+        if (!detail.payload || typeof detail.payload !== 'object') throw new Error('Nothing to check in the AI panel yet.');
+        var audit = auditPanelRecord(detail.payload, {
+          key: 'panel:current', label: 'Current panel', source: 'panel', photoPresence: detail.photoPresence
+        });
+        helperState.jsonAudits = [audit];
+        helperState.jsonErrors = [];
+        helperState.jsonDuplicates = [];
+        helperState.jsonProgress = 'Current panel checked: score ' + audit.score;
+        helperState.lastAudit = audit;
+        window.dispatchEvent(new CustomEvent('FC_HELPER_CHECK_CURRENT_RESULT', {
+          detail: { success: true, requestId: detail.requestId || '', audit: audit }
+        }));
+      } catch (e) {
+        window.dispatchEvent(new CustomEvent('FC_HELPER_CHECK_CURRENT_RESULT', {
+          detail: { success: false, requestId: detail && detail.requestId || '', message: errorMessage(e, 'Current check failed.') }
+        }));
+      }
+    });
     async function fetchApplication(row) {
       var vm = findAxiosVm();
       if (!vm) throw new Error('Site login/session not found.');
@@ -795,8 +1015,8 @@
         '@import url("https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap");' +
         '#fc-helper-root{--fch-bg:#f8fafc;--fch-surface:#fff;--fch-muted-bg:#f1f5f9;--fch-border:#e2e8f0;--fch-border-hover:#cbd5e1;--fch-text:#09090b;--fch-sub:#52525b;--fch-muted:#71717a;--fch-primary:#18181b;--fch-accent:#2563eb;--fch-accent-soft:#eff6ff;--fch-emerald:#059669;--fch-emerald-soft:#ecfdf5;--fch-danger:#dc2626;--fch-danger-soft:#fef2f2;--fch-warn:#b45309;--fch-warn-soft:#fffbeb;--fch-ring:rgba(37,99,235,.18);--fch-shadow-xs:0 1px 2px rgba(0,0,0,.04);--fch-shadow-sm:0 1px 3px rgba(0,0,0,.07),0 1px 2px -1px rgba(0,0,0,.06);font-family:Inter,"Hind Siliguri",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}' +
         '#fc-helper-root.fch-dark{--fch-bg:#09090b;--fch-surface:#18181b;--fch-muted-bg:#27272a;--fch-border:#3f3f46;--fch-border-hover:#52525b;--fch-text:#fafafa;--fch-sub:#d4d4d8;--fch-muted:#a1a1aa;--fch-accent:#3b82f6;--fch-accent-soft:rgba(59,130,246,.16);--fch-emerald:#34d399;--fch-emerald-soft:rgba(52,211,153,.14);--fch-danger:#f87171;--fch-danger-soft:rgba(248,113,113,.14);--fch-warn:#fbbf24;--fch-warn-soft:rgba(251,191,36,.14);--fch-ring:rgba(59,130,246,.28)}' +
-        '#fc-helper-panel{position:fixed;top:0;bottom:0;right:0;left:auto;width:min(760px,94vw);height:100%;z-index:2147483001;background:linear-gradient(180deg,#fff 0%,var(--fch-bg) 180px);color:var(--fch-text);border-left:1px solid var(--fch-border);border-top-left-radius:16px;border-bottom-left-radius:16px;box-shadow:-16px 0 48px rgba(15,23,42,.22);display:flex;flex-direction:column;font-size:13px;line-height:1.5;overflow:hidden;transform:translateX(105%);transition:transform .3s cubic-bezier(.16,1,.3,1);pointer-events:none}' +
-        '#fc-helper-root.fch-dark #fc-helper-panel{background:linear-gradient(180deg,#18181b 0%,var(--fch-bg) 180px)}' +
+        '#fc-helper-panel{position:fixed;top:0;bottom:0;right:0;left:auto;width:min(760px,94vw);height:100%;z-index:2147483001;background:radial-gradient(520px 260px at 8% -80px,rgba(59,130,246,.58),rgba(59,130,246,0) 70%),radial-gradient(460px 240px at 96% 8%,rgba(16,185,129,.48),rgba(16,185,129,0) 72%),radial-gradient(520px 320px at 50% 108%,rgba(99,102,241,.28),rgba(99,102,241,0) 74%),linear-gradient(180deg,#dbeafe 0%,#eef2ff 190px,#f8fafc 460px,#ecfdf5 100%);color:var(--fch-text);border-left:1px solid var(--fch-border);border-top-left-radius:16px;border-bottom-left-radius:16px;box-shadow:-16px 0 48px rgba(15,23,42,.22);display:flex;flex-direction:column;font-size:13px;line-height:1.5;overflow:hidden;transform:translateX(105%);transition:transform .3s cubic-bezier(.16,1,.3,1);pointer-events:none}' +
+        '#fc-helper-root.fch-dark #fc-helper-panel{background:radial-gradient(520px 260px at 8% -80px,rgba(59,130,246,.38),rgba(59,130,246,0) 70%),radial-gradient(460px 240px at 96% 8%,rgba(16,185,129,.3),rgba(16,185,129,0) 72%),linear-gradient(180deg,#172033 0%,#09090b 420px,#06251d 100%)}' +
         '#fc-helper-panel.open{transform:translateX(0);pointer-events:auto}' +
         '@media(max-width:768px){#fc-helper-panel{top:auto;left:0;right:0;width:100%;height:90vh;max-height:850px;border-left:0;border-radius:20px 20px 0 0;box-shadow:0 -12px 40px rgba(15,23,42,.3);transform:translateY(105%)}#fc-helper-panel.open{transform:translateY(0)}}' +
         '.fch-navbar{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 16px;background:linear-gradient(180deg,#fff 0%,#f7faff 100%) padding-box,linear-gradient(90deg,#3b82f6,#6366f1 50%,#10b981) border-box;border-bottom:2px solid transparent;box-shadow:0 8px 24px -16px rgba(37,99,235,.4)}' +
@@ -833,8 +1053,8 @@
         '.fch-icon-btn{width:30px;height:30px;border-radius:6px;border:1px solid var(--fch-border);background:var(--fch-surface);color:var(--fch-danger);display:grid;place-items:center;cursor:pointer;font-size:15px;line-height:1}' +
         '.fch-icon-btn:hover{background:var(--fch-danger-soft)}' +
         '.fch-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin;scrollbar-color:var(--fch-border-hover) transparent}' +
-        '.fch-card{background:linear-gradient(180deg,#fff,#fbfdff);border:1px solid #dbe4f0;border-radius:12px;padding:14px;box-shadow:0 1px 2px rgba(15,23,42,.05),0 10px 28px -14px rgba(37,99,235,.28)}' +
-        '#fc-helper-root.fch-dark .fch-card{background:var(--fch-surface);border-color:var(--fch-border);box-shadow:var(--fch-shadow-xs)}' +
+        '.fch-card{background:radial-gradient(320px 130px at 4% -55px,rgba(59,130,246,.48),rgba(59,130,246,0) 72%),radial-gradient(300px 130px at 98% -60px,rgba(16,185,129,.4),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(255,255,255,.44),rgba(248,250,252,.36));border:1px solid rgba(255,255,255,.82);border-radius:12px;padding:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.98),inset 0 -1px 0 rgba(100,116,139,.14),0 16px 36px -22px rgba(37,99,235,.55)}' +
+        '#fc-helper-root.fch-dark .fch-card{background:radial-gradient(320px 130px at 4% -55px,rgba(59,130,246,.26),rgba(59,130,246,0) 72%),radial-gradient(300px 130px at 98% -60px,rgba(16,185,129,.22),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(39,39,42,.72),rgba(24,24,27,.62));border-color:rgba(255,255,255,.18);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 18px 38px -22px rgba(0,0,0,.85)}' +
         '.fch-card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:6px;flex-wrap:wrap}' +
         '.fch-title-group{display:flex;align-items:center;gap:8px}.fch-step{width:20px;height:20px;border-radius:5px;background:var(--fch-muted-bg);border:1px solid var(--fch-border);font-size:11px;font-weight:700;display:grid;place-items:center}' +
         '.fch-title{margin:0;font-size:13px;font-weight:650;letter-spacing:-.01em}' +
@@ -855,8 +1075,19 @@
         '.fch-table td{border-bottom:1px solid var(--fch-muted-bg);padding:6px 8px;text-align:left;vertical-align:top}' +
         '.fch-table tr:hover td{background:var(--fch-accent-soft)}.fch-table small{color:var(--fch-muted)}' +
         '.fch-findings{margin:8px 0 0;padding-left:18px}.fch-findings li{margin:3px 0}' +
-        '.fch-credit{text-align:center;font-size:11px;color:var(--fch-muted);padding:2px 0 4px}.fch-credit a{color:var(--fch-accent);font-weight:650;text-decoration:none}' +
-        '@media(max-width:480px){.fch-navbar{padding:12px 14px}.fch-body{padding:12px}.fch-tools input,.fch-tools select{padding:9px 12px;font-size:14px}}' +
+        '.fch-json-result{border:1px solid var(--fch-border);border-radius:10px;padding:10px;margin-top:8px;background:var(--fch-surface)}.fch-json-result summary{cursor:pointer;font-weight:650}.fch-json-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}' +
+        '.fch-btn,.fch-icon-btn,.fch-conn{border-color:rgba(255,255,255,.72);box-shadow:inset 0 1px 0 rgba(255,255,255,.72),inset 0 -1px 0 rgba(15,23,42,.16),0 8px 18px -12px rgba(15,23,42,.55)}.fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger),.fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(226,232,240,.56))}.fch-btn-accent{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92))}.fch-btn-emerald{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(52,211,153,.95),rgba(5,150,105,.92))}.fch-status,.fch-json-result,.fch-badge{background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(241,245,249,.58));border-color:rgba(255,255,255,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}.fch-tools input,.fch-tools select{background:linear-gradient(180deg,rgba(255,255,255,.9),rgba(248,250,252,.82));box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}#fc-helper-root.fch-dark .fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger),#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.24),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.7),rgba(39,39,42,.58));border-color:rgba(255,255,255,.2)}#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-badge{background:linear-gradient(180deg,rgba(63,63,70,.62),rgba(39,39,42,.52));border-color:rgba(255,255,255,.18)}' +
+        '.fch-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.fch-field{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0}.fch-field-wide{grid-column:1/-1}.fch-field>span{font-size:10px;line-height:1;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--fch-sub);padding-left:2px}' +
+        '.fch-field input,.fch-field select{box-sizing:border-box;width:100%;min-width:0;height:36px;margin:0;padding:8px 11px;font:inherit;font-size:12.5px;font-weight:550;line-height:1.2;color:var(--fch-text);background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.78),rgba(239,246,255,.62));border:1px solid rgba(148,163,184,.42);border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.98),inset 0 -1px 0 rgba(100,116,139,.12),0 7px 16px -13px rgba(37,99,235,.65);outline:none;transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}' +
+        '.fch-field input:hover,.fch-field select:hover{border-color:rgba(59,130,246,.5)}.fch-field input:focus,.fch-field select:focus{border-color:var(--fch-accent);background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.96),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.92),rgba(239,246,255,.78));box-shadow:0 0 0 3px var(--fch-ring),inset 0 1px 0 rgba(255,255,255,1),0 9px 20px -14px rgba(37,99,235,.7)}.fch-field input::placeholder{color:#94a3b8;font-weight:500;opacity:1}' +
+        '.fch-field select{-webkit-appearance:none;appearance:none;padding-right:32px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,#64748b 50%),linear-gradient(135deg,#64748b 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.78),rgba(239,246,255,.62));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat}.fch-field select:focus{background-image:linear-gradient(45deg,transparent 50%,#2563eb 50%),linear-gradient(135deg,#2563eb 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.96),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.92),rgba(239,246,255,.78));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat}' +
+        '.fch-field input[type="date"]{padding-right:8px}.fch-field input[type="date"]::-webkit-calendar-picker-indicator{opacity:.62;cursor:pointer;border-radius:6px;padding:2px}.fch-rows-field select{font-weight:700}.fch-action-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:7px;margin-top:9px}.fch-action-grid .fch-btn{width:100%;white-space:nowrap}' +
+        '.fch-btn{min-height:34px;border-radius:11px}.fch-btn-xs{min-height:31px;padding:6px 10px;font-size:11.5px}.fch-btn:focus-visible,.fch-icon-btn:focus-visible,.fch-tab:focus-visible{outline:none;box-shadow:0 0 0 3px var(--fch-ring),inset 0 1px 0 rgba(255,255,255,.8)}.fch-btn:disabled{opacity:.55;cursor:not-allowed;transform:none}.fch-icon-btn{border-radius:10px}.fch-table input[type="checkbox"]{width:16px;height:16px;accent-color:var(--fch-accent);cursor:pointer;vertical-align:middle}' +
+        '#fc-helper-root.fch-dark .fch-field input,#fc-helper-root.fch-dark .fch-field select{background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.72),rgba(39,39,42,.6));border-color:rgba(255,255,255,.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 8px 18px -14px rgba(0,0,0,.9)}#fc-helper-root.fch-dark .fch-field select{background-image:linear-gradient(45deg,transparent 50%,#cbd5e1 50%),linear-gradient(135deg,#cbd5e1 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.72),rgba(39,39,42,.6));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat}#fc-helper-root.fch-dark .fch-field input::placeholder{color:#a1a1aa}#fc-helper-root.fch-dark .fch-field input[type="date"]::-webkit-calendar-picker-indicator{filter:invert(1);opacity:.72}' +
+        '.fch-footer{flex-shrink:0;position:sticky;bottom:0;z-index:3;padding:8px 14px calc(8px + env(safe-area-inset-bottom,0px));background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(239,246,255,.88));border-top:1px solid var(--fch-border);-webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 -10px 28px -18px rgba(37,99,235,.5)}' +
+        '#fc-helper-root.fch-dark .fch-footer{background:linear-gradient(180deg,rgba(39,39,42,.76),rgba(24,24,27,.9));box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}' +
+        '.fch-credit{text-align:center;font-size:11px;color:var(--fch-muted);padding-top:2px}.fch-credit a{color:var(--fch-accent);font-weight:650;text-decoration:none}.fch-credit a:hover{text-decoration:underline}.fch-credit .heart-beat{display:inline-block;transform-origin:center;animation:fch-heartbeat 1.5s ease-in-out infinite}@keyframes fch-heartbeat{0%{transform:scale(1)}14%{transform:scale(1.35)}28%{transform:scale(1)}42%{transform:scale(1.25)}70%,100%{transform:scale(1)}}@media(prefers-reduced-motion:reduce){.fch-credit .heart-beat{animation:none}}' +
+        '@media(max-width:480px){.fch-navbar{padding:12px 14px}.fch-body{padding:12px}.fch-card{padding:12px}.fch-filter-grid{gap:7px}.fch-field input,.fch-field select{height:38px;font-size:13.5px}.fch-field select{padding-right:31px}.fch-action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.fch-tools input,.fch-tools select{padding:9px 12px;font-size:14px}}' +
         '@media(prefers-reduced-motion:reduce){#fc-helper-panel{transition:none}}' +
         '</style>' +
         '<section id="fc-helper-panel" aria-label="Family Card Helper"></section>';
@@ -911,6 +1142,47 @@
       if (days >= 3) return '<span class="fch-badge fch-warn">' + days + 'd old</span>';
       return '<span class="fch-badge">' + days + 'd</span>';
     }
+
+    function photoBadges(audit) {
+      var p = audit && audit.photos || {};
+      function badge(label, ok) {
+        return '<span class="fch-badge ' + (ok ? 'fch-ok' : 'fch-warn') + '">' + label + ' ' + (ok ? '✓' : 'missing') + '</span>';
+      }
+      return badge('Applicant photo', p.applicant) + badge('Signature', p.signature) + badge('House photo', p.house)
+        + '<span class="fch-badge">NID uploads ' + Number(p.nidUploads || 0) + '</span>';
+    }
+    function jsonCheckHtml() {
+      var audits = helperState.jsonAudits || [], errors = helperState.jsonErrors || [], dups = helperState.jsonDuplicates || [];
+      return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+        '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON</h2></div>' +
+        '<span class="fch-badge">' + audits.length + ' checked</span></div>' +
+        '<p style="margin:0 0 9px;color:var(--fch-sub)">Select one or many exported Family Card JSON files. This only checks them — it never imports or overwrites the current panel family.</p>' +
+        '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json">Check JSON</button>' +
+        '<input type="file" data-json-input accept=".json,application/json" multiple hidden>' +
+        (audits.length || errors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json">Clear JSON results</button>' : '') +
+        '</div>' +
+        (helperState.jsonProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.jsonProgress) + '</div>' : '') +
+        (dups.length ? '<div class="fch-json-result"><span class="fch-badge fch-bad">Cross-file duplicates: ' + dups.length + '</span><ul class="fch-findings">' +
+          dups.map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></div>' : '') +
+        errors.map(function (e) {
+          return '<div class="fch-json-result"><span class="fch-badge fch-bad">Could not check</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
+        }).join('') +
+        audits.map(function (a) {
+          var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
+          return '<details class="fch-json-result" open><summary>' + esc(a.label || a.key) +
+            ' <span class="fch-badge ' + badge + '">Score ' + a.score + '</span></summary>' +
+            '<div class="fch-json-meta"><span class="fch-badge">' + esc(a.summary.headName || 'Head name missing') + '</span>' +
+            '<span class="fch-badge">Members ' + a.summary.memberCount + '</span>' +
+            '<span class="fch-badge fch-bad">High ' + a.counts.high + '</span>' +
+            '<span class="fch-badge fch-warn">Medium ' + a.counts.medium + '</span>' +
+            '<span class="fch-badge">Low ' + a.counts.low + '</span>' + photoBadges(a) + '</div>' +
+            (a.findings.length
+              ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>'
+              : '<p style="margin:8px 0 0">No findings.</p>') +
+            '</details>';
+        }).join('') +
+        '</section>';
+    }
     function renderHelper() {
       var panel = document.getElementById('fc-helper-panel');
       if (!panel || !panel.classList.contains('open')) return;
@@ -927,18 +1199,19 @@
         '<button type="button" class="fch-tab active" role="tab" aria-selected="true">Helper</button></div>' +
         '<span class="fch-conn"><span class="fch-dot"></span>' + esc(pageLabel) + '</span>' +
         '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div></nav>' +
-        '<div class="fch-body">' +
+        '<div class="fch-body">' + jsonCheckHtml() +
         '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
         '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
         '<span class="fch-badge">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
-        '<div class="fch-tools">' +
-        '<input data-f="query" placeholder="Search name/member/ID/mobile" value="' + esc(helperState.query) + '">' +
-        '<select data-f="status">' + ['all','unverified','verified','rejected','checked','unchecked','permanent'].map(function (st) { return '<option ' + (helperState.status === st ? 'selected' : '') + ' value="' + st + '">' + st + '</option>'; }).join('') + '</select>' +
-        '<input data-f="tag" placeholder="Tag" value="' + esc(helperState.tag) + '">' +
-        '<input data-f="dateFrom" type="date" value="' + esc(helperState.dateFrom) + '"><input data-f="dateTo" type="date" value="' + esc(helperState.dateTo) + '">' +
-        '<select data-f="sort"><option value="default">Sort</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Score</option></select>' +
-        '<label class="fch-badge">Rows <select data-f="rowsPerPage">' + [10,20,50,100].map(function (n) { return '<option ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + '</option>'; }).join('') + '</select></label>' +
-        '</div><div class="fch-tools" style="margin-top:8px">' +
+        '<div class="fch-filter-grid">' +
+        '<label class="fch-field fch-field-wide"><span>Search</span><input data-f="query" type="search" autocomplete="off" placeholder="Name, member, ID or mobile" value="' + esc(helperState.query) + '"></label>' +
+        '<label class="fch-field"><span>Status</span><select data-f="status" aria-label="Status">' + [['all','All statuses'],['unverified','Unverified'],['verified','Verified'],['rejected','Rejected'],['checked','Checked'],['unchecked','Unchecked'],['permanent','Permanent']].map(function (st) { return '<option ' + (helperState.status === st[0] ? 'selected' : '') + ' value="' + st[0] + '">' + st[1] + '</option>'; }).join('') + '</select></label>' +
+        '<label class="fch-field"><span>Tag</span><input data-f="tag" autocomplete="off" placeholder="e.g. urgent" value="' + esc(helperState.tag) + '"></label>' +
+        '<label class="fch-field"><span>From date</span><input data-f="dateFrom" type="date" aria-label="From date" value="' + esc(helperState.dateFrom) + '"></label>' +
+        '<label class="fch-field"><span>To date</span><input data-f="dateTo" type="date" aria-label="To date" value="' + esc(helperState.dateTo) + '"></label>' +
+        '<label class="fch-field"><span>Sort by</span><select data-f="sort" aria-label="Sort by"><option value="default">Default order</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name A–Z</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Newest date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Audit score</option></select></label>' +
+        '<label class="fch-field fch-rows-field"><span>Rows per page</span><select data-f="rowsPerPage" aria-label="Rows per page">' + [10,20,50,100].map(function (n) { return '<option value="' + n + '" ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + ' rows</option>'; }).join('') + '</select></label>' +
+        '</div><div class="fch-action-grid">' +
         '<button class="fch-btn fch-btn-xs" data-act="refresh">Refresh list</button><button class="fch-btn fch-btn-xs" data-act="whole">Whole-list search</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">Check selected</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">Check this page</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">Unchecked all</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">Recheck all</button>' +
@@ -969,8 +1242,7 @@
           '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p><ul class="fch-findings">' +
           audit.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
           '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit">Print audit</button></div></section>' : '') +
-        '<div class="fch-credit">Made with ❤️ by <a href="https://facebook.com/ARAtik169" target="_blank" rel="noopener">Atik Hasan</a></div>' +
-        '</div>';
+        '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
       panel.querySelectorAll('[data-f]').forEach(function (el) {
         el.addEventListener('change', async function () {
           var f = el.getAttribute('data-f');
@@ -978,6 +1250,17 @@
           helperState[f] = el.value; renderHelper();
         });
         if (el.tagName === 'INPUT' && el.type !== 'date') el.addEventListener('input', function () { helperState[el.getAttribute('data-f')] = el.value; });
+      });
+      var jsonInput = panel.querySelector('[data-json-input]');
+      if (jsonInput) jsonInput.addEventListener('change', async function () {
+        var files = Array.prototype.slice.call(jsonInput.files || []);
+        jsonInput.value = '';
+        if (!files.length) return;
+        helperState.jsonProgress = 'Checking ' + files.length + ' JSON file(s)…';
+        renderHelper();
+        try { await auditJsonFiles(files); }
+        catch (e) { helperState.jsonProgress = 'JSON check failed: ' + errorMessage(e, 'unknown error'); }
+        renderHelper();
       });
       panel.querySelectorAll('[data-sel]').forEach(function (el) {
         el.addEventListener('change', function () { helperState.selected[el.getAttribute('data-sel')] = el.checked; renderHelper(); });
@@ -1007,7 +1290,9 @@
         el.addEventListener('click', async function () {
           var act = el.getAttribute('data-act'), kind = currentPage().listKind;
           try {
-            if (act === 'close') closeHelper(false);
+            if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
+            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; renderHelper(); }
+            else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
             else if (act === 'refresh') await refreshList();
             else if (act === 'whole') await wholeListSearch(kind);
@@ -1066,6 +1351,9 @@
       normalizeListResponse: normalizeListResponse,
       normalizeRow: normalizeRow,
       auditApplication: auditApplication,
+      auditPanelRecord: auditPanelRecord,
+      auditJsonFiles: auditJsonFiles,
+      photoPresence: photoPresence,
       batchCheck: batchCheck,
       wholeListSearch: wholeListSearch,
       fetchListPage: fetchListPage,

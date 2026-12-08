@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.194-live';
+const CURRENT_VERSION_TAG = 'v4.9.195-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -3004,10 +3004,14 @@ function initApp() {
   const helperSwitch = $('helperSwitch');
   const aiTabBtn = $('aiTabBtn');
   const helperOpenBtn = $('helperOpenBtn');
+  const helperCheckCurrentBtn = $('helperCheckCurrentBtn');
   // Switch is visible instantly (pending); Helper activates on page
   // info. A pending click queues the open instead of doing nothing.
   let helperReady = !!(helperSwitch && helperSwitch.classList.contains('helper-ready'));
   let helperOpenQueued = false;
+  let helperCheckQueued = false;
+  let helperCheckPendingId = '';
+  let helperCheckTimer = 0;
   let helperMissingTimer = 0;
   function setHelperSwitch(mode) {
     const helperActive = mode === 'helper';
@@ -3033,7 +3037,12 @@ function initApp() {
       helperSwitch.classList.add('helper-ready');
       helperSwitch.classList.remove('helper-pending', 'helper-missing');
     }
+    if (helperCheckCurrentBtn) helperCheckCurrentBtn.classList.remove('helper-missing');
     scheduleHelperSwitchDroplet();
+    if (helperCheckQueued) {
+      helperCheckQueued = false;
+      if (helperCheckCurrentBtn) helperCheckCurrentBtn.click();
+    }
     if (helperOpenQueued) {
       helperOpenQueued = false;
       if (helperOpenBtn) helperOpenBtn.click();
@@ -3044,7 +3053,9 @@ function initApp() {
     helperMissingTimer = setTimeout(() => {
       if (helperReady) return;
       helperOpenQueued = false;
+      helperCheckQueued = false;
       if (helperSwitch) helperSwitch.classList.add('helper-missing');
+      if (helperCheckCurrentBtn) helperCheckCurrentBtn.classList.add('helper-missing');
     }, 6000);
   }
   bindLiquidGlassPointer();
@@ -3063,6 +3074,152 @@ function initApp() {
       setStatus('Helper not available on this page.', 'err');
     }
   });
+
+  // Current AI-panel family check (v4.9.195): send a photo-free
+  // snapshot to Helper's audit engine; result returns here, so the
+  // working family is neither left nor overwritten.
+  function helperCurrentSnapshot() {
+    if (!state.lastExtracted) return null;
+    let payload;
+    try {
+      payload = JSON.parse(JSON.stringify(state.lastExtracted, (key, value) => (
+        key === 'base64' || key === 'dataUrl' || key === 'source_images' || key === 'images' ? undefined : value
+      )));
+    } catch (_) { return null; }
+    payload.form_defaults = payload.form_defaults || {};
+    if (!payload.form_defaults.village && areaPresets.village) payload.form_defaults.village = areaPresets.village;
+    if (!payload.form_defaults.ward_no && areaPresets.ward_no) payload.form_defaults.ward_no = areaPresets.ward_no;
+    if (!payload.form_defaults.post_code && areaPresets.post_code) payload.form_defaults.post_code = areaPresets.post_code;
+    const slots = {};
+    (state.pulledImages || []).forEach((im) => { if (im && im.slot) slots[im.slot] = true; });
+    return {
+      payload,
+      photoPresence: {
+        applicant: !!slots.image,
+        signature: !!slots.signature,
+        house: !!slots.house_image,
+        nidUploads: (state.head || []).length + (state.other || []).length,
+      },
+    };
+  }
+  function renderHelperCheckResult(detail) {
+    const box = $('helperCheckResult');
+    if (!box) return;
+    box.textContent = '';
+    const audit = detail && detail.audit;
+    if (!detail || !detail.success || !audit) {
+      box.hidden = false;
+      const head = document.createElement('div');
+      head.className = 'helper-check-result-head';
+      const title = document.createElement('strong');
+      title.textContent = 'Current check failed';
+      const close = document.createElement('button');
+      close.type = 'button'; close.className = 'helper-check-close'; close.textContent = '×';
+      close.setAttribute('aria-label', 'Close check result');
+      close.addEventListener('click', () => { box.hidden = true; });
+      head.append(title, close);
+      const msg = document.createElement('div');
+      msg.textContent = (detail && detail.message) || 'Helper check unavailable.';
+      box.append(head, msg);
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'helper-check-result-head';
+    const title = document.createElement('strong');
+    title.textContent = 'Current family check';
+    const score = document.createElement('span');
+    score.className = 'helper-check-score' + (audit.score >= 85 ? '' : audit.score >= 60 ? ' warn' : ' bad');
+    score.textContent = 'Score ' + audit.score;
+    const close = document.createElement('button');
+    close.type = 'button'; close.className = 'helper-check-close'; close.textContent = '×';
+    close.setAttribute('aria-label', 'Close check result');
+    close.addEventListener('click', () => { box.hidden = true; });
+    head.append(title, score, close);
+    const meta = document.createElement('div');
+    meta.className = 'helper-check-meta';
+    const photos = audit.photos || {};
+    [
+      (audit.summary && audit.summary.headName) || 'Head name missing',
+      'Members ' + ((audit.summary && audit.summary.memberCount) || 0),
+      'High ' + ((audit.counts && audit.counts.high) || 0),
+      'Medium ' + ((audit.counts && audit.counts.medium) || 0),
+      'Low ' + ((audit.counts && audit.counts.low) || 0),
+      'Applicant photo ' + (photos.applicant ? '✓' : 'missing'),
+      'Signature ' + (photos.signature ? '✓' : 'missing'),
+      'House photo ' + (photos.house ? '✓' : 'missing'),
+      'NID uploads ' + (photos.nidUploads || 0),
+    ].forEach((text) => {
+      const chip = document.createElement('span');
+      chip.textContent = text;
+      meta.appendChild(chip);
+    });
+    box.append(head, meta);
+    if (Array.isArray(audit.findings) && audit.findings.length) {
+      const list = document.createElement('ul');
+      list.className = 'helper-check-findings';
+      audit.findings.forEach((f) => {
+        const li = document.createElement('li');
+        const sev = document.createElement('b');
+        sev.textContent = String(f.severity || '');
+        li.append(sev, document.createTextNode(' ' + String(f.message || '')));
+        list.appendChild(li);
+      });
+      box.appendChild(list);
+    } else {
+      const ok = document.createElement('div');
+      ok.textContent = 'No findings.';
+      ok.style.marginTop = '8px';
+      box.appendChild(ok);
+    }
+    box.hidden = false;
+    try { box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+  }
+  window.__fcRenderHelperCheckResult = renderHelperCheckResult;
+  if (helperCheckCurrentBtn) helperCheckCurrentBtn.addEventListener('click', () => {
+    if (!helperReady) {
+      helperCheckQueued = true;
+      setStatus('Helper loading…', 'loading');
+      return;
+    }
+    const snapshot = helperCurrentSnapshot();
+    if (!snapshot) {
+      setStatus('Nothing to check yet — Extract, Pull Draft, Import or New Form first.', 'err');
+      return;
+    }
+    const requestId = 'current-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    helperCheckPendingId = requestId;
+    helperCheckCurrentBtn.disabled = true;
+    helperCheckCurrentBtn.textContent = 'Checking…';
+    setStatus('Checking current family…', 'loading');
+    if (helperCheckTimer) clearTimeout(helperCheckTimer);
+    helperCheckTimer = setTimeout(() => {
+      if (helperCheckPendingId !== requestId) return;
+      helperCheckPendingId = '';
+      helperCheckCurrentBtn.disabled = false;
+      helperCheckCurrentBtn.textContent = '✓ Check';
+      renderHelperCheckResult({ success: false, message: 'Helper did not answer. Current family unchanged.' });
+      setStatus('Current check unavailable — family unchanged.', 'err');
+    }, 10000);
+    if (!postToParent({ action: 'FC_HELPER_CHECK_CURRENT', detail: { requestId, ...snapshot } })) {
+      clearTimeout(helperCheckTimer);
+      helperCheckPendingId = '';
+      helperCheckCurrentBtn.disabled = false;
+      helperCheckCurrentBtn.textContent = '✓ Check';
+      setStatus('Helper check not available on this page.', 'err');
+    }
+  });
+  window.__fcFinishHelperCheck = (detail) => {
+    if (detail && detail.requestId && helperCheckPendingId && detail.requestId !== helperCheckPendingId) return;
+    helperCheckPendingId = '';
+    if (helperCheckTimer) { clearTimeout(helperCheckTimer); helperCheckTimer = 0; }
+    if (helperCheckCurrentBtn) {
+      helperCheckCurrentBtn.disabled = false;
+      helperCheckCurrentBtn.textContent = '✓ Check';
+    }
+    renderHelperCheckResult(detail || {});
+    if (detail && detail.success && detail.audit) setStatus('Current family check score ' + detail.audit.score + ' — family unchanged.', 'ok');
+    else setStatus((detail && detail.message) || 'Current check failed — family unchanged.', 'err');
+  };
   const helperTestPdfBtn = $('helperTestPdfBtn');
   if (helperTestPdfBtn) helperTestPdfBtn.addEventListener('click', () => {
     helperTestPdfBtn.disabled = true;
@@ -3229,6 +3386,10 @@ function handleIncomingMessages(e) {
     if (btn) btn.disabled = false;
     const d = e.data.detail || {};
     setStatus(d.message || 'Test PDF finished.', d.success ? 'ok' : 'err');
+    return;
+  }
+  if (e.data.action === 'FC_HELPER_CHECK_CURRENT_RESPONSE') {
+    if (typeof window.__fcFinishHelperCheck === 'function') window.__fcFinishHelperCheck(e.data.detail || {});
     return;
   }
 

@@ -481,6 +481,38 @@
     .helper-switch.helper-pending { opacity: .78; }
     .helper-switch.helper-pending #helperOpenBtn { color: #60a5fa; }
     .helper-switch.helper-missing { display: none; }
+    .helper-check-current {
+      height: 26px; padding: 0 9px; flex: none; border-radius: 999px; cursor: pointer;
+      border: 1px solid rgba(255,255,255,.78); color: #047857; font: inherit; font-size: 10.5px; font-weight: 750; line-height: 1;
+      background: radial-gradient(54px 24px at 50% 0%, rgba(16,185,129,.34), rgba(16,185,129,0) 72%), linear-gradient(180deg, rgba(255,255,255,.72), rgba(209,250,229,.52));
+      -webkit-backdrop-filter: blur(14px) saturate(160%); backdrop-filter: blur(14px) saturate(160%);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(5,150,105,.2), 0 6px 16px -10px rgba(5,150,105,.55);
+      transition: transform .3s cubic-bezier(.2,1.6,.3,1), filter .18s ease;
+    }
+    .helper-check-current:hover:not(:disabled) { filter: brightness(1.04); }
+    .helper-check-current:active:not(:disabled) { transform: scale(.95); }
+    .helper-check-current:disabled { opacity: .65; cursor: wait; }
+    .helper-check-current.helper-missing { display: none; }
+    html[data-theme="dark"] .helper-check-current { color: #6ee7b7; border-color: rgba(255,255,255,.2); background: radial-gradient(54px 24px at 50% 0%, rgba(16,185,129,.36), rgba(16,185,129,0) 72%), linear-gradient(180deg, rgba(63,63,70,.66), rgba(6,78,59,.52)); }
+    .helper-check-result {
+      margin: 10px 14px 0; padding: 11px 12px; border-radius: 12px; font-size: 12px;
+      color: var(--text-main); background: linear-gradient(180deg, rgba(255,255,255,.82), rgba(239,246,255,.72));
+      border: 1px solid rgba(191,219,254,.9); box-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 12px 28px -18px rgba(37,99,235,.55);
+      -webkit-backdrop-filter: blur(14px) saturate(160%); backdrop-filter: blur(14px) saturate(160%);
+    }
+    html[data-theme="dark"] .helper-check-result { background: linear-gradient(180deg, rgba(39,39,42,.82), rgba(24,24,27,.76)); border-color: rgba(255,255,255,.16); }
+    .helper-check-result[hidden] { display: none; }
+    .helper-check-result-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .helper-check-result-head strong { font-size: 12.5px; }
+    .helper-check-score { padding: 2px 8px; border-radius: 999px; font-weight: 750; background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0; }
+    .helper-check-score.warn { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+    .helper-check-score.bad { background: #fef2f2; color: #dc2626; border-color: #fecaca; }
+    .helper-check-close { margin-left: auto; border: 0; background: transparent; color: var(--danger); font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px; }
+    .helper-check-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .helper-check-meta span { padding: 2px 7px; border-radius: 999px; background: var(--muted-bg, #f1f5f9); border: 1px solid var(--border); color: var(--text-muted); font-size: 11px; font-weight: 600; }
+    .helper-check-findings { margin: 8px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
+    .helper-check-findings li { margin: 3px 0; }
+    @media (prefers-reduced-motion: reduce) { .helper-check-current { transition: none; } .helper-check-current:active { transform: none; } }
     .helper-switch:active { transform: scale(.97,.93); }
     .helper-switch-btn:active { transform: scale(.95); }
     .bottom-dock {
@@ -528,6 +560,20 @@
       border-bottom: 1px solid rgba(255,255,255,.14);
       box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 10px 28px -18px rgba(0,0,0,.8);
     }
+    html[data-theme="dark"] select {
+      background-image:
+        linear-gradient(45deg, transparent 50%, #cbd5e1 50%),
+        linear-gradient(135deg, #cbd5e1 50%, transparent 50%),
+        radial-gradient(120px 38px at 18% 0%, rgba(255,255,255,.2), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(63,63,70,.72), rgba(39,39,42,.6));
+      background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%, 0 0, 0 0;
+      background-size: 5px 5px, 5px 5px, 100% 100%, 100% 100%;
+      background-repeat: no-repeat;
+    }
+    html[data-theme="dark"] input[type="text"]::placeholder,
+    html[data-theme="dark"] input[type="number"]::placeholder,
+    html[data-theme="dark"] input[type="password"]::placeholder,
+    html[data-theme="dark"] textarea::placeholder { color: #a1a1aa; }
     html[data-theme="dark"] .bottom-dock {
       background:
         radial-gradient(260px 100px at 12% 115%, rgba(59,130,246,.3), rgba(59,130,246,0) 70%),
@@ -581,6 +627,179 @@
     #cameraZoomChips .camera-zoom-chip { padding: 6px 14px; font-size: 13px; font-weight: 700; border-radius: 999px; background: #475569; color: #fff; }
     #cameraZoomChips .camera-zoom-chip.active { background: #2563eb; }
     .dialog-actions { display: flex; gap: 8px; padding: 12px 14px 14px; }
+
+    /* Liquid Glass expanded (v4.9.195): visible ambient colour behind
+       translucent head/cards/buttons/dock. Cards use layered gradients
+       + specular insets instead of backdrop-filter on every card, so
+       scrolling stays cheap; real blur stays on head/dock/check. */
+    html:not([data-theme="dark"]) body {
+      background:
+        radial-gradient(520px 260px at 8% -80px, rgba(59,130,246,.58), rgba(59,130,246,0) 70%),
+        radial-gradient(460px 240px at 96% 8%, rgba(16,185,129,.48), rgba(16,185,129,0) 72%),
+        radial-gradient(520px 320px at 50% 108%, rgba(99,102,241,.28), rgba(99,102,241,0) 74%),
+        linear-gradient(180deg, #dbeafe 0%, #eef2ff 190px, #f8fafc 460px, #ecfdf5 100%);
+    }
+    html:not([data-theme="dark"]) .navbar {
+      background:
+        radial-gradient(300px 120px at 10% -55px, rgba(59,130,246,.66), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 120px at 94% -60px, rgba(16,185,129,.58), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.34), rgba(239,246,255,.26)) padding-box,
+        linear-gradient(90deg, rgba(59,130,246,.9), rgba(99,102,241,.8) 50%, rgba(16,185,129,.9)) border-box;
+      border-bottom: 2px solid transparent;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(37,99,235,.18), 0 14px 34px -20px rgba(37,99,235,.65);
+    }
+    .brand-logo {
+      background: radial-gradient(24px 12px at 35% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(145deg, rgba(63,63,70,.96), rgba(9,9,11,.94));
+      border: 1px solid rgba(255,255,255,.5);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.4), 0 8px 18px -9px rgba(9,9,11,.8);
+    }
+    html:not([data-theme="dark"]) .card,
+    html:not([data-theme="dark"]) .settings-drawer,
+    html:not([data-theme="dark"]) .record-card {
+      position: relative;
+      background:
+        radial-gradient(320px 130px at 4% -55px, rgba(59,130,246,.48), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 130px at 98% -60px, rgba(16,185,129,.4), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.44), rgba(248,250,252,.36));
+      border: 1px solid rgba(255,255,255,.82);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(100,116,139,.14), 0 16px 36px -22px rgba(37,99,235,.55), 0 2px 8px rgba(15,23,42,.05);
+    }
+    html:not([data-theme="dark"]) .card:hover,
+    html:not([data-theme="dark"]) .record-card:hover {
+      border-color: rgba(255,255,255,.95);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,1), inset 0 -1px 0 rgba(100,116,139,.16), 0 20px 42px -22px rgba(37,99,235,.65), 0 3px 10px rgba(15,23,42,.06);
+    }
+    .card-head, .record-head {
+      background: linear-gradient(180deg, rgba(255,255,255,.38), rgba(255,255,255,0));
+      border-radius: 8px;
+    }
+    .upload-Zone, .status-banner, .thumb-item, .summary-pill, .badge, .step-badge, .record-tag {
+      background: linear-gradient(180deg, rgba(255,255,255,.72), rgba(241,245,249,.58));
+      border-color: rgba(255,255,255,.85);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(100,116,139,.12), 0 8px 20px -16px rgba(15,23,42,.45);
+    }
+    .upload-Zone {
+      background:
+        radial-gradient(260px 110px at 12% -45px, rgba(59,130,246,.22), rgba(59,130,246,0) 72%),
+        radial-gradient(260px 110px at 90% -50px, rgba(16,185,129,.2), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.62), rgba(239,246,255,.5));
+      border-color: rgba(147,197,253,.85);
+    }
+    .btn, .icon-btn, .conn-pill {
+      border-color: rgba(255,255,255,.72);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.72), inset 0 -1px 0 rgba(15,23,42,.16), 0 8px 18px -12px rgba(15,23,42,.55);
+    }
+    .btn:not(.btn-dark):not(.btn-accent):not(.btn-emerald):not(.btn-danger), .icon-btn {
+      background: radial-gradient(90px 34px at 50% 0%, rgba(255,255,255,.82), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.72), rgba(226,232,240,.56));
+    }
+    .btn-dark {
+      background: radial-gradient(120px 42px at 35% 0%, rgba(255,255,255,.42), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(63,63,70,.96), rgba(9,9,11,.94));
+    }
+    html:not([data-theme="dark"]) .btn-accent {
+      background: radial-gradient(120px 42px at 35% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(96,165,250,.95), rgba(37,99,235,.92));
+    }
+    html:not([data-theme="dark"]) .btn-emerald {
+      background: radial-gradient(120px 42px at 35% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(52,211,153,.95), rgba(5,150,105,.92));
+    }
+    .btn-danger {
+      background: radial-gradient(120px 42px at 35% 0%, rgba(255,255,255,.5), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(248,113,113,.95), rgba(220,38,38,.92));
+    }
+    .btn:active:not(:disabled), .icon-btn:active { transform: scale(.97,.94); }
+    input[type="text"], input[type="number"], input[type="password"], select, textarea {
+      background: radial-gradient(120px 38px at 18% 0%, rgba(255,255,255,.92), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.8), rgba(239,246,255,.64));
+      border-color: rgba(148,163,184,.42);
+      border-radius: 10px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(100,116,139,.12), 0 7px 16px -13px rgba(37,99,235,.65);
+    }
+    input[type="text"]::placeholder, input[type="number"]::placeholder,
+    input[type="password"]::placeholder, textarea::placeholder { color: #94a3b8; opacity: 1; }
+    input[type="text"]:hover, input[type="number"]:hover, input[type="password"]:hover,
+    select:hover, textarea:hover { border-color: rgba(59,130,246,.5); }
+    input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus,
+    select:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--ring), inset 0 1px 0 rgba(255,255,255,1), 0 9px 20px -14px rgba(37,99,235,.7);
+    }
+    select {
+      -webkit-appearance: none;
+      appearance: none;
+      padding-right: 31px;
+      cursor: pointer;
+      background-image:
+        linear-gradient(45deg, transparent 50%, #64748b 50%),
+        linear-gradient(135deg, #64748b 50%, transparent 50%),
+        radial-gradient(120px 38px at 18% 0%, rgba(255,255,255,.92), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.8), rgba(239,246,255,.64));
+      background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%, 0 0, 0 0;
+      background-size: 5px 5px, 5px 5px, 100% 100%, 100% 100%;
+      background-repeat: no-repeat;
+    }
+    select:focus {
+      background-image:
+        linear-gradient(45deg, transparent 50%, #2563eb 50%),
+        linear-gradient(135deg, #2563eb 50%, transparent 50%),
+        radial-gradient(120px 38px at 18% 0%, rgba(255,255,255,.96), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.92), rgba(239,246,255,.78));
+    }
+    html:not([data-theme="dark"]) .bottom-dock {
+      background:
+        radial-gradient(300px 120px at 10% 118%, rgba(59,130,246,.44), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 120px at 92% 118%, rgba(16,185,129,.4), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.58), rgba(239,246,255,.5));
+      border-top: 1px solid rgba(255,255,255,.82);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), 0 -16px 38px -20px rgba(37,99,235,.65);
+    }
+    html[data-theme="dark"] body {
+      background:
+        radial-gradient(520px 260px at 8% -80px, rgba(59,130,246,.38), rgba(59,130,246,0) 70%),
+        radial-gradient(460px 240px at 96% 8%, rgba(16,185,129,.3), rgba(16,185,129,0) 72%),
+        radial-gradient(520px 320px at 50% 108%, rgba(99,102,241,.3), rgba(99,102,241,0) 74%),
+        linear-gradient(180deg, #172033 0%, #09090b 420px, #06251d 100%);
+    }
+    html[data-theme="dark"] .navbar {
+      background:
+        radial-gradient(300px 120px at 10% -55px, rgba(59,130,246,.46), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 120px at 94% -60px, rgba(16,185,129,.38), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(39,39,42,.62), rgba(24,24,27,.54));
+      border-bottom: 1px solid rgba(255,255,255,.18);
+    }
+    html[data-theme="dark"] .card, html[data-theme="dark"] .settings-drawer, html[data-theme="dark"] .record-card {
+      background:
+        radial-gradient(320px 130px at 4% -55px, rgba(59,130,246,.26), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 130px at 98% -60px, rgba(16,185,129,.22), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(39,39,42,.72), rgba(24,24,27,.62));
+      border-color: rgba(255,255,255,.18);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 rgba(0,0,0,.35), 0 18px 38px -22px rgba(0,0,0,.85);
+    }
+    html[data-theme="dark"] .upload-Zone, html[data-theme="dark"] .status-banner,
+    html[data-theme="dark"] .thumb-item, html[data-theme="dark"] .summary-pill,
+    html[data-theme="dark"] .badge, html[data-theme="dark"] .step-badge, html[data-theme="dark"] .record-tag {
+      background: linear-gradient(180deg, rgba(63,63,70,.62), rgba(39,39,42,.52));
+      border-color: rgba(255,255,255,.18);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 rgba(0,0,0,.3);
+    }
+    html[data-theme="dark"] .btn:not(.btn-dark):not(.btn-accent):not(.btn-emerald):not(.btn-danger),
+    html[data-theme="dark"] .icon-btn {
+      background: radial-gradient(90px 34px at 50% 0%, rgba(255,255,255,.24), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(63,63,70,.7), rgba(39,39,42,.58));
+      border-color: rgba(255,255,255,.2);
+    }
+    html[data-theme="dark"] input[type="text"], html[data-theme="dark"] input[type="number"],
+    html[data-theme="dark"] input[type="password"], html[data-theme="dark"] select, html[data-theme="dark"] textarea {
+      background: linear-gradient(180deg, rgba(39,39,42,.92), rgba(24,24,27,.88));
+      border-color: rgba(255,255,255,.18);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.16);
+    }
+    html[data-theme="dark"] .bottom-dock {
+      background:
+        radial-gradient(300px 120px at 10% 118%, rgba(59,130,246,.4), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 120px at 92% 118%, rgba(16,185,129,.36), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(39,39,42,.62), rgba(24,24,27,.54));
+      border-top-color: rgba(255,255,255,.18);
+    }
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .navbar, .bottom-dock { background-color: rgba(239,246,255,.96); }
+      html[data-theme="dark"] .navbar, html[data-theme="dark"] .bottom-dock { background-color: rgba(24,24,27,.97); }
+    }
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
@@ -602,6 +821,7 @@
           <button type="button" class="helper-switch-btn active" id="aiTabBtn" role="tab" aria-selected="true" title="AI panel">AI</button>
           <button type="button" class="helper-switch-btn" id="helperOpenBtn" role="tab" aria-selected="false" title="Open Helper in this panel">Helper</button>
         </div>
+        <button type="button" class="helper-check-current" id="helperCheckCurrentBtn" title="Check the current AI panel family without changing it">✓ Check</button>
       </div>
     </div>
     <div class="nav-right">
@@ -625,6 +845,7 @@
       </button>
     </div>
   </nav>
+  <section class="helper-check-result" id="helperCheckResult" aria-live="polite" hidden></section>
 
   <main class="container">
     <!-- Settings Drawer: API Key + Saved Area Address (Village/Road, Ward No, Post Code) -->
@@ -898,7 +1119,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.194';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.195';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

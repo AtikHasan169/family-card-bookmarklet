@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.194';
+  const FC_PANEL_VERSION = '4.9.195';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -67,29 +67,52 @@
       0% { opacity: 0.7; transform: scale(1); }
       80%, 100% { opacity: 0; transform: scale(1.35); }
     }
+    @keyframes fc-trigger-jelly {
+      0% { transform: scale(0.94, 0.9); }
+      45% { transform: scale(1.035, 1.055); }
+      72% { transform: scale(0.99, 0.98); }
+      100% { transform: scale(1, 1); }
+    }
     #fc-trigger-btn {
       position: fixed; bottom: 20px; right: 20px;
       bottom: calc(20px + env(safe-area-inset-bottom, 0px));
       right: calc(20px + env(safe-area-inset-right, 0px));
-      pointer-events: auto;
+      pointer-events: auto; isolation: isolate;
       display: flex; align-items: center; gap: 8px; padding: 10px 16px;
-      background: linear-gradient(135deg, #2563eb, #4f46e5); color: #ffffff;
-      border: 1px solid rgba(255,255,255,0.28);
+      background:
+        radial-gradient(90px 38px at 18% 0%, rgba(255,255,255,0.62), rgba(255,255,255,0) 72%),
+        radial-gradient(110px 52px at 92% 110%, rgba(16,185,129,0.58), rgba(16,185,129,0) 72%),
+        linear-gradient(135deg, rgba(59,130,246,0.78), rgba(79,70,229,0.72));
+      -webkit-backdrop-filter: blur(16px) saturate(175%);
+      backdrop-filter: blur(16px) saturate(175%);
+      color: #ffffff; text-shadow: 0 1px 8px rgba(30,64,175,0.35);
+      border: 1px solid rgba(255,255,255,0.72);
       border-radius: 999px; font-family: inherit; font-size: 13px; font-weight: 650; letter-spacing: 0.01em; cursor: pointer;
-      box-shadow: 0 12px 28px -6px rgba(37,99,235,0.55), 0 4px 10px rgba(15,23,42,0.25);
-      transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.78), inset 0 -1px 0 rgba(30,64,175,0.38), inset 1px 0 0 rgba(255,255,255,0.28), 0 14px 32px -8px rgba(37,99,235,0.62), 0 5px 14px rgba(15,23,42,0.26);
+      transition: transform 0.3s cubic-bezier(0.2, 1.6, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
       animation: fc-rise-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.1s backwards;
+      --shine-x: 28%; --shine-y: 0%;
+    }
+    #fc-trigger-btn::before {
+      content: ""; position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none;
+      background: radial-gradient(72px 34px at var(--shine-x) var(--shine-y), rgba(255,255,255,0.72), rgba(255,255,255,0) 70%);
+      opacity: 0.82;
     }
     #fc-trigger-btn::after {
       content: ""; position: absolute; inset: -3px; border-radius: 999px; opacity: 0;
       border: 2px solid rgba(99,102,241,0.55); pointer-events: none;
       animation: fc-ping 1.5s ease-out 0.7s 2;
     }
-    #fc-trigger-btn:hover { transform: translateY(-2px) scale(1.04); box-shadow: 0 16px 32px -6px rgba(37,99,235,0.6), 0 6px 14px rgba(15,23,42,0.28); filter: brightness(1.06); }
-    #fc-trigger-btn:active { transform: scale(0.94); }
-    #fc-trigger-btn.active { transform: scale(0.92); box-shadow: 0 8px 20px -6px rgba(37,99,235,0.45); }
-    #fc-trigger-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; }
-    #fc-trigger-btn svg { flex: none; }
+    #fc-trigger-btn:hover { transform: translateY(-2px) scale(1.035); box-shadow: inset 0 1px 0 rgba(255,255,255,0.88), inset 0 -1px 0 rgba(30,64,175,0.4), 0 18px 36px -8px rgba(37,99,235,0.68), 0 7px 16px rgba(15,23,42,0.28); filter: brightness(1.06) saturate(1.08); }
+    #fc-trigger-btn:active { transform: scale(0.94, 0.9); }
+    #fc-trigger-btn.fc-jelly { animation: fc-trigger-jelly 0.38s cubic-bezier(0.2, 1.6, 0.3, 1); }
+    #fc-trigger-btn.active { transform: scale(0.96); box-shadow: inset 0 1px 0 rgba(255,255,255,0.72), inset 0 -1px 0 rgba(6,95,70,0.38), 0 10px 24px -8px rgba(5,150,105,0.55); }
+    #fc-trigger-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 3px; box-shadow: 0 0 0 4px rgba(59,130,246,0.28), inset 0 1px 0 rgba(255,255,255,0.82), 0 14px 32px -8px rgba(37,99,235,0.62); }
+    #fc-trigger-btn svg, #fc-trigger-btn > span:not(.fc-dot) { position: relative; z-index: 1; }
+    #fc-trigger-btn svg { flex: none; filter: drop-shadow(0 1px 5px rgba(255,255,255,0.45)); }
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      #fc-trigger-btn { background: linear-gradient(135deg, rgba(37,99,235,0.96), rgba(79,70,229,0.94)); }
+    }
     #fc-trigger-btn .fc-dot {
       position: absolute; top: -1px; right: -1px; z-index: 1; width: 11px; height: 11px;
       border-radius: 50%; background: #22c55e; border: 2px solid #ffffff;
@@ -99,7 +122,8 @@
       #fc-trigger-btn { padding: 12px 18px; font-size: 14px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      #fc-trigger-btn, #fc-trigger-btn::after { animation: none; }
+      #fc-trigger-btn, #fc-trigger-btn::after, #fc-trigger-btn.fc-jelly { animation: none; transition: none; }
+      #fc-trigger-btn:hover, #fc-trigger-btn:active, #fc-trigger-btn.active { transform: none; }
       #fc-drawer-iframe { transition: none; }
     }
 
@@ -547,6 +571,18 @@
   });
 
   root.__fcToggle = toggleSheet;
+  trigger.addEventListener('pointermove', (event) => {
+    const rect = trigger.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    trigger.style.setProperty('--shine-x', Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)) + '%');
+    trigger.style.setProperty('--shine-y', Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100)) + '%');
+  }, { passive: true });
+  trigger.addEventListener('click', () => {
+    trigger.classList.remove('fc-jelly');
+    void trigger.offsetWidth;
+    trigger.classList.add('fc-jelly');
+    setTimeout(() => trigger.classList.remove('fc-jelly'), 400);
+  });
   trigger.addEventListener('click', toggleSheet);
   setTimeout(() => { if (!isOpen) toggleSheet(); }, 100);
 
@@ -587,6 +623,9 @@
     }
     if (data.action === 'FC_HELPER_TEST_PDF') {
       window.dispatchEvent(new CustomEvent('FC_HELPER_TEST_PDF_REQUEST'));
+    }
+    if (data.action === 'FC_HELPER_CHECK_CURRENT') {
+      window.dispatchEvent(new CustomEvent('FC_HELPER_CHECK_CURRENT_REQUEST', { detail: data.detail || {} }));
     }
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
       window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_REQUEST'));
@@ -652,6 +691,10 @@
 
   window.addEventListener('FC_HELPER_TEST_PDF_RESULT', (event) => {
     sendToPanel({ action: 'FC_HELPER_TEST_PDF_RESPONSE', detail: event.detail });
+  });
+
+  window.addEventListener('FC_HELPER_CHECK_CURRENT_RESULT', (event) => {
+    sendToPanel({ action: 'FC_HELPER_CHECK_CURRENT_RESPONSE', detail: event.detail });
   });
 
 })();
