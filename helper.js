@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v10';
+    var HELPER_VERSION = 'helper-v11';
     var busy = false;
     var lastPageJson = '';
 
@@ -829,10 +829,37 @@
       if (parsed.head !== undefined && (!parsed.head || typeof parsed.head !== 'object' || Array.isArray(parsed.head))) return 'head is not an object.';
       return '';
     }
+    function normalizePdfBytes(value) {
+      if (!value) return new Uint8Array(0);
+      // ArrayBuffer.isView is realm-agnostic: it also accepts views
+      // (including DataView) created by another frame/window, where
+      // `instanceof Uint8Array` fails and `new Uint8Array(view)`
+      // would silently produce an empty array for a DataView.
+      if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(value)) {
+        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      }
+      if (typeof value === 'object' && typeof value.byteLength === 'number'
+        && typeof value.slice === 'function') {
+        return new Uint8Array(value); // ArrayBuffer, any realm
+      }
+      if (typeof value.length === 'number') return Uint8Array.from(value);
+      return new Uint8Array(0);
+    }
+    function pdfHeaderOffset(bytes) {
+      // The %PDF- header may sit after a short prefix (some download
+      // tools prepend one); PDF readers scan the first 1024 bytes.
+      var limit = Math.min(bytes.length - 5, 1024);
+      for (var i = 0; i <= limit; i++) {
+        if (bytes[i] === 37 && bytes[i + 1] === 80 && bytes[i + 2] === 68
+          && bytes[i + 3] === 70 && bytes[i + 4] === 45) return i;
+      }
+      return -1;
+    }
     function pdfBytesToLatin1(bytes) {
+      var view = normalizePdfBytes(bytes);
       var out = '';
-      for (var i = 0; i < bytes.length; i += 32768) {
-        out += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + 32768)));
+      for (var i = 0; i < view.length; i += 32768) {
+        out += String.fromCharCode.apply(null, view.subarray(i, Math.min(view.length, i + 32768)));
       }
       return out;
     }
@@ -917,13 +944,20 @@
         try {
           var ds = new DecompressionStream(formats[i]);
           var writer = ds.writable.getWriter();
-          await writer.write(bytes); await writer.close();
           var reader = ds.readable.getReader(), chunks = [], total = 0;
+          // Read while writing: awaiting write/close before reading
+          // deadlocks on large streams once the readable side fills.
+          var writing = (async function () {
+            await writer.write(normalizePdfBytes(bytes));
+            await writer.close();
+          })();
           while (true) {
             var part = await reader.read();
             if (part.done) break;
             chunks.push(part.value); total += part.value.length;
+            if (total > 32 * 1024 * 1024) throw new Error('PDF stream too large.');
           }
+          await writing;
           var out = new Uint8Array(total), at = 0;
           chunks.forEach(function (chunk) { out.set(chunk, at); at += chunk.length; });
           return out;
@@ -968,7 +1002,7 @@
       var countMatch = raw.match(/\/Type\s*\/Pages[\s\S]{0,300}?\/Count\s+(\d+)/);
       if (countMatch) pages = Math.max(pages, Number(countMatch[1]));
       var images = (raw.match(/\/Subtype\s*\/Image/g) || []).length;
-      var streams = [], re = /stream\r?\n/g, match;
+      var streams = [], re = /(?:^|[\r\n])stream\r?\n/g, match;
       while ((match = re.exec(raw))) {
         var start = match.index + match[0].length;
         var end = raw.indexOf('endstream', start);
@@ -977,7 +1011,8 @@
         var dataEnd = end;
         while (dataEnd > start && (raw[dataEnd - 1] === '\n' || raw[dataEnd - 1] === '\r')) dataEnd--;
         var data = bytes.subarray(start, dataEnd);
-        if (/\/FlateDecode/.test(dict)) {
+        if (/\/Subtype\s*\/Image/.test(dict)) data = new Uint8Array(0);
+        else if (/\/FlateDecode/.test(dict)) {
           var inflated = await inflatePdfStream(data);
           if (inflated) data = inflated;
           else data = new Uint8Array(0);
@@ -1049,16 +1084,49 @@
     }
     async function readPdfFileBytes(file) {
       if (!file) return new Uint8Array(0);
-      if (file.bytes) return file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
-      if (typeof file.arrayBuffer === 'function') return new Uint8Array(await file.arrayBuffer());
-      return await new Promise(function (resolve, reject) {
-        try {
-          var reader = new FileReader();
-          reader.onload = function () { resolve(new Uint8Array(reader.result)); };
-          reader.onerror = function () { reject(new Error('Could not read PDF.')); };
-          reader.readAsArrayBuffer(file);
-        } catch (e) { reject(e); }
+      // Real File/Blob objects carry a bytes() *method* in modern
+      // Chrome; only a non-function bytes property is pre-read data.
+      if (file.bytes && typeof file.bytes !== 'function') return normalizePdfBytes(file.bytes);
+      var expected = Number(file.size || 0);
+      var attempts = [];
+      if (typeof file.bytes === 'function') {
+        attempts.push(async function () { return normalizePdfBytes(await file.bytes()); });
+      }
+      if (typeof file.arrayBuffer === 'function') {
+        attempts.push(async function () { return normalizePdfBytes(await file.arrayBuffer()); });
+      }
+      if (typeof file.slice === 'function') {
+        attempts.push(async function () {
+          var part = file.slice(0, expected || undefined);
+          if (part && typeof part.arrayBuffer === 'function') return normalizePdfBytes(await part.arrayBuffer());
+          throw new Error('Could not read PDF.');
+        });
+      }
+      attempts.push(function () {
+        return new Promise(function (resolve, reject) {
+          try {
+            var reader = new FileReader();
+            reader.onload = function () { resolve(normalizePdfBytes(reader.result)); };
+            reader.onerror = function () { reject(new Error('Could not read PDF.')); };
+            reader.readAsArrayBuffer(file);
+          } catch (e) { reject(e); }
+        });
       });
+      var best = new Uint8Array(0), lastError = null;
+      for (var i = 0; i < attempts.length; i++) {
+        try {
+          var bytes = await attempts[i]();
+          if (bytes.length > best.length) best = bytes;
+          // Accept a read only when it really looks like the file:
+          // Android content-provider files can answer an empty or
+          // truncated buffer once the picker input is cleared or
+          // re-rendered, so fall through to the next read method.
+          if (pdfHeaderOffset(bytes) >= 0 && (!expected || bytes.length >= expected)) return bytes;
+        } catch (e) { lastError = e; }
+      }
+      if (best.length) return best;
+      if (lastError) throw lastError;
+      return best;
     }
     async function auditPdfFiles(files) {
       var list = Array.prototype.slice.call(files || []);
@@ -1077,7 +1145,9 @@
           if (size > 25 * 1024 * 1024) throw new Error('PDF is too large (max 25 MB).');
           if (totalBytes > 64 * 1024 * 1024) throw new Error('Selection is too large (max 64 MB total).');
           var bytes = await readPdfFileBytes(file);
-          if (!bytes.length || pdfBytesToLatin1(bytes.subarray(0, 5)) !== '%PDF-') throw new Error('Not a valid PDF file.');
+          var headerAt = pdfHeaderOffset(bytes);
+          if (headerAt < 0) throw new Error('Not a valid PDF file.');
+          if (headerAt > 0) bytes = bytes.subarray(headerAt);
           var info = await extractPdfInfo(bytes);
           var fields = pdfFieldPresence(info.text);
           var sections = pdfSections(info.text, info.metadata);
@@ -1477,6 +1547,7 @@
         '.fch-json-result{border:1px solid var(--fch-border);border-radius:10px;padding:10px;margin-top:8px;background:var(--fch-surface)}.fch-json-result summary{cursor:pointer;font-weight:650}.fch-json-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.fch-json-meta .fch-badge{white-space:normal;overflow-wrap:anywhere;text-align:left}' +
         '.fch-btn,.fch-icon-btn,.fch-conn{border-color:rgba(255,255,255,.72);box-shadow:inset 0 1px 0 rgba(255,255,255,.72),inset 0 -1px 0 rgba(15,23,42,.16),0 8px 18px -12px rgba(15,23,42,.55)}.fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger),.fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(226,232,240,.56))}.fch-btn-accent{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92))}.fch-btn-emerald{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(52,211,153,.95),rgba(5,150,105,.92))}.fch-status,.fch-json-result,.fch-badge{background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(241,245,249,.58));border-color:rgba(255,255,255,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}.fch-tools input,.fch-tools select{background:linear-gradient(180deg,rgba(255,255,255,.9),rgba(248,250,252,.82));box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}#fc-helper-root.fch-dark .fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger),#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.24),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.7),rgba(39,39,42,.58));border-color:rgba(255,255,255,.2)}#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-badge{background:linear-gradient(180deg,rgba(63,63,70,.62),rgba(39,39,42,.52));border-color:rgba(255,255,255,.18)}' +
         '.fch-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.fch-field{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0}.fch-field-wide{grid-column:1/-1}.fch-field>span{font-size:10px;line-height:1;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--fch-sub);padding-left:2px}' +
+        '.fch-tools select{-webkit-appearance:none;appearance:none;padding-right:32px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,#64748b 50%),linear-gradient(135deg,#64748b 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.92),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.8),rgba(239,246,255,.62));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat;border:1px solid rgba(148,163,184,.42);border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 7px 16px -13px rgba(37,99,235,.65)}#fc-helper-root.fch-dark .fch-tools select{background-image:linear-gradient(45deg,transparent 50%,#cbd5e1 50%),linear-gradient(135deg,#cbd5e1 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.72),rgba(39,39,42,.6));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat;border-color:rgba(255,255,255,.2)}' +
         '.fch-field input,.fch-field select{box-sizing:border-box;width:100%;min-width:0;height:36px;margin:0;padding:8px 11px;font:inherit;font-size:12.5px;font-weight:550;line-height:1.2;color:var(--fch-text);background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.78),rgba(239,246,255,.62));border:1px solid rgba(148,163,184,.42);border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.98),inset 0 -1px 0 rgba(100,116,139,.12),0 7px 16px -13px rgba(37,99,235,.65);outline:none;transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}' +
         '.fch-field input:hover,.fch-field select:hover{border-color:rgba(59,130,246,.5)}.fch-field input:focus,.fch-field select:focus{border-color:var(--fch-accent);background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.96),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.92),rgba(239,246,255,.78));box-shadow:0 0 0 3px var(--fch-ring),inset 0 1px 0 rgba(255,255,255,1),0 9px 20px -14px rgba(37,99,235,.7)}.fch-field input::placeholder{color:#94a3b8;font-weight:500;opacity:1}' +
         '.fch-field select{-webkit-appearance:none;appearance:none;padding-right:32px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,#64748b 50%),linear-gradient(135deg,#64748b 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.78),rgba(239,246,255,.62));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat}.fch-field select:focus{background-image:linear-gradient(45deg,transparent 50%,#2563eb 50%),linear-gradient(135deg,#2563eb 50%,transparent 50%),radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.96),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.92),rgba(239,246,255,.78));background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%,0 0,0 0;background-size:5px 5px,5px 5px,100% 100%,100% 100%;background-repeat:no-repeat}' +
@@ -1688,9 +1759,18 @@
       });
       var pdfInput = panel.querySelector('[data-pdf-input]');
       if (pdfInput) pdfInput.addEventListener('change', async function () {
-        var files = Array.prototype.slice.call(pdfInput.files || []);
+        var picked = Array.prototype.slice.call(pdfInput.files || []);
+        if (!picked.length) return;
+        // Read the bytes before clearing the input or re-rendering:
+        // on Android, content-provider-backed picks can turn empty
+        // once the input that owns them is cleared or destroyed.
+        var files = [];
+        for (var i = 0; i < picked.length; i++) {
+          try {
+            files.push({ name: picked[i].name, size: picked[i].size, bytes: await readPdfFileBytes(picked[i]) });
+          } catch (e) { files.push(picked[i]); }
+        }
         pdfInput.value = '';
-        if (!files.length) return;
         helperState.pdfProgress = 'Checking ' + files.length + ' PDF file(s)…';
         renderHelper();
         try { await auditPdfFiles(files); }

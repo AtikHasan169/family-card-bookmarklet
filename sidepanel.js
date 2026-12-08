@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.197-live';
+const CURRENT_VERSION_TAG = 'v4.9.198-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -2916,6 +2916,8 @@ function initApp() {
     if (e.target && e.target.closest && e.target.closest('button')) return;
     togglePulledCard();
   });
+  const pulledChevron = $('pulledChevron');
+  if (pulledChevron) pulledChevron.addEventListener('click', togglePulledCard);
 
   $('captureHeadBtn').addEventListener('click', () => openCamera('head'));
   $('captureOtherBtn').addEventListener('click', () => openCamera('other'));
@@ -9089,27 +9091,23 @@ function renderPulledImages() {
   const card = $('pulledCard');
   const badge = $('pulledCount');
   if (!card) return;
-  // (v4.9.83) Gate: hidden while the form is still blank — no
-  // extraction landed and no photo exists anywhere. The badge is
-  // still zeroed so a stale set never lingers behind it.
-  if (!formCardsGateOpen(state.lastExtracted)) {
-    card.style.display = 'none';
-    if (badge) badge.textContent = '0 photo(s)';
-    return;
-  }
+  // (v4.9.198) Form Photos always shows, even on a blank form with
+  // no upload/capture yet — Camera/Upload must stay reachable. It
+  // defaults expanded/open; the user can minimize it manually with
+  // the control (or header tap). Photo presence never forces it
+  // open, minimized, or hidden.
   const list = (state.pulledImages || []).filter((im) => im && ['image', 'signature', 'house_image'].includes(im.slot));
-  // (v4.9.83) The card collapses to its header when it holds no
-  // photos: the empty rows took three rows of screen on every blank
-  // form. The header stays visible (badge + Reset + chevron) and
-  // tapping it expands the empty rows, so Camera/Upload stay one tap
-  // away. With a photo the card always shows expanded; removing the
-  // last photo collapses it again.
   card.style.display = '';
-  if (list.length > 0) state.pulledCardExpanded = false;
-  const collapsed = list.length === 0 && !state.pulledCardExpanded;
+  const collapsed = state.pulledCardExpanded === false;
   if (collapsed) card.classList.add('collapsed'); else card.classList.remove('collapsed');
   const chev = $('pulledChevron');
-  if (chev) chev.textContent = collapsed ? '▸' : '▾';
+  if (chev) {
+    chev.textContent = collapsed ? '▸' : '▾';
+    if (chev.setAttribute) {
+      chev.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      chev.setAttribute('title', collapsed ? 'Expand Form Photos' : 'Minimize Form Photos');
+    }
+  }
   if (badge) badge.textContent = `${list.length} photo(s)`;
   // (v4.9.93) The duplicate thumbnail grid below the rows is gone:
   // every photo showed twice in this card — once in its slot row and
@@ -9119,12 +9117,10 @@ function renderPulledImages() {
   if (typeof renderFormPhotoSlots === 'function') renderFormPhotoSlots();
 }
 
-// (v4.9.83) Tap the Form Photos header to expand/collapse the empty
-// card. With a photo the card always shows expanded, so this is a
-// no-op then — the header tap only matters when the card is empty.
+// (v4.9.198) Tap the Form Photos header / expand control to
+// expand or minimize the card, with or without photos.
 function togglePulledCard() {
-  if ((state.pulledImages || []).length > 0) return;
-  state.pulledCardExpanded = !state.pulledCardExpanded;
+  state.pulledCardExpanded = state.pulledCardExpanded === false;
   renderPulledImages();
 }
 

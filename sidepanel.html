@@ -593,6 +593,41 @@
     html[data-theme="dark"] #helperSwitch[data-mode="helper"] .helper-switch-droplet {
       background: radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.62), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(96,165,250,.96), rgba(37,99,235,.92));
     }
+    /* Form Photos Liquid Glass (v4.9.198): matches panel cards. */
+    #pulledCard {
+      background:
+        radial-gradient(320px 130px at 4% -55px, rgba(59,130,246,.48), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 130px at 98% -60px, rgba(16,185,129,.4), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.44), rgba(248,250,252,.36));
+      border: 1px solid rgba(255,255,255,.82);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(100,116,139,.14), 0 16px 36px -22px rgba(37,99,235,.55);
+    }
+    html[data-theme="dark"] #pulledCard {
+      background:
+        radial-gradient(320px 130px at 4% -55px, rgba(59,130,246,.26), rgba(59,130,246,0) 72%),
+        radial-gradient(300px 130px at 98% -60px, rgba(16,185,129,.22), rgba(16,185,129,0) 72%),
+        linear-gradient(180deg, rgba(39,39,42,.72), rgba(24,24,27,.62));
+      border-color: rgba(255,255,255,.18);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 rgba(0,0,0,.35), 0 18px 38px -22px rgba(0,0,0,.85);
+    }
+    #pulledCard .form-photo-row {
+      background: linear-gradient(180deg, rgba(255,255,255,.38), rgba(255,255,255,.14));
+      border: 1px solid rgba(255,255,255,.65) !important;
+      border-radius: 12px; margin: 6px 0; padding: 8px !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 8px 20px -16px rgba(15,23,42,.45);
+    }
+    html[data-theme="dark"] #pulledCard .form-photo-row {
+      background: linear-gradient(180deg, rgba(63,63,70,.5), rgba(39,39,42,.38));
+      border-color: rgba(255,255,255,.16) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.18);
+    }
+    .pulled-chevron {
+      width: 28px; height: 28px; border-radius: 999px; cursor: pointer;
+      border: 1px solid rgba(255,255,255,.75); color: var(--text-sub);
+      background: radial-gradient(60px 24px at 50% 0%, rgba(255,255,255,.9), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.72), rgba(226,232,240,.56));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 8px 18px -12px rgba(15,23,42,.55);
+    }
+    .pulled-chevron:active { transform: scale(.97,.94); }
     @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
       .navbar, .bottom-dock { background-color: rgba(255,255,255,.96); }
       .helper-switch { background-color: rgba(232,238,247,.97); }
@@ -801,6 +836,53 @@
       html[data-theme="dark"] .navbar, html[data-theme="dark"] .bottom-dock { background-color: rgba(24,24,27,.97); }
     }
 
+    /* Check buttons + verdicts Liquid Glass (v4.9.198) */
+    [data-nid-check-btn="1"], [data-mobile-check-btn="1"] {
+      background: radial-gradient(90px 30px at 50% 0%, rgba(255,255,255,.9), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(219,234,254,.82), rgba(191,219,254,.58)) !important;
+      border: 1px solid rgba(147,197,253,.9) !important; border-radius: 999px !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(37,99,235,.18), 0 8px 18px -12px rgba(37,99,235,.65) !important;
+      backdrop-filter: blur(10px) saturate(160%); -webkit-backdrop-filter: blur(10px) saturate(160%);
+    }
+    [data-nid-check-btn="1"]:active, [data-mobile-check-btn="1"]:active { transform: scale(.97,.94); }
+    [data-nid-verdict="1"], [data-mobile-verdict="1"], [data-benefit-note], [data-check-status="1"] {
+      display: inline-block; padding: 3px 8px; border-radius: 999px;
+      background: radial-gradient(120px 34px at 50% 0%, rgba(255,255,255,.88), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(255,255,255,.68), rgba(241,245,249,.5));
+      border: 1px solid rgba(255,255,255,.85);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(100,116,139,.12), 0 8px 18px -14px rgba(15,23,42,.5);
+      backdrop-filter: blur(10px) saturate(155%); -webkit-backdrop-filter: blur(10px) saturate(155%);
+    }
+    [data-nid-verdict="1"]:empty, [data-mobile-verdict="1"]:empty, [data-benefit-note]:empty {
+      padding: 0; border: 0; background: none; box-shadow: none;
+    }
+    html[data-theme="dark"] [data-nid-check-btn="1"], html[data-theme="dark"] [data-mobile-check-btn="1"] {
+      background: radial-gradient(90px 30px at 50% 0%, rgba(255,255,255,.28), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(37,99,235,.55), rgba(29,78,216,.42)) !important;
+      border-color: rgba(147,197,253,.55) !important; color: #bfdbfe !important;
+    }
+    html[data-theme="dark"] [data-nid-verdict="1"], html[data-theme="dark"] [data-mobile-verdict="1"],
+    html[data-theme="dark"] [data-benefit-note], html[data-theme="dark"] [data-check-status="1"] {
+      background: radial-gradient(120px 34px at 50% 0%, rgba(255,255,255,.2), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(63,63,70,.62), rgba(39,39,42,.5));
+      border-color: rgba(255,255,255,.18);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 8px 18px -14px rgba(0,0,0,.85);
+    }
+    /* All panel selects Liquid Glass (v4.9.198); native option list unchanged. */
+    select {
+      background-image:
+        linear-gradient(45deg, transparent 50%, #64748b 50%),
+        linear-gradient(135deg, #64748b 50%, transparent 50%),
+        radial-gradient(140px 40px at 18% 0%, rgba(255,255,255,.94), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(255,255,255,.82), rgba(239,246,255,.62)) !important;
+      border: 1px solid rgba(148,163,184,.45) !important; border-radius: 10px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(100,116,139,.12), 0 7px 16px -13px rgba(37,99,235,.65);
+    }
+    html[data-theme="dark"] select {
+      background-image:
+        linear-gradient(45deg, transparent 50%, #cbd5e1 50%),
+        linear-gradient(135deg, #cbd5e1 50%, transparent 50%),
+        radial-gradient(140px 40px at 18% 0%, rgba(255,255,255,.22), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(63,63,70,.72), rgba(39,39,42,.6)) !important;
+      border-color: rgba(255,255,255,.2) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 8px 18px -14px rgba(0,0,0,.9);
+    }
     /* Navbar pills (v4.9.197): deterministic rows on narrow panels.
        Update/Banglish/NID share one balanced row; Form Ready/universal
        check and icons share the next. No right-aligned loose wrap. */
@@ -1109,7 +1191,7 @@
         </div>
         <span class="badge" id="pulledCount">0 photos</span>
         <button type="button" class="btn btn-xs" id="pulledResetBtn" title="Clear the form photos">Reset</button>
-        <span class="pulled-chevron" id="pulledChevron" aria-hidden="true">▸</span>
+        <button type="button" class="pulled-chevron" id="pulledChevron" aria-expanded="true" aria-controls="formPhotoSlots" title="Minimize Form Photos">▾</button>
       </div>
       <div id="formPhotoSlots"></div>
     </section>
@@ -1187,7 +1269,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.197';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.198';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
