@@ -1,5 +1,5 @@
-/* Family Card Pro — Helper (Phase 1), isolated optional file.
- * Page detection + current-draft Test PDF only. Loaded by a tiny
+/* Family Card Pro — Helper (all phases), isolated optional file.
+ * List helper, audit, bulk/search, print/export, desktop layout, and current-draft Test PDF. Loaded by a tiny
  * fail-soft hook in bookmarklet.js: if this file is missing or
  * fails, the main bookmarklet/panel work normally and the Test
  * PDF button simply never appears. Delete this file (and the
@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v1';
+    var HELPER_VERSION = 'helper-v2';
     var busy = false;
     var lastPageJson = '';
 
@@ -175,17 +175,726 @@
       });
     });
 
+
+    /* ===== Helper phases 2-5 (isolated in this file) ===== */
+    var LIST_ENDPOINTS = {
+      'drafts': 'family-card/applications/drafts',
+      'migration-drafts': 'family-card/halnagad/drafts',
+      'applied': 'family-card/applications/applied',
+      'migrated': 'family-card/applications/migrated',
+      'not-listed': 'family-card/not-listed'
+    };
+    var helperState = {
+      rows: [], total: 0, page: 1, selected: {}, audits: {}, notes: {},
+      running: false, stop: false, lastAudit: null, query: '', status: 'all',
+      tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: ''
+    };
+    var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
+    var dbPromise = null;
+
+    function listEndpoint(kind) { return LIST_ENDPOINTS[kind] || ''; }
+    function esc(v) {
+      return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+    function digits(v) {
+      return String(v == null ? '' : v).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).replace(/\D/g, '');
+    }
+    function hashValue(v) {
+      var s = digits(v) || String(v || '').trim().toLowerCase();
+      var h1 = 0x811c9dc5, h2 = 0x01000193;
+      for (var i = 0; i < s.length; i++) {
+        h1 ^= s.charCodeAt(i); h1 = Math.imul(h1, 0x01000193) >>> 0;
+        h2 = (Math.imul(h2 ^ s.charCodeAt(i), 0x85ebca6b) >>> 0);
+      }
+      return 'h' + h1.toString(16) + h2.toString(16);
+    }
+    function pick(obj, keys) {
+      if (!obj || typeof obj !== 'object') return '';
+      for (var i = 0; i < keys.length; i++) {
+        var v = obj[keys[i]];
+        if (v !== undefined && v !== null && v !== '') return v;
+      }
+      return '';
+    }
+    function unwrap(data) {
+      var d = data && data.data !== undefined ? data.data : data;
+      if (d && d.data !== undefined && (d.application || d.family_members || Array.isArray(d.data))) d = d.data;
+      return d || {};
+    }
+    function normalizeListResponse(payload, kind) {
+      var root = payload && payload.data !== undefined ? payload.data : payload;
+      var rows = [], total = 0;
+      if (Array.isArray(root)) { rows = root; total = Number(payload && payload.meta && payload.meta.total || root.length); }
+      else if (root && Array.isArray(root.data)) { rows = root.data; total = Number(root.total || root.meta && root.meta.total || rows.length); }
+      else if (payload && Array.isArray(payload.data)) { rows = payload.data; total = Number(payload.meta && payload.meta.total || rows.length); }
+      return { rows: rows.map(function (r) { return normalizeRow(r, kind); }), total: total || rows.length };
+    }
+    function normalizeRow(r, kind) {
+      r = r || {};
+      var id = pick(r, ['preview_id', 'application_id', 'draft_id', 'id']);
+      var name = pick(r, ['applicant_name_bn', 'applicant_name', 'name_bn', 'name_en', 'name', 'head_name_bn', 'head_name']);
+      var verified = pick(r, ['verified', 'is_verified', 'verification_status']);
+      var status = pick(r, ['status', 'status_name', 'application_status']);
+      if (verified === 1 || verified === '1' || verified === true) status = status || 'verified';
+      else if (verified === 0 || verified === '0' || verified === false) status = status || 'unverified';
+      return {
+        raw: r, kind: kind, id: String(id || ''), key: kind + ':' + String(id || ''),
+        name: String(name || ''), mobile: String(pick(r, ['mobile', 'mobile_number', 'phone', 'contact_number']) || ''),
+        nid: String(pick(r, ['nid_or_brn', 'nid', 'brn', 'verification_number', 'national_id']) || ''),
+        dob: String(pick(r, ['date_of_birth', 'dob', 'birth_date']) || ''),
+        status: String(status || ''), verified: verified,
+        date: String(pick(r, ['created_at', 'submitted_at', 'updated_at', 'application_date', 'date']) || ''),
+        updated: String(pick(r, ['updated_at', 'modified_at']) || ''),
+        village: String(pick(r, ['village', 'village_name', 'address_text', 'address']) || ''),
+        ward: String(pick(r, ['ward_no', 'ward', 'ward_name']) || ''),
+        members: pick(r, ['family_member_count', 'member_count', 'members_count', 'household_size']),
+        progress: pick(r, ['progress', 'completion_percentage', 'completed_percentage', 'draft_progress'])
+      };
+    }
+
+    function openDb() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise(function (resolve) {
+        try {
+          if (!window.indexedDB) return resolve(null);
+          var req = indexedDB.open('fc_pro_helper', 1);
+          req.onupgradeneeded = function () {
+            var db = req.result;
+            ['auditIndex', 'notes', 'marks', 'tags', 'settings'].forEach(function (name) {
+              if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'key' });
+            });
+          };
+          req.onsuccess = function () { resolve(req.result); };
+          req.onerror = function () { resolve(null); };
+        } catch (e) { resolve(null); }
+      });
+      return dbPromise;
+    }
+    async function storagePut(store, value) {
+      if (!value || !value.key) return false;
+      memoryStore[store][value.key] = value;
+      var db = await openDb(); if (!db) return true;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(store, 'readwrite');
+          tx.objectStore(store).put(value);
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { resolve(false); };
+        } catch (e) { resolve(false); }
+      });
+    }
+    async function storageGet(store, key) {
+      var db = await openDb();
+      if (!db) return memoryStore[store][key] || null;
+      return new Promise(function (resolve) {
+        try {
+          var req = db.transaction(store, 'readonly').objectStore(store).get(key);
+          req.onsuccess = function () { resolve(req.result || memoryStore[store][key] || null); };
+          req.onerror = function () { resolve(memoryStore[store][key] || null); };
+        } catch (e) { resolve(memoryStore[store][key] || null); }
+      });
+    }
+    async function storageAll(store) {
+      var db = await openDb();
+      if (!db) return Object.keys(memoryStore[store]).map(function (k) { return memoryStore[store][k]; });
+      return new Promise(function (resolve) {
+        try {
+          var req = db.transaction(store, 'readonly').objectStore(store).getAll();
+          req.onsuccess = function () { resolve(req.result || []); };
+          req.onerror = function () { resolve([]); };
+        } catch (e) { resolve([]); }
+      });
+    }
+    async function clearHelperData() {
+      Object.keys(memoryStore).forEach(function (k) { memoryStore[k] = {}; });
+      helperState.audits = {}; helperState.notes = {}; helperState.selected = {};
+      try { localStorage.removeItem('fc_pro_helper_settings'); } catch (e) {}
+      var db = await openDb();
+      if (db) await Promise.all(['auditIndex', 'notes', 'marks', 'tags', 'settings'].map(function (store) {
+        return new Promise(function (resolve) {
+          try { var tx = db.transaction(store, 'readwrite'); tx.objectStore(store).clear(); tx.oncomplete = resolve; tx.onerror = resolve; }
+          catch (e) { resolve(); }
+        });
+      }));
+      renderHelper();
+      return true;
+    }
+    function settings() {
+      try { return JSON.parse(localStorage.getItem('fc_pro_helper_settings') || '{}'); } catch (e) { return {}; }
+    }
+    function saveSettings(patch) {
+      var next = Object.assign({}, settings(), patch || {});
+      try { localStorage.setItem('fc_pro_helper_settings', JSON.stringify(next)); } catch (e) {}
+      storagePut('settings', Object.assign({ key: 'main' }, next));
+      return next;
+    }
+    function rowsPerPage() {
+      var n = Number(settings().rowsPerPage || 20);
+      return [10, 20, 50, 100].indexOf(n) >= 0 ? n : 20;
+    }
+
+    function findAxiosVm() {
+      var form = findFormVm(); if (form) return form;
+      var seen = [];
+      function check(vm, depth) {
+        if (!vm || depth > 4 || seen.indexOf(vm) >= 0) return null;
+        seen.push(vm);
+        if (vm.$axios && typeof vm.$axios.get === 'function') return vm;
+        var rel = [vm.$parent, vm.$root].concat(vm.$children || []);
+        for (var i = 0; i < rel.length; i++) { var f = check(rel[i], depth + 1); if (f) return f; }
+        return null;
+      }
+      try {
+        var nodes = document.querySelectorAll('*');
+        for (var i = 0; i < nodes.length; i++) {
+          if (nodes[i].closest && nodes[i].closest('#fc-floating-root,#fc-helper-root')) continue;
+          var found = check(nodes[i].__vue__, 0);
+          if (found) return found;
+        }
+      } catch (e) {}
+      return null;
+    }
+    function currentListParams(vm) {
+      var params = {};
+      try {
+        if (vm) {
+          if (vm.search) params.search = vm.search;
+          if (vm.verifiedFilter !== undefined && vm.verifiedFilter !== null && vm.verifiedFilter !== '') params.verified = vm.verifiedFilter;
+          if (vm.enumeratorId) params.enumerator_id = vm.enumeratorId;
+          if (vm.$route && vm.$route.query) {
+            ['search', 'verified', 'enumerator_id', 'migrate_source'].forEach(function (k) {
+              if (vm.$route.query[k]) params[k] = vm.$route.query[k];
+            });
+          }
+        }
+      } catch (e) {}
+      return params;
+    }
+    async function fetchListPage(kind, page, perPage, extra) {
+      var vm = findAxiosVm();
+      if (!vm) throw new Error('Site login/session not found on this page.');
+      var params = Object.assign({}, currentListParams(vm), extra || {}, { page: page || 1, per_page: perPage || rowsPerPage() });
+      var res = await vm.$axios.get(listEndpoint(kind), { params: params, timeout: 60000 });
+      return normalizeListResponse(res && res.data, kind);
+    }
+    async function fetchWholeList(kind, maxPages) {
+      var cap = Math.min(Number(maxPages || 100), 100);
+      var first = await fetchListPage(kind, 1, 50);
+      var rows = first.rows.slice();
+      var pages = Math.min(cap, Math.ceil((first.total || rows.length) / 50) || 1);
+      for (var page = 2; page <= pages; page++) {
+        if (helperState.stop) break;
+        helperState.progress = 'Loading list page ' + page + '/' + pages;
+        renderHelper();
+        var next = await fetchListPage(kind, page, 50);
+        rows = rows.concat(next.rows);
+        if (!next.rows.length) break;
+      }
+      return { rows: rows, total: first.total, capped: pages >= cap && first.total > rows.length };
+    }
+
+    function fieldMap(app) {
+      var map = {};
+      ['form_fields', 'fields', 'allowance_values', 'pmt_values'].forEach(function (name) {
+        var arr = app && app[name];
+        if (Array.isArray(arr)) arr.forEach(function (f) {
+          if (!f || typeof f !== 'object') return;
+          var id = f.field_id || f.question_id || f.id || f.name || f.key;
+          if (id !== undefined) map[String(id)] = f.value !== undefined ? f.value : (f.selected_option_id !== undefined ? f.selected_option_id : f);
+          if (f.name) map[String(f.name)] = f.value;
+        });
+        else if (arr && typeof arr === 'object') Object.keys(arr).forEach(function (k) { map[k] = arr[k]; });
+      });
+      return map;
+    }
+    function ageFromDob(dob) {
+      var d = new Date(String(dob || '').slice(0, 10));
+      if (isNaN(d)) return null;
+      return (Date.now() - d.getTime()) / 31557600000;
+    }
+    function validId(v) {
+      var d = digits(v);
+      return (d.length === 10 && d[0] !== '0') || (d.length === 17 && /^(19|20)/.test(d));
+    }
+    function auditApplication(payload, meta) {
+      meta = meta || {};
+      var app = unwrap(payload);
+      var head = app.application || app.head || app.applicant || app;
+      var members = app.family_members || app.members || head.family_members || [];
+      if (!Array.isArray(members)) members = [];
+      if (!members.length && head && (head.name_en || head.name_bn)) members = [head];
+      var fields = fieldMap(app);
+      var findings = [];
+      function add(sev, msg) { findings.push({ severity: sev, message: msg }); }
+      function val(obj, keys, fieldIds) {
+        var v = pick(obj, keys);
+        if (v !== '') return v;
+        if (fieldIds) for (var i = 0; i < fieldIds.length; i++) if (fields[fieldIds[i]] !== undefined && fields[fieldIds[i]] !== '') return fields[fieldIds[i]];
+        return '';
+      }
+      if (!pick(head, ['name_en', 'name']) && !pick(head, ['name_bn'])) add('high', 'Head name missing');
+      if (!pick(head, ['mobile', 'mobile_number', 'phone'])) add('high', 'Head mobile missing');
+      else if (!/^01\d{9}$/.test(digits(pick(head, ['mobile', 'mobile_number', 'phone'])))) add('medium', 'Head mobile format looks wrong');
+      if (!pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'Address/village missing');
+      if (!pick(head, ['ward_no', 'ward'])) add('low', 'Ward missing');
+      if (!pick(head, ['post_code', 'postcode'])) add('low', 'Post code missing');
+      var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
+      var mfsNumber = pick(head, ['mfs_number', 'mfs_account_number']);
+      if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS selected but MFS number missing');
+      if (mfsNumber && !/^01\d{9}$/.test(digits(mfsNumber))) add('medium', 'MFS number format looks wrong');
+      var seenIds = {}, hashes = { nid: [], mobile: [], bank: [] };
+      var headMobile = digits(pick(head, ['mobile', 'mobile_number', 'phone']));
+      if (headMobile) hashes.mobile.push(hashValue(headMobile));
+      var bank = digits(pick(head, ['bank_account_number', 'account_number']));
+      if (bank) hashes.bank.push(hashValue(bank));
+      var hasSpouse = false, hasHusband = false, hasWife = false;
+      members.forEach(function (m, idx) {
+        var label = 'Member ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+        var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'verification_number']);
+        var dob = pick(m, ['date_of_birth', 'dob']);
+        var age = ageFromDob(dob);
+        var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+        var gender = Number(pick(m, ['gender_id', 'gender']) || 0);
+        var marital = Number(pick(m, ['maritial_status_id', 'marital_status_id']) || 0);
+        var profession = Number(pick(m, ['livelihood_profession_id', 'profession_id']) || 0);
+        if (relation === 159) { hasSpouse = true; hasHusband = true; }
+        if (relation === 186) { hasSpouse = true; hasWife = true; }
+        if (!pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': name missing');
+        if (!dob) add('high', label + ': date of birth missing');
+        else if (age === null || age < 0 || age > 120) add('high', label + ': date of birth looks wrong');
+        if (!id) add('medium', label + ': NID/BRN missing');
+        else if (!validId(id)) add('high', label + ': NID/BRN format looks wrong');
+        else {
+          var h = hashValue(id); hashes.nid.push(h);
+          if (seenIds[h]) add('high', label + ': duplicate NID/BRN inside household');
+          seenIds[h] = true;
+        }
+        if (idx > 0 || relation !== 260) {
+          if (!pick(m, ['father_name_bn', 'father_name'])) add('medium', label + ': father name missing');
+          if (!pick(m, ['mother_name_bn', 'mother_name'])) add('medium', label + ': mother name missing');
+        }
+        if ((relation === 159 && gender === 24) || (relation === 186 && gender === 23)) add('high', label + ': relation/gender mismatch');
+        if (relation === 260 && gender === 23) add('high', label + ': Family Card head is male');
+        if (age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': under 18 but marital status is not unmarried');
+        if (age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': Student profession but student flag is No');
+        if (age !== null && age < 6 && profession === 220) add('medium', label + ': under 6 but profession is Student');
+        var edu = Number(pick(m, ['education_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
+        if (edu === 88 && lit === 243) add('medium', label + ': illiterate education but literacy says literate');
+        if (edu > 88 && lit === 241) add('low', label + ': education present but literacy says illiterate');
+        var income = Number(pick(m, ['income', 'yearly_income']) || 0);
+        if ([210,211,212,213,214,215,216,217,218,219,221].indexOf(profession) >= 0 && age !== null && age >= 18 && income === 0) add('medium', label + ': earning profession but income 0');
+        if (income < 0 || income > 10000000) add('medium', label + ': income looks unusual');
+        var ssnp = Number(pick(m, ['is_ssnp_covered']) || 0), dss = Number(pick(m, ['is_dss_training_or_financial_benefit']) || 0);
+        var cards = pick(m, ['facilities_ids', 'govt_card_ids', 'card_ids']);
+        var cardList = Array.isArray(cards) ? cards.map(Number) : (cards ? [Number(cards)] : []);
+        if (cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': Govt card selected but SSNP is No');
+        if (ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP + Social Welfare Allowance but DSS is No');
+        if (dss && !ssnp) add('medium', label + ': DSS Yes but SSNP No');
+        var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id']) || 0);
+        if (disabled && health && health !== 206) add('medium', label + ': disabled Yes but health is not disability');
+        if (health === 206 && !disabled) add('medium', label + ': health disability but disabled flag No');
+        if (disabled && !pick(m, ['disability_type_id'])) add('low', label + ': disability type missing');
+      });
+      var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
+      if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'Head married but no spouse member found');
+      if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'Spouse member present but head marital status is not married');
+      var cash = app.cash_usages || head.cash_usages || [];
+      if (Array.isArray(cash) && cash.length) {
+        var total = cash.reduce(function (sum, c) { return sum + Number(c.amount || c.value || 0); }, 0);
+        if (total !== 2500) add('high', 'Cash usage total is ' + total + ', expected 2500');
+      }
+      var pmtText = JSON.stringify(fields);
+      if (!Object.keys(fields).length) add('low', 'PMT/form field data not found in application JSON');
+      else {
+        if (/559/.test(pmtText) && /568/.test(pmtText) === false) add('low', 'PMT asset/electricity combination should be checked');
+      }
+      var weights = { high: 18, medium: 9, low: 4 };
+      var penalty = findings.reduce(function (s, f) { return s + (weights[f.severity] || 5); }, 0);
+      var score = Math.max(0, 100 - penalty);
+      return {
+        key: meta.key || ((meta.listKind || 'applied') + ':' + (meta.id || pick(head, ['id']) || '')),
+        listKind: meta.listKind || '', id: String(meta.id || pick(head, ['id']) || ''),
+        score: score, findings: findings,
+        counts: {
+          high: findings.filter(function (f) { return f.severity === 'high'; }).length,
+          medium: findings.filter(function (f) { return f.severity === 'medium'; }).length,
+          low: findings.filter(function (f) { return f.severity === 'low'; }).length
+        },
+        summary: {
+          headName: String(pick(head, ['name_bn', 'name_en', 'name']) || ''),
+          memberCount: members.length,
+          members: members.slice(0, 20).map(function (m) {
+            return { name: String(pick(m, ['name_bn', 'name_en', 'name']) || ''), relation: pick(m, ['relation_id', 'relationship_id']) || '' };
+          }),
+          village: String(pick(head, ['village', 'village_name', 'address_text', 'address']) || ''),
+          ward: String(pick(head, ['ward_no', 'ward']) || '')
+        },
+        hashes: hashes, checkedAt: new Date().toISOString()
+      };
+    }
+    function findCrossDuplicates(audits) {
+      var out = [], seen = {};
+      (audits || []).forEach(function (a) {
+        if (!a || !a.hashes) return;
+        ['nid', 'mobile', 'bank'].forEach(function (type) {
+          (a.hashes[type] || []).forEach(function (h) {
+            var k = type + ':' + h;
+            if (seen[k] && seen[k] !== a.key) out.push({ type: type, hash: h, keys: [seen[k], a.key], message: 'Duplicate ' + type + ' across ' + seen[k] + ' and ' + a.key });
+            else seen[k] = a.key;
+          });
+        });
+      });
+      return out;
+    }
+    async function fetchApplication(row) {
+      var vm = findAxiosVm();
+      if (!vm) throw new Error('Site login/session not found.');
+      var id = encodeURIComponent(row.id);
+      var urls = [];
+      if (row.kind === 'drafts' || row.kind === 'migration-drafts') urls.push('family-card/applications/draft/' + id);
+      else if (row.kind === 'applied' || row.kind === 'migrated') urls.push('family-card/applications/applied/' + id);
+      else return row.raw;
+      var lastErr = null;
+      for (var i = 0; i < urls.length; i++) {
+        try { var res = await vm.$axios.get(urls[i], { params: { lang: 'bn' }, timeout: 60000 }); return res.data; }
+        catch (e) { lastErr = e; }
+      }
+      // PDF fallback: validate it exists; audit result says JSON unavailable.
+      var pdfUrl = (row.kind === 'drafts' || row.kind === 'migration-drafts')
+        ? 'family-card/applications/draft/' + id + '/pdf'
+        : 'family-card/applications/applied/' + id + '/pdf';
+      var pdf = await vm.$axios.get(pdfUrl, { params: { lang: 'bn' }, responseType: 'blob', timeout: 120000 });
+      var blob = toPdfBlob(pdf && pdf.data);
+      if (!(await validatePdfBlob(blob))) throw lastErr || new Error('Application JSON and PDF both unavailable.');
+      return { application: row.raw, family_members: [], _pdfOnly: true };
+    }
+    async function checkRow(row) {
+      var payload = await fetchApplication(row);
+      var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
+      if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON unavailable; PDF exists but detailed audit could not run' });
+      var stored = {
+        key: audit.key, listKind: audit.listKind, id: audit.id, score: audit.score,
+        counts: audit.counts, topFindings: audit.findings.slice(0, 8), summary: audit.summary,
+        hashes: audit.hashes, checkedAt: audit.checkedAt
+      };
+      await storagePut('auditIndex', stored);
+      helperState.audits[row.key] = stored;
+      helperState.lastAudit = audit;
+      return audit;
+    }
+    async function batchCheck(rows, label) {
+      if (helperState.running) return { done: 0, failed: 0, message: 'Check already running' };
+      rows = (rows || []).filter(function (r) { return r && r.id; }).slice(0, 500);
+      helperState.running = true; helperState.stop = false;
+      var done = 0, failed = 0, index = 0;
+      async function worker() {
+        while (!helperState.stop && index < rows.length) {
+          var row = rows[index++];
+          helperState.progress = (label || 'Checking') + ' ' + (done + failed + 1) + '/' + rows.length + ' — ' + row.key;
+          renderHelper();
+          try { await checkRow(row); done++; } catch (e) { failed++; }
+        }
+      }
+      try { await Promise.all([worker(), worker(), worker()]); }
+      finally {
+        helperState.running = false;
+        helperState.progress = 'Check finished: ' + done + ' done, ' + failed + ' failed' + (helperState.stop ? ' (stopped)' : '');
+        renderHelper();
+      }
+      return { done: done, failed: failed };
+    }
+    async function loadStored() {
+      var audits = await storageAll('auditIndex');
+      audits.forEach(function (a) { helperState.audits[a.key] = a; });
+      var notes = await storageAll('notes');
+      notes.forEach(function (n) { helperState.notes[n.key] = n; });
+    }
+    function rowMatches(row) {
+      var q = helperState.query.trim().toLowerCase();
+      var audit = helperState.audits[row.key];
+      var note = helperState.notes[row.key] || {};
+      if (q) {
+        var hay = [row.id, row.name, row.mobile, row.nid, row.village, row.ward,
+          audit && audit.summary && audit.summary.headName,
+          audit && audit.summary && audit.summary.members.map(function (m) { return m.name; }).join(' '),
+          note.note, (note.tags || []).join(' ')].join(' ').toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      var st = helperState.status;
+      if (st === 'checked' && !audit) return false;
+      if (st === 'unchecked' && audit) return false;
+      if (st === 'permanent' && note.mark !== 'permanent') return false;
+      if (st === 'unverified' && !/unverified|pending|0/i.test(row.status + ' ' + row.verified)) return false;
+      if (st === 'verified' && !/verified|approved|1/i.test(row.status + ' ' + row.verified)) return false;
+      if (st === 'rejected' && !/reject/i.test(row.status)) return false;
+      if (helperState.tag && (note.tags || []).join(',').toLowerCase().indexOf(helperState.tag.toLowerCase()) < 0) return false;
+      var date = String(row.date || '').slice(0, 10);
+      if (helperState.dateFrom && date && date < helperState.dateFrom) return false;
+      if (helperState.dateTo && date && date > helperState.dateTo) return false;
+      return true;
+    }
+    function visibleRows() {
+      var rows = helperState.rows.filter(rowMatches);
+      if (helperState.sort === 'name') rows.sort(function (a, b) { return a.name.localeCompare(b.name); });
+      if (helperState.sort === 'date') rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+      if (helperState.sort === 'score') rows.sort(function (a, b) {
+        var aa = helperState.audits[a.key], bb = helperState.audits[b.key];
+        return (aa ? aa.score : 999) - (bb ? bb.score : 999);
+      });
+      return rows;
+    }
+    async function wholeListSearch(kind) {
+      await loadStored();
+      var whole = await fetchWholeList(kind, 100);
+      helperState.rows = whole.rows; helperState.total = whole.total;
+      helperState.progress = 'Whole list loaded: ' + whole.rows.length + '/' + whole.total + (whole.capped ? ' (capped)' : '');
+      renderHelper();
+      return visibleRows();
+    }
+    function rowsToCsv(rows) {
+      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members'];
+      function cell(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+      return [cols.join(',')].concat((rows || []).map(function (r) {
+        return cols.map(function (c) { return cell(r[c]); }).join(',');
+      })).join('\n');
+    }
+    function downloadText(text, filename, type) {
+      downloadBlob(new Blob(['\ufeff' + text], { type: type || 'text/plain;charset=utf-8' }), filename);
+    }
+    function printHtml(title, body) {
+      var frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+      document.body.appendChild(frame);
+      var doc = frame.contentWindow.document;
+      doc.open();
+      doc.write('<!doctype html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>@page{size:A4 landscape;margin:10mm}body{font-family:Arial,sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:4px;text-align:left;vertical-align:top}</style></head><body>' + body + '</body></html>');
+      doc.close();
+      setTimeout(function () { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) {} setTimeout(function () { frame.remove(); }, 1000); }, 250);
+    }
+    function fieldListHtml(rows) {
+      return '<h2>Family Card field list</h2><table><thead><tr><th>#</th><th>Application</th><th>Status/date</th><th>Applicant</th><th>Mobile</th><th>ID/DOB</th><th>Village/ward</th><th>Members</th><th>Note/tags</th><th>Top problems</th></tr></thead><tbody>' +
+        rows.map(function (r, i) {
+          var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
+          return '<tr><td>' + (i + 1) + '</td><td>' + esc(r.id) + '</td><td>' + esc(r.status + ' ' + r.date) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.mobile) + '</td><td>' + esc(r.nid + ' ' + r.dob) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + esc(r.members) + '</td><td>' + esc((n.note || '') + ' ' + (n.tags || []).join(',')) + '</td><td>' + esc(a ? a.topFindings.map(function (f) { return f.message; }).join('; ') : '') + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+    var originalViewport = null;
+    function setDesktopLayout(on) {
+      var meta = document.querySelector('meta[name="viewport"]');
+      if (!meta) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }
+      if (originalViewport === null) originalViewport = meta.getAttribute('content') || '';
+      if (on) meta.setAttribute('content', 'width=1280, initial-scale=' + Math.min(1, window.innerWidth / 1280) + ', user-scalable=yes');
+      else meta.setAttribute('content', originalViewport || 'width=device-width, initial-scale=1');
+      saveSettings({ desktopLayout: !!on });
+      return !!on;
+    }
+
+    function ensureHelperUi() {
+      if (document.getElementById('fc-helper-root')) return;
+      var root = document.createElement('div');
+      root.id = 'fc-helper-root';
+      root.innerHTML =
+        '<style>' +
+        '#fc-helper-btn{position:fixed;left:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:2147482999;background:#0f766e;color:#fff;border:0;border-radius:999px;padding:10px 14px;font:600 13px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.25)}' +
+        '#fc-helper-panel{position:fixed;inset:3vh 3vw;z-index:2147483001;background:#fff;color:#111;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.35);display:none;flex-direction:column;font:13px system-ui;overflow:hidden}' +
+        '#fc-helper-panel.open{display:flex}.fch-head{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #ddd}.fch-head b{flex:1}' +
+        '.fch-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px;border-bottom:1px solid #eee}.fch-tools button,.fch-tools select,.fch-tools input{padding:6px 8px;border:1px solid #ccc;border-radius:7px;background:#fff}' +
+        '.fch-tools button{background:#f8fafc;cursor:pointer}.fch-body{overflow:auto;padding:10px 12px}.fch-table{width:100%;border-collapse:collapse}.fch-table th,.fch-table td{border-bottom:1px solid #eee;padding:6px;text-align:left;vertical-align:top}' +
+        '.fch-badge{display:inline-block;padding:1px 6px;border-radius:999px;background:#e2e8f0}.fch-bad{background:#fee2e2}.fch-ok{background:#dcfce7}.fch-warn{background:#fef3c7}' +
+        '@media(max-width:768px){#fc-helper-panel{inset:0;border-radius:0}.fch-table{font-size:12px}}' +
+        '</style>' +
+        '<button id="fc-helper-btn" type="button">Helper</button>' +
+        '<section id="fc-helper-panel" aria-label="Family Card Helper"></section>';
+      document.body.appendChild(root);
+      root.querySelector('#fc-helper-btn').addEventListener('click', async function () {
+        var panel = root.querySelector('#fc-helper-panel');
+        panel.classList.toggle('open');
+        if (panel.classList.contains('open')) {
+          await loadStored();
+          if (currentPage().kind === 'list' && !helperState.rows.length) await refreshList();
+          renderHelper();
+        }
+      });
+      if (settings().desktopLayout) setDesktopLayout(true);
+    }
+    async function refreshList() {
+      var page = currentPage();
+      if (page.kind !== 'list') { helperState.progress = 'Open a list page for list helper.'; renderHelper(); return; }
+      try {
+        helperState.progress = 'Loading list…'; renderHelper();
+        var result = await fetchListPage(page.listKind, helperState.page, rowsPerPage());
+        helperState.rows = result.rows; helperState.total = result.total;
+        helperState.progress = 'Loaded ' + result.rows.length + ' of ' + result.total;
+      } catch (e) { helperState.progress = 'List load failed: ' + errorMessage(e, 'unknown error'); }
+      renderHelper();
+      augmentSiteTable();
+    }
+    function selectedRows() {
+      return helperState.rows.filter(function (r) { return helperState.selected[r.key]; });
+    }
+    function ageChip(row) {
+      var d = new Date(row.updated || row.date);
+      if (isNaN(d)) return '';
+      var days = Math.floor((Date.now() - d.getTime()) / 86400000);
+      if (days >= 7) return '<span class="fch-badge fch-bad">' + days + 'd old</span>';
+      if (days >= 3) return '<span class="fch-badge fch-warn">' + days + 'd old</span>';
+      return '<span class="fch-badge">' + days + 'd</span>';
+    }
+    function renderHelper() {
+      var panel = document.getElementById('fc-helper-panel');
+      if (!panel || !panel.classList.contains('open')) return;
+      var page = currentPage();
+      var rows = visibleRows();
+      var dup = findCrossDuplicates(Object.keys(helperState.audits).map(function (k) { return helperState.audits[k]; }));
+      var audit = helperState.lastAudit;
+      panel.innerHTML =
+        '<div class="fch-head"><b>Family Card Helper</b><span>' + esc(page.listKind || page.kind) + '</span><button data-act="close">Close</button></div>' +
+        '<div class="fch-tools">' +
+        '<input data-f="query" placeholder="Search name/member/ID/mobile" value="' + esc(helperState.query) + '">' +
+        '<select data-f="status">' + ['all','unverified','verified','rejected','checked','unchecked','permanent'].map(function (s) { return '<option ' + (helperState.status === s ? 'selected' : '') + ' value="' + s + '">' + s + '</option>'; }).join('') + '</select>' +
+        '<input data-f="tag" placeholder="Tag" value="' + esc(helperState.tag) + '">' +
+        '<input data-f="dateFrom" type="date" value="' + esc(helperState.dateFrom) + '"><input data-f="dateTo" type="date" value="' + esc(helperState.dateTo) + '">' +
+        '<select data-f="sort"><option value="default">Sort</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Score</option></select>' +
+        '<label>Rows <select data-f="rowsPerPage">' + [10,20,50,100].map(function (n) { return '<option ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + '</option>'; }).join('') + '</select></label>' +
+        '<button data-act="refresh">Refresh list</button><button data-act="whole">Whole-list search</button>' +
+        '<button data-act="check-selected">Check selected</button><button data-act="check-page">Check this page</button>' +
+        '<button data-act="unchecked-all">Unchecked all</button><button data-act="recheck-all">Recheck all</button>' +
+        '<button data-act="stop">Stop</button><button data-act="copy-ids">Copy IDs</button><button data-act="copy-nid">Copy NID/BRN</button>' +
+        '<button data-act="csv">CSV</button><button data-act="excel">Excel</button><button data-act="print">Print field list</button>' +
+        '<button data-act="desktop">Desktop layout</button><button data-act="clear">Clear Helper Data</button>' +
+        '</div><div class="fch-body"><p>' + esc(helperState.progress || '') + ' Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</p>' +
+        (dup.length ? '<p class="fch-badge fch-bad">Cross duplicates: ' + dup.length + '</p><ul>' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul>' : '') +
+        '<table class="fch-table"><thead><tr><th></th><th>ID</th><th>Applicant</th><th>Status</th><th>Date</th><th>Village/ward</th><th>Check</th><th>Note/tags</th><th></th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
+          var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
+          var statusBadge = /reject/i.test(r.status) ? 'fch-bad' : /verified|approved/i.test(r.status) ? 'fch-ok' : 'fch-warn';
+          return '<tr><td><input type="checkbox" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
+            '<td>' + esc(r.id) + '</td><td>' + esc(r.name) + '<br><small>' + esc(r.mobile + ' ' + r.nid) + '</small></td>' +
+            '<td><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span> ' + ageChip(r) + (r.progress !== '' ? ' <span class="fch-badge">' + esc(r.progress) + '%</span>' : '') + '</td>' +
+            '<td>' + esc(String(r.date).slice(0, 10)) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + badge + '</td>' +
+            '<td>' + esc((n.mark || '') + ' ' + (n.tags || []).join(',') + ' ' + (n.note || '')) + '</td>' +
+            '<td><button data-check="' + esc(r.key) + '">Check</button> <button data-note="' + esc(r.key) + '">Note</button></td></tr>';
+        }).join('') + '</tbody></table>' +
+        (audit ? '<h3>Audit ' + esc(audit.key) + ' — score ' + audit.score + '</h3><p>' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p><ul>' +
+          audit.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
+          '</ul><button data-act="print-audit">Print audit</button>' : '') +
+        '</div>';
+      panel.querySelectorAll('[data-f]').forEach(function (el) {
+        el.addEventListener('change', async function () {
+          var f = el.getAttribute('data-f');
+          if (f === 'rowsPerPage') { saveSettings({ rowsPerPage: Number(el.value) }); await refreshList(); return; }
+          helperState[f] = el.value; renderHelper();
+        });
+        if (el.tagName === 'INPUT' && el.type !== 'date') el.addEventListener('input', function () { helperState[el.getAttribute('data-f')] = el.value; });
+      });
+      panel.querySelectorAll('[data-sel]').forEach(function (el) {
+        el.addEventListener('change', function () { helperState.selected[el.getAttribute('data-sel')] = el.checked; renderHelper(); });
+      });
+      panel.querySelectorAll('[data-check]').forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var row = helperState.rows.find(function (r) { return r.key === el.getAttribute('data-check'); });
+          if (row) { await batchCheck([row], 'Checking'); }
+        });
+      });
+      panel.querySelectorAll('[data-note]').forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var key = el.getAttribute('data-note');
+          var old = helperState.notes[key] || { key: key, note: '', tags: [], mark: '' };
+          var note = prompt('Note', old.note || ''); if (note === null) return;
+          var tags = prompt('Tags comma separated', (old.tags || []).join(','));
+          var mark = prompt('Mark: permanent or blank', old.mark || '');
+          var value = { key: key, note: note, tags: String(tags || '').split(',').map(function (t) { return t.trim(); }).filter(Boolean), mark: mark === 'permanent' ? 'permanent' : '', updatedAt: new Date().toISOString() };
+          helperState.notes[key] = value;
+          await storagePut('notes', value);
+          await storagePut('marks', { key: key, mark: value.mark });
+          await storagePut('tags', { key: key, tags: value.tags });
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-act]').forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var act = el.getAttribute('data-act'), kind = currentPage().listKind;
+          try {
+            if (act === 'close') panel.classList.remove('open');
+            else if (act === 'refresh') await refreshList();
+            else if (act === 'whole') await wholeListSearch(kind);
+            else if (act === 'check-selected') await batchCheck(selectedRows(), 'Checking selected');
+            else if (act === 'check-page') await batchCheck(visibleRows(), 'Check this page');
+            else if (act === 'unchecked-all' || act === 'recheck-all') {
+              await loadStored();
+              var whole = await fetchWholeList(kind, 100);
+              helperState.rows = whole.rows; helperState.total = whole.total;
+              var todo = whole.rows.filter(function (r) { return act === 'recheck-all' || !helperState.audits[r.key]; });
+              if (confirm((act === 'recheck-all' ? 'Recheck all ' : 'Check unchecked ') + todo.length + ' applications?')) await batchCheck(todo, act);
+            }
+            else if (act === 'stop') helperState.stop = true;
+            else if (act === 'copy-ids') await navigator.clipboard.writeText((selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return r.id; }).join('\n'));
+            else if (act === 'copy-nid') await navigator.clipboard.writeText((selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return r.nid; }).filter(Boolean).join('\n'));
+            else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
+            else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
+            else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
+            else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit ' + esc(helperState.lastAudit.key) + '</h2><p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(f.severity + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
+            else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
+            else if (act === 'clear' && confirm('Clear all Helper notes, marks, tags and audit index on this browser?')) await clearHelperData();
+          } catch (e) {
+            helperState.progress = 'Helper error: ' + errorMessage(e, 'unknown error');
+            renderHelper();
+          }
+        });
+      });
+    }
+    function augmentSiteTable() {
+      try {
+        if (currentPage().kind !== 'list') return;
+        document.querySelectorAll('tbody tr').forEach(function (tr) {
+          if (tr.querySelector('[data-fc-helper-badge]')) return;
+          var text = tr.textContent || '';
+          var row = helperState.rows.find(function (r) { return r.id && text.indexOf(r.id) >= 0; });
+          if (!row) return;
+          var td = document.createElement('td');
+          td.setAttribute('data-fc-helper-badge', 'true');
+          var a = helperState.audits[row.key];
+          td.textContent = a ? 'Helper score ' + a.score : 'Helper unchecked';
+          tr.appendChild(td);
+        });
+      } catch (e) {}
+    }
+
     window.__FC_HELPER__ = {
       version: HELPER_VERSION,
       detectPage: detectPage,
       currentPage: currentPage,
       findFormVm: findFormVm,
       testCurrentDraftPdf: testCurrentDraftPdf,
-      validatePdfBlob: validatePdfBlob
+      validatePdfBlob: validatePdfBlob,
+      listEndpoint: listEndpoint,
+      normalizeListResponse: normalizeListResponse,
+      normalizeRow: normalizeRow,
+      auditApplication: auditApplication,
+      batchCheck: batchCheck,
+      wholeListSearch: wholeListSearch,
+      fetchListPage: fetchListPage,
+      fetchWholeList: fetchWholeList,
+      findCrossDuplicates: findCrossDuplicates,
+      rowsToCsv: rowsToCsv,
+      hashValue: hashValue,
+      storagePut: storagePut,
+      storageGet: storageGet,
+      storageAll: storageAll,
+      clearHelperData: clearHelperData,
+      setDesktopLayout: setDesktopLayout,
+      renderHelper: renderHelper,
+      refreshList: refreshList,
+      state: helperState
     };
 
+    ensureHelperUi();
+    loadStored().then(function () { augmentSiteTable(); });
     sendPageInfo(true);
-    setInterval(function () { sendPageInfo(false); }, 1000);
+    setInterval(function () { sendPageInfo(false); ensureHelperUi(); augmentSiteTable(); }, 1500);
     window.addEventListener('popstate', function () { sendPageInfo(true); });
     window.addEventListener('hashchange', function () { sendPageInfo(true); });
   } catch (e) {
