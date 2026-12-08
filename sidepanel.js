@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.210-live';
+const CURRENT_VERSION_TAG = 'v4.9.206-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -13762,6 +13762,11 @@ function buildCashUsageCard(data) {
 
 function renderExtractedCards(data) {
   const container = $('visualCards');
+  // (v4.9.204) Smooth entrance only for cards that newly appear
+  // (first extraction/import, added member, household gate opening);
+  // re-renders for verdicts/edits keep the same count and never
+  // replay the animation.
+  const prevCardCount = container.querySelectorAll('.record-card').length;
   container.replaceChildren();
   $('resultsWrap').classList.add('visible');
 
@@ -14230,6 +14235,11 @@ function renderExtractedCards(data) {
   // re-check its gate here. renderPulledImages only builds DOM and
   // attaches handlers — it never calls back here, so no cycle.
   renderPulledImages();
+  const nowCards = container.querySelectorAll('.record-card');
+  for (let ci = prevCardCount; ci < nowCards.length; ci++) {
+    nowCards[ci].classList.add('fc-card-enter');
+    nowCards[ci].style.animationDelay = Math.min((ci - prevCardCount) * 45, 270) + 'ms';
+  }
   syncJsonOutput();
 }
 
