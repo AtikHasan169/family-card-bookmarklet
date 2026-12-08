@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v5';
+    var HELPER_VERSION = 'helper-v6';
     var busy = false;
     var lastPageJson = '';
 
@@ -794,12 +794,14 @@
         '#fc-helper-root.fch-dark .fch-logo{background:linear-gradient(135deg,#fafafa,#d4d4d8);color:#09090b}' +
         '.fch-brand h1{margin:0;font-size:13.5px;font-weight:650;letter-spacing:-.02em}.fch-brand span{display:block;font-size:11px;color:var(--fch-muted)}' +
         '.fch-nav-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}' +
-        '.fch-tabs{display:flex;gap:2px;background:var(--fch-muted-bg);border:1px solid var(--fch-border);border-radius:8px;padding:2px}' +
-        '.fch-tab{height:30px;border:1px solid transparent;background:transparent;color:var(--fch-muted);font:inherit;font-size:11.5px;font-weight:600;line-height:1;padding:0 10px;border-radius:6px;cursor:pointer;transition:background-color .16s,border-color .16s,color .16s,box-shadow .16s}' +
+        '.fch-tabs{display:inline-flex;align-items:center;gap:2px;height:26px;background:#e8eef7;border:1px solid #dbe4f0;border-radius:999px;padding:2px;box-shadow:inset 0 1px 2px rgba(15,23,42,.06)}' +
+        '.fch-tab{height:22px;border:0;background:transparent;color:#64748b;font:inherit;font-size:10.5px;font-weight:700;line-height:1;padding:0 9px;border-radius:999px;cursor:pointer;transition:background .16s,color .16s,box-shadow .16s}' +
         '.fch-tab:hover:not(.active){background:rgba(255,255,255,.55);color:var(--fch-sub)}' +
         '#fc-helper-root.fch-dark .fch-tab:hover:not(.active){background:rgba(255,255,255,.04)}' +
-        '.fch-tab.active{background:var(--fch-accent-soft);color:var(--fch-accent);border-color:#bfdbfe;box-shadow:var(--fch-shadow-xs)}' +
-        '#fc-helper-root.fch-dark .fch-tab.active{background:var(--fch-accent-soft);color:var(--fch-accent);border-color:rgba(59,130,246,.45)}' +
+        '.fch-tab.active{background:linear-gradient(180deg,#3b82f6 0%,#2563eb 100%);color:#fff;box-shadow:0 4px 10px -4px rgba(37,99,235,.65)}' +
+        '#fc-helper-root.fch-dark .fch-tabs{background:#27272a;border-color:#3f3f46}' +
+        '#fc-helper-root.fch-dark .fch-tab{color:#a1a1aa}' +
+        '#fc-helper-root.fch-dark .fch-tab.active{background:linear-gradient(180deg,#3b82f6 0%,#2563eb 100%);color:#fff}' +
         '.fch-conn{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #a7f3d0;background:var(--fch-emerald-soft);color:var(--fch-emerald)}' +
         '.fch-dot{width:6px;height:6px;border-radius:999px;background:var(--fch-emerald);box-shadow:0 0 6px var(--fch-emerald)}' +
         '.fch-icon-btn{width:30px;height:30px;border-radius:6px;border:1px solid var(--fch-border);background:var(--fch-surface);color:var(--fch-danger);display:grid;place-items:center;cursor:pointer;font-size:15px;line-height:1}' +
@@ -871,8 +873,8 @@
         '<nav class="fch-navbar"><div class="fch-brand"><div class="fch-logo">FC</div>' +
         '<div><h1>Family Card Pro</h1><span>Helper · ' + esc(pageLabel) + '</span></div></div>' +
         '<div class="fch-nav-right"><div class="fch-tabs" role="tablist">' +
-        '<button type="button" class="fch-tab" data-act="ai">AI</button>' +
-        '<button type="button" class="fch-tab active" aria-selected="true">Helper</button></div>' +
+        '<button type="button" class="fch-tab" data-act="ai" role="tab" aria-selected="false">AI</button>' +
+        '<button type="button" class="fch-tab active" role="tab" aria-selected="true">Helper</button></div>' +
         '<span class="fch-conn"><span class="fch-dot"></span>' + esc(pageLabel) + '</span>' +
         '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div></nav>' +
         '<div class="fch-body">' +

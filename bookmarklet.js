@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.192';
+  const FC_PANEL_VERSION = '4.9.193';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -533,6 +533,7 @@
       trigger.classList.add('active');
       trigger.setAttribute('aria-expanded', 'true');
       sendToPanel({ action: 'FC_STATUS_REPLY', online: true });
+      sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
       pushSavedCredentials();
     } else {
       closeSheet();
@@ -641,7 +642,11 @@
       iframe.classList.add('open');
       trigger.classList.add('active');
       trigger.setAttribute('aria-expanded', 'true');
-    } else closeSheet();
+      sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
+    } else {
+      sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'helper' });
+      closeSheet();
+    }
   });
 
   window.addEventListener('FC_HELPER_TEST_PDF_RESULT', (event) => {

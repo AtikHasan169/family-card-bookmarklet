@@ -405,15 +405,25 @@
     .navbar { flex-wrap: wrap; row-gap: 8px; }
     .nav-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 
-    /* Helper entry: one small coloured pill beside the Family Card Pro
-       title, in the panel blue. Hidden until helper.js reports in
+    /* Helper entry: small AI | Helper switch beside the Family Card Pro
+       title. Both sides stay visible; hidden until helper.js reports in
        (missing helper = panel unchanged). */
     .brand-text { display: flex; align-items: center; gap: 7px; min-width: 0; }
     .brand-text h1 { white-space: nowrap; }
-    .helper-open-btn { display: none; align-items: center; height: 24px; padding: 0 10px; border: 1px solid #2563eb; border-radius: 999px; background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%); color: #fff; font: inherit; font-size: 10.5px; font-weight: 700; line-height: 1; cursor: pointer; white-space: nowrap; box-shadow: 0 4px 10px -4px rgba(37, 99, 235, 0.65); transition: filter var(--transition), box-shadow var(--transition); }
-    .helper-open-btn.helper-ready { display: inline-flex; }
-    .helper-open-btn:hover { filter: brightness(1.07); }
-    .helper-open-btn:active { filter: brightness(0.96); }
+    .helper-switch { display: none; align-items: center; gap: 2px; height: 26px; padding: 2px; border: 1px solid #dbe4f0; border-radius: 999px; background: #e8eef7; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06); flex: none; }
+    .helper-switch.helper-ready { display: inline-flex; }
+    .helper-switch-btn { height: 22px; padding: 0 9px; border: 0; border-radius: 999px; background: transparent; color: #64748b; font: inherit; font-size: 10.5px; font-weight: 700; line-height: 1; cursor: pointer; white-space: nowrap; transition: background var(--transition), color var(--transition), box-shadow var(--transition), filter var(--transition); }
+    #helperOpenBtn:not(.active) { color: #2563eb; }
+    .helper-switch-btn:hover:not(.active) { background: rgba(255, 255, 255, 0.72); color: #334155; }
+    #helperOpenBtn:hover:not(.active) { color: #1d4ed8; }
+    .helper-switch-btn.active { background: linear-gradient(135deg, #27272a 0%, #09090b 100%); color: #fff; box-shadow: 0 3px 8px -3px rgba(9, 9, 11, 0.65); }
+    #helperOpenBtn.active { background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%); box-shadow: 0 4px 10px -4px rgba(37, 99, 235, 0.65); }
+    .helper-switch-btn:active { filter: brightness(0.96); }
+    html[data-theme="dark"] .helper-switch { background: #27272a; border-color: #3f3f46; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35); }
+    html[data-theme="dark"] .helper-switch-btn { color: #a1a1aa; }
+    html[data-theme="dark"] #helperOpenBtn:not(.active) { color: #93c5fd; }
+    html[data-theme="dark"] .helper-switch-btn:hover:not(.active) { background: rgba(255, 255, 255, 0.06); color: #e4e4e7; }
+    html[data-theme="dark"] #aiTabBtn.active { background: linear-gradient(135deg, #fafafa 0%, #d4d4d8 100%); color: #09090b; }
 
     /* Camera dialog: a centred popup card like the website's camera dialog,
        not a full-screen takeover. */
@@ -455,7 +465,10 @@
       <div class="brand-logo">FC</div>
       <div class="brand-text">
         <h1>Family Card Pro</h1>
-        <button type="button" class="helper-open-btn" id="helperOpenBtn" title="Open Helper in this panel">Helper</button>
+        <div class="helper-switch" id="helperSwitch" role="tablist" aria-label="Panel mode">
+          <button type="button" class="helper-switch-btn active" id="aiTabBtn" role="tab" aria-selected="true" title="AI panel">AI</button>
+          <button type="button" class="helper-switch-btn" id="helperOpenBtn" role="tab" aria-selected="false" title="Open Helper in this panel">Helper</button>
+        </div>
       </div>
     </div>
     <div class="nav-right">
@@ -752,7 +765,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.192';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.193';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

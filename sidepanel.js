@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.192-live';
+const CURRENT_VERSION_TAG = 'v4.9.193-live';
 
 // (v4.9.177) Escape any record/dump/name text before innerHTML —
 // stored names come from AI/pull/import and must never become markup.
@@ -2951,12 +2951,30 @@ function initApp() {
     setStatus('Pulling all tabs & fields from web form...', 'loading');
   });
 
-  // Optional helper Phase 1: button stays hidden unless helper.js
-  // reports the current-draft form page (missing helper = no button).
+  // Optional helper: AI | Helper switch stays hidden unless helper.js
+  // reports in (missing helper = panel unchanged).
+  const helperSwitch = $('helperSwitch');
+  const aiTabBtn = $('aiTabBtn');
   const helperOpenBtn = $('helperOpenBtn');
+  function setHelperSwitch(mode) {
+    const helperActive = mode === 'helper';
+    if (aiTabBtn) {
+      aiTabBtn.classList.toggle('active', !helperActive);
+      aiTabBtn.setAttribute('aria-selected', helperActive ? 'false' : 'true');
+    }
+    if (helperOpenBtn) {
+      helperOpenBtn.classList.toggle('active', helperActive);
+      helperOpenBtn.setAttribute('aria-selected', helperActive ? 'true' : 'false');
+    }
+  }
+  if (aiTabBtn) aiTabBtn.addEventListener('click', () => setHelperSwitch('ai'));
   if (helperOpenBtn) helperOpenBtn.addEventListener('click', () => {
     const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-    if (!postToParent({ action: 'FC_HELPER_OPEN', theme })) setStatus('Helper not available on this page.', 'err');
+    setHelperSwitch('helper');
+    if (!postToParent({ action: 'FC_HELPER_OPEN', theme })) {
+      setHelperSwitch('ai');
+      setStatus('Helper not available on this page.', 'err');
+    }
   });
   const helperTestPdfBtn = $('helperTestPdfBtn');
   if (helperTestPdfBtn) helperTestPdfBtn.addEventListener('click', () => {
@@ -3106,8 +3124,12 @@ function handleIncomingMessages(e) {
     if ($('connText')) $('connText').textContent = helperPageLabel;
     const btn = $('helperTestPdfBtn');
     if (btn) btn.style.display = kind === 'form' ? '' : 'none';
-    const helperBtn = $('helperOpenBtn');
-    if (helperBtn) helperBtn.classList.add('helper-ready');
+    const helperSwitchEl = $('helperSwitch');
+    if (helperSwitchEl) helperSwitchEl.classList.add('helper-ready');
+    return;
+  }
+  if (e.data.action === 'FC_HELPER_SWITCH_STATE') {
+    if (typeof setHelperSwitch === 'function') setHelperSwitch(e.data.mode === 'helper' ? 'helper' : 'ai');
     return;
   }
   if (e.data.action === 'FC_HELPER_TEST_PDF_RESPONSE') {
