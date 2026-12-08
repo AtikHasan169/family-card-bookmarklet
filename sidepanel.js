@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.202-live';
+const CURRENT_VERSION_TAG = 'v4.9.203-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -809,6 +809,41 @@ const PMT_OWNERSHIP_OPTIONS = [
   { id: 575, label: 'বিনা ভাড়া' },
   { id: 605, label: 'সরকারী খাস জমি/ আশ্রয়ন' }
 ];
+// Household utility defaults (v4.9.203): exact site questions/options
+// from getApplicationPageData (pmt.json), now visible/editable in the
+// Household card instead of injector-only presets.
+const PMT_WATER_OPTIONS = [
+  { id: 399, label: 'টিউবওয়েল' },
+  { id: 400, label: 'সাপ্লাই' },
+  { id: 401, label: 'ঝরনা/ছড়া/ঝিরি' },
+  { id: 543, label: 'বোতলজাত পানি' },
+  { id: 544, label: 'কূপ/কুয়া' },
+  { id: 545, label: 'পুকুর/নদী/খাল/লেক' },
+  { id: 546, label: 'বৃষ্টির পানি' },
+  { id: 547, label: 'ওয়াটার এটিএম বুথ (ড্রিংকওয়েল)' }
+];
+const PMT_LATRINE_OPTIONS = [
+  { id: 386, label: 'স্যানিটারি/ উন্নত ল্যাট্রিন' },
+  { id: 387, label: 'পিট/গর্ত' },
+  { id: 388, label: 'কাঁচা/ঝুলন্ত' }
+];
+const PMT_ELECTRICITY_OPTIONS = [
+  { id: 568, label: 'জাতীয় গ্রিড' },
+  { id: 569, label: 'সৌরবিদ্যুৎ(সোলার)' },
+  { id: 570, label: 'বিদ্যুৎ সুবিধা নেই' }
+];
+const PMT_FUEL_OPTIONS = [
+  { id: 549, label: 'খড়/পাতা/তুষ/ভূষি' },
+  { id: 550, label: 'কাঠ/খড়ি/লাকড়ি' },
+  { id: 551, label: 'কয়লা/চারকোল/শুকনো গোবর' },
+  { id: 552, label: 'কেরোসিন/প্যারাফিন' },
+  { id: 553, label: 'পেট্রোল/ডিজেল' },
+  { id: 554, label: 'বিদ্যুৎ' },
+  { id: 555, label: 'সাপ্লাই গ্যাস' },
+  { id: 556, label: 'এলপিজি গ্যাস' },
+  { id: 557, label: 'বায়োগ্যাস' },
+  { id: 558, label: 'অন্যান্য' }
+];
 const PMT_OCCUPATION_OPTIONS = [
   { id: 402, label: 'কৃষি খাতে শ্রম' },
   { id: 403, label: 'অকৃষি খাতে শ্রম' },
@@ -956,7 +991,7 @@ const PMT_ASSET_DEFAULT_IDS = [559, 563, 435, 591];
 // 0 kg, LPG 0 kg when the fuel is not LPG, remittance No (most
 // families receive none; Yes opens the abroad counts). Occupation
 // and rooms have no default — picked by hand.
-const PMT_PICK_DEFAULTS = { kitchen: 297, dining: 292, land: 405, diesel: 596, lpg: 590, ownership: 572, remittance: 276 };
+const PMT_PICK_DEFAULTS = { kitchen: 297, dining: 292, land: 405, diesel: 596, lpg: 590, ownership: 572, remittance: 276, water: 399, latrine: 386, electricity: 568, fuel: 550 };
 // PMT scores, non-zero options only (from getApplicationPageData).
 // The running total is the sum of the picked answers' scores:
 // -95 (poorest) to +237 (best-off). It is NOT the government's
@@ -1024,7 +1059,7 @@ function pmtPulledAnswerIds(pmtAnswers, qid) {
 // imported form_defaults.pmt['47'] override (a single id or a list) —
 // it is a source for the assets, not a preserved entry: the head
 // pick wins for Q47 now that the panel owns it.
-function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, importedOccupation) {
+function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, importedOccupation, importedPmt) {
   const raw = rawHead || {};
   const prev = prevHead || {};
   const pulled = Array.isArray(raw.pmt_answers) && raw.pmt_answers.length ? raw.pmt_answers : (Array.isArray(prev.pmt_answers) ? prev.pmt_answers : []);
@@ -1042,6 +1077,11 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
     const ids = list.map((x) => Number(x)).filter((n) => Number.isFinite(n));
     return ids.length ? ids : undefined;
   };
+  const imported = (importedPmt && typeof importedPmt === 'object') ? importedPmt : {};
+  const pickImported = (key, qid, defVal) => {
+    const v = num(raw[key]) ?? num(imported[qid] ?? imported[String(qid)]) ?? num(prev[key]) ?? pmtPulledAnswerId(pulled, qid) ?? defVal;
+    return v === undefined ? undefined : Number(v);
+  };
   const pickMulti = (key, qid, imported, defVal) =>
     toIds(raw[key]) ?? toIds(imported) ?? toIds(prev[key]) ?? pmtPulledAnswerIds(pulled, qid) ?? defVal;
   // Explicit-empty assets (v4.9.177): "owns nothing" is a real pick
@@ -1056,9 +1096,13 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
     pmt_land: pick('pmt_land', 25, PMT_PICK_DEFAULTS.land),
     pmt_ownership: pick('pmt_ownership', 571, PMT_PICK_DEFAULTS.ownership),
     pmt_occupation: pick('pmt_occupation', 22, [402, 403, 404].includes(Number(importedOccupation)) ? Number(importedOccupation) : undefined),
-    pmt_lpg: pick('pmt_lpg', 579, Number(fuelId) === 556 ? undefined : PMT_PICK_DEFAULTS.lpg),
+    pmt_lpg: pick('pmt_lpg', 579, Number(pickImported('pmt_fuel', 548, fuelId ?? PMT_PICK_DEFAULTS.fuel)) === 556 ? undefined : PMT_PICK_DEFAULTS.lpg),
     pmt_diesel: pick('pmt_diesel', 595, PMT_PICK_DEFAULTS.diesel),
     pmt_remittance: pick('pmt_remittance', 29, PMT_PICK_DEFAULTS.remittance),
+    pmt_water: pickImported('pmt_water', 40, PMT_PICK_DEFAULTS.water),
+    pmt_latrine: pickImported('pmt_latrine', 41, PMT_PICK_DEFAULTS.latrine),
+    pmt_electricity: pickImported('pmt_electricity', 567, PMT_PICK_DEFAULTS.electricity),
+    pmt_fuel: pickImported('pmt_fuel', 548, PMT_PICK_DEFAULTS.fuel),
     pmt_assets: assetsExplicit
       ? ((Array.isArray(raw.pmt_assets) ? raw.pmt_assets : (Array.isArray(importedAssets) ? importedAssets : prev.pmt_assets)) || []).map(Number).filter((n) => Number.isFinite(n))
       : pickMulti('pmt_assets', 47, importedAssets, PMT_ASSET_DEFAULT_IDS),
@@ -1094,6 +1138,10 @@ function pmtOverridesFromHead(head) {
   set(33, h.pmt_dining);
   set(25, h.pmt_land);
   set(571, h.pmt_ownership);
+  set(40, h.pmt_water);
+  set(41, h.pmt_latrine);
+  set(567, h.pmt_electricity);
+  set(548, h.pmt_fuel);
   set(22, h.pmt_occupation);
   set(29, h.pmt_remittance);
   set(500, h.no_of_room);
@@ -1293,7 +1341,7 @@ function computePmtScoreTotal(data) {
   // Latrine (preset sanitary +7 unless overridden) + assets (the
   // head card's pick, else the preset fan/bed/mobile/tubewell =
   // +14 from the mobile, unless overridden).
-  total += scoreOf(41, pickId(41, undefined, 386));
+  total += scoreOf(41, pickId(41, 'pmt_latrine', PMT_PICK_DEFAULTS.latrine));
   const ovAssets = overrideIds(47);
   const headAssets = Array.isArray(head.pmt_assets) && head.pmt_assets.length
     ? head.pmt_assets.map(Number).filter((n) => Number.isFinite(n)) : undefined;
@@ -1395,16 +1443,23 @@ const HOUSEHOLD_FIELDS = [
   // Form). Labels are the site's own question text, word for word
   // (user 2026-11-22). Floor/wall/roof are three separate selects
   // (v4.9.156) — each pick sets only its own question.
+  // Approved asking order (v4.9.203): ownership, house type+rooms,
+  // kitchen/dining, water, bathroom, electricity, cooking fuel,
+  // land, assets. Utility defaults are preselected + editable.
+  { key: 'pmt_ownership', label: 'ভূমির বা বসতঘরের মালিকানা ধরণ', type: 'pmt_option_select', options: PMT_OWNERSHIP_OPTIONS },
   { key: 'pmt_floor', label: 'খানার প্রধান বসতঘরের মেঝে বা ফ্লোর কি দিয়ে তৈরী', type: 'pmt_option_select', options: PMT_FLOOR_OPTIONS },
   { key: 'pmt_wall', label: 'খানার প্রধান ঘরের দেয়াল কি দিয়ে তৈরী?', type: 'pmt_option_select', options: PMT_WALL_OPTIONS },
   { key: 'pmt_roof', label: 'খানার প্রধান ঘরের ছাদ কি দিয়ে তৈরী', type: 'pmt_option_select', options: PMT_ROOF_OPTIONS },
+  { key: 'no_of_room', label: 'খানায় মোট রুম/কক্ষ সংখ্যা', type: 'pmt_option_select', options: PMT_ROOMS_OPTIONS },
   { key: 'pmt_kitchen', label: 'খানায় কি পৃথক রান্নাঘর আছে?', type: 'pmt_option_select', options: PMT_KITCHEN_OPTIONS },
   { key: 'pmt_dining', label: 'খানায় কি পৃথক খাবার ঘর/কক্ষ আছে?', type: 'pmt_option_select', options: PMT_DINING_OPTIONS },
-  { key: 'pmt_land', label: 'খানার সকল সদস্যের মালিকানাধীন মোট জমির পরিমাণ কত?', type: 'pmt_option_select', options: PMT_LAND_OPTIONS },
-  { key: 'pmt_ownership', label: 'ভূমির বা বসতঘরের মালিকানা ধরণ', type: 'pmt_option_select', options: PMT_OWNERSHIP_OPTIONS },
-  { key: 'pmt_occupation', label: 'খানার কোন সদস্য কি কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন?', type: 'pmt_option_select', options: PMT_OCCUPATION_OPTIONS },
-  { key: 'no_of_room', label: 'খানায় মোট রুম/কক্ষ সংখ্যা', type: 'pmt_option_select', options: PMT_ROOMS_OPTIONS },
+  { key: 'pmt_water', label: 'খানায় খাবার পানির উৎস কি?', type: 'pmt_option_select', options: PMT_WATER_OPTIONS },
+  { key: 'pmt_latrine', label: 'খানার সদস্যগণ কি ধরণের পায়খানা/টয়লেট ব্যবহার করে?', type: 'pmt_option_select', options: PMT_LATRINE_OPTIONS },
+  { key: 'pmt_electricity', label: 'খানায় বিদ্যুৎ লাইনের উৎস', type: 'pmt_option_select', options: PMT_ELECTRICITY_OPTIONS },
+  { key: 'pmt_fuel', label: 'রান্নার জ্বালানির প্রধান উপকরণ কি', type: 'pmt_option_select', options: PMT_FUEL_OPTIONS },
   { key: 'pmt_lpg', label: 'খানায় রান্নার জ্বালানির প্রধান উপকরণ এলপিজি গ্যাস হলে প্রতিমাসে এলপিজি গ্যাস ব্যবহারের পরিমান', type: 'pmt_option_select', options: PMT_LPG_OPTIONS },
+  { key: 'pmt_land', label: 'খানার সকল সদস্যের মালিকানাধীন মোট জমির পরিমাণ কত?', type: 'pmt_option_select', options: PMT_LAND_OPTIONS },
+  { key: 'pmt_occupation', label: 'খানার কোন সদস্য কি কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন?', type: 'pmt_option_select', options: PMT_OCCUPATION_OPTIONS },
   { key: 'pmt_diesel', label: 'কৃষি কাজে ডিজেল ব্যবহার হলে তার মাসিক আনুমানিক পরিমাণ', type: 'pmt_option_select', options: PMT_DIESEL_OPTIONS },
   { key: 'pmt_remittance', label: 'গত ২ বছরে আপনার খানা বিদেশে অবস্থানরত কারো নিকট হতে কোন অর্থ গ্রহণ করেছে কি?', type: 'pmt_option_select', options: PMT_REMITTANCE_OPTIONS },
   { key: 'program_abroad_male', label: 'বিদেশে বসবাসরত পরিবারের পুরুষ সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
@@ -2773,10 +2828,10 @@ function bindQuickCopyBtn(btnId, getValFn) {
     await copyTextSafe(String(getValFn() ?? ''));
     const orig = btn.textContent;
     btn.textContent = 'Copied';
-    btn.style.color = '#059669';
+    btn.classList.add('is-copied');
     setTimeout(() => {
       btn.textContent = orig;
-      btn.style.color = '';
+      btn.classList.remove('is-copied');
     }, 800);
   });
 }
@@ -3105,6 +3160,14 @@ function initApp() {
   $('copyJsonBtn').addEventListener('click', async () => {
     if (!state.lastExtracted) return;
     await copyTextSafe($('rawJsonOutput').textContent);
+    const copyJsonBtn = $('copyJsonBtn');
+    const copyJsonLabel = copyJsonBtn.querySelector('.copy-json-label');
+    if (copyJsonLabel) copyJsonLabel.textContent = 'Copied';
+    copyJsonBtn.classList.add('is-copied');
+    setTimeout(() => {
+      if (copyJsonLabel) copyJsonLabel.textContent = 'Copy JSON';
+      copyJsonBtn.classList.remove('is-copied');
+    }, 900);
     setStatus('Raw JSON copied to clipboard.', 'ok');
   });
 
@@ -7407,6 +7470,9 @@ function recalculateHouseholdSummary(data) {
   // Q22 blank on head record means no override: drop a stale derived
   // 402 left in form_defaults when agriculture was removed.
   if (!data.head || data.head.pmt_occupation === undefined || data.head.pmt_occupation === null || String(data.head.pmt_occupation).trim() === '') delete prevPmt['22'];
+  [['pmt_water', '40'], ['pmt_latrine', '41'], ['pmt_electricity', '567'], ['pmt_fuel', '548']].forEach(([k, qid]) => {
+    if (!data.head || data.head[k] === undefined || data.head[k] === null || String(data.head[k]).trim() === '') delete prevPmt[qid];
+  });
   data.form_defaults = {
     total_members: effTotal,
     male_count: effMale,
@@ -9047,17 +9113,14 @@ function showImageViewer(item) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.textContent = 'Copy';
-        copyBtn.className = 'fc-viewer-copy';
-        copyBtn.style.cssText = 'background:#27272a; color:#cbd5e1; border:1px solid #3f3f46; border-radius:5px; padding:4px 7px; font-size:10.5px; font-weight:600; cursor:pointer;';
+        copyBtn.className = 'fc-viewer-copy field-copy-btn';
         copyBtn.addEventListener('click', async () => {
           await copyTextSafe(copyValueForField(f, targetObj));
           copyBtn.textContent = 'Copied!';
-          copyBtn.style.background = '#059669';
-          copyBtn.style.color = '#fff';
+          copyBtn.classList.add('is-copied');
           setTimeout(() => {
             copyBtn.textContent = 'Copy';
-            copyBtn.style.background = '#27272a';
-            copyBtn.style.color = '#cbd5e1';
+            copyBtn.classList.remove('is-copied');
           }, 800);
         });
 
@@ -12362,7 +12425,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   const importedAssets = (raw?.form_defaults && raw.form_defaults.pmt && raw.form_defaults.pmt['47'] !== undefined && raw.form_defaults.pmt['47'] !== null)
     ? raw.form_defaults.pmt['47'] : undefined;
   const importedOccupation = (raw?.form_defaults && raw.form_defaults.pmt) ? raw.form_defaults.pmt['22'] : undefined;
-  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets, importedOccupation));
+  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets, importedOccupation, raw?.form_defaults?.pmt));
   // Abroad derivation marker (v4.9.156): rides the head record
   // through session/export/import. A previous record's marker only
   // carries on an AI extract (not preserveOrder) — a Pull's own
@@ -13117,7 +13180,7 @@ function livelihoodForHeadProfession(professionId) {
 // resolveHeadPmtPicks.
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
-  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
+  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
@@ -13512,7 +13575,7 @@ function blankFormData() {
       is_currently_student: 0,
       is_ssnp_covered: 0, ssnp_explicit: false, facilities_ids: [],
       is_dss_training_or_financial_benefit: 0, dss_explicit: false,
-      pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276,
+      pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276, pmt_water: 399, pmt_latrine: 386, pmt_electricity: 568, pmt_fuel: 550,
       program_abroad_male: 0, program_abroad_female: 0, program_abroad_hijra: 0,
       pmt_assets: [559, 563, 435, 591],
       pmt_floor: undefined,
@@ -13847,14 +13910,12 @@ function renderExtractedCards(data) {
       const mkMoveBtn = (dir, glyph, label) => {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'btn btn-xs';
+        b.className = 'btn btn-xs member-move-btn';
         b.dataset.memberMove = dir < 0 ? 'up' : 'down';
         b.textContent = glyph;
         b.title = label;
         b.setAttribute('aria-label', label);
         b.disabled = dir < 0 ? memberIdx <= 0 : memberIdx >= memberCount - 1;
-        b.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);'
-          + (b.disabled ? ' opacity:0.35; cursor:default;' : '');
         b.addEventListener('click', () => moveMember(memberIdx, dir));
         return b;
       };
@@ -13862,17 +13923,15 @@ function renderExtractedCards(data) {
       const downBtn = mkMoveBtn(1, '↓', 'Move this member down (সদস্যকে নিচে নিন)');
       const headBtn = document.createElement('button');
       headBtn.type = 'button';
-      headBtn.className = 'btn btn-xs';
+      headBtn.className = 'btn btn-xs make-head-btn';
       headBtn.textContent = 'প্রধান করুন';
       headBtn.title = 'Make this member the family head — relations are recalculated for the new head';
-      headBtn.style.cssText = 'padding:2px 7px; font-size:10px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent);';
       headBtn.addEventListener('click', () => makeMemberHead(memberIdx));
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
-      rmBtn.className = 'btn btn-xs';
+      rmBtn.className = 'btn btn-xs remove-member-btn';
       rmBtn.textContent = 'মুছুন';
       rmBtn.title = 'Remove this member from the panel (a re-pull brings it back)';
-      rmBtn.style.cssText = 'padding:2px 7px; font-size:10px; color:#dc2626; border:1px solid #fecaca;';
       rmBtn.addEventListener('click', () => removeMember(memberIdx));
       if (nidBtn) btnWrap.append(upBtn, downBtn, nidBtn, checkStatus, headBtn, rmBtn);
       else btnWrap.append(upBtn, downBtn, headBtn, rmBtn);
@@ -14007,17 +14066,16 @@ function renderExtractedCards(data) {
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'btn btn-xs';
+      copyBtn.className = 'btn btn-xs field-copy-btn';
       copyBtn.textContent = 'Copy';
-      copyBtn.style.padding = '2px 7px';
       copyBtn.style.fontSize = '10px';
       copyBtn.addEventListener('click', async () => {
         await copyTextSafe(copyValueForField(f, targetObj));
         copyBtn.textContent = 'Copied';
-        copyBtn.style.color = '#059669';
+        copyBtn.classList.add('is-copied');
         setTimeout(() => {
           copyBtn.textContent = 'Copy';
-          copyBtn.style.color = '';
+          copyBtn.classList.remove('is-copied');
         }, 800);
       });
 
@@ -14250,17 +14308,16 @@ function buildCopyRow(labelStr, controlEl, getCopyValueFn) {
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
-  copyBtn.className = 'btn btn-xs';
+  copyBtn.className = 'btn btn-xs field-copy-btn field-copy-btn-lg';
   copyBtn.textContent = 'Copy';
-  copyBtn.style.padding = '8px 10px';
   copyBtn.style.fontSize = '11.5px';
   copyBtn.addEventListener('click', async () => {
     await copyTextSafe(String(getCopyValueFn() ?? ''));
     copyBtn.textContent = 'Copied';
-    copyBtn.style.color = '#059669';
+    copyBtn.classList.add('is-copied');
     setTimeout(() => {
       copyBtn.textContent = 'Copy';
-      copyBtn.style.color = '';
+      copyBtn.classList.remove('is-copied');
     }, 800);
   });
 

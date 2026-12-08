@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v15';
+    var HELPER_VERSION = 'helper-v16';
     var busy = false;
     var lastPageJson = '';
 
@@ -477,6 +477,17 @@
       if (app && app.form_defaults && app.form_defaults.pmt && typeof app.form_defaults.pmt === 'object') {
         Object.keys(app.form_defaults.pmt).forEach(function (k) { map[k] = app.form_defaults.pmt[k]; });
       }
+      // Visible Household PMT picks on the head record are the
+      // editable source of truth (v4.9.203) — they win over a stale
+      // form_defaults.pmt copy in current-family/JSON audits.
+      var headPicks = (app && app.head && typeof app.head === 'object') ? app.head : null;
+      if (headPicks) {
+        [['pmt_water', '40'], ['pmt_latrine', '41'], ['pmt_electricity', '567'], ['pmt_fuel', '548'],
+         ['pmt_ownership', '571'], ['pmt_assets', '47']].forEach(function (pair) {
+          var v = headPicks[pair[0]];
+          if (v !== undefined && v !== null && String(v).trim() !== '') map[pair[1]] = v;
+        });
+      }
       return map;
     }
     function parseDobValue(value) {
@@ -852,10 +863,29 @@
         var total = cash.reduce(function (sum, c) { return sum + Number(c.amount || c.value || 0); }, 0);
         if (total !== 2500) add('high', 'নগদ অর্থ ব্যবহারের মোট ' + total + ' টাকা, হওয়ার কথা 2500 টাকা');
       }
-      var pmtText = JSON.stringify(fields);
       if (!Object.keys(fields).length) add('low', 'আবেদনের JSON-এ PMT/ফর্মের তথ্য পাওয়া যায়নি');
       else {
-        if (/559/.test(pmtText) && /568/.test(pmtText) === false) add('low', 'PMT-তে সম্পদ ও বিদ্যুতের তথ্যের মিল যাচাই করা দরকার');
+        // Panel/current-family and exported JSON omit PMT 567: the
+        // injector derives the user default 567=568 (জাতীয় গ্রিড)
+        // at Auto-Fill time. Recognize that default here so the
+        // default electric fan (559) is not a false mismatch. An
+        // explicit non-grid pick, and site/PDF records with 567
+        // missing, still flag.
+        var pmtIdList = function (v) {
+          if (v === undefined || v === null || v === '') return [];
+          if (Array.isArray(v)) return v.reduce(function (acc, x) { return acc.concat(pmtIdList(x)); }, []);
+          if (typeof v === 'object') return pmtIdList(v.value !== undefined ? v.value : (v.id !== undefined ? v.id : v.selected_option_id));
+          var n = Number(v);
+          return Number.isFinite(n) ? [n] : [];
+        };
+        var electricityIds = pmtIdList(fields['567']);
+        if (!electricityIds.length && (normalized.panelRecord || meta.source === 'panel' || meta.source === 'json')) {
+          fields['567'] = 568;
+          electricityIds = [568];
+        }
+        if (pmtIdList(fields['47']).indexOf(559) >= 0 && electricityIds.indexOf(568) < 0) {
+          add('low', 'PMT-তে সম্পদ ও বিদ্যুতের তথ্যের মিল যাচাই করা দরকার');
+        }
       }
       if (normalized.photos.known) {
         if (!normalized.photos.applicant) add('low', 'আবেদনকারীর ছবি নেই');
@@ -2153,6 +2183,7 @@
         '.fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(239,246,255,.72),rgba(219,234,254,.48))}.fch-tools input{background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.92),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.8),rgba(239,246,255,.64));border:1px solid rgba(148,163,184,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 7px 16px -13px rgba(37,99,235,.65)}' +
         '.fch-btn:hover:not(:disabled),.fch-icon-btn:hover{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.94),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.86),rgba(226,232,240,.66))}.fch-btn-dark,.fch-logo{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.42),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.96),rgba(9,9,11,.94));color:#fff;border-color:rgba(255,255,255,.66)}.fch-btn-danger{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(248,113,113,.95),rgba(220,38,38,.92));color:#fff;border-color:rgba(254,202,202,.9)}' +
         '#fc-helper-root.fch-dark .fch-conn-pill,#fc-helper-root.fch-dark .fch-badge,#fc-helper-root.fch-dark .fch-step-badge,#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.66),rgba(39,39,42,.54));border-color:rgba(255,255,255,.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(0,0,0,.9)}#fc-helper-root.fch-dark .fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(63,63,70,.58),rgba(39,39,42,.44))}#fc-helper-root.fch-dark .fch-tools input{background:linear-gradient(180deg,rgba(39,39,42,.92),rgba(24,24,27,.88));color:#fafafa;border-color:rgba(255,255,255,.18)}' +
+        '/* Professional muted palette (v4.9.203): navy/slate, one blue accent; red/amber only for severity/warning. */.fch-json-result{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(241,245,249,.9))!important;border:1px solid #cbd5e1!important;box-shadow:inset 0 1px 0 #fff,0 14px 30px -24px rgba(15,23,42,.65)!important;backdrop-filter:blur(12px) saturate(115%);-webkit-backdrop-filter:blur(12px) saturate(115%)}#fc-helper-root.fch-dark .fch-json-result{background:linear-gradient(180deg,rgba(30,41,59,.95),rgba(15,23,42,.92))!important;border-color:rgba(148,163,184,.38)!important}.fch-badge.fch-ok{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important}.fch-badge.fch-warn{background:linear-gradient(180deg,#b45309,#92400e)!important;color:#fff!important;border-color:#78350f!important}.fch-badge.fch-bad{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;color:#fff!important;border-color:#450a0a!important}.fch-findings li{border:1px solid #cbd5e1!important;border-left-width:5px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.85)!important}.fch-findings li.fch-finding-high{background:#fef2f2!important;border-left-color:#b91c1c!important}.fch-findings li.fch-finding-medium{background:#fffbeb!important;border-left-color:#b45309!important}.fch-findings li.fch-finding-low{background:#eff6ff!important;border-left-color:#2563eb!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-high{background:rgba(69,10,10,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-medium{background:rgba(69,26,3,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-low{background:rgba(23,37,84,.72)!important}.fch-severity,.fch-severity-chip{color:#fff!important;text-shadow:none!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.2)!important}.fch-severity-high,.fch-severity-chip-high{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;border-color:#450a0a!important}.fch-severity-medium,.fch-severity-chip-medium{background:linear-gradient(180deg,#b45309,#92400e)!important;border-color:#78350f!important}.fch-severity-low,.fch-severity-chip-low{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;border-color:#1e40af!important}button[data-act="check-json"],button[data-act="check-pdf"]{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(30,64,175,.8)!important}button[data-act="clear-json"]{background:linear-gradient(180deg,#f1f5f9,#dbe3ec)!important;color:#1e293b!important;border-color:#b6c2d2!important}#fc-helper-root .fch-copy-btn{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.32),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(71,85,105,.96),rgba(30,41,59,.94))!important;color:#f8fafc!important;border:1px solid rgba(148,163,184,.55)!important;border-radius:999px!important;font-weight:800!important;text-shadow:0 1px 2px rgba(15,23,42,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 10px 20px -14px rgba(15,23,42,.8)!important}#fc-helper-root .fch-copy-btn.is-copied{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.36),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}' +
         '</style>' +
         '<section id="fc-helper-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -2310,7 +2341,7 @@
         '<button class="fch-btn fch-btn-xs" data-act="refresh">Refresh list</button><button class="fch-btn fch-btn-xs" data-act="whole">Whole-list search</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">Check selected</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">Check this page</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">Unchecked all</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">Recheck all</button>' +
-        '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">Stop</button><button class="fch-btn fch-btn-xs" data-act="copy-ids">Copy IDs</button><button class="fch-btn fch-btn-xs" data-act="copy-nid">Copy NID/BRN</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">Stop</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-ids">Copy IDs</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-nid">Copy NID/BRN</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="csv">CSV</button><button class="fch-btn fch-btn-xs" data-act="excel">Excel</button><button class="fch-btn fch-btn-xs" data-act="print">Print field list</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="desktop">Desktop layout</button><button class="fch-btn fch-btn-xs" data-act="clear">Clear Helper Data</button>' +
         '</div></section>' +
@@ -2425,8 +2456,14 @@
               if (confirm((act === 'recheck-all' ? 'Recheck all ' : 'Check unchecked ') + todo.length + ' applications?')) await batchCheck(todo, act);
             }
             else if (act === 'stop') helperState.stop = true;
-            else if (act === 'copy-ids') await navigator.clipboard.writeText((selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return r.id; }).join('\n'));
-            else if (act === 'copy-nid') await navigator.clipboard.writeText((selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return r.nid; }).filter(Boolean).join('\n'));
+            else if (act === 'copy-ids' || act === 'copy-nid') {
+              var copyValues = (selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return act === 'copy-ids' ? r.id : r.nid; }).filter(Boolean);
+              await navigator.clipboard.writeText(copyValues.join('\n'));
+              var copyLabel = el.textContent;
+              el.textContent = 'Copied';
+              el.classList.add('is-copied');
+              setTimeout(function () { el.textContent = copyLabel; el.classList.remove('is-copied'); }, 900);
+            }
             else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
             else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
             else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
