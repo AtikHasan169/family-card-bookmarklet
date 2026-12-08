@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v14';
+    var HELPER_VERSION = 'helper-v15';
     var busy = false;
     var lastPageJson = '';
 
@@ -225,7 +225,7 @@
     };
     var helperState = {
       rows: [], total: 0, page: 1, selected: {}, audits: {}, notes: {},
-      running: false, stop: false, lastAudit: null, jsonAudits: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', query: '', status: 'all',
+      running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: ''
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
@@ -1528,6 +1528,65 @@
       return { pages: pages, pageCount: pages.length, images: imageCount, textItems: textItems,
         metadata: metadata, structured: structured, text: structured._pdfText || '' };
     }
+
+    function pdfIdentityFromPayload(payload) {
+      var n = normalizeAuditPayload(payload || {}, {});
+      var ids = [], mobiles = [], dobs = [], names = [];
+      function add(list, value) { var v = String(value || '').trim(); if (v && list.indexOf(v) < 0) list.push(v); }
+      add(ids, digits(n.head.nid || n.head.nid_or_brn || n.head.brn));
+      add(mobiles, normalizeMobileValue(n.head.mobile_number || n.head.mobile));
+      add(dobs, parseDobValue(n.head.dob || n.head.date_of_birth));
+      add(names, String(n.head.name_en || '').toUpperCase().replace(/[^A-Z]/g, ''));
+      (n.members || []).forEach(function (m) {
+        add(ids, digits(m.nid_or_brn || m.nid || m.brn));
+        add(mobiles, normalizeMobileValue(m.mobile_number || m.mobile));
+        add(dobs, parseDobValue(m.dob || m.date_of_birth));
+      });
+      return { ids: ids.filter(Boolean), mobiles: mobiles.filter(Boolean), dobs: dobs.filter(Boolean), names: names.filter(Boolean) };
+    }
+    function pdfIdentityFromFields(fields, structured) {
+      var base = structured ? pdfIdentityFromPayload(structured) : { ids: [], mobiles: [], dobs: [], names: [] };
+      function merge(list, values, fn) { (values || []).forEach(function (v) { var x = fn ? fn(v) : String(v || ''); if (x && list.indexOf(x) < 0) list.push(x); }); }
+      merge(base.ids, fields && fields.ids, digits);
+      merge(base.mobiles, fields && fields.mobiles, normalizeMobileValue);
+      merge(base.dobs, fields && fields.dobs, parseDobValue);
+      return base;
+    }
+    function pdfIdentityMatches(a, b) {
+      function overlap(x, y) { return (x || []).some(function (v) { return (y || []).indexOf(v) >= 0; }); }
+      if (!a || !b) return false;
+      if (overlap(a.ids, b.ids)) return true;
+      var mobile = overlap(a.mobiles, b.mobiles), dob = overlap(a.dobs, b.dobs), name = overlap(a.names, b.names);
+      return (mobile && dob) || (name && dob) || (name && mobile);
+    }
+    function choosePdfReference(pdfPayload, fields, candidatesOverride) {
+      var candidates = candidatesOverride;
+      if (!candidates) {
+        candidates = [];
+        (helperState.jsonPayloads || []).forEach(function (payload, i) {
+          candidates.push({ payload: payload, audit: (helperState.jsonAudits || [])[i] || null, kind: 'json' });
+        });
+        if (helperState.currentPayload) candidates.push({ payload: helperState.currentPayload, audit: helperState.currentAudit || null, kind: 'panel' });
+        // Backward-compatible single reference only when it is not the
+        // unrelated current family: selected JSON is explicit, panel is not.
+        if (!candidates.length && helperState.referencePayload && helperState.referenceKind === 'json') {
+          candidates.push({ payload: helperState.referencePayload, audit: (helperState.jsonAudits || [])[0] || null, kind: 'json' });
+        }
+      }
+      var pdfIdentity = pdfIdentityFromFields(fields, pdfPayload);
+      var jsonCandidates = candidates.filter(function (c) { return c && c.payload && c.kind === 'json'; });
+      for (var i = 0; i < candidates.length; i++) {
+        var c = candidates[i];
+        if (c && c.payload && pdfIdentityMatches(pdfIdentity, pdfIdentityFromPayload(c.payload))) {
+          return { payload: c.payload, audit: c.audit || null, kind: c.kind, matched: true };
+        }
+      }
+      // One explicitly selected JSON may be compared even when it differs;
+      // its diffs are then counted consistently. An unrelated current
+      // family (or one of several unrelated JSON files) never penalizes PDF.
+      if (jsonCandidates.length === 1) return { payload: jsonCandidates[0].payload, audit: jsonCandidates[0].audit || null, kind: 'json', matched: false, explicit: true };
+      return null;
+    }
     function comparePdfToReference(pdfPayload, referencePayload) {
       if (!referencePayload) return [];
       var pdf = normalizeAuditPayload(pdfPayload, {}), ref = normalizeAuditPayload(referencePayload, {});
@@ -1578,7 +1637,6 @@
         errors.push({ name: 'Selection', message: 'Too many PDFs; first 20 checked.' });
         list = list.slice(0, 20);
       }
-      var reference = (helperState.jsonAudits && helperState.jsonAudits[0]) || helperState.lastAudit || null;
       for (var i = 0; i < list.length; i++) {
         var file = list[i] || {};
         var name = String(file.name || ('PDF ' + (i + 1)));
@@ -1605,7 +1663,6 @@
                 key: 'pdf:' + i + ':' + name, label: name, source: 'pdf', checkPhotos: true,
                 photoPresence: { applicant: pdfJs.images >= 1, signature: pdfJs.images >= 2, house: pdfJs.images >= 3, nidUploads: 0 }
               });
-              comparison = comparePdfToReference(pdfJs.structured, helperState.referencePayload);
             }
           } catch (pdfJsError) { pdfJs = null; }
           var fields = pdfFieldPresence(info.text);
@@ -1656,22 +1713,30 @@
             if (sections.length < 4) add('low', 'PDF-এর লেখা থেকে প্রত্যাশিত অংশের মধ্যে মাত্র ' + sections.length + 'টি চেনা গেছে।');
           }
           if (!info.images) add('low', 'PDF-এ ছবি/স্বাক্ষরের ছবি পাওয়া যায়নি।');
-          if (reference && info.textAvailable) {
+          var chosenReference = info.textAvailable ? choosePdfReference(pdfJs && pdfJs.structured, fields) : null;
+          if (chosenReference && structuredAudit && pdfJs && pdfJs.structured) {
+            comparison = comparePdfToReference(pdfJs.structured, chosenReference.payload);
+          } else if (chosenReference && chosenReference.audit && info.textAvailable) {
+            // Fallback parser: legacy hash checks ARE the comparison, so
+            // JSON diff count, findings and score stay consistent.
+            var reference = chosenReference.audit;
             var refHashes = reference.hashes || {};
             function intersects(values, hashes) {
               return values.some(function (v) { return (hashes || []).indexOf(hashValue(v)) >= 0; });
             }
-            if (fields.ids.length && refHashes.nid && refHashes.nid.length && !intersects(fields.ids, refHashes.nid)) add('high', 'PDF-এর NID/BRN যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
-            if (fields.mobiles.length && refHashes.mobile && refHashes.mobile.length && !intersects(fields.mobiles, refHashes.mobile)) add('high', 'PDF-এর মোবাইল নম্বর যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
-            if (fields.dobs.length && refHashes.dob && refHashes.dob.length && !intersects(fields.dobs, refHashes.dob)) add('medium', 'PDF-এর জন্ম তারিখ যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+            function legacyDiff(sev, field, msg) { comparison.push({ severity: sev, field: field, status: 'mismatch', message: msg }); }
+            if (fields.ids.length && refHashes.nid && refHashes.nid.length && !intersects(fields.ids, refHashes.nid)) legacyDiff('high', 'NID/BRN', 'PDF-এর NID/BRN যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+            if (fields.mobiles.length && refHashes.mobile && refHashes.mobile.length && !intersects(fields.mobiles, refHashes.mobile)) legacyDiff('high', 'মোবাইল', 'PDF-এর মোবাইল নম্বর যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+            if (fields.dobs.length && refHashes.dob && refHashes.dob.length && !intersects(fields.dobs, refHashes.dob)) legacyDiff('medium', 'জন্ম তারিখ', 'PDF-এর জন্ম তারিখ যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
             var refName = String(reference.summary && reference.summary.headName || '');
             if (/[A-Za-z]/.test(refName)) {
               var compactText = info.text.toUpperCase().replace(/[^A-Z]/g, '');
               var compactName = refName.toUpperCase().replace(/[^A-Z]/g, '');
-              if (compactName && compactText.indexOf(compactName) < 0) add('medium', 'PDF-এ প্রধানের ইংরেজি নাম যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+              if (compactName && compactText.indexOf(compactName) < 0) legacyDiff('medium', 'প্রধানের ইংরেজি নাম', 'PDF-এ প্রধানের ইংরেজি নাম যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
             }
-            if (fields.memberCount !== null && reference.summary && fields.memberCount !== reference.summary.memberCount) add('medium', 'PDF-এর সদস্য সংখ্যা যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
+            if (fields.memberCount !== null && reference.summary && fields.memberCount !== reference.summary.memberCount) legacyDiff('medium', 'সদস্য সংখ্যা', 'PDF-এর সদস্য সংখ্যা যাচাই করা JSON/বর্তমান পরিবারের সঙ্গে মিলছে না।');
           }
+          if (!structuredAudit && comparison.length) findings = findings.concat(comparison);
           if (structuredAudit) {
             var seenFinding = {};
             findings = structuredAudit.findings.concat(findings, comparison).filter(function (f) {
@@ -1771,7 +1836,9 @@
       }
       var duplicates = findCrossDuplicates(audits);
       helperState.jsonAudits = audits;
+      helperState.jsonPayloads = payloads;
       helperState.referencePayload = payloads[0] || null;
+      helperState.referenceKind = payloads.length ? 'json' : null;
       helperState.jsonErrors = errors;
       helperState.jsonDuplicates = duplicates;
       helperState.jsonProgress = audits.length + ' JSON checked'
@@ -1787,8 +1854,11 @@
         var audit = auditPanelRecord(detail.payload, {
           key: 'panel:current', label: 'Current panel', source: 'panel', photoPresence: detail.photoPresence
         });
+        helperState.currentPayload = detail.payload;
+        helperState.currentAudit = audit;
         helperState.referencePayload = detail.payload;
-        helperState.jsonAudits = [audit];
+        helperState.referenceKind = 'panel';
+        if (!(helperState.jsonAudits || []).length) helperState.jsonAudits = [audit];
         helperState.jsonErrors = [];
         helperState.jsonDuplicates = [];
         helperState.jsonProgress = 'Current panel checked: score ' + audit.score;
@@ -1803,7 +1873,12 @@
       }
     });
     window.addEventListener('FC_HELPER_CLEAR_CURRENT_CHECK_REQUEST', function () {
-      helperState.referencePayload = null;
+      helperState.currentPayload = null;
+      helperState.currentAudit = null;
+      if (helperState.referenceKind === 'panel') {
+        helperState.referencePayload = (helperState.jsonPayloads || [])[0] || null;
+        helperState.referenceKind = helperState.referencePayload ? 'json' : null;
+      }
       helperState.jsonAudits = (helperState.jsonAudits || []).filter(function (a) { return a.key !== 'panel:current'; });
       if (/^Current panel checked/.test(helperState.jsonProgress || '')) helperState.jsonProgress = '';
       if (helperState.lastAudit && helperState.lastAudit.key === 'panel:current') helperState.lastAudit = null;
@@ -2335,7 +2410,7 @@
           try {
             if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
             else if (act === 'check-pdf') { var pi = panel.querySelector('[data-pdf-input]'); if (pi) pi.click(); }
-            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfProgress = ''; helperState.referencePayload = null; renderHelper(); }
+            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfProgress = ''; helperState.referencePayload = null; helperState.referenceKind = null; helperState.jsonPayloads = []; helperState.currentPayload = null; helperState.currentAudit = null; renderHelper(); }
             else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
             else if (act === 'refresh') await refreshList();
@@ -2402,6 +2477,7 @@
       parseOfficialPdfWithPdfJs: parseOfficialPdfWithPdfJs,
       structuredApplicationFromPdfPages: structuredApplicationFromPdfPages,
       comparePdfToReference: comparePdfToReference,
+      choosePdfReference: choosePdfReference,
       repairPdfBangla: repairPdfBangla,
       photoPresence: photoPresence,
       batchCheck: batchCheck,
