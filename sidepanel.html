@@ -448,6 +448,7 @@
       </div>
     </div>
     <div class="nav-right">
+      <button type="button" class="btn btn-xs" id="helperOpenBtn" title="Open Helper in this panel" style="display:none; font-size:10.5px; padding:3px 8px; background:#eff6ff; color:#2563eb; border-color:#bfdbfe;">Helper</button>
       <button type="button" class="btn btn-xs btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates" style="font-size:10.5px; padding:3px 8px; background:#eef2ff; color:#4f46e5; border-color:#c7d2fe;">Update</button>
       <button type="button" class="btn btn-xs" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing" style="font-size:10.5px; padding:3px 8px;">Banglish: On</button>
       <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first" style="font-size:10.5px; padding:3px 8px;">NID/BRN যাচাই: Off</button>
@@ -741,7 +742,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.188';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.189';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

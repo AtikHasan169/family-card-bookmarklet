@@ -11,15 +11,20 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v2';
+    var HELPER_VERSION = 'helper-v3';
     var busy = false;
     var lastPageJson = '';
 
     function detectPage(pathname) {
       var path = String(pathname || '');
       try { path = decodeURIComponent(path); } catch (e) {}
+      // Accept a full URL or a hash-router URL as well as a pathname.
+      var hashAt = path.indexOf('#/');
+      if (hashAt >= 0) path = path.slice(hashAt + 1);
       path = path.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
       var base = '/online-application-family-card';
+      var at = path.indexOf(base);
+      if (at > 0) path = path.slice(at);
       if (path === base) return { kind: 'form', path: path };
       if (path === base + '/update') return { kind: 'halnagad', path: path };
       var lists = ['drafts', 'migration-drafts', 'applied', 'migrated', 'not-listed'];
@@ -28,14 +33,37 @@
       }
       var preview = path.match(new RegExp('^' + base + '/preview/([^/]+)$'));
       if (preview) return { kind: 'preview', previewId: preview[1], path: path };
+      if (path === base + '/submitted' || path === base + '/halnagad/submitted') return { kind: 'preview', path: path };
       return { kind: 'other', path: path };
     }
 
+    var ROUTE_NAME_LISTS = {
+      FamilyCardDraftList: 'drafts', FamilyCardHalnagadDraftList: 'migration-drafts',
+      FamilyCardAppliedList: 'applied', FamilyCardMigratedList: 'migrated',
+      FamilyCardNotListedList: 'not-listed'
+    };
     function currentPage() {
-      var page = detectPage(location.pathname);
+      var page = detectPage(location.pathname + location.hash);
+      // The Vue router is authoritative when the URL shape is unusual
+      // (the real screenshot showed list kind "other" on a list page).
+      if (page.kind === 'other') {
+        try {
+          var vm = findAxiosVm();
+          var route = vm && (vm.$route || (vm.$router && vm.$router.currentRoute));
+          if (route) {
+            if (route.name && ROUTE_NAME_LISTS[route.name]) {
+              page = { kind: 'list', listKind: ROUTE_NAME_LISTS[route.name], path: route.path || page.path };
+            } else if (route.path) {
+              var byRoute = detectPage(route.path);
+              if (byRoute.kind !== 'other') page = byRoute;
+            }
+          }
+        } catch (e) {}
+      }
       try {
         var q = new URLSearchParams(location.search);
         if (q.get('draft_id')) page.draftId = q.get('draft_id');
+        if (!page.previewId && q.get('id')) page.previewId = q.get('id');
       } catch (e) {}
       return page;
     }
@@ -149,7 +177,7 @@
           return { success: false, message: 'Draft application not found after save.' };
         }
         var res = await vm.$axios.get(
-          'family-card/applications/draft/' + encodeURIComponent(draftId) + '/pdf',
+          apiUrl(vm, 'family-card/applications/draft/' + encodeURIComponent(draftId) + '/pdf'),
           { params: { lang: 'bn' }, responseType: 'blob', timeout: 120000 }
         );
         var blob = toPdfBlob(res && res.data);
@@ -193,6 +221,25 @@
     var dbPromise = null;
 
     function listEndpoint(kind) { return LIST_ENDPOINTS[kind] || ''; }
+    // The site $axios baseURL is https://familycard-api.bhata.gov.bd/api/v1
+    // on the real site and /api/v1 on the dummy. If a VM carries a
+    // relative api/v1 base on fc.bhata, a relative endpoint resolves
+    // under the page route and Laravel answers "route api/v1 could
+    // not be found" — pin those to the real API host (the site auth
+    // interceptor still runs). Absolute/gateway bases stay relative.
+    function apiUrl(vm, path) {
+      var clean = String(path || '').replace(/^\/+/, '');
+      if (!clean) return '';
+      if (/^https?:\/\//i.test(clean)) return clean;
+      var base = '';
+      try { base = String((vm && vm.$axios && vm.$axios.defaults && vm.$axios.defaults.baseURL) || ''); } catch (e) {}
+      var host = '';
+      try { host = location.hostname || ''; } catch (e) {}
+      if (/(^|\.)bhata\.gov\.bd$/i.test(host) && !/^https?:\/\//i.test(base)) {
+        return 'https://familycard-api.bhata.gov.bd/api/v1/' + clean;
+      }
+      return clean;
+    }
     function esc(v) {
       return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -376,7 +423,9 @@
       var vm = findAxiosVm();
       if (!vm) throw new Error('Site login/session not found on this page.');
       var params = Object.assign({}, currentListParams(vm), extra || {}, { page: page || 1, per_page: perPage || rowsPerPage() });
-      var res = await vm.$axios.get(listEndpoint(kind), { params: params, timeout: 60000 });
+      var endpoint = listEndpoint(kind);
+      if (!endpoint) throw new Error('Open a Family Card list page first (drafts, applied, migrated, migration drafts or not-listed).');
+      var res = await vm.$axios.get(apiUrl(vm, endpoint), { params: params, timeout: 60000 });
       return normalizeListResponse(res && res.data, kind);
     }
     async function fetchWholeList(kind, maxPages) {
@@ -558,14 +607,14 @@
       else return row.raw;
       var lastErr = null;
       for (var i = 0; i < urls.length; i++) {
-        try { var res = await vm.$axios.get(urls[i], { params: { lang: 'bn' }, timeout: 60000 }); return res.data; }
+        try { var res = await vm.$axios.get(apiUrl(vm, urls[i]), { params: { lang: 'bn' }, timeout: 60000 }); return res.data; }
         catch (e) { lastErr = e; }
       }
       // PDF fallback: validate it exists; audit result says JSON unavailable.
       var pdfUrl = (row.kind === 'drafts' || row.kind === 'migration-drafts')
         ? 'family-card/applications/draft/' + id + '/pdf'
         : 'family-card/applications/applied/' + id + '/pdf';
-      var pdf = await vm.$axios.get(pdfUrl, { params: { lang: 'bn' }, responseType: 'blob', timeout: 120000 });
+      var pdf = await vm.$axios.get(apiUrl(vm, pdfUrl), { params: { lang: 'bn' }, responseType: 'blob', timeout: 120000 });
       var blob = toPdfBlob(pdf && pdf.data);
       if (!(await validatePdfBlob(blob))) throw lastErr || new Error('Application JSON and PDF both unavailable.');
       return { application: row.raw, family_members: [], _pdfOnly: true };
@@ -691,32 +740,97 @@
       return !!on;
     }
 
+    var helperTheme = '';
+    function applyHelperTheme(theme) {
+      helperTheme = theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : helperTheme;
+      var root = document.getElementById('fc-helper-root');
+      if (root) root.classList.toggle('fch-dark', helperTheme === 'dark'
+        || (!helperTheme && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+    }
+    function setAiPanel(open) {
+      try { window.dispatchEvent(new CustomEvent('FC_HELPER_AI_PANEL', { detail: { open: !!open } })); } catch (e) {}
+    }
+    async function openHelper(theme) {
+      ensureHelperUi();
+      applyHelperTheme(theme);
+      var panel = document.getElementById('fc-helper-panel');
+      if (!panel) return;
+      panel.classList.add('open');
+      setAiPanel(false);
+      await loadStored();
+      if (currentPage().kind === 'list' && !helperState.rows.length) await refreshList();
+      renderHelper();
+    }
+    function closeHelper(backToAi) {
+      var panel = document.getElementById('fc-helper-panel');
+      if (panel) panel.classList.remove('open');
+      if (backToAi) setAiPanel(true);
+    }
+    window.addEventListener('FC_HELPER_OPEN_REQUEST', function (event) {
+      openHelper(event && event.detail && event.detail.theme);
+    });
+
     function ensureHelperUi() {
       if (document.getElementById('fc-helper-root')) return;
       var root = document.createElement('div');
       root.id = 'fc-helper-root';
+      // Same design tokens as the Family Card AI panel (sidepanel.html):
+      // Inter/Hind Siliguri, slate/blue/emerald, 12px cards, navbar with
+      // FC logo + conn pill, compact 13px type. One drawer, same geometry
+      // as the AI panel (right drawer / mobile bottom sheet), just wider
+      // on desktop for the list table — no separate floating button.
       root.innerHTML =
         '<style>' +
-        '#fc-helper-btn{position:fixed;left:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:2147482999;background:#0f766e;color:#fff;border:0;border-radius:999px;padding:10px 14px;font:600 13px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.25)}' +
-        '#fc-helper-panel{position:fixed;inset:3vh 3vw;z-index:2147483001;background:#fff;color:#111;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.35);display:none;flex-direction:column;font:13px system-ui;overflow:hidden}' +
-        '#fc-helper-panel.open{display:flex}.fch-head{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #ddd}.fch-head b{flex:1}' +
-        '.fch-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px;border-bottom:1px solid #eee}.fch-tools button,.fch-tools select,.fch-tools input{padding:6px 8px;border:1px solid #ccc;border-radius:7px;background:#fff}' +
-        '.fch-tools button{background:#f8fafc;cursor:pointer}.fch-body{overflow:auto;padding:10px 12px}.fch-table{width:100%;border-collapse:collapse}.fch-table th,.fch-table td{border-bottom:1px solid #eee;padding:6px;text-align:left;vertical-align:top}' +
-        '.fch-badge{display:inline-block;padding:1px 6px;border-radius:999px;background:#e2e8f0}.fch-bad{background:#fee2e2}.fch-ok{background:#dcfce7}.fch-warn{background:#fef3c7}' +
-        '@media(max-width:768px){#fc-helper-panel{inset:0;border-radius:0}.fch-table{font-size:12px}}' +
+        '@import url("https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap");' +
+        '#fc-helper-root{--fch-bg:#f8fafc;--fch-surface:#fff;--fch-muted-bg:#f1f5f9;--fch-border:#e2e8f0;--fch-border-hover:#cbd5e1;--fch-text:#09090b;--fch-sub:#52525b;--fch-muted:#71717a;--fch-primary:#18181b;--fch-accent:#2563eb;--fch-accent-soft:#eff6ff;--fch-emerald:#059669;--fch-emerald-soft:#ecfdf5;--fch-danger:#dc2626;--fch-danger-soft:#fef2f2;--fch-warn:#b45309;--fch-warn-soft:#fffbeb;--fch-ring:rgba(37,99,235,.18);--fch-shadow-xs:0 1px 2px rgba(0,0,0,.04);--fch-shadow-sm:0 1px 3px rgba(0,0,0,.07),0 1px 2px -1px rgba(0,0,0,.06);font-family:Inter,"Hind Siliguri",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}' +
+        '#fc-helper-root.fch-dark{--fch-bg:#09090b;--fch-surface:#18181b;--fch-muted-bg:#27272a;--fch-border:#3f3f46;--fch-border-hover:#52525b;--fch-text:#fafafa;--fch-sub:#d4d4d8;--fch-muted:#a1a1aa;--fch-accent:#3b82f6;--fch-accent-soft:rgba(59,130,246,.16);--fch-emerald:#34d399;--fch-emerald-soft:rgba(52,211,153,.14);--fch-danger:#f87171;--fch-danger-soft:rgba(248,113,113,.14);--fch-warn:#fbbf24;--fch-warn-soft:rgba(251,191,36,.14);--fch-ring:rgba(59,130,246,.28)}' +
+        '#fc-helper-panel{position:fixed;top:0;bottom:0;right:0;left:auto;width:min(760px,94vw);height:100%;z-index:2147483001;background:linear-gradient(180deg,#fff 0%,var(--fch-bg) 180px);color:var(--fch-text);border-left:1px solid var(--fch-border);border-top-left-radius:16px;border-bottom-left-radius:16px;box-shadow:-16px 0 48px rgba(15,23,42,.22);display:flex;flex-direction:column;font-size:13px;line-height:1.5;overflow:hidden;transform:translateX(105%);transition:transform .3s cubic-bezier(.16,1,.3,1);pointer-events:none}' +
+        '#fc-helper-root.fch-dark #fc-helper-panel{background:linear-gradient(180deg,#18181b 0%,var(--fch-bg) 180px)}' +
+        '#fc-helper-panel.open{transform:translateX(0);pointer-events:auto}' +
+        '@media(max-width:768px){#fc-helper-panel{top:auto;left:0;right:0;width:100%;height:90vh;max-height:850px;border-left:0;border-radius:20px 20px 0 0;box-shadow:0 -12px 40px rgba(15,23,42,.3);transform:translateY(105%)}#fc-helper-panel.open{transform:translateY(0)}}' +
+        '.fch-navbar{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 16px;background:linear-gradient(180deg,#fff 0%,#f7faff 100%) padding-box,linear-gradient(90deg,#3b82f6,#6366f1 50%,#10b981) border-box;border-bottom:2px solid transparent;box-shadow:0 8px 24px -16px rgba(37,99,235,.4)}' +
+        '#fc-helper-root.fch-dark .fch-navbar{background:rgba(24,24,27,.98);border-bottom:1px solid var(--fch-border);box-shadow:none}' +
+        '.fch-brand{display:flex;align-items:center;gap:10px}.fch-logo{width:28px;height:28px;border-radius:7px;background:linear-gradient(135deg,#27272a,#09090b);color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px;letter-spacing:-.03em;box-shadow:var(--fch-shadow-sm)}' +
+        '#fc-helper-root.fch-dark .fch-logo{background:linear-gradient(135deg,#fafafa,#d4d4d8);color:#09090b}' +
+        '.fch-brand h1{margin:0;font-size:13.5px;font-weight:650;letter-spacing:-.02em}.fch-brand span{display:block;font-size:11px;color:var(--fch-muted)}' +
+        '.fch-nav-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}' +
+        '.fch-tabs{display:flex;gap:2px;background:var(--fch-muted-bg);border:1px solid var(--fch-border);border-radius:999px;padding:2px}' +
+        '.fch-tab{border:0;background:transparent;color:var(--fch-sub);font:inherit;font-size:11px;font-weight:600;padding:3px 10px;border-radius:999px;cursor:pointer}' +
+        '.fch-tab.active{background:var(--fch-surface);color:var(--fch-accent);box-shadow:var(--fch-shadow-xs)}' +
+        '.fch-conn{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #a7f3d0;background:var(--fch-emerald-soft);color:var(--fch-emerald)}' +
+        '.fch-dot{width:6px;height:6px;border-radius:999px;background:var(--fch-emerald);box-shadow:0 0 6px var(--fch-emerald)}' +
+        '.fch-icon-btn{width:30px;height:30px;border-radius:6px;border:1px solid var(--fch-border);background:var(--fch-surface);color:var(--fch-danger);display:grid;place-items:center;cursor:pointer;font-size:15px;line-height:1}' +
+        '.fch-icon-btn:hover{background:var(--fch-danger-soft)}' +
+        '.fch-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin;scrollbar-color:var(--fch-border-hover) transparent}' +
+        '.fch-card{background:linear-gradient(180deg,#fff,#fbfdff);border:1px solid #dbe4f0;border-radius:12px;padding:14px;box-shadow:0 1px 2px rgba(15,23,42,.05),0 10px 28px -14px rgba(37,99,235,.28)}' +
+        '#fc-helper-root.fch-dark .fch-card{background:var(--fch-surface);border-color:var(--fch-border);box-shadow:var(--fch-shadow-xs)}' +
+        '.fch-card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:6px;flex-wrap:wrap}' +
+        '.fch-title-group{display:flex;align-items:center;gap:8px}.fch-step{width:20px;height:20px;border-radius:5px;background:var(--fch-muted-bg);border:1px solid var(--fch-border);font-size:11px;font-weight:700;display:grid;place-items:center}' +
+        '.fch-title{margin:0;font-size:13px;font-weight:650;letter-spacing:-.01em}' +
+        '.fch-badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--fch-muted-bg);color:var(--fch-sub);border:1px solid var(--fch-border);font-variant-numeric:tabular-nums;white-space:nowrap}' +
+        '.fch-ok{background:var(--fch-emerald-soft);border-color:#a7f3d0;color:var(--fch-emerald)}.fch-bad{background:var(--fch-danger-soft);border-color:#fecaca;color:var(--fch-danger)}.fch-warn{background:var(--fch-warn-soft);border-color:#fde68a;color:var(--fch-warn)}' +
+        '.fch-tools{display:flex;flex-wrap:wrap;gap:6px}.fch-tools input,.fch-tools select{padding:7px 10px;font:inherit;font-size:12.5px;color:var(--fch-text);background:var(--fch-surface);border:1px solid var(--fch-border);border-radius:6px;max-width:100%}' +
+        '.fch-tools input:focus,.fch-tools select:focus{outline:none;border-color:var(--fch-accent);box-shadow:0 0 0 3px var(--fch-ring)}' +
+        '.fch-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 12px;border-radius:6px;font:inherit;font-size:12.5px;font-weight:600;border:1px solid var(--fch-border);background:var(--fch-surface);color:var(--fch-text);cursor:pointer;box-shadow:var(--fch-shadow-xs);transition:all .16s cubic-bezier(.16,1,.3,1)}' +
+        '.fch-btn:hover{background:var(--fch-muted-bg);border-color:var(--fch-border-hover);transform:translateY(-1px)}.fch-btn:active{transform:scale(.99)}' +
+        '.fch-btn-xs{padding:4px 8px;font-size:11px}.fch-btn-dark{background:var(--fch-primary);color:#fff;border-color:var(--fch-primary)}' +
+        '#fc-helper-root.fch-dark .fch-btn-dark{background:#fafafa;color:#09090b;border-color:#fafafa}' +
+        '.fch-btn-accent{background:linear-gradient(180deg,#3b82f6,#2563eb);color:#fff;border-color:#2563eb;box-shadow:0 6px 16px -6px rgba(37,99,235,.55)}' +
+        '.fch-btn-emerald{background:linear-gradient(180deg,#10b981,#059669);color:#fff;border-color:#059669;box-shadow:0 6px 16px -6px rgba(5,150,105,.55)}' +
+        '.fch-btn-danger{background:var(--fch-danger);color:#fff;border-color:var(--fch-danger)}' +
+        '.fch-status{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:8px;font-size:12px;font-weight:500;background:var(--fch-surface);border:1px solid var(--fch-border);color:var(--fch-sub)}' +
+        '.fch-table-wrap{overflow-x:auto}.fch-table{width:100%;border-collapse:collapse;font-size:12.5px}' +
+        '.fch-table th{font-size:11px;font-weight:600;color:var(--fch-muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--fch-border);white-space:nowrap}' +
+        '.fch-table td{border-bottom:1px solid var(--fch-muted-bg);padding:6px 8px;text-align:left;vertical-align:top}' +
+        '.fch-table tr:hover td{background:var(--fch-accent-soft)}.fch-table small{color:var(--fch-muted)}' +
+        '.fch-findings{margin:8px 0 0;padding-left:18px}.fch-findings li{margin:3px 0}' +
+        '.fch-credit{text-align:center;font-size:11px;color:var(--fch-muted);padding:2px 0 4px}.fch-credit a{color:var(--fch-accent);font-weight:650;text-decoration:none}' +
+        '@media(max-width:480px){.fch-navbar{padding:12px 14px}.fch-body{padding:12px}.fch-tools input,.fch-tools select{padding:9px 12px;font-size:14px}}' +
+        '@media(prefers-reduced-motion:reduce){#fc-helper-panel{transition:none}}' +
         '</style>' +
-        '<button id="fc-helper-btn" type="button">Helper</button>' +
         '<section id="fc-helper-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
-      root.querySelector('#fc-helper-btn').addEventListener('click', async function () {
-        var panel = root.querySelector('#fc-helper-panel');
-        panel.classList.toggle('open');
-        if (panel.classList.contains('open')) {
-          await loadStored();
-          if (currentPage().kind === 'list' && !helperState.rows.length) await refreshList();
-          renderHelper();
-        }
-      });
+      applyHelperTheme('');
       if (settings().desktopLayout) setDesktopLayout(true);
     }
     async function refreshList() {
@@ -749,24 +863,40 @@
       var rows = visibleRows();
       var dup = findCrossDuplicates(Object.keys(helperState.audits).map(function (k) { return helperState.audits[k]; }));
       var audit = helperState.lastAudit;
+      var pageLabel = page.listKind || page.kind;
       panel.innerHTML =
-        '<div class="fch-head"><b>Family Card Helper</b><span>' + esc(page.listKind || page.kind) + '</span><button data-act="close">Close</button></div>' +
+        '<nav class="fch-navbar"><div class="fch-brand"><div class="fch-logo">FC</div>' +
+        '<div><h1>Family Card Pro</h1><span>Helper · ' + esc(pageLabel) + '</span></div></div>' +
+        '<div class="fch-nav-right"><div class="fch-tabs" role="tablist">' +
+        '<button type="button" class="fch-tab" data-act="ai">AI</button>' +
+        '<button type="button" class="fch-tab active" aria-selected="true">Helper</button></div>' +
+        '<span class="fch-conn"><span class="fch-dot"></span>' + esc(pageLabel) + '</span>' +
+        '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div></nav>' +
+        '<div class="fch-body">' +
+        '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+        '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
+        '<span class="fch-badge">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
         '<div class="fch-tools">' +
         '<input data-f="query" placeholder="Search name/member/ID/mobile" value="' + esc(helperState.query) + '">' +
-        '<select data-f="status">' + ['all','unverified','verified','rejected','checked','unchecked','permanent'].map(function (s) { return '<option ' + (helperState.status === s ? 'selected' : '') + ' value="' + s + '">' + s + '</option>'; }).join('') + '</select>' +
+        '<select data-f="status">' + ['all','unverified','verified','rejected','checked','unchecked','permanent'].map(function (st) { return '<option ' + (helperState.status === st ? 'selected' : '') + ' value="' + st + '">' + st + '</option>'; }).join('') + '</select>' +
         '<input data-f="tag" placeholder="Tag" value="' + esc(helperState.tag) + '">' +
         '<input data-f="dateFrom" type="date" value="' + esc(helperState.dateFrom) + '"><input data-f="dateTo" type="date" value="' + esc(helperState.dateTo) + '">' +
         '<select data-f="sort"><option value="default">Sort</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Score</option></select>' +
-        '<label>Rows <select data-f="rowsPerPage">' + [10,20,50,100].map(function (n) { return '<option ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + '</option>'; }).join('') + '</select></label>' +
-        '<button data-act="refresh">Refresh list</button><button data-act="whole">Whole-list search</button>' +
-        '<button data-act="check-selected">Check selected</button><button data-act="check-page">Check this page</button>' +
-        '<button data-act="unchecked-all">Unchecked all</button><button data-act="recheck-all">Recheck all</button>' +
-        '<button data-act="stop">Stop</button><button data-act="copy-ids">Copy IDs</button><button data-act="copy-nid">Copy NID/BRN</button>' +
-        '<button data-act="csv">CSV</button><button data-act="excel">Excel</button><button data-act="print">Print field list</button>' +
-        '<button data-act="desktop">Desktop layout</button><button data-act="clear">Clear Helper Data</button>' +
-        '</div><div class="fch-body"><p>' + esc(helperState.progress || '') + ' Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</p>' +
-        (dup.length ? '<p class="fch-badge fch-bad">Cross duplicates: ' + dup.length + '</p><ul>' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul>' : '') +
-        '<table class="fch-table"><thead><tr><th></th><th>ID</th><th>Applicant</th><th>Status</th><th>Date</th><th>Village/ward</th><th>Check</th><th>Note/tags</th><th></th></tr></thead><tbody>' +
+        '<label class="fch-badge">Rows <select data-f="rowsPerPage">' + [10,20,50,100].map(function (n) { return '<option ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + '</option>'; }).join('') + '</select></label>' +
+        '</div><div class="fch-tools" style="margin-top:8px">' +
+        '<button class="fch-btn fch-btn-xs" data-act="refresh">Refresh list</button><button class="fch-btn fch-btn-xs" data-act="whole">Whole-list search</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">Check selected</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">Check this page</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">Unchecked all</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">Recheck all</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">Stop</button><button class="fch-btn fch-btn-xs" data-act="copy-ids">Copy IDs</button><button class="fch-btn fch-btn-xs" data-act="copy-nid">Copy NID/BRN</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="csv">CSV</button><button class="fch-btn fch-btn-xs" data-act="excel">Excel</button><button class="fch-btn fch-btn-xs" data-act="print">Print field list</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="desktop">Desktop layout</button><button class="fch-btn fch-btn-xs" data-act="clear">Clear Helper Data</button>' +
+        '</div></section>' +
+        '<div class="fch-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
+        (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">Cross duplicates: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
+        '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+        '<span class="fch-step">2</span><h2 class="fch-title">Applications</h2></div>' +
+        '<span class="fch-badge">' + selectedRows().length + ' selected</span></div>' +
+        '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th></th><th>ID</th><th>Applicant</th><th>Status</th><th>Date</th><th>Village/ward</th><th>Check</th><th>Note/tags</th><th></th></tr></thead><tbody>' +
         rows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
           var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
@@ -776,11 +906,15 @@
             '<td><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span> ' + ageChip(r) + (r.progress !== '' ? ' <span class="fch-badge">' + esc(r.progress) + '%</span>' : '') + '</td>' +
             '<td>' + esc(String(r.date).slice(0, 10)) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + badge + '</td>' +
             '<td>' + esc((n.mark || '') + ' ' + (n.tags || []).join(',') + ' ' + (n.note || '')) + '</td>' +
-            '<td><button data-check="' + esc(r.key) + '">Check</button> <button data-note="' + esc(r.key) + '">Note</button></td></tr>';
-        }).join('') + '</tbody></table>' +
-        (audit ? '<h3>Audit ' + esc(audit.key) + ' — score ' + audit.score + '</h3><p>' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p><ul>' +
+            '<td><button class="fch-btn fch-btn-xs fch-btn-accent" data-check="' + esc(r.key) + '">Check</button> <button class="fch-btn fch-btn-xs" data-note="' + esc(r.key) + '">Note</button></td></tr>';
+        }).join('') + '</tbody></table></div></section>' +
+        (audit ? '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+          '<span class="fch-step">3</span><h2 class="fch-title">Audit ' + esc(audit.key) + '</h2></div>' +
+          '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
+          '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p><ul class="fch-findings">' +
           audit.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
-          '</ul><button data-act="print-audit">Print audit</button>' : '') +
+          '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit">Print audit</button></div></section>' : '') +
+        '<div class="fch-credit">Made with ❤️ by <a href="https://facebook.com/ARAtik169" target="_blank" rel="noopener">Atik Hasan</a></div>' +
         '</div>';
       panel.querySelectorAll('[data-f]').forEach(function (el) {
         el.addEventListener('change', async function () {
@@ -818,7 +952,8 @@
         el.addEventListener('click', async function () {
           var act = el.getAttribute('data-act'), kind = currentPage().listKind;
           try {
-            if (act === 'close') panel.classList.remove('open');
+            if (act === 'close') closeHelper(false);
+            else if (act === 'ai') closeHelper(true);
             else if (act === 'refresh') await refreshList();
             else if (act === 'whole') await wholeListSearch(kind);
             else if (act === 'check-selected') await batchCheck(selectedRows(), 'Checking selected');
@@ -857,7 +992,7 @@
           var td = document.createElement('td');
           td.setAttribute('data-fc-helper-badge', 'true');
           var a = helperState.audits[row.key];
-          td.textContent = a ? 'Helper score ' + a.score : 'Helper unchecked';
+          td.innerHTML = '<span style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#eff6ff;color:#2563eb;border:1px solid #bfdbfe;white-space:nowrap">' + (a ? 'Helper score ' + a.score : 'Helper unchecked') + '</span>';
           tr.appendChild(td);
         });
       } catch (e) {}
@@ -887,6 +1022,9 @@
       clearHelperData: clearHelperData,
       setDesktopLayout: setDesktopLayout,
       renderHelper: renderHelper,
+      openHelper: openHelper,
+      closeHelper: closeHelper,
+      apiUrl: apiUrl,
       refreshList: refreshList,
       state: helperState
     };

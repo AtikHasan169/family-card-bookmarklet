@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.188';
+  const FC_PANEL_VERSION = '4.9.189';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -580,6 +580,9 @@
     if (data.action === 'FC_PULL_DRAFT') {
       window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
     }
+    if (data.action === 'FC_HELPER_OPEN') {
+      window.dispatchEvent(new CustomEvent('FC_HELPER_OPEN_REQUEST', { detail: { theme: data.theme } }));
+    }
     if (data.action === 'FC_HELPER_TEST_PDF') {
       window.dispatchEvent(new CustomEvent('FC_HELPER_TEST_PDF_REQUEST'));
     }
@@ -630,6 +633,15 @@
 
   window.addEventListener('FC_PRO_LIVE_EDUCATION_RESULT', (event) => {
     sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: event.detail });
+  });
+
+  window.addEventListener('FC_HELPER_AI_PANEL', (event) => {
+    if (event.detail && event.detail.open) {
+      isOpen = true;
+      iframe.classList.add('open');
+      trigger.classList.add('active');
+      trigger.setAttribute('aria-expanded', 'true');
+    } else closeSheet();
   });
 
   window.addEventListener('FC_HELPER_TEST_PDF_RESULT', (event) => {
