@@ -11,7 +11,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v8';
+    var HELPER_VERSION = 'helper-v9';
     var busy = false;
     var lastPageJson = '';
 
@@ -225,7 +225,7 @@
     };
     var helperState = {
       rows: [], total: 0, page: 1, selected: {}, audits: {}, notes: {},
-      running: false, stop: false, lastAudit: null, jsonAudits: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', query: '', status: 'all',
+      running: false, stop: false, lastAudit: null, jsonAudits: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: ''
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
@@ -479,10 +479,30 @@
       }
       return map;
     }
+    function parseDobValue(value) {
+      var raw = String(value == null ? '' : value).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).trim();
+      if (!raw) return '';
+      var m = raw.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T ].*)?$/);
+      var y, mo, d;
+      if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+      else if ((m = raw.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+      else if ((m = raw.match(/^(\d{4})(\d{2})(\d{2})$/)) && +m[2] >= 1 && +m[2] <= 12) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+      else if ((m = raw.match(/^(\d{2})(\d{2})(\d{4})$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+      else return '';
+      var date = new Date(Date.UTC(y, mo - 1, d));
+      if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return '';
+      return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    }
     function ageFromDob(dob) {
-      var d = new Date(String(dob || '').slice(0, 10));
-      if (isNaN(d)) return null;
+      var iso = parseDobValue(dob);
+      if (!iso) return null;
+      var d = new Date(iso + 'T00:00:00Z');
       return (Date.now() - d.getTime()) / 31557600000;
+    }
+    function normalizeMobileValue(value) {
+      var d = digits(value);
+      if (/^8801\d{9}$/.test(d)) d = '0' + d.slice(3);
+      return d;
     }
     function validId(v) {
       var d = digits(v);
@@ -498,10 +518,10 @@
     }
     function normalizeAuditMember(m, isHead) {
       var out = Object.assign({}, m || {});
-      out.relation_id = isHead ? 260 : Number(pick(out, ['relation_id', 'relationship_id']) || 0);
+      out.relation_id = isHead ? 260 : Number(pick(out, ['relation_id', 'relationship_id']) || ({ Self: 260, Husband: 159, Wife: 186, Son: 160, Daughter: 161 }[String(out.relation || '')] || 0));
       out.gender_id = siteGenderId(out);
       out.nid_or_brn = pick(out, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
-      out.date_of_birth = pick(out, ['date_of_birth', 'dob', 'birth_date']);
+      var rawDob = pick(out, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']); out.date_of_birth = parseDobValue(rawDob) || rawDob; out.dob = out.date_of_birth;
       out.education_id = pick(out, ['education_id', 'education_status_id']);
       out.income = pick(out, ['income', 'yearly_income', 'estimate_annual_income']);
       out.health_status_id = pick(out, ['health_status_id', 'health_condition_id']);
@@ -516,27 +536,58 @@
       var images = app && app.images && typeof app.images === 'object' ? app.images : null;
       var pulled = images && Array.isArray(images.pulled) ? images.pulled : [];
       var slots = {};
-      pulled.forEach(function (im) { if (im && im.slot) slots[im.slot] = true; });
+      function entryHasData(im) {
+        if (!im) return false;
+        if (typeof im === 'string') return !!im.trim();
+        return !!String(im.dataUrl || im.url || im.base64 || im.path || im.src || im.file || '').trim();
+      }
+      pulled.forEach(function (im) {
+        if (!im || !entryHasData(im)) return;
+        var slot = String(im.slot || im.field || im.name || '').toLowerCase();
+        if (/signature|sign/.test(slot)) slots.signature = true;
+        else if (/house/.test(slot)) slots.house = true;
+        else if (/applicant|photo|image/.test(slot)) slots.applicant = true;
+      });
+      function directImage(keys) {
+        if (!images) return false;
+        return keys.some(function (k) {
+          var v = images[k];
+          return Array.isArray(v) ? v.some(entryHasData) : entryHasData(v);
+        });
+      }
       var head = app.application || app.head || app.applicant || app || {};
       var dumpHead = app.full_form_dump && app.full_form_dump.head_data || {};
-      function hasPhoto(obj, keys) {
-        return keys.some(function (k) { return !!(obj && obj[k]); });
+      function hasPhoto(obj, keys) { return keys.some(function (k) { return !!(obj && obj[k]); }); }
+      function missingFlag(obj, keys) {
+        return keys.some(function (k) { return obj && (obj[k] === false || obj[k] === 0 || obj[k] === '0'); });
       }
-      var applicantKeys = ['image', 'photo', 'applicant_photo', 'image_url', 'photo_url', 'applicant_photo_url'];
-      var signatureKeys = ['signature', 'signature_image', 'signature_url'];
+      var applicantKeys = ['image', 'photo', 'applicant_photo', 'applicant_image', 'image_url', 'photo_url', 'applicant_photo_url', 'applicant_image_url'];
+      var signatureKeys = ['signature', 'signature_image', 'signature_url', 'signature_image_url'];
       var houseKeys = ['house_image', 'house_photo', 'house_image_url', 'house_photo_url'];
-      var known = !!images || !!meta.photoPresence || hasPhoto(head, applicantKeys.concat(signatureKeys, houseKeys))
-        || hasPhoto(dumpHead, applicantKeys.concat(signatureKeys, houseKeys));
+      var applicantMissingKeys = ['image_missing', 'photo_missing', 'applicant_photo_missing', 'applicant_image_missing'];
+      var signatureMissingKeys = ['signature_missing', 'signature_image_missing'];
+      var houseMissingKeys = ['house_image_missing', 'house_photo_missing'];
+      var explicitMissing = hasPhoto(head, applicantMissingKeys.concat(signatureMissingKeys, houseMissingKeys))
+        || hasPhoto(dumpHead, applicantMissingKeys.concat(signatureMissingKeys, houseMissingKeys));
       var nidUploads = images
-        ? (Array.isArray(images.head) ? images.head.length : 0) + (Array.isArray(images.other) ? images.other.length : 0)
+        ? (Array.isArray(images.head) ? images.head.filter(entryHasData).length : 0)
+          + (Array.isArray(images.other) ? images.other.filter(entryHasData).length : 0)
         : 0;
       var out = {
-        known: known,
-        applicant: !!(slots.image || hasPhoto(head, applicantKeys) || hasPhoto(dumpHead, applicantKeys)),
-        signature: !!(slots.signature || hasPhoto(head, signatureKeys) || hasPhoto(dumpHead, signatureKeys)),
-        house: !!(slots.house_image || hasPhoto(head, houseKeys) || hasPhoto(dumpHead, houseKeys)),
+        known: false,
+        applicant: !!(slots.applicant || directImage(['applicant', 'photo', 'image', 'applicant_photo']) || hasPhoto(head, applicantKeys) || hasPhoto(dumpHead, applicantKeys) || missingFlag(head, applicantMissingKeys) || missingFlag(dumpHead, applicantMissingKeys)),
+        signature: !!(slots.signature || directImage(['signature']) || hasPhoto(head, signatureKeys) || hasPhoto(dumpHead, signatureKeys) || missingFlag(head, signatureMissingKeys) || missingFlag(dumpHead, signatureMissingKeys)),
+        house: !!(slots.house || directImage(['house', 'house_image', 'house_photo']) || hasPhoto(head, houseKeys) || hasPhoto(dumpHead, houseKeys) || missingFlag(head, houseMissingKeys) || missingFlag(dumpHead, houseMissingKeys)),
         nidUploads: nidUploads
       };
+      var sourceTags = {};
+      [app.head, app.applicant].concat(Array.isArray(app.family_members) ? app.family_members : [], Array.isArray(app.members) ? app.members : []).forEach(function (person) {
+        if (person && Array.isArray(person.source_images)) person.source_images.forEach(function (tag) { if (tag) sourceTags[String(tag)] = true; });
+      });
+      out.sourceImages = Object.keys(sourceTags).length;
+      // source_images are extraction tags, not form photos. An export
+      // with no form-photo fields must not get false missing findings.
+      out.known = !!(out.applicant || out.signature || out.house || explicitMissing || meta.photoPresence);
       if (meta.photoPresence && typeof meta.photoPresence === 'object') {
         out.known = true;
         out.applicant = !!meta.photoPresence.applicant;
@@ -552,15 +603,36 @@
       if (!app || typeof app !== 'object' || Array.isArray(app)) app = {};
       var dump = app.full_form_dump && typeof app.full_form_dump === 'object' ? app.full_form_dump : null;
       var panelRecord = !!(app.head && !app.application);
-      var rawHead = app.application || app.head || app.applicant || (dump && dump.head_data) || app;
-      var head = Object.assign({}, rawHead || {});
       var defaults = app.form_defaults && typeof app.form_defaults === 'object' ? app.form_defaults : {};
-      head.mobile = pick(head, ['mobile', 'mobile_number', 'phone']);
+      var head = {};
+      // Exported panel JSON keeps identity on head, while pulled site
+      // fields (mobile/date_of_birth/photos) may only be in the dump;
+      // corrections are the intended current values. Merge non-empty
+      // fields in that order so blanks never erase a real value.
+      [dump && dump.head_data, app.application, app.applicant, app.head,
+        app.corrections && app.corrections.head].forEach(function (src) {
+        if (!src || typeof src !== 'object') return;
+        Object.keys(src).forEach(function (k) {
+          if (src[k] !== undefined && src[k] !== null && src[k] !== '') head[k] = src[k];
+        });
+      });
+      if (!Object.keys(head).length) head = Object.assign({}, app);
+      var rawMembersForMobile = app.family_members || app.members || (dump && dump.family_members_raw) || [];
+      var selfRow = Array.isArray(rawMembersForMobile) ? rawMembersForMobile.find(function (m) {
+        return m && (Number(m.relation_id || m.relationship_id) === 260 || String(m.relation || '') === 'Self');
+      }) : null;
+      head.mobile = normalizeMobileValue(pick(head, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number', 'mobile_no'])
+        || pick(selfRow, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number'])
+        || pick(defaults, ['mobile_number', 'mobile', 'phone']));
+      head.mobile_number = head.mobile;
+      head.date_of_birth = parseDobValue(pick(head, ['dob', 'date_of_birth', 'birth_date'])) || pick(head, ['dob', 'date_of_birth', 'birth_date']);
+      head.dob = head.date_of_birth;
       head.village = pick(head, ['village', 'village_name']) || defaults.village || '';
       head.address_text = pick(head, ['address_text', 'address']) || head.village;
       head.ward_no = pick(head, ['ward_no', 'ward', 'address_ward_name']) || defaults.ward_no || '';
       head.post_code = pick(head, ['post_code', 'postcode', 'address_post_code']) || defaults.post_code || '';
-      head.bank_account_number = pick(head, ['bank_account_number', 'account_number']);
+      head.bank_account_number = pick(head, ['bank_account_number', 'account_number', 'bank_account_no']);
+      head.mfs_number = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']));
       var rawMembers = app.family_members || app.members || head.family_members
         || (dump && dump.family_members_raw) || [];
       if (!Array.isArray(rawMembers)) rawMembers = [];
@@ -592,17 +664,17 @@
         return '';
       }
       if (!pick(head, ['name_en', 'name']) && !pick(head, ['name_bn'])) add('high', 'Head name missing');
-      if (!pick(head, ['mobile', 'mobile_number', 'phone'])) add('high', 'Head mobile missing');
-      else if (!/^01\d{9}$/.test(digits(pick(head, ['mobile', 'mobile_number', 'phone'])))) add('medium', 'Head mobile format looks wrong');
+      if (!pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])) add('high', 'Head mobile missing');
+      else if (!/^01\d{9}$/.test(normalizeMobileValue(pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])))) add('medium', 'Head mobile format looks wrong');
       if (!pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'Address/village missing');
       if (!pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'Ward missing');
-      if (!pick(head, ['post_code', 'postcode', 'address_post_code'])) add('low', 'Post code missing');
+      // Postcode is intentionally ignored: official-site postcode errors are not an audit issue.
       var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
-      var mfsNumber = pick(head, ['mfs_number', 'mfs_account_number']);
+      var mfsNumber = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']));
       if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS selected but MFS number missing');
       if (mfsNumber && !/^01\d{9}$/.test(digits(mfsNumber))) add('medium', 'MFS number format looks wrong');
-      var seenIds = {}, hashes = { nid: [], mobile: [], bank: [] };
-      var headMobile = digits(pick(head, ['mobile', 'mobile_number', 'phone']));
+      var seenIds = {}, hashes = { nid: [], mobile: [], bank: [], dob: [] };
+      var headMobile = normalizeMobileValue(pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number']));
       if (headMobile) hashes.mobile.push(hashValue(headMobile));
       var bank = digits(pick(head, ['bank_account_number', 'account_number']));
       if (bank) hashes.bank.push(hashValue(bank));
@@ -610,7 +682,7 @@
       members.forEach(function (m, idx) {
         var label = 'Member ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
         var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
-        var dob = pick(m, ['date_of_birth', 'dob']);
+        var dob = pick(m, ['date_of_birth', 'dob']); var dobIso = parseDobValue(dob); if (dobIso) hashes.dob.push(hashValue(dobIso));
         var age = ageFromDob(dob);
         var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
         var gender = Number(pick(m, ['gender_id', 'gender']) || 0);
@@ -667,7 +739,7 @@
       else {
         if (/559/.test(pmtText) && /568/.test(pmtText) === false) add('low', 'PMT asset/electricity combination should be checked');
       }
-      if (normalized.photos.known || meta.checkPhotos) {
+      if (normalized.photos.known) {
         if (!normalized.photos.applicant) add('low', 'Applicant photo missing');
         if (!normalized.photos.signature) add('low', 'Signature photo missing');
         if (!normalized.photos.house) add('low', 'House photo missing');
@@ -745,6 +817,322 @@
       if (Array.isArray(parsed.family_members) && parsed.family_members.length > 50) return 'Too many family members.';
       if (parsed.head !== undefined && (!parsed.head || typeof parsed.head !== 'object' || Array.isArray(parsed.head))) return 'head is not an object.';
       return '';
+    }
+    function pdfBytesToLatin1(bytes) {
+      var out = '';
+      for (var i = 0; i < bytes.length; i += 32768) {
+        out += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + 32768)));
+      }
+      return out;
+    }
+    function decodePdfBytes(bytes) {
+      if (!bytes || !bytes.length) return '';
+      var start = (bytes[0] === 0xfe && bytes[1] === 0xff) ? 2 : 0;
+      var zeros = 0;
+      for (var i = start + 1; i < bytes.length; i += 2) if (bytes[i] === 0) zeros++;
+      if (start || (bytes.length > 3 && zeros > bytes.length / 5)) {
+        var utf16 = '';
+        for (var j = start; j + 1 < bytes.length; j += 2) utf16 += String.fromCharCode((bytes[j] << 8) | bytes[j + 1]);
+        return utf16;
+      }
+      return pdfBytesToLatin1(bytes);
+    }
+    function parsePdfLiteral(text, start) {
+      var bytes = [], depth = 1, i = start + 1;
+      while (i < text.length && depth > 0) {
+        var ch = text[i++];
+        if (ch === '\\') {
+          var next = text[i++];
+          if (next === 'n') bytes.push(10);
+          else if (next === 'r') bytes.push(13);
+          else if (next === 't') bytes.push(9);
+          else if (next === 'b') bytes.push(8);
+          else if (next === 'f') bytes.push(12);
+          else if (next === '(' || next === ')' || next === '\\') bytes.push(next.charCodeAt(0));
+          else if (/[0-7]/.test(next || '')) {
+            var oct = next;
+            while (oct.length < 3 && /[0-7]/.test(text[i] || '')) oct += text[i++];
+            bytes.push(parseInt(oct, 8) & 255);
+          } else if (next !== '\n' && next !== '\r') bytes.push((next || '').charCodeAt(0) & 255);
+        } else if (ch === '(') { depth++; bytes.push(40); }
+        else if (ch === ')') { depth--; if (depth > 0) bytes.push(41); }
+        else bytes.push(ch.charCodeAt(0) & 255);
+      }
+      return { text: decodePdfBytes(new Uint8Array(bytes)), next: i };
+    }
+    function parsePdfHex(hex, cmap) {
+      var clean = String(hex || '').replace(/\s+/g, '');
+      if (clean.length % 2) clean += '0';
+      var bytes = [];
+      for (var i = 0; i < clean.length; i += 2) bytes.push(parseInt(clean.slice(i, i + 2), 16));
+      if (cmap && cmap.map && Object.keys(cmap.map).length) {
+        var out = '', width = cmap.width || 2;
+        for (var j = 0; j + width <= bytes.length; j += width) {
+          var code = 0;
+          for (var k = 0; k < width; k++) code = (code << 8) | bytes[j + k];
+          out += cmap.map[code] || '';
+        }
+        if (out) return out;
+      }
+      return decodePdfBytes(new Uint8Array(bytes));
+    }
+    function parsePdfCmap(text) {
+      var map = {}, width = 2, m;
+      var bfchar = /beginbfchar([\s\S]*?)endbfchar/g;
+      while ((m = bfchar.exec(text))) {
+        var pair = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g, p;
+        while ((p = pair.exec(m[1]))) {
+          width = Math.max(1, p[1].length / 2);
+          map[parseInt(p[1], 16)] = parsePdfHex(p[2], null);
+        }
+      }
+      var bfrange = /beginbfrange([\s\S]*?)endbfrange/g;
+      while ((m = bfrange.exec(text))) {
+        var range = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g, r;
+        while ((r = range.exec(m[1]))) {
+          width = Math.max(1, r[1].length / 2);
+          var from = parseInt(r[1], 16), to = parseInt(r[2], 16), dst = parseInt(r[3], 16);
+          if (to - from >= 0 && to - from < 1000) {
+            for (var code = from; code <= to; code++) map[code] = String.fromCharCode(dst + code - from);
+          }
+        }
+      }
+      return { map: map, width: width };
+    }
+    async function inflatePdfStream(bytes) {
+      if (typeof DecompressionStream === 'undefined') return null;
+      var formats = ['deflate', 'deflate-raw'];
+      for (var i = 0; i < formats.length; i++) {
+        try {
+          var ds = new DecompressionStream(formats[i]);
+          var writer = ds.writable.getWriter();
+          await writer.write(bytes); await writer.close();
+          var reader = ds.readable.getReader(), chunks = [], total = 0;
+          while (true) {
+            var part = await reader.read();
+            if (part.done) break;
+            chunks.push(part.value); total += part.value.length;
+          }
+          var out = new Uint8Array(total), at = 0;
+          chunks.forEach(function (chunk) { out.set(chunk, at); at += chunk.length; });
+          return out;
+        } catch (e) {}
+      }
+      return null;
+    }
+    function extractPdfContentText(content, cmap) {
+      var parts = [], i = 0;
+      while (i < content.length) {
+        if (content[i] === '(') {
+          var lit = parsePdfLiteral(content, i);
+          if (lit.text) parts.push(lit.text);
+          i = Math.max(i + 1, lit.next);
+        } else if (content[i] === '<' && content[i + 1] !== '<') {
+          var end = content.indexOf('>', i + 1);
+          if (end < 0) break;
+          var hex = content.slice(i + 1, end);
+          if (/^[0-9A-Fa-f\s]+$/.test(hex) && hex.replace(/\s/g, '').length >= 4) {
+            var decoded = parsePdfHex(hex, cmap);
+            if (decoded && /[\u0980-\u09FFA-Za-z0-9]/.test(decoded)) parts.push(decoded);
+          }
+          i = end + 1;
+        } else i++;
+      }
+      return parts.join(' ');
+    }
+    function pdfMetadataValue(raw, key) {
+      var re = new RegExp('/' + key + '\\s*(\\(|<)');
+      var m = re.exec(raw);
+      if (!m) return '';
+      var at = m.index + m[0].length - 1;
+      if (raw[at] === '(') return parsePdfLiteral(raw, at).text.trim();
+      var end = raw.indexOf('>', at + 1);
+      return end > at ? parsePdfHex(raw.slice(at + 1, end), null).trim() : '';
+    }
+    async function extractPdfInfo(bytes) {
+      var raw = pdfBytesToLatin1(bytes);
+      var version = (raw.slice(0, 16).match(/%PDF-([0-9.]+)/) || [])[1] || '';
+      var tail = raw.slice(Math.max(0, raw.length - 4096));
+      var pages = (raw.match(/\/Type\s*\/Page(?![A-Za-z])/g) || []).length;
+      var countMatch = raw.match(/\/Type\s*\/Pages[\s\S]{0,300}?\/Count\s+(\d+)/);
+      if (countMatch) pages = Math.max(pages, Number(countMatch[1]));
+      var images = (raw.match(/\/Subtype\s*\/Image/g) || []).length;
+      var streams = [], re = /stream\r?\n/g, match;
+      while ((match = re.exec(raw))) {
+        var start = match.index + match[0].length;
+        var end = raw.indexOf('endstream', start);
+        if (end < 0) break;
+        var dict = raw.slice(Math.max(0, match.index - 1200), match.index);
+        var dataEnd = end;
+        while (dataEnd > start && (raw[dataEnd - 1] === '\n' || raw[dataEnd - 1] === '\r')) dataEnd--;
+        var data = bytes.subarray(start, dataEnd);
+        if (/\/FlateDecode/.test(dict)) {
+          var inflated = await inflatePdfStream(data);
+          if (inflated) data = inflated;
+          else data = new Uint8Array(0);
+        }
+        streams.push({ dict: dict, text: pdfBytesToLatin1(data) });
+        re.lastIndex = end + 9;
+      }
+      var cmap = { map: {}, width: 2 };
+      streams.forEach(function (st) {
+        if (/beginbf(?:char|range)/.test(st.text)) {
+          var parsed = parsePdfCmap(st.text);
+          Object.keys(parsed.map).forEach(function (k) { cmap.map[k] = parsed.map[k]; });
+          cmap.width = parsed.width;
+        }
+      });
+      var textParts = [];
+      streams.forEach(function (st) {
+        if (/\/Subtype\s*\/Image/.test(st.dict) || /beginbf(?:char|range)/.test(st.text)) return;
+        if (/\b(?:Tj|TJ|BT|ET)\b/.test(st.text)) textParts.push(extractPdfContentText(st.text, cmap));
+      });
+      var text = textParts.join('\n')
+        .replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); })
+        .replace(/[ \t]+/g, ' ').trim();
+      return {
+        version: version, validHeader: raw.slice(0, 5) === '%PDF-', hasEof: tail.indexOf('%%EOF') >= 0,
+        encrypted: /\/Encrypt\b/.test(raw), pages: pages, images: images,
+        metadata: {
+          title: pdfMetadataValue(raw, 'Title'), creator: pdfMetadataValue(raw, 'Creator'),
+          producer: pdfMetadataValue(raw, 'Producer'), creationDate: pdfMetadataValue(raw, 'CreationDate'),
+          modDate: pdfMetadataValue(raw, 'ModDate')
+        },
+        text: text, textAvailable: text.replace(/[^A-Za-z0-9\u0980-\u09FF]/g, '').length >= 20
+      };
+    }
+    function pdfFieldPresence(text) {
+      var compactDigits = String(text || '');
+      for (var i = 0; i < 4; i++) compactDigits = compactDigits.replace(/(\d)\s+(?=\d)/g, '$1');
+      var ids = [], mobiles = [], dobs = [], m;
+      var idRe = /(?:^|\D)(\d{17}|\d{10})(?!\d)/g;
+      while ((m = idRe.exec(compactDigits))) ids.push(m[1]);
+      var mobileRe = /(?:^|\D)(8801\d{9}|01\d{9})(?!\d)/g;
+      while ((m = mobileRe.exec(compactDigits))) mobiles.push(normalizeMobileValue(m[1]));
+      var dateRe = /\b(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b/g;
+      while ((m = dateRe.exec(compactDigits))) {
+        var iso = parseDobValue(m[1]);
+        if (iso) dobs.push(iso);
+      }
+      var memberMatch = String(text || '').match(/(?:family\s*)?members?\s*[:\-]?\s*(\d{1,2})\b/i)
+        || String(text || '').match(/total\s*(?:family\s*)?members?\s*[:\-]?\s*(\d{1,2})\b/i);
+      return {
+        ids: Array.from(new Set(ids)), mobiles: Array.from(new Set(mobiles)),
+        dobs: Array.from(new Set(dobs)), memberCount: memberMatch ? Number(memberMatch[1]) : null,
+        hasApplicationId: /application\s*(?:id|no|number)|tracking\s*(?:id|no|number)/i.test(text),
+        hasEnglishName: /[A-Z][A-Z .'-]{4,}/.test(text)
+      };
+    }
+    function pdfSections(text, metadata) {
+      var hay = (String(text || '') + ' ' + String(metadata && metadata.title || '')).toLowerCase();
+      var defs = [
+        ['programme', /programme|program|family card/],
+        ['photos/signature', /photo|signature|applicant image/],
+        ['personal', /personal|applicant|father|mother/],
+        ['permanent/collection address', /permanent|collection|address|village|ward/],
+        ['bank/MFS', /bank|mfs|bkash|nagad|rocket|account/],
+        ['PMT', /\bpmt\b|electricity|latrine|cooking|drinking water|assets/],
+        ['members/cash', /member|cash|allowance|2500/]
+      ];
+      return defs.filter(function (d) { return d[1].test(hay); }).map(function (d) { return d[0]; });
+    }
+    async function readPdfFileBytes(file) {
+      if (!file) return new Uint8Array(0);
+      if (file.bytes) return file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
+      if (typeof file.arrayBuffer === 'function') return new Uint8Array(await file.arrayBuffer());
+      return await new Promise(function (resolve, reject) {
+        try {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(new Uint8Array(reader.result)); };
+          reader.onerror = function () { reject(new Error('Could not read PDF.')); };
+          reader.readAsArrayBuffer(file);
+        } catch (e) { reject(e); }
+      });
+    }
+    async function auditPdfFiles(files) {
+      var list = Array.prototype.slice.call(files || []);
+      var audits = [], errors = [], totalBytes = 0;
+      if (list.length > 20) {
+        errors.push({ name: 'Selection', message: 'Too many PDFs; first 20 checked.' });
+        list = list.slice(0, 20);
+      }
+      var reference = (helperState.jsonAudits && helperState.jsonAudits[0]) || helperState.lastAudit || null;
+      for (var i = 0; i < list.length; i++) {
+        var file = list[i] || {};
+        var name = String(file.name || ('PDF ' + (i + 1)));
+        try {
+          var size = Number(file.size || (file.bytes ? file.bytes.length : 0));
+          totalBytes += size;
+          if (size > 25 * 1024 * 1024) throw new Error('PDF is too large (max 25 MB).');
+          if (totalBytes > 64 * 1024 * 1024) throw new Error('Selection is too large (max 64 MB total).');
+          var bytes = await readPdfFileBytes(file);
+          if (!bytes.length || pdfBytesToLatin1(bytes.subarray(0, 5)) !== '%PDF-') throw new Error('Not a valid PDF file.');
+          var info = await extractPdfInfo(bytes);
+          var fields = pdfFieldPresence(info.text);
+          var sections = pdfSections(info.text, info.metadata);
+          var findings = [];
+          function add(sev, msg) { findings.push({ severity: sev, message: msg }); }
+          if (!info.hasEof) add('medium', 'PDF EOF marker missing; file may be incomplete.');
+          if (info.encrypted) add('medium', 'PDF is encrypted; text extraction may be limited.');
+          if (!info.pages) add('medium', 'PDF page count could not be read.');
+          else if (info.pages !== 5) add('low', 'PDF has ' + info.pages + ' page(s); official Family Card PDF is usually 5 pages.');
+          if (!/family card/i.test(info.metadata.title || '')) add('low', 'PDF title does not say Family Card application.');
+          if (!info.textAvailable) {
+            add('medium', 'PDF text unavailable (scanned/image PDF or broken glyph mapping); only file, metadata, page and image checks were done.');
+          } else {
+            if (!fields.ids.length) add('medium', 'No extractable NID/BRN found in PDF text.');
+            if (!fields.mobiles.length) add('medium', 'No extractable mobile number found in PDF text.');
+            if (!fields.dobs.length) add('low', 'No extractable date of birth found in PDF text.');
+            if (!fields.hasEnglishName) add('low', 'No extractable English name found in PDF text.');
+            if (sections.length < 4) add('low', 'Only ' + sections.length + ' expected PDF section(s) recognized from extractable text.');
+          }
+          if (!info.images) add('low', 'No embedded photo/signature image found in PDF.');
+          if (reference && info.textAvailable) {
+            var refHashes = reference.hashes || {};
+            function intersects(values, hashes) {
+              return values.some(function (v) { return (hashes || []).indexOf(hashValue(v)) >= 0; });
+            }
+            if (fields.ids.length && refHashes.nid && refHashes.nid.length && !intersects(fields.ids, refHashes.nid)) add('high', 'PDF NID/BRN does not match the checked JSON/current family.');
+            if (fields.mobiles.length && refHashes.mobile && refHashes.mobile.length && !intersects(fields.mobiles, refHashes.mobile)) add('high', 'PDF mobile does not match the checked JSON/current family.');
+            if (fields.dobs.length && refHashes.dob && refHashes.dob.length && !intersects(fields.dobs, refHashes.dob)) add('medium', 'PDF date of birth does not match the checked JSON/current family.');
+            var refName = String(reference.summary && reference.summary.headName || '');
+            if (/[A-Za-z]/.test(refName)) {
+              var compactText = info.text.toUpperCase().replace(/[^A-Z]/g, '');
+              var compactName = refName.toUpperCase().replace(/[^A-Z]/g, '');
+              if (compactName && compactText.indexOf(compactName) < 0) add('medium', 'PDF English head name does not match the checked JSON/current family.');
+            }
+            if (fields.memberCount !== null && reference.summary && fields.memberCount !== reference.summary.memberCount) add('medium', 'PDF member count does not match the checked JSON/current family.');
+          }
+          var weights = { high: 18, medium: 9, low: 4 };
+          var score = Math.max(0, 100 - findings.reduce(function (s, f) { return s + (weights[f.severity] || 5); }, 0));
+          audits.push({
+            key: 'pdf:' + i + ':' + name, label: name, source: 'pdf', score: score, findings: findings,
+            counts: {
+              high: findings.filter(function (f) { return f.severity === 'high'; }).length,
+              medium: findings.filter(function (f) { return f.severity === 'medium'; }).length,
+              low: findings.filter(function (f) { return f.severity === 'low'; }).length
+            },
+            summary: { headName: 'Official PDF', memberCount: fields.memberCount || 0 },
+            pdf: {
+              version: info.version, pages: info.pages, images: info.images,
+              textAvailable: info.textAvailable, encrypted: info.encrypted,
+              metadata: info.metadata, sections: sections,
+              fields: {
+                ids: fields.ids.length, mobiles: fields.mobiles.length, dobs: fields.dobs.length,
+                memberCount: fields.memberCount, applicationId: fields.hasApplicationId,
+                englishName: fields.hasEnglishName
+              }
+            },
+            checkedAt: new Date().toISOString()
+          });
+        } catch (e) {
+          errors.push({ name: name, message: errorMessage(e, 'Could not check PDF.') });
+        }
+      }
+      helperState.pdfAudits = audits;
+      helperState.pdfErrors = errors;
+      helperState.pdfProgress = audits.length + ' PDF checked' + (errors.length ? ', ' + errors.length + ' failed' : '');
+      return { audits: audits, errors: errors };
     }
     async function readJsonFileText(file) {
       if (!file) return '';
@@ -1075,7 +1463,7 @@
         '.fch-table td{border-bottom:1px solid var(--fch-muted-bg);padding:6px 8px;text-align:left;vertical-align:top}' +
         '.fch-table tr:hover td{background:var(--fch-accent-soft)}.fch-table small{color:var(--fch-muted)}' +
         '.fch-findings{margin:8px 0 0;padding-left:18px}.fch-findings li{margin:3px 0}' +
-        '.fch-json-result{border:1px solid var(--fch-border);border-radius:10px;padding:10px;margin-top:8px;background:var(--fch-surface)}.fch-json-result summary{cursor:pointer;font-weight:650}.fch-json-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}' +
+        '.fch-json-result{border:1px solid var(--fch-border);border-radius:10px;padding:10px;margin-top:8px;background:var(--fch-surface)}.fch-json-result summary{cursor:pointer;font-weight:650}.fch-json-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.fch-json-meta .fch-badge{white-space:normal;overflow-wrap:anywhere;text-align:left}' +
         '.fch-btn,.fch-icon-btn,.fch-conn{border-color:rgba(255,255,255,.72);box-shadow:inset 0 1px 0 rgba(255,255,255,.72),inset 0 -1px 0 rgba(15,23,42,.16),0 8px 18px -12px rgba(15,23,42,.55)}.fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger),.fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(226,232,240,.56))}.fch-btn-accent{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92))}.fch-btn-emerald{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(52,211,153,.95),rgba(5,150,105,.92))}.fch-status,.fch-json-result,.fch-badge{background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(241,245,249,.58));border-color:rgba(255,255,255,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}.fch-tools input,.fch-tools select{background:linear-gradient(180deg,rgba(255,255,255,.9),rgba(248,250,252,.82));box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}#fc-helper-root.fch-dark .fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger),#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.24),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.7),rgba(39,39,42,.58));border-color:rgba(255,255,255,.2)}#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-badge{background:linear-gradient(180deg,rgba(63,63,70,.62),rgba(39,39,42,.52));border-color:rgba(255,255,255,.18)}' +
         '.fch-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.fch-field{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0}.fch-field-wide{grid-column:1/-1}.fch-field>span{font-size:10px;line-height:1;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--fch-sub);padding-left:2px}' +
         '.fch-field input,.fch-field select{box-sizing:border-box;width:100%;min-width:0;height:36px;margin:0;padding:8px 11px;font:inherit;font-size:12.5px;font-weight:550;line-height:1.2;color:var(--fch-text);background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.78),rgba(239,246,255,.62));border:1px solid rgba(148,163,184,.42);border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.98),inset 0 -1px 0 rgba(100,116,139,.12),0 7px 16px -13px rgba(37,99,235,.65);outline:none;transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}' +
@@ -1148,18 +1536,24 @@
       function badge(label, ok) {
         return '<span class="fch-badge ' + (ok ? 'fch-ok' : 'fch-warn') + '">' + label + ' ' + (ok ? '✓' : 'missing') + '</span>';
       }
+      if (!p.known) return '<span class="fch-badge">Form photos not in export</span>'
+        + '<span class="fch-badge">Source images ' + Number(p.sourceImages || 0) + '</span>'
+        + '<span class="fch-badge">NID uploads ' + Number(p.nidUploads || 0) + '</span>';
       return badge('Applicant photo', p.applicant) + badge('Signature', p.signature) + badge('House photo', p.house)
         + '<span class="fch-badge">NID uploads ' + Number(p.nidUploads || 0) + '</span>';
     }
     function jsonCheckHtml() {
       var audits = helperState.jsonAudits || [], errors = helperState.jsonErrors || [], dups = helperState.jsonDuplicates || [];
+      var pdfAudits = helperState.pdfAudits || [], pdfErrors = helperState.pdfErrors || [];
       return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
-        '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON</h2></div>' +
-        '<span class="fch-badge">' + audits.length + ' checked</span></div>' +
-        '<p style="margin:0 0 9px;color:var(--fch-sub)">Select one or many exported Family Card JSON files. This only checks them — it never imports or overwrites the current panel family.</p>' +
-        '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json">Check JSON</button>' +
+         '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON / PDF</h2></div>' +
+         '<span class="fch-badge">' + audits.length + ' JSON · ' + pdfAudits.length + ' PDF checked</span></div>' +
+        '<p style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF check uses extractable English names/IDs/dates/numbers and section presence; broken Bangla glyphs are tolerated.</p>' +
+         '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json">Check JSON</button>' +
+        '<button class="fch-btn fch-btn-emerald" data-act="check-pdf">Check PDF</button>' +
         '<input type="file" data-json-input accept=".json,application/json" multiple hidden>' +
-        (audits.length || errors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json">Clear JSON results</button>' : '') +
+        '<input type="file" data-pdf-input accept=".pdf,application/pdf" multiple hidden>' +
+        (audits.length || errors.length || pdfAudits.length || pdfErrors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json">Clear results</button>' : '') +
         '</div>' +
         (helperState.jsonProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.jsonProgress) + '</div>' : '') +
         (dups.length ? '<div class="fch-json-result"><span class="fch-badge fch-bad">Cross-file duplicates: ' + dups.length + '</span><ul class="fch-findings">' +
@@ -1179,6 +1573,25 @@
             (a.findings.length
               ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>'
               : '<p style="margin:8px 0 0">No findings.</p>') +
+            '</details>';
+        }).join('') +
+        (helperState.pdfProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.pdfProgress) + '</div>' : '') +
+        pdfErrors.map(function (e) {
+          return '<div class="fch-json-result"><span class="fch-badge fch-bad">Could not check PDF</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
+        }).join('') +
+        pdfAudits.map(function (a) {
+          var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
+          var pdf = a.pdf || {}, fields = pdf.fields || {};
+          return '<details class="fch-json-result" open><summary>' + esc(a.label || a.key) +
+            ' <span class="fch-badge ' + badge + '">PDF Score ' + a.score + '</span></summary>' +
+            '<div class="fch-json-meta"><span class="fch-badge">Pages ' + Number(pdf.pages || 0) + '</span>' +
+            '<span class="fch-badge ' + (pdf.textAvailable ? 'fch-ok' : 'fch-warn') + '">Text ' + (pdf.textAvailable ? 'available' : 'unavailable') + '</span>' +
+            '<span class="fch-badge">Images ' + Number(pdf.images || 0) + '</span>' +
+            '<span class="fch-badge">IDs ' + Number(fields.ids || 0) + '</span>' +
+            '<span class="fch-badge">Mobiles ' + Number(fields.mobiles || 0) + '</span>' +
+            '<span class="fch-badge">Dates ' + Number(fields.dobs || 0) + '</span>' +
+            '<span class="fch-badge">Sections ' + esc((pdf.sections || []).join(', ') || 'none recognized') + '</span></div>' +
+            (a.findings.length ? '<ul class="fch-findings">' + a.findings.map(function (f) { return '<li><b>' + esc(f.severity) + '</b> ' + esc(f.message) + '</li>'; }).join('') + '</ul>' : '<p style="margin:8px 0 0">No findings.</p>') +
             '</details>';
         }).join('') +
         '</section>';
@@ -1262,6 +1675,17 @@
         catch (e) { helperState.jsonProgress = 'JSON check failed: ' + errorMessage(e, 'unknown error'); }
         renderHelper();
       });
+      var pdfInput = panel.querySelector('[data-pdf-input]');
+      if (pdfInput) pdfInput.addEventListener('change', async function () {
+        var files = Array.prototype.slice.call(pdfInput.files || []);
+        pdfInput.value = '';
+        if (!files.length) return;
+        helperState.pdfProgress = 'Checking ' + files.length + ' PDF file(s)…';
+        renderHelper();
+        try { await auditPdfFiles(files); }
+        catch (e) { helperState.pdfProgress = 'PDF check failed: ' + errorMessage(e, 'unknown error'); }
+        renderHelper();
+      });
       panel.querySelectorAll('[data-sel]').forEach(function (el) {
         el.addEventListener('change', function () { helperState.selected[el.getAttribute('data-sel')] = el.checked; renderHelper(); });
       });
@@ -1291,7 +1715,8 @@
           var act = el.getAttribute('data-act'), kind = currentPage().listKind;
           try {
             if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
-            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; renderHelper(); }
+            else if (act === 'check-pdf') { var pi = panel.querySelector('[data-pdf-input]'); if (pi) pi.click(); }
+            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfProgress = ''; renderHelper(); }
             else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
             else if (act === 'refresh') await refreshList();
@@ -1353,6 +1778,8 @@
       auditApplication: auditApplication,
       auditPanelRecord: auditPanelRecord,
       auditJsonFiles: auditJsonFiles,
+      auditPdfFiles: auditPdfFiles,
+      extractPdfInfo: extractPdfInfo,
       photoPresence: photoPresence,
       batchCheck: batchCheck,
       wholeListSearch: wholeListSearch,

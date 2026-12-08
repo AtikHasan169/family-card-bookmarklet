@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.195-live';
+const CURRENT_VERSION_TAG = 'v4.9.196-live';
 
 // Liquid Glass switch droplet + pointer shine (v4.9.194). Transform/
 // opacity only; shine vars are rAF-throttled.
@@ -2863,8 +2863,8 @@ function initApp() {
   bindQuickCopyBtn('copyPresetAreaBtn', () => AREA_TYPE_OPTIONS.find(a => a.value === areaPresets.area_type_id)?.label || 'পল্লী / ইউনিয়ন');
   bindQuickCopyBtn('copyPresetEthnicBtn', () => areaPresets.is_ethnic === 1 ? 'হ্যাঁ' : 'না');
 
-  const navRight = document.querySelector('.nav-right');
-  if (navRight && !$('closeSheetBtn')) {
+  const navIcons = document.querySelector('.nav-icons') || document.querySelector('.nav-right');
+  if (navIcons && !$('closeSheetBtn')) {
     const closeBtn = document.createElement('button');
     closeBtn.id = 'closeSheetBtn';
     closeBtn.type = 'button';
@@ -2873,7 +2873,7 @@ function initApp() {
     closeBtn.setAttribute('aria-label', 'Close panel');
     closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
     closeBtn.addEventListener('click', () => { stopPanelCamera(); postToParent({ action: 'FC_CLOSE_SHEET' }); });
-    navRight.append(closeBtn);
+    navIcons.append(closeBtn);
   }
 
   $('settingsToggleBtn').addEventListener('click', () => {

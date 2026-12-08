@@ -800,6 +800,68 @@
       .navbar, .bottom-dock { background-color: rgba(239,246,255,.96); }
       html[data-theme="dark"] .navbar, html[data-theme="dark"] .bottom-dock { background-color: rgba(24,24,27,.97); }
     }
+
+    /* Navbar pills (v4.9.196): deterministic rows on narrow panels.
+       Update/Banglish/NID share one balanced row; Form Ready/universal
+       check and icons share the next. No right-aligned loose wrap. */
+    .nav-controls, .nav-status, .nav-icons { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .nav-pill {
+      height: 28px; padding: 3px 9px; border-radius: 999px;
+      font-size: 10.5px; line-height: 1; white-space: nowrap; min-width: 0;
+    }
+    #updateCheckBtn {
+      color: #4f46e5; border-color: rgba(165,180,252,.9);
+      background: radial-gradient(70px 26px at 50% 0%, rgba(255,255,255,.9), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(238,242,255,.86), rgba(224,231,255,.68));
+    }
+    #banglishToggleBtn[aria-pressed="true"] {
+      color: #047857; border-color: rgba(110,231,183,.9);
+      background: radial-gradient(80px 26px at 50% 0%, rgba(255,255,255,.9), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(236,253,245,.88), rgba(209,250,229,.68));
+    }
+    #nidCheckToggleBtn[aria-pressed="true"], #universalCheckBtn {
+      color: #1d4ed8; border-color: rgba(147,197,253,.95);
+      background: radial-gradient(90px 26px at 50% 0%, rgba(255,255,255,.92), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(239,246,255,.9), rgba(219,234,254,.7));
+    }
+    .conn-pill { height: 28px; white-space: nowrap; flex: none; }
+    .nav-icons { flex: none; }
+    html[data-theme="dark"] #updateCheckBtn { color: #c7d2fe; border-color: rgba(129,140,248,.55); background: linear-gradient(180deg, rgba(67,56,202,.42), rgba(49,46,129,.36)); }
+    html[data-theme="dark"] #banglishToggleBtn[aria-pressed="true"] { color: #6ee7b7; border-color: rgba(52,211,153,.5); background: linear-gradient(180deg, rgba(6,95,70,.44), rgba(6,78,59,.38)); }
+    html[data-theme="dark"] #nidCheckToggleBtn[aria-pressed="true"], html[data-theme="dark"] #universalCheckBtn { color: #93c5fd; border-color: rgba(96,165,250,.55); background: linear-gradient(180deg, rgba(30,64,175,.44), rgba(30,58,138,.38)); }
+    @media (max-width: 680px) {
+      .navbar {
+        display: grid; grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "brand" "controls" "status";
+        align-items: center; gap: 8px; padding: 10px 12px;
+      }
+      .brand { grid-area: brand; width: 100%; min-width: 0; }
+      .brand-text { flex: 1 1 auto; }
+      .helper-check-current { margin-left: auto; }
+      .nav-right { display: contents; }
+      .nav-controls {
+        grid-area: controls; display: grid; width: 100%;
+        grid-template-columns: minmax(0,.82fr) minmax(0,1fr) minmax(0,1.28fr);
+        gap: 6px;
+      }
+      .nav-controls .nav-pill { width: 100%; padding-inline: 6px; }
+      .nav-status {
+        grid-area: status; display: flex; align-items: center;
+        justify-content: space-between; gap: 6px; width: 100%; min-height: 30px;
+      }
+      .nav-icons { margin-left: auto; }
+    }
+    @media (max-width: 380px) {
+      .navbar { padding-inline: 10px; }
+      .brand { gap: 7px; }
+      .brand-logo { width: 26px; height: 26px; flex: none; }
+      .brand-text { gap: 5px; }
+      .brand-text h1 { font-size: 12.5px; }
+      .helper-switch { height: 25px; }
+      .helper-switch-btn { height: 21px; padding: 0 7px; font-size: 10px; }
+      .helper-check-current { height: 25px; padding: 0 7px; font-size: 10px; }
+      .nav-controls { grid-template-columns: minmax(0,.78fr) minmax(0,1fr) minmax(0,1.32fr); gap: 5px; }
+      .nav-pill { font-size: 10px; padding-inline: 4px; }
+      .conn-pill { padding-inline: 7px; font-size: 10.5px; }
+      .nav-icons .icon-btn { width: 29px; height: 29px; }
+    }
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
@@ -825,14 +887,18 @@
       </div>
     </div>
     <div class="nav-right">
-      <button type="button" class="btn btn-xs btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates" style="font-size:10.5px; padding:3px 8px; background:#eef2ff; color:#4f46e5; border-color:#c7d2fe;">Update</button>
-      <button type="button" class="btn btn-xs" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing" style="font-size:10.5px; padding:3px 8px;">Banglish: On</button>
-      <button type="button" class="btn btn-xs" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first" style="font-size:10.5px; padding:3px 8px;">NID/BRN যাচাই: Off</button>
-      <button type="button" class="btn btn-xs" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="font-size:10.5px; padding:3px 8px; display:none;">সব যাচাই</button>
+      <div class="nav-controls">
+      <button type="button" class="btn btn-xs nav-pill btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates">Update</button>
+      <button type="button" class="btn btn-xs nav-pill" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing">Banglish: On</button>
+      <button type="button" class="btn btn-xs nav-pill" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first">NID/BRN যাচাই: Off</button>
+      </div>
+      <div class="nav-status">
+      <button type="button" class="btn btn-xs nav-pill" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="display:none;">সব যাচাই</button>
       <div class="conn-pill" id="connStatus">
         <span class="conn-dot"></span>
         <span id="connText">Checking...</span>
       </div>
+      <div class="nav-icons">
       <button type="button" class="icon-btn" id="themeToggleBtn" title="Toggle dark mode" aria-label="Toggle dark mode" aria-pressed="false">
         <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
         <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
@@ -843,6 +909,8 @@
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
       </button>
+      </div>
+      </div>
     </div>
   </nav>
   <section class="helper-check-result" id="helperCheckResult" aria-live="polite" hidden></section>
@@ -1119,7 +1187,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.195';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.196';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
