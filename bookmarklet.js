@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.216';
-  const FC_HELPER_VERSION = 'helper-v29';
+  const FC_PANEL_VERSION = '4.9.217';
+  const FC_HELPER_VERSION = 'helper-v30';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -768,6 +768,11 @@
     closeSheet();
   });
 
+
+  window.addEventListener('FC_HELPER_THEME_CHANGED', (event) => {
+    const theme = event.detail && event.detail.theme === 'dark' ? 'dark' : 'light';
+    sendToPanel({ action: 'FC_THEME_SET', theme });
+  });
 
   window.addEventListener('FC_HELPER2_CHECK_CURRENT_RESULT', (event) => {
     sendToPanel({ action: 'FC_HELPER_CHECK_CURRENT_RESPONSE', detail: event.detail });

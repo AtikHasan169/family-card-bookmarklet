@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v29';
+    var HELPER_VERSION = 'helper-v30';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -2541,11 +2541,143 @@
 
     var helperTheme = '';
     var helperEnterPending = false;
+    function currentHelperTheme() {
+      if (helperTheme === 'dark' || helperTheme === 'light') return helperTheme;
+      var root = document.getElementById('fc-helper-root');
+      if (root && root.classList.contains('fch-dark')) return 'dark';
+      try {
+        var saved = localStorage.getItem('fc_pro_theme');
+        if (saved === 'dark' || saved === 'light') return saved;
+      } catch (e) {}
+      return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    }
+    function syncHelperNavControls() {
+      var theme = currentHelperTheme();
+      document.querySelectorAll('[data-act="theme-toggle"]').forEach(function (btn) {
+        btn.innerHTML = fchIcon(theme === 'dark' ? 'sun' : 'moon');
+        btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+        btn.title = theme === 'dark' ? 'Light mode' : 'Dark mode';
+        btn.setAttribute('aria-label', btn.title);
+      });
+      document.querySelectorAll('[data-act="helper-update"]').forEach(function (btn) {
+        btn.disabled = !!helperUpdateState.busy;
+        btn.classList.toggle('is-checking', !!helperUpdateState.busy);
+      });
+      document.querySelectorAll('.fch-update-status').forEach(function (el) {
+        el.textContent = helperUpdateState.message || '';
+        el.hidden = !helperUpdateState.message;
+        el.setAttribute('data-kind', helperUpdateState.kind || '');
+      });
+    }
     function applyHelperTheme(theme) {
       helperTheme = theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : helperTheme;
       var root = document.getElementById('fc-helper-root');
-      if (root) root.classList.toggle('fch-dark', helperTheme === 'dark'
-        || (!helperTheme && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+      if (root) root.classList.toggle('fch-dark', currentHelperTheme() === 'dark');
+      syncHelperNavControls();
+    }
+    function toggleHelperTheme() {
+      var next = currentHelperTheme() === 'dark' ? 'light' : 'dark';
+      applyHelperTheme(next);
+      // Same key the AI panel uses. Helper runs on the bhata origin
+      // and the panel in a cross-origin iframe, so also relay the
+      // change through the bookmarklet: the panel then writes its
+      // own fc_pro_theme and both stay in sync.
+      try { localStorage.setItem('fc_pro_theme', next); } catch (e) {}
+      try { window.dispatchEvent(new CustomEvent('FC_HELPER_THEME_CHANGED', { detail: { theme: next } })); } catch (e) {}
+      return next;
+    }
+    var helperUpdateState = { busy: false, message: '', kind: '' };
+    try {
+      var pendingUpdateMsg = sessionStorage.getItem('fc_helper_update_msg');
+      if (pendingUpdateMsg) {
+        helperUpdateState.message = pendingUpdateMsg;
+        helperUpdateState.kind = 'ok';
+        sessionStorage.removeItem('fc_helper_update_msg');
+      }
+    } catch (e) {}
+    function setHelperUpdateStatus(message, kind, busy) {
+      helperUpdateState.message = message || '';
+      helperUpdateState.kind = kind || '';
+      helperUpdateState.busy = !!busy;
+      syncHelperNavControls();
+    }
+    function helperBaseUrl() {
+      var tag = document.querySelector('script[data-fc-helper]');
+      var src = tag && tag.src ? tag.src.split('?')[0] : '';
+      if (src) return src.substring(0, src.lastIndexOf('/') + 1);
+      return 'https://atikhasan169.github.io/family-card-bookmarklet/';
+    }
+    function parseUpdateVersions(bookmarkletText, sidepanelText) {
+      var helper = String(bookmarkletText || '').match(/FC_HELPER_VERSION\s*=\s*['"]([^'"]+)['"]/);
+      var panel = String(bookmarkletText || '').match(/FC_PANEL_VERSION\s*=\s*['"]([^'"]+)['"]/);
+      var tag = String(sidepanelText || '').match(/CURRENT_VERSION_TAG\s*=\s*['"]([^'"]+)['"]/);
+      return {
+        helperVersion: helper ? helper[1] : '',
+        panelVersion: panel ? panel[1] : '',
+        panelTag: tag ? tag[1] : ''
+      };
+    }
+    function fetchWithTimeout(url, ms) {
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = setTimeout(function () { if (controller) controller.abort(); }, ms);
+      var opts = { cache: 'reload' };
+      if (controller) opts.signal = controller.signal;
+      return fetch(url, opts).then(function (res) {
+        clearTimeout(timer);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.text();
+      }, function (err) {
+        clearTimeout(timer);
+        if (err && (err.name === 'AbortError' || /abort/i.test(String(err.message || err)))) {
+          throw new Error('timed out after ' + Math.max(1, Math.round(ms / 1000)) + 's');
+        }
+        throw err;
+      });
+    }
+    function loadHelperScript(url, ms) {
+      return new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        var timer = setTimeout(function () { script.remove(); reject(new Error('timed out loading update')); }, ms);
+        script.src = url;
+        script.onload = function () { clearTimeout(timer); resolve(); };
+        script.onerror = function () { clearTimeout(timer); script.remove(); reject(new Error('could not load updated helper')); };
+        (document.head || document.documentElement).appendChild(script);
+      });
+    }
+    async function checkForHelperUpdate() {
+      if (helperUpdateState.busy) return helperUpdateState;
+      var timeoutMs = Number(window.__FC_HELPER_UPDATE_TIMEOUT_MS__) || 10000;
+      setHelperUpdateStatus('Checking for updates…', 'loading', true);
+      try {
+        var base = helperBaseUrl();
+        var stamp = Date.now();
+        var texts = await Promise.all([
+          fetchWithTimeout(base + 'bookmarklet.js?u=' + stamp, timeoutMs),
+          fetchWithTimeout(base + 'sidepanel.js?u=' + stamp, timeoutMs)
+        ]);
+        var remote = parseUpdateVersions(texts[0], texts[1]);
+        if (!remote.helperVersion) throw new Error('version not found in bookmarklet.js');
+        if (remote.helperVersion === HELPER_VERSION) {
+          setHelperUpdateStatus('Up to date (' + HELPER_VERSION + ')', 'ok', false);
+          return helperUpdateState;
+        }
+        setHelperUpdateStatus('Updating to ' + remote.helperVersion + '…', 'loading', true);
+        try { sessionStorage.setItem('fc_helper_update_msg', 'Updated to ' + remote.helperVersion); } catch (e) {}
+        await loadHelperScript(base + 'helper.js?v=' + encodeURIComponent(remote.helperVersion) + '&u=' + stamp, timeoutMs);
+        // The new helper replaces this one in place (v26 behaviour);
+        // reopen it so the user stays in Helper.
+        setTimeout(function () {
+          try {
+            window.dispatchEvent(new CustomEvent('FC_HELPER2_OPEN_REQUEST', { detail: { theme: currentHelperTheme() } }));
+          } catch (e) {}
+        }, 60);
+        setHelperUpdateStatus('Updated to ' + remote.helperVersion, 'ok', false);
+        return helperUpdateState;
+      } catch (err) {
+        try { sessionStorage.removeItem('fc_helper_update_msg'); } catch (e) {}
+        setHelperUpdateStatus('Update failed: ' + errorMessage(err, 'check connection'), 'err', false);
+        return helperUpdateState;
+      }
     }
     function setAiPanel(open) {
       try { window.dispatchEvent(new CustomEvent('FC_HELPER_AI_PANEL', { detail: { open: !!open } })); } catch (e) {}
@@ -2604,7 +2736,9 @@
       desktop: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
       trash: '<path d="M4.5 6.5h15M9.5 6V3.8h5V6M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"/>',
       list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
-      file: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>'
+      file: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>',
+      sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5 5l1.6 1.6M17.4 17.4L19 19M19 5l-1.6 1.6M6.6 17.4L5 19"/>',
+      moon: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/>'
     };
     function fchIcon(name) {
       return '<svg class="fch-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
@@ -2768,6 +2902,7 @@
         '#fc-helper-root .fch-applicant-meta{margin-top:1px;font-size:10.5px;line-height:1.3}' +
         '#fc-helper-root .fch-applicant-place{display:block;margin-top:1px;font-size:10.5px;line-height:1.3;color:#64748b;overflow-wrap:anywhere}' +
         '#fc-helper-root.fch-dark .fch-applicant-place{color:#94a3b8}' +
+        '#fc-helper-root.fch-dark #fc-helper2-panel{color:var(--fch-text)}#fc-helper-root.fch-dark .fch-title,#fc-helper-root.fch-dark .fch-brand h1{color:var(--fch-text)}.fch-nav-icon{color:var(--fch-text);width:32px;height:32px;flex:none}.fch-nav-icon .fch-icon{width:16px;height:16px}.fch-nav-icon.is-checking .fch-icon{animation:fch-spin 1s linear infinite}@keyframes fch-spin{to{transform:rotate(360deg)}}.fch-update-status{flex-basis:100%;font-size:11.5px;font-weight:650;color:var(--fch-sub);text-align:right}.fch-update-status[data-kind="ok"]{color:var(--fch-emerald)}.fch-update-status[data-kind="err"]{color:var(--fch-danger)}@media(max-width:560px){.fch-conn{display:none}.fch-navbar{padding:10px 12px}.fch-nav-right{gap:6px}}' +
         '#fc-helper-root .fch-row-note{display:block;margin-top:1px;font-size:10.5px;line-height:1.3;color:#475569;overflow-wrap:anywhere}' +
         '#fc-helper-root .fch-status-stack{gap:2px}#fc-helper-root .fch-row-date{font-size:10.5px}' +
         '#fc-helper-root .fch-row-actions{display:flex;gap:6px;width:auto}' +
@@ -2940,7 +3075,10 @@
         '<button type="button" class="fch-tab" data-act="ai" role="tab" aria-selected="false">AI</button>' +
         '<button type="button" class="fch-tab active" role="tab" aria-selected="true">Helper</button></div>' +
         '<span class="fch-conn"><span class="fch-dot"></span>' + esc(pageLabel) + '</span>' +
-        '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div></nav>' +
+        '<button type="button" class="fch-icon-btn fch-nav-icon" data-act="helper-update" title="Update" aria-label="Check for updates">' + fchIcon('refresh') + '</button>' +
+        '<button type="button" class="fch-icon-btn fch-nav-icon" data-act="theme-toggle" title="Dark mode" aria-label="Dark mode" aria-pressed="false">' + fchIcon(currentHelperTheme() === 'dark' ? 'sun' : 'moon') + '</button>' +
+        '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div>' +
+        '<div class="fch-update-status" role="status" aria-live="polite" hidden></div></nav>' +
         '<div class="fch-body">' + jsonCheckHtml() +
         '<section class="fch-card fch-list-card"><div class="fch-card-head"><div class="fch-title-group">' +
         '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
@@ -3008,6 +3146,7 @@
         var conn = oldNavbar.querySelector('.fch-conn');
         if (conn && conn.lastChild && conn.lastChild.nodeType === 3) conn.lastChild.textContent = pageLabel;
       }
+      syncHelperNavControls();
       if (helperEnterPending) {
         helperEnterPending = false;
         panel.querySelectorAll('.fch-body > .fch-card').forEach(function (cardEl, idx) {
@@ -3097,6 +3236,8 @@
             if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
             else if (act === 'check-pdf') { var pi = panel.querySelector('[data-pdf-input]'); if (pi) pi.click(); }
             else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfProgress = ''; helperState.referencePayload = null; helperState.referenceKind = null; helperState.jsonPayloads = []; helperState.currentPayload = null; helperState.currentAudit = null; renderHelper(); }
+            else if (act === 'helper-update') await checkForHelperUpdate();
+            else if (act === 'theme-toggle') toggleHelperTheme();
             else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
             else if (act === 'refresh') await refreshList();
@@ -3944,6 +4085,11 @@
       editNote: editNote,
       openAuditDetail: openAuditDetail,
       openHelper: openHelper,
+      toggleHelperTheme: toggleHelperTheme,
+      currentHelperTheme: currentHelperTheme,
+      checkForHelperUpdate: checkForHelperUpdate,
+      parseUpdateVersions: parseUpdateVersions,
+      updateState: helperUpdateState,
       closeHelper: closeHelper,
       apiUrl: apiUrl,
       refreshList: refreshList,
@@ -3964,7 +4110,7 @@
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v29') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v30') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }

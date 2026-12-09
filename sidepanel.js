@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.216-live';
+const CURRENT_VERSION_TAG = 'v4.9.217-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -3583,6 +3583,15 @@ function handleIncomingMessages(e) {
     }
     if (typeof window.__fcHelperReady === 'function') window.__fcHelperReady();
     else scheduleHelperSwitchDroplet();
+    return;
+  }
+  if (e.data.action === 'FC_THEME_SET') {
+    const theme = e.data.theme === 'dark' ? 'dark' : 'light';
+    if (theme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    try { localStorage.setItem('fc_pro_theme', theme); } catch (_) {}
+    const themeBtn = $('themeToggleBtn');
+    if (themeBtn) themeBtn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
     return;
   }
   if (e.data.action === 'FC_HELPER_SWITCH_STATE') {
