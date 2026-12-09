@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.213';
-  const FC_HELPER_VERSION = 'helper-v24';
+  const FC_PANEL_VERSION = '4.9.214';
+  const FC_HELPER_VERSION = 'helper-v25';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -200,6 +200,26 @@
   const STORAGE_AREA_PRESETS = 'fc_pro_area_presets';
   const SESSION_DRAFT_KEY = 'fc_pro_active_session';
   let isOpen = false;
+  const LAST_MODE_KEY = 'fc_pro_last_panel_mode';
+  function getLastMode() {
+    try { return sessionStorage.getItem(LAST_MODE_KEY) === 'helper' ? 'helper' : 'ai'; } catch (e) { return 'ai'; }
+  }
+  function setLastMode(mode) {
+    try { sessionStorage.setItem(LAST_MODE_KEY, mode === 'helper' ? 'helper' : 'ai'); } catch (e) {}
+  }
+  let helperOpenRetry = 0;
+  function openHelperWhenReady(attempt) {
+    window.dispatchEvent(new CustomEvent('FC_HELPER_OPEN_REQUEST', { detail: {} }));
+    sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'helper' });
+    if (attempt >= 20) return;
+    clearTimeout(helperOpenRetry);
+    helperOpenRetry = setTimeout(() => {
+      if (isOpen && getLastMode() === 'helper'
+        && !document.querySelector('#fc-helper-panel.open')) {
+        openHelperWhenReady(attempt + 1);
+      }
+    }, 300);
+  }
 
   // (v4.9.157, seed gated v4.9.161) Panel session persistence:
   // sessionStorage is primary (per Chrome tab — two tabs can work
@@ -563,9 +583,12 @@
       trigger.classList.add('active');
       trigger.setAttribute('aria-expanded', 'true');
       sendToPanel({ action: 'FC_STATUS_REPLY', online: true });
-      sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
       pushSavedCredentials();
+      if (getLastMode() === 'helper') openHelperWhenReady(0);
+      else sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
     } else {
+      clearTimeout(helperOpenRetry);
+      window.dispatchEvent(new CustomEvent('FC_HELPER_CLOSE_REQUEST'));
       closeSheet();
     }
   }
@@ -596,7 +619,8 @@
     if (panelOrigin && panelOrigin !== 'null' && event.origin !== panelOrigin) return;
 
     const data = event.data;
-    if (data.action === 'FC_CLOSE_SHEET') closeSheet();
+    if (data.action === 'FC_CLOSE_SHEET') { setLastMode('ai'); closeSheet(); }
+    if (data.action === 'FC_PANEL_MODE') setLastMode(data.mode);
     if (data.action === 'FC_REQUEST_BHATA_PAGE_INFO') pushBhataPageInfo(true);
     if (data.action === 'FC_PRO_PANEL_WIDE') iframe.classList.toggle('fc-wide', !!data.wide);
     if (data.action === 'FC_CHECK_STATUS' || data.action === 'FC_GET_API_KEY') {
@@ -624,6 +648,7 @@
       window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
     }
     if (data.action === 'FC_HELPER_OPEN') {
+      setLastMode('helper');
       window.dispatchEvent(new CustomEvent('FC_HELPER_OPEN_REQUEST', { detail: { theme: data.theme } }));
     }
     if (data.action === 'FC_HELPER_CHECK_CURRENT') {
@@ -683,15 +708,22 @@
 
   window.addEventListener('FC_HELPER_AI_PANEL', (event) => {
     if (event.detail && event.detail.open) {
+      setLastMode('ai');
       isOpen = true;
       iframe.classList.add('open');
       trigger.classList.add('active');
       trigger.setAttribute('aria-expanded', 'true');
       sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
     } else {
+      setLastMode('helper');
       sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'helper' });
       closeSheet();
     }
+  });
+  window.addEventListener('FC_HELPER_CLOSED', () => {
+    setLastMode('helper');
+    sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'helper' });
+    closeSheet();
   });
 
 
