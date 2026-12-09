@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.214';
-  const FC_HELPER_VERSION = 'helper-v25';
+  const FC_PANEL_VERSION = '4.9.215';
+  const FC_HELPER_VERSION = 'helper-v26';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -37,10 +37,52 @@
     worker: new URL('pdf.worker.min.js?v=' + FC_PANEL_VERSION, baseUrl).href
   };
   try {
-    if (!window.__FC_HELPER_LOADED__ && !document.querySelector('script[data-fc-helper]')) {
+    // Version-aware helper loading (v4.9.215): rerunning an updated
+    // bookmarklet in a page that already has an older helper must
+    // upgrade it in place, not keep the old panel/toolbar/status.
+    // Same version (loaded or still loading) is a no-op. A newer
+    // helper with destroy() is torn down cleanly; a legacy helper
+    // (anonymous listeners/interval, no teardown) is neutralized:
+    // settings migrated, legacy inline forced off so its interval
+    // only removes its own artifacts, legacy DOM removed. The new
+    // helper uses protocol-2 names the old closure never touches,
+    // and its own top guard repeats this if it loads directly.
+    const existingHelper = window.__FC_HELPER__;
+    const loadingTag = document.querySelector('script[data-fc-helper="' + FC_HELPER_VERSION + '"]');
+    if (!(existingHelper && existingHelper.version === FC_HELPER_VERSION) && !loadingTag) {
+      if (existingHelper && typeof existingHelper.destroy === 'function') {
+        try { existingHelper.destroy(); } catch (e) {}
+      } else if (existingHelper || window.__FC_HELPER_LOADED__) {
+        try {
+          let legacySettings = {};
+          try { legacySettings = JSON.parse(localStorage.getItem('fc_pro_helper_settings') || '{}'); } catch (e) {}
+          if (!localStorage.getItem('fc_pro_helper_settings_v2')) {
+            try { localStorage.setItem('fc_pro_helper_settings_v2', JSON.stringify(legacySettings)); } catch (e) {}
+          }
+          legacySettings.inlineRows = false;
+          try { localStorage.setItem('fc_pro_helper_settings', JSON.stringify(legacySettings)); } catch (e) {}
+          window.__FC_HELPER_LEGACY_NEUTRALIZED__ = true;
+        } catch (e) {}
+        try {
+          document.querySelectorAll('#fc-helper-root,#fc-helper-inline-style,'
+            + '[data-fc-helper-inline],[data-fc-helper-cell],[data-fc-helper-head],'
+            + '[data-fc-helper-badge],[data-fc-helper-toolbar]')
+            .forEach(el => { try { el.remove(); } catch (e) {} });
+          document.querySelectorAll('tr.fch-row-ok,tr.fch-row-warn,tr.fch-row-bad,'
+            + 'tr.fch-row-unchecked,tr.fch-row-permanent')
+            .forEach(tr => {
+              tr.classList.remove('fch-row-ok', 'fch-row-warn', 'fch-row-bad',
+                'fch-row-unchecked', 'fch-row-permanent');
+              if (tr.hasAttribute('data-fc-helper-hidden')) {
+                tr.style.display = ''; tr.removeAttribute('data-fc-helper-hidden');
+              }
+            });
+        } catch (e) {}
+      }
+      document.querySelectorAll('script[data-fc-helper]').forEach(el => el.remove());
       const helperScript = document.createElement('script');
       helperScript.src = new URL('helper.js?v=' + FC_HELPER_VERSION, baseUrl).href;
-      helperScript.setAttribute('data-fc-helper', 'true');
+      helperScript.setAttribute('data-fc-helper', FC_HELPER_VERSION);
       try { helperScript.fetchPriority = 'high'; } catch (e) {}
       helperScript.onerror = () => helperScript.remove();
       (document.head || document.documentElement).appendChild(helperScript);
@@ -209,13 +251,13 @@
   }
   let helperOpenRetry = 0;
   function openHelperWhenReady(attempt) {
-    window.dispatchEvent(new CustomEvent('FC_HELPER_OPEN_REQUEST', { detail: {} }));
+    window.dispatchEvent(new CustomEvent('FC_HELPER2_OPEN_REQUEST', { detail: {} }));
     sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'helper' });
     if (attempt >= 20) return;
     clearTimeout(helperOpenRetry);
     helperOpenRetry = setTimeout(() => {
       if (isOpen && getLastMode() === 'helper'
-        && !document.querySelector('#fc-helper-panel.open')) {
+        && !document.querySelector('#fc-helper2-panel.open')) {
         openHelperWhenReady(attempt + 1);
       }
     }, 300);
@@ -588,7 +630,7 @@
       else sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
     } else {
       clearTimeout(helperOpenRetry);
-      window.dispatchEvent(new CustomEvent('FC_HELPER_CLOSE_REQUEST'));
+      window.dispatchEvent(new CustomEvent('FC_HELPER2_CLOSE_REQUEST'));
       closeSheet();
     }
   }
@@ -649,13 +691,13 @@
     }
     if (data.action === 'FC_HELPER_OPEN') {
       setLastMode('helper');
-      window.dispatchEvent(new CustomEvent('FC_HELPER_OPEN_REQUEST', { detail: { theme: data.theme } }));
+      window.dispatchEvent(new CustomEvent('FC_HELPER2_OPEN_REQUEST', { detail: { theme: data.theme } }));
     }
     if (data.action === 'FC_HELPER_CHECK_CURRENT') {
-      window.dispatchEvent(new CustomEvent('FC_HELPER_CHECK_CURRENT_REQUEST', { detail: data.detail || {} }));
+      window.dispatchEvent(new CustomEvent('FC_HELPER2_CHECK_CURRENT_REQUEST', { detail: data.detail || {} }));
     }
     if (data.action === 'FC_HELPER_CLEAR_CURRENT_CHECK') {
-      window.dispatchEvent(new CustomEvent('FC_HELPER_CLEAR_CURRENT_CHECK_REQUEST'));
+      window.dispatchEvent(new CustomEvent('FC_HELPER2_CLEAR_CURRENT_CHECK_REQUEST'));
     }
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
       window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_REQUEST'));
@@ -727,7 +769,7 @@
   });
 
 
-  window.addEventListener('FC_HELPER_CHECK_CURRENT_RESULT', (event) => {
+  window.addEventListener('FC_HELPER2_CHECK_CURRENT_RESULT', (event) => {
     sendToPanel({ action: 'FC_HELPER_CHECK_CURRENT_RESPONSE', detail: event.detail });
   });
 
