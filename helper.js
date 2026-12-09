@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v28';
+    var HELPER_VERSION = 'helper-v29';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 3;
+    var AUDIT_SCHEMA_VERSION = 4;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -328,6 +328,31 @@
       if (/verified|approved/.test(text)) return 'fch-ok fch-status-verified';
       return '';
     }
+    function locationName(v) {
+      if (!v) return '';
+      if (typeof v === 'string') return v.trim();
+      if (typeof v === 'object') return String(v.name_bn || v.name_en || v.name || v.label || '').trim();
+      return '';
+    }
+    function rowVillage(r, containers) {
+      var keys = ['village', 'village_name', 'address_text', 'current_address', 'permanent_address', 'address'];
+      for (var i = 0; i < containers.length; i++) {
+        var v = pick(containers[i], keys);
+        if (v) return String(v);
+      }
+      return '';
+    }
+    function rowWard(r, containers) {
+      var keys = ['ward_no', 'ward', 'ward_name', 'address_ward_name'];
+      for (var i = 0; i < containers.length; i++) {
+        var v = pick(containers[i], keys);
+        if (v) return String(v);
+        var loc = locationName(containers[i].current_location) || locationName(containers[i].permanent_location)
+          || locationName(containers[i].ward_id) || locationName(containers[i].permanent_ward_id);
+        if (loc) return loc;
+      }
+      return '';
+    }
     function normalizeRow(r, kind) {
       r = r || {};
       var id = pick(r, ['preview_id', 'application_id', 'draft_id', 'id']);
@@ -367,8 +392,8 @@
         migrateSource: String(pick(r, ['migrate_source']) || ''),
         date: String(pick(r, ['created_at', 'submitted_at', 'updated_at', 'application_date', 'date']) || ''),
         updated: String(pick(r, ['updated_at', 'modified_at']) || ''),
-        village: String(pick(r, ['village', 'village_name', 'address_text', 'address']) || ''),
-        ward: String(pick(r, ['ward_no', 'ward', 'ward_name']) || ''),
+        village: rowVillage(r, containers),
+        ward: rowWard(r, containers),
         members: pick(r, ['family_member_count', 'member_count', 'members_count', 'household_size']),
         progress: pick(r, ['progress', 'completion_percentage', 'completed_percentage', 'draft_progress'])
       };
@@ -612,6 +637,45 @@
         });
       }
       return map;
+    }
+    // PMT answers store the selected child option id, not the
+    // printed value: Q1 household size 3 is option 444, Q500 rooms
+    // 1 is option 501 (PMT_AND_PROGRAM_FIELDS.md ground truth).
+    // Reading the raw id as a count made every applied family
+    // "mismatch" (444 !== 3) and every score 91.
+    var PMT_COUNT_OPTIONS = {
+      '1': { 442: 1, 443: 2, 444: 3, 445: 4, 446: 5, 521: 6, 522: 7, 523: 8, 524: 9, 525: 10 },
+      '500': { 501: 1, 502: 2, 503: 3, 504: 4, 505: 5, 506: 6, 507: 7, 508: 8, 509: 9, 510: 10,
+        511: 11, 512: 12, 513: 13, 514: 14, 515: 15, 516: 16, 517: 17, 518: 18, 519: 19, 520: 20 }
+    };
+    function fieldIdList(v) {
+      if (v === undefined || v === null || v === '') return [];
+      if (Array.isArray(v)) return v.reduce(function (acc, x) { return acc.concat(fieldIdList(x)); }, []);
+      if (typeof v === 'object') {
+        return fieldIdList(v.id !== undefined ? v.id
+          : (v.value !== undefined ? v.value
+            : (v.selected_option_id !== undefined ? v.selected_option_id
+              : (v.name_bn !== undefined ? v.name_bn : v.name_en))));
+      }
+      var n = Number(String(v).replace(/[\u09E6-\u09EF]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).trim());
+      return Number.isFinite(n) ? [n] : [];
+    }
+    function pmtCountValue(qid, v, maxRaw) {
+      var ids = fieldIdList(v);
+      if (!ids.length) return 0;
+      var map = PMT_COUNT_OPTIONS[qid] || {};
+      if (map[ids[0]] !== undefined) return map[ids[0]];
+      // Some JSON exports store the plain count instead of the
+      // option id; accept only a plausible small count.
+      return ids[0] >= 1 && ids[0] <= (maxRaw || 30) ? ids[0] : 0;
+    }
+    function declaredMemberCount(head, app, fields) {
+      var keys = ['household_size', 'family_member_count', 'member_count', 'members_count'];
+      var raw = pick(head, keys) || pick(app, keys)
+        || pick(app && app.application, keys) || pick(app && app.applicant, keys);
+      var explicit = pmtCountValue('1', raw, 50);
+      if (explicit) return explicit;
+      return pmtCountValue('1', fields['1'], 30);
     }
     function parseDobValue(value) {
       var raw = String(value == null ? '' : value).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).trim();
@@ -1018,7 +1082,7 @@
       if (!normalized.headUnavailable.address && !pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'ঠিকানা/গ্রাম নেই');
       if (!normalized.headUnavailable.ward && !pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'ওয়ার্ড নেই');
       // Postcode is intentionally ignored: official-site postcode errors are not an audit issue.
-      var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
+      var mfs = fieldIdList(val(head, ['mfs_provider_id', 'mfs_id'], ['138']))[0] || '';
       var mfsNumber = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number'])
         || (mfs && Number(mfs) !== 684 ? pick(head, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number']) : ''));
       if (mfs && Number(mfs) !== 684 && !mfsNumber) add('medium', 'MFS বেছে নেওয়া হয়েছে, কিন্তু MFS নম্বর নেই');
@@ -1113,10 +1177,23 @@
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
-      var declaredCount = Number(pick(head, ['household_size', 'family_member_count', 'member_count'])
-        || pick(app, ['household_size', 'family_member_count', 'member_count']) || fields['1'] || 0);
-      if (declaredCount > 0 && members.length && declaredCount !== members.length) {
-        add('medium', 'ঘোষিত পরিবারের সদস্য সংখ্যা ও তালিকার সদস্য সংখ্যা মিলছে না');
+      var declaredCount = declaredMemberCount(head, app, fields);
+      if (declaredCount > 0 && members.length) {
+        // Member lists include the head (relation 260 / same NID).
+        // When no self row is identifiable the head may be listed
+        // separately, so only flag a count matching neither basis.
+        // Q1 tops out at 10, so 10 also covers larger households.
+        var headIdDigits = digits(pick(head, ['nid', 'nid_or_brn', 'brn_id', 'verification_number']));
+        var hasSelf = members.some(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id']) || 0) === 260
+            || (headIdDigits && digits(pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number'])) === headIdDigits);
+        });
+        var listedCounts = hasSelf ? [members.length] : [members.length, members.length + 1];
+        var countMatches = listedCounts.indexOf(declaredCount) >= 0
+          || (declaredCount === 10 && members.length >= 10);
+        if (!countMatches) {
+          add('medium', 'ঘোষিত পরিবারের সদস্য সংখ্যা (' + declaredCount + ') ও তালিকার সদস্য সংখ্যা (' + members.length + ') মিলছে না');
+        }
       }
       var abroadMembers = members.filter(function (m) {
         return Number(pick(m, ['is_abroad', 'abroad', 'is_probashi', 'probashi']) || 0) === 1
@@ -1126,8 +1203,7 @@
         return ['is_abroad', 'abroad', 'is_probashi', 'probashi', 'abroad_country', 'probashi_country']
           .some(function (k) { return Object.prototype.hasOwnProperty.call(m, k); });
       });
-      var remittance = fields['29'];
-      var remittanceIds = Array.isArray(remittance) ? remittance.map(Number) : (remittance == null || remittance === '' ? [] : [Number(remittance)]);
+      var remittanceIds = fieldIdList(fields['29']);
       if (abroadMembers.length && remittanceIds.indexOf(276) >= 0) add('medium', 'প্রবাসী সদস্য আছে, কিন্তু রেমিট্যান্স ‘না’ দেওয়া আছে');
       if (abroadKnown && !abroadMembers.length && remittanceIds.indexOf(275) >= 0) add('low', 'রেমিট্যান্স ‘হ্যাঁ’, কিন্তু প্রবাসী সদস্য পাওয়া যায়নি');
       if (bank && (bank.length < 6 || bank.length > 20)) add('medium', 'ব্যাংক হিসাব নম্বরের দৈর্ঘ্য ঠিক মনে হচ্ছে না');
@@ -1180,7 +1256,7 @@
         });
         if (assetIds.length >= 8 && incomeKnown && totalIncome === 0) add('low', 'অনেক সম্পদ বেছে নেওয়া হয়েছে, কিন্তু পরিবারের মোট আয় ০');
         if (assetIds.indexOf(435) >= 0 && !headMobile && !normalized.headUnavailable.mobile) add('low', 'সম্পদে মোবাইল ফোন আছে, কিন্তু মোবাইল নম্বর নেই');
-        var roomCount = Number(pmtIdList(fields['500'])[0] || pick(head, ['no_of_room', 'rooms']) || 0);
+        var roomCount = pmtCountValue('500', fields['500'], 20) || Number(pick(head, ['no_of_room', 'rooms']) || 0);
         if (roomCount === 1 && members.length >= 8) add('low', 'সদস্য সংখ্যার তুলনায় ঘরের সংখ্যা যাচাই করা দরকার');
         if (['40', '41', '548', '571'].some(function (qid) {
           return Object.prototype.hasOwnProperty.call(fields, qid)
@@ -2335,7 +2411,15 @@
           && (a.listKind === 'applied' || a.listKind === 'migrated'
             || /^applied:/.test(a.key || '') || /^migrated:/.test(a.key || ''))
           && Number(a.score) === 0;
-        if (!staleAppliedZero) helperState.audits[a.key] = a;
+        // Schema <4 read the Q1 option id (e.g. 444) as the member
+        // count, so every such audit carries a false member-count
+        // finding (the uniform Score 91). Show those rows as
+        // unchecked until rechecked under this schema.
+        var staleMemberCount = a.auditVersion !== AUDIT_SCHEMA_VERSION
+          && (a.topFindings || []).some(function (f) {
+            return /ঘোষিত পরিবারের সদস্য সংখ্যা/.test(String(f && f.message || ''));
+          });
+        if (!staleAppliedZero && !staleMemberCount) helperState.audits[a.key] = a;
         else delete helperState.audits[a.key];
       });
       var notes = await storageAll('notes');
@@ -2675,6 +2759,40 @@
         '#fc-helper-root .fch-row-action:disabled{opacity:.45;cursor:not-allowed}' +
         '@media(max-width:760px){#fc-helper-root .fch-table{min-width:560px}#fc-helper-root .fch-col-village,#fc-helper-root .fch-col-note{display:none}#fc-helper-root .fch-body{padding:10px;gap:8px}#fc-helper-root .fch-card{padding:10px}#fc-helper-root .fch-action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
         '@media(max-width:480px){#fc-helper-root .fch-navbar{padding:10px 12px}#fc-helper-root .fch-body{padding:9px}#fc-helper-root .fch-card{padding:10px}#fc-helper-root .fch-field input,#fc-helper-root .fch-field select{height:34px;font-size:12.5px}}' +
+        '/* Compact Applications rows (helper-v29): village/ward and notes merge into the applicant cell, date merges into status, actions are icon-only with real touch size — compactness comes from dropping empty columns, not crushing buttons. */' +
+        '#fc-helper-root .fch-table{min-width:0;font-size:12px;line-height:1.25}' +
+        '#fc-helper-root .fch-table th{padding:5px 6px}' +
+        '#fc-helper-root .fch-table td{padding:5px 6px}' +
+        '#fc-helper-root .fch-col-select{width:26px}#fc-helper-root .fch-col-applicant{min-width:118px}#fc-helper-root .fch-col-status{width:78px}#fc-helper-root .fch-col-score{width:74px}#fc-helper-root .fch-col-actions{width:186px}' +
+        '#fc-helper-root .fch-applicant-name{font-size:12.5px;line-height:1.25}' +
+        '#fc-helper-root .fch-applicant-meta{margin-top:1px;font-size:10.5px;line-height:1.3}' +
+        '#fc-helper-root .fch-applicant-place{display:block;margin-top:1px;font-size:10.5px;line-height:1.3;color:#64748b;overflow-wrap:anywhere}' +
+        '#fc-helper-root.fch-dark .fch-applicant-place{color:#94a3b8}' +
+        '#fc-helper-root .fch-row-note{display:block;margin-top:1px;font-size:10.5px;line-height:1.3;color:#475569;overflow-wrap:anywhere}' +
+        '#fc-helper-root .fch-status-stack{gap:2px}#fc-helper-root .fch-row-date{font-size:10.5px}' +
+        '#fc-helper-root .fch-row-actions{display:flex;gap:6px;width:auto}' +
+        '#fc-helper-root .fch-row-action{box-sizing:border-box;width:40px;height:40px;min-height:40px;padding:0;border-radius:10px;flex:0 0 40px}' +
+        '#fc-helper-root .fch-row-action .fch-icon{width:19px;height:19px;flex-basis:19px}' +
+        '@media(max-width:760px){#fc-helper-root .fch-table{min-width:0}#fc-helper-root .fch-col-actions{width:186px}}' +
+        '#fc-helper-root .fch-score-inline{display:none}' +
+        '/* Mobile loaded-rows visibility (helper-v29): at phone width the JSON card + List Helper controls pushed Applications ~1700px down, so loaded rows were never seen. Applications come first; controls follow. */' +
+        '@media(max-width:760px){' +
+        '#fc-helper-root .fch-body>*{flex:0 0 auto}' +
+        '#fc-helper-root .fch-applications-card{order:1}#fc-helper-root .fch-list-status{order:2}' +
+        '#fc-helper-root .fch-list-card{order:3}#fc-helper-root .fch-json-card{order:4}#fc-helper-root .fch-audit-card{order:5}' +
+        '#fc-helper-root .fch-json-desc{display:none}' +
+        '#fc-helper-root .fch-action-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}' +
+        '#fc-helper-root .fch-action-grid .fch-btn{justify-content:center;padding-inline:4px;font-size:10.5px}' +
+        '#fc-helper-root .fch-col-score{display:none}#fc-helper-root .fch-score-inline{display:inline-flex}' +
+        '#fc-helper-root .fch-table td,#fc-helper-root .fch-table th{padding:5px 4px}' +
+        '#fc-helper-root .fch-col-select{width:22px}#fc-helper-root .fch-col-applicant{min-width:104px}' +
+        '#fc-helper-root .fch-col-status{width:60px}#fc-helper-root .fch-col-actions{width:146px}' +
+        '#fc-helper-root .fch-age-chip{display:none}' +
+        '#fc-helper-root .fch-row-actions{gap:3px}' +
+        '#fc-helper-root .fch-row-action{width:32px;height:38px;min-height:38px;flex-basis:32px}' +
+        '#fc-helper-root .fch-table{table-layout:fixed}' +
+        '#fc-helper-root .fch-col-select{width:7%}#fc-helper-root .fch-col-applicant{width:34%}#fc-helper-root .fch-col-status{width:19%}#fc-helper-root .fch-col-actions{width:40%}' +
+        '}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -2744,10 +2862,10 @@
     function jsonCheckHtml() {
       var audits = helperState.jsonAudits || [], errors = helperState.jsonErrors || [], dups = helperState.jsonDuplicates || [];
       var pdfAudits = helperState.pdfAudits || [], pdfErrors = helperState.pdfErrors || [];
-      return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+      return '<section class="fch-card fch-json-card"><div class="fch-card-head"><div class="fch-title-group">' +
          '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON / PDF</h2></div>' +
          '<span class="fch-badge">' + audits.length + ' JSON · ' + pdfAudits.length + ' PDF checked</span></div>' +
-        '<p style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF.js reads every page, text position and image, runs the full Bangla audit, and compares field-by-field with checked JSON/current family.</p>' +
+        '<p class="fch-json-desc" style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF.js reads every page, text position and image, runs the full Bangla audit, and compares field-by-field with checked JSON/current family.</p>' +
          '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json" title="Check JSON" aria-label="Check JSON">' + fchLabel('file', 'Check JSON') + '</button>' +
         '<button class="fch-btn fch-btn-emerald" data-act="check-pdf" title="Check PDF" aria-label="Check PDF">' + fchLabel('pdf', 'Check PDF') + '</button>' +
         '<input type="file" data-json-input accept=".json,application/json" multiple hidden>' +
@@ -2824,7 +2942,7 @@
         '<span class="fch-conn"><span class="fch-dot"></span>' + esc(pageLabel) + '</span>' +
         '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div></nav>' +
         '<div class="fch-body">' + jsonCheckHtml() +
-        '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+        '<section class="fch-card fch-list-card"><div class="fch-card-head"><div class="fch-title-group">' +
         '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
         '<span class="fch-badge">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
         '<div class="fch-filter-grid">' +
@@ -2844,29 +2962,35 @@
         '<button class="fch-btn fch-btn-xs" data-act="csv">' + fchLabel('download', 'CSV') + '</button><button class="fch-btn fch-btn-xs" data-act="excel">' + fchLabel('download', 'Excel') + '</button><button class="fch-btn fch-btn-xs" data-act="print">' + fchLabel('print', 'Print field list') + '</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="desktop">' + fchLabel('desktop', 'Desktop layout') + '</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle" title="Toggle inline rows" aria-label="Toggle inline rows">' + fchLabel('list', 'Inline rows: ' + (inlineEnabled() ? 'On' : 'Off')) + '</button><button class="fch-btn fch-btn-xs" data-act="clear">' + fchLabel('trash', 'Clear Helper Data') + '</button>' +
         '</div></section>' +
-        '<div class="fch-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
+        '<div class="fch-status fch-list-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
         (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
         '<details class="fch-card fch-applications-card"' + ((page.kind === 'list' && document.querySelector('[data-fch2-toolbar]')) ? '' : ' open') + '><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
         '<span class="fch-badge">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
-        '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-id">ID</th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-date">Date</th><th class="fch-col-village">Village/ward</th><th class="fch-col-score">Audit</th><th class="fch-col-note">Note/tags</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
+        '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-score">Audit</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         rows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
           var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
           var statusBadge = statusBadgeClass(r.status);
+          var place = [r.village, r.ward].filter(Boolean).join(' · ');
+          var noteText = [(n.mark || ''), (n.tags || []).join(','), (n.note || '')].filter(Boolean).join(' ');
           return '<tr><td class="fch-col-select"><input type="checkbox" aria-label="Select application" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
-            '<td class="fch-col-id fch-row-id">' + esc(r.id) + '</td><td class="fch-col-applicant"><span class="fch-applicant-name">' + esc(r.name) + '</span><span class="fch-applicant-meta">' + esc(r.mobile + ' ' + r.nid) + '</span></td>' +
-            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' + ageChip(r) + (r.progress !== '' ? '<span class="fch-badge">' + esc(r.progress) + '%</span>' : '') + '</span></td>' +
-            '<td class="fch-col-date fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</td><td class="fch-col-village">' + esc(r.village + ' ' + r.ward) + '</td><td class="fch-col-score">' + badge + '</td>' +
-            '<td class="fch-col-note fch-note-cell">' + esc((n.mark || '') + ' ' + (n.tags || []).join(',') + ' ' + (n.note || '')) + '</td>' +
+            '<td class="fch-col-applicant"><span class="fch-applicant-name">' + esc(r.name) + '</span><span class="fch-applicant-meta">' + esc(r.mobile + ' ' + r.nid) + '</span>' +
+            (place ? '<span class="fch-applicant-place">' + esc(place) + '</span>' : '') +
+            (noteText ? '<span class="fch-row-note">' + esc(noteText) + '</span>' : '') + '</td>' +
+            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' +
+            '<span class="fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</span><span class="fch-age-chip">' + ageChip(r) + '</span>' +
+            (r.progress !== '' && r.progress != null ? '<span class="fch-badge">' + esc(r.progress) + '%</span>' : '') +
+            '<span class="fch-score-inline">' + badge + '</span></span></td>' +
+            '<td class="fch-col-score">' + badge + '</td>' +
             '<td class="fch-col-actions"><div class="fch-row-actions" role="group" aria-label="Application actions">' +
-            '<button type="button" class="fch-btn fch-row-action is-primary" data-check="' + esc(r.key) + '" title="Check application" aria-label="Check application">' + fchLabel('check', 'Check') + '</button>' +
-            '<button type="button" class="fch-btn fch-row-action" data-note="' + esc(r.key) + '" title="Edit note and tags" aria-label="Edit note and tags">' + fchLabel('note', 'Note') + '</button>' +
-            '<button type="button" class="fch-btn fch-row-action" data-profile="' + esc(r.key) + '" aria-label="Open profile"' + ((profilePath(r) || r.kind === 'migration-drafts') ? ' title="Open profile"' : ' disabled title="Profile not available for this list type"') + '>' + fchLabel('profile', 'Profile') + '</button>' +
-            '<button type="button" class="fch-btn fch-row-action" data-pdf="' + esc(r.key) + '" aria-label="Open official PDF"' + (pdfEndpoint(r) ? ' title="Open official PDF"' : ' disabled title="Official PDF not available for this list type"') + '>' + fchLabel('pdf', 'PDF') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action is-primary" data-check="' + esc(r.key) + '" title="Check" aria-label="Check application">' + fchIcon('check') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action" data-note="' + esc(r.key) + '" title="Note" aria-label="Edit note and tags">' + fchIcon('note') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action" data-profile="' + esc(r.key) + '" aria-label="Open profile"' + ((profilePath(r) || r.kind === 'migration-drafts') ? ' title="Profile"' : ' disabled title="Profile not available for this list type"') + '>' + fchIcon('profile') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action" data-pdf="' + esc(r.key) + '" aria-label="Open official PDF"' + (pdfEndpoint(r) ? ' title="PDF"' : ' disabled title="Official PDF not available for this list type"') + '>' + fchIcon('pdf') + '</button>' +
             '</div></td></tr>';
         }).join('') + '</tbody></table></div></details>' +
-        (audit ? '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
+        (audit ? '<section class="fch-card fch-audit-card"><div class="fch-card-head"><div class="fch-title-group">' +
           '<span class="fch-step">3</span><h2 class="fch-title">Audit ' + esc(audit.key) + '</h2></div>' +
           '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
           '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p>' +
@@ -3840,7 +3964,7 @@
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v28') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v29') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }
