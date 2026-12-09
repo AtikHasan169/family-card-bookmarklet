@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v27';
+    var HELPER_VERSION = 'helper-v28';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -230,12 +230,29 @@
       running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: '',
       siteCheck: 'all', sitePermanent: 'all', siteDate: 'all', siteReason: 'all',
-      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false
+      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: ''
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
     var dbPromise = null;
 
     function listEndpoint(kind) { return LIST_ENDPOINTS[kind] || ''; }
+    var LIST_KIND_LABELS = {
+      'applied': 'Submitted (জমাকৃত)', 'drafts': 'Drafts (খসড়া)',
+      'migration-drafts': 'Halnagad drafts', 'migrated': 'Migrated (স্থানান্তরিত)',
+      'not-listed': 'Not listed (বাদ পড়া)'
+    };
+    // List data must load from ANY bhata page (Atik 2026-12-09):
+    // on a list page that list wins; elsewhere the last chosen list
+    // (default submitted/applied, his 375 list) is fetched directly
+    // through the same site API/session the list page uses.
+    function effectiveListKind() {
+      var page = currentPage();
+      if (page.kind === 'list' && LIST_ENDPOINTS[page.listKind]) return page.listKind;
+      if (LIST_ENDPOINTS[helperState.listKind]) return helperState.listKind;
+      var saved = settings().listKind;
+      if (LIST_ENDPOINTS[saved]) return saved;
+      return 'applied';
+    }
     // The site $axios baseURL is https://familycard-api.bhata.gov.bd/api/v1
     // on the real site and /api/v1 on the dummy. If a VM carries a
     // relative api/v1 base on fc.bhata, a relative endpoint resolves
@@ -288,9 +305,9 @@
     function normalizeListResponse(payload, kind) {
       var root = payload && payload.data !== undefined ? payload.data : payload;
       var rows = [], total = 0;
-      if (Array.isArray(root)) { rows = root; total = Number(payload && payload.meta && payload.meta.total || root.length); }
+      if (Array.isArray(root)) { rows = root; total = Number(payload && (payload.total || payload.meta && payload.meta.total) || root.length); }
       else if (root && Array.isArray(root.data)) { rows = root.data; total = Number(root.total || root.meta && root.meta.total || rows.length); }
-      else if (payload && Array.isArray(payload.data)) { rows = payload.data; total = Number(payload.meta && payload.meta.total || rows.length); }
+      else if (payload && Array.isArray(payload.data)) { rows = payload.data; total = Number(payload.total || payload.meta && payload.meta.total || rows.length); }
       return { rows: rows.map(function (r) { return normalizeRow(r, kind); }), total: total || rows.length };
     }
     // Status text from a string or a nested status object
@@ -450,8 +467,14 @@
       return [10, 20, 50, 100].indexOf(n) >= 0 ? n : 20;
     }
 
+    var cachedAxiosVm = null;
     function findAxiosVm() {
-      var form = findFormVm(); if (form) return form;
+      // Cached: the uncached scan walks every DOM node, and it ran
+      // once per application detail fetch during bulk check.
+      if (cachedAxiosVm && cachedAxiosVm.$axios && typeof cachedAxiosVm.$axios.get === 'function'
+        && (!cachedAxiosVm.$el || cachedAxiosVm.$el.isConnected !== false)) return cachedAxiosVm;
+      cachedAxiosVm = null;
+      var form = findFormVm(); if (form) { cachedAxiosVm = form; return form; }
       var seen = [];
       function check(vm, depth) {
         if (!vm || depth > 4 || seen.indexOf(vm) >= 0) return null;
@@ -466,7 +489,7 @@
         for (var i = 0; i < nodes.length; i++) {
           if (nodes[i].closest && nodes[i].closest('#fc-floating-root,#fc-helper-root')) continue;
           var found = check(nodes[i].__vue__, 0);
-          if (found) return found;
+          if (found) { cachedAxiosVm = found; return found; }
         }
       } catch (e) {}
       return null;
@@ -490,25 +513,33 @@
     async function fetchListPage(kind, page, perPage, extra) {
       var vm = findAxiosVm();
       if (!vm) throw new Error('Site login/session not found on this page.');
-      var params = Object.assign({}, currentListParams(vm), extra || {}, { page: page || 1, per_page: perPage || rowsPerPage() });
+      var pageNow = currentPage();
+      var inherited = (pageNow.kind === 'list' && pageNow.listKind === kind) ? currentListParams(vm) : {};
+      var params = Object.assign({}, inherited, extra || {}, { page: page || 1, per_page: perPage || rowsPerPage() });
       var endpoint = listEndpoint(kind);
-      if (!endpoint) throw new Error('Open a Family Card list page first (drafts, applied, migrated, migration drafts or not-listed).');
+      if (!endpoint) throw new Error('Unknown list type: ' + kind);
       var res = await vm.$axios.get(apiUrl(vm, endpoint), { params: params, timeout: 60000 });
       return normalizeListResponse(res && res.data, kind);
     }
     async function fetchWholeList(kind, maxPages) {
       var cap = Math.min(Number(maxPages || 100), 100);
       var first = await fetchListPage(kind, 1, 50);
-      var rows = first.rows.slice();
-      var pages = Math.min(cap, Math.ceil((first.total || rows.length) / 50) || 1);
-      for (var page = 2; page <= pages; page++) {
-        if (helperState.stop) break;
-        helperState.progress = 'Loading list page ' + page + '/' + pages;
-        renderHelper();
-        var next = await fetchListPage(kind, page, 50);
-        rows = rows.concat(next.rows);
-        if (!next.rows.length) break;
+      var pages = Math.min(cap, Math.ceil((first.total || first.rows.length) / 50) || 1);
+      var byPage = [first.rows], nextPage = 2, loadedPages = 1;
+      async function pageWorker() {
+        while (!helperState.stop && nextPage <= pages) {
+          var page = nextPage++;
+          var next = await fetchListPage(kind, page, 50);
+          byPage[page - 1] = next.rows;
+          loadedPages++;
+          helperState.progress = 'Loading list page ' + loadedPages + '/' + pages;
+          updateProgressText();
+        }
       }
+      // Bounded parallel page loads instead of one page at a time.
+      await Promise.all([pageWorker(), pageWorker(), pageWorker(), pageWorker()]);
+      var rows = [];
+      byPage.forEach(function (r) { if (r) rows = rows.concat(r); });
       return { rows: rows, total: first.total, capped: pages >= cap && first.total > rows.length };
     }
 
@@ -2206,7 +2237,29 @@
       if (helperState.lastAudit && helperState.lastAudit.key === 'panel:current') helperState.lastAudit = null;
       renderHelper();
     });
+    function updateProgressText() {
+      try {
+        var el = document.querySelector('#fc-helper2-panel .fch-status');
+        if (el) el.textContent = helperState.progress;
+        var site = document.querySelector('[data-site-progress]');
+        if (site) site.textContent = helperState.running ? helperState.progress : '';
+      } catch (e) {}
+    }
+    var detailCache = {}, detailInflight = {};
     async function fetchApplication(row) {
+      var cacheKey = row.key;
+      var cached = detailCache[cacheKey];
+      if (cached && Date.now() - cached.at < 60000) return cached.payload;
+      if (detailInflight[cacheKey]) return detailInflight[cacheKey];
+      var promise = fetchApplicationFresh(row).then(function (payload) {
+        detailCache[cacheKey] = { at: Date.now(), payload: payload };
+        delete detailInflight[cacheKey];
+        return payload;
+      }, function (e) { delete detailInflight[cacheKey]; throw e; });
+      detailInflight[cacheKey] = promise;
+      return promise;
+    }
+    async function fetchApplicationFresh(row) {
       var vm = findAxiosVm();
       if (!vm) throw new Error('Site login/session not found.');
       var id = encodeURIComponent(row.id);
@@ -2237,25 +2290,32 @@
         counts: audit.counts, topFindings: audit.findings.slice(0, 8), summary: audit.summary,
         hashes: audit.hashes, checkedAt: audit.checkedAt
       };
-      await storagePut('auditIndex', stored);
       helperState.audits[row.key] = stored;
+      pendingAuditWrites.push(storagePut('auditIndex', stored).catch(function () {}));
       helperState.lastAudit = audit;
       return audit;
     }
+    var pendingAuditWrites = [];
     async function batchCheck(rows, label) {
       if (helperState.running) return { done: 0, failed: 0, message: 'Check already running' };
       rows = (rows || []).filter(function (r) { return r && r.id && !(helperState.notes[r.key] && helperState.notes[r.key].locked); }).slice(0, 500);
       helperState.running = true; helperState.stop = false;
-      var done = 0, failed = 0, index = 0;
+      var done = 0, failed = 0, index = 0, lastRender = 0;
       async function worker() {
         while (!helperState.stop && index < rows.length) {
           var row = rows[index++];
           helperState.progress = (label || 'Checking') + ' ' + (done + failed + 1) + '/' + rows.length + ' — ' + row.key;
-          renderHelper();
+          // Cheap status-line update per item; the full panel
+          // (100-row table) re-renders at most twice a second.
+          updateProgressText();
+          if (Date.now() - lastRender > 500) { lastRender = Date.now(); renderHelper(); }
           try { await checkRow(row); done++; } catch (e) { failed++; }
         }
       }
-      try { await Promise.all([worker(), worker(), worker()]); }
+      try {
+        await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+        await Promise.all(pendingAuditWrites.splice(0));
+      }
       finally {
         helperState.running = false;
         helperState.progress = 'Check finished: ' + done + ' done, ' + failed + ' failed' + (helperState.stop ? ' (stopped)' : '');
@@ -2348,6 +2408,8 @@
       return rows;
     }
     async function wholeListSearch(kind) {
+      kind = LIST_ENDPOINTS[kind] ? kind : effectiveListKind();
+      helperState.listKind = kind; saveSettings({ listKind: kind });
       await loadStored();
       var whole = await fetchWholeList(kind, 100);
       helperState.rows = whole.rows; helperState.total = whole.total;
@@ -2413,7 +2475,9 @@
       helperEnterPending = true;
       setAiPanel(false);
       await loadStored();
-      if (currentPage().kind === 'list' && !helperState.rows.length) await refreshList();
+      var kind = effectiveListKind();
+      if (!helperState.rows.length || helperState.listKind !== kind
+        || (helperState.rows[0] && helperState.rows[0].kind !== kind)) await refreshList();
       renderHelper();
     }
     function closeHelper(backToAi) {
@@ -2643,11 +2707,11 @@
       if (settings().desktopLayout) setDesktopLayout(true);
     }
     async function refreshList() {
-      var page = currentPage();
-      if (page.kind !== 'list') { helperState.progress = 'Open a list page for list helper.'; renderHelper(); return; }
+      var kind = effectiveListKind();
+      helperState.listKind = kind; saveSettings({ listKind: kind });
       try {
-        helperState.progress = 'Loading list…'; renderHelper();
-        var result = await fetchListPage(page.listKind, helperState.page, rowsPerPage());
+        helperState.progress = 'Loading ' + (LIST_KIND_LABELS[kind] || kind) + ' list…'; renderHelper();
+        var result = await fetchListPage(kind, helperState.page, rowsPerPage());
         helperState.rows = result.rows; helperState.total = result.total;
         helperState.progress = 'Loaded ' + result.rows.length + ' of ' + result.total;
       } catch (e) { helperState.progress = 'List load failed: ' + errorMessage(e, 'unknown error'); }
@@ -2764,6 +2828,7 @@
         '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
         '<span class="fch-badge">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
         '<div class="fch-filter-grid">' +
+        '<label class="fch-field"><span>List</span><select data-f="listKind" aria-label="List type">' + Object.keys(LIST_KIND_LABELS).map(function (k) { return '<option value="' + k + '"' + (effectiveListKind() === k ? ' selected' : '') + '>' + LIST_KIND_LABELS[k] + '</option>'; }).join('') + '</select></label>' +
         '<label class="fch-field fch-field-wide"><span>Search</span><input data-f="query" type="search" autocomplete="off" placeholder="Name, member, ID or mobile" value="' + esc(helperState.query) + '"></label>' +
         '<label class="fch-field"><span>Status</span><select data-f="status" aria-label="Status">' + [['all','All statuses'],['unverified','Unverified'],['verified','Verified'],['rejected','Rejected'],['checked','Checked'],['unchecked','Unchecked'],['permanent','Permanent']].map(function (st) { return '<option ' + (helperState.status === st[0] ? 'selected' : '') + ' value="' + st[0] + '">' + st[1] + '</option>'; }).join('') + '</select></label>' +
         '<label class="fch-field"><span>Tag</span><input data-f="tag" autocomplete="off" placeholder="e.g. urgent" value="' + esc(helperState.tag) + '"></label>' +
@@ -2781,9 +2846,9 @@
         '</div></section>' +
         '<div class="fch-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
         (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
-        '<details class="fch-card fch-applications-card"><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
+        '<details class="fch-card fch-applications-card"' + ((page.kind === 'list' && document.querySelector('[data-fch2-toolbar]')) ? '' : ' open') + '><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
-        '<span class="fch-badge">' + selectedRows().length + ' selected · website toolbar is the main list view</span></summary>' +
+        '<span class="fch-badge">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
         '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-id">ID</th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-date">Date</th><th class="fch-col-village">Village/ward</th><th class="fch-col-score">Audit</th><th class="fch-col-note">Note/tags</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         rows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
@@ -2830,6 +2895,10 @@
         el.addEventListener('change', async function () {
           var f = el.getAttribute('data-f');
           if (f === 'rowsPerPage') { saveSettings({ rowsPerPage: Number(el.value) }); await refreshList(); return; }
+          if (f === 'listKind') {
+            helperState.listKind = el.value; helperState.page = 1; helperState.selected = {};
+            saveSettings({ listKind: el.value }); await refreshList(); return;
+          }
           helperState[f] = el.value; renderHelper();
         });
         if (el.tagName === 'INPUT' && el.type !== 'date') el.addEventListener('input', function () { helperState[el.getAttribute('data-f')] = el.value; });
@@ -2899,7 +2968,7 @@
         if (el.dataset.fchBound) return;
         el.dataset.fchBound = '1';
         el.addEventListener('click', async function () {
-          var act = el.getAttribute('data-act'), kind = currentPage().listKind;
+          var act = el.getAttribute('data-act'), kind = effectiveListKind();
           try {
             if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
             else if (act === 'check-pdf') { var pi = panel.querySelector('[data-pdf-input]'); if (pi) pi.click(); }
@@ -2913,7 +2982,7 @@
             else if (act === 'unchecked-all' || act === 'recheck-all') {
               await loadStored();
               var whole = await fetchWholeList(kind, 100);
-              helperState.rows = whole.rows; helperState.total = whole.total;
+              helperState.rows = whole.rows; helperState.total = whole.total; helperState.listKind = kind;
               var todo = whole.rows.filter(function (r) { return act === 'recheck-all' || !helperState.audits[r.key]; });
               if (confirm((act === 'recheck-all' ? 'Recheck all ' : 'Check unchecked ') + todo.length + ' applications?')) await batchCheck(todo, act);
             }
@@ -3109,14 +3178,30 @@
       }
       var vm = findAxiosVm();
       if (!vm || !vm.$axios) throw new Error('Site session not found');
-      var res = await vm.$axios.get(apiUrl(vm, endpoint.path), {
-        params: endpoint.params, responseType: 'blob', timeout: 120000
-      });
-      var blob = res && res.data instanceof Blob ? res.data : new Blob([res && res.data], { type: 'application/pdf' });
-      var url = URL.createObjectURL(blob);
-      window.open(url, '_blank');
-      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
-      return true;
+      // Open the tab inside the click, before the blob download:
+      // waiting for the whole PDF first felt slow and could lose
+      // the user gesture (popup blocked / nothing happens).
+      var tab = null;
+      try { tab = window.open('', '_blank'); } catch (e) {}
+      if (tab) {
+        try { tab.document.write('<title>PDF</title><p style="font-family:sans-serif">PDF loading…</p>'); } catch (e) {}
+      }
+      helperState.progress = 'PDF loading…'; updateProgressText();
+      try {
+        var res = await vm.$axios.get(apiUrl(vm, endpoint.path), {
+          params: endpoint.params, responseType: 'blob', timeout: 120000
+        });
+        var blob = res && res.data instanceof Blob ? res.data : new Blob([res && res.data], { type: 'application/pdf' });
+        var url = URL.createObjectURL(blob);
+        if (tab && !tab.closed) tab.location.href = url;
+        else window.open(url, '_blank');
+        setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
+        helperState.progress = 'PDF opened.'; updateProgressText();
+        return true;
+      } catch (e) {
+        if (tab && !tab.closed) { try { tab.close(); } catch (err) {} }
+        throw e;
+      }
     }
     async function editNote(key) {
       var old = helperState.notes[key] || { key: key, note: '', tags: [], mark: '' };
@@ -3738,6 +3823,7 @@
       closeHelper: closeHelper,
       apiUrl: apiUrl,
       refreshList: refreshList,
+      effectiveListKind: effectiveListKind,
       state: helperState
     };
 
@@ -3754,7 +3840,7 @@
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v27') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v28') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }
