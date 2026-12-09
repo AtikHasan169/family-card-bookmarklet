@@ -26,7 +26,7 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v95';
+  const FC_INJECT_VERSION = 'v96';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3226,33 +3226,51 @@
   // deliberate user choice, so it overwrites the row (like a provided
   // benefit), it does not wait for the row to be empty. The panel
   // already caps the total at the site's cash_usage_cap (2500).
-  function syncCashUsage(vmHead, allVms, payload) {
-    if (!payload || !Array.isArray(payload.cash_usages) || !payload.cash_usages.length) return { filled: 0, total: 0 };
+  // Effective cash total (v96): website rows merged with the panel
+  // amounts that overwrite them. Users who filled cash usage
+  // directly on the website keep their total when the panel sends
+  // nothing; a panel amount replaces only its own category.
+  // cashVerified is false when the site rows cannot be read, so
+  // the panel must not claim the total is definitely wrong.
+  function effectiveCashUsage(vmHead, allVms, payload) {
     const wants = new Map();
-    for (const u of payload.cash_usages) {
-      const lid = Number(u.lookup_id || u.id || 0);
-      const amt = Number(u.amount || 0);
+    for (const u of (payload && Array.isArray(payload.cash_usages) ? payload.cash_usages : [])) {
+      const lid = Number(u && (u.lookup_id || u.id) || 0);
+      const amt = Number(u && u.amount || 0);
       if (lid && amt > 0) wants.set(lid, { amount: amt, other_detail: (u.other_detail || '').toString().trim() || null });
     }
-    if (!wants.size) return { filled: 0, total: 0 };
     const owner = (allVms || []).find((v) => v && Array.isArray(v.cashUsageRows)) || vmHead;
-    if (!owner) return { filled: 0, total: 0 };
+    if (!owner) return { wants, owner: null, rows: [], effectiveTotal: null, cashVerified: false };
     if ((!Array.isArray(owner.cashUsageRows) || !owner.cashUsageRows.length) && typeof owner.ensureCashUsageRows === 'function') {
       try { owner.ensureCashUsageRows(); } catch (_) {}
     }
     const rows = Array.isArray(owner.cashUsageRows) ? owner.cashUsageRows : [];
-    let filled = 0;
-    let total = 0;
+    if (!rows.length) return { wants, owner, rows, effectiveTotal: null, cashVerified: false };
+    let effectiveTotal = 0;
     for (const row of rows) {
       const lid = Number(row.lookup_id || 0);
       const w = wants.get(lid);
+      effectiveTotal += w ? w.amount : (Number(row.amount || 0) > 0 ? Number(row.amount) : 0);
+    }
+    return { wants, owner, rows, effectiveTotal, cashVerified: true };
+  }
+  function syncCashUsage(vmHead, allVms, payload) {
+    const eff = effectiveCashUsage(vmHead, allVms, payload);
+    if (!eff.wants.size || !eff.owner) {
+      return { filled: 0, total: 0, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
+    }
+    let filled = 0;
+    let total = 0;
+    for (const row of eff.rows) {
+      const lid = Number(row.lookup_id || 0);
+      const w = eff.wants.get(lid);
       if (!w) continue;
-      if (Number(row.amount || 0) !== w.amount) setReactive(owner, row, 'amount', w.amount);
-      if (w.other_detail !== null && String(row.other_detail || '') !== w.other_detail) setReactive(owner, row, 'other_detail', w.other_detail);
+      if (Number(row.amount || 0) !== w.amount) setReactive(eff.owner, row, 'amount', w.amount);
+      if (w.other_detail !== null && String(row.other_detail || '') !== w.other_detail) setReactive(eff.owner, row, 'other_detail', w.other_detail);
       filled++;
       total += w.amount;
     }
-    return { filled, total };
+    return { filled, total, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
   }
 
   // Read the cash usage rows back for Pull Draft, so the panel can
@@ -5964,6 +5982,12 @@
             : ` Other programme: ${benefits.halnagad.program} (applied only, not receiving) — SSNP stays No.`)
         : '';
       const reorderNote = rowsReordered ? ' Head changed — member rows reordered to match.' : '';
+      if (cashUsage.effectiveTotal === undefined) {
+        try {
+          const eff = effectiveCashUsage(vmHead, allVms, payload);
+          cashUsage = { ...cashUsage, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
+        } catch (_) { cashUsage = { ...cashUsage, effectiveTotal: null, cashVerified: false }; }
+      }
       const cashNote = cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '';
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards

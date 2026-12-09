@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.212-live';
+const CURRENT_VERSION_TAG = 'v4.9.213-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -3730,7 +3730,17 @@ function handleIncomingMessages(e) {
     const photoBad = !!(e.data.detail && e.data.detail.photos
       && ((Array.isArray(e.data.detail.photos.failed) && e.data.detail.photos.failed.length)
         || e.data.detail.photos.deferred));
-    setStatus(e.data.detail.message, (e.data.detail.success && !photoBad) ? 'ok' : 'err');
+    // (v4.9.213) Cash-usage 2500 warning stays in the final status:
+    // the injector reports the effective total (website rows merged
+    // with panel overwrites), so a website-filled 2500 never
+    // false-warns and a wrong effective total is not overwritten
+    // by the success message. Unverified totals use soft wording.
+    let statusMessage = e.data.detail.message;
+    const cashWarning = (e.data.detail.success && typeof cashAutofillWarning === 'function')
+      ? cashAutofillWarning(e.data.detail.cashUsage, state.lastExtracted) : '';
+    const cashBad = !!cashWarning;
+    if (cashWarning) statusMessage += ' ' + cashWarning;
+    setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err');
     // (v4.9.136) One autofill work event per fill run that actually
     // ran: only the injector's final 'Auto-filled ...' success —
     // never 'Filling...', 'already running' or the 'Already filled'
@@ -13689,6 +13699,25 @@ function removeMember(memberIdx) {
 // type-46 category; the total must not pass the cap (2500, or the
 // cap the site sent on Pull). Amounts live in data.cash_usages
 // (sent to the injector, which writes the form's cashUsageRows).
+function cashUsageTotal(data) {
+  const usages = data && Array.isArray(data.cash_usages) ? data.cash_usages : [];
+  return usages.reduce((s, u) => s + (Number(u && u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
+}
+function cashAutofillWarning(cashInfo, data) {
+  if (!cashInfo) return '';
+  if (cashInfo.cashVerified && Number(cashInfo.effectiveTotal) !== CASH_USAGE_CAP) {
+    return `⚠ নগদ অর্থ ব্যবহারের মোট ${Number(cashInfo.effectiveTotal) || 0} টাকা — ঠিক ${CASH_USAGE_CAP} টাকা হতে হবে।`;
+  }
+  if (!cashInfo.cashVerified && cashUsageTotal(data) !== CASH_USAGE_CAP) {
+    return `⚠ নগদ অর্থ ব্যবহারের মোট যাচাই করা যায়নি — ঠিক ${CASH_USAGE_CAP} টাকা আছে কিনা দেখে নিন।`;
+  }
+  return '';
+}
+function cashUsageWarningText(total) {
+  if (total === CASH_USAGE_CAP) return '';
+  if (total > 0) return `⚠ নগদ অর্থ ব্যবহারের মোট ${total} টাকা — ঠিক ${CASH_USAGE_CAP} টাকা হতে হবে।`;
+  return `⚠ প্যানেলে নগদ অর্থ ব্যবহার দেওয়া হয়নি — ওয়েবসাইটে দেওয়া না থাকলে ঠিক ${CASH_USAGE_CAP} টাকা দিতে হবে।`;
+}
 function buildCashUsageCard(data) {
   const card = document.createElement('div');
   card.className = 'record-card';
@@ -13706,12 +13735,23 @@ function buildCashUsageCard(data) {
   const body = document.createElement('div');
   body.className = 'record-rows';
   const inputs = new Map();
+  // Live 2500 warning (v4.9.213): visible without pressing Check,
+  // updated on every amount change and on card build (extraction /
+  // pull / import / restore all rebuild the card). Warning only —
+  // it never blocks Auto-Fill and never changes an amount.
+  const warnEl = document.createElement('div');
+  warnEl.className = 'cash-total-warning';
+  warnEl.setAttribute('role', 'alert');
+  warnEl.style.cssText = 'margin:8px 12px 0;padding:8px 10px;border:1px solid #f59e0b;border-radius:8px;background:rgba(245,158,11,.14);color:var(--text-main);font-size:12.5px;font-weight:700;line-height:1.45;';
+  card.appendChild(warnEl);
 
   const refreshTotal = () => {
-    const usages = Array.isArray(data.cash_usages) ? data.cash_usages : [];
-    const total = usages.reduce((s, u) => s + (Number(u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
+    const total = cashUsageTotal(data);
     tagSpan.textContent = `মোট ${total} / ${cap} টাকা`;
-    tagSpan.style.color = total > cap ? 'var(--danger)' : '';
+    tagSpan.style.color = total !== cap ? 'var(--danger)' : '';
+    const warning = cashUsageWarningText(total);
+    warnEl.textContent = warning;
+    warnEl.style.display = warning ? '' : 'none';
     return total;
   };
 

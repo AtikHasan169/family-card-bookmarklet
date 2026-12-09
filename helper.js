@@ -10,7 +10,7 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v23';
+    var HELPER_VERSION = 'helper-v24';
     var AUDIT_SCHEMA_VERSION = 2;
     var lastPageJson = '';
 
@@ -239,14 +239,42 @@
       else if (payload && Array.isArray(payload.data)) { rows = payload.data; total = Number(payload.meta && payload.meta.total || rows.length); }
       return { rows: rows.map(function (r) { return normalizeRow(r, kind); }), total: total || rows.length };
     }
+    // Status text from a string or a nested status object
+    // ({name}/{label}/{value_en}...). Numeric status IDs are never
+    // guessed into a label.
+    function statusText(value) {
+      if (typeof value === 'string') return value.trim();
+      if (value && typeof value === 'object') {
+        return statusText(pick(value, ['name', 'label', 'value_en', 'value_bn', 'value', 'title', 'status_name', 'status']));
+      }
+      return '';
+    }
+    function statusBadgeClass(status) {
+      var text = String(status || '').toLowerCase();
+      if (/reject/.test(text)) return 'fch-bad';
+      if (/unverified|pending|incomplete|draft|processing|submitted|waiting/.test(text)) return 'fch-warn';
+      if (/verified|approved/.test(text)) return 'fch-ok fch-status-verified';
+      return '';
+    }
     function normalizeRow(r, kind) {
       r = r || {};
       var id = pick(r, ['preview_id', 'application_id', 'draft_id', 'id']);
       var name = pick(r, ['applicant_name_bn', 'applicant_name', 'name_bn', 'name_en', 'name', 'head_name_bn', 'head_name']);
-      var verified = pick(r, ['verified', 'is_verified', 'verification_status']);
-      var status = pick(r, ['status', 'status_name', 'application_status']);
-      if (verified === 1 || verified === '1' || verified === true) status = status || 'verified';
-      else if (verified === 0 || verified === '0' || verified === false) status = status || 'unverified';
+      var containers = [r, r.application, r.head, r.applicant].filter(function (c) { return c && typeof c === 'object'; });
+      var verified = '';
+      var status = '';
+      containers.forEach(function (c) {
+        if (verified === '') verified = pick(c, ['verified', 'is_verified', 'is_approved', 'approved']);
+        if (!status) {
+          status = statusText(pick(c, ['status', 'status_name', 'application_status', 'application_status_name',
+            'verification_status', 'approval_status', 'review_status', 'state', 'state_name']));
+        }
+      });
+      var verifiedText = statusText(verified).toLowerCase();
+      if (verified === 1 || verified === '1' || verified === true
+        || verifiedText === 'yes' || verifiedText === 'verified' || verifiedText === 'approved') status = status || 'verified';
+      else if (verified === 0 || verified === '0' || verified === false
+        || verifiedText === 'no' || verifiedText === 'unverified' || verifiedText === 'pending') status = status || 'unverified';
       return {
         raw: r, kind: kind, id: String(id || ''), key: kind + ':' + String(id || ''),
         name: String(name || ''), mobile: String(pick(r, ['mobile', 'mobile_number', 'phone', 'contact_number']) || ''),
@@ -945,10 +973,16 @@
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
-      var cash = (app.cash_usages || head.cash_usages || []).map(function (c) { var o = Object.assign({}, c || {}); var cid = auditOptionId(o.lookup_id != null ? o.lookup_id : o.id, 'cash'); if (!Number.isNaN(cid)) o.lookup_id = cid; return o; });
-      if (Array.isArray(cash) && cash.length) {
-        var total = cash.reduce(function (sum, c) { return sum + Number(c.amount || c.value || 0); }, 0);
-        if (total !== 2500) add('high', 'নগদ অর্থ ব্যবহারের মোট ' + total + ' টাকা, হওয়ার কথা 2500 টাকা');
+      var cashRaw = app.cash_usages || head.cash_usages
+        || (app.full_form_dump && app.full_form_dump.cash_usages) || null;
+      var cash = (Array.isArray(cashRaw) ? cashRaw : []).map(function (c) { var o = Object.assign({}, c || {}); var cid = auditOptionId(o.lookup_id != null ? o.lookup_id : o.id, 'cash'); if (!Number.isNaN(cid)) o.lookup_id = cid; return o; });
+      // Cash usage must total exactly 2500 taka; alert even when it
+      // was forgotten entirely (missing/empty), not only on a wrong
+      // total. Slim applied detail that carries no cash field at
+      // all means unavailable, not forgotten, so it stays silent.
+      if (!(normalized.slimApplied && !cashRaw)) {
+        var cashTotal = cash.reduce(function (sum, c) { return sum + Number(digits(c.amount != null ? c.amount : c.value) || 0); }, 0);
+        if (cashTotal !== 2500) add('high', '⚠ নগদ অর্থ ব্যবহারের মোট ' + cashTotal + ' টাকা — ঠিক 2500 টাকা হতে হবে');
       }
       if (!Object.keys(fields).length && !normalized.headUnavailable.pmt) add('low', 'আবেদনের JSON-এ PMT/ফর্মের তথ্য পাওয়া যায়নি');
       else {
@@ -1286,7 +1320,7 @@
         var iso = parseDobValue(m[1]);
         if (iso) dobs.push(iso);
       }
-      var banglaDateRe = /(\d{1,2})\s+(জানুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর)\s+(\d{4})/g;
+      var banglaDateRe = /(\d{1,2})\s+([^\d\s]{2,14})\s+(\d{4})/g;
       while ((m = banglaDateRe.exec(compactDigits))) {
         var banglaIso = pdfDobValue(m[0]);
         if (/^\d{4}-\d{2}-\d{2}$/.test(banglaIso)) dobs.push(banglaIso);
@@ -1461,11 +1495,32 @@
     }
     function pdfDobValue(v) {
       var s = repairPdfBangla(v).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); });
-      var months = { 'জানু': 1, 'ফেব্রু': 2, 'মার্চ': 3, 'এপ্রি': 4, 'মে': 5, 'জুন': 6, 'জুলা': 7, 'আগ': 8, 'সেপ্টে': 9, 'অক্টো': 10, 'অক্ট': 10, 'নভে': 11, 'ডিসে': 12 };
+      // mPDF glyph order corrupts month names during repair (and a
+      // second repair of an already-repaired cell corrupts them
+      // further: ডিসেম্বর -> ডসিম্বের, raw িডেস -> ডিসে -> ডসিে;
+      // মার্চ raw মাচ + reph glyph -> মাচর্). Match the valid name
+      // and every repaired form, longest alias first.
+      var monthAliases = [
+        ['জানুয়ারি', 1], ['জানু', 1],
+        ['ফেব্রুয়ারি', 2], ['ফেব্রু', 2], ['ফব্রেুয়ারি', 2], ['ফব্রে', 2],
+        ['মার্চ', 3], ['মাচর্', 3], ['মাচ', 3],
+        ['এপ্রিল', 4], ['এপ্রি', 4], ['এপ্রলি', 4], ['এপ্রল', 4],
+        ['জুন', 6], ['জুলাই', 7], ['জুলা', 7], ['আগস্ট', 8], ['আগষ্ট', 8], ['আগ', 8],
+        ['সেপ্টেম্বর', 9], ['সেপ্টে', 9], ['সপ্টেম্বের', 9], ['সপ্টম্বেরে', 9], ['সপ্টম্বে', 9], ['সপ্টে', 9],
+        ['অক্টোবর', 10], ['অক্টো', 10], ['অক্ট', 10],
+        ['নভেম্বর', 11], ['নভে', 11], ['নভম্বের', 11], ['নভম্বরে', 11], ['নভম্বর', 11], ['নভম্বে', 11],
+        ['ডিসেম্বর', 12], ['ডিসে', 12], ['ডসিম্বের', 12], ['ডসম্বিরে', 12], ['ডসম্বি', 12], ['ডসিম্বে', 12], ['ডসি', 12]
+      ];
       var m = s.match(/(\d{1,2})\s+([^\d\s]+)\s+(\d{4})/);
       if (m) {
-        var key = Object.keys(months).find(function (k) { return m[2].indexOf(k) === 0; });
-        if (key) return m[3] + '-' + String(months[key]).padStart(2, '0') + '-' + String(+m[1]).padStart(2, '0');
+        var token = m[2].replace(/[^\u0980-\u09FF]/g, '');
+        var month = token === 'মে' ? 5 : 0;
+        if (!month) {
+          for (var i = 0; i < monthAliases.length; i++) {
+            if (token.indexOf(monthAliases[i][0]) === 0) { month = monthAliases[i][1]; break; }
+          }
+        }
+        if (month) return m[3] + '-' + String(month).padStart(2, '0') + '-' + String(+m[1]).padStart(2, '0');
       }
       return parseDobValue(s) || s;
     }
@@ -2286,7 +2341,7 @@
         '.fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(239,246,255,.72),rgba(219,234,254,.48))}.fch-tools input{background:radial-gradient(120px 38px at 18% 0%,rgba(255,255,255,.92),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.8),rgba(239,246,255,.64));border:1px solid rgba(148,163,184,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 7px 16px -13px rgba(37,99,235,.65)}' +
         '.fch-btn:hover:not(:disabled),.fch-icon-btn:hover{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.94),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.86),rgba(226,232,240,.66))}.fch-btn-dark,.fch-logo{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.42),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.96),rgba(9,9,11,.94));color:#fff;border-color:rgba(255,255,255,.66)}.fch-btn-danger{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(248,113,113,.95),rgba(220,38,38,.92));color:#fff;border-color:rgba(254,202,202,.9)}' +
         '#fc-helper-root.fch-dark .fch-conn-pill,#fc-helper-root.fch-dark .fch-badge,#fc-helper-root.fch-dark .fch-step-badge,#fc-helper-root.fch-dark .fch-status,#fc-helper-root.fch-dark .fch-json-result,#fc-helper-root.fch-dark .fch-icon-btn{background:radial-gradient(90px 30px at 50% 0%,rgba(255,255,255,.22),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.66),rgba(39,39,42,.54));border-color:rgba(255,255,255,.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(0,0,0,.9)}#fc-helper-root.fch-dark .fch-table tbody tr:hover{background:linear-gradient(180deg,rgba(63,63,70,.58),rgba(39,39,42,.44))}#fc-helper-root.fch-dark .fch-tools input{background:linear-gradient(180deg,rgba(39,39,42,.92),rgba(24,24,27,.88));color:#fafafa;border-color:rgba(255,255,255,.18)}' +
-        '/* Professional muted palette (v4.9.203): navy/slate, one blue accent; red/amber only for severity/warning. */.fch-json-result{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(241,245,249,.9))!important;border:1px solid #cbd5e1!important;box-shadow:inset 0 1px 0 #fff,0 14px 30px -24px rgba(15,23,42,.65)!important;backdrop-filter:blur(12px) saturate(115%);-webkit-backdrop-filter:blur(12px) saturate(115%)}#fc-helper-root.fch-dark .fch-json-result{background:linear-gradient(180deg,rgba(30,41,59,.95),rgba(15,23,42,.92))!important;border-color:rgba(148,163,184,.38)!important}.fch-badge.fch-ok{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important}.fch-badge.fch-warn{background:linear-gradient(180deg,#b45309,#92400e)!important;color:#fff!important;border-color:#78350f!important}.fch-badge.fch-bad{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;color:#fff!important;border-color:#450a0a!important}.fch-findings li{border:1px solid #cbd5e1!important;border-left-width:5px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.85)!important}.fch-findings li.fch-finding-high{background:#fef2f2!important;border-left-color:#b91c1c!important}.fch-findings li.fch-finding-medium{background:#fffbeb!important;border-left-color:#b45309!important}.fch-findings li.fch-finding-low{background:#eff6ff!important;border-left-color:#2563eb!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-high{background:rgba(69,10,10,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-medium{background:rgba(69,26,3,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-low{background:rgba(23,37,84,.72)!important}.fch-severity,.fch-severity-chip{color:#fff!important;text-shadow:none!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.2)!important}.fch-severity-high,.fch-severity-chip-high{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;border-color:#450a0a!important}.fch-severity-medium,.fch-severity-chip-medium{background:linear-gradient(180deg,#b45309,#92400e)!important;border-color:#78350f!important}.fch-severity-low,.fch-severity-chip-low{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;border-color:#1e40af!important}button[data-act="check-json"],button[data-act="check-pdf"]{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(30,64,175,.8)!important}button[data-act="clear-json"]{background:linear-gradient(180deg,#f1f5f9,#dbe3ec)!important;color:#1e293b!important;border-color:#b6c2d2!important}#fc-helper-root .fch-copy-btn{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.32),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(71,85,105,.96),rgba(30,41,59,.94))!important;color:#f8fafc!important;border:1px solid rgba(148,163,184,.55)!important;border-radius:999px!important;font-weight:800!important;text-shadow:0 1px 2px rgba(15,23,42,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 10px 20px -14px rgba(15,23,42,.8)!important}#fc-helper-root .fch-copy-btn.is-copied{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.36),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}' +
+        '/* Professional muted palette (v4.9.203): navy/slate, one blue accent; red/amber only for severity/warning. */.fch-json-result{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(241,245,249,.9))!important;border:1px solid #cbd5e1!important;box-shadow:inset 0 1px 0 #fff,0 14px 30px -24px rgba(15,23,42,.65)!important;backdrop-filter:blur(12px) saturate(115%);-webkit-backdrop-filter:blur(12px) saturate(115%)}#fc-helper-root.fch-dark .fch-json-result{background:linear-gradient(180deg,rgba(30,41,59,.95),rgba(15,23,42,.92))!important;border-color:rgba(148,163,184,.38)!important}.fch-badge.fch-ok{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important}.fch-badge.fch-warn{background:linear-gradient(180deg,#b45309,#92400e)!important;color:#fff!important;border-color:#78350f!important}.fch-badge.fch-bad{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;color:#fff!important;border-color:#450a0a!important}.fch-findings li{border:1px solid #cbd5e1!important;border-left-width:5px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.85)!important}.fch-findings li.fch-finding-high{background:#fef2f2!important;border-left-color:#b91c1c!important}.fch-findings li.fch-finding-medium{background:#fffbeb!important;border-left-color:#b45309!important}.fch-findings li.fch-finding-low{background:#eff6ff!important;border-left-color:#2563eb!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-high{background:rgba(69,10,10,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-medium{background:rgba(69,26,3,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-low{background:rgba(23,37,84,.72)!important}.fch-severity,.fch-severity-chip{color:#fff!important;text-shadow:none!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.2)!important}.fch-severity-high,.fch-severity-chip-high{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;border-color:#450a0a!important}.fch-severity-medium,.fch-severity-chip-medium{background:linear-gradient(180deg,#b45309,#92400e)!important;border-color:#78350f!important}.fch-severity-low,.fch-severity-chip-low{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;border-color:#1e40af!important}.fch-badge.fch-status-verified{background:linear-gradient(180deg,#16a34a,#15803d)!important;color:#fff!important;border-color:#14532d!important}#fc-helper-root.fch-dark .fch-badge.fch-status-verified{background:linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}button[data-act="check-json"],button[data-act="check-pdf"]{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(30,64,175,.8)!important}button[data-act="clear-json"]{background:linear-gradient(180deg,#f1f5f9,#dbe3ec)!important;color:#1e293b!important;border-color:#b6c2d2!important}#fc-helper-root .fch-copy-btn{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.32),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(71,85,105,.96),rgba(30,41,59,.94))!important;color:#f8fafc!important;border:1px solid rgba(148,163,184,.55)!important;border-radius:999px!important;font-weight:800!important;text-shadow:0 1px 2px rgba(15,23,42,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 10px 20px -14px rgba(15,23,42,.8)!important}#fc-helper-root .fch-copy-btn.is-copied{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.36),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}' +
         '/* Smooth scroll + card entrance (v4.9.204): no backdrop blur inside the scrolling body; entrance is transform/opacity only and JS marks cards only on panel open. */.fch-body{overscroll-behavior:contain}.fch-body *,.fch-body *::before,.fch-body *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}.fch-card{transition:border-color .18s ease}.fch-btn{transition:transform .14s ease,background-color .14s ease,border-color .14s ease,color .14s ease}@keyframes fch-card-enter{from{opacity:0;transform:translate3d(0,10px,0)}to{opacity:1;transform:translate3d(0,0,0)}}.fch-card-enter{animation:fch-card-enter .34s cubic-bezier(.16,1,.3,1) both}@media(prefers-reduced-motion:reduce){.fch-card-enter{animation:none!important}.fch-card,.fch-btn{transition:none!important}}' +
         '/* Dropdown + Copy final (v4.9.211): no blue select fill/highlight; Copy white/light, Copied green. */#fc-helper-root select,#fc-helper-root select:hover,#fc-helper-root select:focus,#fc-helper-root select:active,#fc-helper-root select:focus-visible{-webkit-appearance:none!important;appearance:none!important;color:#0f172a!important;background-color:#ffffff!important;background-image:linear-gradient(45deg,transparent 50%,#64748b 50%),linear-gradient(135deg,#64748b 50%,transparent 50%)!important;background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%!important;background-size:5px 5px,5px 5px!important;background-repeat:no-repeat!important;border:1px solid #d7dee9!important;outline:none!important;box-shadow:0 1px 2px rgba(15,23,42,.04)!important;-webkit-tap-highlight-color:transparent;color-scheme:light}#fc-helper-root select::selection{background:transparent!important;color:inherit!important}#fc-helper-root select option,#fc-helper-root select option:checked{background-color:#ffffff;color:#0f172a}#fc-helper-root.fch-dark select,#fc-helper-root.fch-dark select:hover,#fc-helper-root.fch-dark select:focus,#fc-helper-root.fch-dark select:active,#fc-helper-root.fch-dark select:focus-visible{color:#fafafa!important;background-color:#27272a!important;background-image:linear-gradient(45deg,transparent 50%,#d4d4d8 50%),linear-gradient(135deg,#d4d4d8 50%,transparent 50%)!important;border-color:#3f3f46!important;box-shadow:none!important;color-scheme:dark}#fc-helper-root.fch-dark select option,#fc-helper-root.fch-dark select option:checked{background-color:#27272a;color:#fafafa}#fc-helper-root .fch-copy-btn:not(.is-copied),#fc-helper-root.fch-dark .fch-copy-btn:not(.is-copied){background:linear-gradient(180deg,#ffffff,#f1f5f9)!important;color:#334155!important;border:1px solid #cbd5e1!important;text-shadow:none!important;box-shadow:inset 0 1px 0 #ffffff,0 1px 2px rgba(15,23,42,.06)!important}' +
         '</style>' +
@@ -2418,6 +2473,12 @@
     function renderHelper() {
       var panel = document.getElementById('fc-helper-panel');
       if (!panel || !panel.classList.contains('open')) return;
+      // Bulk/full check calls renderHelper() for every progress
+      // update; rebuilding the navbar each time remounts the
+      // AI|Helper switch and replays its droplet transition, which
+      // reads as flicker. Keep the existing navbar node and only
+      // refresh its page label below.
+      var oldNavbar = panel.querySelector('.fch-navbar');
       var page = currentPage();
       var rows = visibleRows();
       var dup = findCrossDuplicates(Object.keys(helperState.audits).map(function (k) { return helperState.audits[k]; }));
@@ -2460,7 +2521,7 @@
         rows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
           var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
-          var statusBadge = /reject/i.test(r.status) ? 'fch-bad' : /verified|approved/i.test(r.status) ? 'fch-ok' : 'fch-warn';
+          var statusBadge = statusBadgeClass(r.status);
           return '<tr><td><input type="checkbox" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
             '<td>' + esc(r.id) + '</td><td>' + esc(r.name) + '<br><small>' + esc(r.mobile + ' ' + r.nid) + '</small></td>' +
             '<td><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span> ' + ageChip(r) + (r.progress !== '' ? ' <span class="fch-badge">' + esc(r.progress) + '%</span>' : '') + '</td>' +
@@ -2478,6 +2539,14 @@
           audit.findings.map(function (f) { return '<li class="fch-finding-' + esc(f.severity) + '"><b class="fch-severity fch-severity-' + esc(f.severity) + '">' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
           '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit">Print audit</button></div></section>' : '') +
         '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
+      if (oldNavbar) {
+        var newNavbar = panel.querySelector('.fch-navbar');
+        if (newNavbar && newNavbar !== oldNavbar) newNavbar.replaceWith(oldNavbar);
+        var brandLabel = oldNavbar.querySelector('.fch-brand span');
+        if (brandLabel) brandLabel.textContent = 'Helper · ' + pageLabel;
+        var conn = oldNavbar.querySelector('.fch-conn');
+        if (conn && conn.lastChild && conn.lastChild.nodeType === 3) conn.lastChild.textContent = pageLabel;
+      }
       if (helperEnterPending) {
         helperEnterPending = false;
         panel.querySelectorAll('.fch-body > .fch-card').forEach(function (cardEl, idx) {
@@ -2537,6 +2606,8 @@
         el.addEventListener('click', function () { editNote(el.getAttribute('data-note')); });
       });
       panel.querySelectorAll('[data-act]').forEach(function (el) {
+        if (el.dataset.fchBound) return;
+        el.dataset.fchBound = '1';
         el.addEventListener('click', async function () {
           var act = el.getAttribute('data-act'), kind = currentPage().listKind;
           try {
@@ -2844,6 +2915,7 @@
       listEndpoint: listEndpoint,
       normalizeListResponse: normalizeListResponse,
       normalizeRow: normalizeRow,
+      statusBadgeClass: statusBadgeClass,
       auditApplication: auditApplication,
       auditPanelRecord: auditPanelRecord,
       auditJsonFiles: auditJsonFiles,
@@ -2854,6 +2926,7 @@
       comparePdfToReference: comparePdfToReference,
       choosePdfReference: choosePdfReference,
       repairPdfBangla: repairPdfBangla,
+      pdfDobValue: pdfDobValue,
       photoPresence: photoPresence,
       batchCheck: batchCheck,
       wholeListSearch: wholeListSearch,
