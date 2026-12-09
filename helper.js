@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v26';
+    var HELPER_VERSION = 'helper-v27';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -2432,6 +2432,40 @@
       openHelper(event && event.detail && event.detail.theme);
     });
 
+
+    var FCH_ICON_PATHS = {
+      check: '<path d="M12 3l7 2.8V11c0 4.6-2.9 7.7-7 9.2C7.9 18.7 5 15.6 5 11V5.8z"/><path d="m9 11.8 2 2 4-4.3"/>',
+      note: '<path d="M6 3h8.5L19 7.5V21H6z"/><path d="M14.5 3v4.5H19M9 12h6M9 16h6"/>',
+      profile: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c1.4-3.8 4.1-5.7 7.5-5.7s6.1 1.9 7.5 5.7"/>',
+      pdf: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M12 11v6M9.5 14.5 12 17l2.5-2.5"/>',
+      tag: '<path d="M3.5 12.5v-8h8L20.5 13.5 13 21z"/><circle cx="8" cy="8.5" r="1.3"/>',
+      pin: '<path d="M6.5 3.5h11V21L12 16.8 6.5 21z"/>',
+      lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+      unlock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 7.8-1.2"/>',
+      detail: '<path d="M2.8 12S6 5.8 12 5.8 21.2 12 21.2 12 18 18.2 12 18.2 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="3"/>',
+      score: '<path d="M5 20V10M12 20V4M19 20v-7"/>',
+      verified: '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.3 2.3 2.3 4.7-5"/>',
+      pending: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+      edited: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/>',
+      search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+      refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.8v4h-4"/>',
+      print: '<path d="M7 8V3.5h10V8M7 17H4.5V8.5h15V17H17"/><path d="M7 14h10v6.5H7z"/>',
+      copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M5.5 15h-1v-10h10v1"/>',
+      download: '<path d="M12 3.5v11M7.5 10.5 12 15l4.5-4.5M4.5 20.5h15"/>',
+      stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
+      desktop: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
+      trash: '<path d="M4.5 6.5h15M9.5 6V3.8h5V6M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"/>',
+      list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+      file: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>'
+    };
+    function fchIcon(name) {
+      return '<svg class="fch-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        + (FCH_ICON_PATHS[name] || FCH_ICON_PATHS.file) + '</svg>';
+    }
+    function fchLabel(name, label) {
+      return fchIcon(name) + '<span class="fch-btn-label">' + label + '</span>';
+    }
+
     function ensureHelperUi() {
       if (document.getElementById('fc-helper-root')) return;
       var root = document.createElement('div');
@@ -2531,6 +2565,52 @@
         '/* Professional muted palette (v4.9.203): navy/slate, one blue accent; red/amber only for severity/warning. */.fch-json-result{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(241,245,249,.9))!important;border:1px solid #cbd5e1!important;box-shadow:inset 0 1px 0 #fff,0 14px 30px -24px rgba(15,23,42,.65)!important;backdrop-filter:blur(12px) saturate(115%);-webkit-backdrop-filter:blur(12px) saturate(115%)}#fc-helper-root.fch-dark .fch-json-result{background:linear-gradient(180deg,rgba(30,41,59,.95),rgba(15,23,42,.92))!important;border-color:rgba(148,163,184,.38)!important}.fch-badge.fch-ok{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important}.fch-badge.fch-warn{background:linear-gradient(180deg,#b45309,#92400e)!important;color:#fff!important;border-color:#78350f!important}.fch-badge.fch-bad{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;color:#fff!important;border-color:#450a0a!important}.fch-findings li{border:1px solid #cbd5e1!important;border-left-width:5px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.85)!important}.fch-findings li.fch-finding-high{background:#fef2f2!important;border-left-color:#b91c1c!important}.fch-findings li.fch-finding-medium{background:#fffbeb!important;border-left-color:#b45309!important}.fch-findings li.fch-finding-low{background:#eff6ff!important;border-left-color:#2563eb!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-high{background:rgba(69,10,10,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-medium{background:rgba(69,26,3,.72)!important}#fc-helper-root.fch-dark .fch-findings li.fch-finding-low{background:rgba(23,37,84,.72)!important}.fch-severity,.fch-severity-chip{color:#fff!important;text-shadow:none!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.2)!important}.fch-severity-high,.fch-severity-chip-high{background:linear-gradient(180deg,#b91c1c,#7f1d1d)!important;border-color:#450a0a!important}.fch-severity-medium,.fch-severity-chip-medium{background:linear-gradient(180deg,#b45309,#92400e)!important;border-color:#78350f!important}.fch-severity-low,.fch-severity-chip-low{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;border-color:#1e40af!important}.fch-badge.fch-info{background:linear-gradient(180deg,#0284c7,#0369a1)!important;color:#fff!important;border-color:#075985!important}.fch-badge.fch-status-verified{background:linear-gradient(180deg,#16a34a,#15803d)!important;color:#fff!important;border-color:#14532d!important}#fc-helper-root.fch-dark .fch-badge.fch-status-verified{background:linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}button[data-act="check-json"],button[data-act="check-pdf"]{background:linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important;border-color:#1e40af!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -16px rgba(30,64,175,.8)!important}button[data-act="clear-json"]{background:linear-gradient(180deg,#f1f5f9,#dbe3ec)!important;color:#1e293b!important;border-color:#b6c2d2!important}#fc-helper-root .fch-copy-btn{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.32),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(71,85,105,.96),rgba(30,41,59,.94))!important;color:#f8fafc!important;border:1px solid rgba(148,163,184,.55)!important;border-radius:999px!important;font-weight:800!important;text-shadow:0 1px 2px rgba(15,23,42,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 10px 20px -14px rgba(15,23,42,.8)!important}#fc-helper-root .fch-copy-btn.is-copied{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.36),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}' +
         '/* Smooth scroll + card entrance (v4.9.204): no backdrop blur inside the scrolling body; entrance is transform/opacity only and JS marks cards only on panel open. */.fch-body{overscroll-behavior:contain}.fch-body *,.fch-body *::before,.fch-body *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}.fch-card{transition:border-color .18s ease}.fch-btn{transition:transform .14s ease,background-color .14s ease,border-color .14s ease,color .14s ease}@keyframes fch-card-enter{from{opacity:0;transform:translate3d(0,10px,0)}to{opacity:1;transform:translate3d(0,0,0)}}.fch-card-enter{animation:fch-card-enter .34s cubic-bezier(.16,1,.3,1) both}@media(prefers-reduced-motion:reduce){.fch-card-enter{animation:none!important}.fch-card,.fch-btn{transition:none!important}}' +
         '/* Dropdown + Copy final (v4.9.211): no blue select fill/highlight; Copy white/light, Copied green. */#fc-helper-root select,#fc-helper-root select:hover,#fc-helper-root select:focus,#fc-helper-root select:active,#fc-helper-root select:focus-visible{-webkit-appearance:none!important;appearance:none!important;color:#0f172a!important;background-color:#ffffff!important;background-image:linear-gradient(45deg,transparent 50%,#64748b 50%),linear-gradient(135deg,#64748b 50%,transparent 50%)!important;background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%!important;background-size:5px 5px,5px 5px!important;background-repeat:no-repeat!important;border:1px solid #d7dee9!important;outline:none!important;box-shadow:0 1px 2px rgba(15,23,42,.04)!important;-webkit-tap-highlight-color:transparent;color-scheme:light}#fc-helper-root select::selection{background:transparent!important;color:inherit!important}#fc-helper-root select option,#fc-helper-root select option:checked{background-color:#ffffff;color:#0f172a}#fc-helper-root.fch-dark select,#fc-helper-root.fch-dark select:hover,#fc-helper-root.fch-dark select:focus,#fc-helper-root.fch-dark select:active,#fc-helper-root.fch-dark select:focus-visible{color:#fafafa!important;background-color:#27272a!important;background-image:linear-gradient(45deg,transparent 50%,#d4d4d8 50%),linear-gradient(135deg,#d4d4d8 50%,transparent 50%)!important;border-color:#3f3f46!important;box-shadow:none!important;color-scheme:dark}#fc-helper-root.fch-dark select option,#fc-helper-root.fch-dark select option:checked{background-color:#27272a;color:#fafafa}#fc-helper-root .fch-copy-btn:not(.is-copied),#fc-helper-root.fch-dark .fch-copy-btn:not(.is-copied){background:linear-gradient(180deg,#ffffff,#f1f5f9)!important;color:#334155!important;border:1px solid #cbd5e1!important;text-shadow:none!important;box-shadow:inset 0 1px 0 #ffffff,0 1px 2px rgba(15,23,42,.06)!important}' +
+
+        '/* Professional Helper density/icon system (helper-v27): compact navy/slate, no stacked plain row buttons, panel geometry unchanged. */' +
+        '#fc-helper-root{font-family:Inter,"Hind Siliguri",-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}' +
+        '#fc-helper2-panel{color:#172033}#fc-helper-root .fch-body{display:flex;flex-direction:column;gap:10px;padding:12px}' +
+        '#fc-helper-root .fch-card{padding:12px;border-radius:14px;border:1px solid rgba(148,163,184,.34);background:linear-gradient(180deg,rgba(255,255,255,.96),rgba(248,250,252,.92));box-shadow:inset 0 1px 0 #fff,0 12px 28px -24px rgba(15,23,42,.55)}' +
+        '#fc-helper-root.fch-dark .fch-card{background:linear-gradient(180deg,rgba(30,41,59,.96),rgba(15,23,42,.94));border-color:rgba(148,163,184,.3)}' +
+        '#fc-helper-root .fch-card-head{margin:0 0 9px;gap:8px}#fc-helper-root .fch-title{font-size:14px;line-height:1.2;font-weight:750;letter-spacing:-.01em}' +
+        '#fc-helper-root .fch-step{width:22px;height:22px;min-width:22px;border-radius:7px;font-size:11px}' +
+        '#fc-helper-root .fch-icon{width:15px;height:15px;flex:0 0 15px;display:block}' +
+        '#fc-helper-root .fch-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 10px;border-radius:9px;font-size:12px;font-weight:680;line-height:1;letter-spacing:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(15,23,42,.06)}' +
+        '#fc-helper-root .fch-btn-xs{min-height:30px;padding:5px 8px;font-size:11.5px}' +
+        '#fc-helper-root .fch-btn:hover:not(:disabled){transform:none;border-color:#94a3b8}' +
+        '#fc-helper-root .fch-btn:active:not(:disabled){transform:translateY(1px)}' +
+        '#fc-helper-root .fch-btn-accent{background:linear-gradient(180deg,#2f6fed,#1d4ed8)!important;border-color:#1e40af!important;color:#fff!important}' +
+        '#fc-helper-root .fch-btn-emerald{background:linear-gradient(180deg,#1e293b,#0f172a)!important;border-color:#020617!important;color:#fff!important}' +
+        '#fc-helper-root .fch-badge{display:inline-flex;align-items:center;gap:4px;min-height:20px;padding:2px 7px;border-radius:999px;font-size:10.5px;line-height:1.15;font-weight:720;letter-spacing:.01em}' +
+        '#fc-helper-root .fch-status{padding:7px 9px;border-radius:9px;font-size:11.5px;line-height:1.35}' +
+        '#fc-helper-root .fch-filter-grid{gap:7px}#fc-helper-root .fch-field>span{font-size:9.5px;letter-spacing:.07em;color:#64748b}' +
+        '#fc-helper-root .fch-field input,#fc-helper-root .fch-field select{height:34px;min-height:34px;border-radius:9px;font-size:12.5px}' +
+        '#fc-helper-root .fch-action-grid{grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:6px;margin-top:8px}' +
+        '#fc-helper-root .fch-action-grid .fch-btn{justify-content:flex-start;padding-inline:9px;white-space:nowrap;overflow:hidden}' +
+        '#fc-helper-root .fch-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center}' +
+        '#fc-helper-root .fch-applications-card{padding:0;overflow:hidden}#fc-helper-root .fch-applications-card>summary{padding:11px 12px;margin:0;list-style:none}#fc-helper-root .fch-applications-card>summary::-webkit-details-marker{display:none}' +
+        '#fc-helper-root .fch-table-wrap{overflow:auto;border-top:1px solid rgba(148,163,184,.28);scrollbar-width:thin}' +
+        '#fc-helper-root .fch-table{width:100%;min-width:620px;border-collapse:separate;border-spacing:0;font-size:12px;line-height:1.3}' +
+        '#fc-helper-root .fch-table th{position:sticky;top:0;z-index:1;padding:7px 8px;background:#eef2f7;color:#475569;font-size:10px;font-weight:780;letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid #d7dee9}' +
+        '#fc-helper-root.fch-dark .fch-table th{background:#1e293b;color:#cbd5e1;border-bottom-color:rgba(148,163,184,.3)}' +
+        '#fc-helper-root .fch-table td{padding:7px 8px;vertical-align:middle;border-bottom:1px solid rgba(148,163,184,.2)}' +
+        '#fc-helper-root .fch-table tbody tr:nth-child(even) td{background:rgba(248,250,252,.72)}#fc-helper-root.fch-dark .fch-table tbody tr:nth-child(even) td{background:rgba(30,41,59,.42)}' +
+        '#fc-helper-root .fch-table tbody tr:hover td{background:#eff6ff}#fc-helper-root.fch-dark .fch-table tbody tr:hover td{background:rgba(37,99,235,.16)}' +
+        '#fc-helper-root .fch-col-select{width:30px;text-align:center!important}#fc-helper-root .fch-col-id{width:88px}#fc-helper-root .fch-col-applicant{min-width:128px}#fc-helper-root .fch-col-status{width:86px}#fc-helper-root .fch-col-date{width:68px}#fc-helper-root .fch-col-score{width:82px}#fc-helper-root .fch-col-actions{width:142px}' +
+        '#fc-helper-root .fch-row-id{font-variant-numeric:tabular-nums;font-weight:680;color:#334155;white-space:nowrap}#fc-helper-root.fch-dark .fch-row-id{color:#e2e8f0}' +
+        '#fc-helper-root .fch-applicant-name{display:block;font-weight:700;color:#172033;overflow-wrap:anywhere}#fc-helper-root.fch-dark .fch-applicant-name{color:#f8fafc}' +
+        '#fc-helper-root .fch-applicant-meta{display:block;margin-top:2px;font-size:10.5px;line-height:1.35;color:#64748b;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}' +
+        '#fc-helper-root .fch-status-stack{display:flex;flex-direction:column;align-items:flex-start;gap:3px}#fc-helper-root .fch-status-stack .fch-badge{text-transform:capitalize}' +
+        '#fc-helper-root .fch-row-date{white-space:nowrap;color:#475569;font-variant-numeric:tabular-nums}#fc-helper-root.fch-dark .fch-row-date{color:#cbd5e1}' +
+        '#fc-helper-root .fch-note-cell{max-width:130px;color:#475569;overflow-wrap:anywhere}' +
+        '#fc-helper-root .fch-row-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;width:132px}' +
+        '#fc-helper-root .fch-row-action{width:100%;min-width:0;min-height:30px;padding:5px 6px;gap:4px;border-radius:8px;font-size:11px;font-weight:700;white-space:nowrap}' +
+        '#fc-helper-root .fch-row-action .fch-icon{width:14px;height:14px;flex-basis:14px}' +
+        '#fc-helper-root .fch-row-action.is-primary{background:linear-gradient(180deg,#2f6fed,#1d4ed8)!important;border-color:#1e40af!important;color:#fff!important}' +
+        '#fc-helper-root .fch-row-action:not(.is-primary){background:linear-gradient(180deg,#fff,#eef2f7)!important;border-color:#cbd5e1!important;color:#334155!important}' +
+        '#fc-helper-root.fch-dark .fch-row-action:not(.is-primary){background:linear-gradient(180deg,#334155,#1e293b)!important;border-color:rgba(148,163,184,.42)!important;color:#e2e8f0!important}' +
+        '#fc-helper-root .fch-row-action:disabled{opacity:.45;cursor:not-allowed}' +
+        '@media(max-width:760px){#fc-helper-root .fch-table{min-width:560px}#fc-helper-root .fch-col-village,#fc-helper-root .fch-col-note{display:none}#fc-helper-root .fch-body{padding:10px;gap:8px}#fc-helper-root .fch-card{padding:10px}#fc-helper-root .fch-action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
+        '@media(max-width:480px){#fc-helper-root .fch-navbar{padding:10px 12px}#fc-helper-root .fch-body{padding:9px}#fc-helper-root .fch-card{padding:10px}#fc-helper-root .fch-field input,#fc-helper-root .fch-field select{height:34px;font-size:12.5px}}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -2604,11 +2684,11 @@
          '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON / PDF</h2></div>' +
          '<span class="fch-badge">' + audits.length + ' JSON · ' + pdfAudits.length + ' PDF checked</span></div>' +
         '<p style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF.js reads every page, text position and image, runs the full Bangla audit, and compares field-by-field with checked JSON/current family.</p>' +
-         '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json">Check JSON</button>' +
-        '<button class="fch-btn fch-btn-emerald" data-act="check-pdf">Check PDF</button>' +
+         '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json" title="Check JSON" aria-label="Check JSON">' + fchLabel('file', 'Check JSON') + '</button>' +
+        '<button class="fch-btn fch-btn-emerald" data-act="check-pdf" title="Check PDF" aria-label="Check PDF">' + fchLabel('pdf', 'Check PDF') + '</button>' +
         '<input type="file" data-json-input accept=".json,application/json" multiple hidden>' +
         '<input type="file" data-pdf-input accept=".pdf,application/pdf" multiple hidden>' +
-        (audits.length || errors.length || pdfAudits.length || pdfErrors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json">Clear results</button>' : '') +
+        (audits.length || errors.length || pdfAudits.length || pdfErrors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json" title="Clear results" aria-label="Clear results">' + fchLabel('trash', 'Clear results') + '</button>' : '') +
         '</div>' +
         (helperState.jsonProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.jsonProgress) + '</div>' : '') +
         (dups.length ? '<div class="fch-json-result"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dups.length + '</span><ul class="fch-findings">' +
@@ -2692,31 +2772,34 @@
         '<label class="fch-field"><span>Sort by</span><select data-f="sort" aria-label="Sort by"><option value="default">Default order</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name A–Z</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Newest date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Audit score</option></select></label>' +
         '<label class="fch-field fch-rows-field"><span>Rows per page</span><select data-f="rowsPerPage" aria-label="Rows per page">' + [10,20,50,100].map(function (n) { return '<option value="' + n + '" ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + ' rows</option>'; }).join('') + '</select></label>' +
         '</div><div class="fch-action-grid">' +
-        '<button class="fch-btn fch-btn-xs" data-act="refresh">Refresh list</button><button class="fch-btn fch-btn-xs" data-act="whole">Whole-list search</button>' +
-        '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">Check selected</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">Check this page</button>' +
-        '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">Unchecked all</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">Recheck all</button>' +
-        '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">Stop</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-ids">Copy IDs</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-nid">Copy NID/BRN</button>' +
-        '<button class="fch-btn fch-btn-xs" data-act="csv">CSV</button><button class="fch-btn fch-btn-xs" data-act="excel">Excel</button><button class="fch-btn fch-btn-xs" data-act="print">Print field list</button>' +
-        '<button class="fch-btn fch-btn-xs" data-act="desktop">Desktop layout</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle">Inline rows: ' + (inlineEnabled() ? 'On' : 'Off') + '</button><button class="fch-btn fch-btn-xs" data-act="clear">Clear Helper Data</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="refresh">' + fchLabel('refresh', 'Refresh list') + '</button><button class="fch-btn fch-btn-xs" data-act="whole">' + fchLabel('search', 'Whole-list search') + '</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">' + fchLabel('check', 'Check selected') + '</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">' + fchLabel('check', 'Check this page') + '</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">' + fchLabel('list', 'Unchecked all') + '</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">' + fchLabel('refresh', 'Recheck all') + '</button>' +
+        '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">' + fchLabel('stop', 'Stop') + '</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-ids">' + fchLabel('copy', 'Copy IDs') + '</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-nid">' + fchLabel('copy', 'Copy NID/BRN') + '</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="csv">' + fchLabel('download', 'CSV') + '</button><button class="fch-btn fch-btn-xs" data-act="excel">' + fchLabel('download', 'Excel') + '</button><button class="fch-btn fch-btn-xs" data-act="print">' + fchLabel('print', 'Print field list') + '</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="desktop">' + fchLabel('desktop', 'Desktop layout') + '</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle" title="Toggle inline rows" aria-label="Toggle inline rows">' + fchLabel('list', 'Inline rows: ' + (inlineEnabled() ? 'On' : 'Off')) + '</button><button class="fch-btn fch-btn-xs" data-act="clear">' + fchLabel('trash', 'Clear Helper Data') + '</button>' +
         '</div></section>' +
         '<div class="fch-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
         (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
         '<details class="fch-card fch-applications-card"><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
         '<span class="fch-badge">' + selectedRows().length + ' selected · website toolbar is the main list view</span></summary>' +
-        '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th></th><th>ID</th><th>Applicant</th><th>Status</th><th>Date</th><th>Village/ward</th><th>Check</th><th>Note/tags</th><th></th></tr></thead><tbody>' +
+        '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-id">ID</th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-date">Date</th><th class="fch-col-village">Village/ward</th><th class="fch-col-score">Audit</th><th class="fch-col-note">Note/tags</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         rows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
           var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
           var statusBadge = statusBadgeClass(r.status);
-          return '<tr><td><input type="checkbox" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
-            '<td>' + esc(r.id) + '</td><td>' + esc(r.name) + '<br><small>' + esc(r.mobile + ' ' + r.nid) + '</small></td>' +
-            '<td><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span> ' + ageChip(r) + (r.progress !== '' ? ' <span class="fch-badge">' + esc(r.progress) + '%</span>' : '') + '</td>' +
-            '<td>' + esc(String(r.date).slice(0, 10)) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + badge + '</td>' +
-            '<td>' + esc((n.mark || '') + ' ' + (n.tags || []).join(',') + ' ' + (n.note || '')) + '</td>' +
-            '<td><button class="fch-btn fch-btn-xs fch-btn-accent" data-check="' + esc(r.key) + '">Check</button> <button class="fch-btn fch-btn-xs" data-note="' + esc(r.key) + '">Note</button> ' +
-            '<button class="fch-btn fch-btn-xs" data-profile="' + esc(r.key) + '"' + ((profilePath(r) || r.kind === 'migration-drafts') ? '' : ' disabled title="Profile not available for this list type"') + '>Open profile</button> ' +
-            '<button class="fch-btn fch-btn-xs" data-pdf="' + esc(r.key) + '"' + (pdfEndpoint(r) ? '' : ' disabled title="Official PDF not available for this list type"') + '>PDF</button></td></tr>';
+          return '<tr><td class="fch-col-select"><input type="checkbox" aria-label="Select application" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
+            '<td class="fch-col-id fch-row-id">' + esc(r.id) + '</td><td class="fch-col-applicant"><span class="fch-applicant-name">' + esc(r.name) + '</span><span class="fch-applicant-meta">' + esc(r.mobile + ' ' + r.nid) + '</span></td>' +
+            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' + ageChip(r) + (r.progress !== '' ? '<span class="fch-badge">' + esc(r.progress) + '%</span>' : '') + '</span></td>' +
+            '<td class="fch-col-date fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</td><td class="fch-col-village">' + esc(r.village + ' ' + r.ward) + '</td><td class="fch-col-score">' + badge + '</td>' +
+            '<td class="fch-col-note fch-note-cell">' + esc((n.mark || '') + ' ' + (n.tags || []).join(',') + ' ' + (n.note || '')) + '</td>' +
+            '<td class="fch-col-actions"><div class="fch-row-actions" role="group" aria-label="Application actions">' +
+            '<button type="button" class="fch-btn fch-row-action is-primary" data-check="' + esc(r.key) + '" title="Check application" aria-label="Check application">' + fchLabel('check', 'Check') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action" data-note="' + esc(r.key) + '" title="Edit note and tags" aria-label="Edit note and tags">' + fchLabel('note', 'Note') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action" data-profile="' + esc(r.key) + '" aria-label="Open profile"' + ((profilePath(r) || r.kind === 'migration-drafts') ? ' title="Open profile"' : ' disabled title="Profile not available for this list type"') + '>' + fchLabel('profile', 'Profile') + '</button>' +
+            '<button type="button" class="fch-btn fch-row-action" data-pdf="' + esc(r.key) + '" aria-label="Open official PDF"' + (pdfEndpoint(r) ? ' title="Open official PDF"' : ' disabled title="Official PDF not available for this list type"') + '>' + fchLabel('pdf', 'PDF') + '</button>' +
+            '</div></td></tr>';
         }).join('') + '</tbody></table></div></details>' +
         (audit ? '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">' +
           '<span class="fch-step">3</span><h2 class="fch-title">Audit ' + esc(audit.key) + '</h2></div>' +
@@ -2726,7 +2809,7 @@
           '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + audit.counts.medium + '</span>' +
           '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + audit.counts.low + '</span></div><ul class="fch-findings">' +
           audit.findings.map(function (f) { return '<li class="fch-finding-' + esc(f.severity) + '"><b class="fch-severity fch-severity-' + esc(f.severity) + '">' + esc(severityLabel(f.severity)) + '</b> ' + esc(f.message) + '</li>'; }).join('') +
-          '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit">Print audit</button></div></section>' : '') +
+          '</ul><div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit" title="Print audit" aria-label="Print audit">' + fchLabel('print', 'Print audit') + '</button></div></section>' : '') +
         '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
       if (oldNavbar) {
         var newNavbar = panel.querySelector('.fch-navbar');
@@ -2838,10 +2921,10 @@
             else if (act === 'copy-ids' || act === 'copy-nid') {
               var copyValues = (selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return act === 'copy-ids' ? r.id : r.nid; }).filter(Boolean);
               await navigator.clipboard.writeText(copyValues.join('\n'));
-              var copyLabel = el.textContent;
-              el.textContent = 'Copied';
+              var copyLabel = el.innerHTML;
+              el.innerHTML = fchLabel('verified', 'Copied');
               el.classList.add('is-copied');
-              setTimeout(function () { el.textContent = copyLabel; el.classList.remove('is-copied'); }, 900);
+              setTimeout(function () { el.innerHTML = copyLabel; el.classList.remove('is-copied'); }, 900);
             }
             else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
             else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
@@ -2891,7 +2974,7 @@
         '.fch-inline .fch-inline-unverified{background:linear-gradient(180deg,#d97706,#b45309);border-color:#78350f;color:#fff}' +
         '.fch-inline .fch-inline-edited{background:linear-gradient(180deg,#0284c7,#0369a1);border-color:#075985;color:#fff}' +
         '.fch-inline .fch-inline-permanent.is-on{background:linear-gradient(180deg,#334155,#1e293b);border-color:#0f172a;color:#fff}' +
-        '.fch-inline .fch-inline-lock.is-on{background:linear-gradient(180deg,#7c3aed,#6d28d9);border-color:#4c1d95;color:#fff}' +
+        '.fch-inline .fch-inline-lock.is-on{background:linear-gradient(180deg,#334155,#0f172a);border-color:#020617;color:#fff}' +
         'tr.fch2-row-ok>td:first-child{box-shadow:inset 4px 0 0 #16a34a}tr.fch2-row-warn>td:first-child{box-shadow:inset 4px 0 0 #d97706}' +
         'tr.fch2-row-bad>td:first-child{box-shadow:inset 4px 0 0 #dc2626}tr.fch2-row-unchecked>td:first-child{box-shadow:inset 4px 0 0 #94a3b8}' +
         'tr.fch2-row-permanent>td{background:rgba(241,245,249,.72)}' +
@@ -2900,7 +2983,16 @@
         '.fch-site-toolbar button{font-weight:650;cursor:pointer}.fch-site-toolbar button.is-on{background:#2563eb;border-color:#1d4ed8;color:#fff}' +
         '.fch-site-toolbar button:disabled{opacity:.55;cursor:wait}.fch-site-toolbar input{border-radius:9px;min-width:150px}' +
         '.fch-site-toolbar .fch-site-search{display:inline-flex;gap:4px;align-items:center}.fch-site-toolbar .fch-site-count{font-weight:700;color:#1e293b}' +
-        '@media(max-width:820px){.fch-site-toolbar{gap:5px;padding:7px}.fch-site-toolbar input{min-width:118px;flex:1}.fch-site-toolbar button,.fch-site-toolbar select{padding:5px 8px}}';
+
+        '.fch-inline{gap:5px;max-width:340px}.fch-inline button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:5px 8px;border-radius:8px;font-size:11px;font-weight:700;box-shadow:inset 0 1px 0 #fff,0 1px 2px rgba(15,23,42,.06)}' +
+        '.fch-inline .fch-icon{width:14px;height:14px;flex:0 0 14px;display:block}.fch-inline button:focus-visible,.fch-site-toolbar button:focus-visible,.fch-site-toolbar input:focus-visible,.fch-site-toolbar select:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(37,99,235,.22)}' +
+        '.fch-inline .fch-inline-check{background:linear-gradient(180deg,#2f6fed,#1d4ed8);border-color:#1e40af;color:#fff}.fch-inline .fch-inline-check:disabled{cursor:not-allowed}' +
+        '.fch-inline .fch-inline-icon-only{width:30px;padding-inline:0}.fch-inline .fch-inline-permanent.is-on{background:linear-gradient(180deg,#334155,#0f172a);border-color:#020617;color:#fff}' +
+        '.fch-site-toolbar{gap:5px;padding:7px;border-color:#d7dee9;border-radius:11px;background:linear-gradient(180deg,#fff,#f8fafc);box-shadow:0 8px 22px -18px rgba(15,23,42,.55);font-size:11.5px}' +
+        '.fch-site-toolbar button,.fch-site-toolbar select,.fch-site-toolbar input{min-height:29px;padding:5px 8px;border-radius:8px;border-color:#cbd5e1;background:#fff;color:#334155}' +
+        '.fch-site-toolbar button{display:inline-flex;align-items:center;gap:4px;font-weight:700}.fch-site-toolbar .fch-icon{width:14px;height:14px;flex:0 0 14px}' +
+        '.fch-site-toolbar button.is-on{background:#1d4ed8;border-color:#1e40af;color:#fff}.fch-site-toolbar .fch-site-count{margin-left:2px;color:#0f172a}' +
+        '@media(max-width:820px){.fch-site-toolbar{gap:5px;padding:7px}.fch-site-toolbar input{min-width:118px;flex:1}.fch-site-toolbar button,.fch-site-toolbar select{padding:5px 8px}.fch-inline{max-width:100%}}';
       (document.head || document.documentElement).appendChild(style);
     }
     function inlineRowFor(tr, kind) {
@@ -3065,8 +3157,9 @@
       scoreBtn.type = 'button';
       scoreBtn.className = 'fch-inline-score' + (audit
         ? (audit.score >= 85 ? ' is-ok' : audit.score >= 60 ? ' is-warn' : ' is-bad') : '');
-      scoreBtn.textContent = audit ? 'Score ' + audit.score : 'Unchecked';
+      scoreBtn.innerHTML = fchLabel('score', audit ? 'Score ' + audit.score : 'Unchecked');
       scoreBtn.title = audit ? 'Open audit detail' : 'Open Helper';
+      scoreBtn.setAttribute('aria-label', scoreBtn.title);
       scoreBtn.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation();
         openAuditDetail(row.key);
@@ -3074,7 +3167,9 @@
       var checkBtn = document.createElement('button');
       checkBtn.type = 'button';
       checkBtn.className = 'fch-inline-check';
-      checkBtn.textContent = checking ? 'Checking…' : (note.locked ? 'Locked' : 'Check');
+      checkBtn.innerHTML = fchLabel(note.locked ? 'lock' : 'check', checking ? 'Checking…' : (note.locked ? 'Locked' : 'Check'));
+      checkBtn.title = note.locked ? 'Locked from checking' : 'Check application';
+      checkBtn.setAttribute('aria-label', checkBtn.title);
       checkBtn.disabled = checking || helperState.running || !!note.locked;
       checkBtn.addEventListener('click', async function (e) {
         e.preventDefault(); e.stopPropagation();
@@ -3092,7 +3187,9 @@
       var noteBtn = document.createElement('button');
       noteBtn.type = 'button';
       noteBtn.className = 'fch-inline-note';
-      noteBtn.textContent = 'Note';
+      noteBtn.innerHTML = fchLabel('note', 'Note');
+      noteBtn.title = 'Edit note and tags';
+      noteBtn.setAttribute('aria-label', noteBtn.title);
       noteBtn.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation();
         editNote(row.key);
@@ -3103,20 +3200,20 @@
         var verifiedBtn = document.createElement('button');
         verifiedBtn.type = 'button';
         verifiedBtn.className = 'fch-inline-verified';
-        verifiedBtn.textContent = 'Verified';
+        verifiedBtn.innerHTML = fchLabel('verified', 'Verified');
         verifiedBtn.title = 'Verified status';
         box.appendChild(verifiedBtn);
       } else if (/edited/.test(statusTextRow)) {
         var editedBtn = document.createElement('button');
         editedBtn.type = 'button';
         editedBtn.className = 'fch-inline-edited';
-        editedBtn.textContent = 'Edited';
+        editedBtn.innerHTML = fchLabel('edited', 'Edited');
         box.appendChild(editedBtn);
       } else if (/unverified|pending|not verified/.test(statusTextRow)) {
         var unverifiedBtn = document.createElement('button');
         unverifiedBtn.type = 'button';
         unverifiedBtn.className = 'fch-inline-unverified';
-        unverifiedBtn.textContent = /pending/.test(statusTextRow) ? 'Pending' : 'Unverified';
+        unverifiedBtn.innerHTML = fchLabel('pending', /pending/.test(statusTextRow) ? 'Pending' : 'Unverified');
         box.appendChild(unverifiedBtn);
       }
       box.appendChild(checkBtn);
@@ -3124,7 +3221,8 @@
       var tagBtn = document.createElement('button');
       tagBtn.type = 'button';
       tagBtn.className = 'fch-inline-tag-btn';
-      tagBtn.textContent = 'Tag';
+      tagBtn.innerHTML = fchLabel('tag', 'Tag');
+      tagBtn.setAttribute('aria-label', 'Edit tags');
       tagBtn.title = 'Edit tags';
       tagBtn.addEventListener('click', async function (e) {
         e.preventDefault(); e.stopPropagation();
@@ -3144,8 +3242,10 @@
       var permanentBtn = document.createElement('button');
       permanentBtn.type = 'button';
       permanentBtn.className = 'fch-inline-permanent' + (note.mark === 'permanent' ? ' is-on' : '');
-      permanentBtn.textContent = note.mark === 'permanent' ? 'স্থায়ী ✓' : 'স্থায়ী';
+      permanentBtn.innerHTML = fchLabel('pin', note.mark === 'permanent' ? 'স্থায়ী ✓' : 'স্থায়ী');
       permanentBtn.title = 'Toggle permanent mark';
+      permanentBtn.setAttribute('aria-label', permanentBtn.title);
+      permanentBtn.setAttribute('aria-pressed', note.mark === 'permanent' ? 'true' : 'false');
       permanentBtn.addEventListener('click', async function (e) {
         e.preventDefault(); e.stopPropagation();
         var old = helperState.notes[row.key] || { key: row.key, note: '', tags: [], mark: '' };
@@ -3161,8 +3261,8 @@
       box.appendChild(permanentBtn);
       var lockBtn = document.createElement('button');
       lockBtn.type = 'button';
-      lockBtn.className = 'fch-inline-lock' + (note.locked ? ' is-on' : '');
-      lockBtn.textContent = note.locked ? '🔒' : '🔓';
+      lockBtn.className = 'fch-inline-lock fch-inline-icon-only' + (note.locked ? ' is-on' : '');
+      lockBtn.innerHTML = fchIcon(note.locked ? 'lock' : 'unlock');
       lockBtn.title = note.locked ? 'Unlock from bulk check' : 'Lock from bulk check';
       lockBtn.setAttribute('aria-label', lockBtn.title);
       lockBtn.addEventListener('click', async function (e) {
@@ -3176,8 +3276,8 @@
       box.appendChild(lockBtn);
       var openBtn = document.createElement('button');
       openBtn.type = 'button';
-      openBtn.className = 'fch-inline-open';
-      openBtn.textContent = '↗';
+      openBtn.className = 'fch-inline-open fch-inline-icon-only';
+      openBtn.innerHTML = fchIcon('detail');
       openBtn.title = 'Open audit detail';
       openBtn.setAttribute('aria-label', 'Open audit detail');
       openBtn.addEventListener('click', function (e) {
@@ -3188,7 +3288,8 @@
       var profileBtn = document.createElement('button');
       profileBtn.type = 'button';
       profileBtn.className = 'fch-inline-profile';
-      profileBtn.textContent = 'Profile';
+      profileBtn.innerHTML = fchLabel('profile', 'Profile');
+      profileBtn.setAttribute('aria-label', 'Open profile');
       profileBtn.title = profilePath(row) || row.kind === 'migration-drafts'
         ? 'Open profile on website' : 'Profile not available for this list type';
       profileBtn.disabled = !(profilePath(row) || row.kind === 'migration-drafts');
@@ -3203,7 +3304,8 @@
       var pdfBtn = document.createElement('button');
       pdfBtn.type = 'button';
       pdfBtn.className = 'fch-inline-pdf';
-      pdfBtn.textContent = 'PDF';
+      pdfBtn.innerHTML = fchLabel('pdf', 'PDF');
+      pdfBtn.setAttribute('aria-label', 'Open official PDF');
       pdfBtn.title = pdfEndpoint(row) ? 'Open official PDF' : 'Official PDF not available for this list type';
       pdfBtn.disabled = !pdfEndpoint(row);
       pdfBtn.addEventListener('click', function (e) {
@@ -3308,15 +3410,15 @@
           '<span class="fch-site-search"><input data-site-query type="search" autocomplete="off">' +
           '<button type="button" data-site-mode="applicant">আবেদনকারী</button>' +
           '<button type="button" data-site-mode="member">সদস্য</button></span>' +
-          '<button type="button" data-site-bulk="unchecked">অচেকড সব চেক</button>' +
-          '<button type="button" data-site-bulk="recheck">সব আবার চেক</button>' +
-          '<button type="button" data-site-bulk="page">এই পাতার সব চেক</button>' +
-          '<button type="button" data-site-print>প্রিন্ট</button>' +
+          '<button type="button" data-site-bulk="unchecked" title="Check unchecked" aria-label="Check unchecked">' + fchLabel('list', 'অচেকড সব চেক') + '</button>' +
+          '<button type="button" data-site-bulk="recheck" title="Recheck all" aria-label="Recheck all">' + fchLabel('refresh', 'সব আবার চেক') + '</button>' +
+          '<button type="button" data-site-bulk="page" title="Check this page" aria-label="Check this page">' + fchLabel('check', 'এই পাতার সব চেক') + '</button>' +
+          '<button type="button" data-site-print title="Print" aria-label="Print">' + fchLabel('print', 'প্রিন্ট') + '</button>' +
           '<button type="button" data-site-check="all">চেক: সব</button>' +
-          '<button type="button" data-site-check="checked">✓ চেক হয়েছে</button>' +
-          '<button type="button" data-site-check="unchecked">✕ চেক হয়নি</button>' +
+          '<button type="button" data-site-check="checked">' + fchLabel('verified', 'চেক হয়েছে') + '</button>' +
+          '<button type="button" data-site-check="unchecked">' + fchLabel('pending', 'চেক হয়নি') + '</button>' +
           '<button type="button" data-site-permanent="hide">স্থায়ী লুকান</button>' +
-          '<button type="button" data-site-permanent="only">🔒 স্থায়ী</button>' +
+          '<button type="button" data-site-permanent="only">' + fchLabel('pin', 'স্থায়ী') + '</button>' +
           '<select data-site-reason aria-label="Reason"><option value="all">কারণ: সব</option>' +
           '<option value="cash">নগদ 2500</option><option value="id">NID/BRN</option>' +
           '<option value="dob">জন্ম তারিখ</option><option value="name">নাম</option>' +
@@ -3652,7 +3754,7 @@
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v26') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v27') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }
