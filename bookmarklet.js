@@ -19,6 +19,7 @@
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
   const FC_PANEL_VERSION = '4.9.212';
+  const FC_HELPER_VERSION = 'helper-v23';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -38,7 +39,7 @@
   try {
     if (!window.__FC_HELPER_LOADED__ && !document.querySelector('script[data-fc-helper]')) {
       const helperScript = document.createElement('script');
-      helperScript.src = new URL('helper.js?v=' + FC_PANEL_VERSION, baseUrl).href;
+      helperScript.src = new URL('helper.js?v=' + FC_HELPER_VERSION, baseUrl).href;
       helperScript.setAttribute('data-fc-helper', 'true');
       try { helperScript.fetchPriority = 'high'; } catch (e) {}
       helperScript.onerror = () => helperScript.remove();

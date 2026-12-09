@@ -10,7 +10,8 @@
     if (window.__FC_HELPER_LOADED__) return;
     window.__FC_HELPER_LOADED__ = true;
 
-    var HELPER_VERSION = 'helper-v21';
+    var HELPER_VERSION = 'helper-v23';
+    var AUDIT_SCHEMA_VERSION = 2;
     var lastPageJson = '';
 
     function detectPage(pathname) {
@@ -326,6 +327,7 @@
         });
       }));
       renderHelper();
+      augmentSiteTable();
       return true;
     }
     function settings() {
@@ -407,15 +409,50 @@
     function fieldMap(app) {
       var map = {};
       var sources = [app, app && app.head, app && app.application, app && app.full_form_dump && app.full_form_dump.head_data];
+      function fieldId(f) {
+        if (!f || typeof f !== 'object') return undefined;
+        var nested = f.variable || f.allow_addi_field || f.additional_field || f.field || f.question;
+        return f.field_id || f.question_id || f.variable_id || f.additional_field_id
+          || f.allow_addi_field_id || (nested && nested.id) || f.id || f.name || f.key;
+      }
+      function fieldValue(f) {
+        if (!f || typeof f !== 'object') return f;
+        if (f.sub_variables !== undefined) return f.sub_variables;
+        if (f.sub_variable_ids !== undefined) return f.sub_variable_ids;
+        if (f.sub_variable_id !== undefined) return f.sub_variable_id;
+        if (f.selected_option_ids !== undefined) return f.selected_option_ids;
+        if (f.selected_option_id !== undefined) return f.selected_option_id;
+        if (f.pivot && f.pivot.value !== undefined) return f.pivot.value;
+        if (f.value !== undefined) return f.value;
+        if (f.value_bn !== undefined || f.value_en !== undefined) return f.value_bn || f.value_en;
+        return f;
+      }
       sources.forEach(function (src) {
         if (!src || typeof src !== 'object') return;
-        ['form_fields', 'fields', 'allowance_values', 'pmt_values', 'program_fields', 'pmt_answers'].forEach(function (name) {
+        ['form_fields', 'fields', 'allowance_values', 'pmt_values', 'program_fields', 'pmt_answers',
+         'eligibility_info', 'subvariable', 'subvariables', 'allow_addi_field_value',
+         'allow_addi_fields', 'unique_additional_fields'].forEach(function (name) {
         var arr = src[name];
         if (Array.isArray(arr)) arr.forEach(function (f) {
           if (!f || typeof f !== 'object') return;
-          var id = f.field_id || f.question_id || f.id || f.name || f.key;
-          if (id !== undefined) map[String(id)] = f.value !== undefined ? f.value : (f.selected_option_id !== undefined ? f.selected_option_id : f);
-          if (f.name) map[String(f.name)] = f.value;
+          // EligibilityInfoList shape: selected sub-variable rows
+          // grouped by parent question, or header + values rows.
+          var parentObj = f.parent && typeof f.parent === 'object' ? f.parent : null;
+          var headerObj = f.header && typeof f.header === 'object' ? f.header : null;
+          var groupId = parentObj ? (parentObj.id != null ? parentObj.id : parentObj.variable_id)
+            : (headerObj ? headerObj.id : null);
+          if (groupId != null && groupId !== '') {
+            var groupKey = String(groupId);
+            var groupVals = Array.isArray(f.values) ? f.values.map(function (v) {
+              return v && typeof v === 'object' ? (v.id != null ? v.id : (v.value != null ? v.value : v)) : v;
+            }) : [f.id != null ? f.id : fieldValue(f)];
+            if (!Array.isArray(map[groupKey])) map[groupKey] = map[groupKey] == null ? [] : [map[groupKey]];
+            groupVals.forEach(function (v) { if (map[groupKey].indexOf(v) < 0) map[groupKey].push(v); });
+            return;
+          }
+          var id = fieldId(f);
+          if (id !== undefined && id !== null && id !== '') map[String(id)] = fieldValue(f);
+          if (f.name) map[String(f.name)] = fieldValue(f);
         });
         else if (arr && typeof arr === 'object') Object.keys(arr).forEach(function (k) { map[k] = arr[k]; });
         });
@@ -561,16 +598,18 @@
       var out = Object.assign({}, m || {});
       out.relation = canonicalAuditRelation(out.relation || out.relationship || out.relation_name || out.relation_bn || out.relation_en);
       var relId = AUDIT_RELATION_IDS[out.relation] || 0;
-      out.relation_id = isHead ? 260 : (relId || Number(pick(out, ['relation_id', 'relationship_id']) || 0));
+      out.relation_id = isHead ? 260 : (relId || Number(pick(out, ['relation_id', 'relationship_id']) || (out.relationship && out.relationship.id) || (out.relation && typeof out.relation === 'object' && out.relation.id) || 0));
       out.relationship_id = out.relation_id;
       var relGender = { Father: 23, Mother: 24, Husband: 23, Son: 23, Daughter: 24, Grandfather: 23,
         Grandmother: 24, Brother: 23, Sister: 24, 'Father-in-law': 23, 'Mother-in-law': 24,
         'Brother-in-law': 23, 'Sister-in-law': 24, 'Son-in-law': 23, 'Daughter-in-law': 24,
         Grandson: 23, Granddaughter: 24, Wife: 24 }[out.relation];
-      out.gender_id = (!isHead && relGender) ? relGender : siteGenderId(out);
+      // Keep the record's own gender: relation only fills a missing
+      // gender, never overwrites it — otherwise a husband/wife
+      // relation-vs-gender mismatch can never be detected.
+      out.gender_id = siteGenderId(out) || (!isHead && relGender ? relGender : 0);
       var genderName = auditGenderName(out.gender) || auditGenderName(out.gender_id);
-      if (!isHead && relGender) out.gender = relGender === 24 ? 'Female' : 'Male';
-      else if (genderName) out.gender = genderName;
+      if (genderName) out.gender = genderName;
       out.nid_or_brn = pick(out, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
       var rawDob = pick(out, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']); out.date_of_birth = parseDobValue(rawDob) || rawDob; out.dob = out.date_of_birth;
       out.education_id = auditOptionId(pick(out, ['education_id', 'education_status_id']), 'education');
@@ -583,7 +622,21 @@
       if (!Number.isNaN(prof)) out.profession = prof;
       var marital = auditOptionId(pick(out, ['maritial_status_id', 'marital_status_id', 'marital_status']), 'marital');
       if (!Number.isNaN(marital)) { out.maritial_status_id = marital; out.marital_status_id = marital; out.marital_status = marital; }
-      if (Array.isArray(out.facilities_ids)) out.facilities_ids = out.facilities_ids.map(function (v) { return auditOptionId(v, 'cards'); }).filter(function (v) { return !Number.isNaN(v); });
+      var facilityRows = [];
+      ['facilities_ids', 'facility_ids', 'govt_card_ids', 'card_ids', 'facilities'].forEach(function (key) {
+        if (Array.isArray(out[key])) facilityRows = facilityRows.concat(out[key]);
+        else if (out[key] !== undefined && out[key] !== null && out[key] !== '') facilityRows.push(out[key]);
+      });
+      if (facilityRows.length) {
+        out.facilities_ids = facilityRows.map(function (v) {
+          if (v && typeof v === 'object') {
+            var byLabel = auditOptionId(v.value_bn || v.value_en || v.name_bn || v.name_en || v.label || v.name, 'cards');
+            return Number.isNaN(byLabel) ? auditOptionId(v, 'cards') : byLabel;
+          }
+          return auditOptionId(v, 'cards');
+        }).filter(function (v) { return !Number.isNaN(v); });
+      }
+      if (out.is_disabled === undefined && out.is_member_disabled !== undefined) out.is_disabled = out.is_member_disabled;
       var mfsId = auditOptionId(pick(out, ['mfs_provider_id', 'mfs_id']), 'mfs');
       if (!Number.isNaN(mfsId)) out.mfs_provider_id = mfsId;
       var lit = auditOptionId(out.literacy_id, 'literacy'); if (!Number.isNaN(lit)) out.literacy_id = lit;
@@ -643,9 +696,9 @@
         : 0;
       var out = {
         known: false,
-        applicant: !!(slots.applicant || directImage(['applicant', 'photo', 'image', 'applicant_photo']) || hasPhoto(head, applicantKeys) || hasPhoto(dumpHead, applicantKeys) || missingFlag(head, applicantMissingKeys) || missingFlag(dumpHead, applicantMissingKeys)),
-        signature: !!(slots.signature || directImage(['signature']) || hasPhoto(head, signatureKeys) || hasPhoto(dumpHead, signatureKeys) || missingFlag(head, signatureMissingKeys) || missingFlag(dumpHead, signatureMissingKeys)),
-        house: !!(slots.house || directImage(['house', 'house_image', 'house_photo']) || hasPhoto(head, houseKeys) || hasPhoto(dumpHead, houseKeys) || missingFlag(head, houseMissingKeys) || missingFlag(dumpHead, houseMissingKeys)),
+        applicant: !!(slots.applicant || directImage(['applicant', 'photo', 'image', 'applicant_photo']) || hasPhoto(head, applicantKeys) || hasPhoto(app, applicantKeys) || hasPhoto(dumpHead, applicantKeys) || missingFlag(head, applicantMissingKeys) || missingFlag(dumpHead, applicantMissingKeys)),
+        signature: !!(slots.signature || directImage(['signature']) || hasPhoto(head, signatureKeys) || hasPhoto(app, signatureKeys) || hasPhoto(dumpHead, signatureKeys) || missingFlag(head, signatureMissingKeys) || missingFlag(dumpHead, signatureMissingKeys)),
+        house: !!(slots.house || directImage(['house', 'house_image', 'house_photo']) || hasPhoto(head, houseKeys) || hasPhoto(app, houseKeys) || hasPhoto(dumpHead, houseKeys) || missingFlag(head, houseMissingKeys) || missingFlag(dumpHead, houseMissingKeys)),
         nidUploads: nidUploads
       };
       var sourceTags = {};
@@ -667,10 +720,17 @@
       return out;
     }
     function normalizeAuditPayload(payload, meta) {
+      meta = meta || {};
       var app = unwrap(payload);
       if (!app || typeof app !== 'object' || Array.isArray(app)) app = {};
       var dump = app.full_form_dump && typeof app.full_form_dump === 'object' ? app.full_form_dump : null;
       var panelRecord = !!(app.head && !app.application);
+      // Applied/migrated detail is a slim preview shape, not the
+      // full draft shape: member DOB/parents and several option
+      // fields may be absent from the response altogether. Absent
+      // there means unavailable, not blank on the application.
+      var slimApplied = meta.listKind === 'applied' || meta.listKind === 'migrated'
+        || meta.source === 'applied' || meta.source === 'migrated';
       var defaults = app.form_defaults && typeof app.form_defaults === 'object' ? app.form_defaults : {};
       var head = {};
       // Exported panel JSON keeps identity on head, while pulled site
@@ -687,7 +747,10 @@
       if (!Object.keys(head).length) head = Object.assign({}, app);
       var rawMembersForMobile = app.family_members || app.members || (dump && dump.family_members_raw) || [];
       var selfRow = Array.isArray(rawMembersForMobile) ? rawMembersForMobile.find(function (m) {
-        return m && (Number(m.relation_id || m.relationship_id) === 260 || String(m.relation || '') === 'Self');
+        if (!m) return false;
+        var rel = m.relationship || m.relation;
+        return Number(m.relation_id || m.relationship_id || (rel && typeof rel === 'object' && rel.id)) === 260
+          || String((rel && typeof rel === 'object' ? (rel.name_en || rel.name_bn) : rel) || '') === 'Self';
       }) : null;
       head.mobile = normalizeMobileValue(pick(head, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number', 'mobile_no'])
         || pick(selfRow, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number'])
@@ -695,25 +758,84 @@
       head.mobile_number = head.mobile;
       head.date_of_birth = parseDobValue(pick(head, ['dob', 'date_of_birth', 'birth_date'])) || pick(head, ['dob', 'date_of_birth', 'birth_date']);
       head.dob = head.date_of_birth;
+      var currentLocation = head.current_location && typeof head.current_location === 'object' ? head.current_location : null;
+      var permanentLocation = head.permanent_location && typeof head.permanent_location === 'object' ? head.permanent_location : null;
       head.village = pick(head, ['village', 'village_name']) || defaults.village || '';
-      head.address_text = pick(head, ['address_text', 'address']) || head.village;
-      head.ward_no = pick(head, ['ward_no', 'ward', 'address_ward_name']) || defaults.ward_no || '';
-      head.post_code = pick(head, ['post_code', 'postcode', 'address_post_code']) || defaults.post_code || '';
+      head.address_text = pick(head, ['address_text', 'address', 'current_address', 'permanent_address']) || head.village;
+      if (!head.address) head.address = head.address_text;
+      var wardObject = [head.ward_id, head.permanent_ward_id, currentLocation, permanentLocation].find(function (v) {
+        return v && typeof v === 'object' && (v.name_bn || v.name_en || v.id);
+      });
+      head.ward_no = pick(head, ['ward_no', 'ward', 'address_ward_name'])
+        || (wardObject && (wardObject.name_bn || wardObject.name_en || wardObject.id))
+        || defaults.ward_no || '';
+      head.post_code = pick(head, ['post_code', 'postcode', 'address_post_code', 'current_post_code', 'permanent_post_code']) || defaults.post_code || '';
       head.bank_account_number = pick(head, ['bank_account_number', 'account_number', 'bank_account_no']);
       var explicitMfsNumber = pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number']);
+      var mfsObject = head.mfs && typeof head.mfs === 'object' ? head.mfs : null;
       var headMfsId = auditOptionId(pick(head, ['mfs_provider_id', 'mfs_id']), 'mfs');
+      if (Number.isNaN(headMfsId) && mfsObject) {
+        headMfsId = auditOptionId(mfsObject.name_en || mfsObject.name_bn || mfsObject.label || mfsObject.name, 'mfs');
+      }
+      if (Number.isNaN(headMfsId) && head.mfs_name) headMfsId = auditOptionId(head.mfs_name, 'mfs');
       if (!Number.isNaN(headMfsId)) head.mfs_provider_id = headMfsId;
+      if (Number(head.account_type) === 2 && head.account_number && !explicitMfsNumber) {
+        explicitMfsNumber = head.account_number;
+      }
       var headMaritalId = auditOptionId(pick(head, ['maritial_status_id', 'marital_status_id', 'marital_status']), 'marital');
       if (!Number.isNaN(headMaritalId)) { head.maritial_status_id = headMaritalId; head.marital_status_id = headMaritalId; head.marital_status = headMaritalId; }
       var mfsProvider = pick(head, ['mfs_provider_id', 'mfs_id'])
         || pick(defaults.program_fields, ['138'])
-        || pick(app.program_fields, ['138']);
+        || pick(app.program_fields, ['138'])
+        || fieldMap(app)['138'];
       head.mfs_number = normalizeMobileValue(explicitMfsNumber
         || (mfsProvider && Number(mfsProvider) !== 684 ? head.mobile_number : ''));
       var rawMembers = app.family_members || app.members || head.family_members
         || (dump && dump.family_members_raw) || [];
       if (!Array.isArray(rawMembers)) rawMembers = [];
-      var members = rawMembers.map(function (m) { return normalizeAuditMember(m, false); });
+      function hasAnyKey(obj, keys) {
+        return !!(obj && keys.some(function (k) { return Object.prototype.hasOwnProperty.call(obj, k); }));
+      }
+      var members = rawMembers.map(function (m) {
+        var normalizedMember = normalizeAuditMember(m, false);
+        if (slimApplied) {
+          normalizedMember._auditUnavailable = {
+            dob: !hasAnyKey(m, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']),
+            father: !hasAnyKey(m, ['father_name_bn', 'father_name', 'father_name_en']),
+            mother: !hasAnyKey(m, ['mother_name_bn', 'mother_name', 'mother_name_en']),
+            ssnp: !hasAnyKey(m, ['is_ssnp_covered']),
+            dss: !hasAnyKey(m, ['is_dss_training_or_financial_benefit']),
+            profession: !hasAnyKey(m, ['livelihood_profession_id', 'profession_id', 'profession']),
+            education: !hasAnyKey(m, ['education_id', 'education_status_id']),
+            literacy: !hasAnyKey(m, ['literacy_id']),
+            health: !hasAnyKey(m, ['health_status_id', 'health_condition_id']),
+            disabilityType: !hasAnyKey(m, ['disability_type_id']),
+            marital: !hasAnyKey(m, ['maritial_status_id', 'marital_status_id', 'marital_status']),
+            student: !hasAnyKey(m, ['is_currently_student']),
+            name: !hasAnyKey(m, ['name_en', 'name_bn', 'name']),
+            id: !hasAnyKey(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']),
+            income: !hasAnyKey(m, ['income', 'yearly_income', 'estimate_annual_income']),
+            disabled: !hasAnyKey(m, ['is_disabled', 'disabled', 'is_member_disabled'])
+          };
+        }
+        return normalizedMember;
+      });
+      // The slim applied detail carries the head's DOB/parents on
+      // application, while its self member row omits them.
+      var headIdentity = digits(pick(head, ['nid', 'nid_or_brn', 'brn_id', 'verification_number']));
+      members.forEach(function (m) {
+        var isSelf = m.relation_id === 260 || (headIdentity && digits(m.nid_or_brn) === headIdentity);
+        if (!isSelf) return;
+        if (!m.date_of_birth && head.date_of_birth) { m.date_of_birth = head.date_of_birth; m.dob = head.date_of_birth; }
+        ['father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].forEach(function (key) {
+          if (!m[key] && head[key]) m[key] = head[key];
+        });
+        if (m._auditUnavailable) {
+          if (m.date_of_birth) m._auditUnavailable.dob = false;
+          if (m.father_name_bn || m.father_name_en) m._auditUnavailable.father = false;
+          if (m.mother_name_bn || m.mother_name_en) m._auditUnavailable.mother = false;
+        }
+      });
       if (panelRecord) {
         var headId = digits(pick(head, ['nid', 'nid_or_brn', 'brn_id', 'verification_number']));
         var alreadyHead = members.some(function (m) {
@@ -723,7 +845,19 @@
       } else if (!members.length && (head.name_en || head.name_bn)) {
         members = [normalizeAuditMember(head, true)];
       }
-      return { app: app, head: head, members: members, photos: photoPresence(payload, meta), panelRecord: panelRecord };
+      var headRaw = app.application || app.applicant || app.head || {};
+      function headUnavailable(keys) {
+        return slimApplied && !hasAnyKey(headRaw, keys) && !hasAnyKey(app, keys);
+      }
+      var headUnavailableMap = {
+        name: headUnavailable(['name_en', 'name_bn', 'name']),
+        mobile: headUnavailable(['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number', 'mobile_no']),
+        address: headUnavailable(['address_text', 'address', 'current_address', 'permanent_address', 'village', 'village_name', 'current_location', 'permanent_location']),
+        ward: headUnavailable(['ward_no', 'ward', 'address_ward_name', 'ward_id', 'permanent_ward_id', 'current_location', 'permanent_location']),
+        pmt: slimApplied && !hasAnyKey(app, ['eligibility_info', 'subvariable', 'subvariables', 'pmt_values', 'application_pmt', 'form_fields', 'pmt_answers'])
+          && !hasAnyKey(headRaw, ['eligibility_info', 'subvariable', 'subvariables', 'pmt_values', 'application_pmt', 'form_fields', 'pmt_answers'])
+      };
+      return { app: app, head: head, members: members, photos: photoPresence(payload, meta), panelRecord: panelRecord, slimApplied: slimApplied, headUnavailable: headUnavailableMap };
     }
     function auditApplication(payload, meta) {
       meta = meta || {};
@@ -740,11 +874,11 @@
         if (fieldIds) for (var i = 0; i < fieldIds.length; i++) if (fields[fieldIds[i]] !== undefined && fields[fieldIds[i]] !== '') return fields[fieldIds[i]];
         return '';
       }
-      if (!pick(head, ['name_en', 'name']) && !pick(head, ['name_bn'])) add('high', 'প্রধানের নাম নেই');
-      if (!pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])) add('high', 'প্রধানের মোবাইল নম্বর নেই');
+      if (!normalized.headUnavailable.name && !pick(head, ['name_en', 'name']) && !pick(head, ['name_bn'])) add('high', 'প্রধানের নাম নেই');
+      if (!normalized.headUnavailable.mobile && !pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])) add('high', 'প্রধানের মোবাইল নম্বর নেই');
       else if (!/^01\d{9}$/.test(normalizeMobileValue(pick(head, ['mobile', 'mobile_number', 'phone', 'phone_number', 'contact_number'])))) add('medium', 'প্রধানের মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না');
-      if (!pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'ঠিকানা/গ্রাম নেই');
-      if (!pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'ওয়ার্ড নেই');
+      if (!normalized.headUnavailable.address && !pick(head, ['address_text', 'village', 'village_name', 'address'])) add('medium', 'ঠিকানা/গ্রাম নেই');
+      if (!normalized.headUnavailable.ward && !pick(head, ['ward_no', 'ward', 'address_ward_name'])) add('low', 'ওয়ার্ড নেই');
       // Postcode is intentionally ignored: official-site postcode errors are not an audit issue.
       var mfs = val(head, ['mfs_provider_id', 'mfs_id'], ['138']);
       var mfsNumber = normalizeMobileValue(pick(head, ['mfs_number', 'mfs_account_number', 'mobile_banking_number'])
@@ -768,10 +902,11 @@
         var profession = Number(pick(m, ['livelihood_profession_id', 'profession_id']) || 0);
         if (relation === 159 || m.relation === 'Husband') { hasSpouse = true; hasHusband = true; }
         if (relation === 186 || m.relation === 'Wife') { hasSpouse = true; hasWife = true; }
-        if (!pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': নাম নেই');
-        if (!dob) add('high', label + ': জন্ম তারিখ নেই');
-        else if (age === null || age < 0 || age > 120) add('high', label + ': জন্ম তারিখ ঠিক মনে হচ্ছে না');
-        if (!id) add('medium', label + ': NID/BRN নেই');
+        var unavailable = m._auditUnavailable || {};
+        if (!unavailable.name && !pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': নাম নেই');
+        if (!dob && !unavailable.dob) add('high', label + ': জন্ম তারিখ নেই');
+        else if (dob && (age === null || age < 0 || age > 120)) add('high', label + ': জন্ম তারিখ ঠিক মনে হচ্ছে না');
+        if (!id && !unavailable.id) add('medium', label + ': NID/BRN নেই');
         else if (!validId(id)) add('high', label + ': NID/BRN-এর ধরন ঠিক মনে হচ্ছে না');
         else {
           var h = hashValue(id); hashes.nid.push(h);
@@ -779,30 +914,33 @@
           seenIds[h] = true;
         }
         if (idx > 0 || relation !== 260) {
-          if (!pick(m, ['father_name_bn', 'father_name'])) add('medium', label + ': বাবার নাম নেই');
-          if (!pick(m, ['mother_name_bn', 'mother_name'])) add('medium', label + ': মায়ের নাম নেই');
+          if (!unavailable.father && !pick(m, ['father_name_bn', 'father_name', 'father_name_en'])) add('medium', label + ': বাবার নাম নেই');
+          if (!unavailable.mother && !pick(m, ['mother_name_bn', 'mother_name', 'mother_name_en'])) add('medium', label + ': মায়ের নাম নেই');
         }
         if ((relation === 159 && gender === 24) || (relation === 186 && gender === 23)) add('high', label + ': সম্পর্ক ও লিঙ্গ মিলছে না');
         if (relation === 260 && gender === 23) add('high', label + ': ফ্যামিলি কার্ডের প্রধান পুরুষ');
-        if (age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': বয়স ১৮ বছরের কম, কিন্তু বৈবাহিক অবস্থা অবিবাহিত নয়');
-        if (age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': পেশা শিক্ষার্থী, কিন্তু শিক্ষার্থী কিনা ‘না’ দেওয়া আছে');
-        if (age !== null && age < 6 && profession === 220) add('medium', label + ': বয়স ৬ বছরের কম, কিন্তু পেশা শিক্ষার্থী');
+        if (!unavailable.marital && age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': বয়স ১৮ বছরের কম, কিন্তু বৈবাহিক অবস্থা অবিবাহিত নয়');
+        if (!unavailable.profession && !unavailable.student && age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': পেশা শিক্ষার্থী, কিন্তু শিক্ষার্থী কিনা ‘না’ দেওয়া আছে');
+        if (!unavailable.profession && age !== null && age < 6 && profession === 220) add('medium', label + ': বয়স ৬ বছরের কম, কিন্তু পেশা শিক্ষার্থী');
         var edu = Number(pick(m, ['education_id', 'education_status_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
-        if (edu === 88 && lit === 243) add('medium', label + ': শিক্ষা নিরক্ষর, কিন্তু সাক্ষরতার তথ্যে পড়তে/লিখতে পারেন বলা আছে');
-        if (edu > 88 && lit === 241) add('low', label + ': শিক্ষা আছে, কিন্তু সাক্ষরতার তথ্যে কোনোটিই পারেন না বলা আছে');
+        // Literacy ids: 241 read+write, 242 read only, 243 neither.
+        // Education 88 (নিরক্ষর) pairs with 243; any real education
+        // pairs with 241/242. The reverse pairings are the mismatch.
+        if (!unavailable.education && !unavailable.literacy && edu === 88 && (lit === 241 || lit === 242)) add('medium', label + ': শিক্ষা নিরক্ষর, কিন্তু সাক্ষরতার তথ্যে পড়তে/লিখতে পারেন বলা আছে');
+        if (!unavailable.education && !unavailable.literacy && edu > 88 && lit === 243) add('low', label + ': শিক্ষা আছে, কিন্তু সাক্ষরতার তথ্যে কোনোটিই পারেন না বলা আছে');
         var income = Number(pick(m, ['income', 'yearly_income', 'estimate_annual_income']) || 0);
-        if ([210,211,212,213,214,215,216,217,218,219,221].indexOf(profession) >= 0 && age !== null && age >= 18 && income === 0) add('medium', label + ': উপার্জনের পেশা, কিন্তু আয় ০');
+        if (!unavailable.profession && !unavailable.income && [210,211,212,213,214,215,216,217,218,219,221].indexOf(profession) >= 0 && age !== null && age >= 18 && income === 0) add('medium', label + ': উপার্জনের পেশা, কিন্তু আয় ০');
         if (income < 0 || income > 10000000) add('medium', label + ': আয় অস্বাভাবিক মনে হচ্ছে');
         var ssnp = Number(pick(m, ['is_ssnp_covered']) || 0), dss = Number(pick(m, ['is_dss_training_or_financial_benefit']) || 0);
         var cards = pick(m, ['facilities_ids', 'govt_card_ids', 'card_ids']);
         var cardList = Array.isArray(cards) ? cards.map(Number) : (cards ? [Number(cards)] : []);
-        if (cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': সরকারি কার্ড বেছে নেওয়া হয়েছে, কিন্তু SSNP ‘না’ দেওয়া আছে');
-        if (ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP ও সমাজসেবা ভাতা আছে, কিন্তু DSS ‘না’ দেওয়া আছে');
-        if (dss && !ssnp) add('medium', label + ': DSS ‘হ্যাঁ’, কিন্তু SSNP ‘না’');
+        if (!unavailable.ssnp && cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': সরকারি কার্ড বেছে নেওয়া হয়েছে, কিন্তু SSNP ‘না’ দেওয়া আছে');
+        if (!unavailable.dss && ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP ও সমাজসেবা ভাতা আছে, কিন্তু DSS ‘না’ দেওয়া আছে');
+        if (!unavailable.ssnp && dss && !ssnp) add('medium', label + ': DSS ‘হ্যাঁ’, কিন্তু SSNP ‘না’');
         var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id', 'health_condition_id']) || 0);
-        if (disabled && health && health !== 206) add('medium', label + ': প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়');
-        if (health === 206 && !disabled) add('medium', label + ': স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা ‘না’ দেওয়া আছে');
-        if (disabled && !pick(m, ['disability_type_id'])) add('low', label + ': প্রতিবন্ধিতার ধরন নেই');
+        if (!unavailable.health && disabled && health && health !== 206) add('medium', label + ': প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়');
+        if (!unavailable.health && !unavailable.disabled && health === 206 && !disabled) add('medium', label + ': স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা ‘না’ দেওয়া আছে');
+        if (!unavailable.disabilityType && disabled && !pick(m, ['disability_type_id'])) add('low', label + ': প্রতিবন্ধিতার ধরন নেই');
       });
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
@@ -812,7 +950,7 @@
         var total = cash.reduce(function (sum, c) { return sum + Number(c.amount || c.value || 0); }, 0);
         if (total !== 2500) add('high', 'নগদ অর্থ ব্যবহারের মোট ' + total + ' টাকা, হওয়ার কথা 2500 টাকা');
       }
-      if (!Object.keys(fields).length) add('low', 'আবেদনের JSON-এ PMT/ফর্মের তথ্য পাওয়া যায়নি');
+      if (!Object.keys(fields).length && !normalized.headUnavailable.pmt) add('low', 'আবেদনের JSON-এ PMT/ফর্মের তথ্য পাওয়া যায়নি');
       else {
         // Panel/current-family and exported JSON omit PMT 567: the
         // injector derives the user default 567=568 (জাতীয় গ্রিড)
@@ -832,7 +970,8 @@
           fields['567'] = 568;
           electricityIds = [568];
         }
-        if (pmtIdList(fields['47']).indexOf(559) >= 0 && electricityIds.indexOf(568) < 0) {
+        if (pmtIdList(fields['47']).indexOf(559) >= 0 && electricityIds.indexOf(568) < 0
+          && !(normalized.slimApplied && fields['567'] === undefined)) {
           add('low', 'PMT-তে সম্পদ ও বিদ্যুতের তথ্যের মিল যাচাই করা দরকার');
         }
       }
@@ -850,6 +989,7 @@
         source: String(meta.source || meta.listKind || ''),
         photos: normalized.photos,
         listKind: meta.listKind || '', id: String(meta.id || pick(head, ['id']) || ''),
+        auditVersion: AUDIT_SCHEMA_VERSION,
         score: score, findings: findings,
         counts: {
           high: findings.filter(function (f) { return f.severity === 'high'; }).length,
@@ -1890,7 +2030,7 @@
       var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
       if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON পাওয়া যায়নি; PDF আছে, কিন্তু বিস্তারিত যাচাই করা যায়নি' });
       var stored = {
-        key: audit.key, listKind: audit.listKind, id: audit.id, score: audit.score,
+        key: audit.key, listKind: audit.listKind, id: audit.id, auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
         counts: audit.counts, topFindings: audit.findings.slice(0, 8), summary: audit.summary,
         hashes: audit.hashes, checkedAt: audit.checkedAt
       };
@@ -1917,12 +2057,24 @@
         helperState.running = false;
         helperState.progress = 'Check finished: ' + done + ' done, ' + failed + ' failed' + (helperState.stop ? ' (stopped)' : '');
         renderHelper();
+        augmentSiteTable();
       }
       return { done: done, failed: failed };
     }
     async function loadStored() {
       var audits = await storageAll('auditIndex');
-      audits.forEach(function (a) { helperState.audits[a.key] = a; });
+      // Audits stored before the applied-shape fix can carry false
+      // Score 0 results. Leave them in storage but show those rows
+      // as unchecked until they are rechecked under this schema.
+      audits.forEach(function (a) {
+        if (!a) return;
+        var staleAppliedZero = a.auditVersion !== AUDIT_SCHEMA_VERSION
+          && (a.listKind === 'applied' || a.listKind === 'migrated'
+            || /^applied:/.test(a.key || '') || /^migrated:/.test(a.key || ''))
+          && Number(a.score) === 0;
+        if (!staleAppliedZero) helperState.audits[a.key] = a;
+        else delete helperState.audits[a.key];
+      });
       var notes = await storageAll('notes');
       notes.forEach(function (n) { helperState.notes[n.key] = n; });
     }
@@ -2297,7 +2449,7 @@
         '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">Unchecked all</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">Recheck all</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">Stop</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-ids">Copy IDs</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-nid">Copy NID/BRN</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="csv">CSV</button><button class="fch-btn fch-btn-xs" data-act="excel">Excel</button><button class="fch-btn fch-btn-xs" data-act="print">Print field list</button>' +
-        '<button class="fch-btn fch-btn-xs" data-act="desktop">Desktop layout</button><button class="fch-btn fch-btn-xs" data-act="clear">Clear Helper Data</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="desktop">Desktop layout</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle">Inline rows: ' + (inlineEnabled() ? 'On' : 'Off') + '</button><button class="fch-btn fch-btn-xs" data-act="clear">Clear Helper Data</button>' +
         '</div></section>' +
         '<div class="fch-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
         (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
@@ -2382,19 +2534,7 @@
         });
       });
       panel.querySelectorAll('[data-note]').forEach(function (el) {
-        el.addEventListener('click', async function () {
-          var key = el.getAttribute('data-note');
-          var old = helperState.notes[key] || { key: key, note: '', tags: [], mark: '' };
-          var note = prompt('Note', old.note || ''); if (note === null) return;
-          var tags = prompt('Tags comma separated', (old.tags || []).join(','));
-          var mark = prompt('Mark: permanent or blank', old.mark || '');
-          var value = { key: key, note: note, tags: String(tags || '').split(',').map(function (t) { return t.trim(); }).filter(Boolean), mark: mark === 'permanent' ? 'permanent' : '', updatedAt: new Date().toISOString() };
-          helperState.notes[key] = value;
-          await storagePut('notes', value);
-          await storagePut('marks', { key: key, mark: value.mark });
-          await storagePut('tags', { key: key, tags: value.tags });
-          renderHelper();
-        });
+        el.addEventListener('click', function () { editNote(el.getAttribute('data-note')); });
       });
       panel.querySelectorAll('[data-act]').forEach(function (el) {
         el.addEventListener('click', async function () {
@@ -2430,6 +2570,7 @@
             else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
             else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit ' + esc(helperState.lastAudit.key) + '</h2><p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(severityLabel(f.severity) + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
             else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
+            else if (act === 'inline-toggle') { saveSettings({ inlineRows: !inlineEnabled() }); augmentSiteTable(); renderHelper(); }
             else if (act === 'clear' && confirm('Clear all Helper notes, marks, tags and audit index on this browser?')) await clearHelperData();
           } catch (e) {
             helperState.progress = 'Helper error: ' + errorMessage(e, 'unknown error');
@@ -2440,20 +2581,257 @@
       positionHelperDroplet();
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(positionHelperDroplet);
     }
+    /* ===== Hybrid inline rows (helper-v23) =====
+     * Compact score/Check/Note/tag inside the website list itself;
+     * bulk work and full audit detail stay in the Helper panel.
+     * Both surfaces read/write the same stored audit/note data.
+     * Independent implementation. Fail-soft: a row we cannot match
+     * confidently is left untouched, and nothing here changes the
+     * site's own data or API payloads. */
+    function inlineEnabled() { return settings().inlineRows !== false; }
+    function inlineIsMobile() {
+      try { return window.innerWidth <= 820; } catch (e) { return false; }
+    }
+    function ensureInlineStyle() {
+      if (document.getElementById('fc-helper-inline-style')) return;
+      var style = document.createElement('style');
+      style.id = 'fc-helper-inline-style';
+      style.textContent =
+        '.fch-inline{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:4px;font-family:Inter,"Hind Siliguri",-apple-system,"Segoe UI",Roboto,sans-serif}' +
+        'td.fch-inline-cell{vertical-align:top;white-space:normal;min-width:150px}' +
+        'td.fch-inline-cell .fch-inline{margin-top:0}' +
+        '.fch-inline button{font:inherit;font-size:11px;font-weight:650;line-height:1;min-height:26px;padding:5px 9px;border-radius:999px;border:1px solid #cbd5e1;background:linear-gradient(180deg,#ffffff,#f1f5f9);color:#334155;cursor:pointer;white-space:nowrap}' +
+        '.fch-inline button:hover{border-color:#94a3b8}' +
+        '.fch-inline button:disabled{opacity:.55;cursor:wait}' +
+        '.fch-inline .fch-inline-score.is-ok{background:linear-gradient(180deg,#2563eb,#1d4ed8);border-color:#1e40af;color:#fff}' +
+        '.fch-inline .fch-inline-score.is-warn{background:linear-gradient(180deg,#b45309,#92400e);border-color:#78350f;color:#fff}' +
+        '.fch-inline .fch-inline-score.is-bad{background:linear-gradient(180deg,#b91c1c,#7f1d1d);border-color:#450a0a;color:#fff}' +
+        '.fch-inline .fch-inline-check{color:#1d4ed8;border-color:#bfdbfe;background:linear-gradient(180deg,#eff6ff,#dbeafe)}' +
+        '.fch-inline-meta{font-size:11px;color:#475569;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+        '.fch-inline-meta .fch-inline-tag{font-weight:700;color:#92400e}';
+      (document.head || document.documentElement).appendChild(style);
+    }
+    function inlineRowFor(tr, kind) {
+      try {
+        var cells = Array.prototype.slice.call(tr.querySelectorAll(':scope > td'));
+        if (!cells.length) return null;
+        var texts = cells.map(function (td) {
+          var cloneText = '';
+          Array.prototype.forEach.call(td.childNodes, function (node) {
+            if (node.nodeType === 1 && node.hasAttribute && node.hasAttribute('data-fc-helper-inline')) return;
+            cloneText += node.textContent || '';
+          });
+          return cloneText.trim();
+        });
+        function hasToken(id) {
+          if (!id) return false;
+          var re = new RegExp('(^|\\D)' + String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\D|$)');
+          return texts.some(function (t) { return re.test(t); });
+        }
+        var known = helperState.rows.find(function (r) {
+          return r && r.kind === kind && r.id && hasToken(r.id);
+        });
+        if (known) return known;
+        // Panel never opened yet: only trust a bare numeric ID in one
+        // of the first cells, or an ID we already hold audit/note
+        // data for. Anything else is malformed for us — skip it.
+        var storedKeys = Object.keys(helperState.audits).concat(Object.keys(helperState.notes));
+        for (var i = 0; i < storedKeys.length; i++) {
+          var parts = storedKeys[i].split(':');
+          if (parts[0] === kind && parts[1] && hasToken(parts[1])) {
+            return normalizeRow({ id: parts[1] }, kind);
+          }
+        }
+        for (var c = 0; c < Math.min(3, texts.length); c++) {
+          if (/^\d{6,}$/.test(texts[c])) return normalizeRow({ id: texts[c] }, kind);
+        }
+        return null;
+      } catch (e) { return null; }
+    }
+    async function editNote(key) {
+      var old = helperState.notes[key] || { key: key, note: '', tags: [], mark: '' };
+      var note = prompt('Note', old.note || ''); if (note === null) return false;
+      var tags = prompt('Tags comma separated', (old.tags || []).join(','));
+      var mark = prompt('Mark: permanent or blank', old.mark || '');
+      var value = { key: key, note: note, tags: String(tags || '').split(',').map(function (t) { return t.trim(); }).filter(Boolean), mark: mark === 'permanent' ? 'permanent' : '', updatedAt: new Date().toISOString() };
+      helperState.notes[key] = value;
+      await storagePut('notes', value);
+      await storagePut('marks', { key: key, mark: value.mark });
+      await storagePut('tags', { key: key, tags: value.tags });
+      renderHelper();
+      augmentSiteTable();
+      return true;
+    }
+    async function openAuditDetail(key) {
+      var stored = helperState.audits[key];
+      await openHelper(helperTheme);
+      if (stored && !(helperState.lastAudit && helperState.lastAudit.key === key)) {
+        helperState.lastAudit = {
+          key: stored.key, score: stored.score, counts: stored.counts || { high: 0, medium: 0, low: 0 },
+          findings: stored.topFindings || [], summary: stored.summary || { headName: '', memberCount: 0 }
+        };
+      }
+      renderHelper();
+    }
+    function buildInlineContent(box, row) {
+      var audit = helperState.audits[row.key];
+      var note = helperState.notes[row.key] || {};
+      var checking = box.getAttribute('data-checking') === '1';
+      var sig = [audit ? audit.score : 'x', checking ? 'c' : '', note.note || '',
+        (note.tags || []).join(','), note.mark || ''].join('|');
+      if (box.getAttribute('data-sig') === sig && box.childNodes.length) return;
+      box.setAttribute('data-sig', sig);
+      box.innerHTML = '';
+      var scoreBtn = document.createElement('button');
+      scoreBtn.type = 'button';
+      scoreBtn.className = 'fch-inline-score' + (audit
+        ? (audit.score >= 85 ? ' is-ok' : audit.score >= 60 ? ' is-warn' : ' is-bad') : '');
+      scoreBtn.textContent = audit ? 'Score ' + audit.score : 'Unchecked';
+      scoreBtn.title = audit ? 'Open audit detail' : 'Open Helper';
+      scoreBtn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        openAuditDetail(row.key);
+      });
+      var checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'fch-inline-check';
+      checkBtn.textContent = checking ? 'Checking…' : 'Check';
+      checkBtn.disabled = checking || helperState.running;
+      checkBtn.addEventListener('click', async function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (helperState.running) return;
+        box.setAttribute('data-checking', '1');
+        box.removeAttribute('data-sig');
+        buildInlineContent(box, row);
+        try { await batchCheck([row], 'Checking'); }
+        catch (err) { /* batchCheck reports through progress */ }
+        box.removeAttribute('data-checking');
+        box.removeAttribute('data-sig');
+        augmentSiteTable();
+        renderHelper();
+      });
+      var noteBtn = document.createElement('button');
+      noteBtn.type = 'button';
+      noteBtn.className = 'fch-inline-note';
+      noteBtn.textContent = 'Note';
+      noteBtn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        editNote(row.key);
+      });
+      box.appendChild(scoreBtn);
+      box.appendChild(checkBtn);
+      box.appendChild(noteBtn);
+      var metaBits = [];
+      if (note.mark) metaBits.push(note.mark);
+      if (note.tags && note.tags.length) metaBits.push(note.tags.join(', '));
+      if (note.note) metaBits.push(note.note);
+      if (metaBits.length) {
+        var meta = document.createElement('span');
+        meta.className = 'fch-inline-meta';
+        meta.title = metaBits.join(' · ');
+        if (note.tags && note.tags.length) {
+          var tag = document.createElement('span');
+          tag.className = 'fch-inline-tag';
+          tag.textContent = note.tags.join(', ');
+          meta.appendChild(tag);
+          var rest = [note.mark, note.note].filter(Boolean).join(' · ');
+          if (rest) meta.appendChild(document.createTextNode(' · ' + rest));
+        } else {
+          meta.textContent = metaBits.join(' · ');
+        }
+        box.appendChild(meta);
+      }
+    }
+    function removeInline() {
+      document.querySelectorAll('[data-fc-helper-inline],[data-fc-helper-cell],[data-fc-helper-head],[data-fc-helper-badge]')
+        .forEach(function (el) { try { el.remove(); } catch (e) {} });
+    }
     function augmentSiteTable() {
       try {
-        if (currentPage().kind !== 'list') return;
-        document.querySelectorAll('tbody tr').forEach(function (tr) {
-          if (tr.querySelector('[data-fc-helper-badge]')) return;
-          var text = tr.textContent || '';
-          var row = helperState.rows.find(function (r) { return r.id && text.indexOf(r.id) >= 0; });
-          if (!row) return;
-          var td = document.createElement('td');
-          td.setAttribute('data-fc-helper-badge', 'true');
-          var a = helperState.audits[row.key];
-          td.innerHTML = '<span style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#eff6ff;color:#2563eb;border:1px solid #bfdbfe;white-space:nowrap">' + (a ? 'Helper score ' + a.score : 'Helper unchecked') + '</span>';
-          tr.appendChild(td);
+        var page = currentPage();
+        if (page.kind !== 'list' || !inlineEnabled()) { removeInline(); return; }
+        ensureInlineStyle();
+        var mobile = inlineIsMobile();
+        document.querySelectorAll('table').forEach(function (table) {
+          try {
+            if (table.closest && table.closest('#fc-helper-root,#fc-floating-root')) return;
+            var bodyRows = Array.prototype.slice.call(table.querySelectorAll(':scope > tbody > tr'));
+            if (!bodyRows.length) bodyRows = Array.prototype.slice.call(table.querySelectorAll('tbody tr'));
+            var placed = 0;
+            bodyRows.forEach(function (tr) {
+              try {
+                if (tr.closest && tr.closest('#fc-helper-root')) return;
+                tr.querySelectorAll('[data-fc-helper-badge]').forEach(function (el) { el.remove(); });
+                var row = inlineRowFor(tr, page.listKind);
+                var boxes = Array.prototype.slice.call(tr.querySelectorAll('[data-fc-helper-inline]'));
+                if (!row) {
+                  boxes.forEach(function (b) { b.remove(); });
+                  tr.querySelectorAll('[data-fc-helper-cell]').forEach(function (el) { el.remove(); });
+                  return;
+                }
+                var box = boxes.find(function (b) { return b.getAttribute('data-fc-helper-inline') === row.key; }) || null;
+                boxes.forEach(function (b) { if (b !== box) b.remove(); });
+                if (!box) {
+                  box = document.createElement('div');
+                  box.className = 'fch-inline';
+                  box.setAttribute('data-fc-helper-inline', row.key);
+                }
+                var cells = Array.prototype.slice.call(tr.querySelectorAll(':scope > td'))
+                  .filter(function (td) { return !td.hasAttribute('data-fc-helper-cell'); });
+                if (!cells.length) { box.remove(); return; }
+                if (mobile) {
+                  tr.querySelectorAll('[data-fc-helper-cell]').forEach(function (el) { el.remove(); });
+                  var host = cells[1] || cells[0];
+                  if (box.parentNode !== host) host.appendChild(box);
+                } else {
+                  var cell = tr.querySelector(':scope > td[data-fc-helper-cell]');
+                  if (!cell) {
+                    cell = document.createElement('td');
+                    cell.className = 'fch-inline-cell';
+                    cell.setAttribute('data-fc-helper-cell', 'true');
+                    tr.appendChild(cell);
+                  }
+                  if (box.parentNode !== cell) cell.appendChild(box);
+                }
+                buildInlineContent(box, row);
+                placed++;
+              } catch (e) { /* one malformed row never breaks the list */ }
+            });
+            var headRow = table.querySelector(':scope > thead > tr') || table.querySelector('thead tr');
+            if (headRow) {
+              var head = headRow.querySelector('[data-fc-helper-head]');
+              if (!mobile && placed) {
+                if (!head) {
+                  head = document.createElement('th');
+                  head.setAttribute('data-fc-helper-head', 'true');
+                  head.textContent = 'Helper';
+                  headRow.appendChild(head);
+                }
+              } else if (head) head.remove();
+            }
+          } catch (e) {}
         });
+      } catch (e) {}
+    }
+    var inlineObserver = null, inlineDebounce = 0;
+    function scheduleAugment() {
+      if (inlineDebounce) clearTimeout(inlineDebounce);
+      inlineDebounce = setTimeout(function () { inlineDebounce = 0; augmentSiteTable(); }, 250);
+    }
+    function ensureInlineObserver() {
+      try {
+        if (inlineObserver || typeof MutationObserver === 'undefined' || !document.body) return;
+        inlineObserver = new MutationObserver(function (mutations) {
+          var relevant = mutations.some(function (m) {
+            var t = m.target;
+            if (t && t.nodeType === 1 && t.closest
+              && t.closest('[data-fc-helper-inline],#fc-helper-root,#fc-floating-root')) return false;
+            return true;
+          });
+          if (relevant) scheduleAugment();
+        });
+        inlineObserver.observe(document.body, { childList: true, subtree: true });
+        window.addEventListener('resize', scheduleAugment);
       } catch (e) {}
     }
 
@@ -2490,6 +2868,10 @@
       clearHelperData: clearHelperData,
       setDesktopLayout: setDesktopLayout,
       renderHelper: renderHelper,
+      augmentSiteTable: augmentSiteTable,
+      inlineEnabled: inlineEnabled,
+      editNote: editNote,
+      openAuditDetail: openAuditDetail,
       openHelper: openHelper,
       closeHelper: closeHelper,
       apiUrl: apiUrl,
@@ -2498,6 +2880,7 @@
     };
 
     ensureHelperUi();
+    ensureInlineObserver();
     loadStored().then(function () { augmentSiteTable(); });
     sendPageInfo(true);
     [100, 300, 700, 1500].forEach(function (ms) { setTimeout(function () { sendPageInfo(true); }, ms); });
