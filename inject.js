@@ -26,7 +26,12 @@
   // a replace capture re-applies, late-mounted media VM is re-scanned.
   // v87: exact names — payload name cleaning never collapses or
   // removes internal name spaces ("MD.APTAB" stays as printed).
-  const FC_INJECT_VERSION = 'v96';
+  // v97: one singleton photo watcher (per slot/record), identical
+  // queued photo runs coalesce, landed identical photos are not
+  // re-uploaded, non-data photo-byte fetches time out/abort; Q22
+  // agriculture 402, no-labour default 404, labour-like ambiguous
+  // professions preserve hand/pulled or stay blank for manual pick.
+  const FC_INJECT_VERSION = 'v97';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -508,7 +513,17 @@
     return null;
   }
 
-  function getVueNodes() {
+  // (v97) Coalesced Vue scan: getVueNodes walks every DOM node.
+  // Watchers ticking in the same second (branch/dynamic/option/
+  // halnagad/photo) each paid that full scan — up to ~5/sec on a
+  // slow tablet, saturating the main thread around popup/save/load.
+  // Watcher callers pass maxAgeMs and share one scan; main passes
+  // pass nothing and always scan fresh (and refresh the cache).
+  let vueNodesCache = { at: 0, result: null };
+  function getVueNodes(maxAgeMs) {
+    if (maxAgeMs > 0 && vueNodesCache.result && Date.now() - vueNodesCache.at <= maxAgeMs) {
+      return vueNodesCache.result;
+    }
     let vmHead = null;
     let vmMembers = null;
     const allVms = [];
@@ -543,7 +558,9 @@
     });
 
     if (!vmHead && vmMembers) vmHead = vmMembers;
-    return { vmHead, vmMembers, allVms };
+    const result = { vmHead, vmMembers, allVms };
+    vueNodesCache = { at: Date.now(), result };
+    return result;
   }
 
   function determineIsNID(docType, cleanId, dob) {
@@ -1392,12 +1409,12 @@
         // branch is selected and showing, and never overwrites a
         // valid hand-picked branch.
         if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
-        const { vmHead, } = getVueNodes();
+        const { vmHead, } = getVueNodes(900);
         const headTarget = getHeadTargetObj(vmHead);
         if (!headTarget) return;
         syncSingleBranch(vmHead, headTarget, desiredBranchId);
       } catch (_) {}
-    }, 500));
+    }, 1000));
   }
 
   function syncAllGenderAndReligionSelects(headGenderId, memberList, row0IsHead, familyReligionId, isVerificationPage) {
@@ -3401,17 +3418,77 @@
     if ((targetMemberList || []).some((m) => m && (Number(m.livelihood_profession_id) === 210 || Number(m.profession) === 151))) return true;
     return (memberRows || []).some((r) => r && Number(r.livelihood_profession_id) === 210);
   }
+  // Q22 occupation state (v97). Options: 402 কৃষি খাতে শ্রম,
+  // 403 অকৃষি খাতে শ্রম, 404 শ্রমিক/দিনমজুর নেই.
+  // - Agriculture (member 210 / head Farmer 151) forces 402.
+  // - Labour-like professions are AMBIGUOUS for 402 vs 403 and are
+  //   never silently classified: member 214 কৃষি/অকৃষি দিনমজুর
+  //   (the label itself spans both), 215 Garment Worker, 216
+  //   Rickshaw/Van Driver, 217 Transport Worker, 218 Hotel/
+  //   Restaurant Worker, 219 Domestic Worker, 221 Apprentice
+  //   (all শ্রমিক/worker-like, mapping to head Laborer), and head
+  //   109 শ্রমজীবী/Laborer + 150 দিনমজুর/Day Laborer. A hand pick
+  //   (form_defaults.pmt[22]) or pulled answer is preserved;
+  //   otherwise Q22 stays blank for a manual pick (warning).
+  // - No agriculture and no labour-like profession: default 404,
+  //   unless a hand/pulled answer exists (that is preserved).
+  // exact = the value watcher/refill completeness must see, or
+  // null when ambiguous with no hand/pulled answer (or explicit
+  // null/false opt-out). derived = value Auto-Fill may write
+  // without a hand/pulled answer (402/404), else null.
+  function q22OccupationState(headMember, targetMemberList, memberRows, headTarget, defs) {
+    const ov = defs && defs.pmt ? (defs.pmt[22] ?? defs.pmt['22']) : undefined;
+    if (ov === null || ov === false) {
+      return { kind: 'opt-out', exact: null, derived: null, hand: null, pulled: null, handPresent: false };
+    }
+    const valid = (v) => [402, 403, 404].includes(Number(v)) ? Number(v) : null;
+    const hand = valid(ov);
+    const handPresent = hand !== null || (typeof ov === 'string' && ov.trim() !== '');
+    let pulled = null;
+    try {
+      const pm = defs && defs.pulledPmt && typeof defs.pulledPmt.get === 'function' ? defs.pulledPmt.get(22) : null;
+      const list = Array.isArray(pm) ? pm : (pm === undefined || pm === null ? [] : [pm]);
+      for (const v of list) { pulled = valid(v); if (pulled) break; }
+    } catch (_) {}
+    if (hasAgricultureProfession(headMember, targetMemberList, memberRows, headTarget)) {
+      return { kind: 'agriculture', exact: 402, derived: 402, hand, pulled, handPresent };
+    }
+    const memberLabour = [214, 215, 216, 217, 218, 219, 221];
+    const headLabour = [109, 150];
+    const labourLike = (p) => !!p && (memberLabour.includes(Number(p.livelihood_profession_id))
+      || headLabour.includes(Number(p.profession)));
+    const ambiguous = labourLike(headMember)
+      || (headTarget && headLabour.includes(Number(headTarget.profession)))
+      || (targetMemberList || []).some(labourLike)
+      || (memberRows || []).some((r) => r && memberLabour.includes(Number(r.livelihood_profession_id)));
+    if (ambiguous) {
+      return { kind: 'ambiguous', exact: hand || pulled, derived: null, hand, pulled, handPresent };
+    }
+    return {
+      kind: 'none',
+      exact: hand || pulled || 404,
+      derived: (handPresent || pulled) ? null : 404,
+      hand, pulled, handPresent
+    };
+  }
   async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt) {
     const unfilled = [];
     const gridNotes = [];
     const seenPmt = new Set();
     const seenProgram = new Set();
     const agricultureOccupation = hasAgricultureProfession(headMember, targetMemberList, memberRows, headTarget);
-    const pmtOverrides = agricultureOccupation
-      ? { ...((defs && defs.pmt) || {}), 22: 402, '22': 402 }
-      : ((defs && defs.pmt) || {});
+    const q22 = q22OccupationState(headMember, targetMemberList, memberRows, headTarget, defs);
+    // Clone: Q22 handling below must never mutate the panel's defs.
+    const pmtOverrides = { ...((defs && defs.pmt) || {}) };
+    if (agricultureOccupation) { pmtOverrides[22] = 402; pmtOverrides['22'] = 402; }
+    else if (!q22.handPresent && q22.kind !== 'opt-out') {
+      // No hand pick: drop any stale/invalid Q22 override so the
+      // derivation (404) or pulled answer decides — ambiguous
+      // labour-like households get neither and stay blank.
+      delete pmtOverrides[22]; delete pmtOverrides['22'];
+    }
     const progOverrides = (defs && defs.program_fields) || {};
-    const pulledPmt = (defs && defs.pulledPmt instanceof Map) ? defs.pulledPmt : null;
+    const pulledPmt = (defs && defs.pulledPmt && typeof defs.pulledPmt.get === 'function') ? defs.pulledPmt : null;
     const hasSpouseInHousehold = targetMemberList.some(mm => mm.relation === 'Husband' || mm.relation === 'Wife');
 
     const headAge = headMember ? calculateAgeYears(headMember.dob) : null;
@@ -3463,7 +3540,7 @@
     // fuel preset is wood 550; an LPG fuel override 556 leaves the
     // amount for a manual pick).
     if (Number(pmtOverrides[548] ?? 550) !== 556) derivedPmt.set(579, 590);
-    if (agricultureOccupation) derivedPmt.set(22, 402); // কৃষি খাতে শ্রম
+    if (q22.derived) derivedPmt.set(22, q22.derived); // 402 agriculture / 404 no labour-like profession
 
     const derivedProg = new Map();
     derivedProg.set(75, { number: counts.maleCount });
@@ -3590,7 +3667,11 @@
         // Q1 Household Size (v77): derived total wins over a stale
         // 0/wrong selection, like the rooms pick.
         const housePick = ident.id === 1 && householdSizeNumber(counts.totalMembers) > 0;
-        const occupationPick = ident.id === 22 && agricultureOccupation;
+        // Q22 (v97): agriculture 402 and a panel hand pick win over
+        // a filled value; the 404 default / pulled answer never
+        // overwrite a valid Q22 already picked on the website.
+        const occupationPick = ident.id === 22 && (agricultureOccupation || q22.handPresent);
+        if (ident.id === 22 && !occupationPick && [402, 403, 404].includes(Number(currentVal))) continue;
         // Home made of (v75): floor Q536 is ft=2 multi, wall Q30 /
         // roof Q393 single — the panel combo pick is exactly one
         // material each and REPLACES any existing selection (the
@@ -3676,7 +3757,7 @@
           const panelOverride = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
           const overrideWins = (qid === 500 && Number(panelOverride) > 0)
             || (qid === 1 && householdSizeNumber(counts.totalMembers) > 0)
-            || (qid === 22 && agricultureOccupation);
+            || (qid === 22 && (agricultureOccupation || q22.handPresent));
           if (!isEmptyModelVal(entry.sub_variables) && !overrideWins && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
           setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
         }
@@ -3896,6 +3977,18 @@
       }
     });
 
+    // Ambiguous Q22 (v97): labour-like profession, no hand/pulled
+    // answer, and nothing valid on the form — leave blank and warn
+    // for a manual কৃষি/অকৃষি pick instead of classifying silently.
+    // (The control loop may already have noted Q22; do not repeat.)
+    if (q22.kind === 'ambiguous' && !q22.exact && !q22.handPresent) {
+      const e22 = findPmtEntry(22);
+      if (!e22 || ![402, 403, 404].includes(Number(e22.sub_variables))) {
+        if (!unfilled.some((n) => /^PMT Q22\b/.test(n))) {
+          unfilled.push('PMT Q22 (শ্রমিক/দিনমজুর — কৃষি/অকৃষি খাতে শ্রম নিজে বেছে নিন)');
+        }
+      }
+    }
     return { unfilled, seenPmt, seenProgram, gridNotes };
   }
 
@@ -3909,14 +4002,18 @@
   // (onlyEmpty: never overwrites a filled/user value) until every
   // derivable id has been seen and filled, or 30s pass.
   function watchDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, forcePmt) {
-    const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41];
-    const agricultureOccupation = hasAgricultureProfession(headMember, targetMemberList, memberRows, headTarget);
-    if (agricultureOccupation) wantPmt.push(22);
+    // Q22 (v97) is always checked, but only an exact value is
+    // required: agriculture 402 / no-labour 404 / hand-pulled exact.
+    // Ambiguous labour-like with no hand/pulled answer must not keep
+    // this watcher re-syncing for 10 minutes over a manual pick.
+    const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41, 22];
     const wantProg = [75, 142, 96, 139, 140, 141];
     if (Number(counts.femaleCount) > 0) wantProg.push(77); // field 77 has no 0 option
     let seenAny = false;
     let inFlight = false;
     let verifiedTicks = 0;
+    let everVerified = false;
+    let lastSyncAt = 0;
     let t0 = Date.now();
     let lastTick = t0;
     const timer = registerWatchTimer(setInterval(async () => {
@@ -3931,7 +4028,7 @@
         // only checks the models and re-syncs if something was wiped.
         if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
         if (verifiedTicks >= 2) {
-          const fresh0 = getVueNodes();
+          const fresh0 = getVueNodes(900);
           const vh0 = fresh0.vmHead || vmHead;
           const ht0 = getHeadTargetObj(vh0) || headTarget;
           const { values: pv0 } = resolveProgramState(vh0, fresh0.allVms || allVms, ht0);
@@ -3942,16 +4039,27 @@
           });
           const pmtOk = (!pa0 || wantPmt.every(id => {
             const e = findPmtEntryIn(pa0, id);
-            if (id === 22 && agricultureOccupation) return e && Number(e.sub_variables) === 402;
+            if (id === 22) {
+              const q = q22OccupationState(headMember, targetMemberList, memberRows, ht0, defs);
+              return !q.exact || (!!e && Number(e.sub_variables) === q.exact);
+            }
             if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
                 && (defs.pmt[47] ?? defs.pmt['47']).length === 0) return !e || isEmptyModelVal(e.sub_variables);
             return !e || !isEmptyModelVal(e.sub_variables);
-          })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs, counts.totalMembers);
+          })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs, counts.totalMembers,
+            q22OccupationState(headMember, targetMemberList, memberRows, ht0, defs).exact);
           if (progOk && pmtOk) return;
           verifiedTicks = 0; // wiped by a rebuild — fall through to re-sync
         }
+        // (v97) Backoff: a never-verified watcher used to run the
+        // full dynamic DOM sync every second for 10 minutes. After
+        // the first 30s, sync at most every 5s (cheap model check
+        // above still runs each tick once verified; a wipe after
+        // verification re-syncs immediately, everVerified).
+        if (!everVerified && nowTick - t0 > 30000 && nowTick - lastSyncAt < 5000) return;
+        lastSyncAt = nowTick;
         inFlight = true;
-        const fresh = getVueNodes();
+        const fresh = getVueNodes(900);
         const vh = fresh.vmHead || vmHead;
         const ht = getHeadTargetObj(vh) || headTarget;
         const res = await syncDynamicSections(vh, fresh.allVms || allVms, ht, memberRows, targetMemberList, headMember, counts, defs, true, forcePmt);
@@ -3965,11 +4073,15 @@
         const { values: progVals } = resolveProgramState(vh, fresh.allVms || allVms, ht);
         const pmtVerified = wantPmt.every(id => {
           const e = findPmtEntryIn(pmtArray, id);
-          if (id === 22 && agricultureOccupation) return e && Number(e.sub_variables) === 402;
+          if (id === 22) {
+            const q = q22OccupationState(headMember, targetMemberList, memberRows, ht, defs);
+            return !q.exact || (!!e && Number(e.sub_variables) === q.exact);
+          }
           if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
               && (defs.pmt[47] ?? defs.pmt['47']).length === 0) return !!e && isEmptyModelVal(e.sub_variables);
           return e && !isEmptyModelVal(e.sub_variables);
-        }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs, counts.totalMembers);
+        }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs, counts.totalMembers,
+          q22OccupationState(headMember, targetMemberList, memberRows, ht, defs).exact);
         let progVerified;
         if (Array.isArray(progVals) && progVals.length) {
           progVerified = wantProg.every(id => {
@@ -3986,6 +4098,7 @@
         }
         if (pmtVerified && progVerified) {
           verifiedTicks++;
+          if (verifiedTicks >= 2) everVerified = true;
         } else {
           verifiedTicks = 0;
         }
@@ -4032,7 +4145,7 @@
       try {
         if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
         inFlight = true;
-        const fresh = getVueNodes();
+        const fresh = getVueNodes(900);
         const vh = fresh.vmHead || vmHead;
         const vm = fresh.vmMembers || vmMembers;
         const ht = getHeadTargetObj(vh) || headTarget;
@@ -4173,10 +4286,26 @@
       nominee_image: ['nomineeImageDataUrl', 'nomineeImageUrl'],
       nominee_signature: ['nomineeSignatureDataUrl', 'nomineeSignUrl']
     };
+    // (v97) Placeholder/empty preview counts as wiped when the
+    // panel has the photo: after halnagad save/load the Image &
+    // Signature tab can show placeholder images with empty upload
+    // fields — the preview field then holds a generic placeholder
+    // asset (or nothing), not the panel photo. A real preview URL
+    // or a picked File still counts as occupied (below).
+    const isPlaceholder = (v) => {
+      const str = String(v || '').trim();
+      if (!str) return true;
+      if (str.startsWith('data:')) return false;
+      return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
+    };
+    const fileKeys = {
+      image: 'imageFile', signature: 'signatureFile', house_image: 'houseFile',
+      nominee_image: 'nomineeImageFile', nominee_signature: 'nomineeSignatureFile'
+    };
     return images.some((im) => {
       const k = im && keys[im.slot];
-      if (!k) return false;
-      if (!vm[k[0]] && !vm[k[1]]) return true;
+      if (!k || !im.dataUrl) return false;
+      if (isPlaceholder(vm[k[0]]) && isPlaceholder(vm[k[1]]) && !vm[fileKeys[im.slot]]) return true;
       // (v78) A deliberate replace capture was set as a data: URL; if
       // the site reload brings the old beneficiary https preview back
       // over it, that is a wipe too — the slot is occupied, so the
@@ -4294,7 +4423,7 @@
   // restores server answers; non-empty counted as done. Panel
   // value wins: Q47 merges the full wanted set, Q500 override
   // overwrites the server default.
-  function halnagadPmtWants(defs, totalRaw) {
+  function halnagadPmtWants(defs, totalRaw, q22Exact) {
     const ov = (defs && defs.pmt) || {};
     const assetsRaw = ov[47] ?? ov['47'];
     const assetsExplicit = assetsRaw !== undefined && assetsRaw !== null;
@@ -4303,11 +4432,20 @@
     const roomsRaw = ov[500] ?? ov['500'];
     const rooms = roomsOptionId(roomsRaw);
     const houseSize = householdSizeNumber(totalRaw) || householdSizeNumber(defs && defs.total_members);
-    const occupation = Number(ov[22] ?? ov['22']) === 402 ? 402 : null;
-    return { assets, assetsExplicit, rooms, houseSize, occupation };
+    // Q22 (v97): caller-computed exact (402 agriculture / 404
+    // no-labour / hand-pulled 402-404) wins; a valid panel value is
+    // the fallback. Ambiguous with neither: null — never classify.
+    const validQ22 = (v) => [402, 403, 404].includes(Number(v)) ? Number(v) : null;
+    const occupation = validQ22(q22Exact) || validQ22(ov[22] ?? ov['22']);
+    // Force over a filled server value only for agriculture 402 or
+    // a panel hand pick; a derived 404 / pulled value fills blank
+    // only and never overwrites a valid website hand pick.
+    const occupationForce = occupation === 402
+      || (occupation !== null && occupation === validQ22(ov[22] ?? ov['22']));
+    return { assets, assetsExplicit, rooms, houseSize, occupation, occupationForce };
   }
-  function halnagadPmtWiped(vm, allVms, defs, totalRaw) {
-    const w = halnagadPmtWants(defs, totalRaw);
+  function halnagadPmtWiped(vm, allVms, defs, totalRaw, q22Exact) {
+    const w = halnagadPmtWants(defs, totalRaw, q22Exact);
     if (w.houseSize && houseSizeScalarWiped(vm, allVms, vm && vm.form, w.houseSize)) return true;
     const { pmtArray, pmtVariables } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
     if (!pmtArray) {
@@ -4326,14 +4464,15 @@
       if (w.assetsExplicit ? !pmtIdSetEqual(got, w.assets) : !w.assets.every((id) => got.includes(id))) return true;
     }
     const e22 = findPmtEntryIn(pmtArray, 22);
-    if (w.occupation && (!e22 || Number(e22.sub_variables) !== w.occupation)) return true;
+    if (w.occupation && (!e22 || Number(e22.sub_variables) !== w.occupation)
+      && (w.occupationForce || !e22 || ![402, 403, 404].includes(Number(e22.sub_variables)))) return true;
     const e500 = findPmtEntryIn(pmtArray, 500);
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
     return false;
   }
-  function halnagadApplyPmt(vm, allVms, defs, totalRaw) {
-    const w = halnagadPmtWants(defs, totalRaw);
+  function halnagadApplyPmt(vm, allVms, defs, totalRaw, q22Exact) {
+    const w = halnagadPmtWants(defs, totalRaw, q22Exact);
     let done = false;
     if (w.houseSize && applyHouseSizeScalar(vm, allVms, vm && vm.form, w.houseSize)) done = true;
     if (w.houseSize && applyHouseSizePmtEntry(vm, allVms, w.houseSize)) done = true;
@@ -4352,7 +4491,8 @@
       }
     }
     const e22 = findPmtEntryIn(pmtArray, 22);
-    if (e22 && w.occupation && Number(e22.sub_variables) !== w.occupation) {
+    if (e22 && w.occupation && Number(e22.sub_variables) !== w.occupation
+      && (w.occupationForce || ![402, 403, 404].includes(Number(e22.sub_variables)))) {
       setReactive(pmtOwnerVm || vm, e22, 'sub_variables', w.occupation); done = true;
     }
     const e500 = findPmtEntryIn(pmtArray, 500);
@@ -4480,7 +4620,9 @@
       }
     } catch (_) {}
     try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
-    try { done.pmt = halnagadApplyPmt(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload)); } catch (_) {}
+    try { done.pmt = halnagadApplyPmt(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
+      typeof q22OccupationState === 'function'
+        ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null); } catch (_) {}
     if (halnagadCashWiped(vm, payload)) {
       try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
     }
@@ -4550,7 +4692,9 @@
       || halnagadCashWiped(vm, payload)
       || halnagadPhotosWiped(vm, payload)
       || halnagadAddressWiped(vm, allVms, payload, defs)
-      || halnagadPmtWiped(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload));
+      || halnagadPmtWiped(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
+        typeof q22OccupationState === 'function'
+          ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null);
   }
   function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
     let inFlight = false;
@@ -4565,7 +4709,7 @@
       if (typeof halnagadAutoNextRunning !== 'undefined' && halnagadAutoNextRunning) return;
       if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
       try {
-        const fresh = getVueNodes();
+        const fresh = getVueNodes(900);
         const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
           || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
           || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
@@ -4623,6 +4767,88 @@
     } catch (_) {}
     return null;
   }
+  // (v97) Website toast auto-close: site popup alerts (green
+  // "Draft updated", red required-fields) freeze touch on the
+  // tablet until dismissed. Auto-dismiss WEBSITE toasts only
+  // (Vue-Toastification / generic toast / Vuetify snackbar),
+  // never panel status inside #fc-floating-root. Bounded cost:
+  // one MutationObserver on body childList, addedNodes only —
+  // no repeated document scans, no attribute/characterData
+  // watching, own dismissal mutations have no added toast nodes
+  // and are ignored. Error text is captured before dismissal so
+  // halnagad auto-Next still reports the reason (halnagadToastText
+  // falls back to the stored last error toast).
+  let toastAutoCloseState = { installed: false, observer: null, seen: new WeakSet(), lastError: '', lastErrorAt: 0, delayMs: 0 };
+  function dismissWebsiteToast(el) {
+    if (!el) return false;
+    try {
+      const closeBtn = el.querySelector
+        ? el.querySelector('.Vue-Toastification__close-button, .v-toast__close, .toast-close, .btn-close, button[aria-label="Close"], button[aria-label="close"]')
+        : null;
+      if (closeBtn && typeof closeBtn.click === 'function') { closeBtn.click(); return true; }
+    } catch (_) {}
+    try { if (typeof el.click === 'function') el.click(); } catch (_) {}
+    // Safe fallback: if the toast is still in the document after
+    // the click, remove it so it cannot block touch.
+    try {
+      setTimeout(() => {
+        try {
+          if (el.isConnected !== false && el.parentNode) el.parentNode.removeChild(el);
+          else if (el.isConnected && typeof el.remove === 'function') el.remove();
+        } catch (_) {}
+      }, 350);
+    } catch (_) {}
+    return true;
+  }
+  function scheduleWebsiteToastAutoClose(el) {
+    const st = toastAutoCloseState;
+    if (!el || st.seen.has(el)) return false;
+    try { if (el.closest && el.closest('#fc-floating-root')) return false; } catch (_) {}
+    st.seen.add(el);
+    const text = String(el.textContent || '').trim();
+    const cls = String(el.className || '');
+    const isError = /--error|error|danger|red/i.test(cls);
+    const isSuccess = /--success|success|green/i.test(cls)
+      || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(text);
+    if (isError && text) { st.lastError = text; st.lastErrorAt = Date.now(); }
+    const delay = Number(st.delayMs) > 0 ? Number(st.delayMs)
+      : (isSuccess ? 700 : (isError ? 1800 : 1200));
+    const timer = setTimeout(() => dismissWebsiteToast(el), delay);
+    try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
+    return true;
+  }
+  function installWebsiteToastAutoClose() {
+    const st = toastAutoCloseState;
+    if (st.installed) return false;
+    if (typeof document === 'undefined' || !document.body) return false;
+    st.installed = true;
+    const selector = '.Vue-Toastification__toast, .v-toast, .toast, .v-snack__wrapper';
+    // One initial scan for a toast already showing; after that
+    // only added nodes are inspected.
+    try {
+      document.querySelectorAll(selector).forEach((el) => scheduleWebsiteToastAutoClose(el));
+    } catch (_) {}
+    if (typeof MutationObserver === 'undefined') return true;
+    try {
+      st.observer = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (!m.addedNodes || !m.addedNodes.length) continue;
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            try {
+              if (node.matches && node.matches(selector)) scheduleWebsiteToastAutoClose(node);
+              else if (node.querySelectorAll) {
+                node.querySelectorAll(selector).forEach((el) => scheduleWebsiteToastAutoClose(el));
+              }
+            } catch (_) {}
+          }
+        }
+      });
+      st.observer.observe(document.body, { childList: true, subtree: true });
+    } catch (_) {}
+    return true;
+  }
+  try { installWebsiteToastAutoClose(); } catch (_) {}
   function halnagadToastText() {
     try {
       // (v88) Bundle uses Vue-Toastification ($toast.error/success,
@@ -4645,6 +4871,15 @@
       for (const el of fields) {
         const t = String(el.textContent || '').trim();
         if (t) return t;
+      }
+    } catch (_) {}
+    // (v97) Toast may already be auto-closed; its error text was
+    // captured before dismissal. Recent only, so a stale error
+    // from an earlier tab is never reported as this failure.
+    try {
+      if (typeof toastAutoCloseState !== 'undefined' && toastAutoCloseState.lastError
+        && Date.now() - toastAutoCloseState.lastErrorAt <= 15000) {
+        return toastAutoCloseState.lastError;
       }
     } catch (_) {}
     return '';
@@ -4980,9 +5215,24 @@
         const e = findPmtEntryIn(pmtArray, qid);
         if (!e || isEmptyModelVal(e.sub_variables)) return false;
       }
-      if (hasAgricultureProfession(targetMemberList[0], targetMemberList, rows, headTarget)) {
+      // Q22 (v97): agriculture 402 / no-labour 404 / hand-pulled
+      // exact must be present. Ambiguous labour-like with no
+      // hand/pulled answer is NOT fully filled while blank (a
+      // refill must warn for the manual pick), but any valid
+      // website hand pick completes it.
+      {
+        const q22 = q22OccupationState(targetMemberList[0], targetMemberList, rows, headTarget, defs);
         const e22 = findPmtEntryIn(pmtArray, 22);
-        if (!e22 || Number(e22.sub_variables) !== 402) return false;
+        if (q22.exact) {
+          const filledValid = e22 && [402, 403, 404].includes(Number(e22.sub_variables));
+          // A derived 404 / pulled exact does not invalidate a
+          // different valid website hand pick; agriculture and a
+          // panel hand pick are exact.
+          const exactRequired = q22.kind === 'agriculture' || q22.handPresent;
+          if (!e22 || (exactRequired ? Number(e22.sub_variables) !== q22.exact : !filledValid)) return false;
+        } else if (q22.kind === 'ambiguous') {
+          if (!e22 || ![402, 403, 404].includes(Number(e22.sub_variables))) return false;
+        }
       }
       // Q47 completeness: it is multi-answer, so non-empty is not
       // enough — the full wanted set must be present (default set,
@@ -6262,10 +6512,33 @@
     } catch (_) { return false; }
   }
   async function urlToDataUrl(url) {
-    const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const blob = await res.blob();
-    return downscaleDataUrl(await blobToDataUrl(blob));
+    // (v97) Non-data photo-byte fetch must not hang the pull/queue:
+    // abort + timeout (8s default; photoWatchState.fetchTimeoutMs
+    // is the test/ops knob). Inlined so this stays self-contained
+    // for the photo tests' extraction.
+    const ms = (typeof photoWatchState !== 'undefined' && Number(photoWatchState.fetchTimeoutMs) > 0)
+      ? Number(photoWatchState.fetchTimeoutMs) : 8000;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer = null;
+    try {
+      const blob = await Promise.race([
+        (async () => {
+          const res = await fetch(url, {
+            credentials: 'omit', referrerPolicy: 'no-referrer',
+            ...(controller ? { signal: controller.signal } : {})
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.blob();
+        })(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            try { if (controller) controller.abort(); } catch (_) {}
+            reject(new Error('Photo fetch timed out'));
+          }, ms);
+        })
+      ]);
+      return downscaleDataUrl(await blobToDataUrl(blob));
+    } finally { if (timer) clearTimeout(timer); }
   }
 
   // The site's own preview helper (getFamilyCardMediaPreviewUrl /
@@ -6495,14 +6768,23 @@
       // preview/data URL with no stored-path key — empty-only guard
       // must see it, or Auto-Fill overwrites the site's photo.
       const hk = HALNAGAD_PHOTO_KEYS[field];
-      if (hk && isHalnagadMediaVm(mediaVm) && (mediaVm[hk.dataUrl] || mediaVm[hk.preview])) return true;
+      // (v97) A generic placeholder preview (halnagad save/load
+      // wipe) is not a photo on the form — restore must not skip.
+      const isPlaceholder = (v) => {
+        const str = String(v || '').trim();
+        if (!str) return true;
+        if (str.startsWith('data:')) return false;
+        return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
+      };
+      if (hk && isHalnagadMediaVm(mediaVm)
+        && (!isPlaceholder(mediaVm[hk.dataUrl]) || !isPlaceholder(mediaVm[hk.preview]))) return true;
       // Normal form: a preview with no stored path (draft preview
       // loaded, stored key cleared) is still a photo on the form —
       // a pulled no-replace entry must not overwrite it.
       const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
       if (spec && !isHalnagadMediaVm(mediaVm)) {
         for (const k of spec.preview) {
-          if (mediaVm[k] || (d && d[k])) return true;
+          if (!isPlaceholder(mediaVm[k]) || (d && !isPlaceholder(d[k]))) return true;
         }
       }
     } catch (_) {}
@@ -6537,25 +6819,52 @@
     if (!trustedPhoto && !/^https:\/\//i.test(String(dataUrl || ''))) {
       throw new Error('Untrusted photo URL refused');
     }
+    // (v97) Every non-data byte route times out (8s default) and
+    // aborts where the route supports a signal, so one hung fetch
+    // cannot stall the serialized photo queue / halnagad watcher.
+    // data: photos above are local and are not timed. Inlined so
+    // this stays self-contained for the photo tests' extraction.
+    const timeoutMs = (typeof photoWatchState !== 'undefined' && Number(photoWatchState.fetchTimeoutMs) > 0)
+      ? Number(photoWatchState.fetchTimeoutMs) : 8000;
+    const withTimeout = async (factory) => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timer = null;
+      try {
+        return await Promise.race([
+          factory(controller ? controller.signal : undefined),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              try { if (controller) controller.abort(); } catch (_) {}
+              reject(new Error('Photo fetch timed out'));
+            }, timeoutMs);
+          })
+        ]);
+      } finally { if (timer) clearTimeout(timer); }
+    };
     if (trustedPhoto && mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
       try {
-        const f = await mediaVm.fetchStorageFile(dataUrl, name);
+        const f = await withTimeout(() => mediaVm.fetchStorageFile(dataUrl, name));
         if (f) return f;
       } catch (_) {}
     }
     if (trustedPhoto && mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
       try {
-        const r = await mediaVm.$axios.get(dataUrl, { responseType: 'blob' });
+        const r = await withTimeout((signal) => mediaVm.$axios.get(dataUrl, {
+          responseType: 'blob', ...(signal ? { signal } : {})
+        }));
         const f = toFile(r && r.data);
         if (f) return f;
       } catch (_) {}
     }
     try {
-      const res = await fetch(dataUrl, { credentials: 'omit', referrerPolicy: 'no-referrer' });
-      if (res.ok) {
-        const f = toFile(await res.blob());
-        if (f) return f;
-      }
+      const f = await withTimeout(async (signal) => {
+        const res = await fetch(dataUrl, {
+          credentials: 'omit', referrerPolicy: 'no-referrer',
+          ...(signal ? { signal } : {})
+        });
+        return res.ok ? toFile(await res.blob()) : null;
+      });
+      if (f) return f;
     } catch (_) {}
     throw new Error('Could not fetch photo bytes');
   }
@@ -6734,6 +7043,14 @@
   }
 
   let photoUploadInFlight = false;
+  // (v97) Singleton photo state, declared on the queue line so the
+  // photo tests' extraction keeps it with the functions below:
+  // pending = one watcher record per slot; coalesced = identical
+  // queued/running photo runs by key; landed = per-media-VM record
+  // of the photo that already landed in each slot (identical
+  // re-runs skip instead of re-uploading, esp. replace captures);
+  // vmIds = stable ids for queue keys. fetchTimeoutMs 0 = 8s.
+  let photoUploadQueue = Promise.resolve(), photoWatchState = { pending: new Map(), coalesced: new Map(), landed: new WeakMap(), vmIds: new WeakMap(), nextVmId: 1, timer: null, lastTick: 0, tickBusy: false, fetchTimeoutMs: 0 };
   // (v78) Background guard for the one-click photo: the site's draft
   // load can land AFTER the 1.5s in-run recheck and re-apply the old
   // stored path/preview over the just-uploaded photo — the form then
@@ -6742,69 +7059,158 @@
   // (or empties), re-upload it (max twice). A different third photo
   // appearing means the user changed it on the website — stop, never
   // revert their newer choice.
+  // (v97) Singleton: ONE interval total and one pending record per
+  // slot, however many main/halnagad/auto-Next runs ask. An
+  // identical record (same slot + photo key) keeps its original
+  // deadline/re-upload budget instead of stacking a new watcher;
+  // a different photo for the slot replaces the record.
   function watchUploadedPhotos(records, mediaVm, reupload) {
     if (!records || !records.length) return;
-    const pending = records.map((r) => ({ ...r, reuploads: 0 }));
-    let t0 = Date.now();
-    let lastTick = t0;
+    const st = photoWatchState;
+    // One record per slot per media VM: a remounted/new form's
+    // record must not be swallowed by a previous form's identical
+    // photo record (its deadline/budget/VM are different).
+    let vmKey = '0';
+    if (mediaVm && (typeof mediaVm === 'object' || typeof mediaVm === 'function')) {
+      let id = st.vmIds.get(mediaVm);
+      if (!id) { id = st.nextVmId++; st.vmIds.set(mediaVm, id); }
+      vmKey = String(id);
+    }
+    for (const r of records) {
+      if (!r || !r.field) continue;
+      const key = r.key || (r.field + '|' + (r.newPath || '') + '|' + String(r.newPreview || '').slice(0, 64));
+      const pendingKey = r.field + '@' + vmKey;
+      const existing = st.pending.get(pendingKey);
+      if (existing && existing.key === key) {
+        // Identical record: refresh only the live references.
+        existing.mediaVm = mediaVm;
+        existing.reupload = reupload;
+        existing.im = r.im;
+        continue;
+      }
+      st.pending.set(pendingKey, {
+        ...r, key, pendingKey, mediaVm, reupload, reuploads: 0, expiresAt: Date.now() + 45000
+      });
+    }
+    if (!st.pending.size) return;
+    // A new Auto-Fill click clears registered watch timers; if our
+    // singleton timer was cleared that way, restart it (pending
+    // records survive) instead of leaving the guard dead.
+    if (st.timer && typeof activeWatchTimers !== 'undefined' && !activeWatchTimers.has(st.timer)) {
+      st.timer = null;
+    }
+    if (st.timer) return;
+    st.lastTick = Date.now();
     const timer = setInterval(async () => {
       const nowTick = Date.now();
-      if (typeof document !== 'undefined' && document.hidden) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
-      lastTick = nowTick;
-      if (Date.now() - t0 > 45000 || !pending.length) { clearInterval(timer); return; }
-      if (photoUploadInFlight) return;
-      let vm = mediaVm;
+      if (typeof document !== 'undefined' && document.hidden) {
+        const delta = nowTick - st.lastTick;
+        st.lastTick = nowTick;
+        for (const rec of st.pending.values()) rec.expiresAt += delta;
+        return;
+      }
+      st.lastTick = nowTick;
+      for (const [pk, rec] of [...st.pending]) {
+        if (nowTick > rec.expiresAt) st.pending.delete(pk);
+      }
+      if (!st.pending.size) { clearInterval(timer); if (st.timer === timer) st.timer = null; return; }
+      if (photoUploadInFlight || st.tickBusy) return;
+      st.tickBusy = true;
       try {
-        if (typeof getVueNodes === 'function') {
-          const fresh = getVueNodes();
-          vm = findUploadMediaVm(fresh.vmHead, fresh.allVms) || vm;
+        for (const rec of [...st.pending.values()]) {
+          if (st.pending.get(rec.pendingKey) !== rec) continue; // replaced mid-tick
+          let vm = rec.mediaVm;
+          try {
+            if (typeof getVueNodes === 'function') {
+              const fresh = getVueNodes(900);
+              vm = findUploadMediaVm(fresh.vmHead, fresh.allVms) || vm;
+            }
+          } catch (_) {}
+          let curPath = null;
+          try { curPath = storedMediaPath(vm, rec.field); } catch (_) {}
+          const spec = MEDIA_SLOT_KEYS[rec.field];
+          const previewKey = spec && spec.preview && spec.preview[0];
+          const curPreview = previewKey && vm ? (vm[previewKey] || (vm.data && vm.data[previewKey]) || null) : null;
+          const hk = HALNAGAD_PHOTO_KEYS[rec.field];
+          const curDataUrl = hk && vm ? vm[hk.dataUrl] || null : null;
+          let reverted = false;
+          let thirdPhoto = false;
+          if (rec.newPath) {
+            if (curPath === rec.newPath) continue;
+            if (!curPath || curPath === rec.oldPath) reverted = true; else thirdPhoto = true;
+          } else if (rec.newPreview) {
+            if (curPreview === rec.newPreview || curDataUrl === rec.newPreview) continue;
+            if (!curPreview && !curDataUrl) reverted = true;
+            else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
+            else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
+              && rec.im && rec.im.replace) reverted = true;
+            else thirdPhoto = true;
+          } else { st.pending.delete(rec.pendingKey); continue; }
+          if (thirdPhoto) { st.pending.delete(rec.pendingKey); continue; }
+          if (!reverted) continue;
+          if (rec.reuploads >= 2) { st.pending.delete(rec.pendingKey); continue; }
+          rec.reuploads++;
+          // Serialize through the same queue as main/halnagad runs:
+          // a watcher re-upload can never race a queued photo run.
+          const reuploadFn = rec.reupload;
+          const run = async () => {
+            photoUploadInFlight = true;
+            try { return await reuploadFn(rec.im, rec.field, vm); }
+            finally { photoUploadInFlight = false; }
+          };
+          const p = photoUploadQueue.then(run, run);
+          photoUploadQueue = p.then(() => {}, () => {});
+          try {
+            const r = await p;
+            if (r && r.status === 'uploaded') {
+              if (r.newPath) rec.newPath = r.newPath;
+              if (r.newPreview) rec.newPreview = r.newPreview;
+              // Keep the landed record in step with the re-upload.
+              try {
+                let bySlot = st.landed.get(vm);
+                if (!bySlot) { bySlot = new Map(); st.landed.set(vm, bySlot); }
+                bySlot.set(rec.field, { key: rec.key, newPath: rec.newPath || null, newPreview: rec.newPreview || null });
+              } catch (_) {}
+            }
+          } catch (_) {}
         }
-      } catch (_) {}
-      for (let i = pending.length - 1; i >= 0; i--) {
-        const rec = pending[i];
-        let curPath = null;
-        try { curPath = storedMediaPath(vm, rec.field); } catch (_) {}
-        const spec = MEDIA_SLOT_KEYS[rec.field];
-        const previewKey = spec && spec.preview && spec.preview[0];
-        const curPreview = previewKey && vm ? (vm[previewKey] || (vm.data && vm.data[previewKey]) || null) : null;
-        const hk = HALNAGAD_PHOTO_KEYS[rec.field];
-        const curDataUrl = hk && vm ? vm[hk.dataUrl] || null : null;
-        let reverted = false;
-        let thirdPhoto = false;
-        if (rec.newPath) {
-          if (curPath === rec.newPath) continue;
-          if (!curPath || curPath === rec.oldPath) reverted = true; else thirdPhoto = true;
-        } else if (rec.newPreview) {
-          if (curPreview === rec.newPreview || curDataUrl === rec.newPreview) continue;
-          if (!curPreview && !curDataUrl) reverted = true;
-          else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
-          else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
-            && rec.im && rec.im.replace) reverted = true;
-          else thirdPhoto = true;
-        } else { pending.splice(i, 1); continue; }
-        if (thirdPhoto) { pending.splice(i, 1); continue; }
-        if (!reverted) continue;
-        if (rec.reuploads >= 2) { pending.splice(i, 1); continue; }
-        rec.reuploads++;
-        photoUploadInFlight = true;
-        try {
-          const r = await reupload(rec.im, rec.field, vm);
-          if (r && r.status === 'uploaded') {
-            if (r.newPath) rec.newPath = r.newPath;
-            if (r.newPreview) rec.newPreview = r.newPreview;
-          }
-        } catch (_) {} finally { photoUploadInFlight = false; }
+      } finally {
+        st.tickBusy = false;
       }
     }, 1000);
+    st.timer = timer;
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
-  let photoUploadQueue = Promise.resolve();
   function uploadPulledPhotos(payload, vmHead, allVms) {
     // (v79) Serialize instead of deferring: main fill + watcher
     // racing the same slot lost photos, but a deferred call was
     // silently skipped entirely (status said nothing). Queueing
     // runs every call, one at a time, in order.
+    // (v97) Identical queued/running runs coalesce onto the one
+    // promise (same VMs + same slot/replace/photo bytes): main
+    // Auto-Fill, the halnagad watcher and auto-Next re-apply all
+    // pass the same payload, and stacking identical runs only
+    // repeated the upload/recheck work. A different photo, slot
+    // set or VM set is a different key and queues normally.
+    const st = photoWatchState;
+    const fpOf = (v) => {
+      const s = String(v || '');
+      let h = 2166136261;
+      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return s.length + ':' + (h >>> 0).toString(36);
+    };
+    const vmId = (v) => {
+      if (!v || (typeof v !== 'object' && typeof v !== 'function')) return '0';
+      let id = st.vmIds.get(v);
+      if (!id) { id = st.nextVmId++; st.vmIds.set(v, id); }
+      return String(id);
+    };
+    const images = payload && Array.isArray(payload.images) ? payload.images : [];
+    const key = vmId(vmHead) + '|' + (allVms || []).map(vmId).sort().join(',')
+      + '|' + images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0') + ':' + fpOf(im && im.dataUrl)).join('|');
+    const existing = st.coalesced.get(key);
+    if (existing) return existing;
     const run = async () => {
       photoUploadInFlight = true;
       try { return await uploadPulledPhotosOnce(payload, vmHead, allVms); }
@@ -6812,6 +7218,9 @@
     };
     const p = photoUploadQueue.then(run, run);
     photoUploadQueue = p.then(() => {}, () => {});
+    st.coalesced.set(key, p);
+    const cleanup = () => { if (st.coalesced.get(key) === p) st.coalesced.delete(key); };
+    p.then(cleanup, cleanup);
     return p;
   }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms) {
@@ -6841,11 +7250,57 @@
     // upload (for the re-verification below). A failed replacement
     // still restores the old photo instead of leaving the slot empty.
     const mediaVmRef = mediaVm;
+    // (v97) Photo identity for landed/watcher dedupe: slot + byte
+    // fingerprint (replace flag excluded — the same photo already
+    // landed is the same photo however it arrived).
+    const photoKeyOf = (im, field) => {
+      const str = String((im && im.dataUrl) || '');
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return field + '|' + str.length + ':' + (h >>> 0).toString(36);
+    };
+    const rememberLanded = (vm, field, key, newPath, newPreview) => {
+      try {
+        let bySlot = photoWatchState.landed.get(vm);
+        if (!bySlot) { bySlot = new Map(); photoWatchState.landed.set(vm, bySlot); }
+        bySlot.set(field, { key, newPath: newPath || null, newPreview: newPreview || null });
+      } catch (_) {}
+    };
     async function uploadOne(im, field, vmOverride) {
       const mediaVm = vmOverride || mediaVmRef;
       let oldSlot = null;
       let oldPath = null;
       if (mediaSlotHasPhoto(mediaVm, field)) {
+        // (v97) Identical photo already landed in this slot: skip
+        // instead of clearing + re-uploading it on every identical
+        // main/halnagad/auto-Next run (replace captures included).
+        // A wiped/reverted slot no longer matches the landed
+        // path/preview, so halnagad re-apply still re-uploads; a
+        // different photo has a different key and replaces as before.
+        const key = photoKeyOf(im, field);
+        const spec0 = MEDIA_SLOT_KEYS[field];
+        const pk0 = spec0 && spec0.preview && spec0.preview[0];
+        const hk0 = HALNAGAD_PHOTO_KEYS[field];
+        const curPreview0 = pk0 ? (mediaVm[pk0] || (mediaVm.data && mediaVm.data[pk0]) || null) : null;
+        const curData0 = hk0 ? mediaVm[hk0.dataUrl] || null : null;
+        if (typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
+          && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
+          return { status: 'skipped', key };
+        }
+        try {
+          const landed = photoWatchState.landed.get(mediaVm);
+          const rec = landed && landed.get(field);
+          // Stored path is authoritative when landed has one: a
+          // reverted path must re-upload even if the preview still
+          // shows the new photo. Preview match only counts for
+          // path-less (halnagad) landings.
+          if (rec && rec.key === key
+            && (rec.newPath
+              ? storedMediaPath(mediaVm, field) === rec.newPath
+              : (rec.newPreview && (curPreview0 === rec.newPreview || curData0 === rec.newPreview)))) {
+            return { status: 'skipped', key };
+          }
+        } catch (_) {}
         if (!im.replace) return { status: 'skipped' };
         // A replace:true entry is the user deliberately replacing the
         // photo already on the form — clear the slot first (the
@@ -6945,12 +7400,14 @@
         summary.uploaded++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'uploaded', replaced: !!r.replaced });
-        uploadedSlots.push({ im, field, newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced });
+        rememberLanded(mediaVm, field, photoKeyOf(im, field), r.newPath, r.newPreview);
+        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced });
       } else if (r.status === 'linked') {
         summary.linked++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'linked', replaced: !!r.replaced });
-        uploadedSlots.push({ im, field, newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced });
+        rememberLanded(mediaVm, field, photoKeyOf(im, field), storedMediaPath(mediaVm, field), null);
+        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced });
       } else {
         summary.failed.push({ slot: field, message: r.message || 'Upload failed' });
         summary.slots.push({ slot: field, status: 'failed', message: r.message || 'Upload failed' });
@@ -6988,7 +7445,10 @@
           // would call it a third photo and drop the guard.
           if (r2.newPath) rec.newPath = r2.newPath;
           if (r2.newPreview) rec.newPreview = r2.newPreview;
+          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
         } else if (r2.status === 'linked') {
+          rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
+          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
           summary.uploaded--;
           if (rec.replaced) summary.replaced--;
           summary.linked++;

@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.217';
-  const FC_HELPER_VERSION = 'helper-v30';
+  const FC_PANEL_VERSION = '4.9.218';
+  const FC_HELPER_VERSION = 'helper-v32';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -176,7 +176,9 @@
 
     #fc-drawer-iframe {
       position: fixed; background: #ffffff; border: none;
-      pointer-events: auto; will-change: transform;
+      /* Closed drawer must never intercept touch on the site form
+         underneath (it is only translated off-screen); open restores. */
+      pointer-events: none; will-change: transform;
       transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
@@ -187,6 +189,7 @@
       transform: translateY(105%);
     }
     .fc-mobile-view #fc-drawer-iframe.open { transform: translateY(0); }
+    #fc-drawer-iframe.open { pointer-events: auto; }
 
     .fc-desktop-view #fc-drawer-iframe {
       top: 0; bottom: 0; right: 0; left: auto;

@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.217-live';
+const CURRENT_VERSION_TAG = 'v4.9.218-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -1001,8 +1001,11 @@ const PMT_ASSET_DEFAULT_IDS = [559, 563, 435, 591];
 // kitchen Yes (a separate kitchen is common), dining No (a dining
 // room is uncommon), land 0.50 acre or less (most common), diesel
 // 0 kg, LPG 0 kg when the fuel is not LPG, remittance No (most
-// families receive none; Yes opens the abroad counts). Occupation
-// and rooms have no default — picked by hand.
+// families receive none; Yes opens the abroad counts). Rooms have
+// no default — picked by hand. Occupation (Q22, v4.9.218) defaults
+// to 404 only when no labour-like profession exists (see
+// applyPmtOccupationDerivation); it is not in this table because it
+// depends on every member's profession.
 const PMT_PICK_DEFAULTS = { kitchen: 297, dining: 292, land: 405, diesel: 596, lpg: 590, ownership: 572, remittance: 276, water: 399, latrine: 386, electricity: 568, fuel: 550 };
 // PMT scores, non-zero options only (from getApplicationPageData).
 // The running total is the sum of the picked answers' scores:
@@ -1222,18 +1225,44 @@ function applyAbroadDerivation(data) {
   head.program_abroad_hijra = Math.min(6, counts.hijra);
   return { active: true, total: counts.total };
 }
-// Agriculture occupation (v4.9.172): any member কৃষিকাজ (livelihood
-// 210) or head Farmer (profession 151 / row livelihood 210) makes
-// PMT Q22 কৃষি খাতে শ্রম (402). Profession is source of truth, like
-// abroad derivation: Q22 locks while agriculture exists. The prior
-// hand/pulled value is stored once and restored when agriculture is
-// removed; no prior value restores blank (Q22 has no default), so a
-// solely-derived 402 never goes stale.
+// Q22 occupation (v4.9.172 agriculture, v4.9.218 no-labour default):
+// any member কৃষিকাজ (livelihood 210) or head Farmer (profession
+// 151 / row livelihood 210) makes PMT Q22 কৃষি খাতে শ্রম (402).
+// Profession is source of truth, like abroad derivation: Q22 locks
+// while agriculture exists. The prior hand/pulled value is stored
+// once and restored when agriculture is removed, so a solely-derived
+// 402 never goes stale. With no agriculture, Q22 defaults to
+// শ্রমিক/দিনমজুর নেই (404) ONLY when no labour-like profession exists
+// in the household and Q22 is blank. A labour-like profession (day
+// labourer 214 / head Day Laborer 150 / head Laborer 109, and the
+// worker livelihoods 215-219 + apprentice 221) is never silently
+// classified as 402/403/404: a hand/pulled/imported Q22 value is
+// preserved, otherwise Q22 stays blank for a hand pick / audit
+// warning. A 404 this code defaulted is marked
+// pmt_occupation_defaulted_no_labour so it clears (back to blank)
+// if a labour-like profession appears later, while an unmarked
+// 404 (hand/pulled/previous JSON) is preserved. Cross-list ids
+// (type-34 id in the livelihood key or vice versa, as old JSON can
+// carry) count the same as their own-list equivalents.
+const PMT_OCCUPATION_AGRICULTURE_IDS = [151, 210];
+const PMT_OCCUPATION_LABOUR_IDS = [109, 150, 214, 215, 216, 217, 218, 219, 221];
+function pmtOccupationProfessionIds(data) {
+  const ids = [];
+  const add = (rec) => {
+    if (!rec) return;
+    [rec.profession, rec.livelihood_profession_id].forEach((v) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '' && Number.isFinite(Number(v))) ids.push(Number(v));
+    });
+  };
+  add(data && data.head);
+  (Array.isArray(data && data.family_members) ? data.family_members : []).forEach(add);
+  return ids;
+}
 function hasAgricultureProfession(data) {
-  const head = (data && data.head) || {};
-  if (Number(head.profession) === 151 || Number(head.livelihood_profession_id) === 210) return true;
-  return (Array.isArray(data && data.family_members) ? data.family_members : [])
-    .some((m) => m && Number(m.livelihood_profession_id) === 210);
+  return pmtOccupationProfessionIds(data).some((id) => PMT_OCCUPATION_AGRICULTURE_IDS.includes(id));
+}
+function hasLabourLikeProfession(data) {
+  return pmtOccupationProfessionIds(data).some((id) => PMT_OCCUPATION_LABOUR_IDS.includes(id));
 }
 function applyPmtOccupationDerivation(data) {
   const head = (data && data.head) || null;
@@ -1241,11 +1270,15 @@ function applyPmtOccupationDerivation(data) {
   const valid = (v) => [402, 403, 404].includes(Number(v)) ? Number(v) : undefined;
   if (hasAgricultureProfession(data)) {
     if (head.pmt_occupation_derived_from_agriculture !== true) {
-      const before = valid(head.pmt_occupation);
+      // A defaulted 404 is not a hand/pulled value: restoring it
+      // after agriculture would mask a labour-like profession.
+      const before = head.pmt_occupation_defaulted_no_labour === true
+        ? undefined : valid(head.pmt_occupation);
       if (before === undefined) delete head.pmt_occupation_before_agriculture;
       else head.pmt_occupation_before_agriculture = before;
       head.pmt_occupation_derived_from_agriculture = true;
     }
+    delete head.pmt_occupation_defaulted_no_labour;
     head.pmt_occupation = 402;
     return true;
   }
@@ -1255,6 +1288,28 @@ function applyPmtOccupationDerivation(data) {
     else head.pmt_occupation = before;
     delete head.pmt_occupation_derived_from_agriculture;
     delete head.pmt_occupation_before_agriculture;
+    // Fall through: with no prior value the no-labour default (or
+    // blank, when labour-like) applies in this same pass.
+  }
+  const current = valid(head.pmt_occupation);
+  if (current !== undefined) {
+    head.pmt_occupation = current;
+    // The marker only ever describes a defaulted 404; any other
+    // value (or a hand pick, which clears it in the change handler)
+    // is preserved as-is.
+    if (current !== 404) delete head.pmt_occupation_defaulted_no_labour;
+    if (head.pmt_occupation_defaulted_no_labour === true && hasLabourLikeProfession(data)) {
+      delete head.pmt_occupation;
+      delete head.pmt_occupation_defaulted_no_labour;
+    }
+    return false;
+  }
+  // Blank/invalid Q22: never send a stale invalid id.
+  delete head.pmt_occupation;
+  delete head.pmt_occupation_defaulted_no_labour;
+  if (!hasLabourLikeProfession(data)) {
+    head.pmt_occupation = 404;
+    head.pmt_occupation_defaulted_no_labour = true;
   }
   return false;
 }
@@ -7480,8 +7535,8 @@ function recalculateHouseholdSummary(data) {
   const occupationDerived = (typeof applyPmtOccupationDerivation === 'function') ? applyPmtOccupationDerivation(data) : false;
   const prevPmt = (prevDefaults.pmt && typeof prevDefaults.pmt === 'object') ? { ...prevDefaults.pmt } : {};
   Object.assign(prevPmt, pmtOverridesFromHead(data.head || {}));
-  // Q22 blank on head record means no override: drop a stale derived
-  // 402 left in form_defaults when agriculture was removed.
+  // Q22 blank on head record means no override (labour-like with no
+  // hand pick): drop any stale 402/404 left in form_defaults.
   if (!data.head || data.head.pmt_occupation === undefined || data.head.pmt_occupation === null || String(data.head.pmt_occupation).trim() === '') delete prevPmt['22'];
   [['pmt_water', '40'], ['pmt_latrine', '41'], ['pmt_electricity', '567'], ['pmt_fuel', '548']].forEach(([k, qid]) => {
     if (!data.head || data.head[k] === undefined || data.head[k] === null || String(data.head[k]).trim() === '') delete prevPmt[qid];
@@ -8386,6 +8441,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj[f.key] = v === '' ? undefined : Number(v);
+      // A hand-picked Q22 (even 404) is no longer the no-labour
+      // default, so it is preserved if labour appears later.
+      if (f.key === 'pmt_occupation') delete targetObj.pmt_occupation_defaulted_no_labour;
       // Floor/wall/roof pulled-value warning follows any of the three.
       if ((f.key === 'pmt_floor' || f.key === 'pmt_wall' || f.key === 'pmt_roof') && cardContainer) {
         const warnEl = cardContainer.querySelector('[data-pmt-warning="1"]');
@@ -12469,6 +12527,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     const beforeOcc = Number(occSrc.pmt_occupation_before_agriculture);
     if ([402, 403, 404].includes(beforeOcc)) head.pmt_occupation_before_agriculture = beforeOcc;
   }
+  // No-labour Q22 default marker (v4.9.218): rides the head record
+  // through session/export/import/restore like the agriculture
+  // marker, so a defaulted 404 still clears if labour appears.
+  // Previous JSON without the marker keeps its 404 as a preserved
+  // hand/pulled value. Only a resolved 404 can carry it.
+  const occDefaultSrc = (h.pmt_occupation_defaulted_no_labour === true || h.pmt_occupation_defaulted_no_labour === 1 || h.pmt_occupation_defaulted_no_labour === 'true')
+    ? h : (!preserveOrder && headHouseholdPrev && headHouseholdPrev.pmt_occupation_defaulted_no_labour === true ? headHouseholdPrev : null);
+  if (occDefaultSrc && Number(head.pmt_occupation) === 404) {
+    head.pmt_occupation_defaulted_no_labour = true;
+  }
 
   const members = Array.isArray(raw?.family_members) ? raw.family_members : [];
   const deduped = [];
@@ -13204,7 +13272,7 @@ function livelihoodForHeadProfession(professionId) {
 // resolveHeadPmtPicks.
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
-  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
+  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_occupation_defaulted_no_labour', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
@@ -13600,6 +13668,9 @@ function blankFormData() {
       is_ssnp_covered: 0, ssnp_explicit: false, facilities_ids: [],
       is_dss_training_or_financial_benefit: 0, dss_explicit: false,
       pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276, pmt_water: 399, pmt_latrine: 386, pmt_electricity: 568, pmt_fuel: 550,
+      // Q22 no-labour default (v4.9.218): a blank form's Housewife
+      // head + no members has no labour-like profession.
+      pmt_occupation: 404, pmt_occupation_defaulted_no_labour: true,
       program_abroad_male: 0, program_abroad_female: 0, program_abroad_hijra: 0,
       pmt_assets: [559, 563, 435, 591],
       pmt_floor: undefined,

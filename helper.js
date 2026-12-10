@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v30';
+    var HELPER_VERSION = 'helper-v32';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -120,10 +120,11 @@
     }
 
     function sendPageInfo(force) {
+      var page = null;
       try {
-        var page = currentPage();
+        page = currentPage();
         var json = JSON.stringify(page);
-        if (!force && json === lastPageJson) return;
+        if (!force && json === lastPageJson) return page;
         lastPageJson = json;
         window.dispatchEvent(new CustomEvent('FC_HELPER_PAGE_INFO', { detail: page }));
         var iframe = document.getElementById('fc-drawer-iframe');
@@ -135,6 +136,7 @@
           }
         }
       } catch (e) {}
+      return page;
     }
 
     function positionHelperDroplet() {
@@ -631,10 +633,18 @@
       var headPicks = (app && app.head && typeof app.head === 'object') ? app.head : null;
       if (headPicks) {
         [['pmt_water', '40'], ['pmt_latrine', '41'], ['pmt_electricity', '567'], ['pmt_fuel', '548'],
-         ['pmt_ownership', '571'], ['pmt_assets', '47']].forEach(function (pair) {
+         ['pmt_ownership', '571'], ['pmt_assets', '47'], ['pmt_occupation', '22']].forEach(function (pair) {
           var v = headPicks[pair[0]];
           if (v !== undefined && v !== null && String(v).trim() !== '') map[pair[1]] = v;
         });
+        // Q22 has no default: an explicitly blank head pick means
+        // unanswered, so a stale form_defaults.pmt 22 (e.g. a derived
+        // 402 left after agriculture was removed) must not mask it.
+        if (Object.prototype.hasOwnProperty.call(headPicks, 'pmt_occupation')
+          && (headPicks.pmt_occupation === undefined || headPicks.pmt_occupation === null
+            || String(headPicks.pmt_occupation).trim() === '')) {
+          map['22'] = '';
+        }
       }
       return map;
     }
@@ -1221,6 +1231,36 @@
       if (!(normalized.slimApplied && !cashRaw)) {
         var cashTotal = cash.reduce(function (sum, c) { return sum + Number(digits(c.amount != null ? c.amount : c.value) || 0); }, 0);
         if (cashTotal !== 2500) add('high', '⚠ নগদ অর্থ ব্যবহারের মোট ' + cashTotal + ' টাকা — ঠিক 2500 টাকা হতে হবে');
+      }
+      // Q22 (কৃষি/অকৃষি শ্রম) is a required PMT answer with no
+      // default derivation except agriculture -> 402, which the
+      // panel/injector already write as pmt_occupation/form_defaults
+      // 22. Flag it blank when the record actually carries PMT/head
+      // occupation context: current-family (panel) and exported JSON
+      // always carry that context, so a blank there is a real gap
+      // (it previously scored 100). Slim applied/migrated detail is
+      // a partial preview shape — Q22 absent there is unavailable,
+      // not blank, so it stays silent; only an explicitly blank Q22
+      // value flags in any shape.
+      var q22Value = fields['22'];
+      var q22Answered = !(q22Value === undefined || q22Value === null
+        || (typeof q22Value === 'string' && q22Value.trim() === '')
+        || (Array.isArray(q22Value) && !q22Value.some(function (v) {
+          return v !== undefined && v !== null && String(v).trim() !== '';
+        })));
+      if (!q22Answered) {
+        var q22ExplicitBlank = Object.prototype.hasOwnProperty.call(fields, '22');
+        var pmtQids = ['1', '22', '25', '29', '30', '33', '36', '40', '41', '47',
+          '393', '500', '536', '548', '567', '571', '579', '595'];
+        var pmtContext = pmtQids.some(function (qid) {
+          return Object.prototype.hasOwnProperty.call(fields, qid);
+        }) || Object.keys(head).some(function (k) { return k.indexOf('pmt_') === 0; })
+          || !!(app.form_defaults && typeof app.form_defaults === 'object'
+            && app.form_defaults.pmt && typeof app.form_defaults.pmt === 'object');
+        var panelOrJson = normalized.panelRecord || meta.source === 'panel' || meta.source === 'json';
+        if (q22ExplicitBlank || (panelOrJson && pmtContext)) {
+          add('medium', 'PMT Q22 (খানার কোন সদস্য কি কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন?) ফাঁকা আছে');
+        }
       }
       if (!Object.keys(fields).length && !normalized.headUnavailable.pmt) add('low', 'আবেদনের JSON-এ PMT/ফর্মের তথ্য পাওয়া যায়নি');
       else {
@@ -2928,6 +2968,48 @@
         '#fc-helper-root .fch-table{table-layout:fixed}' +
         '#fc-helper-root .fch-col-select{width:7%}#fc-helper-root .fch-col-applicant{width:34%}#fc-helper-root .fch-col-status{width:19%}#fc-helper-root .fch-col-actions{width:40%}' +
         '}' +
+        '/* Mobile rows-first density (helper-v31): only ~2 rows showed first on phones — 90vh sheet, wrapping navbar + summary, table head, and 80px rows (status stack of badge/date/score, wrapped applicant meta) ate the viewport, and the 4th action icon was side-cut. Compact header/summary, no table head, two-line rows, score beside the name, fitted icon actions. */' +
+        '@media(max-width:760px){' +
+        '#fc-helper2-panel{height:96dvh;max-height:none}' +
+        '#fc-helper-root .fch-navbar{flex-wrap:nowrap;padding:7px 10px;gap:6px}' +
+        '#fc-helper-root .fch-brand{gap:7px;min-width:0;flex:1 1 auto}' +
+        '#fc-helper-root .fch-logo{width:28px;height:28px;flex:none}' +
+        '#fc-helper-root .fch-brand h1{font-size:12.5px;white-space:nowrap}' +
+        '#fc-helper-root .fch-brand span{display:none}' +
+        '#fc-helper-root .fch-nav-right{gap:5px;flex:none}' +
+        '#fc-helper-root .fch-tab{padding:0 8px}' +
+        '#fc-helper-root .fch-nav-icon,#fc-helper-root .fch-navbar .fch-icon-btn{width:30px;height:30px;flex:none}' +
+        '#fc-helper-root .fch-body{padding:8px;gap:8px}' +
+        '#fc-helper-root .fch-applications-card>summary{padding:8px 10px;flex-wrap:nowrap}' +
+        '#fc-helper-root .fch-applications-card>summary .fch-title{font-size:13px;white-space:nowrap}' +
+        '#fc-helper-root .fch-applications-card>summary .fch-badge{font-size:10.5px;padding:2px 7px;overflow:hidden;text-overflow:ellipsis}' +
+        '#fc-helper-root .fch-table thead{display:none}' +
+        '#fc-helper-root .fch-table-wrap{overflow-x:hidden}' +
+        '#fc-helper-root .fch-table td{box-sizing:border-box;padding:5px 4px;vertical-align:middle}' +
+        '#fc-helper-root .fch-col-select{width:7%}#fc-helper-root .fch-col-applicant{width:37%}#fc-helper-root .fch-col-status{width:19%}#fc-helper-root .fch-col-score{width:0}#fc-helper-root .fch-col-actions{width:37%}' +
+        '#fc-helper-root .fch-col-applicant{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '#fc-helper-root .fch-applicant-name{display:block;font-size:12.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '#fc-helper-root .fch-score-inline{display:inline-flex}' +
+        '#fc-helper-root .fch-score-inline .fch-badge{font-size:10px;padding:1px 6px}' +
+        '#fc-helper-root .fch-applicant-meta{display:block;margin:0;font-size:10px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '#fc-helper-root .fch-applicant-place{display:block;margin:0;font-size:10px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '#fc-helper-root .fch-row-note{display:inline;margin:0;font-size:10px;line-height:1.3}' +
+        '#fc-helper-root .fch-row-note:before{content:" · "}' +
+        '#fc-helper-root .fch-status-stack{gap:2px;line-height:1.2}' +
+        '#fc-helper-root .fch-status-stack .fch-badge{box-sizing:border-box;display:inline-flex;align-items:center;height:17px}' +
+        '#fc-helper-root .fch-status-stack .fch-badge{font-size:9.5px;padding:0 5px;line-height:1.55}' +
+        '#fc-helper-root .fch-row-date{font-size:9.5px;letter-spacing:-.2px}' +
+        '#fc-helper-root .fch-row-actions{gap:2px;justify-content:flex-end}' +
+        '#fc-helper-root .fch-row-action{width:29px;height:38px;min-height:38px;flex-basis:29px;border-radius:9px}' +
+        '#fc-helper-root .fch-row-action .fch-icon{width:17px;height:17px;flex-basis:17px}' +
+        '#fc-helper-root .fch-footer{padding:5px 10px calc(5px + env(safe-area-inset-bottom,0px))}' +
+        '#fc-helper-root .fch-card{padding:10px}' +
+        '#fc-helper-root .fch-card-head{margin-bottom:7px}' +
+        '#fc-helper-root .fch-filter-grid{gap:7px}' +
+        '#fc-helper-root .fch-field input,#fc-helper-root .fch-field select{height:33px;font-size:12.5px}' +
+        '#fc-helper-root .fch-action-grid .fch-btn{min-height:33px}' +
+        '#fc-helper-root .fch-audit-sub{font-size:11.5px;color:var(--fch-sub)}' +
+        '}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -2994,6 +3076,19 @@
       return badge('Applicant photo', p.applicant) + badge('Signature', p.signature) + badge('House photo', p.house)
         + '<span class="fch-badge">NID uploads ' + Number(p.nidUploads || 0) + '</span>';
     }
+    function auditTitle(a) {
+      var name = a && a.summary && String(a.summary.headName || '').trim();
+      if (name && name !== 'Official PDF') return name;
+      return String((a && a.label) || 'Application');
+    }
+    function auditIdLabel(a) {
+      var id = a && a.id ? String(a.id) : '';
+      if (!id && a && a.key) {
+        var m = String(a.key).match(/^(?:applied|drafts|halnagad-drafts|migration-drafts|not-listed):(\d+)$/);
+        if (m) id = m[1];
+      }
+      return id ? 'Application ID: ' + id : '';
+    }
     function jsonCheckHtml() {
       var audits = helperState.jsonAudits || [], errors = helperState.jsonErrors || [], dups = helperState.jsonDuplicates || [];
       var pdfAudits = helperState.pdfAudits || [], pdfErrors = helperState.pdfErrors || [];
@@ -3015,9 +3110,9 @@
         }).join('') +
         audits.map(function (a) {
           var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
-          return '<details class="fch-json-result" open><summary>' + esc(a.label || a.key) +
+          return '<details class="fch-json-result" open><summary>' + esc(auditTitle(a)) +
             ' <span class="fch-badge ' + badge + '">Score ' + a.score + '</span></summary>' +
-            '<div class="fch-json-meta"><span class="fch-badge">' + esc(a.summary.headName || 'প্রধানের নাম নেই') + '</span>' +
+            '<div class="fch-json-meta">' + (a.label && a.label !== auditTitle(a) ? '<span class="fch-badge">' + esc(a.label) + '</span>' : '') + (auditIdLabel(a) ? '<span class="fch-badge">' + esc(auditIdLabel(a)) + '</span>' : '') +
             '<span class="fch-badge">Members ' + a.summary.memberCount + '</span>' +
             '<span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + a.counts.high + '</span>' +
             '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + a.counts.medium + '</span>' +
@@ -3034,9 +3129,9 @@
         pdfAudits.map(function (a) {
           var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
           var pdf = a.pdf || {}, fields = pdf.fields || {};
-          return '<details class="fch-json-result" open><summary>' + esc(a.label || a.key) +
+          return '<details class="fch-json-result" open><summary>' + esc(auditTitle(a)) +
             ' <span class="fch-badge ' + badge + '">PDF Score ' + a.score + '</span></summary>' +
-            '<div class="fch-json-meta"><span class="fch-badge">Pages ' + Number(pdf.pages || 0) + '</span>' +
+            '<div class="fch-json-meta">' + (a.label && a.label !== auditTitle(a) ? '<span class="fch-badge">' + esc(a.label) + '</span>' : '') + (auditIdLabel(a) ? '<span class="fch-badge">' + esc(auditIdLabel(a)) + '</span>' : '') + '<span class="fch-badge">Pages ' + Number(pdf.pages || 0) + '</span>' +
             '<span class="fch-badge ' + (pdf.textAvailable ? 'fch-ok' : 'fch-warn') + '">Text ' + (pdf.textAvailable ? 'available' : 'unavailable') + '</span>' +
             '<span class="fch-badge">Images ' + Number(pdf.images || 0) + '</span>' +
             '<span class="fch-badge">IDs ' + Number(fields.ids || 0) + '</span>' +
@@ -3129,9 +3224,9 @@
             '</div></td></tr>';
         }).join('') + '</tbody></table></div></details>' +
         (audit ? '<section class="fch-card fch-audit-card"><div class="fch-card-head"><div class="fch-title-group">' +
-          '<span class="fch-step">3</span><h2 class="fch-title">Audit ' + esc(audit.key) + '</h2></div>' +
+          '<span class="fch-step">3</span><h2 class="fch-title">Audit — ' + esc(auditTitle(audit)) + '</h2></div>' +
           '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
-          '<p style="margin:0">' + esc(audit.summary.headName) + ', members ' + audit.summary.memberCount + '</p>' +
+          '<p class="fch-audit-sub" style="margin:0">' + (auditIdLabel(audit) ? esc(auditIdLabel(audit)) + ' · ' : '') + 'members ' + audit.summary.memberCount + '</p>' +
           '<div class="fch-json-meta"><span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + audit.counts.high + '</span>' +
           '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + audit.counts.medium + '</span>' +
           '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + audit.counts.low + '</span></div><ul class="fch-findings">' +
@@ -3263,7 +3358,7 @@
             else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
             else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
             else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
-            else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit ' + esc(helperState.lastAudit.key) + '</h2><p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(severityLabel(f.severity) + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
+            else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit — ' + esc(auditTitle(helperState.lastAudit)) + '</h2>' + (auditIdLabel(helperState.lastAudit) ? '<p>' + esc(auditIdLabel(helperState.lastAudit)) + '</p>' : '') + '<p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(severityLabel(f.severity) + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
             else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
             else if (act === 'inline-toggle') { saveSettings({ inlineRows: !inlineEnabled() }); augmentSiteTable(); renderHelper(); }
             else if (act === 'clear' && confirm('Clear all Helper notes, marks, tags and audit index on this browser?')) await clearHelperData();
@@ -3870,21 +3965,41 @@
       if (progress) progress.textContent = helperState.running ? helperState.progress : '';
       toolbar.querySelectorAll('[data-site-bulk]').forEach(function (b) { b.disabled = helperState.running; });
     }
+    // Set only when augment actually paints inline artifacts, so
+    // form/other pages can skip every inline scan while none exist
+    // (the old code ran three document-wide querySelectorAll scans
+    // on every augment/interval tick, including on form pages).
+    var inlineArtifactsPresent = false;
+    var INLINE_ARTIFACT_SELECTOR = '[data-fch2-inline],[data-fch2-cell],[data-fch2-head],'
+      + '[data-fch2-badge],[data-fch2-toolbar],tr.fch2-row-ok,tr.fch2-row-warn,'
+      + 'tr.fch2-row-bad,tr.fch2-row-unchecked,tr.fch2-row-permanent';
     function removeInline() {
+      // One existence check first: no inline nodes, no further scans.
+      if (!document.querySelector(INLINE_ARTIFACT_SELECTOR)) {
+        inlineArtifactsPresent = false;
+        return;
+      }
       document.querySelectorAll('[data-fch2-inline],[data-fch2-cell],[data-fch2-head],[data-fch2-badge],[data-fch2-toolbar]')
         .forEach(function (el) { try { el.remove(); } catch (e) {} });
       document.querySelectorAll('tr.fch2-row-ok,tr.fch2-row-warn,tr.fch2-row-bad,tr.fch2-row-unchecked,tr.fch2-row-permanent')
         .forEach(function (tr) { tr.classList.remove('fch2-row-ok','fch2-row-warn','fch2-row-bad','fch2-row-unchecked','fch2-row-permanent'); if (tr.hasAttribute('data-fch2-hidden')) { tr.style.display=''; tr.removeAttribute('data-fch2-hidden'); } });
-      document.querySelectorAll('[data-fch2-inline]')
-        .forEach(function (el) { try { el.remove(); } catch (e) {} });
+      inlineArtifactsPresent = false;
     }
     function augmentSiteTable() {
       try {
         var page = currentPage();
-        if (page.kind !== 'list' || !inlineEnabled()) { removeInline(); return; }
+        // Inline rows belong to list pages only. On form/other pages
+        // do not scan at all unless a previous list paint left
+        // artifacts behind (SPA navigation), which are removed once.
+        if (page.kind !== 'list') {
+          if (inlineArtifactsPresent) removeInline();
+          return;
+        }
+        if (!inlineEnabled()) { removeInline(); return; }
         ensureInlineStyle();
         var mobile = inlineIsMobile();
         var toolbarPlaced = false;
+        var artifactsPainted = 0;
         document.querySelectorAll('table').forEach(function (table) {
           try {
             if (table.closest && table.closest('#fc-helper-root,#fc-floating-root')) return;
@@ -3915,6 +4030,7 @@
                 tr.classList.add(!auditForRow ? 'fch2-row-unchecked'
                   : auditForRow.score >= 85 ? 'fch2-row-ok'
                   : auditForRow.score >= 60 ? 'fch2-row-warn' : 'fch2-row-bad');
+                artifactsPainted++;
                 if (noteForRow.mark === 'permanent') tr.classList.add('fch2-row-permanent');
                 var fullRow = helperState.rows.find(function (r) { return r.key === row.key; });
                 var filterRow = fullRow || row;
@@ -3980,23 +4096,51 @@
             }
           } catch (e) {}
         });
+        if (artifactsPainted || toolbarPlaced) inlineArtifactsPresent = true;
       } catch (e) {}
     }
     var inlineObserver = null, inlineDebounce = 0;
+    function isListPage() {
+      var page = detectPage(location.pathname + location.hash);
+      // currentPage consults the Vue router only for unusual URLs;
+      // a known form/halnagad/preview path never becomes a list.
+      return page.kind === 'list' || (page.kind === 'other' && currentPage().kind === 'list');
+    }
     function scheduleAugment() {
+      if (!isListPage()) return;
       if (inlineDebounce) clearTimeout(inlineDebounce);
       inlineDebounce = setTimeout(function () { inlineDebounce = 0; augmentSiteTable(); }, 250);
+    }
+    // Website popups (Vue-Toastification) mutate the DOM on every
+    // save/alert; those mutations must never trigger a list scan,
+    // least of all on form pages where touch appeared to freeze.
+    var TOAST_SELECTOR = '.Vue-Toastification__container,.Vue-Toastification__toast,'
+      + '[class*="Vue-Toastification"]';
+    function isToastNode(node) {
+      return !!(node && node.nodeType === 1
+        && ((node.matches && node.matches(TOAST_SELECTOR))
+          || (node.closest && node.closest(TOAST_SELECTOR))));
+    }
+    function mutationIsIgnorable(m) {
+      var t = m.target;
+      if (t && t.nodeType === 1 && t.closest
+        && t.closest('[data-fch2-inline],[data-fch2-cell],[data-fch2-head],[data-fch2-badge],[data-fch2-toolbar],#fc-helper-root,#fc-floating-root')) return true;
+      if (isToastNode(t)) return true;
+      // Toast container/toast itself appended to or removed from
+      // body/#app: target is outside the toast, changed nodes are in.
+      var changed = Array.prototype.slice.call(m.addedNodes || [])
+        .concat(Array.prototype.slice.call(m.removedNodes || []));
+      return changed.length > 0 && changed.every(function (node) {
+        return node.nodeType !== 1 || isToastNode(node)
+          || (node.closest && node.closest('[data-fch2-inline],[data-fch2-cell],[data-fch2-head],[data-fch2-badge],[data-fch2-toolbar],#fc-helper-root,#fc-floating-root'));
+      });
     }
     function ensureInlineObserver() {
       try {
         if (inlineObserver || typeof MutationObserver === 'undefined' || !document.body) return;
         inlineObserver = new MutationObserver(function (mutations) {
-          var relevant = mutations.some(function (m) {
-            var t = m.target;
-            if (t && t.nodeType === 1 && t.closest
-              && t.closest('[data-fch2-inline],[data-fch2-toolbar],#fc-helper-root,#fc-floating-root')) return false;
-            return true;
-          });
+          if (!isListPage()) return;
+          var relevant = mutations.some(function (m) { return !mutationIsIgnorable(m); });
           if (relevant) scheduleAugment();
         });
         inlineObserver.observe(document.body, { childList: true, subtree: true });
@@ -4104,13 +4248,20 @@
     [100, 300, 700, 1500].forEach(function (ms) {
       pageInfoTimeouts.push(setTimeout(function () { sendPageInfo(true); }, ms));
     });
-    pageInfoInterval = setInterval(function () { sendPageInfo(true); ensureHelperUi(); augmentSiteTable(); }, 1500);
+    pageInfoInterval = setInterval(function () {
+      var page = sendPageInfo(true); ensureHelperUi();
+      // Augment only on list pages; on form/other pages the tick
+      // must not scan the form DOM. A leftover inline paint from a
+      // list page is cleaned up once, then ticks stay scan-free.
+      if (page && page.kind === 'list') augmentSiteTable();
+      else if (inlineArtifactsPresent) removeInline();
+    }, 1500);
     onWindow('popstate', function () { sendPageInfo(true); });
     onWindow('hashchange', function () { sendPageInfo(true); });
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v30') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v32') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }
