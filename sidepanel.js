@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.223-live';
+const CURRENT_VERSION_TAG = 'v4.9.225-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -1369,8 +1369,7 @@ function computePmtScoreTotal(data) {
   // Household size + children (count -> option id, clamped to the list).
   const size = Number(defs.total_members);
   if (Number.isFinite(size) && size > 0) {
-    const o = overrideIds(1);
-    total += o && o.length ? scoreOf(1, o[0]) : scoreOf(1, PMT_COUNT_OPTION['1'][Math.min(10, Math.max(1, size))] ?? 442);
+    total += scoreOf(1, PMT_COUNT_OPTION['1'][Math.min(10, Math.max(1, size))] ?? 442);
   }
   const kids = Number(defs.children_under_18);
   if (Number.isFinite(kids) && kids >= 0) {
@@ -7535,6 +7534,7 @@ function recalculateHouseholdSummary(data) {
   const occupationDerived = (typeof applyPmtOccupationDerivation === 'function') ? applyPmtOccupationDerivation(data) : false;
   const prevPmt = (prevDefaults.pmt && typeof prevDefaults.pmt === 'object') ? { ...prevDefaults.pmt } : {};
   Object.assign(prevPmt, pmtOverridesFromHead(data.head || {}));
+  delete prevPmt[1]; delete prevPmt['1'];
   // Q22 blank on head record means no override (labour-like with no
   // hand pick): drop any stale 402/404 left in form_defaults.
   if (!data.head || data.head.pmt_occupation === undefined || data.head.pmt_occupation === null || String(data.head.pmt_occupation).trim() === '') delete prevPmt['22'];

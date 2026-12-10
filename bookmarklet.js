@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.223';
-  const FC_HELPER_VERSION = 'helper-v35';
+  const FC_PANEL_VERSION = '4.9.225';
+  const FC_HELPER_VERSION = 'helper-v36';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -205,8 +205,12 @@
       position: fixed; background: #ffffff; border: none;
       /* Closed drawer must never intercept touch on the site form
          underneath (it is only translated off-screen); open restores. */
-      pointer-events: none; will-change: transform;
-      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+      pointer-events: none;
+      /* (v4.9.224) Closed drawer leaves paint/compositing after
+         slide-out (delayed visibility), no permanent will-change
+         layer. Opening cancels the delay so slide-in is visible. */
+      visibility: hidden;
+      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.3s;
     }
 
     .fc-mobile-view #fc-drawer-iframe {
@@ -216,7 +220,7 @@
       transform: translateY(105%);
     }
     .fc-mobile-view #fc-drawer-iframe.open { transform: translateY(0); }
-    #fc-drawer-iframe.open { pointer-events: auto; }
+    #fc-drawer-iframe.open { pointer-events: auto; visibility: visible; transition-delay: 0s; }
 
     .fc-desktop-view #fc-drawer-iframe {
       top: 0; bottom: 0; right: 0; left: auto;

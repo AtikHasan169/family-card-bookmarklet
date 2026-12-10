@@ -41,7 +41,7 @@
   // select/radio already shows the wanted value, and halnagad
   // needs/apply alignment (account/MFS/bank written empty-only;
   // unfixable signals dropped). Watchers are kept, not removed.
-  const FC_INJECT_VERSION = 'v101';
+  const FC_INJECT_VERSION = 'v103';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -507,12 +507,29 @@
     return 96; // Default Islam
   }
 
+  function sameModelValue(a, b, seen) {
+    if (Object.is(a, b)) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const protoA = Object.getPrototypeOf(a), protoB = Object.getPrototypeOf(b);
+    const plain = (x) => x === Object.prototype || x === null;
+    if (!Array.isArray(a) && (!plain(protoA) || !plain(protoB))) return false;
+    seen = seen || new WeakMap();
+    if (seen.get(a) === b) return true;
+    seen.set(a, b);
+    const keysA = Object.keys(a), keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k)
+      && sameModelValue(a[k], b[k], seen));
+  }
   function setReactive(vmTarget, targetObj, key, val) {
-    if (!targetObj || val === undefined || val === null) return;
+    if (!targetObj || val === undefined || val === null) return false;
+    if (key in targetObj && sameModelValue(targetObj[key], val)) return false;
     if (vmTarget && typeof vmTarget.$set === 'function') {
-      try { vmTarget.$set(targetObj, key, val); return; } catch (_) {}
+      try { vmTarget.$set(targetObj, key, val); return true; } catch (_) {}
     }
     targetObj[key] = val;
+    return true;
   }
 
   function getHeadTargetObj(vmHead) {
@@ -598,81 +615,176 @@
   // A genuinely different fingerprint gets its own budget, but a
   // total cap bounds fingerprint churn. Pure/state-only so the
   // synthetic watcher tests can simulate 600s exactly.
-  function createSignalBudget(maxAttempts, baseDelayMs, maxDelayMs, sustainedClearMs) {
+  function createSignalBudget(maxAttempts, baseDelayMs, maxDelayMs, sustainedClearMs, totalCap, category) {
     return {
       maxAttempts: maxAttempts || 6,
       baseDelayMs: baseDelayMs || 2000,
       maxDelayMs: maxDelayMs || 60000,
       sustainedClearMs: sustainedClearMs || 30000,
-      totalCap: 24,
+      totalCap: totalCap || 24, category: category || '',
       attemptsByFp: {}, stoppedFps: {}, totalAttempts: 0,
-      nextAt: 0, clearSince: 0, reverts: 0, revertPenalizedFor: 0
+      nextAt: 0, clearSince: 0, lastClearObservedAt: 0, reverts: 0,
+      revertPenalizedFor: 0, streak: 0, lastAttemptAt: 0
     };
+  }
+  const watcherBudgetRegistry = {};
+  function getWatcherBudget(category, maxAttempts, baseDelayMs, maxDelayMs, totalCap) {
+    const now = Date.now();
+    const registry = (typeof watcherBudgetRegistry !== 'undefined') ? watcherBudgetRegistry : null;
+    const old = registry ? registry[category] : null;
+    if (old && now - (old.lastAttemptAt || 0) <= 60000) return old;
+    const fresh = createSignalBudget(maxAttempts, baseDelayMs, maxDelayMs, 30000, totalCap, category);
+    if (registry) registry[category] = fresh;
+    return fresh;
   }
   function signalBudgetReset(st) {
     st.attemptsByFp = {}; st.stoppedFps = {}; st.totalAttempts = 0;
-    st.nextAt = 0; st.clearSince = 0; st.reverts = 0; st.revertPenalizedFor = 0;
+    st.nextAt = 0; st.clearSince = 0; st.lastClearObservedAt = 0;
+    st.reverts = 0; st.revertPenalizedFor = 0; st.streak = 0;
   }
   function signalBudgetNoteClear(st, now) {
     if (!st.totalAttempts && !Object.keys(st.stoppedFps).length) return;
-    if (!st.clearSince) { st.clearSince = now; return; }
+    if (!st.clearSince) { st.clearSince = now; st.lastClearObservedAt = now; return; }
+    st.lastClearObservedAt = now;
     if (now - st.clearSince >= st.sustainedClearMs) signalBudgetReset(st);
   }
   function signalBudgetCanRun(st, fp, now) {
+    if (st.clearSince && st.lastClearObservedAt
+        && st.lastClearObservedAt - st.clearSince >= st.sustainedClearMs) {
+      signalBudgetReset(st);
+    }
     if (st.stoppedFps[fp]) return false;
     if (st.totalAttempts >= st.totalCap) return false;
     if (now < st.nextAt) return false;
-    // Clear-then-revert inside the sustained window: count it and
-    // back off before the next heavy attempt, once per clear.
     if (st.clearSince && st.totalAttempts > 0
         && now - st.clearSince < st.sustainedClearMs
         && st.revertPenalizedFor !== st.clearSince) {
       st.reverts++;
       st.revertPenalizedFor = st.clearSince;
-      st.clearSince = 0;
-      // First genuine revert (load rebuild seconds after a clear)
-      // recovers at once; repeated clear-revert cycles back off.
+      st.clearSince = 0; st.lastClearObservedAt = 0;
       if (st.reverts <= 1) return true;
-      st.nextAt = now + Math.min(30000,
-        st.baseDelayMs * Math.pow(2, Math.min(4, st.reverts - 2)));
+      st.nextAt = Math.max(st.nextAt, now + Math.min(30000,
+        st.baseDelayMs * Math.pow(2, Math.min(4, st.reverts - 2))));
       return false;
-    }
-    if (st.clearSince && now - st.clearSince >= st.sustainedClearMs) {
-      signalBudgetReset(st);
     }
     return true;
   }
+  const watcherAttemptLedger = [];
   function signalBudgetAfter(st, fp, cleared, now) {
-    st.totalAttempts++; // every heavy attempt counts toward the cap
+    st.totalAttempts++;
+    st.lastAttemptAt = now;
+    if (typeof watcherAttemptLedger !== 'undefined') watcherAttemptLedger.push(now);
+    while (typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length && now - watcherAttemptLedger[0] > 60000) watcherAttemptLedger.shift();
     if (cleared) {
-      // Not a reset: only a sustained clear (noteClear) resets.
-      if (!st.clearSince) st.clearSince = now;
+      st.streak = 0;
+      if (!st.clearSince) { st.clearSince = now; st.lastClearObservedAt = now; }
       return;
     }
-    st.clearSince = 0;
+    st.clearSince = 0; st.lastClearObservedAt = 0;
+    st.streak = (st.streak || 0) + 1;
     st.attemptsByFp[fp] = (st.attemptsByFp[fp] || 0) + 1;
     if (st.attemptsByFp[fp] >= st.maxAttempts) st.stoppedFps[fp] = 1;
-    st.nextAt = now + Math.min(st.maxDelayMs,
-      st.baseDelayMs * Math.pow(2, st.attemptsByFp[fp] - 1));
+    const exponent = Math.max(st.attemptsByFp[fp], st.streak) - 1;
+    st.nextAt = Math.max(st.nextAt, now + Math.min(st.maxDelayMs,
+      st.baseDelayMs * Math.pow(2, exponent)));
   }
   // (v101) Cross-watcher heavy-work mutex: branch / dynamic /
   // option / halnagad / photo heavy passes never cluster in the
   // same tick. A watcher that cannot take the gate defers (its
   // budget is not charged) and retries on a later tick; stagger
   // offsets keep deferred watchers from re-colliding.
-  const watcherHeavyGate = { owner: '', since: 0 };
+  const watcherHeavyGate = { owner: '', since: 0, lastReleasedAt: 0, waiters: {} };
   function tryWatcherHeavy(name) {
-    if (watcherHeavyGate.owner && watcherHeavyGate.owner !== name) return false;
+    const now = Date.now();
+    const waiters = watcherHeavyGate.waiters || (watcherHeavyGate.waiters = {});
+    for (const k of Object.keys(waiters)) if (now - waiters[k] > 3000) delete waiters[k];
+    const deny = () => { if (!waiters[name]) waiters[name] = now; return false; };
+    if (watcherHeavyGate.owner && watcherHeavyGate.owner !== name) return deny();
+    if (!watcherHeavyGate.owner && watcherHeavyGate.lastReleasedAt
+        && now - watcherHeavyGate.lastReleasedAt < 350) return deny();
+    while (typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length && now - watcherAttemptLedger[0] > 60000) watcherAttemptLedger.shift();
+    if (!watcherHeavyGate.owner && typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length >= 24) return deny();
+    if (!watcherHeavyGate.owner) {
+      const oldest = Object.keys(waiters).sort((a, b) => waiters[a] - waiters[b])[0];
+      if (oldest && oldest !== name) return deny();
+    }
+    delete waiters[name];
     watcherHeavyGate.owner = name;
-    watcherHeavyGate.since = Date.now();
+    watcherHeavyGate.since = now;
     return true;
   }
   function releaseWatcherHeavy(name) {
-    if (watcherHeavyGate.owner === name) watcherHeavyGate.owner = '';
+    if (watcherHeavyGate.owner === name) {
+      watcherHeavyGate.owner = '';
+      watcherHeavyGate.lastReleasedAt = Date.now();
+    }
   }
   function watcherYield() {
     return new Promise((r) => setTimeout(r, 0));
   }
+  // (v102) Site saving/reload gate: Save/Next posts the tab, shows
+  // the toast, then silently reloads/rebuilds the whole form while
+  // vm.saving stays true. Watchers must not re-apply into that
+  // rebuild (transient wiped signals, writes overwritten, main-
+  // thread work in the fragile toast window). Gate halnagad +
+  // dynamic watchers while any form VM is saving/loading, plus a
+  // short grace after it clears so the rebuild can settle; the
+  // first tick after grace recovers genuinely wiped values.
+  // Budget is not charged while gated.
+  const siteSavingGateState = {
+    wasSaving: false, graceUntil: 0, validationUntil: 0,
+    validationBurstStart: 0, lastSavingSeenAt: 0, epoch: 0, clickInstalled: false
+  };
+  function siteSavingGate(vms, now) {
+    const t = now || Date.now();
+    const list = Array.isArray(vms) ? vms : [vms];
+    const saving = list.some((v) => v && (v.saving === true || v.loading === true));
+    if (saving) {
+      siteSavingGateState.wasSaving = true;
+      siteSavingGateState.lastSavingSeenAt = t;
+      siteSavingGateState.graceUntil = 0;
+      return true;
+    }
+    if (siteSavingGateState.wasSaving) {
+      if (t - siteSavingGateState.lastSavingSeenAt < 1100
+          && siteSavingGateState.lastSavingSeenAt > 0
+          && siteSavingGateState.graceUntil > t) return true;
+      siteSavingGateState.wasSaving = false;
+      siteSavingGateState.epoch++;
+      siteSavingGateState.graceUntil = t + 1500;
+    }
+    if (t < siteSavingGateState.validationUntil) return true;
+    return t < siteSavingGateState.graceUntil;
+  }
+  function installSiteValidationQuietGate() {
+    const st = siteSavingGateState;
+    if (st.clickInstalled || typeof document === 'undefined' || !document.addEventListener) return false;
+    st.clickInstalled = true;
+    document.addEventListener('click', (ev) => {
+      try {
+        const target = ev && ev.target;
+        const btn = target && target.closest ? target.closest('button') : null;
+        if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+        if (btn.closest && btn.closest('#fc-floating-root,#fc-helper-root')) return;
+        const cls = String(btn.className || '');
+        if (/disabled/.test(cls)) return;
+        const label = String(btn.textContent || btn.getAttribute('aria-label') || '').trim();
+        const footer = /family-card-form-footer__btn/.test(cls);
+        const action = /পরবর্তী ধাপ|সংরক্ষণ|জমা|next|save|submit/i.test(label);
+        if (!footer && !action) return;
+        if (footer && !action && !/--next|--save|--submit/.test(cls)) return;
+        const now = Date.now();
+        if (!st.validationBurstStart || now - st.validationBurstStart > 10000) {
+          st.validationBurstStart = now;
+          st.validationUntil = now + 5000;
+        } else {
+          st.validationUntil = Math.min(now + 3000, st.validationBurstStart + 10000);
+        }
+      } catch (_) {}
+    }, true);
+    return true;
+  }
+  try { installSiteValidationQuietGate(); } catch (_) {}
 
   // (v98) One placeholder test for every photo path. Empty counts
   // as placeholder; a data: URL is a real photo; a generic asset
@@ -804,27 +916,40 @@
     return (tag.includes('v-menu') || tag.includes('v-dialog')) && 'isActive' in v;
   }
 
-  function setNativeInputValue(inp, valStr, vInst = null) {
-    if (!inp || inp.disabled) return;
+  function setNativeInputValue(inp, valStr, vInst = null, modelValue) {
+    if (!inp || inp.disabled) return false;
     const strVal = String(valStr ?? '');
-
+    const shownRaw = vInst ? (vInst.internalValue ?? vInst.lazyValue) : undefined;
+    const modelCorrect = modelValue !== undefined && String(modelValue ?? '') === strVal;
+    const shownCorrect = shownRaw !== undefined && shownRaw !== null && String(shownRaw) === strVal;
+    if (modelCorrect || (modelValue === undefined && (String(inp.value ?? '') === strVal || shownCorrect))) {
+      if (String(inp.value ?? '') !== strVal) {
+        const setter0 = typeof window !== 'undefined' && window.HTMLInputElement
+          ? Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set : null;
+        if (setter0) setter0.call(inp, strVal); else inp.value = strVal;
+      }
+      if (vInst) {
+        if ('lazyValue' in vInst && String(vInst.lazyValue ?? '') !== strVal) { try { vInst.lazyValue = strVal; } catch (_) {} }
+        if ('internalValue' in vInst && String(vInst.internalValue ?? '') !== strVal) { try { vInst.internalValue = strVal; } catch (_) {} }
+      }
+      return false;
+    }
     if (vInst) {
       if ('lazyValue' in vInst) { try { vInst.lazyValue = strVal; } catch (_) {} }
       if ('internalValue' in vInst) { try { vInst.internalValue = strVal; } catch (_) {} }
       vInst.$emit('input', strVal);
       vInst.$emit('change', strVal);
     }
-
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    const nativeSetter = typeof window !== 'undefined' && window.HTMLInputElement
+      ? Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set : null;
     if (nativeSetter) nativeSetter.call(inp, strVal);
     else inp.value = strVal;
-
     inp.dispatchEvent(new Event('focus', { bubbles: true }));
     inp.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: strVal }));
     inp.dispatchEvent(new Event('change', { bubbles: true }));
     inp.dispatchEvent(new Event('blur', { bubbles: true }));
-
     if (vInst && typeof vInst.$forceUpdate === 'function') vInst.$forceUpdate();
+    return true;
   }
 
   async function selectDateViaVuetifyCalendar(rawDob, targetIndex = 0) {
@@ -848,6 +973,9 @@
     const targetWrap = dobContainers[targetIndex];
     if (!targetWrap) return;
     if (targetWrap.classList.contains('bg-gray-cursor-not-allowed') || targetWrap.closest('.bg-gray-cursor-not-allowed')) return;
+    const earlyInp = targetWrap.querySelector('input');
+    const earlyParts = earlyInp ? parseDobParts(String(earlyInp.value || '').trim()) : null;
+    if (earlyParts && earlyParts.iso === parts.iso) return false;
 
     let menuVm = null;
     let wrapperVm = null;
@@ -867,6 +995,17 @@
       depth++;
     }
 
+    if (wrapperVm && wrapperVm.$data) {
+      const curIso = [wrapperVm.$data.date, wrapperVm.$data.dob, wrapperVm.$data.date_of_birth]
+        .map((v) => { const pp = parseDobParts(v); return pp ? pp.iso : null; }).find(Boolean);
+      if (curIso === parts.iso) {
+        if ('date' in wrapperVm.$data) setReactive(wrapperVm, wrapperVm.$data, 'date', parts.iso);
+        if ('dob' in wrapperVm.$data) setReactive(wrapperVm, wrapperVm.$data, 'dob', parts.iso);
+        if ('date_of_birth' in wrapperVm.$data) setReactive(wrapperVm, wrapperVm.$data, 'date_of_birth', parts.iso);
+        if ('dateFormatted' in wrapperVm.$data) setReactive(wrapperVm, wrapperVm.$data, 'dateFormatted', parts.slash);
+        return false;
+      }
+    }
     let openedMenuTemporarily = false;
     if (menuVm && !menuVm.isActive) {
       menuVm.isActive = true;
@@ -902,9 +1041,10 @@
 
     const inp = targetWrap.querySelector('input');
     if (inp && inp._flatpickr) {
-      inp._flatpickr.setDate(parts.iso, true);
+      const fpParts = parseDobParts(String(inp.value || '').trim());
+      if (!fpParts || fpParts.iso !== parts.iso) inp._flatpickr.setDate(parts.iso, true);
     } else if (inp && !inp.disabled) {
-      setNativeInputValue(inp, parts.iso, targetWrap.__vue__);
+      setNativeInputValue(inp, parts.iso, targetWrap.__vue__, parts.iso);
     }
 
     if (openedMenuTemporarily && menuVm) {
@@ -953,25 +1093,31 @@
     ? `${it.text ?? ''} ${it.value_bn ?? ''} ${it.value_en ?? ''} ${it.name_bn ?? ''} ${it.name_en ?? ''} ${it.label ?? ''} ${it.label_bn ?? ''} ${it.label_en ?? ''} ${it.title_bn ?? ''} ${it.title_en ?? ''} ${it.title ?? ''} ${it.display_name ?? ''} ${it.display_name_bn ?? ''} ${it.display_name_en ?? ''} ${it.name ?? ''} ${it.value ?? ''} ${it.id ?? ''} ${it.code ?? ''}`
     : String(it ?? '');
 
-  function selectVuetifyItem(vInst, matchFn) {
+  function selectVuetifyItem(vInst, matchFn, opts) {
     if (!vInst || !Array.isArray(vInst.items) || !vInst.items.length || vInst.disabled || vInst.readonly) return false;
     const targetItem = vInst.items.find(matchFn);
     if (targetItem === undefined) return false;
-
     let val = targetItem;
     if (typeof targetItem === 'object' && targetItem !== null && !vInst.returnObject) {
       const valKey = (typeof vInst.itemValue === 'string' && vInst.itemValue in targetItem) ? vInst.itemValue : null;
       val = valKey ? targetItem[valKey] : (targetItem.value ?? targetItem.id ?? targetItem.code ?? targetItem);
     }
-
-    // (v101) Already showing the wanted value: emit nothing.
-    // Re-driving correct selects every watcher pass fired
-    // input/change (+ validation + site watchers) for no change.
+    const norm = (v) => (v && typeof v === 'object') ? optionItemId(vInst, v) : v;
     const shownRaw = vInst.internalValue ?? vInst.lazyValue;
-    const shownVal = (shownRaw && typeof shownRaw === 'object')
-      ? optionItemId(vInst, shownRaw) : shownRaw;
-    if (shownVal !== undefined && shownVal !== null
-        && String(shownVal) === String(val)) return false;
+    const shownVal = norm(shownRaw);
+    const hasModel = !!(opts && Object.prototype.hasOwnProperty.call(opts, 'modelValue'));
+    const modelVal = hasModel ? norm(opts.modelValue) : undefined;
+    const valCmp = norm(val);
+    if ((hasModel && modelVal !== undefined && modelVal !== null && String(modelVal) === String(valCmp))
+        || (!hasModel && shownVal !== undefined && shownVal !== null && String(shownVal) === String(valCmp))) {
+      if ('internalValue' in vInst && String(norm(vInst.internalValue) ?? '') !== String(valCmp)) {
+        try { vInst.internalValue = val; } catch (_) {}
+      }
+      if ('lazyValue' in vInst && String(norm(vInst.lazyValue) ?? '') !== String(valCmp)) {
+        try { vInst.lazyValue = val; } catch (_) {}
+      }
+      return false;
+    }
     if (typeof vInst.selectItem === 'function') {
       try { vInst.selectItem(targetItem); } catch (_) {}
     }
@@ -1013,7 +1159,7 @@
     return parts.join(' ').replace(/\*/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  function applySmartFormDefaults(vmHead, vmMembers, counts, defs = {}) {
+  function applySmartFormDefaults(vmHead, vmMembers, counts, defs = {}, targetLength) {
     const {
       totalMembers,
       maleCount,
@@ -1027,6 +1173,9 @@
     } = counts;
 
     const d = getHeadTargetObj(vmHead);
+    const rowsMatchHouse = Number(targetLength) > 0
+      && !!(vmMembers && Array.isArray(vmMembers.familyMembers))
+      && vmMembers.familyMembers.length === Number(targetLength);
     const villageVal = String(defs?.village || '').trim();
     const wardVal = toEnDigits(String(defs?.ward_no || '').trim());
     const postVal = toEnDigits(String(defs?.post_code || '').replace(/\D+/g, '').trim());
@@ -1042,9 +1191,10 @@
     const siteAreaTypeId = siteLocationTypeId(areaTypeId);
 
     if (d) {
-      setReactive(vmHead, d, 'location_type', siteAreaTypeId);
-      // Household Size (v77): only a real total; never 0/blank.
-      if (householdSizeNumber(totalMembers)) {
+      const locationChanged = setReactive(vmHead, d, 'location_type', siteAreaTypeId);
+      // Household Size: target rows are the truth; never write
+      // scalar/aliases ahead of the actual member rows.
+      if (rowsMatchHouse && householdSizeNumber(totalMembers)) {
         setReactive(vmHead, d, 'house_size', householdSizeNumber(totalMembers));
         applyHouseSizeScalar(vmHead, [vmHead, vmMembers], d, totalMembers);
       }
@@ -1058,7 +1208,7 @@
         setReactive(vmHead, d, 'is_ethnic', typeof d.is_ethnic === 'boolean' ? Boolean(isEthnic) : Number(isEthnic));
       }
 
-      ['onChangeLocationType', 'locationTypeChange', 'handleLocationType', 'getUnions', 'getPourashavas'].forEach(fnName => {
+      if (locationChanged) ['onChangeLocationType', 'locationTypeChange', 'handleLocationType', 'getUnions', 'getPourashavas'].forEach(fnName => {
         if (vmHead && typeof vmHead[fnName] === 'function') {
           try { vmHead[fnName](siteAreaTypeId); } catch (_) {}
         }
@@ -1068,7 +1218,7 @@
         'house_size', 'total_member', 'total_members', 'family_member_count',
         'total_family_member', 'member_count', 'household_size', 'khana_member'
       ].forEach(k => {
-        if (k in d && householdSizeNumber(totalMembers)) setReactive(vmHead, d, k, householdSizeNumber(totalMembers));
+        if (rowsMatchHouse && k in d && householdSizeNumber(totalMembers)) setReactive(vmHead, d, k, householdSizeNumber(totalMembers));
       });
 
       [
@@ -1160,16 +1310,20 @@
         }
       }
 
-      const fillNumericOrTextInput = (valToSet) => {
+      const fillNumericOrTextInput = (valToSet, modelValue) => {
         const enStr = toEnDigits(valToSet);
 
         if (vInst && Array.isArray(vInst.items) && vInst.items.length > 0) {
-          const matched = selectVuetifyItem(vInst, it => {
+          const hasItem = vInst.items.some(it => {
             const s = toEnDigits(itemToStr(it)).trim();
             return s === enStr || new RegExp(`(^|\\D)0?${enStr}(\\D|$)`).test(s);
           });
-          if (matched) {
-            triggerVeeValidate(wrap);
+          if (hasItem) {
+            const changed = selectVuetifyItem(vInst, it => {
+              const s = toEnDigits(itemToStr(it)).trim();
+              return s === enStr || new RegExp(`(^|\\D)0?${enStr}(\\D|$)`).test(s);
+            }, { modelValue });
+            if (changed) triggerVeeValidate(wrap);
             return;
           }
         }
@@ -1193,18 +1347,17 @@
         const inp = wrap.querySelector('input[type="text"], input[type="number"], input[type="tel"], input:not([type]), textarea');
         if (!inp || inp.readOnly || inp.disabled || inp.type === 'radio' || inp.type === 'checkbox') return;
 
-        setNativeInputValue(inp, enStr, vInst);
-        triggerVeeValidate(wrap);
+        if (setNativeInputValue(inp, enStr, vInst, modelValue)) triggerVeeValidate(wrap);
       };
 
       // A. Religion (ধর্ম *)
       if (/ধর্ম|religion/i.test(labelTxt)) {
-        selectVuetifyItem(vInst, it => {
+        const religionChanged = selectVuetifyItem(vInst, it => {
           if (typeof it === 'object' && it !== null) {
             return Number(it.id ?? it.value) === Number(religionId) || religionPattern.test(itemToStr(it));
           }
           return Number(it) === Number(religionId) || religionPattern.test(String(it));
-        });
+        }, { modelValue: d ? (d.religion_id ?? d.religion) : undefined });
         wrap.querySelectorAll('select:not(:disabled)').forEach(sel => {
           const opt = Array.from(sel.options).find(o => Number(o.value) === Number(religionId) || religionPattern.test(o.textContent));
           if (opt && sel.value !== opt.value) {
@@ -1212,7 +1365,7 @@
             sel.dispatchEvent(new Event('change', { bubbles: true }));
           }
         });
-        triggerVeeValidate(wrap);
+        if (religionChanged) triggerVeeValidate(wrap);
       }
 
       // B. Khudro Nrigosthi
@@ -1222,36 +1375,39 @@
           const cleanT = String(t || '').replace(/\*/g, '').trim().toLowerCase();
           return wantYes ? (cleanT === 'হ্যাঁ' || cleanT === 'yes') : (cleanT === 'না' || cleanT === 'no');
         };
-        selectVuetifyItem(vInst, it => isMatchText(itemToStr(it)));
+        let ethnicChanged = selectVuetifyItem(vInst, it => isMatchText(itemToStr(it)),
+          { modelValue: d && 'is_ethnic' in d ? (Number(d.is_ethnic) === 1 ? 'হ্যাঁ' : 'না') : undefined });
         wrap.querySelectorAll('.v-radio').forEach(vRadEl => {
           const rLbl = (vRadEl.textContent || '').trim();
           const radVm = vRadEl.__vue__;
           const radVal = radVm ? radVm.value : vRadEl.querySelector('input')?.value;
           if (isMatchText(rLbl) || isMatchText(radVal)) {
             const inp = vRadEl.querySelector('input[type="radio"]');
-            if (inp && !inp.disabled && !inp.checked) inp.click();
+            const modelEthnicCorrect = d && 'is_ethnic' in d && (Number(d.is_ethnic) === 1) === wantYes;
+            if (inp && !inp.disabled && !inp.checked && !modelEthnicCorrect) { inp.click(); ethnicChanged = true; }
             const groupVm = (radVm && radVm.radioGroup) ? radVm.radioGroup : vInst;
-            if (groupVm && radVal !== undefined) {
+            if (groupVm && radVal !== undefined && !modelEthnicCorrect
+                && String(groupVm.internalValue ?? groupVm.lazyValue ?? '') !== String(radVal)) {
               if ('internalValue' in groupVm) groupVm.internalValue = radVal;
               groupVm.$emit('input', radVal);
               groupVm.$emit('change', radVal);
+              ethnicChanged = true;
             }
           }
         });
-        triggerVeeValidate(wrap);
+        if (ethnicChanged) triggerVeeValidate(wrap);
       }
 
       // C. Location Type — match by the SITE's lookup id (sidepanel 1=rural
       // maps to site id 2=Upazila), with label text as fallback.
       if (/খানাটি\s*বা\s*বাসস্থানটি|বাসস্থানটি\s*কোথায়|বাসস্থানটি\s*কোথায়|খানাটি\s*কোথায়|খানাটি\s*কোথায়|কোথায়\s*অবস্থিত|কোথায়\s*অবস্থিত/.test(labelTxt) && !/এলাকার\s*ধরন/.test(labelTxt)) {
         const areaPattern = areaTypeId === 2 ? /পৌরসভা|pourashava|municipality/i : (areaTypeId === 3 ? /সিটি|city/i : /উপজেলা|upazila|পল্লী|ইউনিয়ন|ইউনিয়ন|rural|union/i);
-        selectVuetifyItem(vInst, it => {
+        if (selectVuetifyItem(vInst, it => {
           if (typeof it === 'object' && it !== null) {
             return Number(it.id ?? it.value) === siteAreaTypeId || areaPattern.test(itemToStr(it));
           }
           return Number(it) === siteAreaTypeId || areaPattern.test(String(it));
-        });
-        triggerVeeValidate(wrap);
+        }, { modelValue: d ? d.location_type : undefined })) triggerVeeValidate(wrap);
       }
 
       // D. Village / Road
@@ -1264,12 +1420,16 @@
         const cleanEn = String(parseInt(wardVal, 10) || wardVal);
         const padEn = cleanEn.padStart(2, '0');
         const numRegex = new RegExp(`(^|\\D)(${cleanEn}|${padEn})(\\D|$)`);
-        const matchedDropdown = selectVuetifyItem(vInst, it => {
+        const hasWardItem = !!(vInst && Array.isArray(vInst.items) && vInst.items.some(it => {
           const normStr = toEnDigits(itemToStr(it));
           return normStr.trim() === cleanEn || normStr.trim() === padEn || numRegex.test(normStr);
-        });
-        if (!matchedDropdown) fillNumericOrTextInput(cleanEn);
-        triggerVeeValidate(wrap);
+        }));
+        const wardChanged = hasWardItem ? selectVuetifyItem(vInst, it => {
+          const normStr = toEnDigits(itemToStr(it));
+          return normStr.trim() === cleanEn || normStr.trim() === padEn || numRegex.test(normStr);
+        }) : false;
+        if (!hasWardItem) fillNumericOrTextInput(cleanEn);
+        else if (wardChanged) triggerVeeValidate(wrap);
       }
 
       // F. Post Code
@@ -1297,17 +1457,17 @@
         const bVal = Number(bideshCount);
         const hasNoOption = vInst && Array.isArray(vInst.items) && vInst.items.some(it => /^(না|no)$/i.test(itemToStr(it).trim()));
         if (bVal === 0 && (hasNoOption || wrap.querySelector('.v-radio, input[type="radio"]'))) {
-          selectVuetifyItem(vInst, it => /\b(না|no)\b|^0$/i.test(itemToStr(it).trim()));
+          let bideshChanged = selectVuetifyItem(vInst, it => /\b(না|no)\b|^0$/i.test(itemToStr(it).trim()));
           wrap.querySelectorAll('.v-radio').forEach(vRadEl => {
             const rLbl = (vRadEl.textContent || '').trim().toLowerCase();
             const radVm = vRadEl.__vue__;
             const radVal = radVm ? radVm.value : vRadEl.querySelector('input')?.value;
             if (rLbl === 'না' || rLbl === 'no' || String(radVal) === '0' || radVal === false) {
               const inp = vRadEl.querySelector('input[type="radio"]');
-              if (inp && !inp.disabled && !inp.checked) inp.click();
+              if (inp && !inp.disabled && !inp.checked) { inp.click(); bideshChanged = true; }
             }
           });
-          triggerVeeValidate(wrap);
+          if (bideshChanged) triggerVeeValidate(wrap);
         } else {
           fillNumericOrTextInput(bVal);
         }
@@ -1320,21 +1480,21 @@
 
       // J. Total Household Members
       if (/খানার\s*সদস্য\s*সংখ্যা|সদস্য\s*সংখ্যা|খানার\s*সদস্য|পরিবারের\s*সদস্য|total\s*member|family\s*size|house\s*size/i.test(labelTxt) && !/শিশু|child|পুরুষ|মহিলা|নারী|হিজড়া|প্রবাসী|male|female|hijra|migrant|abroad/i.test(labelTxt)) {
-        fillNumericOrTextInput(totalMembers);
+        if (rowsMatchHouse) fillNumericOrTextInput(totalMembers, d ? d.house_size : undefined);
       }
 
       // K. Account Ownership -> Self (নিজ)
       if (/অ্যাকাউন্টের\s*মালিকানা|হিসাবের\s*মালিকানা|একাউন্টের\s*মালিকানা|মালিকানা|account\s*ownership|ownership/i.test(labelTxt)) {
         const wantNij = /নিজ|স্বীয়|স্বীয়|নিজের|self|own/i;
-        selectVuetifyItem(vInst, it => {
+        const accountChanged = selectVuetifyItem(vInst, it => {
           const matched = wantNij.test(itemToStr(it));
           if (matched && d && 'account_owner' in d) {
             const rawVal = (typeof it === 'object' && it !== null) ? (it.id ?? it.value ?? it) : it;
             setReactive(vmHead, d, 'account_owner', rawVal);
           }
           return matched;
-        });
-        triggerVeeValidate(wrap);
+        }, { modelValue: d ? d.account_owner : undefined });
+        if (accountChanged) triggerVeeValidate(wrap);
       }
 
       // L. Bank Branch Name — single-option auto-pick. The site's
@@ -1359,8 +1519,8 @@
             if (d && branchId !== undefined && branchId !== null && String(branchId).trim() !== '') {
               setReactive(vmHead, d, 'branch_name', branchId);
             }
-            selectVuetifyItem(vInst, it => it === validItems[0]);
-            triggerVeeValidate(wrap);
+            if (selectVuetifyItem(vInst, it => it === validItems[0],
+              { modelValue: d ? d.branch_name : undefined })) triggerVeeValidate(wrap);
           }
         }
       }
@@ -1419,20 +1579,19 @@
     const shown = (shownRaw && typeof shownRaw === 'object') ? idOf(shownRaw) : shownRaw;
     const currentItem = validItems.find(it => String(idOf(it)) === String(current ?? ''));
     if (currentItem) {
-      if (String(shown ?? '') === String(current)) return false;
-      selectVuetifyItem(c.vInst, it => it === currentItem);
-      triggerVeeValidate(c.wrap);
-      return true;
+      selectVuetifyItem(c.vInst, it => it === currentItem, { modelValue: current });
+      return false;
     }
     const desiredItem = validItems.find(it => String(idOf(it)) === String(desiredBranchId ?? ''))
       || (validItems.length === 1 ? validItems[0] : null);
     if (!desiredItem) return false;
     const branchId = idOf(desiredItem);
     if (branchId === undefined || branchId === null || String(branchId).trim() === '') return false;
-    if (headTarget) setReactive(vmHead, headTarget, 'branch_name', branchId);
-    selectVuetifyItem(c.vInst, it => it === desiredItem);
-    triggerVeeValidate(c.wrap);
-    return true;
+    const modelChanged = headTarget ? setReactive(vmHead, headTarget, 'branch_name', branchId) : false;
+    const shownChanged = selectVuetifyItem(c.vInst, it => it === desiredItem,
+      { modelValue: modelChanged ? undefined : branchId });
+    if (modelChanged || shownChanged) triggerVeeValidate(c.wrap);
+    return !!(modelChanged || shownChanged);
   }
 
   // Background watcher: the site can null branch_name seconds after
@@ -1561,7 +1720,7 @@
     let nextProbeAt = 0;
     let probeDelayMs = 5000;
     let cachedControl = null;
-    const budget = createSignalBudget(6, 2000, 60000, 30000);
+    const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('branch', 6, 2000, 60000, 12);
     const timer = registerWatchTimer(setInterval(() => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
@@ -1569,7 +1728,11 @@
       try {
         if (nowTick - t0 > 600000) { clearInterval(timer); return; }
         if (nowTick < nextCheckAt) return;
-        const { vmHead } = getCachedVueNodes();
+        const cachedBranch = getCachedVueNodes();
+        if (siteSavingGate([cachedBranch.vmHead, cachedBranch.vmMembers], nowTick)) {
+          t0 += 1000; nextCheckAt = nowTick + 1000; return;
+        }
+        const { vmHead } = cachedBranch;
         const headTarget = getHeadTargetObj(vmHead);
         if (!headTarget) { nextCheckAt = nowTick + 2000; return; }
         const modelVal = headTarget.branch_name;
@@ -1590,8 +1753,12 @@
           shown = (shownRaw && typeof shownRaw === 'object')
             ? optionItemId(cachedControl.vInst, shownRaw) : shownRaw;
         }
-        const stableCorrect = modelFilled && modelValid === true
-          && String(shown ?? '') === String(modelVal);
+        const stableCorrect = modelFilled && modelValid === true;
+        if (stableCorrect && cachedControl && String(shown ?? '') !== String(modelVal)) {
+          const item = branchValidItems(cachedControl.vInst)
+            .find((it) => String(optionItemId(cachedControl.vInst, it)) === String(modelVal));
+          if (item) selectVuetifyItem(cachedControl.vInst, (it) => it === item, { modelValue: modelVal });
+        }
         if (stableCorrect) {
           signalBudgetNoteClear(budget, nowTick);
           nextCheckAt = nowTick + 1000; // model-only, no scan/emit
@@ -1600,30 +1767,35 @@
         // Filled model, no live control to judge validity/display:
         // probe for the control at a backing-off rate (bank tab may
         // render late), never every tick.
-        if (modelFilled && !cachedControl && nowTick < nextProbeAt) {
+        if (nowTick < nextProbeAt && (!cachedControl || !branchValidItems(cachedControl.vInst).length)) {
           nextCheckAt = Math.min(nextProbeAt, nowTick + 2000);
           return;
         }
-        const fp = 'branch:' + String(modelVal ?? '') + ':' + String(shown ?? '')
-          + ':' + String(desiredBranchId ?? '');
+        const fp = 'branch:' + String(desiredBranchId ?? '');
         if (!signalBudgetCanRun(budget, fp, nowTick)) {
           nextCheckAt = nowTick + 2000;
           return;
         }
         if (!tryWatcherHeavy('branch')) { nextCheckAt = nowTick + 700; return; }
+        let branchCharged = false, branchSuppress = false;
         try {
+          if (siteSavingGate([vmHead, cachedBranch.vmMembers], Date.now())) {
+            branchSuppress = true; nextCheckAt = Date.now() + 1000; return;
+          }
           if (!cachedControl) cachedControl = findBranchControl();
           if (!cachedControl) {
             // No branch control rendered yet: bounded probe, and
             // not charged as a failed selection attempt.
             nextProbeAt = nowTick + probeDelayMs;
             probeDelayMs = Math.min(30000, probeDelayMs * 2);
+            branchSuppress = true;
             nextCheckAt = nowTick + 2000;
             return;
           }
           if (!branchValidItems(cachedControl.vInst).length) {
             // Branch list not loaded yet: nothing to select, so
             // probe at backoff instead of burning the budget.
+            branchSuppress = true;
             nextProbeAt = nowTick + probeDelayMs;
             probeDelayMs = Math.min(30000, probeDelayMs * 2);
             nextCheckAt = nowTick + 2000;
@@ -1636,17 +1808,20 @@
           const afterShown = (afterRaw && typeof afterRaw === 'object')
             ? optionItemId(cachedControl.vInst, afterRaw) : afterRaw;
           const cleared = after !== undefined && after !== null
-            && String(after).trim() !== '' && String(afterShown ?? '') === String(after);
-          signalBudgetAfter(budget, fp, cleared, Date.now());
+            && String(after).trim() !== '' && String(after).trim() !== '0';
+          signalBudgetAfter(budget, fp, cleared, Date.now()); branchCharged = true;
           nextCheckAt = Date.now() + (cleared ? 2000 : 1000);
         } finally {
+          if (!branchCharged && !branchSuppress) {
+            try { signalBudgetAfter(budget, fp, false, Date.now()); } catch (_) {}
+          }
           releaseWatcherHeavy('branch');
         }
       } catch (_) {}
     }, 1000));
   }
 
-  function syncAllGenderAndReligionSelects(headGenderId, memberList, row0IsHead, familyReligionId, isVerificationPage) {
+  function syncAllGenderAndReligionSelects(headGenderId, memberList, row0IsHead, familyReligionId, isVerificationPage, memberRows, headTarget) {
     if (isVerificationPage) return;
     const genderSelectVms = [];
     const relationSelectVms = [];
@@ -1693,8 +1868,8 @@
       if (!row0IsHead && genderSelectVms.length > memberList.length) {
         const headEntry = genderSelectVms[0];
         if (!headEntry.wrap.closest('.bg-gray-cursor-not-allowed')) {
-          selectVuetifyItem(headEntry.vInst, matchGenderItem(headGenderId));
-          triggerVeeValidate(headEntry.wrap);
+          if (selectVuetifyItem(headEntry.vInst, matchGenderItem(headGenderId),
+            { modelValue: headTarget ? (headTarget.gender_id ?? headTarget.gender) : undefined })) triggerVeeValidate(headEntry.wrap);
         }
         startIdx = 1;
       }
@@ -1702,8 +1877,8 @@
         const targetEntry = genderSelectVms[startIdx + idx];
         if (!targetEntry || targetEntry.wrap.closest('.bg-gray-cursor-not-allowed')) return;
         const gid = resolveGenderId(m);
-        selectVuetifyItem(targetEntry.vInst, matchGenderItem(gid));
-        triggerVeeValidate(targetEntry.wrap);
+        if (selectVuetifyItem(targetEntry.vInst, matchGenderItem(gid),
+          { modelValue: memberRows && memberRows[idx] ? (memberRows[idx].gender_id ?? memberRows[idx].gender) : undefined })) triggerVeeValidate(targetEntry.wrap);
       });
     }
 
@@ -1717,18 +1892,21 @@
           relName = isFemaleGenderId(gid) ? 'Daughter' : 'Son';
         }
         const relId = relName === 'Daughter-in-law' ? 182 : Number(m.relationship_id || RELATION_ID_MAP[relName] || (isFemaleGenderId(gid) ? 161 : 160));
-        selectVuetifyItem(targetEntry.vInst, it => {
+        if (selectVuetifyItem(targetEntry.vInst, it => {
           if (typeof it === 'object' && it !== null && Number(it.id ?? it.value) === relId) return true;
           return itemToStr(it).toLowerCase().includes(relName.toLowerCase());
-        });
-        triggerVeeValidate(targetEntry.wrap);
+        }, { modelValue: memberRows && memberRows[idx] ? (memberRows[idx].relationship_id ?? memberRows[idx].relation_id) : undefined })) triggerVeeValidate(targetEntry.wrap);
       });
     }
 
     if (religionSelectVms.length > 0) {
-      religionSelectVms.forEach(entry => {
-        selectVuetifyItem(entry.vInst, matchReligionItem(familyReligionId));
-        triggerVeeValidate(entry.wrap);
+      religionSelectVms.forEach((entry, entryIdx) => {
+        const rowModel = memberRows && memberRows[entryIdx]
+          ? (memberRows[entryIdx].religion_id ?? memberRows[entryIdx].religion) : undefined;
+        const modelValue = entryIdx === 0 && headTarget
+          ? (headTarget.religion_id ?? headTarget.religion) : rowModel;
+        if (selectVuetifyItem(entry.vInst, matchReligionItem(familyReligionId),
+          { modelValue })) triggerVeeValidate(entry.wrap);
       });
     }
   }
@@ -2053,6 +2231,27 @@
     return controls;
   }
 
+  // (v102) Shared cached option controls for watcher heavy
+  // passes: halnagad re-apply, dynamic sync and the option
+  // watcher reuse one collection while its wraps stay connected
+  // (item lists update in place on the same VMs), instead of each
+  // pass re-scanning every .v-input. A disconnected wrap or a
+  // stale (>15s) cache re-collects once. Main Auto-Fill passes
+  // still collect fresh unless they opt in via sharedControls.
+  let optionControlsCache = { at: 0, controls: null };
+  function optionControlsLive(controls) {
+    return !!(controls && controls.length
+      && controls.every((c) => !c.wrap || c.wrap.isConnected !== false));
+  }
+  function getSharedOptionControls(forceFresh) {
+    const c = optionControlsCache;
+    if (!forceFresh && optionControlsLive(c.controls)
+        && Date.now() - c.at <= 15000) return c.controls;
+    const controls = collectOptionControls();
+    optionControlsCache = { at: Date.now(), controls };
+    return controls;
+  }
+
   function classifyControl(c) {
     const expr = c.expr || '';
     const m = expr.match(/^(member|data|form|addressForm)\.(.+)$/);
@@ -2077,13 +2276,23 @@
     return { scope: '', key: '' };
   }
 
-  function clickRadioValue(wrap, vInst, wantVal) {
+  function clickRadioValue(wrap, vInst, wantVal, modelValue) {
     // (v101) Already on the wanted value (model or checked input):
     // no click, no fallback emit. The old fallback emitted
     // input/change precisely when the correct radio was already
     // checked and therefore not clicked.
+    if (modelValue !== undefined && modelValue !== null && modelValue !== ''
+        && Number(modelValue) === Number(wantVal)) {
+      if (vInst && String(vInst.internalValue ?? '') !== String(wantVal)) {
+        try { vInst.internalValue = wantVal; } catch (_) {}
+      }
+      if (vInst && String(vInst.lazyValue ?? '') !== String(wantVal)) {
+        try { vInst.lazyValue = wantVal; } catch (_) {}
+      }
+      return false;
+    }
     const curRadio = vInst ? (vInst.internalValue ?? vInst.lazyValue) : undefined;
-    if (curRadio !== undefined && curRadio !== null && curRadio !== ''
+    if (modelValue === undefined && curRadio !== undefined && curRadio !== null && curRadio !== ''
         && Number(curRadio) === Number(wantVal)) return false;
     let clicked = false;
     let alreadyChecked = false;
@@ -2608,6 +2817,7 @@
   // member row (one person, two places). Member: the member row. A
   // blank correction never reaches here (the panel never sends one).
   function applyNameCorrections(headName, memberNameByIdx, vmHead, vmMembers, headTarget, targetMemberList) {
+    let changed = false;
     if (headName && headName.size && headTarget) {
       for (const [k, v] of headName) {
         if (k === 'mobile_number') {
@@ -2618,26 +2828,27 @@
           const mob = toEnDigits(String(v)).replace(/\D+/g, '');
           if (!mob) continue;
           const oldMob = toEnDigits(String(headTarget.mobile || '')).replace(/\D+/g, '');
-          setReactive(vmHead, headTarget, 'mobile', mob);
+          changed = setReactive(vmHead, headTarget, 'mobile', mob) || changed;
           const acct = toEnDigits(String(headTarget.account_number || '')).replace(/\D+/g, '');
           if ('account_number' in headTarget && (!acct || acct === oldMob)) {
-            setReactive(vmHead, headTarget, 'account_number', mob);
+            changed = setReactive(vmHead, headTarget, 'account_number', mob) || changed;
           }
-        } else setReactive(vmHead, headTarget, k, v);
+        } else changed = setReactive(vmHead, headTarget, k, v) || changed;
       }
       const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
       const headRow = (headRowIdx >= 0 && vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers[headRowIdx] : null;
       if (headRow) for (const [k, v] of headName) {
-        setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v);
+        changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v) || changed;
       }
     }
     if (memberNameByIdx && memberNameByIdx.size && vmMembers && Array.isArray(vmMembers.familyMembers)) {
       for (const [idx, nm] of memberNameByIdx) {
         const row = vmMembers.familyMembers[idx];
         if (!row) continue;
-        for (const [k, v] of nm) setReactive(vmMembers, row, k, v);
+        for (const [k, v] of nm) changed = setReactive(vmMembers, row, k, v) || changed;
       }
     }
+    return changed;
   }
 
   // --- Halnagad / other-programme benefit + locked personal fields (v26) ---
@@ -2769,6 +2980,8 @@
     // The head row is the member whose relation is Head/Self (row 0
     // when the head is in the list). Row corrections apply only to it.
     const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
+    const onlyMemberFields = syncOpts && syncOpts.onlyMemberFields
+      ? new Set(syncOpts.onlyMemberFields) : null;
     const memberOverrides = (defs && defs.member_options) || {};
     const headOverrides = (defs && defs.head_options) || {};
     // Per-member benefit (v26): Halnagad / panel member fields /
@@ -2776,7 +2989,8 @@
     // verification that reveals a programme still lands.
     const benefits = resolveMemberBenefits(vmMembers, targetMemberList, defs);
 
-    const controls = preCollectedControls || collectOptionControls();
+    const controls = preCollectedControls
+      || ((syncOpts && syncOpts.sharedControls) ? getSharedOptionControls() : collectOptionControls());
     // (v101) Watcher passes do not wait up to 3s for items: they
     // retry under their budget instead of holding the heavy gate.
     await waitForOptionItems(controls,
@@ -2821,6 +3035,7 @@
     ];
 
     for (const field of memberSelectFields) {
+      if (onlyMemberFields && !onlyMemberFields.has(field.key)) continue;
       const sample = firstSelectFor('member', field.key);
       if (!sample) {
         // (v60) No rendered control for this field anywhere (its tab was
@@ -2958,9 +3173,8 @@
           const shown = (shownRaw && typeof shownRaw === 'object')
             ? optionItemId(c.vInst, shownRaw) : shownRaw;
           if (String(shown ?? '') === want) return; // already correct: zero emits
-          if (selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === want)) {
-            triggerVeeValidate(c.wrap);
-          }
+          selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === want,
+            { modelValue: row[field.key] });
         });
       }
       // Counts mismatch: no 1:1 drive and no blanket validation
@@ -2975,6 +3189,7 @@
       { key: 'is_dss_training_or_financial_benefit', valueOf: () => 0 }
     ];
     for (const field of memberRadioFields) {
+      if (onlyMemberFields && !onlyMemberFields.has(field.key)) continue;
       const rendered = byField.get('member.' + field.key) || [];
       for (let idx = 0; idx < targetMemberList.length; idx++) {
         const m = targetMemberList[idx];
@@ -3009,7 +3224,7 @@
         rendered.forEach((c, idx) => {
           const row = memberRows[idx];
           if (!row || isEmptyModelVal(row[field.key])) return;
-          if (clickRadioValue(c.wrap, c.vInst, Number(row[field.key]))) {
+          if (clickRadioValue(c.wrap, c.vInst, Number(row[field.key]), row[field.key])) {
             triggerVeeValidate(c.wrap);
           }
         });
@@ -3023,6 +3238,7 @@
     // watcher re-runs this block — but the model must hold the cards
     // from the first pass, so a re-fill still lands them.
     targetMemberList.forEach((m, idx) => {
+      if (onlyMemberFields && !onlyMemberFields.has('facilities_ids')) return;
       const row = memberRows[idx];
       if (!row) return;
       const ben = benefits.byIdx[idx] || null;
@@ -3045,7 +3261,7 @@
     });
 
     // ---- Head selects (data.* / form.*): drive the single rendered control.
-    if (headTarget && headMember) {
+    if (headTarget && headMember && !onlyMemberFields) {
       const headAge = calculateAgeYears(headMember.dob);
       const headGenderId = resolveGenderId({ ...headMember, relation: 'Head/Self' });
       const headPats = memberOptionPatterns(
@@ -3089,10 +3305,13 @@
               const choice = resolveOptionChoice(c.vInst, overrideVal, field.patternsOf(headPats), field.excludesOf(headPats), field.idsOf(headPats));
               if (choice && choice.id !== undefined) {
                 const want = String(choice.id);
-                if (String(currentVal ?? '') === want) continue;
-                selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === want);
-                setReactive(vmHead, headTarget, key, choice.id);
-                triggerVeeValidate(c.wrap);
+                if (String(currentVal ?? '') === want
+                    && String(headTarget[key] ?? '') === want) continue;
+                const modelChanged = setReactive(vmHead, headTarget, key, choice.id);
+                const shownChanged = selectVuetifyItem(c.vInst,
+                  it => String(optionItemId(c.vInst, it)) === want,
+                  { modelValue: modelChanged ? undefined : headTarget[key] });
+                if (modelChanged || shownChanged) triggerVeeValidate(c.wrap);
               } else {
                 unfilled.push(`Head: ${key}`);
               }
@@ -3125,7 +3344,7 @@
     // next watcher pass. branch_name is included — the existing
     // single-branch watcher only fires when exactly one branch
     // exists, so a many-branch bank needs the pulled id.
-    if (headTarget && headMember) {
+    if (headTarget && headMember && !onlyMemberFields) {
       // (v38) allVms is not a parameter here — the address tab's model
       // lives on its own component VM, so re-scan for it (the fill
       // does the same at its start and after mounting tabs).
@@ -3182,9 +3401,8 @@
             ? optionItemId(c.vInst, currentVal) : currentVal;
           if (Number(shownId) === want) continue; // already showing it
           if (!c.vInst.items.some((it) => Number(optionItemId(c.vInst, it)) === want)) continue;
-          if (selectVuetifyItem(c.vInst, (it) => Number(optionItemId(c.vInst, it)) === want)) {
-            triggerVeeValidate(c.wrap);
-          }
+          selectVuetifyItem(c.vInst, (it) => Number(optionItemId(c.vInst, it)) === want,
+            { modelValue: modelObj[f.key] });
         }
       }
     }
@@ -3192,7 +3410,7 @@
     // ---- Address cascade: auto-pick when exactly one usable option exists.
     const geoKeyRe = /^(division|district|thana|union|ward|pouro|city|district_pouro|city_thana)(_id)?(_city|_dist|_pouro|_union)?$/;
     const geoKeyRe2 = /^(permanent_)?(division|district|thana|union|ward|pouro|city)/;
-    for (const c of controls) {
+    for (const c of onlyMemberFields ? [] : controls) {
       if (!c.isSelect) continue;
       const { scope, key } = classifyControl(c);
       if (!/^(data|form|addressForm)$/.test(scope)) continue;
@@ -3206,8 +3424,7 @@
         return v !== undefined && v !== null && String(v).trim() !== '';
       });
       if (usable.length === 1) {
-        selectVuetifyItem(c.vInst, it => it === usable[0]);
-        triggerVeeValidate(c.wrap);
+        if (selectVuetifyItem(c.vInst, it => it === usable[0])) triggerVeeValidate(c.wrap);
       }
     }
 
@@ -3220,16 +3437,19 @@
     // (form_defaults.head_options.education_status) still wins.
     const rowEdu = headRowEducationId(memberRows, targetMemberList);
     const hasHeadEduOverride = headOverrides.education_status !== undefined && headOverrides.education_status !== null;
-    if (rowEdu !== null && !hasHeadEduOverride && headTarget) {
+    if (rowEdu !== null && !hasHeadEduOverride && headTarget && !onlyMemberFields) {
       for (const scope of ['data', 'form']) {
         const list = byField.get(scope + '.education_status') || [];
         for (const c of list) {
           if (!c.isSelect || c.vInst.disabled || c.vInst.readonly) continue;
           const currentVal = c.vInst.internalValue ?? c.vInst.lazyValue;
-          if (String(currentVal ?? '') === String(rowEdu)) continue;
-          selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === String(rowEdu));
-          setReactive(vmHead, headTarget, 'education_status', rowEdu);
-          triggerVeeValidate(c.wrap);
+          if (String(currentVal ?? '') === String(rowEdu)
+              && String(headTarget.education_status ?? '') === String(rowEdu)) continue;
+          const eduModelChanged = setReactive(vmHead, headTarget, 'education_status', rowEdu);
+          const eduShownChanged = selectVuetifyItem(c.vInst,
+            it => String(optionItemId(c.vInst, it)) === String(rowEdu),
+            { modelValue: eduModelChanged ? undefined : headTarget.education_status });
+          if (eduModelChanged || eduShownChanged) triggerVeeValidate(c.wrap);
         }
       }
     }
@@ -3242,6 +3462,7 @@
     const litControls = byField.get('member.literacy_id') || [];
     const litOneToOne = litControls.length === memberRows.length;
     targetMemberList.forEach((m, idx) => {
+      if (onlyMemberFields && !onlyMemberFields.has('literacy_id')) return;
       const row = memberRows[idx];
       if (!row) return;
       const rowEduId = Number(row.education_status_id || 0);
@@ -3251,11 +3472,13 @@
       if (String(row.literacy_id ?? '') === String(wantLit)) return;
       const explicitLit = memberOverrides.literacy_id ?? m.literacy_id ?? m.literacy;
       if (explicitLit !== undefined && explicitLit !== null && String(explicitLit).trim() !== '') return;
-      setReactive(vmMembers, row, 'literacy_id', wantLit);
+      const litModelChanged = setReactive(vmMembers, row, 'literacy_id', wantLit);
       const c = litOneToOne ? litControls[idx] : null;
       if (c && c.isSelect && !c.vInst.disabled && !c.vInst.readonly) {
-        selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === String(wantLit));
-        triggerVeeValidate(c.wrap);
+        const litShownChanged = selectVuetifyItem(c.vInst,
+          it => String(optionItemId(c.vInst, it)) === String(wantLit),
+          { modelValue: litModelChanged ? undefined : row.literacy_id });
+        if (litModelChanged || litShownChanged) triggerVeeValidate(c.wrap);
       }
     });
 
@@ -3585,11 +3808,17 @@
     const rooms = roomsOptionId(roomsRaw);
     if (!rooms) return false;
     let done = false;
+    const changedVms = new Set();
     for (const { vm, obj } of roomsScalarOwners(vmHead, allVms, headTarget)) {
-      if (Number(obj.no_of_room) !== rooms) { setReactive(vm, obj, 'no_of_room', rooms); done = true; }
+      if (Number(obj.no_of_room) !== rooms) {
+        setReactive(vm, obj, 'no_of_room', rooms);
+        done = true; if (vm) changedVms.add(vm);
+      }
+    }
+    for (const vm of changedVms) {
       try {
-        if (vm && typeof vm.syncPmtScoresFromSelection === 'function') vm.syncPmtScoresFromSelection();
-        else if (vm && Array.isArray(vm.no_of_rooms) && vm.no_of_rooms.length && typeof vm.onChange === 'function') vm.onChange(rooms);
+        if (typeof vm.syncPmtScoresFromSelection === 'function') vm.syncPmtScoresFromSelection();
+        else if (Array.isArray(vm.no_of_rooms) && vm.no_of_rooms.length && typeof vm.onChange === 'function') vm.onChange(rooms);
       } catch (_) {}
     }
     return done;
@@ -3613,13 +3842,7 @@
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
   function desiredHouseholdSize(defs, targetMemberList, payload) {
-    if (Array.isArray(targetMemberList) && targetMemberList.length) return targetMemberList.length;
-    const fromDefs = householdSizeNumber(defs && defs.total_members);
-    if (fromDefs) return fromDefs;
-    let n = 0;
-    if (payload && payload.head) n += 1;
-    if (payload && Array.isArray(payload.family_members)) n += payload.family_members.length;
-    return n;
+    return Array.isArray(targetMemberList) ? targetMemberList.length : 0;
   }
   function houseSizeScalarOwners(vmHead, allVms, headTarget) {
     const owners = [];
@@ -3634,9 +3857,15 @@
     const total = householdSizeNumber(totalRaw);
     if (!total) return false; // never write 0/blank over a correct size
     let done = false;
+    const changedVms = new Set();
     for (const { vm, obj } of houseSizeScalarOwners(vmHead, allVms, headTarget)) {
-      if (householdSizeNumber(obj.house_size) !== total) { setReactive(vm, obj, 'house_size', total); done = true; }
-      try { if (vm && typeof vm.syncPmtScoresFromSelection === 'function') vm.syncPmtScoresFromSelection(); } catch (_) {}
+      if (householdSizeNumber(obj.house_size) !== total) {
+        setReactive(vm, obj, 'house_size', total);
+        done = true; if (vm) changedVms.add(vm);
+      }
+    }
+    for (const vm of changedVms) {
+      try { if (typeof vm.syncPmtScoresFromSelection === 'function') vm.syncPmtScoresFromSelection(); } catch (_) {}
     }
     return done;
   }
@@ -3654,7 +3883,7 @@
     const entry = findPmtEntryIn(pmtArray, 1);
     const question = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
     if (!entry || !question || !Array.isArray(question.children)) return false;
-    const child = question.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === total);
+    const child = question.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === Math.min(10, total));
     if (!child || Number(entry.sub_variables) === Number(child.id)) return false;
     setReactive(pmtOwnerVm || vm, entry, 'sub_variables', child.id);
     return true;
@@ -3732,6 +3961,12 @@
     const q22 = q22OccupationState(headMember, targetMemberList, memberRows, headTarget, defs);
     // Clone: Q22 handling below must never mutate the panel's defs.
     const pmtOverrides = { ...((defs && defs.pmt) || {}) };
+    delete pmtOverrides[1]; delete pmtOverrides['1'];
+    const rowsMatchHouse = targetMemberList.length > 0
+      && Array.isArray(memberRows) && memberRows.length === targetMemberList.length;
+    const onlyPmtIds = syncOpts && syncOpts.onlyPmtIds ? new Set(syncOpts.onlyPmtIds.map(Number)) : null;
+    const onlyProgIds = syncOpts && syncOpts.onlyProgIds ? new Set(syncOpts.onlyProgIds.map(Number)) : null;
+    const changedPmtQids = new Set();
     if (agricultureOccupation) { pmtOverrides[22] = 402; pmtOverrides['22'] = 402; }
     else if (!q22.handPresent && q22.kind !== 'opt-out') {
       // No hand pick: drop any stale/invalid Q22 override so the
@@ -3767,7 +4002,7 @@
     const derivedPmt = new Map();
     derivedPmt.set(576, Number(counts.isEthnic) === 1 ? 577 : 578);
     derivedPmt.set(530, counts.areaTypeId === 2 ? 532 : (counts.areaTypeId === 3 ? 531 : 534));
-    derivedPmt.set(1, { number: counts.totalMembers });
+    if (rowsMatchHouse && householdSizeNumber(counts.totalMembers)) derivedPmt.set(1, { number: Math.min(10, householdSizeNumber(counts.totalMembers)) });
     derivedPmt.set(7, { number: counts.childrenUnder18 });
     if (headAge !== null) derivedPmt.set(12, headAge < 41 ? 439 : (headAge < 60 ? 440 : 441));
     const headBand = EDU_ID_TO_BAND[headEduId];
@@ -3809,7 +4044,8 @@
     derivedProg.set(141, { number: 0 });
     // 138 (MFS provider): override-only, never guessed.
 
-    const controls = (syncOpts && syncOpts.controls) || collectOptionControls();
+    const controls = (syncOpts && syncOpts.controls)
+      || ((syncOpts && syncOpts.sharedControls) ? getSharedOptionControls() : collectOptionControls());
     await waitForOptionItems(controls,
       syncOpts && syncOpts.waitMs !== undefined ? syncOpts.waitMs : 3000);
     if (typeof watcherYield === 'function') await watcherYield();
@@ -3904,10 +4140,13 @@
       return null;
     };
 
+    const progStateForControls = resolveProgramState(vmHead, allVms, headTarget);
     for (const c of controls) {
       if (!c.isSelect) continue;
       const ident = identifyDynamicControl(c);
       if (!ident) continue;
+      if (ident.kind === 'pmt' && onlyPmtIds && !onlyPmtIds.has(Number(ident.id))) continue;
+      if (ident.kind !== 'pmt' && onlyProgIds && !onlyProgIds.has(Number(ident.id))) continue;
       if (ident.kind === 'pmt') seenPmt.add(ident.id);
       else seenProgram.add(ident.id);
       if (c.vInst.disabled || c.vInst.readonly) continue;
@@ -3920,7 +4159,7 @@
         const roomsPick = ident.id === 500 ? roomsOptionId(pmtOverrides[500] ?? pmtOverrides['500']) : null;
         // Q1 Household Size (v77): derived total wins over a stale
         // 0/wrong selection, like the rooms pick.
-        const housePick = ident.id === 1 && householdSizeNumber(counts.totalMembers) > 0;
+        const housePick = ident.id === 1 && rowsMatchHouse && householdSizeNumber(counts.totalMembers) > 0;
         // Q22 (v97): agriculture 402 and a panel hand pick win over
         // a filled value; the 404 default / pulled answer never
         // overwrite a valid Q22 already picked on the website.
@@ -3937,19 +4176,29 @@
           && (pmtOverrides[47] ?? pmtOverrides['47']) !== undefined
           && (pmtOverrides[47] ?? pmtOverrides['47']) !== null;
         if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick && !assetsPick) continue;
-        const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, pulledPmt ? pulledPmt.get(ident.id) : undefined);
+        const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, ident.id === 1 ? undefined : (pulledPmt ? pulledPmt.get(ident.id) : undefined));
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
         if (assetsPick && pmtIdSetEqual(currentVal, choice.ids)) continue;
         const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
         const entryChanged = entry
           && JSON.stringify(entry.sub_variables ?? null) !== JSON.stringify(isMulti ? ids : ids[0]);
-        if (entryChanged) setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? ids : ids[0]);
+        if (entryChanged && setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? ids : ids[0])) changedPmtQids.add(Number(ident.id));
         const shownRawD = c.vInst.internalValue ?? c.vInst.lazyValue;
         const shownIds = (Array.isArray(shownRawD) ? shownRawD : [shownRawD])
           .map((v) => Number((v && typeof v === 'object') ? optionItemId(c.vInst, v) : v));
         const displayCorrect = shownIds.length === ids.length
           && ids.every((id) => shownIds.includes(Number(id)));
-        if (displayCorrect && !entryChanged) continue; // zero emits
+        if (!entryChanged && entry) {
+          // Model already correct: align display silently, even
+          // when shown value is undefined. Never emit/validate.
+          try {
+            if ('internalValue' in c.vInst) c.vInst.internalValue = isMulti ? ids : ids[0];
+            if ('lazyValue' in c.vInst) c.vInst.lazyValue = isMulti ? ids : ids[0];
+          } catch (_) {}
+          continue;
+        }
+        if (displayCorrect && !entryChanged) continue;
+        let dynamicChanged = !!entryChanged;
         if (isMulti) {
           if (!displayCorrect) {
             try {
@@ -3957,21 +4206,36 @@
               if ('lazyValue' in c.vInst) c.vInst.lazyValue = ids;
               c.vInst.$emit('input', ids);
               c.vInst.$emit('change', ids);
+              dynamicChanged = true;
             } catch (_) {}
           }
         } else if (!displayCorrect) {
-          selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(ids[0]));
+          dynamicChanged = selectVuetifyItem(c.vInst,
+            it => Number(optionItemId(c.vInst, it)) === Number(ids[0]),
+            { modelValue: entryChanged ? undefined : currentVal }) || dynamicChanged;
         }
-        triggerVeeValidate(c.wrap);
+        if (dynamicChanged) triggerVeeValidate(c.wrap);
       } else {
-        const currentVal = c.vInst.internalValue ?? c.vInst.lazyValue;
-        if (onlyEmpty && !isEmptyModelVal(currentVal)) continue;
+        const progEntry = Array.isArray(progStateForControls.values)
+          ? progStateForControls.values.find((e) => e && allowanceFieldId(e) === Number(ident.id)) : null;
+        const progModel = progEntry
+          ? (progEntry.allowance_program_additional_field_values_id ?? progEntry.allow_addi_field_values_id)
+          : undefined;
+        const currentVal = progEntry ? progModel : (c.vInst.internalValue ?? c.vInst.lazyValue);
+        if (onlyEmpty && !isEmptyModelVal(currentVal)
+            && !(forcePmt && forcePmt.qids && forcePmt.qids.has(Number(ident.id)))) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedProg.get(ident.id), progOverrides);
         if (!choice) { unfilled.push(`Program field ${ident.id} (${shortLabel})`); continue; }
+        if (progEntry && Number(progModel) === Number(choice.ids[0])) {
+          selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(choice.ids[0]),
+            { modelValue: progModel });
+          continue;
+        }
         const shownProg = (currentVal && typeof currentVal === 'object')
           ? optionItemId(c.vInst, currentVal) : currentVal;
-        if (Number(shownProg) === Number(choice.ids[0])) continue;
-        if (selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(choice.ids[0]))) {
+        if (!progEntry && Number(shownProg) === Number(choice.ids[0])) continue;
+        if (selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(choice.ids[0]),
+          { modelValue: progModel })) {
           triggerVeeValidate(c.wrap);
         }
       }
@@ -3985,13 +4249,16 @@
     // displayAdditionalFields options), so each tab shows filled values
     // whenever the user opens it. Never overwrites a non-empty entry.
     if (pmtArray) {
-      const allQids = new Set([...derivedPmt.keys(), ...Object.keys(pmtOverrides).map(Number), ...(pulledPmt ? [...pulledPmt.keys()] : [])]);
+      const allQids = new Set([...derivedPmt.keys(), ...Object.keys(pmtOverrides).map(Number),
+        ...(pulledPmt ? [...pulledPmt.keys()].filter((q) => Number(q) !== 1) : [])]);
       for (const qid of allQids) {
+        if (onlyPmtIds && !onlyPmtIds.has(Number(qid))) continue;
+        if (Number(qid) === 1 && !rowsMatchHouse) continue;
         const entry = findPmtEntry(qid);
         if (!entry) continue;
         const question = pmtVariables ? pmtVariables.find(q => Number(q.id) === Number(qid)) : null;
         const fakeVInst = { items: (question && question.children) || [], itemValue: 'id', returnObject: false };
-        let choice = resolveChoice(fakeVInst, qid, derivedPmt.get(qid), pmtOverrides, pulledPmt ? pulledPmt.get(qid) : undefined);
+        let choice = resolveChoice(fakeVInst, qid, derivedPmt.get(qid), pmtOverrides, Number(qid) === 1 ? undefined : (pulledPmt ? pulledPmt.get(qid) : undefined));
         if (!choice) {
           // Numeric override/derivation needs no option list.
           const raw = (pmtOverrides[qid] ?? pmtOverrides[String(qid)]) ?? derivedPmt.get(qid);
@@ -4006,7 +4273,7 @@
           // selection — never merge the old floor/wall/roof in.
           const homeWant = isMulti ? [choice.ids[0]] : choice.ids[0];
           if (JSON.stringify(entry.sub_variables ?? null) !== JSON.stringify(homeWant)) {
-            setReactive(pmtOwnerVm, entry, 'sub_variables', homeWant);
+            if (setReactive(pmtOwnerVm, entry, 'sub_variables', homeWant)) changedPmtQids.add(Number(qid));
           }
         } else if (isMulti) {
           const existing = Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number) : [];
@@ -4014,12 +4281,12 @@
           if (qid === 47 && ovMulti !== undefined && ovMulti !== null) {
             // Explicit Q47 override is exact (v89): replace, so a
             // removed asset (or explicit empty) lands.
-            if (!pmtIdSetEqual(existing, choice.ids)) setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids.map(Number));
+            if (!pmtIdSetEqual(existing, choice.ids) && setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids.map(Number))) changedPmtQids.add(Number(qid));
           } else {
             // Derived multi-answer: COMPLETE a partial entry — add
             // missing wanted ids, never remove existing ones.
             const merged = [...new Set([...existing, ...choice.ids.map(Number)])];
-            if (merged.length !== existing.length) setReactive(pmtOwnerVm, entry, 'sub_variables', merged);
+            if (merged.length !== existing.length && setReactive(pmtOwnerVm, entry, 'sub_variables', merged)) changedPmtQids.add(Number(qid));
           }
         } else {
           // A corrected head education (v25) re-derives Q14 even when
@@ -4027,24 +4294,26 @@
           // education. Every other question stays empty-only here.
           const panelOverride = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
           const overrideWins = (qid === 500 && Number(panelOverride) > 0)
-            || (qid === 1 && householdSizeNumber(counts.totalMembers) > 0)
+            || (qid === 1 && rowsMatchHouse && householdSizeNumber(counts.totalMembers) > 0)
             || (qid === 22 && (agricultureOccupation || q22.handPresent));
           if (!isEmptyModelVal(entry.sub_variables) && !overrideWins && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
-          if (String(entry.sub_variables ?? '') !== String(choice.ids[0])) {
-            setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
+          if (String(entry.sub_variables ?? '') !== String(choice.ids[0])
+              && setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0])) {
+            changedPmtQids.add(Number(qid));
           }
         }
       }
     }
     // Rooms scalar (v71): authoritative write, panel pick wins.
-    applyRoomsScalar(vmHead, allVms, headTarget, pmtOverrides[500] ?? pmtOverrides['500']);
+    if (!onlyPmtIds || onlyPmtIds.has(500)) applyRoomsScalar(vmHead, allVms, headTarget, pmtOverrides[500] ?? pmtOverrides['500']);
     // Household Size scalar (v77): vm.house_size / data.house_size
     // follows the real total on every dynamic pass + watcher tick.
-    applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
+    if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
     const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
     if (Array.isArray(progValues) && Array.isArray(progFields)) {
       const allFids = new Set([...derivedProg.keys(), ...Object.keys(progOverrides).map(Number)]);
       for (const fid of allFids) {
+        if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
         const entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
         if (!entry) continue;
         // A forced question (v26: program 96 DSS, re-derived from the
@@ -4081,6 +4350,7 @@
       }
       const qid = matchPmtLabel(labelTxt);
       if (!qid) return;
+      if (onlyPmtIds && !onlyPmtIds.has(Number(qid))) return;
       const ov = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
       if (ov === null || ov === false) return;
       // Override wins; otherwise fall back to a derivation (Q47 assets).
@@ -4162,7 +4432,7 @@
       if (entry && (chosen.length || assetsExact)) {
         const existing = (exactlyOne || assetsExact) ? [] : (Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number).filter(id => wantedIds.has(id)) : []);
         const merged = [...new Set([...existing, ...chosen.map(Number)])].slice(0, exactlyOne ? 1 : undefined);
-        setReactive(pmtOwnerVm, entry, 'sub_variables', assetsExact ? [...wantedIds] : merged);
+        if (setReactive(pmtOwnerVm, entry, 'sub_variables', assetsExact ? [...wantedIds] : merged)) changedPmtQids.add(Number(qid));
       }
       // Exactly-one deselect (v75): an unwanted box still showing
       // checked (old floor beside the new pick) is unchecked in the
@@ -4212,16 +4482,8 @@
           const inp = box.querySelector('input[type="checkbox"]');
           const vmActive = !!(bvm && bvm.isActive);
           if (inp && !inp.checked && !inp.disabled) {
-            if (!vmActive) {
-              // The box's own state says unchecked while the model
-              // holds the id (stale binding / missed render): clicking
-              // is a genuine add through the box's own binding, safe
-              // under any checkbox semantics.
-              inp.click();
-              gridNotes.push('Q' + qid + ' grid box re-checked: ' + (box.textContent || '').trim());
-            } else if (bvm && typeof bvm.$forceUpdate === 'function') {
-              // The box knows it is active but the DOM lags: re-render
-              // instead of clicking, so the id can never toggle out.
+            inp.checked = true; // silent DOM align, never click/toggle
+            if (bvm && typeof bvm.$forceUpdate === 'function') {
               try { bvm.$forceUpdate(); } catch (_) {}
             }
           }
@@ -4237,7 +4499,7 @@
       // and clears it. Never fire when no error is showing.
       if (entry && !isEmptyModelVal(entry.sub_variables)) {
         const showsError = grid.classList && typeof grid.classList.contains === 'function' && grid.classList.contains('fc-pmt-multi-grid--error');
-        if (showsError) {
+        if (showsError && changedPmtQids.has(Number(qid))) {
           try {
             const boxes = grid.querySelectorAll('.fc-pmt-multi-checkbox, .v-checkbox');
             for (const box of boxes) {
@@ -4291,10 +4553,12 @@
     let t0 = Date.now();
     let lastTick = t0;
     let nextCheckAt = 0;
-    const budget = createSignalBudget(8, 1000, 60000, 30000);
-    function missingSignals(vh, vms, ht) {
+    let lastRowLength = -1, lastGateEpoch = -1;
+    const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('dynamic', 8, 1000, 60000, 16);
+    function missingSignals(vh, vms, ht, liveRows) {
+      const rowsForSignals = Array.isArray(liveRows) ? liveRows : memberRows;
       const missing = [];
-      const { pmtArray } = resolvePmtState(vh, vms, ht);
+      const { pmtArray, pmtVariables } = resolvePmtState(vh, vms, ht);
       const { values: progVals } = resolveProgramState(vh, vms, ht);
       if (!pmtArray && !(Array.isArray(progVals) && progVals.length)) {
         return ['no-model'];
@@ -4302,7 +4566,7 @@
       for (const id of wantPmt) {
         const e = findPmtEntryIn(pmtArray, id);
         if (id === 22) {
-          const q = q22OccupationState(headMember, targetMemberList, memberRows, ht, defs);
+          const q = q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs);
           if (q.exact && (!e || Number(e.sub_variables) !== q.exact)) missing.push('pmt22');
           continue;
         }
@@ -4311,10 +4575,22 @@
           if (e && !isEmptyModelVal(e.sub_variables)) missing.push('pmt47');
           continue;
         }
+        if (id === 1) {
+          const rowsNow = Array.isArray(rowsForSignals) ? rowsForSignals.length : -1;
+          if (rowsNow === targetMemberList.length) {
+            const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
+            const child = q1 && Array.isArray(q1.children)
+              ? q1.children.find((c) => (typeof householdSizeNumber === 'function' ? householdSizeNumber(c && (c.name_en ?? c.name_bn)) : Number(c && (c.name_en ?? c.name_bn))) === Math.min(10, targetMemberList.length)) : null;
+            if ((e && child && Number(e.sub_variables) !== Number(child.id))
+                || (typeof houseSizeScalarWiped === 'function' && houseSizeScalarWiped(vh, vms, ht, targetMemberList.length))) missing.push('pmt1');
+          }
+          continue;
+        }
         if (!e || isEmptyModelVal(e.sub_variables)) missing.push('pmt' + id);
       }
-      if (halnagadPmtWiped(vh, vms, defs, counts.totalMembers,
-          q22OccupationState(headMember, targetMemberList, memberRows, ht, defs).exact)) {
+      if (Array.isArray(rowsForSignals) && rowsForSignals.length === targetMemberList.length
+          && halnagadPmtWiped(vh, vms, defs, targetMemberList.length,
+          q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs).exact, rowsForSignals.length)) {
         missing.push('halnagad-pmt');
       }
       if (Array.isArray(progVals) && progVals.length) {
@@ -4337,38 +4613,80 @@
         if (nowTick - t0 > 600000) { clearInterval(timer); return; }
         if (nowTick < nextCheckAt) return;
         const cached = getCachedVueNodes();
+        // (v102) No dynamic sync concurrent with site saving/reload.
+        if (siteSavingGate([cached.vmHead, cached.vmMembers, vmHead], nowTick)) {
+          nextCheckAt = nowTick + 1000;
+          return;
+        }
         const vh0 = cached.vmHead || vmHead;
         const ht0 = getHeadTargetObj(vh0) || headTarget;
-        const missing = missingSignals(vh0, cached.allVms || allVms, ht0);
+        const vmMembers0 = cached.vmMembers || null;
+        const liveRows0 = vmMembers0 && Array.isArray(vmMembers0.familyMembers) ? vmMembers0.familyMembers : memberRows;
+        const rowLength0 = vmMembers0 && Array.isArray(vmMembers0.familyMembers)
+          ? vmMembers0.familyMembers.length : -1;
+        if (lastRowLength === -1 && lastGateEpoch === -1) {
+          lastRowLength = rowLength0;
+          lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
+        } else if (rowLength0 !== lastRowLength || (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0) !== lastGateEpoch) {
+          lastRowLength = rowLength0;
+          lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
+          try { reconcileHouseholdCount(vh0, vmMembers0, cached.allVms || allVms, ht0, targetMemberList); } catch (_) {}
+          signalBudgetReset(budget);
+          lastRowLength = vmMembers0 && Array.isArray(vmMembers0.familyMembers)
+            ? vmMembers0.familyMembers.length : rowLength0;
+        }
+        const missing = missingSignals(vh0, cached.allVms || allVms, ht0, liveRows0);
         if (!missing.length) {
           signalBudgetNoteClear(budget, nowTick);
           nextCheckAt = nowTick + 1000; // verified: model-only
           return;
         }
-        const fp = 'dynamic:' + missing.join(',');
+        const fp = 'dynamic:' + [...new Set(missing.map((m) => m.startsWith('pmt') ? 'pmt'
+          : m.startsWith('prog') ? 'prog' : m))].sort().join(',');
         if (!signalBudgetCanRun(budget, fp, nowTick)) {
           nextCheckAt = nowTick + 2000;
           return;
         }
         if (!tryWatcherHeavy('dynamic')) { nextCheckAt = nowTick + 900; return; }
         inFlight = true;
+        let dynamicCharged = false, dynamicSuppress = false;
         try {
-          const fresh = getVueNodes(); // one owner refresh per attempt
+          const fresh = getVueNodes(15000);
+          if (siteSavingGate([fresh.vmHead, fresh.vmMembers, vmHead], Date.now())) {
+            dynamicSuppress = true;
+            nextCheckAt = Date.now() + 1000;
+            return;
+          }
           const vh = fresh.vmHead || vmHead;
           const ht = getHeadTargetObj(vh) || headTarget;
-          await syncDynamicSections(vh, fresh.allVms || allVms, ht, memberRows,
-            targetMemberList, headMember, counts, defs, true, forcePmt, { waitMs: 0 });
+          const onlyPmtIds = missing.filter((m) => m.startsWith('pmt')).map((m) => Number(m.slice(3)));
+          const onlyProgIds = missing.filter((m) => m.startsWith('prog')).map((m) => Number(m.slice(4)));
+          if (missing.includes('halnagad-pmt')) onlyPmtIds.push(1, 22, 47, 500);
+          const scoped = !missing.includes('no-model');
+          await syncDynamicSections(vh, fresh.allVms || allVms, ht, (fresh.vmMembers && Array.isArray(fresh.vmMembers.familyMembers)) ? fresh.vmMembers.familyMembers : liveRows0,
+            targetMemberList, headMember, counts, defs, true, forcePmt,
+            { waitMs: 0, sharedControls: true,
+              onlyPmtIds: scoped ? onlyPmtIds : undefined,
+              onlyProgIds: scoped ? onlyProgIds : undefined });
           await watcherYield();
-          try { syncSameAsPermanent(fresh.allVms || allVms); } catch (_) {}
-          const after = missingSignals(vh, fresh.allVms || allVms, ht);
+          if (siteSavingGate([fresh.vmHead, fresh.vmMembers, vmHead], Date.now())) {
+            nextCheckAt = Date.now() + 1000;
+            return;
+          }
+          const after = missingSignals(vh, fresh.allVms || allVms, ht, (fresh.vmMembers && Array.isArray(fresh.vmMembers.familyMembers)) ? fresh.vmMembers.familyMembers : liveRows0);
           signalBudgetAfter(budget, fp, after.length === 0, Date.now());
+          dynamicCharged = true;
           nextCheckAt = Date.now() + 250;
         } finally {
+          if (!dynamicCharged && !dynamicSuppress) {
+            try { signalBudgetAfter(budget, fp, false, Date.now()); } catch (_) {}
+          }
           inFlight = false;
           releaseWatcherHeavy('dynamic');
         }
       } catch (_) {
         inFlight = false;
+        nextCheckAt = Date.now() + 2000;
         releaseWatcherHeavy('dynamic');
       }
     }, 1000));
@@ -4412,7 +4730,7 @@
     let nextCheckAt = 0;
     let t0 = Date.now();
     let lastTick = t0;
-    const budget = createSignalBudget(6, 1000, 30000, 30000);
+    const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('option', 6, 1000, 30000, 12);
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
@@ -4422,22 +4740,25 @@
         if (nowTick - t0 > 30000) { clearInterval(timer); return; }
         if (nowTick < nextCheckAt) return;
         const cached = getCachedVueNodes();
+        if (siteSavingGate([cached.vmHead, cached.vmMembers, vmHead, vmMembers], nowTick)) {
+          t0 += 1000; nextCheckAt = nowTick + 1000; return;
+        }
         const vh = cached.vmHead || vmHead;
         const vm = cached.vmMembers || vmMembers;
         const ht = getHeadTargetObj(vh) || headTarget;
         const rows = (vm && Array.isArray(vm.familyMembers)) ? vm.familyMembers : memberRows;
         const controlsLive = cachedControls && cachedControls.length
           && cachedControls.every((c) => !c.wrap || c.wrap.isConnected !== false);
+        let heavyHeld = false;
         if (!controlsLive) {
           if (cachedControls && cachedControls.length) cachedControls = null;
           if (nowTick < nextProbeAt) { nextCheckAt = nowTick + 1000; return; }
           if (!tryWatcherHeavy('option')) { nextCheckAt = nowTick + 1100; return; }
-          try {
-            cachedControls = collectOptionControls();
-          } finally { releaseWatcherHeavy('option'); }
+          heavyHeld = true; // collect + sync share one heavy slot
+          cachedControls = getSharedOptionControls(); // (v102) shared with halnagad/dynamic heavy passes
           nextProbeAt = nowTick + probeDelayMs;
           probeDelayMs = Math.min(8000, probeDelayMs * 2);
-          if (!cachedControls.length) { nextCheckAt = nowTick + 1000; return; }
+          if (!cachedControls.length) { releaseWatcherHeavy('option'); nextCheckAt = nowTick + 1000; return; }
         }
         const controls = cachedControls;
         if (controls.some((c) => c.vInst && Array.isArray(c.vInst.items) && c.vInst.items.length)) {
@@ -4446,32 +4767,61 @@
         const sigBefore = optionWatcherSignature(rows, ht, controls);
         if (seenData && sigBefore === lastSigAfter) {
           // Settled: signature unchanged since the last sync.
+          if (heavyHeld) releaseWatcherHeavy('option');
           if (++stableTicks >= 2) { clearInterval(timer); return; }
           nextCheckAt = nowTick + 1000;
           return;
         }
-        const fp = 'option:' + sigBefore;
+        const fp = 'option';
         if (!signalBudgetCanRun(budget, fp, nowTick)) {
+          if (heavyHeld) releaseWatcherHeavy('option');
           nextCheckAt = nowTick + 1000;
           return;
         }
-        if (!tryWatcherHeavy('option')) { nextCheckAt = nowTick + 1100; return; }
+        if (!heavyHeld && !tryWatcherHeavy('option')) { nextCheckAt = nowTick + 1100; return; }
         inFlight = true;
+        let optionCharged = false, optionSuppress = false;
         try {
+          if (siteSavingGate([vh, vm, vmHead, vmMembers], Date.now())) {
+            optionSuppress = true; t0 += 1000; nextCheckAt = Date.now() + 1000; return;
+          }
+          let onlyMemberFields;
+          try {
+            const beforeVals = JSON.parse(sigBefore)[0];
+            const afterVals = lastSigAfter ? JSON.parse(lastSigAfter)[0] : null;
+            if (afterVals && beforeVals.length === afterVals.length) {
+              const keys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
+              const changed = new Set();
+              beforeVals.forEach((v, i) => {
+                if (JSON.stringify(v) !== JSON.stringify(afterVals[i]) && i < rows.length * keys.length) {
+                  changed.add(keys[i % keys.length]);
+                }
+              });
+              if (changed.size) onlyMemberFields = [...changed];
+            }
+          } catch (_) {}
           await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember,
-            defs, true, force, controls, { waitMs: 0 });
+            defs, true, force, controls, { waitMs: 0, onlyMemberFields });
+          if (siteSavingGate([vh, vm, vmHead, vmMembers], Date.now())) {
+            t0 += 1000; nextCheckAt = Date.now() + 1000; return;
+          }
           const sigAfter = optionWatcherSignature(rows, ht, controls);
           lastSigAfter = sigAfter;
           signalBudgetAfter(budget, fp, sigAfter !== sigBefore, Date.now());
+          optionCharged = true;
           stableTicks = sigAfter === sigBefore ? stableTicks + 1 : 0;
           if (seenData && stableTicks >= 2) { clearInterval(timer); return; }
           nextCheckAt = Date.now() + 250;
         } finally {
+          if (!optionCharged && !optionSuppress) {
+            try { signalBudgetAfter(budget, fp, false, Date.now()); } catch (_) {}
+          }
           inFlight = false;
           releaseWatcherHeavy('option');
         }
       } catch (_) {
         inFlight = false;
+        nextCheckAt = Date.now() + 2000; nextProbeAt = Date.now() + 2000;
         releaseWatcherHeavy('option');
       }
     }, 1000));
@@ -4515,6 +4865,9 @@
   function halnagadMemberWiped(vm, targetMemberList) {
     if (!vm || !Array.isArray(vm.familyMembers) || !targetMemberList.length) return false;
     if (vm.familyMembers.length < targetMemberList.length) return true;
+    if (vm.familyMembers.length > targetMemberList.length
+        && typeof isTrimmableEmptyMemberRow === 'function'
+        && isTrimmableEmptyMemberRow(vm.familyMembers[vm.familyMembers.length - 1])) return true;
     return targetMemberList.some((m, idx) => {
       const row = vm.familyMembers[idx];
       if (!row) return true;
@@ -4795,7 +5148,7 @@
       .map(Number).filter((n) => Number.isFinite(n) && n > 0);
     const roomsRaw = ov[500] ?? ov['500'];
     const rooms = roomsOptionId(roomsRaw);
-    const houseSize = householdSizeNumber(totalRaw) || householdSizeNumber(defs && defs.total_members);
+    const houseSize = householdSizeNumber(totalRaw);
     // Q22 (v97): caller-computed exact (402 agriculture / 404
     // no-labour / hand-pulled 402-404) wins; a valid panel value is
     // the fallback. Ambiguous with neither: null — never classify.
@@ -4808,18 +5161,18 @@
       || (occupation !== null && occupation === validQ22(ov[22] ?? ov['22']));
     return { assets, assetsExplicit, rooms, houseSize, occupation, occupationForce };
   }
-  function halnagadPmtWiped(vm, allVms, defs, totalRaw, q22Exact) {
+  function halnagadPmtWiped(vm, allVms, defs, totalRaw, q22Exact, rowCount) {
     const w = halnagadPmtWants(defs, totalRaw, q22Exact);
-    if (w.houseSize && houseSizeScalarWiped(vm, allVms, vm && vm.form, w.houseSize)) return true;
+    if (w.houseSize && Number(rowCount) === w.houseSize && houseSizeScalarWiped(vm, allVms, vm && vm.form, w.houseSize)) return true;
     const { pmtArray, pmtVariables } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
     if (!pmtArray) {
       return !!(w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms));
     }
-    if (w.houseSize) {
+    if (w.houseSize && Number(rowCount) === w.houseSize) {
       const e1 = findPmtEntryIn(pmtArray, 1);
       const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
       const child = q1 && Array.isArray(q1.children)
-        ? q1.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === w.houseSize) : null;
+        ? q1.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === Math.min(10, w.houseSize)) : null;
       if (e1 && child && Number(e1.sub_variables) !== Number(child.id)) return true;
     }
     const e47 = findPmtEntryIn(pmtArray, 47);
@@ -4837,11 +5190,12 @@
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
     return false;
   }
-  function halnagadApplyPmt(vm, allVms, defs, totalRaw, q22Exact) {
+  function halnagadApplyPmt(vm, allVms, defs, totalRaw, q22Exact, rowCount) {
     const w = halnagadPmtWants(defs, totalRaw, q22Exact);
     let done = false;
-    if (w.houseSize && applyHouseSizeScalar(vm, allVms, vm && vm.form, w.houseSize)) done = true;
-    if (w.houseSize && applyHouseSizePmtEntry(vm, allVms, w.houseSize)) done = true;
+    const rowsMatchHouse = Number(rowCount) === w.houseSize;
+    if (rowsMatchHouse && w.houseSize && applyHouseSizeScalar(vm, allVms, vm && vm.form, w.houseSize)) done = true;
+    if (rowsMatchHouse && w.houseSize && applyHouseSizePmtEntry(vm, allVms, w.houseSize)) done = true;
     const { pmtArray, pmtOwnerVm } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
     if (!pmtArray) {
       return done || !!(w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms));
@@ -4868,12 +5222,17 @@
     if (w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms)) done = true;
     return done;
   }
-  async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force) {
+  async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force, opts) {
     const done = { members: false, cash: false, photos: false, head: false, address: false };
     if (!isHalnagadUpdateVm(vm)) return done;
+    const scopedSignals = opts && Array.isArray(opts.signals) ? opts.signals : null;
+    const hasSignal = (...prefixes) => !scopedSignals
+      || scopedSignals.some((sig) => prefixes.some((pre) => sig === pre || sig.startsWith(pre + ':')));
+    const quiet = () => !!(opts && typeof opts.quietCheck === 'function' && opts.quietCheck());
+    if (quiet()) { done.aborted = 'quiet'; return done; }
     const head = (payload && payload.head) || null;
     // Head form (personal_info tab model): empty-only.
-    if (head && vm.form) {
+    if (head && vm.form && hasSignal('head', 'digits-head', 'correction')) {
       const pairs = [
         ['name_bn', head.name_bn], ['name_en', head.name_en],
         ['father_name_bn', head.father_name_bn], ['father_name_en', head.father_name_en],
@@ -4908,7 +5267,8 @@
     // shape (addFamilyMember does not exist on the update component),
     // then empty-only identity/radio writes + the option sync for
     // education/profession/marital/literacy/health.
-    if (targetMemberList.length) {
+    if (targetMemberList.length && hasSignal('member', 'digits-member', 'correction-member')) {
+      if (typeof trimExcessMemberRows === 'function') trimExcessMemberRows(vm, targetMemberList.length);
       while (vm.familyMembers.length < targetMemberList.length) {
         vm.familyMembers.push(halnagadEmptyMemberRow(vm));
       }
@@ -4990,26 +5350,37 @@
       });
       try {
         if (typeof watcherYield === 'function') await watcherYield();
-        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force, null, { waitMs: 0 });
+        if (quiet()) { done.aborted = 'quiet'; return done; }
+        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force, null, { waitMs: 0, sharedControls: true });
       } catch (_) {}
     }
     // (v76, v84) A site reload can restore the OLD locked name/mobile
     // over a landed correction; re-apply the recorded text corrections
     // (explicit hand edits only) on every watcher re-apply.
+    if (quiet()) { done.aborted = 'quiet'; return done; }
     try {
-      if (force && ((force.name && force.name.size) || (force.memberNameByIdx && force.memberNameByIdx.size))) {
-        applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList);
-        done.head = true;
+      if (hasSignal('correction', 'correction-member')
+          && force && ((force.name && force.name.size) || (force.memberNameByIdx && force.memberNameByIdx.size))) {
+        done.head = applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList) || done.head;
       }
     } catch (_) {}
-    try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
-    try { done.pmt = halnagadApplyPmt(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
-      typeof q22OccupationState === 'function'
-        ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null); } catch (_) {}
-    if (halnagadCashWiped(vm, payload)) {
+    if (quiet()) { done.aborted = 'quiet'; return done; }
+    if (hasSignal('address')) {
+      try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
+    }
+    if (quiet()) { done.aborted = 'quiet'; return done; }
+    if (hasSignal('pmt')) {
+      try { done.pmt = halnagadApplyPmt(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
+        typeof q22OccupationState === 'function'
+          ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null,
+        vm.familyMembers.length); } catch (_) {}
+    }
+    if (quiet()) { done.aborted = 'quiet'; return done; }
+    if (hasSignal('cash') && halnagadCashWiped(vm, payload)) {
       try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
     }
-    const wipedPhotoEntries = halnagadPhotoWipedSlots(vm, payload)
+    if (quiet()) { done.aborted = 'quiet'; return done; }
+    const wipedPhotoEntries = (hasSignal('photo') ? halnagadPhotoWipedSlots(vm, payload) : [])
       .filter((entry) => halnagadPhotoBudgetEligible(entry, Date.now()));
     if (wipedPhotoEntries.length) {
       halnagadPhotoAttemptBegin(wipedPhotoEntries);
@@ -5097,7 +5468,8 @@
     if (halnagadAddressWiped(vm, allVms, payload, defs)) signals.push('address');
     if (halnagadPmtWiped(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
         typeof q22OccupationState === 'function'
-          ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null)) {
+          ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null,
+        Array.isArray(vm.familyMembers) ? vm.familyMembers.length : undefined)) {
       signals.push('pmt');
     }
     return signals;
@@ -5116,7 +5488,8 @@
     let t0 = Date.now();
     let lastTick = t0;
     let nextCheckAt = 0;
-    const budget = createSignalBudget(6, 2000, 60000, 30000);
+    let lastRowLength = -1, lastGateEpoch = -1;
+    const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('halnagad', 6, 2000, 60000, 12);
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
@@ -5129,7 +5502,24 @@
         const vm = (cached.allVms || []).find(isHalnagadUpdateVm)
           || (isHalnagadUpdateVm(cached.vmMembers) ? cached.vmMembers : null)
           || (isHalnagadUpdateVm(cached.vmHead) ? cached.vmHead : null);
-        if (!vm || vm.loading) { nextCheckAt = nowTick + 2000; return; }
+        if (!vm) { nextCheckAt = nowTick + 2000; return; }
+        // (v102) Pause during site saving/silent reload + grace;
+        // recovery runs on the first tick after the rebuild settles.
+        if (siteSavingGate([vm, cached.vmHead, cached.vmMembers], nowTick)) {
+          nextCheckAt = nowTick + 1000;
+          return;
+        }
+        const rowLength0 = Array.isArray(vm.familyMembers) ? vm.familyMembers.length : -1;
+        if (lastRowLength === -1 && lastGateEpoch === -1) {
+          lastRowLength = rowLength0;
+          lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
+        } else if (rowLength0 !== lastRowLength || (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0) !== lastGateEpoch) {
+          lastRowLength = rowLength0;
+          lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
+          try { reconcileHouseholdCount(vm, vm, cached.allVms, vm.form, targetMemberList); } catch (_) {}
+          signalBudgetReset(budget);
+          lastRowLength = Array.isArray(vm.familyMembers) ? vm.familyMembers.length : rowLength0;
+        }
         const signals = halnagadReapplySignals(
           vm, cached.allVms, payload, targetMemberList, defs, force);
         if (!signals.length) {
@@ -5137,28 +5527,52 @@
           nextCheckAt = nowTick + 1000;
           return;
         }
-        const fp = 'halnagad:' + signals.join(',');
+        const fp = 'halnagad:' + [...new Set(signals.map((sig) => sig.split(':')[0]))].sort().join(',');
         if (!signalBudgetCanRun(budget, fp, nowTick)) {
           nextCheckAt = nowTick + 1000;
           return;
         }
         if (!tryWatcherHeavy('halnagad')) { nextCheckAt = nowTick + 1300; return; }
         inFlight = true;
+        let halCharged = false, halSuppress = false;
         try {
-          const fresh = getVueNodes(); // one owner refresh per attempt
+          const fresh = getVueNodes(15000);
           const freshVm = (fresh.allVms || []).find(isHalnagadUpdateVm) || vm;
-          await reapplyHalnagadFill(freshVm, fresh.allVms, payload, targetMemberList, defs, force);
+          if (siteSavingGate([freshVm, fresh.vmHead, fresh.vmMembers], Date.now())) {
+            halSuppress = true;
+            nextCheckAt = Date.now() + 1000;
+            return;
+          }
+          const result = await reapplyHalnagadFill(freshVm, fresh.allVms, payload,
+            targetMemberList, defs, force, {
+              signals,
+              quietCheck: () => siteSavingGate([freshVm, fresh.vmHead, fresh.vmMembers], Date.now())
+            });
+          if (result && result.aborted === 'quiet') {
+            if (!Object.values(result).some((v) => v === true)) halSuppress = true;
+            nextCheckAt = Date.now() + 1000;
+            return;
+          }
           await watcherYield();
+          if (siteSavingGate([freshVm, fresh.vmHead, fresh.vmMembers], Date.now())) {
+            nextCheckAt = Date.now() + 1000;
+            return;
+          }
           const after = halnagadReapplySignals(
             freshVm, fresh.allVms, payload, targetMemberList, defs, force);
           signalBudgetAfter(budget, fp, after.length === 0, Date.now());
+          halCharged = true;
           nextCheckAt = Date.now() + 250;
         } finally {
+          if (!halCharged && !halSuppress) {
+            try { signalBudgetAfter(budget, fp, false, Date.now()); } catch (_) {}
+          }
           inFlight = false;
           releaseWatcherHeavy('halnagad');
         }
       } catch (_) {
         inFlight = false;
+        nextCheckAt = Date.now() + 2000;
         releaseWatcherHeavy('halnagad');
       }
     }, 1000));
@@ -5173,43 +5587,127 @@
   // no repeated document scans, no attribute/characterData
   // watching, own dismissal mutations have no added toast nodes
   // and are ignored.
-  let toastAutoCloseState = { installed: false, observer: null, seen: new WeakSet(), delayMs: 0 };
+  let toastAutoCloseState = {
+    installed: false, observer: null, seen: new WeakSet(), delayMs: 0,
+    queue: [], queued: new Set(), processing: false, attempts: new WeakMap()
+  };
   function dismissWebsiteToast(el) {
-    if (!el) return false;
+    if (!el || el.isConnected === false) return false;
+    let clicked = false;
     try {
       const closeBtn = el.querySelector
         ? el.querySelector('.Vue-Toastification__close-button, .v-toast__close, .toast-close, .btn-close, button[aria-label="Close"], button[aria-label="close"]')
         : null;
-      if (closeBtn && typeof closeBtn.click === 'function') { closeBtn.click(); return true; }
+      if (closeBtn && typeof closeBtn.click === 'function') { closeBtn.click(); clicked = true; }
     } catch (_) {}
-    try { if (typeof el.click === 'function') el.click(); } catch (_) {}
-    // Safe fallback: if the toast is still in the document after
-    // the click, remove it so it cannot block touch.
+    if (!clicked) {
+      try { if (typeof el.click === 'function') el.click(); } catch (_) {}
+    }
+    // (v102) Verify-and-remove fallback on EVERY path, including a
+    // close-button click that failed to dismiss: the old code
+    // returned after the click and the WeakSet then prevented any
+    // reschedule, leaving the toast forever. If it is still
+    // connected, remove it; if removal did not take, clear the
+    // seen mark and reschedule (bounded attempts).
     try {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         try {
-          if (el.isConnected !== false && el.parentNode) el.parentNode.removeChild(el);
-          else if (el.isConnected && typeof el.remove === 'function') el.remove();
+          if (el.isConnected === false) {
+            toastAutoCloseState.seen.delete(el);
+            toastAutoCloseState.attempts.delete(el);
+            return;
+          }
+          if (el.parentNode) el.parentNode.removeChild(el);
+          else if (typeof el.remove === 'function') el.remove();
+        } catch (_) {}
+        try {
+          if (el.isConnected === false) {
+            toastAutoCloseState.seen.delete(el);
+            toastAutoCloseState.attempts.delete(el);
+            return;
+          }
+          const st = toastAutoCloseState;
+          const n = (st.attempts.get(el) || 0) + 1;
+          st.attempts.set(el, n);
+          if (n <= 3) {
+            st.seen.delete(el);
+            scheduleWebsiteToastAutoClose(el, 350);
+          }
         } catch (_) {}
       }, 350);
+      try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     } catch (_) {}
     return true;
   }
-  function scheduleWebsiteToastAutoClose(el) {
+  function scheduleWebsiteToastAutoClose(el, delayOverride) {
     const st = toastAutoCloseState;
     if (!el || st.seen.has(el)) return false;
-    try { if (el.closest && el.closest('#fc-floating-root')) return false; } catch (_) {}
+    try { if (el.closest && el.closest('#fc-floating-root,#fc-helper-root')) return false; } catch (_) {}
     st.seen.add(el);
     const text = String(el.textContent || '').trim();
     const cls = String(el.className || '');
     const isError = /--error|error|danger|red/i.test(cls);
     const isSuccess = /--success|success|green/i.test(cls)
       || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(text);
-    const delay = Number(st.delayMs) > 0 ? Number(st.delayMs)
-      : (isSuccess ? 700 : (isError ? 1800 : 1200));
+    const delay = Number(delayOverride) > 0 ? Number(delayOverride)
+      : (Number(st.delayMs) > 0 ? Number(st.delayMs)
+        : (isSuccess ? 700 : (isError ? 1800 : 1200)));
     const timer = setTimeout(() => dismissWebsiteToast(el), delay);
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     return true;
+  }
+  // (v102) Coalesced toast scanning: a save/reload burst adds
+  // thousands of nodes in one mutation batch; scanning each added
+  // subtree synchronously (closest/matches/querySelectorAll) was
+  // O(N)-O(N^2) work in the fragile toast window. Added nodes are
+  // queued (deduped, panel/Helper roots skipped by target), then
+  // processed in capped slices on later tasks; a queued ancestor
+  // covers its descendants, which are dropped without scanning.
+  function queueToastScanNodes(nodes) {
+    const st = toastAutoCloseState;
+    for (const node of nodes) {
+      if (!node || node.nodeType !== 1 || st.queued.has(node)) continue;
+      st.queued.add(node);
+      st.queue.push(node);
+    }
+    if (st.queue.length && !st.processing) {
+      st.processing = true;
+      const timer = setTimeout(processToastScanQueue, 0);
+      try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
+    }
+  }
+  function processToastScanQueue() {
+    const st = toastAutoCloseState;
+    const selector = '.Vue-Toastification__toast, .v-toast, .toast, .v-snack__wrapper';
+    let scanned = 0;   // roots actually scanned this slice
+    let iterations = 0; // total dequeued, incl. free skips
+    const covered = [];
+    try {
+      while (st.queue.length && scanned < 40 && iterations < 500) {
+        iterations++;
+        const node = st.queue.shift();
+        st.queued.delete(node);
+        if (node.isConnected === false) continue; // detached: free skip
+        if (covered.some((a) => a !== node && a.contains && a.contains(node))) continue;
+        try {
+          if (node.closest && node.closest('#fc-floating-root,#fc-helper-root')) continue;
+        } catch (_) {}
+        covered.push(node);
+        scanned++;
+        try {
+          if (node.matches && node.matches(selector)) scheduleWebsiteToastAutoClose(node);
+          else if (node.firstElementChild && node.querySelectorAll) {
+            node.querySelectorAll(selector).forEach((el) => scheduleWebsiteToastAutoClose(el));
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    if (st.queue.length) {
+      const timer = setTimeout(processToastScanQueue, 0);
+      try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
+    } else {
+      st.processing = false;
+    }
   }
   function installWebsiteToastAutoClose() {
     const st = toastAutoCloseState;
@@ -5218,34 +5716,24 @@
     st.installed = true;
     const selector = '.Vue-Toastification__toast, .v-toast, .toast, .v-snack__wrapper';
     // One initial scan for a toast already showing; after that
-    // only added nodes are inspected.
+    // only added nodes are inspected (coalesced, slice-capped).
     try {
       document.querySelectorAll(selector).forEach((el) => scheduleWebsiteToastAutoClose(el));
     } catch (_) {}
     if (typeof MutationObserver === 'undefined') return true;
     try {
       st.observer = new MutationObserver((mutations) => {
+        const added = [];
         for (const m of mutations) {
           if (!m.addedNodes || !m.addedNodes.length) continue;
-          // (v98) Panel/Helper DOM churn is never a website toast:
-          // skip before any querySelectorAll over added nodes.
+          // Panel/Helper DOM churn is never a website toast.
           try {
             if (m.target && m.target.nodeType === 1 && m.target.closest
               && m.target.closest('#fc-floating-root,#fc-helper-root')) continue;
           } catch (_) {}
-          for (const node of m.addedNodes) {
-            if (!node || node.nodeType !== 1) continue;
-            try {
-              if (node.closest && node.closest('#fc-floating-root,#fc-helper-root')) continue;
-            } catch (_) {}
-            try {
-              if (node.matches && node.matches(selector)) scheduleWebsiteToastAutoClose(node);
-              else if (node.querySelectorAll) {
-                node.querySelectorAll(selector).forEach((el) => scheduleWebsiteToastAutoClose(el));
-              }
-            } catch (_) {}
-          }
+          for (const node of m.addedNodes) added.push(node);
         }
+        if (added.length) queueToastScanNodes(added);
       });
       st.observer.observe(document.body, { childList: true, subtree: true });
     } catch (_) {}
@@ -5356,7 +5844,7 @@
   // means "not fully filled" (the normal passes run).
   function isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) {
     const rows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
-    if (!targetMemberList.length || rows.length < targetMemberList.length) return false;
+    if (!targetMemberList.length || rows.length !== targetMemberList.length) return false;
     const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
     for (let idx = 0; idx < targetMemberList.length; idx++) {
       const row = rows[idx];
@@ -5373,8 +5861,14 @@
     if (rows[0] && !validLivelihoodId(rows[0].livelihood_profession_id)) return false;
     // PMT: every derivable question answered. Questions with an
     // explicit null/false override are skipped (nothing to verify).
-    const { pmtArray } = resolvePmtState(vmHead, allVms, headTarget);
+    if (houseSizeScalarWiped(vmHead, allVms, headTarget, targetMemberList.length)) return false;
+    const { pmtArray, pmtVariables } = resolvePmtState(vmHead, allVms, headTarget);
     if (pmtArray) {
+      const e1 = findPmtEntryIn(pmtArray, 1);
+      const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
+      const child1 = q1 && Array.isArray(q1.children)
+        ? q1.children.find((c) => (typeof householdSizeNumber === 'function' ? householdSizeNumber(c && (c.name_en ?? c.name_bn)) : Number(c && (c.name_en ?? c.name_bn))) === Math.min(10, targetMemberList.length)) : null;
+      if (e1 && child1 && Number(e1.sub_variables) !== Number(child1.id)) return false;
       const pmtOverrides = (defs && defs.pmt) || {};
       const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41];
       for (const qid of wantPmt) {
@@ -5446,10 +5940,6 @@
       const desired = targetMemberList[0] ? targetMemberList[0].branch_name_id : undefined;
       if (!ids.includes(String(headTarget.branch_name ?? ''))) {
         if (validItems.length === 1 || ids.includes(String(desired ?? ''))) return false;
-      } else {
-        const shownRaw = bc.vInst.internalValue ?? bc.vInst.lazyValue;
-        const shown = (shownRaw && typeof shownRaw === 'object') ? optionItemId(bc.vInst, shownRaw) : shownRaw;
-        if (String(shown ?? '') !== String(headTarget.branch_name)) return false;
       }
     }
     return true;
@@ -5573,6 +6063,46 @@
     };
   }
 
+  function isTrimmableEmptyMemberRow(row) {
+    if (!row || typeof row !== 'object' || row.is_self) return false;
+    if (Number(row.relationship_id) === 260 || Number(row.relation_id) === 260) return false;
+    if (Array.isArray(row._lockedFields) && row._lockedFields.length) return false;
+    for (const [k, v] of Object.entries(row)) {
+      if (v === '' || v === null || v === undefined || v === false) continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) continue;
+      if (k === 'verification_type' && Number(v) === 1) continue;
+      if (k === 'estimate_annual_income' && Number(v) === 0) continue;
+      if (/^is_/.test(k) && Number(v) === 0) continue;
+      return false;
+    }
+    return true;
+  }
+  function trimExcessMemberRows(vmMembers, targetLength) {
+    const rows = vmMembers && Array.isArray(vmMembers.familyMembers) ? vmMembers.familyMembers : null;
+    const target = Math.max(0, Number(targetLength) || 0);
+    if (!rows || !target) return { trimmed: 0, excess: rows ? rows.length : 0, blocked: false };
+    let trimmed = 0;
+    try {
+      while (rows.length > target && isTrimmableEmptyMemberRow(rows[rows.length - 1])) {
+        rows.splice(rows.length - 1, 1);
+        trimmed++;
+      }
+    } catch (_) {}
+    return { trimmed, excess: Math.max(0, rows.length - target), blocked: rows.length > target };
+  }
+  function reconcileHouseholdCount(vmHead, vmMembers, allVms, headTarget, targetMemberList) {
+    if (!vmMembers || !Array.isArray(vmMembers.familyMembers)
+        || !Array.isArray(targetMemberList) || !targetMemberList.length) return false;
+    const target = targetMemberList.length;
+    trimExcessMemberRows(vmMembers, target);
+    if (vmMembers.familyMembers.length < target) ensureMemberRows(vmMembers, target);
+    if (vmMembers.familyMembers.length !== target) return false;
+    let changed = applyHouseSizeScalar(vmHead, allVms, headTarget, target);
+    changed = applyHouseSizePmtEntry(vmHead, allVms, target) || changed;
+    return changed;
+  }
+
   let autofillInFlight = false;
 
   window.addEventListener('FC_PRO_AUTOFILL', async (event) => {
@@ -5606,8 +6136,8 @@
     }));
 
     try {
-      if (vmHead && 'panel' in vmHead) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-      if (vmMembers && 'panel' in vmMembers) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
 
       // Wait for the site's panels to mount and its lookup/PMT data to
       // arrive (see waitForFormReady) — this is what used to force a
@@ -5618,8 +6148,8 @@
       if (fresh.vmHead) vmHead = fresh.vmHead;
       if (fresh.vmMembers) vmMembers = fresh.vmMembers;
       if (fresh.allVms && fresh.allVms.length) allVms = fresh.allVms;
-      if (vmHead && 'panel' in vmHead) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-      if (vmMembers && 'panel' in vmMembers) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
 
       // (v53) Refill detection, hoisted before the head fill: the head
       // text fills below overwrite on a re-fill (the panel is the
@@ -5669,18 +6199,19 @@
             // number (v84) — the correction pass writes it after.
             if ((k === 'mobile' || k === 'mobile_number') && payload.head && hasTextVal(payload.head.mobile_number)
               && toEnDigits(String(v)).replace(/\D+/g, '') !== toEnDigits(String(payload.head.mobile_number)).replace(/\D+/g, '')) return;
-            // Stale dump Household Size 0/blank never overwrites.
-            if (k === 'house_size' && !householdSizeNumber(v)) return;
+            if (['house_size', 'total_member', 'total_members', 'family_member_count',
+              'total_family_member', 'member_count', 'household_size', 'khana_member'].includes(k)) return;
             if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
               setReactive(vmHead, headTarget, k, v);
             }
           });
         }
         if (Array.isArray(dump.family_members_raw) && vmMembers && Array.isArray(vmMembers.familyMembers)) {
-          const dumpRows = ensureMemberRows(vmMembers, dump.family_members_raw.length);
+          const dumpCap = (payload.head ? 1 : 0) + (Array.isArray(payload.family_members) ? payload.family_members.length : 0);
+          const dumpRows = ensureMemberRows(vmMembers, Math.min(dump.family_members_raw.length, dumpCap || dump.family_members_raw.length));
           if (!dumpRows.ok) memberRowNote = ' Member rows: ' + dumpRows.reason + '.';
           await new Promise((r) => setTimeout(r, 150));
-          dump.family_members_raw.forEach((rawRow, idx) => {
+          dump.family_members_raw.slice(0, dumpCap || dump.family_members_raw.length).forEach((rawRow, idx) => {
             const targetRow = vmMembers.familyMembers[idx];
             if (!targetRow || !rawRow) return;
             Object.entries(rawRow).forEach(([k, v]) => {
@@ -5873,6 +6404,7 @@
       }).length;
 
       const defs = payload.form_defaults || {};
+      if (defs.pmt) { delete defs.pmt[1]; delete defs.pmt['1']; }
       // Head profession (v80): resolve both ids once so every pass
       // (head form, head row, watchers, halnagad) sees valid values.
       if (payload.head) {
@@ -5908,7 +6440,7 @@
           const ids = Array.isArray(a.answers)
             ? a.answers.map((x) => Number(x && x.id)).filter((n) => Number.isFinite(n))
             : [];
-          if (Number.isFinite(qid) && qid > 0 && ids.length && !pulledPmt.has(qid)) pulledPmt.set(qid, ids);
+          if (Number.isFinite(qid) && qid > 1 && ids.length && !pulledPmt.has(qid)) pulledPmt.set(qid, ids);
         }
         if (pulledPmt.size) defs.pulledPmt = pulledPmt;
       }
@@ -5916,7 +6448,7 @@
       const counts = {
         // Real people count wins; a stale defs total (0/blank/wrong)
         // must not shrink Household Size below the member forms.
-        totalMembers: allPeopleForCount.length || householdSizeNumber(defs.total_members),
+        totalMembers: allPeopleForCount.length,
         maleCount: defs.male_count !== undefined ? Number(defs.male_count) : calcMaleCount,
         femaleCount: defs.female_count !== undefined ? Number(defs.female_count) : calcFemaleCount,
         otherGenderCount: 0,
@@ -5989,6 +6521,7 @@
           targetMemberList.push(...payload.family_members);
         }
 
+        counts.totalMembers = targetMemberList.length;
         const ensuredRows = ensureMemberRows(vmMembers, targetMemberList.length);
         if (!ensuredRows.ok) memberRowNote = ' Member rows: ' + ensuredRows.reason + '.';
 
@@ -6000,6 +6533,11 @@
         // below writes each person to the row that already holds them.
         // A fresh form is already in order, so this is a no-op there.
         rowsReordered = reorderMemberRowsToTarget(vmMembers, targetMemberList);
+        const trimResult = trimExcessMemberRows(vmMembers, targetMemberList.length);
+        if (trimResult.blocked) {
+          memberRowNote = ' Warning: ' + trimResult.excess
+            + ' extra populated member row(s) on the form were not removed; Household Size was not written ahead of the rows.';
+        }
 
         // Refill detection: if the form already holds this payload's
         // people (second click on a slow network), later passes must
@@ -6259,8 +6797,8 @@
         }
       }
 
-      applySmartFormDefaults(vmHead, vmMembers, counts, defs);
-      syncAllGenderAndReligionSelects(headGenderId, targetMemberList, row0IsHead, familyReligionId, isVerificationPage);
+      applySmartFormDefaults(vmHead, vmMembers, counts, defs, targetMemberList.length);
+      syncAllGenderAndReligionSelects(headGenderId, targetMemberList, row0IsHead, familyReligionId, isVerificationPage, vmMembers && vmMembers.familyMembers, headTarget);
 
       // NEW: fill the dropdowns/radios the old injector skipped (livelihood,
       // literacy, education, marital, health, disability type, SSNP/DSS
@@ -6391,7 +6929,7 @@
             const isBn = /বাংলা|bangla|_bn|\(bn\)/i.test(lbl);
             const spouseVal = isBn ? spouse.name_bn : spouse.name_en;
             if (!hasTextVal(spouseVal)) return;
-            setNativeInputValue(inp, spouseVal, wrap.__vue__);
+            setNativeInputValue(inp, spouseVal, wrap.__vue__, isBn ? headTarget.spouse_name_bn : headTarget.spouse_name_en);
           });
         }
       } catch (_) {}
@@ -6452,7 +6990,7 @@
           cashUsage,
           photos: photoResults,
           message: alreadyFilled
-            ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${halnagadNote}${photoNote}`
+            ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}`
             : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}`
         }
       }));
@@ -7083,15 +7621,19 @@
     const MIXIN_PREVIEW = { image: 'imageUrl', signature: 'signUrl', nominee_image: 'nomineeImageUrl', nominee_signature: 'nomineeSignUrl' };
     const storedKey = (typeof mediaVm.getMediaStoredPathKey === 'function') ? mediaVm.getMediaStoredPathKey(field) : null;
     const previewKey = (typeof mediaVm.getMediaPreviewKey === 'function') ? mediaVm.getMediaPreviewKey(field) : null;
+    let linkChanged = false;
     const setKey = (k, v) => {
-      if (!k) return;
+      if (!k || (k in mediaVm && sameModelValue(mediaVm[k], v))) return false;
       try { if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm, k, v); else mediaVm[k] = v; } catch (_) { try { mediaVm[k] = v; } catch (_) {} }
+      linkChanged = true;
+      return true;
     };
     // The site's own draft-media path first: it sets the preview URL
     // (rebuilt from the key) and the stored key, and clears any
     // stale File for the slot.
     try {
-      if (typeof mediaVm.applyDraftMediaFromStorage === 'function' && storedKey && previewKey) {
+      if (typeof mediaVm.applyDraftMediaFromStorage === 'function' && storedKey && previewKey
+          && !(mediaVm[storedKey] === key && mediaVm[previewKey] === dataUrl)) {
         mediaVm.applyDraftMediaFromStorage({ path: key, url: dataUrl, previewKey, storedKey, dataKey: field });
       }
     } catch (_) {}
@@ -7101,15 +7643,17 @@
     if (MIXIN_PREVIEW[field]) setKey(MIXIN_PREVIEW[field], dataUrl);
     if (field === 'image' && 'draftApplicantImageMissing' in mediaVm) setKey('draftApplicantImageMissing', false);
     if (field === 'house_image' && 'draftHouseImageMissing' in mediaVm) setKey('draftHouseImageMissing', false);
-    try { if (mediaVm.data) mediaVm.data[field] = null; } catch (_) {}
-    // The site's own sync marks a stored path as a successful
-    // upload, which is what the submit gates check.
-    try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
+    try { if (mediaVm.data && mediaVm.data[field] !== null) { mediaVm.data[field] = null; linkChanged = true; } } catch (_) {}
+    if (linkChanged) {
+      try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
+    }
     try {
       if (mediaVm.mediaUploadState) {
         const st = { status: 'success', progress: 100, error: null, file: null };
-        if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
-        else mediaVm.mediaUploadState[field] = st;
+        if (!sameModelValue(mediaVm.mediaUploadState[field], st)) {
+          if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
+          else mediaVm.mediaUploadState[field] = st;
+        }
       }
     } catch (_) {}
     // Verify the stored path actually landed (the draft key at
@@ -7137,8 +7681,19 @@
     nominee_signature: { stored: ['storedNomineeSignaturePath', 'draftStoredNomineeSignaturePath'], preview: ['nomineeSignUrl'], dataUrl: ['nomineeSignatureDataUrl'], data: ['nominee_signature', 'nomineeSignUrl'], file: ['nomineeSignatureFile'], missing: null }
   };
   function mediaSetKey(mediaVm, k, v) {
-    if (!mediaVm || !k) return;
+    if (!mediaVm || !k) return false;
+    if (k in mediaVm && (typeof sameModelValue === 'function' ? sameModelValue(mediaVm[k], v) : mediaVm[k] === v)) return false;
     try { if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm, k, v); else mediaVm[k] = v; } catch (_) { try { mediaVm[k] = v; } catch (_) {} }
+    return true;
+  }
+  function mediaSetState(mediaVm, field, st) {
+    if (!mediaVm || !mediaVm.mediaUploadState) return false;
+    if ((typeof sameModelValue === 'function' ? sameModelValue(mediaVm.mediaUploadState[field], st) : mediaVm.mediaUploadState[field] === st)) return false;
+    try {
+      if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
+      else mediaVm.mediaUploadState[field] = st;
+      return true;
+    } catch (_) { return false; }
   }
   // (v79) Land a successful upload's path/preview ourselves when
   // the site method reported success but left the stored key or
@@ -7163,17 +7718,11 @@
     if (preview) {
       spec.preview.forEach((k) => {
         mediaSetKey(mediaVm, k, preview);
-        if (mediaVm.data && k in mediaVm.data) { try { mediaVm.data[k] = preview; } catch (_) {} }
+        if (mediaVm.data && k in mediaVm.data && mediaVm.data[k] !== preview) { try { mediaVm.data[k] = preview; } catch (_) {} }
       });
     }
-    try { if (mediaVm.data) mediaVm.data[field] = null; } catch (_) {}
-    try {
-      if (mediaVm.mediaUploadState) {
-        const st = { status: 'success', progress: 100, error: null, file: null };
-        if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
-        else mediaVm.mediaUploadState[field] = st;
-      }
-    } catch (_) {}
+    try { if (mediaVm.data && mediaVm.data[field] !== null) mediaVm.data[field] = null; } catch (_) {}
+    if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, { status: 'success', progress: 100, error: null, file: null }); else if (mediaVm.mediaUploadState) mediaVm.mediaUploadState[field] = { status: 'success', progress: 100, error: null, file: null };
     if (spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
     return storedMediaPath(mediaVm, field) || path || null;
   }
@@ -7200,30 +7749,28 @@
     const snap = snapshotMediaSlot(mediaVm, field);
     spec.stored.concat(spec.preview, spec.dataUrl || []).forEach((k) => mediaSetKey(mediaVm, k, null));
     spec.file.forEach((k) => mediaSetKey(mediaVm, k, null));
-    if (mediaVm.data) spec.data.forEach((k) => { try { mediaVm.data[k] = null; } catch (_) {} });
-    try {
-      if (mediaVm.mediaUploadState) {
-        const idle = { status: 'idle', progress: 0, error: null, file: null };
-        if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, idle);
-        else mediaVm.mediaUploadState[field] = idle;
-      }
-    } catch (_) {}
+    if (mediaVm.data) spec.data.forEach((k) => { try { if (mediaVm.data[k] !== null) mediaVm.data[k] = null; } catch (_) {} });
+    if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, { status: 'idle', progress: 0, error: null, file: null }); else if (mediaVm.mediaUploadState) mediaVm.mediaUploadState[field] = { status: 'idle', progress: 0, error: null, file: null };
     return snap;
   }
   // Put a cleared slot back exactly as snapshotMediaSlot found it.
   function restoreMediaSlot(mediaVm, field, snap) {
     if (!snap || !mediaVm) return;
-    Object.keys(snap.keys).forEach((k) => mediaSetKey(mediaVm, k, snap.keys[k]));
-    if (mediaVm.data) Object.keys(snap.dataKeys).forEach((k) => { try { mediaVm.data[k] = snap.dataKeys[k]; } catch (_) {} });
-    try {
-      if (mediaVm.mediaUploadState && snap.state) {
-        if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, snap.state);
-        else mediaVm.mediaUploadState[field] = snap.state;
-      }
-    } catch (_) {}
+    let restoreChanged = false;
+    Object.keys(snap.keys).forEach((k) => { restoreChanged = mediaSetKey(mediaVm, k, snap.keys[k]) || restoreChanged; });
+    if (mediaVm.data) Object.keys(snap.dataKeys).forEach((k) => {
+      try {
+        if (!(typeof sameModelValue === 'function' ? sameModelValue(mediaVm.data[k], snap.dataKeys[k]) : mediaVm.data[k] === snap.dataKeys[k])) { mediaVm.data[k] = snap.dataKeys[k]; restoreChanged = true; }
+      } catch (_) {}
+    });
+    if (snap.state) restoreChanged = (typeof mediaSetState === 'function' ? mediaSetState(mediaVm, field, snap.state) : (mediaVm.mediaUploadState ? (mediaVm.mediaUploadState[field] = snap.state, true) : false)) || restoreChanged;
     const spec = MEDIA_SLOT_KEYS[field];
-    if (spec && spec.missing && snap.missing !== undefined) mediaSetKey(mediaVm, spec.missing, snap.missing);
-    try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
+    if (spec && spec.missing && snap.missing !== undefined) {
+      restoreChanged = mediaSetKey(mediaVm, spec.missing, snap.missing) || restoreChanged;
+    }
+    if (restoreChanged) {
+      try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
+    }
   }
 
   let photoUploadInFlight = false;
@@ -7293,6 +7840,15 @@
         for (const rec of st.pending.values()) rec.expiresAt += delta;
         return;
       }
+      const cachedOwners = (typeof vueNodesCache !== 'undefined' && vueNodesCache.result) ? vueNodesCache.result : null;
+      const gateVms = [cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers,
+        ...[...st.pending.values()].map((rec) => rec.mediaVm)];
+      if (typeof siteSavingGate === 'function' && siteSavingGate(gateVms, nowTick)) {
+        const delta = nowTick - st.lastTick;
+        st.lastTick = nowTick;
+        for (const rec of st.pending.values()) rec.expiresAt += delta;
+        return;
+      }
       st.lastTick = nowTick;
       for (const [pk, rec] of [...st.pending]) {
         if (nowTick > rec.expiresAt) st.pending.delete(pk);
@@ -7346,12 +7902,17 @@
           if (thirdPhoto) { st.pending.delete(rec.pendingKey); continue; }
           if (!reverted) continue;
           if (rec.reuploads >= 2) { st.pending.delete(rec.pendingKey); continue; }
+          if (typeof siteSavingGate === 'function' && siteSavingGate([vm, cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers], Date.now())) continue;
           if (typeof tryWatcherHeavy === 'function' && !tryWatcherHeavy('photo')) continue;
           rec.reuploads++;
           // Serialize through the same queue as main/halnagad runs:
           // a watcher re-upload can never race a queued photo run.
           const reuploadFn = rec.reupload;
           const run = async () => {
+            if (typeof siteSavingGate === 'function' && siteSavingGate([vm], Date.now())) {
+              rec.reuploads = Math.max(0, rec.reuploads - 1);
+              return { status: 'quiet' };
+            }
             photoUploadInFlight = true;
             try { return await reuploadFn(rec.im, rec.field, vm); }
             finally { photoUploadInFlight = false; }
@@ -7739,15 +8300,15 @@
       // (panel = [0..7] + waitForFormReady); the pull does it now
       // too, then re-reads the Vue nodes — components re-mount while
       // loading.
-      if (vmHead && 'panel' in vmHead) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-      if (vmMembers && 'panel' in vmMembers) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       await waitForFormReady(vmHead, vmMembers);
       const fresh = getVueNodes();
       if (fresh.vmHead) vmHead = fresh.vmHead;
       if (fresh.vmMembers) vmMembers = fresh.vmMembers;
       if (fresh.allVms && fresh.allVms.length) allVms = fresh.allVms;
-      if (vmHead && 'panel' in vmHead) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-      if (vmMembers && 'panel' in vmMembers) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       // (v40) Wait for the draft's program values before reading
       // anything — they land async with the draft data, and reading
       // an empty applicationAllowanceValues reports MFS (and the
