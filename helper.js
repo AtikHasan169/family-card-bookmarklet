@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v33';
+    var HELPER_VERSION = 'helper-v34';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -154,7 +154,16 @@
       return !!(vm && typeof vm.saveDraftModule === 'function'
         && vm.$axios && typeof vm.$axios.get === 'function');
     }
-    function findFormVm() {
+    // (v34) VM lookup cache: an "other" route with no Vue VM yet
+    // repeated a full querySelectorAll('*') scan on every render/
+    // tick. Positive hits are reused while connected; misses are
+    // negative-cached briefly so a mounting VM is still found fast.
+    var cachedFormVm = null, vmMissAt = 0;
+    function findFormVm(force) {
+      if (cachedFormVm && isFormVm(cachedFormVm)
+        && (!cachedFormVm.$el || cachedFormVm.$el.isConnected !== false)) return cachedFormVm;
+      cachedFormVm = null;
+      if (!force && vmMissAt && Date.now() - vmMissAt < 1000) return null;
       var seen = [];
       function check(vm) {
         if (!vm || seen.indexOf(vm) !== -1) return null;
@@ -173,9 +182,10 @@
           var node = nodes[i];
           if (node.closest && node.closest('#fc-floating-root')) continue;
           var found = check(node.__vue__);
-          if (found) return found;
+          if (found) { cachedFormVm = found; vmMissAt = 0; return found; }
         }
       } catch (e) {}
+      vmMissAt = Date.now();
       return null;
     }
 
@@ -513,14 +523,15 @@
       return [10, 20, 50, 100].indexOf(n) >= 0 ? n : 20;
     }
 
-    var cachedAxiosVm = null;
-    function findAxiosVm() {
+    var cachedAxiosVm = null, axiosMissAt = 0;
+    function findAxiosVm(force) {
       // Cached: the uncached scan walks every DOM node, and it ran
       // once per application detail fetch during bulk check.
       if (cachedAxiosVm && cachedAxiosVm.$axios && typeof cachedAxiosVm.$axios.get === 'function'
         && (!cachedAxiosVm.$el || cachedAxiosVm.$el.isConnected !== false)) return cachedAxiosVm;
       cachedAxiosVm = null;
-      var form = findFormVm(); if (form) { cachedAxiosVm = form; return form; }
+      if (!force && axiosMissAt && Date.now() - axiosMissAt < 1000) return null;
+      var form = findFormVm(force); if (form) { cachedAxiosVm = form; return form; }
       var seen = [];
       function check(vm, depth) {
         if (!vm || depth > 4 || seen.indexOf(vm) >= 0) return null;
@@ -535,9 +546,10 @@
         for (var i = 0; i < nodes.length; i++) {
           if (nodes[i].closest && nodes[i].closest('#fc-floating-root,#fc-helper-root')) continue;
           var found = check(nodes[i].__vue__, 0);
-          if (found) { cachedAxiosVm = found; return found; }
+          if (found) { cachedAxiosVm = found; axiosMissAt = 0; return found; }
         }
       } catch (e) {}
+      axiosMissAt = Date.now();
       return null;
     }
     function currentListParams(vm) {
@@ -557,7 +569,7 @@
       return params;
     }
     async function fetchListPage(kind, page, perPage, extra) {
-      var vm = findAxiosVm();
+      var vm = findAxiosVm(true);
       if (!vm) throw new Error('Site login/session not found on this page.');
       var pageNow = currentPage();
       var inherited = (pageNow.kind === 'list' && pageNow.listKind === kind) ? currentListParams(vm) : {};
@@ -2395,7 +2407,7 @@
       return promise;
     }
     async function fetchApplicationFresh(row) {
-      var vm = findAxiosVm();
+      var vm = findAxiosVm(true);
       if (!vm) throw new Error('Site login/session not found.');
       var id = encodeURIComponent(row.id);
       var urls = [];
@@ -3103,7 +3115,9 @@
           helperState.renderLimit = 25;
           helperState.progress = 'Loaded ' + result.rows.length + ' of ' + result.total;
         } catch (e) { helperState.progress = 'List load failed: ' + errorMessage(e, 'unknown error'); }
-        if (helperIsOpen()) renderHelper();
+        // (v34) Opening coalesces shell/list/stored renders into
+        // one frame; explicit refresh renders at once as before.
+        if (helperIsOpen()) { if (opts.fromOpen) scheduleRenderHelper(); else renderHelper(); }
         // Inline paint only matters on the website list page; avoid a
         // full augment scan after every Helper-open list load.
         if (currentPage().kind === 'list') setTimeout(augmentSiteTable, 0);
@@ -3222,6 +3236,21 @@
       // reads as flicker. Keep the existing navbar node and only
       // refresh its page label below.
       var oldNavbar = panel.querySelector('.fch-navbar');
+      // (v34) Preserve scroll + focus across the full rebuild:
+      // replacing .fch-body reset scrollTop to 0 on every render,
+      // which read as "cannot scroll" during load/bulk updates.
+      var oldBody = panel.querySelector('.fch-body');
+      var savedScrollTop = oldBody ? oldBody.scrollTop : 0;
+      var activeEl = document.activeElement;
+      var focusSelector = null, focusSelStart = null, focusSelEnd = null;
+      if (activeEl && activeEl !== document.body && panel.contains(activeEl)) {
+        var attrs = ['data-f', 'data-act', 'data-sel', 'data-check', 'data-note', 'data-profile', 'data-pdf'];
+        for (var ai = 0; ai < attrs.length; ai++) {
+          var av = activeEl.getAttribute && activeEl.getAttribute(attrs[ai]);
+          if (av) { focusSelector = '[' + attrs[ai] + '="' + String(av).replace(/"/g, '') + '"]'; break; }
+        }
+        try { focusSelStart = activeEl.selectionStart; focusSelEnd = activeEl.selectionEnd; } catch (e) {}
+      }
       var page = currentPage();
       var rows = visibleRows();
       var displayRows = rows.slice(0, Math.max(10, Number(helperState.renderLimit) || 25));
@@ -3309,6 +3338,18 @@
         if (conn && conn.lastChild && conn.lastChild.nodeType === 3) conn.lastChild.textContent = pageLabel;
       }
       syncHelperNavControls();
+      var newBody = panel.querySelector('.fch-body');
+      if (newBody && savedScrollTop) newBody.scrollTop = savedScrollTop;
+      if (focusSelector) {
+        var focusEl = panel.querySelector(focusSelector);
+        if (focusEl && document.activeElement !== focusEl) {
+          try { focusEl.focus({ preventScroll: true }); } catch (e) { try { focusEl.focus(); } catch (_) {} }
+          if (focusSelStart !== null && focusEl.setSelectionRange) {
+            try { focusEl.setSelectionRange(focusSelStart, focusSelEnd); } catch (e) {}
+          }
+          if (newBody && savedScrollTop) newBody.scrollTop = savedScrollTop;
+        }
+      }
       if (helperEnterPending) {
         helperEnterPending = false;
         panel.querySelectorAll('.fch-body > .fch-card').forEach(function (cardEl, idx) {
@@ -3492,7 +3533,26 @@
         '@media(max-width:820px){.fch-site-toolbar{gap:5px;padding:7px}.fch-site-toolbar input{min-width:118px;flex:1}.fch-site-toolbar button,.fch-site-toolbar select{padding:5px 8px}.fch-inline{max-width:100%}}';
       (document.head || document.documentElement).appendChild(style);
     }
-    function inlineRowFor(tr, kind) {
+    // (v34) Inline matching index: the old inlineRowFor linearly
+    // scanned every loaded row (new RegExp per candidate) for every
+    // DOM row, and unmatched rows scanned all audit/note keys —
+    // quadratic on a 375-row list, repeated every 1.5s. Build Maps
+    // once per augment and look up the numeric tokens in the row.
+    function buildInlineIndex() {
+      var byId = new Map(), byKey = new Map(), stored = new Map(), nonNumeric = [];
+      helperState.rows.forEach(function (r) {
+        if (!r) return;
+        byKey.set(r.key, r);
+        if (r.id) {
+          if (/^\d+$/.test(String(r.id))) byId.set(r.kind + ':' + r.id, r);
+          else nonNumeric.push(r);
+        }
+      });
+      Object.keys(helperState.audits).concat(Object.keys(helperState.notes))
+        .forEach(function (key) { stored.set(key, true); });
+      return { byId: byId, byKey: byKey, stored: stored, nonNumeric: nonNumeric };
+    }
+    function inlineRowFor(tr, kind, index) {
       try {
         var cells = Array.prototype.slice.call(tr.querySelectorAll(':scope > td'));
         if (!cells.length) return null;
@@ -3504,23 +3564,29 @@
           });
           return cloneText.trim();
         });
-        function hasToken(id) {
-          if (!id) return false;
-          var re = new RegExp('(^|\\D)' + String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\D|$)');
-          return texts.some(function (t) { return re.test(t); });
-        }
-        var known = helperState.rows.find(function (r) {
-          return r && r.kind === kind && r.id && hasToken(r.id);
+        var idx = index || buildInlineIndex();
+        var tokens = [];
+        texts.forEach(function (t) {
+          var found = t.match(/\d+/g);
+          if (found) tokens.push.apply(tokens, found);
         });
-        if (known) return known;
+        for (var i = 0; i < tokens.length; i++) {
+          var known = idx.byId.get(kind + ':' + tokens[i]);
+          if (known) return known;
+        }
+        if (idx.nonNumeric.length) {
+          var joined = texts.join(' ');
+          for (var n = 0; n < idx.nonNumeric.length; n++) {
+            var r = idx.nonNumeric[n];
+            if (r.kind === kind && joined.indexOf(String(r.id)) >= 0) return r;
+          }
+        }
         // Panel never opened yet: only trust a bare numeric ID in one
         // of the first cells, or an ID we already hold audit/note
         // data for. Anything else is malformed for us — skip it.
-        var storedKeys = Object.keys(helperState.audits).concat(Object.keys(helperState.notes));
-        for (var i = 0; i < storedKeys.length; i++) {
-          var parts = storedKeys[i].split(':');
-          if (parts[0] === kind && parts[1] && hasToken(parts[1])) {
-            return normalizeRow({ id: parts[1] }, kind);
+        for (var j = 0; j < tokens.length; j++) {
+          if (idx.stored.has(kind + ':' + tokens[j])) {
+            return normalizeRow({ id: tokens[j] }, kind);
           }
         }
         for (var c = 0; c < Math.min(3, texts.length); c++) {
@@ -3529,6 +3595,7 @@
         return null;
       } catch (e) { return null; }
     }
+
     function profilePath(row) {
       if (!row) return '';
       var recordId = row.recordId || row.id;
@@ -3565,7 +3632,7 @@
       try { sessionStorage.setItem('fc_pro_last_panel_mode', 'helper'); } catch (e) {}
     }
     function navigateSite(path) {
-      var vm = findAxiosVm();
+      var vm = findAxiosVm(true);
       var router = vm && (vm.$router || (vm.$root && vm.$root.$router));
       if (router && router.push) {
         var result = router.push(path);
@@ -3583,7 +3650,7 @@
         return true;
       }
       if (row && row.kind === 'migration-drafts' && (row.recordId || row.id)) {
-        var vm = findAxiosVm();
+        var vm = findAxiosVm(true);
         if (!vm || !vm.$axios) throw new Error('Site session not found');
         var res = await vm.$axios.post(apiUrl(vm, 'family-card/halnagad/drafts/'
           + encodeURIComponent(row.recordId || row.id) + '/resume'));
@@ -3604,7 +3671,7 @@
         renderHelper();
         return false;
       }
-      var vm = findAxiosVm();
+      var vm = findAxiosVm(true);
       if (!vm || !vm.$axios) throw new Error('Site session not found');
       // Open the tab inside the click, before the blob download:
       // waiting for the whole PDF first felt slow and could lose
@@ -3853,8 +3920,9 @@
     }
     function siteRowsFromDom(table, kind) {
       var out = [];
+      var index = buildInlineIndex();
       Array.prototype.forEach.call(table.querySelectorAll('tbody tr'), function (tr) {
-        var row = inlineRowFor(tr, kind);
+        var row = inlineRowFor(tr, kind, index);
         if (row) out.push(row);
       });
       return out;
@@ -3972,11 +4040,18 @@
           augmentSiteTable();
           renderHelper();
         });
+        var siteSearchTimer = 0;
         toolbar.addEventListener('input', function (e) {
           if (e.target && e.target.hasAttribute('data-site-query')) {
             helperState.siteQuery = e.target.value;
-            if (helperState.siteSearchMode === 'member') ensureSiteMetadata(kind, true);
-            augmentSiteTable();
+            // (v34) Debounce: a full augment per keystroke froze
+            // typing on large lists.
+            if (siteSearchTimer) clearTimeout(siteSearchTimer);
+            siteSearchTimer = setTimeout(function () {
+              siteSearchTimer = 0;
+              if (helperState.siteSearchMode === 'member') ensureSiteMetadata(kind, true);
+              augmentSiteTable();
+            }, 180);
           }
         });
         toolbar.addEventListener('change', function (e) {
@@ -4039,6 +4114,10 @@
     // (the old code ran three document-wide querySelectorAll scans
     // on every augment/interval tick, including on form pages).
     var inlineArtifactsPresent = false;
+    // (v34) Augment dirty flag: interval ticks skip the whole scan
+    // when nothing mutated since the last paint; the observer and
+    // explicit actions mark dirty / force.
+    var inlineAugmentDirty = true, lastAugmentPageKey = '';
     var INLINE_ARTIFACT_SELECTOR = '[data-fch2-inline],[data-fch2-cell],[data-fch2-head],'
       + '[data-fch2-badge],[data-fch2-toolbar],tr.fch2-row-ok,tr.fch2-row-warn,'
       + 'tr.fch2-row-bad,tr.fch2-row-unchecked,tr.fch2-row-permanent';
@@ -4053,10 +4132,15 @@
       document.querySelectorAll('tr.fch2-row-ok,tr.fch2-row-warn,tr.fch2-row-bad,tr.fch2-row-unchecked,tr.fch2-row-permanent')
         .forEach(function (tr) { tr.classList.remove('fch2-row-ok','fch2-row-warn','fch2-row-bad','fch2-row-unchecked','fch2-row-permanent'); if (tr.hasAttribute('data-fch2-hidden')) { tr.style.display=''; tr.removeAttribute('data-fch2-hidden'); } });
       inlineArtifactsPresent = false;
+      inlineAugmentDirty = true;
+      lastAugmentPageKey = '';
     }
-    function augmentSiteTable() {
+    function augmentSiteTable(force) {
       try {
         var page = currentPage();
+        var pageKey = page.kind + ':' + (page.listKind || '');
+        if (force === false && !inlineAugmentDirty && pageKey === lastAugmentPageKey
+          && inlineArtifactsPresent) return;
         // Inline rows belong to list pages only. On form/other pages
         // do not scan at all unless a previous list paint left
         // artifacts behind (SPA navigation), which are removed once.
@@ -4070,6 +4154,7 @@
         }
         ensureInlineStyle();
         var mobile = inlineIsMobile();
+        var inlineIndex = buildInlineIndex();
         var toolbarPlaced = false;
         var artifactsPainted = 0;
         document.querySelectorAll('table').forEach(function (table) {
@@ -4082,7 +4167,7 @@
               try {
                 if (tr.closest && tr.closest('#fc-helper-root')) return;
                 tr.querySelectorAll('[data-fch2-badge]').forEach(function (el) { el.remove(); });
-                var row = inlineRowFor(tr, page.listKind);
+                var row = inlineRowFor(tr, page.listKind, inlineIndex);
                 var boxes = Array.prototype.slice.call(tr.querySelectorAll('[data-fch2-inline]'));
                 if (!row) {
                   boxes.forEach(function (b) { b.remove(); });
@@ -4104,7 +4189,7 @@
                   : auditForRow.score >= 60 ? 'fch2-row-warn' : 'fch2-row-bad');
                 artifactsPainted++;
                 if (noteForRow.mark === 'permanent') tr.classList.add('fch2-row-permanent');
-                var fullRow = helperState.rows.find(function (r) { return r.key === row.key; });
+                var fullRow = inlineIndex.byKey.get(row.key) || null;
                 var filterRow = fullRow || row;
                 var filtersActive = helperState.siteCheck !== 'all' || helperState.sitePermanent !== 'all'
                   || helperState.siteReason !== 'all' || helperState.siteDate !== 'all' || !!helperState.siteQuery;
@@ -4146,7 +4231,15 @@
                   }
                   if (box.parentNode !== cell) cell.appendChild(box);
                 }
-                buildInlineContent(box, row);
+                var boxSig = [row.key, row.status || '',
+                  auditForRow ? auditForRow.score : '',
+                  noteForRow.mark || '', (noteForRow.tags || []).join(','),
+                  noteForRow.note || '', noteForRow.locked ? '1' : '',
+                  helperState.running ? '1' : '', mobile ? 'm' : 'd'].join('|');
+                if (box.getAttribute('data-fch2-sig') !== boxSig) {
+                  buildInlineContent(box, row);
+                  box.setAttribute('data-fch2-sig', boxSig);
+                }
                 placed++;
               } catch (e) { /* one malformed row never breaks the list */ }
             });
@@ -4169,6 +4262,8 @@
           } catch (e) {}
         });
         if (artifactsPainted || toolbarPlaced) inlineArtifactsPresent = true;
+        inlineAugmentDirty = false;
+        lastAugmentPageKey = pageKey;
       } catch (e) {}
     }
     var inlineObserver = null, inlineDebounce = 0;
@@ -4180,6 +4275,7 @@
     }
     function scheduleAugment() {
       if (!isListPage()) return;
+      inlineAugmentDirty = true;
       if (inlineDebounce) clearTimeout(inlineDebounce);
       inlineDebounce = setTimeout(function () { inlineDebounce = 0; augmentSiteTable(); }, 250);
     }
@@ -4327,15 +4423,17 @@
       // Augment only on list pages; on form/other pages the tick
       // must not scan the form DOM. A leftover inline paint from a
       // list page is cleaned up once, then ticks stay scan-free.
-      if (page && page.kind === 'list') augmentSiteTable();
+      // (v34) No augment on the tick: the observer, resize, route
+      // change and explicit actions repaint; a clean tick is free.
+      if (page && page.kind === 'list') augmentSiteTable(false);
       else if (inlineArtifactsPresent) removeInline();
     }, 1500);
-    onWindow('popstate', function () { sendPageInfo(true); });
-    onWindow('hashchange', function () { sendPageInfo(true); });
+    onWindow('popstate', function () { sendPageInfo(true); scheduleAugment(); });
+    onWindow('hashchange', function () { sendPageInfo(true); scheduleAugment(); });
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v33') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v34') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }

@@ -31,7 +31,10 @@
   // re-uploaded, non-data photo-byte fetches time out/abort; Q22
   // agriculture 402, no-labour default 404, labour-like ambiguous
   // professions preserve hand/pulled or stay blank for manual pick.
-  const FC_INJECT_VERSION = 'v97';
+  // v98: freeze loop-breakers — halnagad photo re-apply attempt
+  // budget/backoff, capped member-row creation, cached auto-Next
+  // VM polling, upload timeout, reduced watcher DOM scans.
+  const FC_INJECT_VERSION = 'v98';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -561,6 +564,36 @@
     const result = { vmHead, vmMembers, allVms };
     vueNodesCache = { at: Date.now(), result };
     return result;
+  }
+
+  // (v98) One placeholder test for every photo path. Empty counts
+  // as placeholder; a data: URL is a real photo; a generic asset
+  // name is not. (The halnagad signature placeholder is the site
+  // template fallback for a null signUrl, so the model value is
+  // empty — no unverified asset names are guessed here.)
+  function isPlaceholderPhotoValue(v) {
+    const str = String(v || '').trim();
+    if (!str) return true;
+    if (str.startsWith('data:')) return false;
+    return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
+  }
+  // (v98) Photo fingerprint, memoized per payload image object:
+  // watcher/auto-Next re-runs pass the same image objects, and
+  // re-hashing every dataUrl on every tick was pure main-thread tax.
+  const photoFingerprintCache = new WeakMap();
+  function photoFingerprint(im) {
+    const str = String((im && im.dataUrl) || '');
+    if (im && (typeof im === 'object' || typeof im === 'function')) {
+      const hit = photoFingerprintCache.get(im);
+      if (hit && hit.dataUrl === str) return hit.fp;
+    }
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    const fp = str.length + ':' + (h >>> 0).toString(36);
+    if (im && (typeof im === 'object' || typeof im === 'function')) {
+      photoFingerprintCache.set(im, { dataUrl: str, fp });
+    }
+    return fp;
   }
 
   function determineIsNID(docType, cleanId, dob) {
@@ -1397,6 +1430,7 @@
   function watchSingleBranch(desiredBranchId) {
     let t0 = Date.now();
     let lastTick = t0;
+    let nextDomScanAt = 0;
     const timer = registerWatchTimer(setInterval(() => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
@@ -1412,7 +1446,17 @@
         const { vmHead, } = getVueNodes(900);
         const headTarget = getHeadTargetObj(vmHead);
         if (!headTarget) return;
-        syncSingleBranch(vmHead, headTarget, desiredBranchId);
+        // (v98) Model before DOM: while branch_name holds a value,
+        // the display check needs the DOM scan only every 5s; an
+        // empty/mismatched model scans on the next tick at once.
+        const modelVal = headTarget.branch_name;
+        const modelFilled = modelVal !== undefined && modelVal !== null && String(modelVal).trim() !== '';
+        const desiredMismatch = desiredBranchId !== undefined && desiredBranchId !== null
+          && String(desiredBranchId).trim() !== '' && String(modelVal ?? '') !== String(desiredBranchId);
+        if (modelFilled && !desiredMismatch && nowTick < nextDomScanAt) return;
+        const changed = syncSingleBranch(vmHead, headTarget, desiredBranchId);
+        const after = headTarget.branch_name;
+        nextDomScanAt = nowTick + ((after !== undefined && after !== null && String(after).trim() !== '' && !changed) ? 5000 : 1000);
       } catch (_) {}
     }, 1000));
   }
@@ -2524,7 +2568,7 @@
   // live Vue row objects (same order as targetMemberList). `headMember` is
   // the payload head (for age/gender/relation-aware head defaults).
   // Returns an array of human-readable "not filled" notes for the result message.
-  async function syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, onlyEmpty, force) {
+  async function syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, onlyEmpty, force, preCollectedControls) {
     const unfilled = [];
     const forceSets = force || { headKeys: new Set(), rowKeys: new Set() };
     // The head row is the member whose relation is Head/Self (row 0
@@ -2537,7 +2581,7 @@
     // verification that reveals a programme still lands.
     const benefits = resolveMemberBenefits(vmMembers, targetMemberList, defs);
 
-    const controls = collectOptionControls();
+    const controls = preCollectedControls || collectOptionControls();
     await waitForOptionItems(controls);
 
     // Index rendered controls by (scope, key) in DOM order.
@@ -4153,8 +4197,10 @@
         const controls = collectOptionControls();
         if (controls.some(c => c.vInst && Array.isArray(c.vInst.items) && c.vInst.items.length)) seenData = true;
         const sigBefore = optionWatcherSignature(rows, ht, controls);
-        await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember, defs, true, force);
-        const sigAfter = optionWatcherSignature(rows, ht, collectOptionControls());
+        // (v98) Reuse the one collect for sync + after-signature:
+        // item lists update in place on the same control VMs.
+        await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember, defs, true, force, controls);
+        const sigAfter = optionWatcherSignature(rows, ht, controls);
         if (sigAfter === sigBefore) {
           if (seenData && ++stableTicks >= 2) { clearInterval(timer); return; }
         } else {
@@ -4276,9 +4322,23 @@
     // non-zero row) is the user's, never reverted.
     return vm.cashUsageRows.every((r) => !Number(r && r.amount));
   }
-  function halnagadPhotosWiped(vm, payload) {
+  // (v98) Halnagad photo loop-breaker. The watcher used to run the
+  // full re-apply every second for 10 minutes whenever a wiped
+  // signal never cleared — e.g. signature placeholder preview with
+  // a stored path present: wiped said yes, the photo run skipped
+  // (stored path = occupied), placeholder never changed, repeat.
+  // Now: stored-path occupancy agrees with mediaSlotHasPhoto, and
+  // each slot/photo gets an attempt budget with backoff; after the
+  // budget the slot stops triggering re-apply and the reason is
+  // recorded. A slot that lands resets its budget, so a later
+  // genuine wipe restores again.
+  const halnagadPhotoReapplyState = { attempts: new Map(), stopped: new Map(), maxAttempts: 5 };
+  function halnagadPhotoKey(im) {
+    return (im && im.slot) + '|' + (im && im.replace ? '1' : '0') + '|' + photoFingerprint(im);
+  }
+  function halnagadPhotoWipedSlots(vm, payload) {
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
-    if (!images.length || !vm) return false;
+    if (!images.length || !vm) return [];
     const keys = {
       image: ['imageDataUrl', 'imageUrl'],
       signature: ['signatureDataUrl', 'signUrl'],
@@ -4286,39 +4346,80 @@
       nominee_image: ['nomineeImageDataUrl', 'nomineeImageUrl'],
       nominee_signature: ['nomineeSignatureDataUrl', 'nomineeSignUrl']
     };
-    // (v97) Placeholder/empty preview counts as wiped when the
-    // panel has the photo: after halnagad save/load the Image &
-    // Signature tab can show placeholder images with empty upload
-    // fields — the preview field then holds a generic placeholder
-    // asset (or nothing), not the panel photo. A real preview URL
-    // or a picked File still counts as occupied (below).
-    const isPlaceholder = (v) => {
-      const str = String(v || '').trim();
-      if (!str) return true;
-      if (str.startsWith('data:')) return false;
-      return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
-    };
     const fileKeys = {
       image: 'imageFile', signature: 'signatureFile', house_image: 'houseFile',
       nominee_image: 'nomineeImageFile', nominee_signature: 'nomineeSignatureFile'
     };
-    return images.some((im) => {
+    const out = [];
+    for (const im of images) {
       const k = im && keys[im.slot];
-      if (!k || !im.dataUrl) return false;
-      if (isPlaceholder(vm[k[0]]) && isPlaceholder(vm[k[1]]) && !vm[fileKeys[im.slot]]) return true;
-      // (v78) A deliberate replace capture was set as a data: URL; if
-      // the site reload brings the old beneficiary https preview back
-      // over it, that is a wipe too — the slot is occupied, so the
-      // empty-only check above never saw it and a second Auto-Fill
-      // click was needed. A different data: photo picked directly on
-      // the website is the user's newer choice, never reverted. A
-      // pulled photo without replace never overwrites an occupied slot.
+      if (!k || !im.dataUrl) continue;
+      const placeholder = isPlaceholderPhotoValue(vm[k[0]]) && isPlaceholderPhotoValue(vm[k[1]])
+        && !vm[fileKeys[im.slot]];
+      // Stored path = occupied (same rule as mediaSlotHasPhoto):
+      // a placeholder preview over a stored path is not a wipe a
+      // no-replace restore can fix, and must not loop the watcher.
+      let stored = null;
+      try { stored = storedMediaPath(vm, im.slot); } catch (_) {}
+      if (placeholder && !stored) { out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) }); continue; }
+      // (v78) Deliberate replace capture: site reload bringing the
+      // old beneficiary https preview back over it is a wipe. A
+      // different data: photo picked on the website is the user's
+      // newer choice, never reverted.
       if (im.replace && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
         && vm[k[0]] !== im.dataUrl && vm[k[1]] !== im.dataUrl
         && !String(vm[k[0]] || '').startsWith('data:')
-        && !String(vm[k[1]] || '').startsWith('data:')) return true;
-      return false;
-    });
+        && !String(vm[k[1]] || '').startsWith('data:')) {
+        out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) });
+      }
+    }
+    return out;
+  }
+  function halnagadPhotoBudgetEligible(entry, now) {
+    const st = halnagadPhotoReapplyState;
+    if (st.stopped.has(entry.key)) return false;
+    const rec = st.attempts.get(entry.key);
+    if (!rec) return true;
+    if (rec.count >= st.maxAttempts) return false;
+    return now >= (rec.nextAt || 0);
+  }
+  function halnagadPhotosWiped(vm, payload) {
+    const now = Date.now();
+    return halnagadPhotoWipedSlots(vm, payload)
+      .some((entry) => halnagadPhotoBudgetEligible(entry, now));
+  }
+  // Record one re-apply attempt per wiped slot before uploading;
+  // afterwards, slots still wiped keep counting toward the budget
+  // (backoff 2s/4s/8s/16s), landed slots reset.
+  function halnagadPhotoAttemptBegin(entries) {
+    const st = halnagadPhotoReapplyState;
+    const now = Date.now();
+    for (const entry of entries) {
+      const rec = st.attempts.get(entry.key) || { count: 0, nextAt: 0 };
+      rec.count++;
+      rec.nextAt = now + Math.min(16000, 1000 * Math.pow(2, rec.count));
+      st.attempts.set(entry.key, rec);
+    }
+  }
+  function halnagadPhotoAttemptEnd(vm, payload, entries) {
+    const st = halnagadPhotoReapplyState;
+    const still = new Set(halnagadPhotoWipedSlots(vm, payload).map((e) => e.key));
+    const stopped = [];
+    for (const entry of entries) {
+      if (!still.has(entry.key)) {
+        st.attempts.delete(entry.key);
+        st.stopped.delete(entry.key);
+        continue;
+      }
+      const rec = st.attempts.get(entry.key);
+      if (rec && rec.count >= st.maxAttempts && !st.stopped.has(entry.key)) {
+        const reason = entry.slot + ' photo could not be restored after '
+          + st.maxAttempts + ' attempts — stopped retrying';
+        st.stopped.set(entry.key, reason);
+        stopped.push({ slot: entry.slot, reason });
+      }
+    }
+    return stopped;
   }
 
   // (v67) Halnagad address upper section (যোগাযোগ/ঠিকানা): ward +
@@ -4626,10 +4727,17 @@
     if (halnagadCashWiped(vm, payload)) {
       try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
     }
-    if (halnagadPhotosWiped(vm, payload)) {
+    const wipedPhotoEntries = halnagadPhotoWipedSlots(vm, payload)
+      .filter((entry) => halnagadPhotoBudgetEligible(entry, Date.now()));
+    if (wipedPhotoEntries.length) {
+      halnagadPhotoAttemptBegin(wipedPhotoEntries);
       try {
         const r = await uploadPulledPhotos(payload, vm, allVms && allVms.length ? allVms : [vm]);
         done.photos = !!(r && (r.uploaded > 0 || r.linked > 0));
+      } catch (_) {}
+      try {
+        const stopped = halnagadPhotoAttemptEnd(vm, payload, wipedPhotoEntries);
+        if (stopped.length) done.photoStopped = stopped;
       } catch (_) {}
     }
     return done;
@@ -4700,6 +4808,10 @@
     let inFlight = false;
     let t0 = Date.now();
     let lastTick = t0;
+    // (v98) No-progress backoff: a wiped signal that re-apply
+    // cannot clear must not run the full fill every second.
+    let noProgressCycles = 0;
+    let nextCheckAt = 0;
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
@@ -4708,15 +4820,28 @@
       // (v83) The auto-Next sequence owns re-apply while it runs.
       if (typeof halnagadAutoNextRunning !== 'undefined' && halnagadAutoNextRunning) return;
       if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+      if (nowTick < nextCheckAt) return;
       try {
         const fresh = getVueNodes(900);
         const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
           || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
           || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
         if (!vm || vm.loading) return;
-        if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) return;
+        if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) {
+          noProgressCycles = 0;
+          return;
+        }
         inFlight = true;
-        await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
+        const done = await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
+        const progressed = !!(done && (done.members || done.cash || done.photos
+          || done.head || done.address || done.pmt));
+        if (progressed) {
+          noProgressCycles = 0;
+          nextCheckAt = 0;
+        } else {
+          noProgressCycles++;
+          nextCheckAt = Date.now() + Math.min(10000, 1000 * Math.pow(2, noProgressCycles));
+        }
       } catch (_) {
       } finally {
         inFlight = false;
@@ -4833,8 +4958,17 @@
       st.observer = new MutationObserver((mutations) => {
         for (const m of mutations) {
           if (!m.addedNodes || !m.addedNodes.length) continue;
+          // (v98) Panel/Helper DOM churn is never a website toast:
+          // skip before any querySelectorAll over added nodes.
+          try {
+            if (m.target && m.target.nodeType === 1 && m.target.closest
+              && m.target.closest('#fc-floating-root,#fc-helper-root')) continue;
+          } catch (_) {}
           for (const node of m.addedNodes) {
             if (!node || node.nodeType !== 1) continue;
+            try {
+              if (node.closest && node.closest('#fc-floating-root,#fc-helper-root')) continue;
+            } catch (_) {}
             try {
               if (node.matches && node.matches(selector)) scheduleWebsiteToastAutoClose(node);
               else if (node.querySelectorAll) {
@@ -4886,17 +5020,31 @@
   }
   async function halnagadAutoNext(payload, targetMemberList, defs, force, opts) {
     const o = opts || {};
-    const pollMs = o.pollMs || 200;
+    const pollMs = o.pollMs || 450;
     const timeoutMs = o.timeoutMs || 60000;
     const validationGraceMs = o.validationGraceMs === undefined ? 5000 : o.validationGraceMs;
     const buttonWaitMs = o.buttonWaitMs === undefined ? 5000 : o.buttonWaitMs;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // (v98) Cached VM lookup: polling used to pay a full
+    // querySelectorAll('*') scan every 200ms. The VM object itself
+    // carries live busy/tab state, so reuse it and rescan at most
+    // every 400ms (shared getVueNodes cache) or when it disconnects.
+    let vmCache = null;
+    let vmCacheAt = 0;
     const findVm = () => {
-      const fresh = getVueNodes();
+      const now = Date.now();
+      if (vmCache && vmCache.vm && now - vmCacheAt < 400
+        && isHalnagadUpdateVm(vmCache.vm)
+        && (!vmCache.vm.$el || vmCache.vm.$el.isConnected !== false)) {
+        return vmCache;
+      }
+      const fresh = getVueNodes(900);
       const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
         || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
         || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
-      return { vm, allVms: fresh.allVms || (vm ? [vm] : []) };
+      vmCache = { vm, allVms: fresh.allVms || (vm ? [vm] : []) };
+      vmCacheAt = now;
+      return vmCache;
     };
     // (v88) Halnagad intent = update path (trailing slash / hash
     // route ok) OR a detected update VM. Neither = normal form:
@@ -5369,6 +5517,41 @@
     return true;
   }
 
+  // (v98) Capped member-row creation. The old while loop called
+  // addFamilyMember() until the row count reached the target with
+  // no cap or progress check: a gated/no-op site method spun the
+  // main thread forever (touch + refresh frozen). Now each attempt
+  // must make progress; a no-op method falls back to pushing the
+  // empty-row shape once per missing row, and a frozen array
+  // breaks out with a reason instead of spinning.
+  function ensureMemberRows(vmMembers, targetLength) {
+    const rows = vmMembers && Array.isArray(vmMembers.familyMembers)
+      ? vmMembers.familyMembers : null;
+    if (!rows) return { ok: false, added: 0, attempts: 0, reason: 'member rows not available' };
+    const target = Math.max(0, Number(targetLength) || 0);
+    const startLength = rows.length;
+    let attempts = 0;
+    const maxAttempts = Math.max(0, target - startLength) * 2 + 5;
+    while (rows.length < target && attempts < maxAttempts) {
+      attempts++;
+      const before = rows.length;
+      if (typeof vmMembers.addFamilyMember === 'function') {
+        try { vmMembers.addFamilyMember(); } catch (_) {}
+      }
+      if (rows.length === before) {
+        try { rows.push(halnagadEmptyMemberRow(vmMembers)); } catch (_) {}
+      }
+      if (rows.length === before) break;
+    }
+    const ok = rows.length >= target;
+    return {
+      ok,
+      added: rows.length - startLength,
+      attempts,
+      reason: ok ? '' : 'could not add member rows (' + rows.length + '/' + target + ')'
+    };
+  }
+
   let autofillInFlight = false;
 
   window.addEventListener('FC_PRO_AUTOFILL', async (event) => {
@@ -5444,6 +5627,7 @@
 
       const headTarget = getHeadTargetObj(vmHead);
       const familyReligionId = detectFamilyReligionId(payload);
+      let memberRowNote = '';
 
       if (payload.full_form_dump) {
         const dump = payload.full_form_dump;
@@ -5472,10 +5656,8 @@
           });
         }
         if (Array.isArray(dump.family_members_raw) && vmMembers && Array.isArray(vmMembers.familyMembers)) {
-          while (vmMembers.familyMembers.length < dump.family_members_raw.length) {
-            if (typeof vmMembers.addFamilyMember === 'function') vmMembers.addFamilyMember();
-            else vmMembers.familyMembers.push(halnagadEmptyMemberRow(vmMembers));
-          }
+          const dumpRows = ensureMemberRows(vmMembers, dump.family_members_raw.length);
+          if (!dumpRows.ok) memberRowNote = ' Member rows: ' + dumpRows.reason + '.';
           await new Promise((r) => setTimeout(r, 150));
           dump.family_members_raw.forEach((rawRow, idx) => {
             const targetRow = vmMembers.familyMembers[idx];
@@ -5786,10 +5968,8 @@
           targetMemberList.push(...payload.family_members);
         }
 
-        while (vmMembers.familyMembers.length < targetMemberList.length) {
-          if (typeof vmMembers.addFamilyMember === 'function') vmMembers.addFamilyMember();
-          else vmMembers.familyMembers.push(halnagadEmptyMemberRow(vmMembers));
-        }
+        const ensuredRows = ensureMemberRows(vmMembers, targetMemberList.length);
+        if (!ensuredRows.ok) memberRowNote = ' Member rows: ' + ensuredRows.reason + '.';
 
         await new Promise((r) => setTimeout(r, 200));
 
@@ -6263,7 +6443,7 @@
           photos: photoResults,
           message: alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${halnagadNote}${photoNote}${autoNextNote}`
-            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${autoNextNote}`
+            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${autoNextNote}`
         }
       }));
     } catch (err) {
@@ -6768,23 +6948,17 @@
       // preview/data URL with no stored-path key — empty-only guard
       // must see it, or Auto-Fill overwrites the site's photo.
       const hk = HALNAGAD_PHOTO_KEYS[field];
-      // (v97) A generic placeholder preview (halnagad save/load
+      // (v97/v98) A generic placeholder preview (halnagad save/load
       // wipe) is not a photo on the form — restore must not skip.
-      const isPlaceholder = (v) => {
-        const str = String(v || '').trim();
-        if (!str) return true;
-        if (str.startsWith('data:')) return false;
-        return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
-      };
       if (hk && isHalnagadMediaVm(mediaVm)
-        && (!isPlaceholder(mediaVm[hk.dataUrl]) || !isPlaceholder(mediaVm[hk.preview]))) return true;
+        && (!isPlaceholderPhotoValue(mediaVm[hk.dataUrl]) || !isPlaceholderPhotoValue(mediaVm[hk.preview]))) return true;
       // Normal form: a preview with no stored path (draft preview
       // loaded, stored key cleared) is still a photo on the form —
       // a pulled no-replace entry must not overwrite it.
       const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
       if (spec && !isHalnagadMediaVm(mediaVm)) {
         for (const k of spec.preview) {
-          if (!isPlaceholder(mediaVm[k]) || (d && !isPlaceholder(d[k]))) return true;
+          if (!isPlaceholderPhotoValue(mediaVm[k]) || (d && !isPlaceholderPhotoValue(d[k]))) return true;
         }
       }
     } catch (_) {}
@@ -7050,7 +7224,7 @@
   // of the photo that already landed in each slot (identical
   // re-runs skip instead of re-uploading, esp. replace captures);
   // vmIds = stable ids for queue keys. fetchTimeoutMs 0 = 8s.
-  let photoUploadQueue = Promise.resolve(), photoWatchState = { pending: new Map(), coalesced: new Map(), landed: new WeakMap(), vmIds: new WeakMap(), nextVmId: 1, timer: null, lastTick: 0, tickBusy: false, fetchTimeoutMs: 0 };
+  let photoUploadQueue = Promise.resolve(), photoWatchState = { pending: new Map(), coalesced: new Map(), landed: new WeakMap(), vmIds: new WeakMap(), nextVmId: 1, timer: null, lastTick: 0, tickBusy: false, fetchTimeoutMs: 0, uploadTimeoutMs: 0 };
   // (v78) Background guard for the one-click photo: the site's draft
   // load can land AFTER the 1.5s in-run recheck and re-apply the old
   // stored path/preview over the just-uploaded photo — the form then
@@ -7140,7 +7314,10 @@
             if (!curPath || curPath === rec.oldPath) reverted = true; else thirdPhoto = true;
           } else if (rec.newPreview) {
             if (curPreview === rec.newPreview || curDataUrl === rec.newPreview) continue;
-            if (!curPreview && !curDataUrl) reverted = true;
+            // (v98) Null/placeholder preview+dataUrl is a revert,
+            // never a third photo; equality above already handled
+            // the landed case (null newPreview takes the path branch).
+            if (isPlaceholderPhotoValue(curPreview) && isPlaceholderPhotoValue(curDataUrl)) reverted = true;
             else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
             else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
               && rec.im && rec.im.replace) reverted = true;
@@ -7194,21 +7371,12 @@
     // repeated the upload/recheck work. A different photo, slot
     // set or VM set is a different key and queues normally.
     const st = photoWatchState;
-    const fpOf = (v) => {
-      const s = String(v || '');
-      let h = 2166136261;
-      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
-      return s.length + ':' + (h >>> 0).toString(36);
-    };
-    const vmId = (v) => {
-      if (!v || (typeof v !== 'object' && typeof v !== 'function')) return '0';
-      let id = st.vmIds.get(v);
-      if (!id) { id = st.nextVmId++; st.vmIds.set(v, id); }
-      return String(id);
-    };
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
-    const key = vmId(vmHead) + '|' + (allVms || []).map(vmId).sort().join(',')
-      + '|' + images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0') + ':' + fpOf(im && im.dataUrl)).join('|');
+    // (v98) Key is the photo set only: fresh VM identities from
+    // each watcher scan defeated coalescing, and fingerprints are
+    // memoized per image object instead of re-hashing dataUrls.
+    const key = images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0')
+      + ':' + photoFingerprint(im)).join('|');
     const existing = st.coalesced.get(key);
     if (existing) return existing;
     const run = async () => {
@@ -7253,12 +7421,7 @@
     // (v97) Photo identity for landed/watcher dedupe: slot + byte
     // fingerprint (replace flag excluded — the same photo already
     // landed is the same photo however it arrived).
-    const photoKeyOf = (im, field) => {
-      const str = String((im && im.dataUrl) || '');
-      let h = 2166136261;
-      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
-      return field + '|' + str.length + ':' + (h >>> 0).toString(36);
-    };
+    const photoKeyOf = (im, field) => field + '|' + photoFingerprint(im);
     const rememberLanded = (vm, field, key, newPath, newPreview) => {
       try {
         let bySlot = photoWatchState.landed.get(vm);
@@ -7330,7 +7493,17 @@
             mediaSetKey(mediaVm, hk.preview, dataUrl);
             return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || null) : null };
           }
-          const res = await mediaVm.uploadMediaField(field, file);
+          // (v98) A hung site upload must not block the serialized
+          // photo queue forever.
+          const uploadTimeoutMs = Number(photoWatchState.uploadTimeoutMs) > 0
+            ? Number(photoWatchState.uploadTimeoutMs) : 30000;
+          const res = await Promise.race([
+            mediaVm.uploadMediaField(field, file),
+            new Promise((_, reject) => {
+              const t = setTimeout(() => reject(new Error('Photo upload timed out')), uploadTimeoutMs);
+              try { if (t && typeof t.unref === 'function') t.unref(); } catch (_) {}
+            })
+          ]);
           if (res && res.success) {
             const spec = MEDIA_SLOT_KEYS[field];
             // (v79) Verify/land stored path + preview + missing flag
