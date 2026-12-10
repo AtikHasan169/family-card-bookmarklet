@@ -47,7 +47,7 @@
   // select/radio already shows the wanted value, and halnagad
   // needs/apply alignment (account/MFS/bank written empty-only;
   // unfixable signals dropped). Watchers are kept, not removed.
-  const FC_INJECT_VERSION = 'v105';
+  const FC_INJECT_VERSION = 'v106';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -718,11 +718,11 @@
     const waiters = watcherHeavyGate.waiters || (watcherHeavyGate.waiters = {});
     for (const k of Object.keys(waiters)) if (now - waiters[k] > 3000) delete waiters[k];
     const deny = () => { if (!waiters[name]) waiters[name] = now; return false; };
-    if (watcherHeavyGate.owner && watcherHeavyGate.owner !== name) return deny();
+    if (watcherHeavyGate.owner) return deny(); // (v106) same-category stale closures cannot run concurrently
     if (!watcherHeavyGate.owner && watcherHeavyGate.lastReleasedAt
         && now - watcherHeavyGate.lastReleasedAt < 350) return deny();
     while (typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length && now - watcherAttemptLedger[0] > 60000) watcherAttemptLedger.shift();
-    if (!watcherHeavyGate.owner && typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length >= 24) return deny();
+    if (typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length >= 24) return deny();
     if (!watcherHeavyGate.owner) {
       const oldest = Object.keys(waiters).sort((a, b) => waiters[a] - waiters[b])[0];
       if (oldest && oldest !== name) return deny();
@@ -802,9 +802,11 @@
     st.epoch++;
     stopSettleWatch();
     const wakes = [...st.wakeCallbacks];
-    if (wakes.length) {
-      setTimeout(() => { wakes.forEach((fn) => { try { fn(); } catch (_) {} }); }, 0);
-    }
+    // (v106) Stagger wakes one per macrotask: a Submit validation
+    // error return must not fire every watcher tick in one task.
+    wakes.forEach((fn, i) => {
+      setTimeout(() => { try { fn(); } catch (_) {} }, i * 50);
+    });
     return true;
   }
   function startSettleWatch() {
@@ -1839,6 +1841,10 @@
   function clearActiveWatchTimers() {
     for (const t of activeWatchTimers) { try { clearInterval(t); } catch (_) {} }
     activeWatchTimers.clear();
+    // (v106) Generation-scope settle wakes: stale watcher closures
+    // from earlier Auto-Fills must not all tick on one Submit
+    // settle. New watchers re-register after this clear.
+    try { siteSavingGateState.wakeCallbacks.clear(); } catch (_) {}
   }
 
   function watchSingleBranch(desiredBranchId) {
@@ -2694,7 +2700,19 @@
             name.set(key, String(v).trim());
             count++;
           }
+          continue;
         }
+        // (v106) Any other panel change counts and forces its PMT
+        // question / model key, so refill applies it.
+        const PMT_KEY_QID = { pmt_kitchen:36, pmt_dining:33, pmt_land:25, pmt_ownership:571,
+          pmt_water:40, pmt_latrine:41, pmt_electricity:567, pmt_fuel:548,
+          pmt_occupation:22, pmt_remittance:29, no_of_room:500, pmt_lpg:579,
+          pmt_diesel:595, pmt_floor:536, pmt_wall:30, pmt_roof:393, pmt_assets:47,
+          mfs_provider_id:138, program_abroad_male:139, program_abroad_female:140,
+          program_abroad_hijra:141 };
+        if (PMT_KEY_QID[key]) pmtQids.add(PMT_KEY_QID[key]);
+        headKeys.add(key); rowKeys.add(key);
+        count++;
       }
     }
     return { headKeys, rowKeys, pmtQids, name, text, count };
@@ -2771,8 +2789,10 @@
         const m = targetMemberList[idx];
         if (!m) continue;
         const canonKey = canonicalCorrectionIdKey(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '', m.dob, m.doc_type);
-        if (!canonKey) continue;
-        const idKey = canonToOriginal.get(canonKey) || canonKey;
+        const idxKey = 'idx:' + (idx - (targetMemberList[0] && (targetMemberList[0].is_self === true || Number(targetMemberList[0].relationship_id) === 260 || targetMemberList[0].relation === 'Head/Self') ? 1 : 0));
+        if (!canonKey && !correctionsMembers[idxKey]) continue;
+        const idKey = (canonKey && (canonToOriginal.get(canonKey) || canonKey))
+          || (correctionsMembers[idxKey] ? idxKey : canonKey);
         matchedIdKeys.add(idKey);
         reportKeyByIdx.set(idx, idKey);
         const corr = correctionsMembers[idKey];
@@ -2797,7 +2817,12 @@
             nm.set(key, String(v).trim());
             continue;
           }
-          if (!mapped) { staleKeys.push('member:' + idKey + ':' + rawKey); continue; }
+          if (!mapped) {
+            // (v106) Generic panel change: counts, forces the key.
+            count++;
+            keys.add(key);
+            continue;
+          }
           count++;
           mapped.forEach(k => keys.add(k));
           const val = corr[rawKey];
@@ -5142,11 +5167,14 @@
   // recorded. A slot that lands resets its budget, so a later
   // genuine wipe restores again.
   const halnagadPhotoReapplyState = { attempts: new Map(), stopped: new Map(), maxAttempts: 5 };
-  // (v105) One-time photo upload registry, keyed slot + photo
+  // (v105/v106) One-time photo upload registry, keyed slot + photo
   // fingerprint (never VM identity, which a remount defeats).
-  // Once a capture lands, the website returning it as an HTTPS
-  // preview/path after save/load is ADOPTED as the landed photo,
-  // not treated as a wipe that re-uploads the same bytes.
+  // Adoption is identity-aware: only the recorded landed path/
+  // preview, or a value demonstrably changed from the recorded
+  // old path/preview, counts. Any HTTPS preview / any stored path
+  // (the v105 rule) adopted the OLD photo and skipped the real
+  // applicant upload. Placeholder preview or a draft-missing flag
+  // always overrides a stale stored path.
   const photoLandedRegistry = new Map();
   function photoRegistryKey(slot, im) {
     return slot + '|' + photoFingerprint(im);
@@ -5154,15 +5182,77 @@
   function photoRegistryGet(slot, im) {
     return (slot && im) ? photoLandedRegistry.get(photoRegistryKey(slot, im)) : null;
   }
-  function photoRegistryMarkLandedByKey(key, newPath, newPreview) {
+  function photoDraftIdentity(vm) {
+    try {
+      const d = (vm && vm.data) || {};
+      const id = d.id || d.application_id || d.draft_id || (vm && (vm.applicationId || vm.draftId)) || '';
+      const loc = (typeof location !== 'undefined' && location)
+        ? String(location.pathname || '') + String(location.search || '') : '';
+      const raw = String(id || '') + '|' + loc;
+      if (!raw.replace(/\|/g, '')) return '';
+      let h = 2166136261;
+      for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return (h >>> 0).toString(36);
+    } catch (_) { return ''; }
+  }
+  function photoRegistryMarkLandedByKey(key, newPath, newPreview, meta) {
     if (!key) return;
+    const prev = photoLandedRegistry.get(key) || {};
+    const m = meta || {};
     photoLandedRegistry.set(key, {
-      state: 'landed', newPath: newPath || null,
-      newPreview: newPreview || null, at: Date.now()
+      state: 'landed',
+      newPath: newPath || prev.newPath || null,
+      newPreview: newPreview || prev.newPreview || null,
+      oldPath: m.oldPath !== undefined ? m.oldPath : (prev.oldPath ?? null),
+      oldPreview: m.oldPreview !== undefined ? m.oldPreview : (prev.oldPreview ?? null),
+      oldKnown: m.oldKnown !== undefined ? !!m.oldKnown : !!prev.oldKnown,
+      draftId: m.draftId !== undefined ? m.draftId : (prev.draftId || ''),
+      at: Date.now()
     });
   }
   function isHttpsPhotoValue(v) {
     return /^https?:\/\//i.test(String(v || '')) && !isPlaceholderPhotoValue(v);
+  }
+  function isExplicitPlaceholderPhotoValue(v) {
+    const str = String(v || '').trim();
+    return !!str && isPlaceholderPhotoValue(str);
+  }
+  // Shared adoption predicate. cur: {path, preview, missing, draftId}
+  function photoAdoptionOk(reg, cur) {
+    if (!reg || reg.state !== 'landed' || !cur) return false;
+    if (cur.missing === true) return false;
+    if (reg.draftId && cur.draftId && reg.draftId !== cur.draftId) return false;
+    const preview = cur.preview || null;
+    if (isExplicitPlaceholderPhotoValue(preview)) return false;
+    const path = cur.path || null;
+    if (path && reg.oldPath && path === reg.oldPath) return false;
+    if (preview && reg.oldPreview && preview === reg.oldPreview
+      && !isPlaceholderPhotoValue(preview)) return false;
+    if (path && reg.newPath && path === reg.newPath) return true;
+    if (preview && reg.newPreview && preview === reg.newPreview
+      && !isPlaceholderPhotoValue(preview)) return true;
+    // Changed from the recorded old value = stored version of the
+    // landed capture (save/load returns HTTPS preview / new path).
+    const hasOldValue = !!(reg.oldPath
+      || (reg.oldPreview && !isPlaceholderPhotoValue(reg.oldPreview)));
+    const sameDraft = !!(reg.oldKnown && reg.draftId && cur.draftId && reg.draftId === cur.draftId);
+    if (!hasOldValue && !sameDraft) return false;
+    if (path && reg.oldPath && path !== reg.oldPath
+      && !isPlaceholderPhotoValue(preview)) return true;
+    if (isHttpsPhotoValue(preview) && preview !== reg.oldPreview
+      && preview !== reg.newPreview) return true;
+    if (path && !reg.oldPath && isHttpsPhotoValue(preview)
+      && preview !== reg.oldPreview) return true;
+    return false;
+  }
+  function photoSlotMissingFlag(vm, field) {
+    try {
+      const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
+      if (spec && spec.missing && vm && vm[spec.missing] === true) return true;
+      if (field === 'image' && vm && vm.draftApplicantImageMissing === true) return true;
+      if (field === 'house_image' && vm && vm.draftHouseImageMissing === true) return true;
+    } catch (_) {}
+    return false;
   }
   function halnagadPhotoKey(im) {
     return (im && im.slot) + '|' + (im && im.replace ? '1' : '0') + '|' + photoFingerprint(im);
@@ -5201,14 +5291,19 @@
         && vm[k[0]] !== im.dataUrl && vm[k[1]] !== im.dataUrl
         && !String(vm[k[0]] || '').startsWith('data:')
         && !String(vm[k[1]] || '').startsWith('data:')) {
-        // (v105) Already landed once and the site now shows an
-        // HTTPS preview / stored path: that is the stored version
-        // of this capture — adopt it, never re-upload.
+        // (v106) Adopt only the recorded landed value or a value
+        // changed from the recorded old one. The old HTTPS preview
+        // returning after save/load is a wipe, not adoption.
         const reg = (typeof photoRegistryGet === 'function') ? photoRegistryGet(im.slot, im) : null;
-        const httpsPreview = (typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(vm[k[0]])) ? vm[k[0]]
-          : ((typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(vm[k[1]])) ? vm[k[1]] : null);
-        if (reg && reg.state === 'landed' && (httpsPreview || stored)) {
-          if (httpsPreview) reg.newPreview = httpsPreview;
+        const curPreview = isHttpsPhotoValue(vm[k[0]]) ? vm[k[0]]
+          : (isHttpsPhotoValue(vm[k[1]]) ? vm[k[1]]
+            : (vm[k[1]] || vm[k[0]] || null));
+        if (photoAdoptionOk(reg, {
+          path: stored, preview: curPreview,
+          missing: photoSlotMissingFlag(vm, im.slot),
+          draftId: photoDraftIdentity(vm)
+        })) {
+          if (isHttpsPhotoValue(curPreview)) reg.newPreview = curPreview;
           if (stored) reg.newPath = stored;
           continue;
         }
@@ -6072,8 +6167,19 @@
 
   function parseMemberRow(m) {
     const canonicalRel = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en);
-    const relId = canonicalRel === 'Daughter-in-law' ? 182 : Number(m.relationship_id || m.relation_id || 0);
-    const relName = canonicalRel === 'Daughter-in-law' ? canonicalRel : (ID_TO_RELATION_MAP[relId] || canonicalRel || 'Son');
+    const rawRelId = Number(m.relationship_id || m.relation_id || 0);
+    // (v106) Blank/unknown relation defaults by gender — a female
+    // row is Daughter, never Son. Self/260 is excluded by Pull and
+    // panel normalize; if it ever reaches here it is not emitted
+    // as a member relation.
+    const gEarly = normalizeGenderId(m.gender_id || m.gender || 0);
+    const blankRelName = gEarly === GENDER_FEMALE ? 'Daughter' : 'Son';
+    const relId = canonicalRel === 'Daughter-in-law' ? 182
+      : (rawRelId === 260 || rawRelId === 185 ? 0 : rawRelId);
+    let relName = canonicalRel === 'Daughter-in-law' ? canonicalRel
+      : (ID_TO_RELATION_MAP[relId] || canonicalRel || blankRelName);
+    if (relName === 'Head/Self' || relName === 'Self') relName = blankRelName;
+    if (!RELATION_ID_MAP[relName]) relName = blankRelName;
     const finalRelId = relId || RELATION_ID_MAP[relName] || 160;
 
     const verType = Number(m.verification_type);
@@ -6512,18 +6618,21 @@
         const dumpHeadRow = (vmMembers && Array.isArray(vmMembers.familyMembers))
           ? (vmMembers.familyMembers.find(r => r && r.is_self) || vmMembers.familyMembers[0] || null) : null;
         const dumpHeadLocked = lockedFieldSet(dumpHeadRow);
+        const dumpCorrHead = (payload.corrections && payload.corrections.head) || {};
+        const dumpCorrMembers = (payload.corrections && payload.corrections.members) || {};
+        const panelDiffers = (panelRec, k, v) => panelRec
+          && panelRec[k] !== undefined && panelRec[k] !== null
+          && String(panelRec[k]).trim() !== '' && String(panelRec[k]).trim() !== String(v).trim();
         if (dump.head_data && headTarget) {
           Object.entries(dump.head_data).forEach(([k, v]) => {
-            // (v47) Never write a blank string from a dump — '' means
-            // "empty in the source", not "clear the target".
             if (dumpNameKeys.includes(k) && (isDigitsOnlyName(v) || dumpHeadLocked.has(k)
-              || (payload.head && hasTextVal(payload.head[k]) && String(payload.head[k]).trim() !== String(v).trim()))) return;
-            // Stale dump mobile never overwrites the panel/corrected
-            // number (v84) — the correction pass writes it after.
+              || panelDiffers(payload.head, k, v))) return;
             if ((k === 'mobile' || k === 'mobile_number') && payload.head && hasTextVal(payload.head.mobile_number)
               && toEnDigits(String(v)).replace(/\D+/g, '') !== toEnDigits(String(payload.head.mobile_number)).replace(/\D+/g, '')) return;
             if (['house_size', 'total_member', 'total_members', 'family_member_count',
               'total_family_member', 'member_count', 'household_size', 'khana_member'].includes(k)) return;
+            // (v106) Stale dump never overwrites a changed panel value.
+            if (dumpCorrHead[k] !== undefined || panelDiffers(payload.head, k, v)) return;
             if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
               setReactive(vmHead, headTarget, k, v);
             }
@@ -6534,20 +6643,36 @@
           const dumpRows = ensureMemberRows(vmMembers, Math.min(dump.family_members_raw.length, dumpCap || dump.family_members_raw.length));
           if (!dumpRows.ok) memberRowNote = ' Member rows: ' + dumpRows.reason + '.';
           await new Promise((r) => setTimeout(r, 150));
-          dump.family_members_raw.slice(0, dumpCap || dump.family_members_raw.length).forEach((rawRow, idx) => {
-            const targetRow = vmMembers.familyMembers[idx];
-            if (!targetRow || !rawRow) return;
+          const isSelfRaw = (r) => r && (r.is_self === true
+            || Number(r.relationship_id) === 260 || Number(r.relationship_id) === 185
+            || Number(r.relation_id) === 260 || Number(r.relation_id) === 185
+            || r.relation === 'Head/Self' || r.relation === 'Self');
+          const formSelfIdx = vmMembers.familyMembers.findIndex(isSelfRaw);
+          let memberCursor = 0;
+          dump.family_members_raw.slice(0, dumpCap || dump.family_members_raw.length).forEach((rawRow) => {
+            if (!rawRow) return;
+            let targetRow; let panelRec; let corrRec = null;
+            if (isSelfRaw(rawRow)) {
+              targetRow = vmMembers.familyMembers[formSelfIdx >= 0 ? formSelfIdx : 0];
+              panelRec = payload.head;
+              corrRec = dumpCorrHead;
+            } else {
+              const formIdxs = vmMembers.familyMembers.map((_, i) => i).filter((i) => i !== formSelfIdx);
+              targetRow = vmMembers.familyMembers[formIdxs[memberCursor]];
+              panelRec = Array.isArray(payload.family_members) ? payload.family_members[memberCursor] : null;
+              const pid = panelRec && canonicalCorrectionIdKey(
+                panelRec.nid_or_brn || panelRec.nid || panelRec.brn_id || '', panelRec.dob, panelRec.doc_type);
+              corrRec = (pid && dumpCorrMembers[pid]) || dumpCorrMembers['idx:' + memberCursor] || null;
+              memberCursor++;
+            }
+            if (!targetRow) return;
             Object.entries(rawRow).forEach(([k, v]) => {
-              // (v47) Same blank guard as the head dump above.
-              // (v76) Same stale-name guard: locked row names and
-              // names the panel record holds differently stay.
               if (dumpNameKeys.includes(k)) {
                 if (isDigitsOnlyName(v)) return;
-                const panelRec = idx === 0 ? payload.head
-                  : (Array.isArray(payload.family_members) ? payload.family_members[idx - 1] : null);
-                if (lockedFieldSet(targetRow).has(k)
-                  || (panelRec && hasTextVal(panelRec[k]) && String(panelRec[k]).trim() !== String(v).trim())) return;
+                if (lockedFieldSet(targetRow).has(k) || panelDiffers(panelRec, k, v)) return;
               }
+              if (corrRec && corrRec[k] !== undefined) return;
+              if (panelDiffers(panelRec, k, v)) return;
               if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
                 setReactive(vmMembers, targetRow, k, v);
               }
@@ -7182,7 +7307,25 @@
       // rebuild that wipes a value is still covered. A correction
       // always runs the passes: the fast path would skip the
       // overwrite the user just asked for.
-      const alreadyFilled = isRefill && allRowsMatched && isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) && correctionSets.count === 0 && !benefitDiffers && !mfsDiffers;
+      // (v106) Changed panel data never fast-path skips: corrections
+      // count, and a payload that differs from the form (cash, head
+      // text, member income/flags) also runs the passes.
+      let payloadDiffers = false;
+      try {
+        const cashRows = (allVms || []).find((v) => v && Array.isArray(v.cashUsageRows));
+        if (cashRows && Array.isArray(payload.cash_usages)) {
+          for (const u of payload.cash_usages) {
+            const row = cashRows.cashUsageRows.find((r) => Number(r.lookup_id) === Number(u.lookup_id));
+            if (row && Number(row.amount || 0) !== Number(u.amount || 0)) payloadDiffers = true;
+          }
+        }
+        if (headTarget && payload.head) {
+          for (const k of ['email', 'account_name', 'account_number', 'spouse_name_bn', 'spouse_name_en', 'identification_mark']) {
+            if (payload.head[k] && String(headTarget[k] ?? '') !== String(payload.head[k]).trim()) payloadDiffers = true;
+          }
+        }
+      } catch (_) {}
+      const alreadyFilled = isRefill && allRowsMatched && isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) && correctionSets.count === 0 && !benefitDiffers && !mfsDiffers && !payloadDiffers;
       let optionUnfilled = [];
       const gridCheckNotes = [];
       if (!alreadyFilled) try {
@@ -8208,7 +8351,28 @@
           const curDataUrl = hk && vm ? vm[hk.dataUrl] || null : null;
           let reverted = false;
           let thirdPhoto = false;
-          if (rec.newPath) {
+          // (v106) Placeholder / draft-missing overrides a stale
+          // stored path; identity-aware adoption only for a value
+          // changed from the recorded old photo.
+          const watchPreview = isHttpsPhotoValue(curPreview) ? curPreview
+            : (isHttpsPhotoValue(curDataUrl) ? curDataUrl : (curPreview || curDataUrl || null));
+          const regWatch = (typeof photoLandedRegistry !== 'undefined')
+            ? photoLandedRegistry.get(rec.key) : null;
+          const watchMissing = photoSlotMissingFlag(vm, rec.field);
+          const watchPlaceholder = isExplicitPlaceholderPhotoValue(curPreview)
+            || isExplicitPlaceholderPhotoValue(curDataUrl);
+          if (!watchPlaceholder && !watchMissing && photoAdoptionOk(regWatch, {
+            path: curPath, preview: watchPreview, missing: watchMissing,
+            draftId: photoDraftIdentity(vm)
+          }) && (curPath !== rec.newPath || isHttpsPhotoValue(watchPreview))) {
+            if (curPath) { regWatch.newPath = curPath; rec.newPath = curPath; }
+            if (isHttpsPhotoValue(watchPreview)) { regWatch.newPreview = watchPreview; rec.newPreview = watchPreview; }
+            st.pending.delete(rec.pendingKey);
+            continue;
+          }
+          if (watchPlaceholder || watchMissing) {
+            reverted = true;
+          } else if (rec.newPath) {
             if (curPath === rec.newPath) continue;
             if (!curPath || curPath === rec.oldPath) reverted = true; else thirdPhoto = true;
           } else if (rec.newPreview) {
@@ -8218,18 +8382,6 @@
             // the landed case (null newPreview takes the path branch).
             if (isPlaceholderPhotoValue(curPreview) && isPlaceholderPhotoValue(curDataUrl)) reverted = true;
             else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
-            else if (typeof isHttpsPhotoValue === 'function'
-              && (isHttpsPhotoValue(curPreview) || isHttpsPhotoValue(curDataUrl))
-              && typeof photoLandedRegistry !== 'undefined'
-              && photoLandedRegistry.get(rec.key)
-              && photoLandedRegistry.get(rec.key).state === 'landed') {
-              // (v105) Stored HTTPS version of the landed capture:
-              // adopt it and stop guarding — no second upload.
-              const reg = photoLandedRegistry.get(rec.key);
-              reg.newPreview = isHttpsPhotoValue(curPreview) ? curPreview : curDataUrl;
-              st.pending.delete(rec.pendingKey);
-              continue;
-            }
             else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
               && rec.im && rec.im.replace) reverted = true;
             else thirdPhoto = true;
@@ -8343,8 +8495,12 @@
     // fingerprint (replace flag excluded — the same photo already
     // landed is the same photo however it arrived).
     const photoKeyOf = (im, field) => field + '|' + photoFingerprint(im);
-    const rememberLanded = (vm, field, key, newPath, newPreview) => {
-      try { photoRegistryMarkLandedByKey(key, newPath, newPreview); } catch (_) {}
+    const rememberLanded = (vm, field, key, newPath, newPreview, meta) => {
+      try {
+        photoRegistryMarkLandedByKey(key, newPath, newPreview, {
+          ...(meta || {}), oldKnown: true, draftId: photoDraftIdentity(vm)
+        });
+      } catch (_) {}
       try {
         let bySlot = photoWatchState.landed.get(vm);
         if (!bySlot) { bySlot = new Map(); photoWatchState.landed.set(vm, bySlot); }
@@ -8355,6 +8511,15 @@
       const mediaVm = vmOverride || mediaVmRef;
       let oldSlot = null;
       let oldPath = null;
+      let oldPreview0 = null;
+      try {
+        const specPre = MEDIA_SLOT_KEYS[field];
+        const pkPre = specPre && specPre.preview && specPre.preview[0];
+        const hkPre = HALNAGAD_PHOTO_KEYS[field];
+        oldPreview0 = (pkPre ? (mediaVm[pkPre] || (mediaVm.data && mediaVm.data[pkPre]) || null) : null)
+          || (hkPre ? mediaVm[hkPre.dataUrl] || mediaVm[hkPre.preview] || null : null);
+        oldPath = storedMediaPath(mediaVm, field);
+      } catch (_) {}
       if (mediaSlotHasPhoto(mediaVm, field)) {
         // (v97) Identical photo already landed in this slot: skip
         // instead of clearing + re-uploading it on every identical
@@ -8372,15 +8537,24 @@
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
           return { status: 'skipped', key };
         }
-        // (v105) Registry landed + site HTTPS preview/path present:
-        // adopt the stored version, skip — one upload per capture.
+        // (v106) Identity-aware adoption: a changed panel photo has
+        // a different fingerprint and never hits this registry; the
+        // same photo skips only when the form holds its recorded
+        // landed value or a value changed from the recorded old
+        // one. Placeholder / draft-missing never skips.
+        const curMissing0 = photoSlotMissingFlag(mediaVm, field);
+        const curPlaceholder0 = isExplicitPlaceholderPhotoValue(curPreview0)
+          || isExplicitPlaceholderPhotoValue(curData0);
         try {
           const reg = photoRegistryGet(field, im);
-          const httpsNow = isHttpsPhotoValue(curPreview0) ? curPreview0
-            : (isHttpsPhotoValue(curData0) ? curData0 : null);
+          const previewNow = isHttpsPhotoValue(curPreview0) ? curPreview0
+            : (isHttpsPhotoValue(curData0) ? curData0 : (curPreview0 || curData0 || null));
           const storedNow = storedMediaPath(mediaVm, field);
-          if (reg && reg.state === 'landed' && (httpsNow || storedNow)) {
-            if (httpsNow) reg.newPreview = httpsNow;
+          if (photoAdoptionOk(reg, {
+            path: storedNow, preview: previewNow, missing: curMissing0,
+            draftId: photoDraftIdentity(mediaVm)
+          })) {
+            if (isHttpsPhotoValue(previewNow)) reg.newPreview = previewNow;
             if (storedNow) reg.newPath = storedNow;
             return { status: 'skipped', key };
           }
@@ -8388,11 +8562,7 @@
         try {
           const landed = photoWatchState.landed.get(mediaVm);
           const rec = landed && landed.get(field);
-          // Stored path is authoritative when landed has one: a
-          // reverted path must re-upload even if the preview still
-          // shows the new photo. Preview match only counts for
-          // path-less (halnagad) landings.
-          if (rec && rec.key === key
+          if (!curMissing0 && !curPlaceholder0 && rec && rec.key === key
             && (rec.newPath
               ? storedMediaPath(mediaVm, field) === rec.newPath
               : (rec.newPreview && (curPreview0 === rec.newPreview || curData0 === rec.newPreview)))) {
@@ -8427,7 +8597,7 @@
             mediaSetKey(mediaVm, hk.file, file);
             mediaSetKey(mediaVm, hk.dataUrl, dataUrl);
             mediaSetKey(mediaVm, hk.preview, dataUrl);
-            return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || null) : null };
+            return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || oldPreview0) : oldPreview0 };
           }
           // (v98) A hung site upload must not block the serialized
           // photo queue forever.
@@ -8450,13 +8620,20 @@
             const previewKey = spec && spec.preview && spec.preview[0];
             const newPreview = previewKey ? (mediaVm[previewKey] || (mediaVm.data && mediaVm.data[previewKey]) || null) : null;
             if (!newPath) {
-              // (v105) Ambiguous success: the site may have stored
-              // the photo without reflecting a path yet. Adopt an
-              // HTTPS preview if present; never blind-retry into
-              // a duplicate upload.
-              if (typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(newPreview)) {
-                const oldPreview2 = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
+              // (v106) Ambiguous success: adopt only an HTTPS preview
+              // changed from the old one. Placeholder + no stored
+              // path retries once in the same click; otherwise no
+              // blind duplicate upload.
+              const oldPreview2 = oldSlot && previewKey
+                ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || oldPreview0) : oldPreview0;
+              if (isHttpsPhotoValue(newPreview) && newPreview !== oldPreview2
+                && !photoSlotMissingFlag(mediaVm, field)) {
                 return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview, oldPreview: oldPreview2 };
+              }
+              if (attempt === 0 && isPlaceholderPhotoValue(newPreview)
+                && !storedMediaPath(mediaVm, field)) {
+                uploadCalled = false;
+                continue;
               }
               if (oldSlot && isPlaceholderPhotoValue(newPreview)) restoreMediaSlot(mediaVm, field, oldSlot);
               return { status: 'failed', message: 'Upload did not land on the form' };
@@ -8478,8 +8655,13 @@
             const spec3 = MEDIA_SLOT_KEYS[field];
             const pk3 = spec3 && spec3.preview && spec3.preview[0];
             const landedPreview = pk3 ? (mediaVm[pk3] || (mediaVm.data && mediaVm.data[pk3]) || null) : null;
-            if (landedPath || (typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(landedPreview))) {
-              return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: null };
+            const changedPath = landedPath && landedPath !== oldPath;
+            const changedPreview = isHttpsPhotoValue(landedPreview)
+              && landedPreview !== oldPreview0;
+            if ((changedPath || changedPreview)
+              && !isExplicitPlaceholderPhotoValue(landedPreview)
+              && !photoSlotMissingFlag(mediaVm, field)) {
+              return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
             }
             if (oldSlot && isPlaceholderPhotoValue(landedPreview)) restoreMediaSlot(mediaVm, field, oldSlot);
             return { status: 'failed', message: e && e.message ? e.message : 'Upload failed' };
@@ -8533,13 +8715,13 @@
         summary.uploaded++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'uploaded', replaced: !!r.replaced });
-        rememberLanded(mediaVm, field, photoKeyOf(im, field), r.newPath, r.newPreview);
+        rememberLanded(mediaVm, field, photoKeyOf(im, field), r.newPath, r.newPreview, { oldPath: r.oldPath ?? null, oldPreview: r.oldPreview ?? null });
         uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced });
       } else if (r.status === 'linked') {
         summary.linked++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'linked', replaced: !!r.replaced });
-        rememberLanded(mediaVm, field, photoKeyOf(im, field), storedMediaPath(mediaVm, field), null);
+        rememberLanded(mediaVm, field, photoKeyOf(im, field), storedMediaPath(mediaVm, field), null, { oldPath: r.oldPath ?? null, oldPreview: r.oldPreview ?? null });
         uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced });
       } else {
         summary.failed.push({ slot: field, message: r.message || 'Upload failed' });
@@ -8555,49 +8737,46 @@
     // run. A re-upload that fails counts the original upload as
     // lost (the old photo is back) instead of keeping it.
     const recheck = uploadedSlots.filter((rec) => rec.newPath || rec.newPreview);
-    if (recheck.length
-        && !(typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now()))) {
-      await new Promise((r) => setTimeout(r, 1500));
+    const doPhotoRecheck = async () => {
       for (const rec of recheck) {
         let cur = null;
         try { cur = storedMediaPath(mediaVm, rec.field); } catch (_) { cur = null; }
-        if (rec.newPath && cur === rec.newPath) continue;
-        // (v105) Unknown different stored path (not the old one)
-        // is the server's stored version of this upload: adopt.
-        if (rec.newPath && cur && cur !== rec.oldPath) {
-          rec.newPath = cur;
-          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
+        const spec2 = MEDIA_SLOT_KEYS[rec.field];
+        const pk = spec2 && spec2.preview && spec2.preview[0];
+        const hk2 = HALNAGAD_PHOTO_KEYS[rec.field];
+        const curPrev = pk ? (mediaVm[pk] || (mediaVm.data && mediaVm.data[pk]) || null) : null;
+        const curData = hk2 ? mediaVm[hk2.dataUrl] || null : null;
+        const curPreview = isHttpsPhotoValue(curPrev) ? curPrev
+          : (isHttpsPhotoValue(curData) ? curData : (curPrev || curData || null));
+        const curMissing = photoSlotMissingFlag(mediaVm, rec.field);
+        const curPlaceholder = isExplicitPlaceholderPhotoValue(curPrev)
+          || isExplicitPlaceholderPhotoValue(curData);
+        if (!curMissing && !curPlaceholder && rec.newPath && cur === rec.newPath) continue;
+        if (!curMissing && !curPlaceholder
+          && (curPrev === rec.newPreview || curData === rec.newPreview)) continue;
+        // (v106) Adopt only a value changed from the recorded old
+        // photo; old path/preview returning is a revert to heal.
+        const regRec = photoLandedRegistry.get(rec.key);
+        if (photoAdoptionOk(regRec, {
+          path: cur, preview: curPreview, missing: curMissing,
+          draftId: photoDraftIdentity(mediaVm)
+        })) {
+          if (cur) rec.newPath = cur;
+          if (isHttpsPhotoValue(curPreview)) rec.newPreview = curPreview;
+          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
           continue;
         }
-        if (!rec.newPath && rec.newPreview) {
-          const spec2 = MEDIA_SLOT_KEYS[rec.field];
-          const pk = spec2 && spec2.preview && spec2.preview[0];
-          const hk2 = HALNAGAD_PHOTO_KEYS[rec.field];
-          const curPrev = pk ? (mediaVm[pk] || (mediaVm.data && mediaVm.data[pk]) || null) : null;
-          const curData = hk2 ? mediaVm[hk2.dataUrl] || null : null;
-          if (curPrev === rec.newPreview || curData === rec.newPreview) continue;
-          // (v105) HTTPS preview after a landed capture is the
-          // stored version: adopt, do not re-upload.
-          if (typeof isHttpsPhotoValue === 'function'
-              && (isHttpsPhotoValue(curPrev) || isHttpsPhotoValue(curData))) {
-            rec.newPreview = isHttpsPhotoValue(curPrev) ? curPrev : curData;
-            rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
-            continue;
-          }
-          // A different data: photo is a newer website choice.
-          if (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:')) continue;
-        }
+        if (!curPlaceholder && !curMissing
+          && (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:'))
+          && curPrev !== rec.oldPreview && curData !== rec.oldPreview) continue;
         const r2 = await uploadOne(rec.im, rec.field);
         if (r2.status === 'uploaded') {
-          // Uploaded again — counts stay; update the watcher record
-          // to the second upload's path/preview or the watcher
-          // would call it a third photo and drop the guard.
           if (r2.newPath) rec.newPath = r2.newPath;
           if (r2.newPreview) rec.newPreview = r2.newPreview;
-          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
+          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
         } else if (r2.status === 'linked') {
           rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
-          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
+          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
           summary.uploaded--;
           if (rec.replaced) summary.replaced--;
           summary.linked++;
@@ -8610,6 +8789,50 @@
           summary.failed.push({ slot: rec.field, message: msg });
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) { sl.status = 'failed'; sl.message = msg; }
+        }
+      }
+    };
+    if (recheck.length) {
+      if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
+        // (v106) Gated recheck is deferred to settle, never dropped.
+        let deferredDone = false;
+        const runDeferred = () => {
+          if (deferredDone) return;
+          if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) return;
+          deferredDone = true;
+          const run = async () => {
+            photoUploadInFlight = true;
+            try { await doPhotoRecheck(); } finally { photoUploadInFlight = false; }
+          };
+          const p = photoUploadQueue.then(run, run);
+          photoUploadQueue = p.then(() => {}, () => {});
+        };
+        if (typeof registerSettleWake === 'function') registerSettleWake(runDeferred);
+        let deferTries = 0;
+        const deferTimer = setInterval(() => {
+          deferTries++;
+          runDeferred();
+          if (deferredDone || deferTries >= 40) clearInterval(deferTimer);
+        }, 500);
+        try { if (deferTimer && typeof deferTimer.unref === 'function') deferTimer.unref(); } catch (_) {}
+      } else {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
+          let deferredDone = false;
+          const runDeferred = () => {
+            if (deferredDone) return;
+            if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) return;
+            deferredDone = true;
+            const run = async () => {
+              photoUploadInFlight = true;
+              try { await doPhotoRecheck(); } finally { photoUploadInFlight = false; }
+            };
+            const p = photoUploadQueue.then(run, run);
+            photoUploadQueue = p.then(() => {}, () => {});
+          };
+          if (typeof registerSettleWake === 'function') registerSettleWake(runDeferred);
+        } else {
+          await doPhotoRecheck();
         }
       }
     }
@@ -8714,14 +8937,38 @@
       const d = getHeadTargetObj(vmHead) || {};
       const rawMembers = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
 
-      const row0 = rawMembers[0] || {};
-      const dId = String(d.verification_number || d.nid || '').trim();
-      const r0Id = String(row0.verification_number || row0.nid || row0.brn_id || '').trim();
-      const row0IsHead = Number(row0.relationship_id) === 260 || Number(row0.relationship_id) === 185 || (dId && r0Id && dId === r0Id) || (!dId && rawMembers.length > 0 && !row0.relationship_id);
+      // (v106) Scan ALL rows for the self/head row: is_self,
+      // relation 260/185, canonical Head/Self, or normalized ID
+      // equality (Bangla digits, 13-digit NID -> 17 with DOB year).
+      // Row-0-only recognition duplicated the head as Son/Male.
+      const pullNormId = (rawId, rawDob) => {
+        const digits = toEnDigits(String(rawId || '')).replace(/\D+/g, '');
+        if (digits.length === 13) {
+          const parts = parseDobParts(rawDob);
+          const year = parts && (parts.year || String(parts.iso || '').slice(0, 4));
+          if (year && /^(19|20)\d\d$/.test(String(year))) return String(year) + digits;
+        }
+        return digits;
+      };
+      const dIdRaw = d.verification_number || d.nid || d.brn_id || '';
+      const dId = pullNormId(dIdRaw, d.date_of_birth || d.dob);
+      let headRowIdx = rawMembers.findIndex((r) => r && (r.is_self === true
+        || Number(r.relationship_id || r.relation_id || 0) === 260
+        || Number(r.relationship_id || r.relation_id || 0) === 185
+        || ['Head/Self', 'Self'].includes(canonicalRelationName(r.relation || r.relationship || r.relation_name || r.relation_bn || r.relation_en))));
+      if (headRowIdx < 0 && dId) {
+        headRowIdx = rawMembers.findIndex((r) => r
+          && pullNormId(r.verification_number || r.nid || r.brn_id || '', r.date_of_birth || r.dob || d.date_of_birth || d.dob) === dId);
+      }
+      if (headRowIdx < 0 && !dId && rawMembers.length > 0
+        && !(rawMembers[0] && (rawMembers[0].relationship_id || rawMembers[0].relation_id))) headRowIdx = 0;
+      const headRowFound = headRowIdx >= 0;
+      const headRowPull = headRowFound ? (rawMembers[headRowIdx] || {}) : {};
+      const headRowId = String(headRowPull.verification_number || headRowPull.nid || headRowPull.brn_id || '').trim();
 
-      const hSource = row0IsHead ? { ...row0, ...d } : d;
-      const headVerType = Number(hSource.verification_type || row0.verification_type || 1);
-      const headGenVal = normalizeGenderId(hSource.gender_id || hSource.gender || row0.gender_id || row0.gender || GENDER_FEMALE);
+      const hSource = headRowFound ? { ...headRowPull, ...d } : d;
+      const headVerType = Number(hSource.verification_type || headRowPull.verification_type || 1);
+      const headGenVal = normalizeGenderId(hSource.gender_id || hSource.gender || headRowPull.gender_id || headRowPull.gender || GENDER_FEMALE);
 
       // MFS (v38): the MFS answer lives in the PROGRAM additional
       // fields (applicationAllowanceValues / application_allowance_values,
@@ -8920,34 +9167,34 @@
         gender_id: headGenVal,
         religion: 'Islam',
         religion_id: normalizeReligionId(hSource.religion_id || hSource.religion || 96),
-        nid: String(d.verification_number || d.nid || (row0IsHead ? r0Id : '') || '').trim(),
-        dob: d.date_of_birth || d.dob || (row0IsHead ? (row0.date_of_birth || row0.dob) : '') || '',
-        name_bn: cleanPulledName(d.name_bn) || (row0IsHead ? cleanPulledName(row0.name_bn) : ''),
-        name_en: cleanPulledName(d.name_en) || (row0IsHead ? cleanPulledName(row0.name_en) : ''),
-        father_name_bn: cleanPulledName(d.father_name_bn) || (row0IsHead ? cleanPulledName(row0.father_name_bn) : ''),
-        father_name_en: cleanPulledName(d.father_name_en) || (row0IsHead ? cleanPulledName(row0.father_name_en) : ''),
-        mother_name_bn: cleanPulledName(d.mother_name_bn) || (row0IsHead ? cleanPulledName(row0.mother_name_bn) : ''),
-        mother_name_en: cleanPulledName(d.mother_name_en) || (row0IsHead ? cleanPulledName(row0.mother_name_en) : ''),
+        nid: String(d.verification_number || d.nid || (headRowFound ? headRowId : '') || '').trim(),
+        dob: d.date_of_birth || d.dob || (headRowFound ? (headRowPull.date_of_birth || headRowPull.dob) : '') || '',
+        name_bn: cleanPulledName(d.name_bn) || (headRowFound ? cleanPulledName(headRowPull.name_bn) : ''),
+        name_en: cleanPulledName(d.name_en) || (headRowFound ? cleanPulledName(headRowPull.name_en) : ''),
+        father_name_bn: cleanPulledName(d.father_name_bn) || (headRowFound ? cleanPulledName(headRowPull.father_name_bn) : ''),
+        father_name_en: cleanPulledName(d.father_name_en) || (headRowFound ? cleanPulledName(headRowPull.father_name_en) : ''),
+        mother_name_bn: cleanPulledName(d.mother_name_bn) || (headRowFound ? cleanPulledName(headRowPull.mother_name_bn) : ''),
+        mother_name_en: cleanPulledName(d.mother_name_en) || (headRowFound ? cleanPulledName(headRowPull.mother_name_en) : ''),
         // Education / profession / marital (v36): the head form's own
         // dropdowns (data.education_status / profession /
         // marital_status) — the pull never read them, so the panel
         // showed the DOB guess (or blank for 27.5+) instead of what
         // the form holds. Row 0 is the fallback for education/marital.
-        education_status_id: pullId(d.education_status || d.education_status_id || (row0IsHead ? row0.education_status_id : undefined)),
+        education_status_id: pullId(d.education_status || d.education_status_id || (headRowFound ? headRowPull.education_status_id : undefined)),
         profession: pullId(d.profession),
-        livelihood_profession_id: row0IsHead ? pullId(row0.livelihood_profession_id) : undefined,
-        marital_status: pullId(d.marital_status || d.maritial_status_id || (row0IsHead ? row0.maritial_status_id : undefined)),
+        livelihood_profession_id: headRowFound ? pullId(headRowPull.livelihood_profession_id) : undefined,
+        marital_status: pullId(d.marital_status || d.maritial_status_id || (headRowFound ? headRowPull.maritial_status_id : undefined)),
         // Disability / health / benefit (v36): the head's ride on the
         // head member row (row 0) — the head form has no such fields.
-        ...(row0IsHead ? {
-          is_disabled: Number(row0.is_member_disabled) === 1 ? 1 : 0,
-          disability_type_id: pullId(row0.disability_type_id),
-          health_condition_id: pullId(row0.health_condition_id),
-          is_ssnp_covered: (row0.is_ssnp_covered === 0 || row0.is_ssnp_covered === 1) ? Number(row0.is_ssnp_covered) : undefined,
-          ssnp_explicit: Number(row0.is_ssnp_covered) === 1 || (Array.isArray(row0.facilities_ids) && row0.facilities_ids.length > 0),
-          facilities_ids: Array.isArray(row0.facilities_ids) ? row0.facilities_ids.map(Number).filter((n) => !Number.isNaN(n)) : [],
-          is_dss_training_or_financial_benefit: (row0.is_dss_training_or_financial_benefit === 0 || row0.is_dss_training_or_financial_benefit === 1) ? Number(row0.is_dss_training_or_financial_benefit) : undefined,
-          dss_explicit: Number(row0.is_dss_training_or_financial_benefit) === 1
+        ...(headRowFound ? {
+          is_disabled: Number(headRowPull.is_member_disabled) === 1 ? 1 : 0,
+          disability_type_id: pullId(headRowPull.disability_type_id),
+          health_condition_id: pullId(headRowPull.health_condition_id),
+          is_ssnp_covered: (headRowPull.is_ssnp_covered === 0 || headRowPull.is_ssnp_covered === 1) ? Number(headRowPull.is_ssnp_covered) : undefined,
+          ssnp_explicit: Number(headRowPull.is_ssnp_covered) === 1 || (Array.isArray(headRowPull.facilities_ids) && headRowPull.facilities_ids.length > 0),
+          facilities_ids: Array.isArray(headRowPull.facilities_ids) ? headRowPull.facilities_ids.map(Number).filter((n) => !Number.isNaN(n)) : [],
+          is_dss_training_or_financial_benefit: (headRowPull.is_dss_training_or_financial_benefit === 0 || headRowPull.is_dss_training_or_financial_benefit === 1) ? Number(headRowPull.is_dss_training_or_financial_benefit) : undefined,
+          dss_explicit: Number(headRowPull.is_dss_training_or_financial_benefit) === 1
         } : {}),
         // MFS provider (v36): PMT 138's answer id (679 Bkash … 684 No
         // Account), or undefined when the question is unanswered.
@@ -8955,7 +9202,7 @@
         // Phone (v4.9.50): the head's mobile number, pulled back to the
         // panel card — the form's only mobile field is data.mobile on
         // the head form (the head row's mobile_number is the fallback).
-        mobile_number: toEnDigits(String(d.mobile || (row0IsHead ? row0.mobile_number : '') || '')).replace(/\D+/g, ''),
+        mobile_number: toEnDigits(String(d.mobile || (headRowFound ? headRowPull.mobile_number : '') || '')).replace(/\D+/g, ''),
         // General extras (v38): spouse, identification mark,
         // nationality, email, mobile operator, disability, household
         // size / room counts — the head form's own fields the pull
@@ -9019,7 +9266,7 @@
         pmt_answers: pullPmtAnswers
       };
 
-      const memberSlice = row0IsHead ? rawMembers.slice(1) : rawMembers;
+      const memberSlice = headRowFound ? rawMembers.filter((_, i) => i !== headRowIdx) : rawMembers;
       const family_members = memberSlice.filter(isRowPopulated).map(parseMemberRow);
 
       const safeClone = (obj) => {

@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.227-live';
+const CURRENT_VERSION_TAG = 'v4.9.228-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -8106,6 +8106,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         refreshDerivedSelects(headCard, state.lastExtracted.head, true);
       }
       refreshChildParentInputs();
+      notifyChange('relation', targetObj.relation);
+      notifyChange('gender', targetObj.gender);
     });
   } else if (f.type === 'gender_select') {
     inputEl = document.createElement('select');
@@ -8138,6 +8140,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       rederiveFromGenderChange(targetObj, oldGender, !!isHead, hasSpouse, flags);
       syncJsonOutput();
       if (cardContainer) refreshDerivedSelects(cardContainer, targetObj, !!isHead);
+      notifyChange('gender', targetObj.gender);
     });
   } else if (f.type === 'religion_select') {
     inputEl = document.createElement('select');
@@ -8156,6 +8159,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
+      notifyChange('religion', targetObj.religion);
     });
   } else if (f.type === 'doc_select') {
     inputEl = document.createElement('select');
@@ -8185,6 +8189,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
+      notifyChange('doc_type', targetObj.doc_type);
     });
   } else if (f.type === 'card_multi') {
     // Government cards (multi-select, v4.9.36). Only meaningful when
@@ -8214,6 +8219,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
+      notifyChange('facilities_ids', Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.slice() : []);
+      notifyChange('is_dss_training_or_financial_benefit', targetObj.is_dss_training_or_financial_benefit);
     });
   } else if (f.type === 'abroad_country_select') {
     // Country (v4.9.173): panel-only pick under the abroad toggle,
@@ -12646,6 +12653,17 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       rel = ID_TO_RELATION_MAP[Number(m.relationship_id || m.relation_id)];
     }
 
+    // (v4.9.228) Head-duplicate guard, every mode (Pull / Import /
+    // restore / AI): the self/head row must never also become a
+    // member card — blank relation used to default it to Son/Male.
+    // A genuine Son has a different ID and is untouched.
+    const memRelId = Number(m?.relationship_id || m?.relation_id || 0);
+    if (m?.is_self === true || rel === 'Head/Self' || rel === 'Self'
+      || memRelId === 260 || memRelId === 185
+      || (cleanMemId && cleanHeadId && samePersonId(cleanMemId, cleanHeadId))) {
+      continue;
+    }
+
     // Infer gender BEFORE defaulting relation so female children (মোছাঃ/খাতুন) become Daughter, not Son!
     const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? (m?.gender || m?.gender_id) : null, rawNameEn, rawNameBn);
 
@@ -13385,15 +13403,16 @@ const HEAD_TEXT_CORRECTION_KEYS = [...HEAD_NAME_CORRECTION_KEYS, 'mobile_number'
 function recordHeadCorrection(key, value, fromPicker) {
   const isName = HEAD_NAME_CORRECTION_KEYS.includes(key);
   const isText = HEAD_TEXT_CORRECTION_KEYS.includes(key);
-  if (!isText && !HEAD_CORRECTION_KEYS.includes(key)) return;
+  // (v4.9.228) Any panel change records a correction, so Auto-Fill
+  // applies it on refill and never fast-path skips past it.
+  if (!key || /(_derived|_explicit|_hand_|_before_|_defaulted)/.test(key)) return;
   if (!state.lastExtracted) return;
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.head = d.corrections.head || {};
-  if (isText) {
-    // Text path (v4.9.120): a name/mobile is stored as trimmed text — the
-    // option path's Number(value) would turn it into NaN. A blank
-    // clears the correction (a blank never wipes a filled name).
+  if (Array.isArray(value)) {
+    d.corrections.head[key] = value.map((v) => (v && typeof v === 'object') ? { ...v } : v);
+  } else if (isText || typeof value === 'string') {
     const text = (value === null || value === undefined) ? '' : String(value).trim();
     if (text === '') delete d.corrections.head[key];
     else d.corrections.head[key] = text;
@@ -13406,7 +13425,7 @@ function recordHeadCorrection(key, value, fromPicker) {
       if (key === 'profession') delete d.form_defaults.head_options.profession;
       if (key === 'marital_status') delete d.form_defaults.head_options.marital_status;
     } else {
-      d.corrections.head[key] = Number(value);
+      d.corrections.head[key] = Number.isFinite(Number(value)) ? Number(value) : value;
       if (key === 'education_status_id') d.form_defaults.head_options.education_status = Number(value);
       if (key === 'profession') d.form_defaults.head_options.profession = Number(value);
       if (key === 'marital_status') d.form_defaults.head_options.marital_status = Number(value);
@@ -13463,16 +13482,22 @@ function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   // member row's key is the site's typo 'maritial_status_id'.
   const normKey = key === 'marital_status' ? 'maritial_status_id' : key;
   const isName = MEMBER_NAME_CORRECTION_KEYS.includes(normKey);
-  if (!isName && !MEMBER_CORRECTION_KEYS.includes(normKey)) return;
+  if (!normKey || /(_derived|_explicit|_hand_|_before_|_defaulted)/.test(normKey)) return;
   if (!state.lastExtracted) return;
-  const idKey = canonicalCorrectionIdKey(memberRecord.nid_or_brn || memberRecord.nid || memberRecord.brn_id || '', memberRecord.dob, memberRecord.doc_type);
-  if (!idKey) return; // no id — nothing to match the correction to
+  let idKey = canonicalCorrectionIdKey(memberRecord.nid_or_brn || memberRecord.nid || memberRecord.brn_id || '', memberRecord.dob, memberRecord.doc_type);
+  if (!idKey) {
+    const idx = Array.isArray(state.lastExtracted.family_members)
+      ? state.lastExtracted.family_members.indexOf(memberRecord) : -1;
+    if (idx < 0) return;
+    idKey = 'idx:' + idx;
+  }
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.members = d.corrections.members || {};
-  if (isName) {
-    // Text path (v4.9.120): a name is stored as trimmed text — the
-    // option path's Number(value) would turn it into NaN.
+  if (Array.isArray(value)) {
+    d.corrections.members[idKey] = d.corrections.members[idKey] || {};
+    d.corrections.members[idKey][normKey] = value.slice();
+  } else if (isName || typeof value === 'string') {
     const text = (value === null || value === undefined) ? '' : String(value).trim();
     if (text === '') {
       if (d.corrections.members[idKey]) {
@@ -13492,7 +13517,7 @@ function recordMemberCorrection(memberRecord, key, value, fromPicker) {
     if (normKey === 'is_currently_student') studentFlagHandSet.delete(idKey);
   } else {
     d.corrections.members[idKey] = d.corrections.members[idKey] || {};
-    d.corrections.members[idKey][normKey] = Number(value);
+    d.corrections.members[idKey][normKey] = Number.isFinite(Number(value)) ? Number(value) : value;
     // Student flag (v4.9.78): a hand pick marks the flag hand-set, so
     // later derivations leave it alone.
     if (normKey === 'is_currently_student') studentFlagHandSet.add(idKey);
@@ -13954,6 +13979,7 @@ function buildCashUsageCard(data) {
       if (v > maxHere) { v = maxHere; amt.value = v ? String(v) : ''; }
       setUsage(opt.id, v);
       refreshTotal();
+      recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
       syncJsonOutput();
     });
     inputs.set(opt.id, amt);
@@ -13973,6 +13999,7 @@ function buildCashUsageCard(data) {
       oIn.addEventListener('input', () => {
         const amtV = Number((inputs.get(opt.id) || {}).value || 0) || 0;
         setUsage(opt.id, amtV, oIn.value);
+        recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
         syncJsonOutput();
       });
       or.appendChild(oIn);
@@ -14449,9 +14476,9 @@ function renderExtractedCards(data) {
   // (v4.9.83) Gated: hidden while the form is still blank.
   if (gateOpen) container.appendChild(buildCashUsageCard(data));
 
-  if (data.full_form_dump) {
-    renderFullWebsiteTabs(container, data.full_form_dump);
-  }
+  // (v4.9.228) Full Data / raw website-tab sections are not
+  // rendered. full_form_dump itself stays on the record for
+  // Pull -> Auto-Fill round-trip, session and export.
 
   bindExtractedDataToThumbnails(data);
   // (v4.9.84) The Form Photos card re-evaluates with every cards
