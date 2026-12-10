@@ -47,17 +47,7 @@
   // select/radio already shows the wanted value, and halnagad
   // needs/apply alignment (account/MFS/bank written empty-only;
   // unfixable signals dropped). Watchers are kept, not removed.
-  // v107: normal form has NO background watcher after Auto-Fill
-  // (dynamic/branch/option/photo guard are halnagad-only);
-  // eligibility completes inside the fill, photo recheck stays
-  // in-run, halnagad watcher gates on submit validation too.
-  // v109: normal form picture watcher restored (only that one):
-  // a late draft load after the in-run recheck reverted the
-  // applicant/signature/house photo with nothing to heal it, so
-  // one click did not stick. Bounded singleton 45s guard, max
-  // two re-uploads, changed photo once / same photo skips.
-  // Dynamic/branch/option/halnagad watchers stay halnagad-only.
-  const FC_INJECT_VERSION = 'v109';
+  const FC_INJECT_VERSION = 'v106';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -853,20 +843,8 @@
       } catch (_) {}
     }
   }
-  function isHalnagadUpdateRoute() {
-    try {
-      const loc = (typeof location !== 'undefined') ? location : null;
-      const path = String((loc && loc.pathname) || '') + String((loc && loc.hash) || '');
-      return path.includes('/online-application-family-card/update');
-    } catch (_) { return false; }
-  }
   function armSettleShield(now, deadline) {
     const st = siteSavingGateState;
-    // (v107/v109) Normal form: no settle observer/RAF/timer (the
-    // picture guard polls the gate directly, no settle wakes).
-    // Halnagad arms via its route (pre-Auto-Fill clicks) or its
-    // registered watcher wakes.
-    if (!st.wakeCallbacks.size && !isHalnagadUpdateRoute()) return;
     if (!st.settlePending) {
       st.settlePending = true;
       st.savingObserved = false;
@@ -881,8 +859,7 @@
     const t = now || Date.now();
     const st = siteSavingGateState;
     const list = Array.isArray(vms) ? vms : [vms];
-    const saving = list.some((v) => v && (v.saving === true || v.loading === true
-      || v.submitValidationInProgress === true));
+    const saving = list.some((v) => v && (v.saving === true || v.loading === true));
     if (saving) {
       if (typeof armSettleShield === 'function') armSettleShield(t, t + 15000);
       st.wasSaving = true;
@@ -947,92 +924,6 @@
     return true;
   }
   try { installSiteValidationQuietGate(); } catch (_) {}
-
-  // (v108) Tab-switch/Submit stuck guards:
-  // 1) duplicate account/family GETs get a scoped 10s axios timeout
-  //    (site catch already fail-opens); other requests untouched.
-  // 2) consent model resyncs only after the user's own checkbox
-  //    click, to the visible checked state. Never auto-consents.
-  let duplicateTimeoutInstalled = false;
-  function installDuplicateCheckTimeout() {
-    try {
-      if (duplicateTimeoutInstalled) return true;
-      if (typeof getVueNodes !== 'function') return false;
-      const nodes = getVueNodes();
-      const vms = [nodes.vmHead, nodes.vmMembers, ...(nodes.allVms || [])].filter(Boolean);
-      let installed = false;
-      for (const vm of vms) {
-        const ax = vm.$axios;
-        if (!ax || ax.__fcDupTimeoutInstalled || !ax.interceptors
-            || !ax.interceptors.request || typeof ax.interceptors.request.use !== 'function') continue;
-        ax.interceptors.request.use((cfg) => {
-          try {
-            const method = String((cfg && cfg.method) || 'get').toLowerCase();
-            let url = String((cfg && cfg.url) || '');
-            try { url = new URL(url, 'https://fc.bhata.gov.bd').pathname; } catch (_) {}
-            url = url.replace(/^\/api\/v1/, '');
-            if (method === 'get' && !cfg.timeout
-                && (url === '/global/online-application/check-duplicate-account'
-                  || url === '/global/online-application/check-duplicate-family-id')) {
-              cfg.timeout = 10000;
-            }
-          } catch (_) {}
-          return cfg;
-        });
-        ax.__fcDupTimeoutInstalled = true;
-        installed = true;
-        duplicateTimeoutInstalled = true;
-      }
-      return installed;
-    } catch (_) { return false; }
-  }
-  function installConsentTabGuards() {
-    const st = siteSavingGateState;
-    if (st.consentGuardInstalled || typeof document === 'undefined' || !document.addEventListener) return false;
-    st.consentGuardInstalled = true;
-    document.addEventListener('click', (ev) => {
-      try {
-        const target = ev && ev.target;
-        if (!target || (target.closest && target.closest('#fc-floating-root,#fc-helper-root'))) return;
-        const text = String((target.closest && target.closest('button,label,.v-input,.v-tab,[role="tab"],.v-list-item,.family-card-form-step')
-          || target).textContent || '');
-        if (/অতিরিক্ত তথ্য|সম্মতি ও ঘোষণা|পরবর্তী ধাপ|সাবমিট|জমা|next|submit/i.test(text)) installDuplicateCheckTimeout();
-        const wrap = target.closest ? target.closest('.v-input') : null;
-        const input = target.matches && target.matches('input[type="checkbox"]')
-          ? target : (wrap && wrap.querySelector ? wrap.querySelector('input[type="checkbox"]') : null);
-        if (!input || input.disabled
-          || !/সম্মতি|ঘোষণা|declaration|consent/i.test(text + ' ' + String(wrap && wrap.textContent || ''))) return;
-        setTimeout(() => {
-          try {
-            // (v109) Read checked AFTER the click toggles it. This
-            // listener is capture-phase: input.checked here at click
-            // time is still the OLD state, and resyncing to that
-            // 50ms later undid the user's tick — the consent box
-            // could not be pressed at all. Post-toggle visible
-            // state is the user's choice; still click-only, never
-            // auto-consent.
-            const want = input.checked ? 1 : 0;
-            const nodes = (typeof getCachedVueNodes === 'function' && getCachedVueNodes().allVms.length)
-              ? getCachedVueNodes() : getVueNodes();
-            for (const vm of [nodes.vmHead, ...(nodes.allVms || [])].filter(Boolean)) {
-              if ('isDeclarationConsented' in vm && Number(vm.isDeclarationConsented || 0) !== want) {
-                if (typeof vm.$set === 'function') vm.$set(vm, 'isDeclarationConsented', want);
-                else vm.isDeclarationConsented = want;
-                if (typeof vm.markDraftModuleDirty === 'function') vm.markDraftModuleDirty('consent');
-              }
-              if (vm.data && 'is_declaration_consented' in vm.data
-                  && Number(vm.data.is_declaration_consented || 0) !== want) {
-                vm.data.is_declaration_consented = want;
-              }
-            }
-          } catch (_) {}
-        }, 50);
-      } catch (_) {}
-    }, true);
-    return true;
-  }
-  try { installConsentTabGuards(); } catch (_) {}
-  try { installDuplicateCheckTimeout(); } catch (_) {}
 
   // (v98) One placeholder test for every photo path. Empty counts
   // as placeholder; a data: URL is a real photo; a generic asset
@@ -3961,26 +3852,25 @@
     // mutates entries that already exist, so returning the populated
     // array is safe for it too).
     let values = null, fields = null, firstValues = null;
-    const valuesArrays = [];
     const consider = (v) => {
       if (!v) return;
-      // (v108) Normal form's live model is snake-case
-      // data.application_allowance_values; halnagad/component uses
-      // camelCase. Collect every distinct array so fill + verifier
-      // cannot credit a shadow array while the rendered one is blank.
-      for (const arr of [v.applicationAllowanceValues, v.application_allowance_values]) {
-        if (!Array.isArray(arr) || valuesArrays.includes(arr)) continue;
-        valuesArrays.push(arr);
-        if (!firstValues) firstValues = arr;
-        if (!values && arr.length) values = arr;
+      if (Array.isArray(v.applicationAllowanceValues)) {
+        if (!firstValues) firstValues = v.applicationAllowanceValues;
+        if (!values && v.applicationAllowanceValues.length) values = v.applicationAllowanceValues;
       }
       if (!fields && Array.isArray(v.displayAdditionalFields) && v.displayAdditionalFields.length) fields = v.displayAdditionalFields;
-      if (v.data && v.data !== v) consider(v.data);
+      if (v.data) {
+        if (Array.isArray(v.data.applicationAllowanceValues)) {
+          if (!firstValues) firstValues = v.data.applicationAllowanceValues;
+          if (!values && v.data.applicationAllowanceValues.length) values = v.data.applicationAllowanceValues;
+        }
+        if (!fields && Array.isArray(v.data.displayAdditionalFields) && v.data.displayAdditionalFields.length) fields = v.data.displayAdditionalFields;
+      }
     };
     consider(vmHead);
     if (headTarget) consider(headTarget);
     (allVms || []).forEach(consider);
-    return { values: values || firstValues, valuesArrays, fields };
+    return { values: values || firstValues, fields };
   }
 
   // Cash usage — the 2500 Tk distribution (v27). The form component
@@ -4631,52 +4521,29 @@
     // Household Size scalar (v77): vm.house_size / data.house_size
     // follows the real total on every dynamic pass + watcher tick.
     if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
-    const progState = resolveProgramState(vmHead, allVms, headTarget);
-    const progFields = progState.fields;
-    if (progState.valuesArrays.length) {
+    const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
+    if (Array.isArray(progValues) && Array.isArray(progFields)) {
       const allFids = new Set([...derivedProg.keys(),
         ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
       for (const fid of allFids) {
         if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
-        const field = Array.isArray(progFields) ? progFields.find(f => Number(f.id) === Number(fid)) : null;
+        const entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
+        if (!entry) continue;
+        // A forced question (v26: program 96 DSS, re-derived from the
+        // members) overwrites even when already filled — same rule as
+        // the PMT pass above. Everything else stays empty-only.
+        const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
+        if (!isEmptyModelVal(curProgVal) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
+        const field = progFields.find(f => Number(f.id) === Number(fid));
+        // (v64) Halnagad program fields may carry options under the
+        // plural key; accept either (bundle uses singular, API plural).
         const fieldOptions = field && (field.additional_field_value || field.additional_field_values);
-        let choice = null;
-        if (Array.isArray(fieldOptions) && fieldOptions.length) {
-          choice = resolveChoice({ items: fieldOptions, itemValue: 'id', returnObject: false },
-            fid, derivedProg.get(fid), progOverrides);
-        }
-        if (!choice) {
-          // (v108) Field definitions may not be mounted yet. Known
-          // Family Card option ids still let one click complete:
-          // counts are base+number, DSS 650/651, MFS override numeric.
-          const ov = progOverrides[fid] ?? progOverrides[String(fid)];
-          const derived = derivedProg.get(fid);
-          let fallbackId = null;
-          if (ov !== undefined && ov !== null && ov !== false && /^\d+$/.test(String(ov).trim())) fallbackId = Number(ov);
-          else if (derived && typeof derived === 'object' && derived.number !== undefined
-              && typeof PROGRAM_COUNT_BASE !== 'undefined' && PROGRAM_COUNT_BASE[fid] !== undefined
-              && !(Number(fid) === 77 && Number(derived.number) === 0)) {
-            fallbackId = PROGRAM_COUNT_BASE[fid] + Number(derived.number);
-          } else if (typeof derived === 'number') fallbackId = derived;
-          if (fallbackId) choice = { ids: [fallbackId] };
-        }
+        if (!field || !Array.isArray(fieldOptions) || !fieldOptions.length) continue;
+        const fakeVInst = { items: fieldOptions, itemValue: 'id', returnObject: false };
+        const choice = resolveChoice(fakeVInst, fid, derivedProg.get(fid), progOverrides);
         if (!choice) continue;
-        for (const progValues of progState.valuesArrays) {
-          let entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
-          if (!entry) {
-            entry = {
-              allowance_program_additional_field_id: Number(fid),
-              allowance_program_additional_fields_id: Number(fid),
-              allowance_program_additional_field_values_id: null,
-              value: null,
-            };
-            progValues.push(entry);
-          }
-          const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
-          if (!isEmptyModelVal(curProgVal) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
-          if (String(curProgVal ?? '') !== String(choice.ids[0])) {
-            setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
-          }
+        if (String(curProgVal ?? '') !== String(choice.ids[0])) {
+          setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
         }
       }
     }
@@ -4875,72 +4742,6 @@
     return { unfilled, seenPmt, seenProgram, gridNotes };
   }
 
-  // (v107) Shared eligibility verifier: dynamic watcher (halnagad)
-  // and the in-fill completion loop (normal) use the same signals.
-  function eligibilityMissingSignals(vh, vms, ht, liveRows, ctx) {
-    const defs = ctx.defs, counts = ctx.counts;
-    const headMember = ctx.headMember, targetMemberList = ctx.targetMemberList;
-    const memberRows = ctx.memberRows;
-    const wantedIds = (typeof eligibilityWantedIds === 'function')
-      ? eligibilityWantedIds(defs, counts)
-      : { pmt: [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41, 22],
-          prog: [75, 142, 96, 139, 140, 141, 77] };
-    const wantPmt = wantedIds.pmt;
-    const wantProg = wantedIds.prog;
-    const rowsForSignals = Array.isArray(liveRows) ? liveRows : memberRows;
-    const missing = [];
-    const { pmtArray, pmtVariables } = resolvePmtState(vh, vms, ht);
-    const progState = resolveProgramState(vh, vms, ht);
-    const progVals = progState.values;
-    if (!pmtArray && !(Array.isArray(progVals) && progVals.length)) {
-      return ['no-model'];
-    }
-    for (const id of wantPmt) {
-      const e = findPmtEntryIn(pmtArray, id);
-      if (id === 22) {
-        const q = q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs);
-        if (q.exact && (!e || Number(e.sub_variables) !== q.exact)) missing.push('pmt22');
-        continue;
-      }
-      if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
-          && (defs.pmt[47] ?? defs.pmt['47']).length === 0) {
-        if (e && !isEmptyModelVal(e.sub_variables)) missing.push('pmt47');
-        continue;
-      }
-      if (id === 1) {
-        const rowsNow = Array.isArray(rowsForSignals) ? rowsForSignals.length : -1;
-        if (rowsNow === targetMemberList.length) {
-          const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
-          const child = q1 && Array.isArray(q1.children)
-            ? q1.children.find((c) => (typeof householdSizeNumber === 'function' ? householdSizeNumber(c && (c.name_en ?? c.name_bn)) : Number(c && (c.name_en ?? c.name_bn))) === Math.min(10, targetMemberList.length)) : null;
-          if ((e && child && Number(e.sub_variables) !== Number(child.id))
-              || (typeof houseSizeScalarWiped === 'function' && houseSizeScalarWiped(vh, vms, ht, targetMemberList.length))) missing.push('pmt1');
-        }
-        continue;
-      }
-      if (e && isEmptyModelVal(e.sub_variables)) missing.push('pmt' + id);
-      else if (!e && (typeof ELIGIBILITY_PMT_CORE === 'undefined'
-          || ELIGIBILITY_PMT_CORE.includes(id))) missing.push('pmt' + id);
-    }
-    if (Array.isArray(rowsForSignals) && rowsForSignals.length === targetMemberList.length
-        && halnagadPmtWiped(vh, vms, defs, targetMemberList.length,
-        q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs).exact, rowsForSignals.length)) {
-      missing.push('halnagad-pmt');
-    }
-    // (v108) Absent/empty program model is missing, never verified.
-    // Check every distinct snake/camel array; one blank rendered
-    // array must not be hidden by a filled shadow array.
-    for (const id of wantProg) {
-      const arrays = progState.valuesArrays;
-      const bad = arrays.some((arr) => {
-        const e = arr.find((x) => x && allowanceFieldId(x) === Number(id));
-        return !e || isEmptyModelVal(
-          e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
-      });
-      if (bad) missing.push('prog' + id);
-    }
-    return missing;
-  }
   // Background watcher for the PMT + program sections. The program
   // section only renders once the async program/draft data arrives
   // (DynamicAdditionalFields is v-if'd on displayAdditionalFields AND
@@ -4971,8 +4772,58 @@
     let lastRowLength = -1, lastGateEpoch = -1;
     const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('dynamic', 8, 1000, 60000, 16);
     function missingSignals(vh, vms, ht, liveRows) {
-      return eligibilityMissingSignals(vh, vms, ht, liveRows,
-        { defs, counts, headMember, targetMemberList, memberRows });
+      const rowsForSignals = Array.isArray(liveRows) ? liveRows : memberRows;
+      const missing = [];
+      const { pmtArray, pmtVariables } = resolvePmtState(vh, vms, ht);
+      const { values: progVals } = resolveProgramState(vh, vms, ht);
+      if (!pmtArray && !(Array.isArray(progVals) && progVals.length)) {
+        return ['no-model'];
+      }
+      for (const id of wantPmt) {
+        const e = findPmtEntryIn(pmtArray, id);
+        if (id === 22) {
+          const q = q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs);
+          if (q.exact && (!e || Number(e.sub_variables) !== q.exact)) missing.push('pmt22');
+          continue;
+        }
+        if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
+            && (defs.pmt[47] ?? defs.pmt['47']).length === 0) {
+          if (e && !isEmptyModelVal(e.sub_variables)) missing.push('pmt47');
+          continue;
+        }
+        if (id === 1) {
+          const rowsNow = Array.isArray(rowsForSignals) ? rowsForSignals.length : -1;
+          if (rowsNow === targetMemberList.length) {
+            const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
+            const child = q1 && Array.isArray(q1.children)
+              ? q1.children.find((c) => (typeof householdSizeNumber === 'function' ? householdSizeNumber(c && (c.name_en ?? c.name_bn)) : Number(c && (c.name_en ?? c.name_bn))) === Math.min(10, targetMemberList.length)) : null;
+            if ((e && child && Number(e.sub_variables) !== Number(child.id))
+                || (typeof houseSizeScalarWiped === 'function' && houseSizeScalarWiped(vh, vms, ht, targetMemberList.length))) missing.push('pmt1');
+          }
+          continue;
+        }
+        if (e && isEmptyModelVal(e.sub_variables)) missing.push('pmt' + id);
+        else if (!e && (typeof ELIGIBILITY_PMT_CORE === 'undefined'
+            || ELIGIBILITY_PMT_CORE.includes(id))) missing.push('pmt' + id);
+      }
+      if (Array.isArray(rowsForSignals) && rowsForSignals.length === targetMemberList.length
+          && halnagadPmtWiped(vh, vms, defs, targetMemberList.length,
+          q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs).exact, rowsForSignals.length)) {
+        missing.push('halnagad-pmt');
+      }
+      if (Array.isArray(progVals) && progVals.length) {
+        for (const id of wantProg) {
+          const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+          if (e && isEmptyModelVal(
+              e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
+            missing.push('prog' + id);
+          } else if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
+              || ELIGIBILITY_PROG_CORE.includes(id))) {
+            missing.push('prog' + id);
+          }
+        }
+      }
+      return missing;
     }
     const tick = async () => {
       const nowTick = Date.now();
@@ -6494,18 +6345,17 @@
     // Program: every derivable field answered (field 77 has no 0
     // option, so it is only required when females exist). When the
     // program section never rendered, there is nothing to verify.
-    const progState = resolveProgramState(vmHead, allVms, headTarget);
-    {
+    const { values: progVals } = resolveProgramState(vmHead, allVms, headTarget);
+    if (Array.isArray(progVals) && progVals.length) {
       const wantProg = (typeof eligibilityWantedIds === 'function')
         ? eligibilityWantedIds(defs, counts).prog
         : [75, 142, 96, 139, 140, 141, 77];
-      const arrays = progState.valuesArrays;
       for (const fid of wantProg) {
-        for (const arr of arrays) {
-          const e = arr.find(x => x && allowanceFieldId(x) === Number(fid));
-          if (!e || isEmptyModelVal(
-              e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) return false;
-        }
+        const e = progVals.find(x => x && allowanceFieldId(x) === Number(fid));
+        if (e && isEmptyModelVal(
+            e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) return false;
+        if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
+            || ELIGIBILITY_PROG_CORE.includes(fid))) return false;
       }
     }
     // Branch pick (v82, mirroring syncSingleBranch): not complete
@@ -6710,7 +6560,6 @@
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
-    try { installDuplicateCheckTimeout(); } catch (_) {}
     window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
@@ -7454,8 +7303,8 @@
       // Fast path: if the form already holds this payload
       // completely, skip the passes and their waits — a re-click
       // returns in under a second instead of re-driving every
-      // filled field. (v107) Normal form has no watcher after
-      // this; halnagad watchers still start below. A correction
+      // filled field. Watchers still start below, so a late site
+      // rebuild that wipes a value is still covered. A correction
       // always runs the passes: the fast path would skip the
       // overwrite the user just asked for.
       // (v106) Changed panel data never fast-path skips: corrections
@@ -7498,53 +7347,6 @@
         const dynLate2 = dynLast.unfilled;
         gridCheckNotes.push(...(dynLast.gridNotes || []));
         optionUnfilled = [...new Set([...optionUnfilled, ...dynUnfilled, ...dynLate, ...dynLate2])];
-        // (v107) Eligibility completes INSIDE Auto-Fill: verify the
-        // shared wanted signals and retry option+dynamic+branch
-        // (empty-only) until clean, bounded. Normal form has no
-        // background watcher to catch late PMT/program data, so
-        // this loop is the recovery; unchanged missing fingerprints
-        // stop early (terminal/manual items).
-        try {
-          const eligCtx = { defs, counts, headMember: payload.head || null,
-            targetMemberList, memberRows };
-          let eligMissing = eligibilityMissingSignals(vmHead, allVms, headTarget, memberRows, eligCtx);
-          const eligDeadline = Date.now() + 10000;
-          let lastFp = '', sameFp = 0, cleanVerifies = 0;
-          while (eligMissing.length && Date.now() < eligDeadline) {
-            const fp = [...new Set(eligMissing)].sort().join(',');
-            sameFp = (fp === lastFp) ? sameFp + 1 : 0;
-            lastFp = fp;
-            if (sameFp >= 6) break;
-            await new Promise(r => setTimeout(r, 600));
-            const freshE = getVueNodes();
-            const vhE = freshE.vmHead || vmHead;
-            const vmE = freshE.vmMembers || vmMembers;
-            const htE = getHeadTargetObj(vhE) || headTarget;
-            const rowsE = (vmE && Array.isArray(vmE.familyMembers)) ? vmE.familyMembers : memberRows;
-            if (siteSavingGate([vhE, vmE], Date.now())) { sameFp = 0; lastFp = ''; continue; }
-            await syncOptionSelects(vhE, vmE, rowsE, targetMemberList, htE, payload.head || null, defs, true, correctionSets);
-            const dynE = await syncDynamicSections(vhE, freshE.allVms || allVms, htE, rowsE, targetMemberList, payload.head || null, counts, defs, true, forcePmt);
-            gridCheckNotes.push(...(dynE.gridNotes || []));
-            try { syncSingleBranch(vhE, htE, payload.head && payload.head.branch_name_id); } catch (_) {}
-            eligMissing = eligibilityMissingSignals(vhE, freshE.allVms || allVms, htE, rowsE, eligCtx);
-            if (!eligMissing.length && cleanVerifies < 1) {
-              // One stability re-verify: program rebuild / branch
-              // nulling can land just after a clean pass.
-              cleanVerifies++;
-              await new Promise(r => setTimeout(r, 750));
-              const freshS = getVueNodes();
-              const vhS = freshS.vmHead || vhE;
-              const vmS = freshS.vmMembers || vmE;
-              const rowsS = (vmS && Array.isArray(vmS.familyMembers)) ? vmS.familyMembers : rowsE;
-              eligMissing = eligibilityMissingSignals(vhS, freshS.allVms || allVms,
-                getHeadTargetObj(vhS) || htE, rowsS, eligCtx);
-            }
-          }
-          if (eligMissing.length) {
-            optionUnfilled = [...new Set([...optionUnfilled,
-              ...eligMissing.map((m) => 'eligibility ' + m)])];
-          }
-        } catch (_) {}
         // Cash usage (2500 Tk distribution, v27): fill the amounts the
         // panel sent, after the PMT/program passes.
         try { cashUsage = syncCashUsage(vmHead, allVms, payload); } catch (_) {}
@@ -7558,30 +7360,19 @@
         optionUnfilled.push('option sync error: ' + e.message);
       }
 
+      // Keep the single branch selected even if the site nulls it a
+      // few seconds later (enumerator-bank re-apply). Fire-and-forget.
+      try { watchSingleBranch(payload.head && payload.head.branch_name_id); } catch (_) {}
+      // Keep the PMT/program sections filled even if their data
+      // arrives or rebuilds after autofill. Fire-and-forget.
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
-      // (v107/v109) Branch/dynamic/option/halnagad watchers are
-      // HALNAGAD-ONLY. Normal form: none of those after Auto-Fill —
-      // eligibility completed in-fill above. The ONLY normal-form
-      // background watcher is the bounded picture guard armed in
-      // uploadPulledPhotosOnce. Halnagad keeps every watcher
-      // (load-wipe recovery after manual Next/Save).
-      const isHalnagadForm = isHalnagadUpdateRoute()
-        || isHalnagadUpdateVm(vmHead) || isHalnagadUpdateVm(vmMembers)
-        || (allVms || []).some(isHalnagadUpdateVm);
-      if (isHalnagadForm) {
-        try { watchSingleBranch(payload.head && payload.head.branch_name_id); } catch (_) {}
-        try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
-        try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
-        try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, counts, forcePmt); } catch (_) {}
-      } else {
-        // No settle observer/timer may linger on the normal form.
-        try { stopSettleWatch(); } catch (_) {}
-        try {
-          siteSavingGateState.settlePending = false;
-          siteSavingGateState.wasSaving = false;
-          siteSavingGateState.wakeCallbacks.clear();
-        } catch (_) {}
-      }
+      try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
+      // Keep the member/head dropdowns filled even if their lookup
+      // lists arrive after the option passes. Fire-and-forget.
+      try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
+      // (v66) Halnagad update: Next/Save reloads from the server and
+      // wipes unsaved tabs — re-apply empty-only after each reload.
+      try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, counts, forcePmt); } catch (_) {}
 
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
@@ -8471,13 +8262,8 @@
   // deadline/re-upload budget instead of stacking a new watcher;
   // a different photo for the slot replaces the record.
   function watchUploadedPhotos(records, mediaVm, reupload) {
+    if (!records || !records.length) return;
     const st = photoWatchState;
-    // (v109) Empty records still (re)arm the singleton timer when
-    // pending records survive: a same-photo re-click skips every
-    // upload (uploadedSlots empty) but clearActiveWatchTimers
-    // killed the guard timer at that click's start — without this
-    // the pending picture guard would stay dead.
-    if ((!records || !records.length) && !st.pending.size) return;
     // One record per slot per media VM: a remounted/new form's
     // record must not be swallowed by a previous form's identical
     // photo record (its deadline/budget/VM are different).
@@ -9006,15 +8792,7 @@
         }
       }
     };
-    // (v107/v109) Halnagad keeps deferred recheck; normal form
-    // rechecks inline inside Auto-Fill, then the 45s picture
-    // guard below watches for a later draft-load revert.
-    const photoIsHalnagad = isHalnagadMediaVm(mediaVm) || isHalnagadUpdateRoute()
-      || isHalnagadUpdateVm(vmHead) || (allVms || []).some(isHalnagadUpdateVm);
-    if (recheck.length && !photoIsHalnagad) {
-      await new Promise((r) => setTimeout(r, 1500));
-      await doPhotoRecheck();
-    } else if (recheck.length) {
+    if (recheck.length) {
       if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
         // (v106) Gated recheck is deferred to settle, never dropped.
         let deferredDone = false;
@@ -9058,12 +8836,9 @@
         }
       }
     }
-    // (v109) 45s picture guard on BOTH forms — the only normal-form
-    // background watcher. Singleton interval, one record per slot,
-    // max two re-uploads, saving/validation gate, third-photo
-    // (user's newer website choice) stops it. Same photo skipped
-    // above never reaches uploadedSlots, so it cannot re-upload;
-    // a changed photo uploads once in-run and is then guarded.
+    // (v78) Keep guarding the uploaded slots briefly after the run:
+    // a draft load landing later than the recheck above must not
+    // leave the old photo on the form until a second click.
     try { watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne); } catch (_) {}
     return summary;
   }
