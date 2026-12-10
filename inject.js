@@ -37,13 +37,17 @@
   // Auto-Fill leaves tab movement to the user.
   // v104: bounded toast queue, no per-save budget reset,
   // photo-restore stopped reason surfaced to the panel.
+  // v105: settle-based watcher pause (saving false + frames +
+  // mutation quiet, then immediate wake), complete eligibility
+  // PMT/program signal coverage, one-time photo upload registry
+  // adopting the website HTTPS preview instead of re-uploading.
   // v101: safer watchers — cached VM owners + cheap model ticks,
   // per-signal attempt budgets with sustained-clear reset,
   // cross-watcher heavy-work mutex/yields, emit-skip when a
   // select/radio already shows the wanted value, and halnagad
   // needs/apply alignment (account/MFS/bank written empty-only;
   // unfixable signals dropped). Watchers are kept, not removed.
-  const FC_INJECT_VERSION = 'v104';
+  const FC_INJECT_VERSION = 'v105';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -748,28 +752,142 @@
   // Budget is not charged while gated.
   const siteSavingGateState = {
     wasSaving: false, graceUntil: 0, validationUntil: 0,
-    validationBurstStart: 0, lastSavingSeenAt: 0, epoch: 0, clickInstalled: false
+    validationBurstStart: 0, lastSavingSeenAt: 0, epoch: 0, clickInstalled: false,
+    // (v105) Settle shield: pause from the footer click / saving
+    // start until saving is false AND two frames ran AND DOM
+    // mutations went quiet (~250ms), hard-capped so recovery is
+    // never held indefinitely. Completion wakes watchers at once
+    // instead of waiting for their next 1s poll + fixed grace.
+    settlePending: false, savingObserved: false, settleSince: 0,
+    settleDeadline: 0, framesAfterSaving: 0, lastMutationAt: 0,
+    mutationObserver: null, settleTimer: null, rafId: 0,
+    wakeCallbacks: new Set()
   };
+  function registerSettleWake(fn) {
+    const st = siteSavingGateState;
+    if (typeof fn !== 'function') return fn;
+    st.wakeCallbacks.add(fn);
+    while (st.wakeCallbacks.size > 40) {
+      st.wakeCallbacks.delete(st.wakeCallbacks.values().next().value);
+    }
+    return fn;
+  }
+  function stopSettleWatch() {
+    const st = siteSavingGateState;
+    if (st.settleTimer) { clearInterval(st.settleTimer); st.settleTimer = null; }
+    if (st.rafId && typeof cancelAnimationFrame === 'function') {
+      try { cancelAnimationFrame(st.rafId); } catch (_) {}
+      st.rafId = 0;
+    }
+    if (st.mutationObserver) {
+      try { st.mutationObserver.disconnect(); } catch (_) {}
+      st.mutationObserver = null;
+    }
+  }
+  function trySettleComplete(nowArg) {
+    const st = siteSavingGateState;
+    if (!st.settlePending) return false;
+    const now = nowArg || Date.now();
+    const framesOk = typeof requestAnimationFrame !== 'function'
+      || st.framesAfterSaving >= 2;
+    const quietOk = now - (st.lastMutationAt || st.settleSince) >= 250;
+    const settled = (st.savingObserved && !st.wasSaving && framesOk && quietOk)
+      || now >= st.settleDeadline;
+    if (!settled) return false;
+    st.settlePending = false;
+    st.savingObserved = false;
+    st.wasSaving = false;
+    st.graceUntil = 0;
+    st.validationUntil = 0;
+    st.epoch++;
+    stopSettleWatch();
+    const wakes = [...st.wakeCallbacks];
+    if (wakes.length) {
+      setTimeout(() => { wakes.forEach((fn) => { try { fn(); } catch (_) {} }); }, 0);
+    }
+    return true;
+  }
+  function startSettleWatch() {
+    const st = siteSavingGateState;
+    try {
+      if (typeof MutationObserver !== 'undefined'
+          && typeof document !== 'undefined' && document.documentElement
+          && !st.mutationObserver) {
+        st.mutationObserver = new MutationObserver(() => {
+          st.lastMutationAt = Date.now();
+        });
+        st.mutationObserver.observe(document.documentElement,
+          { subtree: true, childList: true });
+      }
+    } catch (_) {}
+    if (!st.rafId && typeof requestAnimationFrame === 'function') {
+      const frame = () => {
+        st.rafId = 0;
+        if (!st.settlePending) return;
+        if (!st.wasSaving) st.framesAfterSaving++;
+        if (!trySettleComplete()
+            && typeof requestAnimationFrame === 'function') {
+          st.rafId = requestAnimationFrame(frame);
+        }
+      };
+      st.rafId = requestAnimationFrame(frame);
+    }
+    if (!st.settleTimer) {
+      st.settleTimer = setInterval(() => { trySettleComplete(); }, 50);
+      try {
+        if (st.settleTimer && typeof st.settleTimer.unref === 'function') {
+          st.settleTimer.unref();
+        }
+      } catch (_) {}
+    }
+  }
+  function armSettleShield(now, deadline) {
+    const st = siteSavingGateState;
+    if (!st.settlePending) {
+      st.settlePending = true;
+      st.savingObserved = false;
+      st.settleSince = now;
+      st.framesAfterSaving = 0;
+      st.lastMutationAt = now;
+    }
+    st.settleDeadline = Math.max(st.settleDeadline || 0, deadline);
+    startSettleWatch();
+  }
   function siteSavingGate(vms, now) {
     const t = now || Date.now();
+    const st = siteSavingGateState;
     const list = Array.isArray(vms) ? vms : [vms];
     const saving = list.some((v) => v && (v.saving === true || v.loading === true));
     if (saving) {
-      siteSavingGateState.wasSaving = true;
-      siteSavingGateState.lastSavingSeenAt = t;
-      siteSavingGateState.graceUntil = 0;
+      if (typeof armSettleShield === 'function') armSettleShield(t, t + 15000);
+      st.wasSaving = true;
+      st.savingObserved = true;
+      st.lastSavingSeenAt = t;
+      st.graceUntil = 0;
       return true;
     }
-    if (siteSavingGateState.wasSaving) {
-      if (t - siteSavingGateState.lastSavingSeenAt < 1100
-          && siteSavingGateState.lastSavingSeenAt > 0
-          && siteSavingGateState.graceUntil > t) return true;
-      siteSavingGateState.wasSaving = false;
-      siteSavingGateState.epoch++;
-      siteSavingGateState.graceUntil = t + 1500;
+    if (st.settlePending && typeof trySettleComplete === 'function') {
+      if (st.wasSaving) {
+        // Saving just cleared: settle window starts now. Recovery
+        // follows frames + mutation quiet, capped at 4s so a
+        // continuously mutating page cannot hold the watcher.
+        st.wasSaving = false;
+        st.settleSince = t;
+        st.framesAfterSaving = 0;
+        st.lastMutationAt = Math.max(st.lastMutationAt || 0, t);
+        st.settleDeadline = Math.min(st.settleDeadline || (t + 4000), t + 4000);
+        startSettleWatch();
+      }
+      if (trySettleComplete(t)) return false;
+      return true;
     }
-    if (t < siteSavingGateState.validationUntil) return true;
-    return t < siteSavingGateState.graceUntil;
+    if (st.wasSaving && !st.settlePending) {
+      st.wasSaving = false;
+      st.epoch = (st.epoch || 0) + 1;
+      st.graceUntil = t + 1500;
+    }
+    if (t < st.validationUntil) return true;
+    return t < st.graceUntil;
   }
   function installSiteValidationQuietGate() {
     const st = siteSavingGateState;
@@ -795,6 +913,10 @@
         } else {
           st.validationUntil = Math.min(now + 3000, st.validationBurstStart + 10000);
         }
+        // (v105) Pause from the click itself; if saving follows,
+        // the shield extends through hydration settle. If
+        // validation stops the save, it releases at the deadline.
+        if (typeof armSettleShield === 'function') armSettleShield(now, st.validationUntil);
       } catch (_) {}
     }, true);
     return true;
@@ -1736,7 +1858,7 @@
     let probeDelayMs = 5000;
     let cachedControl = null;
     const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('branch', 6, 2000, 60000, 12);
-    const timer = registerWatchTimer(setInterval(() => {
+    const tick = () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
@@ -1833,7 +1955,9 @@
           releaseWatcherHeavy('branch');
         }
       } catch (_) {}
-    }, 1000));
+    };
+    const timer = registerWatchTimer(setInterval(tick, 1000));
+    if (typeof registerSettleWake === 'function') registerSettleWake(() => { nextCheckAt = 0; tick(); });
   }
 
   function syncAllGenderAndReligionSelects(headGenderId, memberList, row0IsHead, familyReligionId, isVerificationPage, memberRows, headTarget) {
@@ -3967,6 +4091,54 @@
       hand, pulled, handPresent
     };
   }
+  // (v105) One wanted-eligibility list shared by the sync, the
+  // dynamic watcher's missing signals, the refill fast-path check
+  // and halnagad signalling. Before this, the watcher/full-filled
+  // lists omitted derived Q36/33/25/595/579, override-only
+  // Q536/30/393/500, program 138 and pulled/override questions, so
+  // a partially filled joggota page looked verified and needed a
+  // second Auto-Fill click.
+  const ELIGIBILITY_PMT_DERIVED = [576, 530, 1, 7, 12, 14, 18, 29, 571, 47, 548, 40, 567, 41, 36, 33, 25, 595, 579, 22];
+  const ELIGIBILITY_PMT_CORE = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41, 22];
+  const ELIGIBILITY_PMT_OVERRIDE_ONLY = [536, 30, 393, 500];
+  const ELIGIBILITY_PROG_DERIVED = [75, 77, 142, 96, 139, 140, 141];
+  const ELIGIBILITY_PROG_CORE = [75, 142, 96, 139, 140, 141, 77];
+  function eligibilityWantedIds(defs, counts) {
+    const pmtOv = (defs && defs.pmt) || {};
+    const progOv = (defs && defs.program_fields) || {};
+    const pmt = new Set(ELIGIBILITY_PMT_DERIVED);
+    for (const id of ELIGIBILITY_PMT_OVERRIDE_ONLY) {
+      if (pmtOv[id] !== undefined || pmtOv[String(id)] !== undefined) pmt.add(id);
+    }
+    for (const k of Object.keys(pmtOv)) {
+      const id = Number(k);
+      if (Number.isFinite(id) && id > 0 && pmtOv[k] !== null && pmtOv[k] !== false) pmt.add(id);
+    }
+    const pulled = defs && defs.pulledPmt;
+    if (pulled && typeof pulled.keys === 'function') {
+      for (const k of pulled.keys()) {
+        const id = Number(k);
+        if (Number.isFinite(id) && id > 1) pmt.add(id);
+      }
+    }
+    for (const id of [...pmt]) {
+      const ov = pmtOv[id] ?? pmtOv[String(id)];
+      if (ov === null || ov === false) pmt.delete(id);
+    }
+    const prog = new Set(ELIGIBILITY_PROG_DERIVED);
+    if (counts && Number(counts.femaleCount) === 0
+        && progOv[77] === undefined && progOv['77'] === undefined) prog.delete(77);
+    for (const k of Object.keys(progOv)) {
+      const id = Number(k);
+      if (Number.isFinite(id) && id > 0 && progOv[k] !== null && progOv[k] !== false) prog.add(id);
+    }
+    for (const id of [...prog]) {
+      const ov = progOv[id] ?? progOv[String(id)];
+      if (ov === null || ov === false) prog.delete(id);
+    }
+    return { pmt: [...pmt], prog: [...prog] };
+  }
+
   async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt, syncOpts) {
     const unfilled = [];
     const gridNotes = [];
@@ -4264,8 +4436,8 @@
     // displayAdditionalFields options), so each tab shows filled values
     // whenever the user opens it. Never overwrites a non-empty entry.
     if (pmtArray) {
-      const allQids = new Set([...derivedPmt.keys(), ...Object.keys(pmtOverrides).map(Number),
-        ...(pulledPmt ? [...pulledPmt.keys()].filter((q) => Number(q) !== 1) : [])]);
+      const allQids = new Set([...derivedPmt.keys(),
+        ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).pmt : [])]);
       for (const qid of allQids) {
         if (onlyPmtIds && !onlyPmtIds.has(Number(qid))) continue;
         if (Number(qid) === 1 && !rowsMatchHouse) continue;
@@ -4326,7 +4498,8 @@
     if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
     const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
     if (Array.isArray(progValues) && Array.isArray(progFields)) {
-      const allFids = new Set([...derivedProg.keys(), ...Object.keys(progOverrides).map(Number)]);
+      const allFids = new Set([...derivedProg.keys(),
+        ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
       for (const fid of allFids) {
         if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
         const entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
@@ -4561,9 +4734,12 @@
     // after verification is budgeted like any other signal, with
     // sustained-clear reset). No sync at all while the model
     // signature is verified/unchanged.
-    const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41, 22];
-    const wantProg = [75, 142, 96, 139, 140, 141];
-    if (Number(counts.femaleCount) > 0) wantProg.push(77);
+    const wantedIds = (typeof eligibilityWantedIds === 'function')
+      ? eligibilityWantedIds(defs, counts)
+      : { pmt: [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41, 22],
+          prog: [75, 142, 96, 139, 140, 141, 77] };
+    const wantPmt = wantedIds.pmt;
+    const wantProg = wantedIds.prog;
     let inFlight = false;
     let t0 = Date.now();
     let lastTick = t0;
@@ -4601,7 +4777,9 @@
           }
           continue;
         }
-        if (!e || isEmptyModelVal(e.sub_variables)) missing.push('pmt' + id);
+        if (e && isEmptyModelVal(e.sub_variables)) missing.push('pmt' + id);
+        else if (!e && (typeof ELIGIBILITY_PMT_CORE === 'undefined'
+            || ELIGIBILITY_PMT_CORE.includes(id))) missing.push('pmt' + id);
       }
       if (Array.isArray(rowsForSignals) && rowsForSignals.length === targetMemberList.length
           && halnagadPmtWiped(vh, vms, defs, targetMemberList.length,
@@ -4611,15 +4789,18 @@
       if (Array.isArray(progVals) && progVals.length) {
         for (const id of wantProg) {
           const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
-          if (!e || isEmptyModelVal(
+          if (e && isEmptyModelVal(
               e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
+            missing.push('prog' + id);
+          } else if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
+              || ELIGIBILITY_PROG_CORE.includes(id))) {
             missing.push('prog' + id);
           }
         }
       }
       return missing;
     }
-    const timer = registerWatchTimer(setInterval(async () => {
+    const tick = async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
@@ -4656,8 +4837,7 @@
           nextCheckAt = nowTick + 1000; // verified: model-only
           return;
         }
-        const fp = 'dynamic:' + [...new Set(missing.map((m) => m.startsWith('pmt') ? 'pmt'
-          : m.startsWith('prog') ? 'prog' : m))].sort().join(',');
+        const fp = 'dynamic:' + [...new Set(missing)].sort().join(',');
         if (!signalBudgetCanRun(budget, fp, nowTick)) {
           nextCheckAt = nowTick + 2000;
           return;
@@ -4676,7 +4856,9 @@
           const ht = getHeadTargetObj(vh) || headTarget;
           const onlyPmtIds = missing.filter((m) => m.startsWith('pmt')).map((m) => Number(m.slice(3)));
           const onlyProgIds = missing.filter((m) => m.startsWith('prog')).map((m) => Number(m.slice(4)));
-          if (missing.includes('halnagad-pmt')) onlyPmtIds.push(1, 22, 47, 500);
+          if (missing.includes('halnagad-pmt')) onlyPmtIds.push(...wantPmt);
+          if (onlyPmtIds.length) onlyProgIds.push(...wantProg);
+          if (onlyProgIds.length) onlyPmtIds.push(...wantPmt);
           const scoped = !missing.includes('no-model');
           await syncDynamicSections(vh, fresh.allVms || allVms, ht, (fresh.vmMembers && Array.isArray(fresh.vmMembers.familyMembers)) ? fresh.vmMembers.familyMembers : liveRows0,
             targetMemberList, headMember, counts, defs, true, forcePmt,
@@ -4704,7 +4886,9 @@
         nextCheckAt = Date.now() + 2000;
         releaseWatcherHeavy('dynamic');
       }
-    }, 1000));
+    };
+    const timer = registerWatchTimer(setInterval(tick, 1000));
+    if (typeof registerSettleWake === 'function') registerSettleWake(() => { nextCheckAt = 0; tick(); });
   }
 
   // Signature of everything the option sync writes, plus how many
@@ -4746,7 +4930,7 @@
     let t0 = Date.now();
     let lastTick = t0;
     const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('option', 6, 1000, 30000, 12);
-    const timer = registerWatchTimer(setInterval(async () => {
+    const tick = async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
@@ -4839,7 +5023,9 @@
         nextCheckAt = Date.now() + 2000; nextProbeAt = Date.now() + 2000;
         releaseWatcherHeavy('option');
       }
-    }, 1000));
+    };
+    const timer = registerWatchTimer(setInterval(tick, 1000));
+    if (typeof registerSettleWake === 'function') registerSettleWake(() => { nextCheckAt = 0; tick(); });
   }
 
   // (v66) Halnagad update (FamilyCardHalnagadUpdate, bundle-verified):
@@ -4956,6 +5142,28 @@
   // recorded. A slot that lands resets its budget, so a later
   // genuine wipe restores again.
   const halnagadPhotoReapplyState = { attempts: new Map(), stopped: new Map(), maxAttempts: 5 };
+  // (v105) One-time photo upload registry, keyed slot + photo
+  // fingerprint (never VM identity, which a remount defeats).
+  // Once a capture lands, the website returning it as an HTTPS
+  // preview/path after save/load is ADOPTED as the landed photo,
+  // not treated as a wipe that re-uploads the same bytes.
+  const photoLandedRegistry = new Map();
+  function photoRegistryKey(slot, im) {
+    return slot + '|' + photoFingerprint(im);
+  }
+  function photoRegistryGet(slot, im) {
+    return (slot && im) ? photoLandedRegistry.get(photoRegistryKey(slot, im)) : null;
+  }
+  function photoRegistryMarkLandedByKey(key, newPath, newPreview) {
+    if (!key) return;
+    photoLandedRegistry.set(key, {
+      state: 'landed', newPath: newPath || null,
+      newPreview: newPreview || null, at: Date.now()
+    });
+  }
+  function isHttpsPhotoValue(v) {
+    return /^https?:\/\//i.test(String(v || '')) && !isPlaceholderPhotoValue(v);
+  }
   function halnagadPhotoKey(im) {
     return (im && im.slot) + '|' + (im && im.replace ? '1' : '0') + '|' + photoFingerprint(im);
   }
@@ -4993,6 +5201,17 @@
         && vm[k[0]] !== im.dataUrl && vm[k[1]] !== im.dataUrl
         && !String(vm[k[0]] || '').startsWith('data:')
         && !String(vm[k[1]] || '').startsWith('data:')) {
+        // (v105) Already landed once and the site now shows an
+        // HTTPS preview / stored path: that is the stored version
+        // of this capture — adopt it, never re-upload.
+        const reg = (typeof photoRegistryGet === 'function') ? photoRegistryGet(im.slot, im) : null;
+        const httpsPreview = (typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(vm[k[0]])) ? vm[k[0]]
+          : ((typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(vm[k[1]])) ? vm[k[1]] : null);
+        if (reg && reg.state === 'landed' && (httpsPreview || stored)) {
+          if (httpsPreview) reg.newPreview = httpsPreview;
+          if (stored) reg.newPath = stored;
+          continue;
+        }
         out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) });
       }
     }
@@ -5203,6 +5422,30 @@
     const e500 = findPmtEntryIn(pmtArray, 500);
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
+    // (v105) Complete eligibility coverage: any other wanted
+    // PMT/program entry present but empty is a wipe. The apply
+    // side runs the shared dynamic sync for these ids, so the
+    // signal always has a matching write.
+    const wanted = (typeof eligibilityWantedIds === 'function')
+      ? eligibilityWantedIds(defs, null) : { pmt: [], prog: [] };
+    for (const id of wanted.pmt) {
+      if ([1, 47, 22, 500].includes(id)) continue;
+      const e = findPmtEntryIn(pmtArray, id);
+      if (e && isEmptyModelVal(e.sub_variables)) return true;
+    }
+    try {
+      const { values: progVals } = resolveProgramState(
+        vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
+      if (Array.isArray(progVals) && progVals.length) {
+        for (const id of wanted.prog) {
+          const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+          if (e && isEmptyModelVal(
+              e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
     return false;
   }
   function halnagadApplyPmt(vm, allVms, defs, totalRaw, q22Exact, rowCount) {
@@ -5389,6 +5632,17 @@
         typeof q22OccupationState === 'function'
           ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null,
         vm.familyMembers.length); } catch (_) {}
+      // (v105) Complete eligibility write for every wanted id
+      // the halnagad-specific pass does not cover (derived
+      // Q36/33/25/595/579, override Q536/30/393, program 138...).
+      if (opts && opts.counts && !quiet()) {
+        try {
+          await syncDynamicSections(vm, allVms && allVms.length ? allVms : [vm],
+            vm.form, vm.familyMembers, targetMemberList, head, opts.counts,
+            defs, true, opts.forcePmt, { waitMs: 0, sharedControls: true });
+          done.pmt = true;
+        } catch (_) {}
+      }
     }
     if (quiet()) { done.aborted = 'quiet'; return done; }
     if (hasSignal('cash') && halnagadCashWiped(vm, payload)) {
@@ -5501,7 +5755,7 @@
   function halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force) {
     return halnagadReapplySignals(vm, allVms, payload, targetMemberList, defs, force).length > 0;
   }
-  function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
+  function watchHalnagadUpdate(payload, targetMemberList, defs, force, counts, forcePmt) {
     // (v101) Halnagad watcher kept (load-wipe recovery), made
     // safer: cheap model-only signal check on cached owners every
     // ~2s while clean; a full re-apply only under the per-signal
@@ -5514,7 +5768,7 @@
     let nextCheckAt = 0;
     let lastRowLength = -1, lastGateEpoch = -1;
     const budget = (typeof getWatcherBudget === 'function' ? getWatcherBudget : (c,a,b,d,e)=>createSignalBudget(a,b,60000,d,e,c))('halnagad', 6, 2000, 60000, 12);
-    const timer = registerWatchTimer(setInterval(async () => {
+    const tick = async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
@@ -5569,7 +5823,7 @@
           }
           const result = await reapplyHalnagadFill(freshVm, fresh.allVms, payload,
             targetMemberList, defs, force, {
-              signals,
+              signals, counts, forcePmt,
               quietCheck: () => siteSavingGate([freshVm, fresh.vmHead, fresh.vmMembers], Date.now())
             });
           if (result && result.aborted === 'quiet') {
@@ -5599,7 +5853,9 @@
         nextCheckAt = Date.now() + 2000;
         releaseWatcherHeavy('halnagad');
       }
-    }, 1000));
+    };
+    const timer = registerWatchTimer(setInterval(tick, 1000));
+    if (typeof registerSettleWake === 'function') registerSettleWake(() => { nextCheckAt = 0; tick(); });
   }
 
   // (v97) Website toast auto-close: site popup alerts (green
@@ -5929,13 +6185,17 @@
         ? q1.children.find((c) => (typeof householdSizeNumber === 'function' ? householdSizeNumber(c && (c.name_en ?? c.name_bn)) : Number(c && (c.name_en ?? c.name_bn))) === Math.min(10, targetMemberList.length)) : null;
       if (e1 && child1 && Number(e1.sub_variables) !== Number(child1.id)) return false;
       const pmtOverrides = (defs && defs.pmt) || {};
-      const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41];
+      const wantPmt = ((typeof eligibilityWantedIds === 'function')
+        ? eligibilityWantedIds(defs, counts).pmt
+        : [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41]).filter((id) => id !== 22);
       for (const qid of wantPmt) {
         const ov = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
         if (ov === null || ov === false) continue;
         if (qid === 47 && Array.isArray(ov) && ov.length === 0) continue;
         const e = findPmtEntryIn(pmtArray, qid);
-        if (!e || isEmptyModelVal(e.sub_variables)) return false;
+        if (e && isEmptyModelVal(e.sub_variables)) return false;
+        if (!e && (typeof ELIGIBILITY_PMT_CORE === 'undefined'
+            || ELIGIBILITY_PMT_CORE.includes(qid))) return false;
       }
       // Q22 (v97): agriculture 402 / no-labour 404 / hand-pulled
       // exact must be present. Ambiguous labour-like with no
@@ -5981,11 +6241,15 @@
     // program section never rendered, there is nothing to verify.
     const { values: progVals } = resolveProgramState(vmHead, allVms, headTarget);
     if (Array.isArray(progVals) && progVals.length) {
-      const wantProg = [75, 142, 96, 139, 140, 141];
-      if (Number(counts.femaleCount) > 0) wantProg.push(77);
+      const wantProg = (typeof eligibilityWantedIds === 'function')
+        ? eligibilityWantedIds(defs, counts).prog
+        : [75, 142, 96, 139, 140, 141, 77];
       for (const fid of wantProg) {
         const e = progVals.find(x => x && allowanceFieldId(x) === Number(fid));
-        if (!e || isEmptyModelVal(e.allowance_program_additional_field_values_id)) return false;
+        if (e && isEmptyModelVal(
+            e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) return false;
+        if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
+            || ELIGIBILITY_PROG_CORE.includes(fid))) return false;
       }
     }
     // Branch pick (v82, mirroring syncSingleBranch): not complete
@@ -6965,7 +7229,7 @@
       try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
       // (v66) Halnagad update: Next/Save reloads from the server and
       // wipes unsaved tabs — re-apply empty-only after each reload.
-      try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets); } catch (_) {}
+      try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, counts, forcePmt); } catch (_) {}
 
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
@@ -7954,6 +8218,18 @@
             // the landed case (null newPreview takes the path branch).
             if (isPlaceholderPhotoValue(curPreview) && isPlaceholderPhotoValue(curDataUrl)) reverted = true;
             else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
+            else if (typeof isHttpsPhotoValue === 'function'
+              && (isHttpsPhotoValue(curPreview) || isHttpsPhotoValue(curDataUrl))
+              && typeof photoLandedRegistry !== 'undefined'
+              && photoLandedRegistry.get(rec.key)
+              && photoLandedRegistry.get(rec.key).state === 'landed') {
+              // (v105) Stored HTTPS version of the landed capture:
+              // adopt it and stop guarding — no second upload.
+              const reg = photoLandedRegistry.get(rec.key);
+              reg.newPreview = isHttpsPhotoValue(curPreview) ? curPreview : curDataUrl;
+              st.pending.delete(rec.pendingKey);
+              continue;
+            }
             else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
               && rec.im && rec.im.replace) reverted = true;
             else thirdPhoto = true;
@@ -8068,6 +8344,7 @@
     // landed is the same photo however it arrived).
     const photoKeyOf = (im, field) => field + '|' + photoFingerprint(im);
     const rememberLanded = (vm, field, key, newPath, newPreview) => {
+      try { photoRegistryMarkLandedByKey(key, newPath, newPreview); } catch (_) {}
       try {
         let bySlot = photoWatchState.landed.get(vm);
         if (!bySlot) { bySlot = new Map(); photoWatchState.landed.set(vm, bySlot); }
@@ -8095,6 +8372,19 @@
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
           return { status: 'skipped', key };
         }
+        // (v105) Registry landed + site HTTPS preview/path present:
+        // adopt the stored version, skip — one upload per capture.
+        try {
+          const reg = photoRegistryGet(field, im);
+          const httpsNow = isHttpsPhotoValue(curPreview0) ? curPreview0
+            : (isHttpsPhotoValue(curData0) ? curData0 : null);
+          const storedNow = storedMediaPath(mediaVm, field);
+          if (reg && reg.state === 'landed' && (httpsNow || storedNow)) {
+            if (httpsNow) reg.newPreview = httpsNow;
+            if (storedNow) reg.newPath = storedNow;
+            return { status: 'skipped', key };
+          }
+        } catch (_) {}
         try {
           const landed = photoWatchState.landed.get(mediaVm);
           const rec = landed && landed.get(field);
@@ -8117,6 +8407,7 @@
         try { oldPath = storedMediaPath(mediaVm, field); } catch (_) { oldPath = null; }
         oldSlot = clearMediaSlot(mediaVm, field);
       }
+      let uploadCalled = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field);
@@ -8142,6 +8433,7 @@
           // photo queue forever.
           const uploadTimeoutMs = Number(photoWatchState.uploadTimeoutMs) > 0
             ? Number(photoWatchState.uploadTimeoutMs) : 30000;
+          uploadCalled = true;
           const res = await Promise.race([
             mediaVm.uploadMediaField(field, file),
             new Promise((_, reject) => {
@@ -8155,13 +8447,20 @@
             // (the submit gates read the draft-missing flags).
             let newPath = null;
             try { newPath = applyUploadedMedia(mediaVm, field, res); } catch (_) { newPath = storedMediaPath(mediaVm, field); }
-            if (!newPath && attempt === 0) continue;
-            if (!newPath) {
-              if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
-              return { status: 'failed', message: 'Upload did not land on the form' };
-            }
             const previewKey = spec && spec.preview && spec.preview[0];
             const newPreview = previewKey ? (mediaVm[previewKey] || (mediaVm.data && mediaVm.data[previewKey]) || null) : null;
+            if (!newPath) {
+              // (v105) Ambiguous success: the site may have stored
+              // the photo without reflecting a path yet. Adopt an
+              // HTTPS preview if present; never blind-retry into
+              // a duplicate upload.
+              if (typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(newPreview)) {
+                const oldPreview2 = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
+                return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview, oldPreview: oldPreview2 };
+              }
+              if (oldSlot && isPlaceholderPhotoValue(newPreview)) restoreMediaSlot(mediaVm, field, oldSlot);
+              return { status: 'failed', message: 'Upload did not land on the form' };
+            }
             const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
             return { status: 'uploaded', replaced: !!oldSlot, newPath, oldPath, newPreview, oldPreview };
           }
@@ -8169,6 +8468,22 @@
           if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
           return { status: 'failed', message: (res && res.message) || 'Upload failed' };
         } catch (e) {
+          if (uploadCalled) {
+            // (v105) The upload was already sent (e.g. timeout):
+            // it may still land. Adopt a stored path / HTTPS
+            // preview if present; otherwise fail without a blind
+            // second upload that would duplicate the photo.
+            let landedPath = null;
+            try { landedPath = storedMediaPath(mediaVm, field); } catch (_) {}
+            const spec3 = MEDIA_SLOT_KEYS[field];
+            const pk3 = spec3 && spec3.preview && spec3.preview[0];
+            const landedPreview = pk3 ? (mediaVm[pk3] || (mediaVm.data && mediaVm.data[pk3]) || null) : null;
+            if (landedPath || (typeof isHttpsPhotoValue === 'function' && isHttpsPhotoValue(landedPreview))) {
+              return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: null };
+            }
+            if (oldSlot && isPlaceholderPhotoValue(landedPreview)) restoreMediaSlot(mediaVm, field, oldSlot);
+            return { status: 'failed', message: e && e.message ? e.message : 'Upload failed' };
+          }
           // Bytes unreachable (the gateway blocks cross-origin reads)
           // — link the file that is already stored instead of failing
           // the slot. Only when the link lands does the slot count.
@@ -8240,12 +8555,20 @@
     // run. A re-upload that fails counts the original upload as
     // lost (the old photo is back) instead of keeping it.
     const recheck = uploadedSlots.filter((rec) => rec.newPath || rec.newPreview);
-    if (recheck.length) {
+    if (recheck.length
+        && !(typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now()))) {
       await new Promise((r) => setTimeout(r, 1500));
       for (const rec of recheck) {
         let cur = null;
         try { cur = storedMediaPath(mediaVm, rec.field); } catch (_) { cur = null; }
         if (rec.newPath && cur === rec.newPath) continue;
+        // (v105) Unknown different stored path (not the old one)
+        // is the server's stored version of this upload: adopt.
+        if (rec.newPath && cur && cur !== rec.oldPath) {
+          rec.newPath = cur;
+          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
+          continue;
+        }
         if (!rec.newPath && rec.newPreview) {
           const spec2 = MEDIA_SLOT_KEYS[rec.field];
           const pk = spec2 && spec2.preview && spec2.preview[0];
@@ -8253,6 +8576,14 @@
           const curPrev = pk ? (mediaVm[pk] || (mediaVm.data && mediaVm.data[pk]) || null) : null;
           const curData = hk2 ? mediaVm[hk2.dataUrl] || null : null;
           if (curPrev === rec.newPreview || curData === rec.newPreview) continue;
+          // (v105) HTTPS preview after a landed capture is the
+          // stored version: adopt, do not re-upload.
+          if (typeof isHttpsPhotoValue === 'function'
+              && (isHttpsPhotoValue(curPrev) || isHttpsPhotoValue(curData))) {
+            rec.newPreview = isHttpsPhotoValue(curPrev) ? curPrev : curData;
+            rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview);
+            continue;
+          }
           // A different data: photo is a newer website choice.
           if (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:')) continue;
         }
