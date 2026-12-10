@@ -51,7 +51,7 @@
   // (dynamic/branch/option/photo guard are halnagad-only);
   // eligibility completes inside the fill, photo recheck stays
   // in-run, halnagad watcher gates on submit validation too.
-  const FC_INJECT_VERSION = 'v107';
+  const FC_INJECT_VERSION = 'v108';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -940,6 +940,84 @@
     return true;
   }
   try { installSiteValidationQuietGate(); } catch (_) {}
+
+  // (v108) Tab-switch/Submit stuck guards, no background watcher:
+  // 1) duplicate account/family GETs get a scoped 10s axios timeout
+  //    (site catch already fail-opens); other requests untouched.
+  // 2) consent model resyncs only after the user's own checkbox
+  //    click, to the visible checked state. Never auto-consents.
+  let duplicateTimeoutInstalled = false;
+  function installDuplicateCheckTimeout() {
+    try {
+      if (duplicateTimeoutInstalled) return true;
+      if (typeof getVueNodes !== 'function') return false;
+      const nodes = getVueNodes();
+      const vms = [nodes.vmHead, nodes.vmMembers, ...(nodes.allVms || [])].filter(Boolean);
+      let installed = false;
+      for (const vm of vms) {
+        const ax = vm.$axios;
+        if (!ax || ax.__fcDupTimeoutInstalled || !ax.interceptors
+            || !ax.interceptors.request || typeof ax.interceptors.request.use !== 'function') continue;
+        ax.interceptors.request.use((cfg) => {
+          try {
+            const method = String((cfg && cfg.method) || 'get').toLowerCase();
+            let url = String((cfg && cfg.url) || '');
+            try { url = new URL(url, 'https://fc.bhata.gov.bd').pathname; } catch (_) {}
+            url = url.replace(/^\/api\/v1/, '');
+            if (method === 'get' && !cfg.timeout
+                && (url === '/global/online-application/check-duplicate-account'
+                  || url === '/global/online-application/check-duplicate-family-id')) {
+              cfg.timeout = 10000;
+            }
+          } catch (_) {}
+          return cfg;
+        });
+        ax.__fcDupTimeoutInstalled = true;
+        installed = true;
+        duplicateTimeoutInstalled = true;
+      }
+      return installed;
+    } catch (_) { return false; }
+  }
+  function installConsentTabGuards() {
+    const st = siteSavingGateState;
+    if (st.consentGuardInstalled || typeof document === 'undefined' || !document.addEventListener) return false;
+    st.consentGuardInstalled = true;
+    document.addEventListener('click', (ev) => {
+      try {
+        const target = ev && ev.target;
+        if (!target || (target.closest && target.closest('#fc-floating-root,#fc-helper-root'))) return;
+        const text = String((target.closest && target.closest('button,label,.v-input,.v-tab,[role="tab"],.v-list-item,.family-card-form-step')
+          || target).textContent || '');
+        if (/অতিরিক্ত তথ্য|সম্মতি ও ঘোষণা|পরবর্তী ধাপ|সাবমিট|জমা|next|submit/i.test(text)) installDuplicateCheckTimeout();
+        const wrap = target.closest ? target.closest('.v-input') : null;
+        const input = target.matches && target.matches('input[type="checkbox"]')
+          ? target : (wrap && wrap.querySelector ? wrap.querySelector('input[type="checkbox"]') : null);
+        if (!input || !/সম্মতি|ঘোষণা|declaration|consent/i.test(text + ' ' + String(wrap && wrap.textContent || ''))) return;
+        const want = input.checked ? 1 : 0;
+        setTimeout(() => {
+          try {
+            const nodes = (typeof getCachedVueNodes === 'function' && getCachedVueNodes().allVms.length)
+              ? getCachedVueNodes() : getVueNodes();
+            for (const vm of [nodes.vmHead, ...(nodes.allVms || [])].filter(Boolean)) {
+              if ('isDeclarationConsented' in vm && Number(vm.isDeclarationConsented || 0) !== want) {
+                if (typeof vm.$set === 'function') vm.$set(vm, 'isDeclarationConsented', want);
+                else vm.isDeclarationConsented = want;
+                if (typeof vm.markDraftModuleDirty === 'function') vm.markDraftModuleDirty('consent');
+              }
+              if (vm.data && 'is_declaration_consented' in vm.data
+                  && Number(vm.data.is_declaration_consented || 0) !== want) {
+                vm.data.is_declaration_consented = want;
+              }
+            }
+          } catch (_) {}
+        }, 50);
+      } catch (_) {}
+    }, true);
+    return true;
+  }
+  try { installConsentTabGuards(); } catch (_) {}
+  try { installDuplicateCheckTimeout(); } catch (_) {}
 
   // (v98) One placeholder test for every photo path. Empty counts
   // as placeholder; a data: URL is a real photo; a generic asset
@@ -3868,25 +3946,26 @@
     // mutates entries that already exist, so returning the populated
     // array is safe for it too).
     let values = null, fields = null, firstValues = null;
+    const valuesArrays = [];
     const consider = (v) => {
       if (!v) return;
-      if (Array.isArray(v.applicationAllowanceValues)) {
-        if (!firstValues) firstValues = v.applicationAllowanceValues;
-        if (!values && v.applicationAllowanceValues.length) values = v.applicationAllowanceValues;
+      // (v108) Normal form's live model is snake-case
+      // data.application_allowance_values; halnagad/component uses
+      // camelCase. Collect every distinct array so fill + verifier
+      // cannot credit a shadow array while the rendered one is blank.
+      for (const arr of [v.applicationAllowanceValues, v.application_allowance_values]) {
+        if (!Array.isArray(arr) || valuesArrays.includes(arr)) continue;
+        valuesArrays.push(arr);
+        if (!firstValues) firstValues = arr;
+        if (!values && arr.length) values = arr;
       }
       if (!fields && Array.isArray(v.displayAdditionalFields) && v.displayAdditionalFields.length) fields = v.displayAdditionalFields;
-      if (v.data) {
-        if (Array.isArray(v.data.applicationAllowanceValues)) {
-          if (!firstValues) firstValues = v.data.applicationAllowanceValues;
-          if (!values && v.data.applicationAllowanceValues.length) values = v.data.applicationAllowanceValues;
-        }
-        if (!fields && Array.isArray(v.data.displayAdditionalFields) && v.data.displayAdditionalFields.length) fields = v.data.displayAdditionalFields;
-      }
+      if (v.data && v.data !== v) consider(v.data);
     };
     consider(vmHead);
     if (headTarget) consider(headTarget);
     (allVms || []).forEach(consider);
-    return { values: values || firstValues, fields };
+    return { values: values || firstValues, valuesArrays, fields };
   }
 
   // Cash usage — the 2500 Tk distribution (v27). The form component
@@ -4537,29 +4616,52 @@
     // Household Size scalar (v77): vm.house_size / data.house_size
     // follows the real total on every dynamic pass + watcher tick.
     if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
-    const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
-    if (Array.isArray(progValues) && Array.isArray(progFields)) {
+    const progState = resolveProgramState(vmHead, allVms, headTarget);
+    const progFields = progState.fields;
+    if (progState.valuesArrays.length) {
       const allFids = new Set([...derivedProg.keys(),
         ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
       for (const fid of allFids) {
         if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
-        const entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
-        if (!entry) continue;
-        // A forced question (v26: program 96 DSS, re-derived from the
-        // members) overwrites even when already filled — same rule as
-        // the PMT pass above. Everything else stays empty-only.
-        const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
-        if (!isEmptyModelVal(curProgVal) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
-        const field = progFields.find(f => Number(f.id) === Number(fid));
-        // (v64) Halnagad program fields may carry options under the
-        // plural key; accept either (bundle uses singular, API plural).
+        const field = Array.isArray(progFields) ? progFields.find(f => Number(f.id) === Number(fid)) : null;
         const fieldOptions = field && (field.additional_field_value || field.additional_field_values);
-        if (!field || !Array.isArray(fieldOptions) || !fieldOptions.length) continue;
-        const fakeVInst = { items: fieldOptions, itemValue: 'id', returnObject: false };
-        const choice = resolveChoice(fakeVInst, fid, derivedProg.get(fid), progOverrides);
+        let choice = null;
+        if (Array.isArray(fieldOptions) && fieldOptions.length) {
+          choice = resolveChoice({ items: fieldOptions, itemValue: 'id', returnObject: false },
+            fid, derivedProg.get(fid), progOverrides);
+        }
+        if (!choice) {
+          // (v108) Field definitions may not be mounted yet. Known
+          // Family Card option ids still let one click complete:
+          // counts are base+number, DSS 650/651, MFS override numeric.
+          const ov = progOverrides[fid] ?? progOverrides[String(fid)];
+          const derived = derivedProg.get(fid);
+          let fallbackId = null;
+          if (ov !== undefined && ov !== null && ov !== false && /^\d+$/.test(String(ov).trim())) fallbackId = Number(ov);
+          else if (derived && typeof derived === 'object' && derived.number !== undefined
+              && typeof PROGRAM_COUNT_BASE !== 'undefined' && PROGRAM_COUNT_BASE[fid] !== undefined
+              && !(Number(fid) === 77 && Number(derived.number) === 0)) {
+            fallbackId = PROGRAM_COUNT_BASE[fid] + Number(derived.number);
+          } else if (typeof derived === 'number') fallbackId = derived;
+          if (fallbackId) choice = { ids: [fallbackId] };
+        }
         if (!choice) continue;
-        if (String(curProgVal ?? '') !== String(choice.ids[0])) {
-          setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
+        for (const progValues of progState.valuesArrays) {
+          let entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
+          if (!entry) {
+            entry = {
+              allowance_program_additional_field_id: Number(fid),
+              allowance_program_additional_fields_id: Number(fid),
+              allowance_program_additional_field_values_id: null,
+              value: null,
+            };
+            progValues.push(entry);
+          }
+          const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
+          if (!isEmptyModelVal(curProgVal) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
+          if (String(curProgVal ?? '') !== String(choice.ids[0])) {
+            setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
+          }
         }
       }
     }
@@ -4773,7 +4875,8 @@
     const rowsForSignals = Array.isArray(liveRows) ? liveRows : memberRows;
     const missing = [];
     const { pmtArray, pmtVariables } = resolvePmtState(vh, vms, ht);
-    const { values: progVals } = resolveProgramState(vh, vms, ht);
+    const progState = resolveProgramState(vh, vms, ht);
+    const progVals = progState.values;
     if (!pmtArray && !(Array.isArray(progVals) && progVals.length)) {
       return ['no-model'];
     }
@@ -4809,17 +4912,17 @@
         q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs).exact, rowsForSignals.length)) {
       missing.push('halnagad-pmt');
     }
-    if (Array.isArray(progVals) && progVals.length) {
-      for (const id of wantProg) {
-        const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
-        if (e && isEmptyModelVal(
-            e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
-          missing.push('prog' + id);
-        } else if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
-            || ELIGIBILITY_PROG_CORE.includes(id))) {
-          missing.push('prog' + id);
-        }
-      }
+    // (v108) Absent/empty program model is missing, never verified.
+    // Check every distinct snake/camel array; one blank rendered
+    // array must not be hidden by a filled shadow array.
+    for (const id of wantProg) {
+      const arrays = progState.valuesArrays;
+      const bad = arrays.some((arr) => {
+        const e = arr.find((x) => x && allowanceFieldId(x) === Number(id));
+        return !e || isEmptyModelVal(
+          e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
+      });
+      if (bad) missing.push('prog' + id);
     }
     return missing;
   }
@@ -6376,17 +6479,18 @@
     // Program: every derivable field answered (field 77 has no 0
     // option, so it is only required when females exist). When the
     // program section never rendered, there is nothing to verify.
-    const { values: progVals } = resolveProgramState(vmHead, allVms, headTarget);
-    if (Array.isArray(progVals) && progVals.length) {
+    const progState = resolveProgramState(vmHead, allVms, headTarget);
+    {
       const wantProg = (typeof eligibilityWantedIds === 'function')
         ? eligibilityWantedIds(defs, counts).prog
         : [75, 142, 96, 139, 140, 141, 77];
+      const arrays = progState.valuesArrays;
       for (const fid of wantProg) {
-        const e = progVals.find(x => x && allowanceFieldId(x) === Number(fid));
-        if (e && isEmptyModelVal(
-            e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) return false;
-        if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
-            || ELIGIBILITY_PROG_CORE.includes(fid))) return false;
+        for (const arr of arrays) {
+          const e = arr.find(x => x && allowanceFieldId(x) === Number(fid));
+          if (!e || isEmptyModelVal(
+              e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) return false;
+        }
       }
     }
     // Branch pick (v82, mirroring syncSingleBranch): not complete
@@ -6591,6 +6695,7 @@
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
+    try { installDuplicateCheckTimeout(); } catch (_) {}
     window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
@@ -7401,7 +7506,7 @@
             const vmE = freshE.vmMembers || vmMembers;
             const htE = getHeadTargetObj(vhE) || headTarget;
             const rowsE = (vmE && Array.isArray(vmE.familyMembers)) ? vmE.familyMembers : memberRows;
-            if (siteSavingGate([vhE, vmE], Date.now())) continue;
+            if (siteSavingGate([vhE, vmE], Date.now())) { sameFp = 0; lastFp = ''; continue; }
             await syncOptionSelects(vhE, vmE, rowsE, targetMemberList, htE, payload.head || null, defs, true, correctionSets);
             const dynE = await syncDynamicSections(vhE, freshE.allVms || allVms, htE, rowsE, targetMemberList, payload.head || null, counts, defs, true, forcePmt);
             gridCheckNotes.push(...(dynE.gridNotes || []));
