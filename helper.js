@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v37';
+    var HELPER_VERSION = 'helper-v38';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -423,13 +423,15 @@
         || verifiedText === 'yes' || verifiedText === 'verified' || verifiedText === 'approved') status = status || 'verified';
       else if (verified === 0 || verified === '0' || verified === false
         || verifiedText === 'no' || verifiedText === 'unverified' || verifiedText === 'pending') status = status || 'unverified';
+      var recordId = String(pick(r, ['id']) || '');
       return {
-        raw: r, kind: kind, id: String(id || ''), key: kind + ':' + String(id || ''),
+        raw: r, kind: kind, id: String(id || ''),
+        key: kind + ':' + String(((kind === 'drafts' || kind === 'migration-drafts') && recordId) ? recordId : (id || '')),
         name: String(name || ''), mobile: String(pick(r, ['mobile', 'mobile_number', 'phone', 'contact_number']) || ''),
         nid: String(pick(r, ['nid_or_brn', 'nid', 'brn', 'verification_number', 'national_id']) || ''),
         dob: String(pick(r, ['date_of_birth', 'dob', 'birth_date']) || ''),
         status: String(status || ''), verified: verified, rejectCount: rejectCount,
-        recordId: String(pick(r, ['id']) || ''), previewId: String(pick(r, ['preview_id']) || ''),
+        recordId: recordId, previewId: String(pick(r, ['preview_id']) || ''),
         applicationId: String(pick(r, ['application_id']) || ''),
         migrateSource: String(pick(r, ['migrate_source']) || ''),
         date: String(pick(r, ['created_at', 'submitted_at', 'updated_at', 'application_date', 'date']) || ''),
@@ -1769,12 +1771,13 @@
         '\ue040': 'ঞ্চ', '\ue0f4': 'ষ্ট', '\ue0d8': 'শু', '\ue02f': 'চ্চ', '\ue0df': 'শ্র',
         '\ue087': 'ন্ত', '\ue081': 'ন্ট', '\ue04f': 'ড্র', '\ue03e': 'জ্ব', '\ue077': 'দ্র',
         '\ue0e8': 'ষ্ঠ', '\ue089': 'ন্ত্র', '\ue08d': 'ন্দ', '\ue00b': 'ক্ল', '\ue049': 'ট্র',
-        '\ue015': 'গু', '\ue0d7': 'ল্ল', '\ue0a6': 'া', '\ue099': 'প্ত'
+        '\ue015': 'গু', '\ue0d7': 'ল্ল', '\ue0a6': 'া', '\ue099': 'প্ত', '\ue0b1': 'ব্রু'
       };
       var s = String(value == null ? '' : value).normalize('NFC');
       // Split ো/ে glyphs: marker + consonant + া/ি is one vowel.
       s = s.replace(/\ue11c([ক-হড়ঢ়য়](?:্য|্র)?)া/g, '$1ো');
       s = s.replace(/\ue11c([ক-হড়ঢ়য়])ি/g, '$1ে');
+      s = s.replace(/\ue11c([ক-হড়ঢ়য়])(?![ািে])/g, '$1ে');
       s = s.replace(/ে([ক-হড়ঢ়য়](?:্[ক-হড়ঢ়য়])*(?:্য|্র)?)া/g, '$1ো');
       s = s.replace(/\ue11d([ক-হড়ঢ়য়])/g, '$1ৈ');
       Object.keys(map).forEach(function (k) { s = s.split(k).join(map[k]); });
@@ -1839,7 +1842,7 @@
       // and every repaired form, longest alias first.
       var monthAliases = [
         ['জানুয়ারি', 1], ['জানু', 1],
-        ['ফেব্রুয়ারি', 2], ['ফেব্রু', 2], ['ফব্রেুয়ারি', 2], ['ফব্রে', 2],
+        ['ফেব্রুয়ারি', 2], ['ফেব্রু', 2], ['ফব্রেুয়ারি', 2], ['ফব্রে', 2], ['ফব্রু', 2],
         ['মার্চ', 3], ['মাচর্', 3], ['মাচ', 3],
         ['এপ্রিল', 4], ['এপ্রি', 4], ['এপ্রলি', 4], ['এপ্রল', 4],
         ['জুন', 6], ['জুলাই', 7], ['জুলা', 7], ['আগস্ট', 8], ['আগষ্ট', 8], ['আগ', 8],
@@ -1967,6 +1970,11 @@
             else if (section === 'pmt' || section === 'allowance') {
               var key = pair.label.replace(/\s+/g, ' ').trim();
               if (key) { pmt[key] = pdfCleanValue(pair.value); program[key] = pdfCleanValue(pair.value); }
+              if (/কৃষি অথবা অকৃষি শ্রমিক/.test(key)) {
+                var q22Option = { 'কৃষি খাতে শ্রম': 402, 'অকৃষি খাতে শ্রম': 403,
+                  'শ্রমিক/দিনমজুর নেই': 404 }[pdfCleanValue(pair.value)];
+                pmt['22'] = q22Option !== undefined ? q22Option : pdfCleanValue(pair.value);
+              }
               if (/মোবাইল ব্যাংকিং/.test(key)) head.mfs_provider_id = pdfCleanValue(pair.value);
               if (/ডিএসএস|প্রশিক্ষণ বা আর্থিক/.test(key)) program['96'] = pdfYesNo(pair.value) ? 650 : 651;
             } else setHead(pair.label, pair.value, pair.side);
@@ -2444,7 +2452,7 @@
       var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
       if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON পাওয়া যায়নি; PDF আছে, কিন্তু বিস্তারিত যাচাই করা যায়নি' });
       var stored = {
-        key: audit.key, listKind: audit.listKind, id: audit.id, auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
+        key: audit.key, listKind: audit.listKind, id: audit.id, recordId: row.recordId || '', auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
         counts: audit.counts, topFindings: audit.findings.slice(0, 8), summary: audit.summary,
         hashes: audit.hashes, checkedAt: audit.checkedAt
       };
@@ -2498,7 +2506,12 @@
               && (a.topFindings || []).some(function (f) {
                 return /ঘোষিত পরিবারের সদস্য সংখ্যা/.test(String(f && f.message || ''));
               });
-            if (!staleAppliedZero && !staleMemberCount) helperState.audits[a.key] = a;
+            if (!staleAppliedZero && !staleMemberCount) {
+              helperState.audits[a.key] = a;
+              if (a.recordId && (a.listKind === 'drafts' || a.listKind === 'migration-drafts')) {
+                helperState.audits[a.listKind + ':' + a.recordId] = a;
+              }
+            }
             else delete helperState.audits[a.key];
           }
           if (i && i % 200 === 0) await yieldToBrowser();
@@ -2789,7 +2802,7 @@
       renderHelper();
       await yieldToBrowser();
       if (!helperIsOpen()) return;
-      var storedDone = loadStored().then(function () { scheduleRenderHelper(); });
+      var storedDone = loadStored().then(function () { scheduleRenderHelper(); augmentSiteTable(); });
       if (needList) await refreshList({ fromOpen: true });
       else scheduleRenderHelper();
       // Do not block opening on a large audit/notes store.
@@ -3075,6 +3088,7 @@
         '#fc-helper2-panel{min-height:0;max-height:100dvh;touch-action:pan-y}' +
         '#fc-helper-root .fch-navbar{flex:0 0 auto}' +
         '#fc-helper-root .fch-body{flex:1 1 auto;min-height:0;height:auto;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}' +
+        '#fc-helper-root .fch-body>*{flex:0 0 auto}' +
         '#fc-helper-root .fch-footer{flex:0 0 auto;position:relative}' +
         '@media(max-width:768px){#fc-helper2-panel{height:90dvh;max-height:850px}}' +
         '@media(max-width:760px){#fc-helper2-panel{height:96dvh;max-height:none}}' +
@@ -3559,10 +3573,10 @@
       helperState.rows.forEach(function (r) {
         if (!r) return;
         byKey.set(r.key, r);
-        if (r.id) {
-          if (/^\d+$/.test(String(r.id))) byId.set(r.kind + ':' + r.id, r);
-          else nonNumeric.push(r);
-        }
+        [r.id, r.recordId, r.previewId, r.applicationId].forEach(function (candidate) {
+          if (candidate && /^\d+$/.test(String(candidate))) byId.set(r.kind + ':' + candidate, r);
+        });
+        if (r.id && !/^\d+$/.test(String(r.id))) nonNumeric.push(r);
       });
       Object.keys(helperState.audits).concat(Object.keys(helperState.notes))
         .forEach(function (key) { stored.set(key, true); });
@@ -4165,7 +4179,7 @@
           return;
         }
         if (!inlineEnabled()) { removeInline(); return; }
-        if (!helperState.storedLoaded && !storedLoadPromise) {
+        if (!helperState.storedLoaded) {
           loadStored().then(function () { augmentSiteTable(); });
         }
         ensureInlineStyle();
