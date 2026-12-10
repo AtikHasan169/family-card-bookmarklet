@@ -47,7 +47,10 @@
   // select/radio already shows the wanted value, and halnagad
   // needs/apply alignment (account/MFS/bank written empty-only;
   // unfixable signals dropped). Watchers are kept, not removed.
-  const FC_INJECT_VERSION = 'v106';
+  // v110: based on v106/v4.9.228 (v107-v109 not carried). Normal-form
+  // branch/dynamic/option/photo watchers restored to v96/v4.9.217
+  // aggressive recovery; halnagad keeps the safer v101-v106 watcher.
+  const FC_INJECT_VERSION = 'v110';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1847,7 +1850,41 @@
     try { siteSavingGateState.wakeCallbacks.clear(); } catch (_) {}
   }
 
-  function watchSingleBranch(desiredBranchId) {
+  function isHalnagadUpdatePath() {
+    try {
+      const loc = (typeof location !== 'undefined' && location) || {};
+      const here = String(loc.pathname || '') + String(loc.hash || '');
+      return /\/online-application-family-card\/update(?=$|[\/?#])/.test(here);
+    } catch (_) { return false; }
+  }
+  function isHalnagadWatcherForm(vmHead, allVms, vmMembers) {
+    return isHalnagadUpdatePath()
+      || [vmHead, vmMembers, ...(allVms || [])].some((vm) =>
+        typeof isHalnagadUpdateVm === 'function' && isHalnagadUpdateVm(vm));
+  }
+
+  function watchSingleBranch(desiredBranchId, vmHead0, allVms0, vmMembers0) {
+    // (v110) Normal form: v96/v4.9.217 watcher exactly in timing and
+    // recovery semantics — fresh Vue scan + syncSingleBranch every
+    // 500ms for 10 minutes, no budget/backoff/saving/heavy gate.
+    // Halnagad falls through to the safer v101-v106 watcher below.
+    if (!isHalnagadWatcherForm(vmHead0, allVms0, vmMembers0)) {
+      let t0 = Date.now();
+      let lastTick = t0;
+      const timer = registerWatchTimer(setInterval(() => {
+        const nowTick = Date.now();
+        if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
+        lastTick = nowTick;
+        try {
+          if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+          const { vmHead } = getVueNodes();
+          const headTarget = getHeadTargetObj(vmHead);
+          if (!headTarget) return;
+          syncSingleBranch(vmHead, headTarget, desiredBranchId);
+        } catch (_) {}
+      }, 500));
+      return;
+    }
     // (v101) Safer branch watcher: cheap model-only ticks on the
     // cached VM owner; a DOM scan only when the model is
     // blank/stale or the display is mismatched AND the attempt
@@ -4752,6 +4789,92 @@
   // (onlyEmpty: never overwrites a filled/user value) until every
   // derivable id has been seen and filled, or 30s pass.
   function watchDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, forcePmt) {
+    // (v110) Normal form: v96/v4.9.217 dynamic watcher — 1s ticks for
+    // 10 minutes, fresh Vue scan and full empty-only sync every tick
+    // until PMT/program verify for two consecutive ticks, then a
+    // model check every tick and immediate re-sync on a wipe. No
+    // attempt budget, backoff, saving gate, heavy mutex, cached
+    // owners/controls, scoped sync or settle wake. The wanted list
+    // and sync itself keep the v105-v106 eligibility/Q22 additions.
+    if (!isHalnagadWatcherForm(vmHead, allVms, null)) {
+      const wantedIds = eligibilityWantedIds(defs, counts);
+      const wantPmt = wantedIds.pmt;
+      const wantProg = wantedIds.prog;
+      let seenAny = false;
+      let inFlight = false;
+      let verifiedTicks = 0;
+      let t0 = Date.now();
+      let lastTick = t0;
+      const pmtOkFor = (vh, vms, ht) => {
+        const { pmtArray } = resolvePmtState(vh, vms, ht);
+        const q22 = q22OccupationState(headMember, targetMemberList, memberRows, ht, defs);
+        return wantPmt.every((id) => {
+          const e = findPmtEntryIn(pmtArray, id);
+          if (id === 22) return q22.exact === null || (e && Number(e.sub_variables) === q22.exact);
+          if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
+              && (defs.pmt[47] ?? defs.pmt['47']).length === 0) {
+            return !e || isEmptyModelVal(e.sub_variables);
+          }
+          if (!e) return !ELIGIBILITY_PMT_CORE.includes(id);
+          return !isEmptyModelVal(e.sub_variables);
+        }) && !halnagadPmtWiped(vh, vms, defs, counts.totalMembers,
+          q22.exact, targetMemberList.length);
+      };
+      const progOkFor = (vh, vms, ht, res) => {
+        const { values: progVals } = resolveProgramState(vh, vms, ht);
+        if (Array.isArray(progVals) && progVals.length) {
+          return wantProg.every((id) => {
+            const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+            if (!e) return !ELIGIBILITY_PROG_CORE.includes(id);
+            return !isEmptyModelVal(
+              e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
+          });
+        }
+        if (!res) return false;
+        const unfilledIds = new Set();
+        for (const n of res.unfilled || []) {
+          const m = String(n).match(/(?:PMT Q|Program field )(\d+)/);
+          if (m) unfilledIds.add(Number(m[1]));
+        }
+        return wantProg.every((id) => res.seenProgram.has(id) && !unfilledIds.has(id));
+      };
+      const timer = registerWatchTimer(setInterval(async () => {
+        const nowTick = Date.now();
+        if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
+        lastTick = nowTick;
+        if (inFlight) return;
+        try {
+          if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+          if (verifiedTicks >= 2) {
+            const fresh0 = getVueNodes();
+            const vh0 = fresh0.vmHead || vmHead;
+            const ht0 = getHeadTargetObj(vh0) || headTarget;
+            if (pmtOkFor(vh0, fresh0.allVms || allVms, ht0)
+                && progOkFor(vh0, fresh0.allVms || allVms, ht0, null)) return;
+            verifiedTicks = 0;
+          }
+          inFlight = true;
+          const fresh = getVueNodes();
+          const vh = fresh.vmHead || vmHead;
+          const ht = getHeadTargetObj(vh) || headTarget;
+          const res = await syncDynamicSections(vh, fresh.allVms || allVms, ht,
+            memberRows, targetMemberList, headMember, counts, defs, true, forcePmt);
+          if (res.seenPmt.size || res.seenProgram.size) seenAny = true;
+          try { syncSameAsPermanent(fresh.allVms || allVms); } catch (_) {}
+          if (pmtOkFor(vh, fresh.allVms || allVms, ht)
+              && progOkFor(vh, fresh.allVms || allVms, ht, res)) verifiedTicks++;
+          else verifiedTicks = 0;
+          const { pmtArray } = resolvePmtState(vh, fresh.allVms || allVms, ht);
+          const { values: progVals } = resolveProgramState(vh, fresh.allVms || allVms, ht);
+          if (!seenAny && !pmtArray && !(Array.isArray(progVals) && progVals.length)
+              && Date.now() - t0 > 10000) clearInterval(timer);
+        } catch (_) {
+        } finally {
+          inFlight = false;
+        }
+      }, 1000));
+      return;
+    }
     // (v101) Safer dynamic watcher: cheap model-only checks on
     // cached owners; a full DOM sync only when the missing-signal
     // fingerprint needs action and the budget allows it — whether
@@ -4937,6 +5060,48 @@
   // until nothing changes any more, up to ~30s. Empty-only, so
   // hand corrections are never touched.
   function watchOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, force) {
+    // (v110) Normal form: v96/v4.9.217 option watcher — fresh Vue
+    // scan, fresh control collection and full empty-only sync every
+    // 1s for 30s, stopping after two stable ticks once lookup data
+    // has been seen (10s no-data stop). No budget/backoff/saving/
+    // heavy gate, cached controls, scoped fields or settle wake.
+    if (!isHalnagadWatcherForm(vmHead, null, vmMembers)) {
+      let inFlight = false;
+      let stableTicks = 0;
+      let seenData = false;
+      let t0 = Date.now();
+      let lastTick = t0;
+      const timer = registerWatchTimer(setInterval(async () => {
+        const nowTick = Date.now();
+        if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
+        lastTick = nowTick;
+        if (inFlight) return;
+        try {
+          if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
+          inFlight = true;
+          const fresh = getVueNodes();
+          const vh = fresh.vmHead || vmHead;
+          const vm = fresh.vmMembers || vmMembers;
+          const ht = getHeadTargetObj(vh) || headTarget;
+          const rows = (vm && Array.isArray(vm.familyMembers)) ? vm.familyMembers : memberRows;
+          const controls = collectOptionControls();
+          if (controls.some((c) => c.vInst && Array.isArray(c.vInst.items) && c.vInst.items.length)) seenData = true;
+          const sigBefore = optionWatcherSignature(rows, ht, controls);
+          await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember, defs, true, force);
+          const sigAfter = optionWatcherSignature(rows, ht, collectOptionControls());
+          if (sigAfter === sigBefore) {
+            if (seenData && ++stableTicks >= 2) { clearInterval(timer); return; }
+          } else {
+            stableTicks = 0;
+          }
+          if (!seenData && Date.now() - t0 > 10000) clearInterval(timer);
+        } catch (_) {
+        } finally {
+          inFlight = false;
+        }
+      }, 1000));
+      return;
+    }
     // (v101) Safer option watcher: controls are collected once and
     // cached (item lists update in place on the same VMs); cheap
     // signature checks on the cached controls/models gate every
@@ -5186,10 +5351,11 @@
     try {
       const d = (vm && vm.data) || {};
       const id = d.id || d.application_id || d.draft_id || (vm && (vm.applicationId || vm.draftId)) || '';
-      const loc = (typeof location !== 'undefined' && location)
-        ? String(location.pathname || '') + String(location.search || '') : '';
-      const raw = String(id || '') + '|' + loc;
-      if (!raw.replace(/\|/g, '')) return '';
+      // (v110) Pathname alone is not a draft identity: the same URL
+      // can host a different draft, so unknown-old adoption must
+      // never treat it as same-draft proof.
+      if (!id) return '';
+      const raw = String(id);
       let h = 2166136261;
       for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
       return (h >>> 0).toString(36);
@@ -5235,8 +5401,7 @@
     // landed capture (save/load returns HTTPS preview / new path).
     const hasOldValue = !!(reg.oldPath
       || (reg.oldPreview && !isPlaceholderPhotoValue(reg.oldPreview)));
-    const sameDraft = !!(reg.oldKnown && reg.draftId && cur.draftId && reg.draftId === cur.draftId);
-    if (!hasOldValue && !sameDraft) return false;
+    if (!hasOldValue) return false;
     if (path && reg.oldPath && path !== reg.oldPath
       && !isPlaceholderPhotoValue(preview)) return true;
     if (isHttpsPhotoValue(preview) && preview !== reg.oldPreview
@@ -7362,7 +7527,7 @@
 
       // Keep the single branch selected even if the site nulls it a
       // few seconds later (enumerator-bank re-apply). Fire-and-forget.
-      try { watchSingleBranch(payload.head && payload.head.branch_name_id); } catch (_) {}
+      try { watchSingleBranch(payload.head && payload.head.branch_name_id, vmHead, allVms, vmMembers); } catch (_) {}
       // Keep the PMT/program sections filled even if their data
       // arrives or rebuilds after autofill. Fire-and-forget.
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
@@ -8262,7 +8427,15 @@
   // deadline/re-upload budget instead of stacking a new watcher;
   // a different photo for the slot replaces the record.
   function watchUploadedPhotos(records, mediaVm, reupload) {
-    if (!records || !records.length) return;
+    records = Array.isArray(records) ? records : [];
+    // (v110) Even with no new records, pending records must re-arm
+    // after a later Auto-Fill cleared the singleton timer.
+    if (!records.length && !photoWatchState.pending.size) return;
+    // (v110) Normal photo watcher keeps v106 singleton/queue/identity
+    // protection, but v96 timing/recovery: fresh media scan each 1s
+    // tick, no saving/settle gate and no heavy mutex. Halnagad keeps
+    // the safer gated watcher.
+    const normalPhotoWatcher = !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath();
     const st = photoWatchState;
     // One record per slot per media VM: a remounted/new form's
     // record must not be swallowed by a previous form's identical
@@ -8279,10 +8452,16 @@
       const pendingKey = r.field + '@' + vmKey;
       const existing = st.pending.get(pendingKey);
       if (existing && existing.key === key) {
-        // Identical record: refresh only the live references.
         existing.mediaVm = mediaVm;
         existing.reupload = reupload;
         existing.im = r.im;
+        if (normalPhotoWatcher) {
+          // v96 armed a fresh 45s watcher on every upload/click.
+          existing.expiresAt = Date.now() + 45000;
+          existing.reuploads = 0;
+          if (r.newPath) existing.newPath = r.newPath;
+          if (r.newPreview) existing.newPreview = r.newPreview;
+        }
         continue;
       }
       st.pending.set(pendingKey, {
@@ -8309,7 +8488,7 @@
       const cachedOwners = (typeof vueNodesCache !== 'undefined' && vueNodesCache.result) ? vueNodesCache.result : null;
       const gateVms = [cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers,
         ...[...st.pending.values()].map((rec) => rec.mediaVm)];
-      if (typeof siteSavingGate === 'function' && siteSavingGate(gateVms, nowTick)) {
+      if (!normalPhotoWatcher && typeof siteSavingGate === 'function' && siteSavingGate(gateVms, nowTick)) {
         const delta = nowTick - st.lastTick;
         st.lastTick = nowTick;
         for (const rec of st.pending.values()) rec.expiresAt += delta;
@@ -8330,7 +8509,10 @@
             // (v101) Model-only compare on the cached media VM; no
             // full DOM scan per second. A fresh scan only when the
             // cached VM is disconnected (remount), at most /5s.
-            if (typeof getCachedVueNodes === 'function') {
+            if (normalPhotoWatcher && typeof getVueNodes === 'function') {
+              const fresh = getVueNodes();
+              vm = findUploadMediaVm(fresh.vmHead, fresh.allVms) || vm;
+            } else if (typeof getCachedVueNodes === 'function') {
               const cached = getCachedVueNodes();
               vm = findUploadMediaVm(cached.vmHead, cached.allVms) || vm;
             }
@@ -8361,16 +8543,19 @@
           const watchMissing = photoSlotMissingFlag(vm, rec.field);
           const watchPlaceholder = isExplicitPlaceholderPhotoValue(curPreview)
             || isExplicitPlaceholderPhotoValue(curDataUrl);
-          if (!watchPlaceholder && !watchMissing && photoAdoptionOk(regWatch, {
+          const watchEmptyPreview = isPlaceholderPhotoValue(curPreview)
+            && isPlaceholderPhotoValue(curDataUrl);
+          if (!watchPlaceholder && !watchMissing && !watchEmptyPreview && photoAdoptionOk(regWatch, {
             path: curPath, preview: watchPreview, missing: watchMissing,
             draftId: photoDraftIdentity(vm)
           }) && (curPath !== rec.newPath || isHttpsPhotoValue(watchPreview))) {
             if (curPath) { regWatch.newPath = curPath; rec.newPath = curPath; }
             if (isHttpsPhotoValue(watchPreview)) { regWatch.newPreview = watchPreview; rec.newPreview = watchPreview; }
-            st.pending.delete(rec.pendingKey);
+            if (!normalPhotoWatcher) st.pending.delete(rec.pendingKey);
             continue;
           }
-          if (watchPlaceholder || watchMissing) {
+          if (watchPlaceholder || watchMissing
+            || (rec.im && rec.im.replace && watchEmptyPreview)) {
             reverted = true;
           } else if (rec.newPath) {
             if (curPath === rec.newPath) continue;
@@ -8389,26 +8574,29 @@
           if (thirdPhoto) { st.pending.delete(rec.pendingKey); continue; }
           if (!reverted) continue;
           if (rec.reuploads >= 2) { st.pending.delete(rec.pendingKey); continue; }
-          if (typeof siteSavingGate === 'function' && siteSavingGate([vm, cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers], Date.now())) continue;
-          if (typeof tryWatcherHeavy === 'function' && !tryWatcherHeavy('photo')) continue;
+          if (!normalPhotoWatcher && typeof siteSavingGate === 'function' && siteSavingGate([vm, cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers], Date.now())) continue;
+          if (!normalPhotoWatcher && typeof tryWatcherHeavy === 'function' && !tryWatcherHeavy('photo')) continue;
           rec.reuploads++;
           // Serialize through the same queue as main/halnagad runs:
           // a watcher re-upload can never race a queued photo run.
           const reuploadFn = rec.reupload;
           const run = async () => {
-            if (typeof siteSavingGate === 'function' && siteSavingGate([vm], Date.now())) {
+            if (!normalPhotoWatcher && typeof siteSavingGate === 'function' && siteSavingGate([vm], Date.now())) {
               rec.reuploads = Math.max(0, rec.reuploads - 1);
               return { status: 'quiet' };
             }
             photoUploadInFlight = true;
-            try { return await reuploadFn(rec.im, rec.field, vm); }
+            try { return await reuploadFn(rec.im, rec.field, vm, true); }
             finally { photoUploadInFlight = false; }
           };
           const p = photoUploadQueue.then(run, run);
           photoUploadQueue = p.then(() => {}, () => {});
           try {
             const r = await p;
-            if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
+            if (r && (r.status === 'skipped' || r.status === 'quiet')) {
+              rec.reuploads = Math.max(0, rec.reuploads - 1);
+            }
+            if (!normalPhotoWatcher && typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
             if (r && r.status === 'uploaded') {
               if (r.newPath) rec.newPath = r.newPath;
               if (r.newPreview) rec.newPreview = r.newPreview;
@@ -8420,7 +8608,7 @@
               } catch (_) {}
             }
           } catch (_) {
-            if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
+            if (!normalPhotoWatcher && typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
           }
           if (typeof watcherYield === 'function') await watcherYield();
         }
@@ -8497,8 +8685,11 @@
     const photoKeyOf = (im, field) => field + '|' + photoFingerprint(im);
     const rememberLanded = (vm, field, key, newPath, newPreview, meta) => {
       try {
+        const m0 = meta || {};
         photoRegistryMarkLandedByKey(key, newPath, newPreview, {
-          ...(meta || {}), oldKnown: true, draftId: photoDraftIdentity(vm)
+          ...m0,
+          oldKnown: !!(m0.oldPath || (m0.oldPreview && !isPlaceholderPhotoValue(m0.oldPreview))),
+          draftId: photoDraftIdentity(vm)
         });
       } catch (_) {}
       try {
@@ -8507,7 +8698,7 @@
         bySlot.set(field, { key, newPath: newPath || null, newPreview: newPreview || null });
       } catch (_) {}
     };
-    async function uploadOne(im, field, vmOverride) {
+    async function uploadOne(im, field, vmOverride, forceWatch) {
       const mediaVm = vmOverride || mediaVmRef;
       let oldSlot = null;
       let oldPath = null;
@@ -8533,9 +8724,13 @@
         const hk0 = HALNAGAD_PHOTO_KEYS[field];
         const curPreview0 = pk0 ? (mediaVm[pk0] || (mediaVm.data && mediaVm.data[pk0]) || null) : null;
         const curData0 = hk0 ? mediaVm[hk0.dataUrl] || null : null;
-        if (typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
+        const curEmptyPreview0 = isPlaceholderPhotoValue(curPreview0)
+          && isPlaceholderPhotoValue(curData0);
+        if (!forceWatch && !(im.replace && curEmptyPreview0)
+          && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
-          return { status: 'skipped', key };
+          return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
+            curPath: storedMediaPath(mediaVm, field), curPreview: curPreview0 || curData0 || null };
         }
         // (v106) Identity-aware adoption: a changed panel photo has
         // a different fingerprint and never hits this registry; the
@@ -8550,26 +8745,29 @@
           const previewNow = isHttpsPhotoValue(curPreview0) ? curPreview0
             : (isHttpsPhotoValue(curData0) ? curData0 : (curPreview0 || curData0 || null));
           const storedNow = storedMediaPath(mediaVm, field);
-          if (photoAdoptionOk(reg, {
+          if (!forceWatch && !(im.replace && curEmptyPreview0) && photoAdoptionOk(reg, {
             path: storedNow, preview: previewNow, missing: curMissing0,
             draftId: photoDraftIdentity(mediaVm)
           })) {
             if (isHttpsPhotoValue(previewNow)) reg.newPreview = previewNow;
             if (storedNow) reg.newPath = storedNow;
-            return { status: 'skipped', key };
+            return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
+              curPath: storedNow, curPreview: previewNow };
           }
         } catch (_) {}
         try {
           const landed = photoWatchState.landed.get(mediaVm);
           const rec = landed && landed.get(field);
-          if (!curMissing0 && !curPlaceholder0 && rec && rec.key === key
+          if (!forceWatch && !(im.replace && curEmptyPreview0)
+            && !curMissing0 && !curPlaceholder0 && rec && rec.key === key
             && (rec.newPath
               ? storedMediaPath(mediaVm, field) === rec.newPath
               : (rec.newPreview && (curPreview0 === rec.newPreview || curData0 === rec.newPreview)))) {
-            return { status: 'skipped', key };
+            return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
+              curPath: storedMediaPath(mediaVm, field), curPreview: curPreview0 || curData0 || null };
           }
         } catch (_) {}
-        if (!im.replace) return { status: 'skipped' };
+        if (!im.replace && !forceWatch) return { status: 'skipped' };
         // A replace:true entry is the user deliberately replacing the
         // photo already on the form — clear the slot first (the
         // empty-only guard would otherwise skip it), remembering the
@@ -8708,6 +8906,14 @@
       if (r.status === 'skipped') {
         summary.skipped++;
         summary.slots.push({ slot: field, status: 'skipped' });
+        // (v110) A skipped deliberate replace still arms the watcher:
+        // if the slot later reverts to placeholder, recovery exists.
+        if (im.replace) {
+          uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
+            newPath: r.curPath || null, oldPath: r.oldPath || null,
+            newPreview: r.curPreview || (typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null),
+            oldPreview: r.oldPreview || null, replaced: true, skippedReplace: true });
+        }
         continue;
       }
       summary.attempted++;
@@ -8726,6 +8932,17 @@
       } else {
         summary.failed.push({ slot: field, message: r.message || 'Upload failed' });
         summary.slots.push({ slot: field, status: 'failed', message: r.message || 'Upload failed' });
+        // (v110) A deliberate replace that did not land (applicant
+        // placeholder in the screenshot) must still arm the photo
+        // watcher; otherwise one click ends with no recovery path.
+        // The watcher retries at most twice and stops on a third
+        // different website photo.
+        if (im.replace) {
+          uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
+            newPath: null, oldPath: r.oldPath || null,
+            newPreview: typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null,
+            oldPreview: r.oldPreview || null, replaced: true, failedReplace: true });
+        }
       }
     }
     // (v59) The site's draft load can land after the upload and
@@ -8770,6 +8987,14 @@
           && (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:'))
           && curPrev !== rec.oldPreview && curData !== rec.oldPreview) continue;
         const r2 = await uploadOne(rec.im, rec.field);
+        if (rec.failedReplace && (r2.status === 'uploaded' || r2.status === 'linked')) {
+          const fi = summary.failed.findIndex((x) => x.slot === rec.field);
+          if (fi >= 0) summary.failed.splice(fi, 1);
+          const sl0 = summary.slots.find((x) => x.slot === rec.field && x.status === 'failed');
+          if (sl0) { sl0.status = r2.status; delete sl0.message; }
+          if (r2.status === 'uploaded') summary.uploaded++;
+          rec.failedReplace = false;
+        }
         if (r2.status === 'uploaded') {
           if (r2.newPath) rec.newPath = r2.newPath;
           if (r2.newPreview) rec.newPreview = r2.newPreview;
@@ -8777,8 +9002,8 @@
         } else if (r2.status === 'linked') {
           rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
           rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
-          summary.uploaded--;
-          if (rec.replaced) summary.replaced--;
+          if (summary.uploaded > 0) summary.uploaded--;
+          if (rec.replaced && summary.replaced > 0) summary.replaced--;
           summary.linked++;
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) sl.status = 'linked';
@@ -8793,7 +9018,11 @@
       }
     };
     if (recheck.length) {
-      if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
+      if (!isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()) {
+        // (v110) Normal form v96 recheck: exactly 1.5s, no saving gate.
+        await new Promise((r) => setTimeout(r, 1500));
+        await doPhotoRecheck();
+      } else if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
         // (v106) Gated recheck is deferred to settle, never dropped.
         let deferredDone = false;
         const runDeferred = () => {
