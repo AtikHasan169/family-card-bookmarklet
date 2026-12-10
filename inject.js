@@ -17,9 +17,7 @@
   // v77: Household Size scalar (vm.house_size halnagad / data.house_size
   // main) + PMT Q1 always follow the real member-row count; 0/blank/
   // stale never wins. Head mobile checked against member NIDs is panel.
-  // v83: halnagad auto-Next — after Auto-Fill, click Next through
-  // every tab waiting for each save/load, stop on last tab, never
-  // Submit. v82: bank branch stays selected. v81: profession income.
+  // v82: bank branch stays selected. v81: profession income.
   // v78: photo one-click — background watcher re-uploads if a late
   // draft load reverts the photo after the 1.5s recheck, concurrent
   // main/watcher uploads cannot race, halnagad old-preview return over
@@ -32,11 +30,12 @@
   // agriculture 402, no-labour default 404, labour-like ambiguous
   // professions preserve hand/pulled or stay blank for manual pick.
   // v98: freeze loop-breakers — halnagad photo re-apply attempt
-  // budget/backoff, capped member-row creation, cached auto-Next
-  // VM polling, upload timeout, reduced watcher DOM scans.
-  // v99: auto-Next media-readiness gate on Image & Signature and
-  // watcher backoff for any uncleared re-apply signal.
-  const FC_INJECT_VERSION = 'v99';
+  // budget/backoff, capped member-row creation, upload timeout,
+  // reduced watcher DOM scans.
+  // v99: watcher backoff for any uncleared re-apply signal.
+  // v100: halnagad automatic Next clicking removed entirely;
+  // Auto-Fill leaves tab movement to the user.
+  const FC_INJECT_VERSION = 'v100';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -580,7 +579,7 @@
     return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
   }
   // (v98) Photo fingerprint, memoized per payload image object:
-  // watcher/auto-Next re-runs pass the same image objects, and
+  // watcher re-runs pass the same image objects, and
   // re-hashing every dataUrl on every tick was pure main-thread tax.
   const photoFingerprintCache = new WeakMap();
   function photoFingerprint(im) {
@@ -4236,26 +4235,6 @@
       && ('imageDataUrl' in vm || typeof vm.goNextTab === 'function'
         || Array.isArray(vm.visibleTabDefs)));
   }
-  function isHalnagadUpdatePath() {
-    try {
-      const loc = (typeof location !== 'undefined' && location) || {};
-      const here = String(loc.pathname || '') + String(loc.hash || '');
-      return /\/online-application-family-card\/update(?=$|[\/?#])/.test(here);
-    } catch (_) { return false; }
-  }
-  function halnagadAutoNextNote(autoNext) {
-    if (!autoNext) return '';
-    if (autoNext.skipped) {
-      // (v88) Surface the reason on a halnagad-like page (path or
-      // detected update VM); the normal form stays silent.
-      return autoNext.halnagad
-        ? ` Halnagad auto-Next did not run: ${autoNext.reason || 'skipped'}.` : '';
-    }
-    if (autoNext.done) {
-      return ` Halnagad auto-Next: saved ${autoNext.savedTabs.length} tab(s), stopped on last tab — Submit not clicked.`;
-    }
-    return ` Halnagad auto-Next stopped at ${autoNext.stoppedTitle || autoNext.stoppedTab || 'tab'}: ${autoNext.reason || 'error'} (${autoNext.savedTabs.length} tab(s) saved).`;
-  }
   function halnagadEmptyMemberRow(vm) {
     if (vm && typeof vm.createEmptyFamilyMember === 'function') {
       try { return vm.createEmptyFamilyMember(); } catch (_) {}
@@ -4744,9 +4723,8 @@
     }
     return done;
   }
-  // Did a halnagad load() rebuild wipe Auto-Fill values? Shared by
-  // the background watcher and the auto-Next sequence (v83), which
-  // re-applies empty-only before clicking Next on each tab.
+  // Did a halnagad load() rebuild wipe Auto-Fill values? The
+  // background watcher re-applies empty-only after manual tab saves.
   function halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force) {
     if (!vm) return false;
     const headWiped = (() => {
@@ -4821,8 +4799,6 @@
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       if (inFlight) return;
-      // (v83) The auto-Next sequence owns re-apply while it runs.
-      if (typeof halnagadAutoNextRunning !== 'undefined' && halnagadAutoNextRunning) return;
       if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
       if (nowTick < nextCheckAt) return;
       try {
@@ -4852,49 +4828,6 @@
     }, 1000));
   }
 
-  // (v83) Halnagad auto-Next (Atik: "auto click next for all tab",
-  // "Wait until load"): after a successful Auto-Fill on the halnagad
-  // update page, click Next (পরবর্তী ধাপ) through every tab so each
-  // tab saves. Bundle goNextTab(): validateTab -> saving=true ->
-  // postTabSave(current tab, finalize:false) -> activeTab+1 ->
-  // load({keepTab,silent}) rebuild -> saving=false (finally). A
-  // validation failure never sets saving and leaves the tab
-  // unchanged; a server error sets then clears saving with the tab
-  // unchanged. Wait for that whole cycle to settle before the next
-  // click, re-apply empty-only whatever load() wiped, and stop on
-  // the last tab (consent) — the final Submit (জমা দিন) is never
-  // clicked. Stops with tab + reason on validation/server error,
-  // timeout, or an unexpected tab move.
-  let halnagadAutoNextRunning = false;
-  function halnagadTabState(vm) {
-    const defs = (vm && Array.isArray(vm.visibleTabDefs)) ? vm.visibleTabDefs : [];
-    const index = Number(vm && vm.activeTab) || 0;
-    const last = defs.length ? defs.length - 1
-      : (Number.isFinite(Number(vm && vm.lastTabIndex)) ? Number(vm.lastTabIndex) : index);
-    const def = defs[index] || {};
-    return {
-      defs, index, last,
-      key: def.key || (vm && vm.currentTabKey) || ('tab_' + index),
-      title: def.title || (vm && vm.currentTabTitle) || def.key || ('Tab ' + (index + 1)),
-      isLast: index >= last,
-    };
-  }
-  function findHalnagadNextButton() {
-    try {
-      const direct = document.querySelector('.family-card-form-footer__btn--next');
-      if (direct && !direct.disabled) return direct;
-      if (direct) return direct;
-      const btns = document.querySelectorAll('button, .v-btn');
-      for (const b of btns) {
-        const cls = String(b.className || '');
-        if (cls.includes('--submit')) continue;
-        const text = String(b.textContent || '').trim();
-        if (/জমা দিন|^submit$/i.test(text)) continue;
-        if (/পরবর্তী ধাপ|next step/i.test(text)) return b;
-      }
-    } catch (_) {}
-    return null;
-  }
   // (v97) Website toast auto-close: site popup alerts (green
   // "Draft updated", red required-fields) freeze touch on the
   // tablet until dismissed. Auto-dismiss WEBSITE toasts only
@@ -4903,10 +4836,8 @@
   // one MutationObserver on body childList, addedNodes only —
   // no repeated document scans, no attribute/characterData
   // watching, own dismissal mutations have no added toast nodes
-  // and are ignored. Error text is captured before dismissal so
-  // halnagad auto-Next still reports the reason (halnagadToastText
-  // falls back to the stored last error toast).
-  let toastAutoCloseState = { installed: false, observer: null, seen: new WeakSet(), lastError: '', lastErrorAt: 0, delayMs: 0 };
+  // and are ignored.
+  let toastAutoCloseState = { installed: false, observer: null, seen: new WeakSet(), delayMs: 0 };
   function dismissWebsiteToast(el) {
     if (!el) return false;
     try {
@@ -4938,7 +4869,6 @@
     const isError = /--error|error|danger|red/i.test(cls);
     const isSuccess = /--success|success|green/i.test(cls)
       || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(text);
-    if (isError && text) { st.lastError = text; st.lastErrorAt = Date.now(); }
     const delay = Number(st.delayMs) > 0 ? Number(st.delayMs)
       : (isSuccess ? 700 : (isError ? 1800 : 1200));
     const timer = setTimeout(() => dismissWebsiteToast(el), delay);
@@ -4986,329 +4916,6 @@
     return true;
   }
   try { installWebsiteToastAutoClose(); } catch (_) {}
-  function halnagadToastText() {
-    try {
-      // (v88) Bundle uses Vue-Toastification ($toast.error/success,
-      // newestOnTop). Take the newest error toast; never report a
-      // stale success ('Draft updated.') as the failure reason, and
-      // never the toast container (no [class*="toast"] catch-all).
-      const els = document.querySelectorAll('.Vue-Toastification__toast, .v-toast, .toast');
-      const items = [];
-      for (const el of els) {
-        const t = String(el.textContent || '').trim();
-        if (!t) continue;
-        const cls = String(el.className || '');
-        if (/--success/.test(cls)
-          || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(t)) continue;
-        items.push({ t, error: /--error/.test(cls) });
-      }
-      for (let i = items.length - 1; i >= 0; i--) if (items[i].error) return items[i].t;
-      if (items.length) return items[items.length - 1].t;
-      const fields = document.querySelectorAll('.v-messages__message, .error--text');
-      for (const el of fields) {
-        const t = String(el.textContent || '').trim();
-        if (t) return t;
-      }
-    } catch (_) {}
-    // (v97) Toast may already be auto-closed; its error text was
-    // captured before dismissal. Recent only, so a stale error
-    // from an earlier tab is never reported as this failure.
-    try {
-      if (typeof toastAutoCloseState !== 'undefined' && toastAutoCloseState.lastError
-        && Date.now() - toastAutoCloseState.lastErrorAt <= 15000) {
-        return toastAutoCloseState.lastError;
-      }
-    } catch (_) {}
-    return '';
-  }
-  // (v99) Required halnagad media readiness. Site goNextTab only
-  // checks applicant/signature truthiness (a placeholder asset or
-  // missing house passes) and ensureMediaReadyForSave awaits
-  // pending resizes unbounded, so auto-Next must gate itself:
-  // applicant + signature + house each need a landed file,
-  // non-placeholder preview/data URL, or stored path, with no
-  // processing flag or pending resize still running.
-  function halnagadMediaReadiness(vm) {
-    const slots = [
-      { slot: 'image', label: 'applicant photo', file: 'imageFile',
-        dataUrl: 'imageDataUrl', preview: 'imageUrl',
-        processing: 'imageProcessing', pending: 'pendingApplicantImageResize',
-        stored: ['storedImagePath', 'draftStoredImagePath'], missing: 'draftApplicantImageMissing' },
-      { slot: 'signature', label: 'signature', file: 'signatureFile',
-        dataUrl: 'signatureDataUrl', preview: 'signUrl',
-        processing: 'signProcessing', pending: null,
-        stored: ['storedSignaturePath', 'draftStoredSignaturePath'], missing: null },
-      { slot: 'house_image', label: 'house photo', file: 'houseFile',
-        dataUrl: 'houseDataUrl', preview: 'houseImageUrl',
-        processing: 'houseProcessing', pending: 'pendingHouseImageResize',
-        stored: ['draftStoredHouseImagePath'], missing: 'draftHouseImageMissing' },
-    ];
-    const missing = [];
-    const processing = [];
-    for (const cfg of slots) {
-      if (!vm) { missing.push(cfg.label); continue; }
-      if (vm[cfg.processing] || (cfg.pending && vm[cfg.pending])) {
-        processing.push(cfg.label);
-        continue;
-      }
-      let stored = null;
-      try {
-        if (typeof storedMediaPath === 'function') stored = storedMediaPath(vm, cfg.slot);
-      } catch (_) {}
-      if (!stored) {
-        for (const k of cfg.stored) if (vm[k]) { stored = vm[k]; break; }
-      }
-      const file = vm[cfg.file];
-      const hasFile = !!file && (typeof File !== 'undefined' && file instanceof File
-        || typeof Blob !== 'undefined' && file instanceof Blob
-        || typeof file === 'object');
-      const hasPreview = !isPlaceholderPhotoValue(vm[cfg.dataUrl])
-        || !isPlaceholderPhotoValue(vm[cfg.preview]);
-      const flaggedMissing = !!(cfg.missing && vm[cfg.missing] && !hasFile && !hasPreview);
-      if (flaggedMissing || !(stored || hasFile || hasPreview)) missing.push(cfg.label);
-    }
-    return { ready: !missing.length && !processing.length, missing, processing };
-  }
-  async function halnagadAutoNext(payload, targetMemberList, defs, force, opts) {
-    const o = opts || {};
-    const pollMs = o.pollMs || 450;
-    const timeoutMs = o.timeoutMs || 60000;
-    const validationGraceMs = o.validationGraceMs === undefined ? 5000 : o.validationGraceMs;
-    const buttonWaitMs = o.buttonWaitMs === undefined ? 5000 : o.buttonWaitMs;
-    const mediaWaitMs = o.mediaWaitMs === undefined ? Math.min(timeoutMs, 20000) : o.mediaWaitMs;
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    // (v98) Cached VM lookup: polling used to pay a full
-    // querySelectorAll('*') scan every 200ms. The VM object itself
-    // carries live busy/tab state, so reuse it and rescan at most
-    // every 400ms (shared getVueNodes cache) or when it disconnects.
-    let vmCache = null;
-    let vmCacheAt = 0;
-    const findVm = () => {
-      const now = Date.now();
-      if (vmCache && vmCache.vm && now - vmCacheAt < 400
-        && isHalnagadUpdateVm(vmCache.vm)
-        && (!vmCache.vm.$el || vmCache.vm.$el.isConnected !== false)) {
-        return vmCache;
-      }
-      const fresh = getVueNodes(900);
-      const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
-        || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
-        || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
-      vmCache = { vm, allVms: fresh.allVms || (vm ? [vm] : []) };
-      vmCacheAt = now;
-      return vmCache;
-    };
-    // (v88) Halnagad intent = update path (trailing slash / hash
-    // route ok) OR a detected update VM. Neither = normal form:
-    // skipped silently. Path without VM = skipped with the reason
-    // surfaced, instead of looking like nothing happened.
-    const onPath = isHalnagadUpdatePath();
-    if (!onPath && !findVm().vm) {
-      return { done: false, skipped: true, halnagad: false, reason: 'not halnagad update page', savedTabs: [] };
-    }
-    if (halnagadAutoNextRunning) {
-      return { done: false, skipped: true, halnagad: true, reason: 'auto-next already running', savedTabs: [] };
-    }
-    if (!findVm().vm) {
-      return { done: false, skipped: true, halnagad: true, reason: 'halnagad update form not detected', savedTabs: [] };
-    }
-    const busyFlags = (vm) => ['loading', 'saving', 'imageProcessing', 'signProcessing', 'houseProcessing']
-      .filter((k) => vm && vm[k]);
-    const busy = (vm) => busyFlags(vm).length > 0;
-    const savedTabs = [];
-    halnagadAutoNextRunning = true;
-    try {
-      // Wait until any save/load/processing already in flight
-      // settles. Returns null on timeout (reason names the flags).
-      const waitSettled = async () => {
-        let cur = findVm();
-        const t0 = Date.now();
-        while (cur.vm && busy(cur.vm)) {
-          if (Date.now() - t0 > timeoutMs) return { timeout: busyFlags(cur.vm) };
-          await sleep(pollMs);
-          cur = findVm();
-        }
-        return cur;
-      };
-      const stopReason = (vm) => {
-        if (!vm) return 'halnagad form disappeared';
-        // (v88) Bundle goNextTab: view-only just advances without
-        // saving; missing token returns silently. Never fake-save.
-        if (vm.isViewOnly) return 'view-only draft — nothing can be saved';
-        if ('token' in vm && !vm.token) return 'token missing — Next cannot save';
-        if (vm.eligibilityError || vm.bootError) {
-          return String(vm.bootError || (vm.eligibilityError && vm.eligibilityError.message) || 'eligibility error');
-        }
-        return '';
-      };
-      // (v88) load() restores last_saved_tab (goToFamilyMembers
-      // lands on the last tab), so the current tab may not be the
-      // first. Move silently to tab 0 and save every tab from
-      // there; moving does not reload, hand edits stay (re-apply
-      // below is empty-only as before).
-      {
-        let cur = await waitSettled();
-        if (cur.timeout) {
-          const st = halnagadTabState(findVm().vm);
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `timeout waiting for load (${cur.timeout.join(', ')})`, savedTabs };
-        }
-        let vm = cur.vm;
-        if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
-        const blocked = stopReason(vm);
-        if (blocked) {
-          const st = halnagadTabState(vm);
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: blocked, savedTabs };
-        }
-        if (halnagadTabState(vm).index > 0) {
-          try {
-            if (typeof vm.setActiveTabSilently === 'function') vm.setActiveTabSilently(0);
-            else vm.activeTab = 0;
-          } catch (_) { try { vm.activeTab = 0; } catch (_) {} }
-          if (vm.$nextTick) { try { await vm.$nextTick(); } catch (_) {} }
-          const t0 = Date.now();
-          for (;;) {
-            cur = findVm();
-            vm = cur.vm;
-            if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
-            if (halnagadTabState(vm).index === 0 && !busy(vm)) break;
-            if (Date.now() - t0 > Math.max(buttonWaitMs, timeoutMs > buttonWaitMs ? buttonWaitMs : timeoutMs)) {
-              const st = halnagadTabState(vm);
-              return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `could not return to first tab (${busyFlags(vm).join(', ') || 'tab did not move'})`, savedTabs };
-            }
-            await sleep(pollMs);
-          }
-        }
-      }
-      // Bounded by tab count + slack: never loop forever.
-      for (let guard = 0; guard < 30; guard++) {
-        let { vm, allVms } = findVm();
-        if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
-        const settled = await waitSettled();
-        if (settled.timeout) {
-          const st = halnagadTabState(findVm().vm || vm);
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `timeout waiting for load (${settled.timeout.join(', ')})`, savedTabs };
-        }
-        vm = settled.vm; allVms = settled.allVms;
-        if (!vm) return { done: false, stoppedTab: null, reason: 'halnagad form disappeared', savedTabs };
-        const st = halnagadTabState(vm);
-        const blocked = stopReason(vm);
-        if (blocked) {
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: blocked, savedTabs };
-        }
-        if (st.isLast) return { done: true, savedTabs, lastTab: st.key };
-        // Re-apply whatever the previous load() wiped (empty-only,
-        // hand edits/valid branch/photos preserved) before saving
-        // this tab. Bank branch gets its dedicated sync too.
-        try {
-          if (halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force)) {
-            await reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force);
-          }
-        } catch (_) {}
-        try {
-          if (typeof syncSingleBranch === 'function') {
-            syncSingleBranch(vm, vm.bankForm || vm.form, payload && payload.head && payload.head.branch_name_id);
-          }
-        } catch (_) {}
-        if (vm.$nextTick) { try { await vm.$nextTick(); } catch (_) {} }
-        ({ vm, allVms } = findVm());
-        if (!vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
-        // (v99) Never leave Image & Signature with an incomplete
-        // upload: wait bounded for required media to land, then
-        // stop on this tab with the slot named instead of letting
-        // the site advance and fail later at Submit.
-        if (st.key === 'image') {
-          const mediaDeadline = Date.now() + mediaWaitMs;
-          for (;;) {
-            const readiness = halnagadMediaReadiness(vm);
-            if (readiness.ready) break;
-            if (Date.now() >= mediaDeadline) {
-              const parts = [];
-              if (readiness.missing.length) parts.push(readiness.missing.join(', ') + ' missing');
-              if (readiness.processing.length) parts.push(readiness.processing.join(', ') + ' still processing/uploading');
-              return { done: false, stoppedTab: st.key, stoppedTitle: st.title,
-                reason: 'image not fully uploaded — ' + parts.join('; '), savedTabs };
-            }
-            await sleep(pollMs);
-            const cur = findVm();
-            if (!cur.vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
-            vm = cur.vm; allVms = cur.allVms;
-            const nowTab = halnagadTabState(vm);
-            if (nowTab.index !== st.index || nowTab.key !== st.key) {
-              return { done: false, stoppedTab: nowTab.key, stoppedTitle: nowTab.title, reason: 'unexpected tab change before Next', savedTabs };
-            }
-          }
-        }
-        const before = halnagadTabState(vm);
-        if (before.index !== st.index || before.key !== st.key) {
-          return { done: false, stoppedTab: before.key, stoppedTitle: before.title, reason: 'unexpected tab change before Next', savedTabs };
-        }
-        // (v88) Next is disabled while !token or processing. Wait
-        // briefly for it to enable after busy clears; never click
-        // a disabled button, and say why it stayed disabled.
-        let btn = findHalnagadNextButton();
-        {
-          const t0 = Date.now();
-          while ((!btn || btn.disabled) && Date.now() - t0 <= buttonWaitMs) {
-            await sleep(pollMs);
-            const cur = findVm();
-            if (cur.vm) { vm = cur.vm; allVms = cur.allVms; }
-            const again = stopReason(vm);
-            if (again) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: again, savedTabs };
-            btn = findHalnagadNextButton();
-          }
-        }
-        if (!btn || btn.disabled) {
-          const flags = busyFlags(vm);
-          const why = !btn ? 'Next button not found'
-            : flags.length ? `Next button disabled — still processing (${flags.join(', ')})`
-            : 'Next button disabled';
-          return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: why, savedTabs };
-        }
-        btn.click();
-        // Wait until load: validation -> saving -> tab advances ->
-        // load() rebuild -> saving clears. Settled = next tab active
-        // and nothing busy.
-        const t0 = Date.now();
-        let sawSaving = false;
-        for (;;) {
-          await sleep(pollMs);
-          const cur = findVm();
-          if (!cur.vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
-          vm = cur.vm; allVms = cur.allVms;
-          if (vm.saving || vm.loading) sawSaving = true;
-          const now = halnagadTabState(vm);
-          if (now.index > st.index + 1 || now.index < st.index) {
-            return { done: false, stoppedTab: now.key, stoppedTitle: now.title, reason: 'unexpected tab move', savedTabs };
-          }
-          if (now.index === st.index + 1 && !busy(vm)) {
-            savedTabs.push(st.key);
-            break;
-          }
-          if (now.index === st.index && !busy(vm)) {
-            const elapsed = Date.now() - t0;
-            // Server error: saving ran and cleared, tab unchanged.
-            // Validation error: saving never ran, tab unchanged
-            // after the grace window.
-            if ((sawSaving && elapsed > pollMs * 2) || elapsed > validationGraceMs) {
-              const toast = halnagadToastText();
-              return {
-                done: false, stoppedTab: st.key, stoppedTitle: st.title,
-                reason: toast || (sawSaving ? 'save failed (server error)' : 'validation failed'),
-                savedTabs,
-              };
-            }
-          }
-          if (Date.now() - t0 > timeoutMs) {
-            const flags = busyFlags(vm);
-            return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: `timeout waiting for save/load${flags.length ? ` (${flags.join(', ')})` : ''}`, savedTabs };
-          }
-        }
-      }
-      return { done: false, stoppedTab: null, reason: 'too many tabs', savedTabs };
-    } finally {
-      halnagadAutoNextRunning = false;
-    }
-  }
   // Pull helper (v36): a lookup id from the form model — a finite
   // number above 0, else undefined (JSON drops undefined, so the
   // panel sees "not on the form" instead of a bogus 0).
@@ -6466,16 +6073,6 @@
       try { photoResults = await uploadPulledPhotos(payload, vmHead, allVms); } catch (_) { photoResults = null; }
       const photoNote = autofillPhotoNote(photoResults);
 
-      // (v83) Halnagad auto-Next: save every tab by clicking Next
-      // through them, waiting for each save/load. No-op off the
-      // halnagad update page. Runs inside autofillInFlight, so a
-      // second Auto-Fill click cannot race it; the halnagad watcher
-      // skips while it runs. Never clicks final Submit.
-      let autoNext = null;
-      try { autoNext = await halnagadAutoNext(payload, targetMemberList, defs, correctionSets); } catch (e) {
-        autoNext = { done: false, skipped: true, halnagad: isHalnagadUpdatePath(), reason: 'error: ' + String(e && e.message || e), savedTabs: [] };
-      }
-      const autoNextNote = halnagadAutoNextNote(autoNext);
       const unfilledNote = optionUnfilled.length
         ? ` Needs manual selection: ${optionUnfilled.join('; ')}.`
         : '';
@@ -6515,13 +6112,12 @@
           correctionsPending: landing.pending,
           correctionsStale: landing.stale,
           halnagad: benefits ? benefits.halnagad : null,
-          halnagadAutoNext: autoNext,
           rowsReordered,
           cashUsage,
           photos: photoResults,
           message: alreadyFilled
-            ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${halnagadNote}${photoNote}${autoNextNote}`
-            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${autoNextNote}`
+            ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${halnagadNote}${photoNote}`
+            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}`
         }
       }));
     } catch (err) {
@@ -7312,7 +6908,7 @@
   // appearing means the user changed it on the website — stop, never
   // revert their newer choice.
   // (v97) Singleton: ONE interval total and one pending record per
-  // slot, however many main/halnagad/auto-Next runs ask. An
+  // slot, however many main/halnagad runs ask. An
   // identical record (same slot + photo key) keeps its original
   // deadline/re-upload budget instead of stacking a new watcher;
   // a different photo for the slot replaces the record.
@@ -7444,7 +7040,7 @@
     // runs every call, one at a time, in order.
     // (v97) Identical queued/running runs coalesce onto the one
     // promise (same VMs + same slot/replace/photo bytes): main
-    // Auto-Fill, the halnagad watcher and auto-Next re-apply all
+    // Auto-Fill, the halnagad watcher re-apply all
     // pass the same payload, and stacking identical runs only
     // repeated the upload/recheck work. A different photo, slot
     // set or VM set is a different key and queues normally.
@@ -7514,7 +7110,7 @@
       if (mediaSlotHasPhoto(mediaVm, field)) {
         // (v97) Identical photo already landed in this slot: skip
         // instead of clearing + re-uploading it on every identical
-        // main/halnagad/auto-Next run (replace captures included).
+        // main/halnagad run (replace captures included).
         // A wiped/reverted slot no longer matches the landed
         // path/preview, so halnagad re-apply still re-uploads; a
         // different photo has a different key and replaces as before.
