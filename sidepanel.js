@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.232-live';
+const CURRENT_VERSION_TAG = 'v4.9.233-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -575,15 +575,39 @@ function legacyIncomeMidForHead(rec) {
 function isLegacyGuessedIncome(value, legacyMid) {
   return Number(legacyMid) > 0 && isGuessedIncome(value, legacyMid);
 }
+// Every midpoint the current income could still be a guess from
+// (v4.9.233): the current state alone is not enough — a প্রবাসী
+// (Others 226) abroad in Japan carrying the old Husband-fallback
+// 60000 guess was unrecognized (only Japan's range was checked, and
+// 226 has no legacy entry), so it was mistaken for hand-typed income
+// and no profession/country/abroad change ever moved it. Include the
+// not-abroad profession guess, both legacy tables, the country
+// guess, and the Husband fallback.
+function memberIncomeOldGuessMids(entry, profId) {
+  if (!entry) return [];
+  const notAbroad = { ...entry, is_abroad: 0 };
+  const mids = [
+    incomeGuessMidForMember(entry, profId),
+    incomeGuessMidForMember(notAbroad, profId),
+    legacyIncomeMidForMember(entry, profId),
+    legacyIncomeMidForMember(notAbroad, profId),
+    incomeForProfession(profId),
+    LEGACY_PROFESSION_INCOME[Number(profId)] || 0,
+    abroadCountryIncomeMid(entry),
+    entry.relation === 'Husband' ? 60000 : 0
+  ];
+  return [...new Set(mids.map(Number).filter((m) => m > 0))];
+}
 // Re-derive a member income after a profession / abroad / country
 // change (v4.9.173): only while the current income is blank, 0 (the
 // old প্রবাসী 0 included), or inside one of the OLD guess ranges —
-// a hand/real income outside every range never moves. An income
-// already inside the NEW guess range keeps its exact rolled value
-// (rolled once, kept — a profession change abroad must not re-roll
-// the country income). Returns true when the income changed.
+// a hand/real income outside every range never moves, and an income
+// the user typed by hand (income_explicit, v4.9.233) never moves at
+// all. An income already inside the NEW guess range keeps its exact
+// rolled value (rolled once, kept — a profession change abroad must
+// not re-roll the country income). Returns true when it changed.
 function rederiveMemberIncome(entry, oldMids) {
-  if (!entry) return false;
+  if (!entry || entry.income_explicit === true) return false;
   const cur = entry.estimate_annual_income;
   const blank = cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0;
   const recognized = blank || (oldMids || []).some((mid) => Number(mid) > 0 && isGuessedIncome(Number(cur), mid));
@@ -591,6 +615,7 @@ function rederiveMemberIncome(entry, oldMids) {
   const newMid = incomeGuessMidForMember(entry, entry.livelihood_profession_id);
   if (!blank && newMid > 0 && isGuessedIncome(Number(cur), newMid)) return false;
   entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
+  delete entry.income_explicit;
   return true;
 }
 // --- end profession income table ---
@@ -3297,22 +3322,28 @@ function initApp() {
       if (helperOpenBtn) helperOpenBtn.click();
     }
   };
-  if (helperReady) window.__fcHelperReady();
-  else {
+  function armHelperMissingTimer() {
+    if (helperMissingTimer) clearTimeout(helperMissingTimer);
     helperMissingTimer = setTimeout(() => {
+      helperMissingTimer = 0;
       if (helperReady) return;
+      const wasQueued = helperOpenQueued || helperCheckQueued;
       helperOpenQueued = false;
       helperCheckQueued = false;
       if (helperSwitch) helperSwitch.classList.add('helper-missing');
       if (helperCheckCurrentBtn) helperCheckCurrentBtn.classList.add('helper-missing');
+      if (wasQueued) setStatus('Helper did not load — rerun the bookmarklet, then tap Helper again.', 'err');
     }, 6000);
   }
+  if (helperReady) window.__fcHelperReady();
+  else armHelperMissingTimer();
   bindLiquidGlassPointer();
   setHelperSwitch(helperSwitch && helperSwitch.dataset.mode === 'helper' ? 'helper' : 'ai');
   if (aiTabBtn) aiTabBtn.addEventListener('click', () => { helperOpenQueued = false; setHelperSwitch('ai'); postToParent({ action: 'FC_PANEL_MODE', mode: 'ai' }); });
   if (helperOpenBtn) helperOpenBtn.addEventListener('click', () => {
     if (!helperReady) {
       helperOpenQueued = true;
+      armHelperMissingTimer();
       setStatus('Helper loading…', 'loading');
       return;
     }
@@ -3444,6 +3475,7 @@ function initApp() {
   if (helperCheckCurrentBtn) helperCheckCurrentBtn.addEventListener('click', () => {
     if (!helperReady) {
       helperCheckQueued = true;
+      armHelperMissingTimer();
       setStatus('Helper loading…', 'loading');
       return;
     }
@@ -8238,9 +8270,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     });
     inputEl.value = normalizeAbroadCountry(targetObj.abroad_country);
     inputEl.addEventListener('change', (e) => {
-      const oldMid = ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(targetObj.abroad_country)];
+      const oldMids = memberIncomeOldGuessMids(targetObj, targetObj.livelihood_profession_id);
       targetObj.abroad_country = normalizeAbroadCountry(e.target.value);
-      if (rederiveMemberIncome(targetObj, [oldMid]) && cardContainer) {
+      if (rederiveMemberIncome(targetObj, oldMids) && cardContainer) {
         const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
         if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
       }
@@ -8275,9 +8307,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // profession guess to the country guess and abroad No
       // restores the profession guess — hand income never moves.
       const abroadOldMids = f.key === 'is_abroad'
-        ? [incomeGuessMidForMember(targetObj, targetObj.livelihood_profession_id),
-           legacyIncomeMidForMember(targetObj, targetObj.livelihood_profession_id),
-           ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(targetObj.abroad_country)]]
+        ? memberIncomeOldGuessMids(targetObj, targetObj.livelihood_profession_id)
         : null;
       if (v === '') { delete targetObj[f.key]; }
       else { targetObj[f.key] = Number(v); }
@@ -8639,9 +8669,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const curIncome = targetObj.estimate_annual_income;
       applyHeadProfessionSelection(targetObj, v);
       if (v === '') syncHeadProfession(targetObj);
-      if (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid) || isLegacyGuessedIncome(Number(curIncome), oldLegacyMid)) {
+      if (targetObj.income_explicit !== true && (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid) || isLegacyGuessedIncome(Number(curIncome), oldLegacyMid))) {
         targetObj.estimate_annual_income = Number(targetObj.livelihood_profession_id) === 219
           ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
+        delete targetObj.income_explicit;
         if (cardContainer) {
           const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
           if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
@@ -8665,6 +8696,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // could never be fixed from the dropdown. Tapping the select
     // refills only a blank/0 income; a real income never moves.
     const refillHeadIncome = () => {
+      if (targetObj.income_explicit === true) return;
       const cur = targetObj.estimate_annual_income;
       const curMid = Number(targetObj.livelihood_profession_id) === 219
         ? HEAD_DOMESTIC_INCOME : incomeForHeadProfession(targetObj.profession);
@@ -8719,8 +8751,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // guesses are rolled now, so the check is range membership,
       // not equality with a fresh roll).
       const oldProf = targetObj.livelihood_profession_id;
-      const oldMid = incomeGuessMidForMember(targetObj, oldProf);
-      const oldLegacyMid = legacyIncomeMidForMember(targetObj, oldProf);
+      const oldMids = memberIncomeOldGuessMids(targetObj, oldProf);
       // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes; a normal
       // profession afterwards leaves the abroad toggle as-is.
       applyMemberProfessionSelection(targetObj, v);
@@ -8742,7 +8773,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // Re-derive only a recognized guess (blank/0/old range); while
       // abroad the new guess is the country income, kept exact when
       // already rolled (v4.9.173).
-      if (rederiveMemberIncome(targetObj, [oldMid, oldLegacyMid]) && cardContainer) {
+      if (rederiveMemberIncome(targetObj, oldMids) && cardContainer) {
         const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
         if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
       }
@@ -8769,22 +8800,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // tapping the select fills only a blank/0 income from the
     // current profession; a real income never moves.
     const refillMemberIncome = () => {
-      const cur = targetObj.estimate_annual_income;
-      const curMid = incomeGuessMidForMember(targetObj, targetObj.livelihood_profession_id);
-      const legacyOnly = isLegacyGuessedIncome(Number(cur), legacyIncomeMidForMember(targetObj, targetObj.livelihood_profession_id))
-        && !isGuessedIncome(Number(cur), curMid);
-      // Stale profession guess while abroad (v4.9.173): the country
-      // guess is the current one, so tapping refreshes to it.
-      const staleProfessionGuess = abroadCountryIncomeMid(targetObj) > 0
-        && isGuessedIncome(Number(cur), incomeForProfession(targetObj.livelihood_profession_id))
-        && !isGuessedIncome(Number(cur), curMid);
-      if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0 || legacyOnly || staleProfessionGuess)) return;
-      const guess = incomeGuessForMember(targetObj, targetObj.livelihood_profession_id);
-      if (!guess) return;
-      targetObj.estimate_annual_income = guess;
+      // Stale guess (legacy / profession / Husband fallback while
+      // abroad, v4.9.233): tapping refreshes to the current guess.
+      // Blank/0 fills too; hand-typed income never moves.
+      if (!rederiveMemberIncome(targetObj, memberIncomeOldGuessMids(targetObj, targetObj.livelihood_profession_id))) return;
       if (cardContainer) {
         const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
-        if (incIn) { incIn.value = displayTextValue(guess); toggleWarning(incIn); }
+        if (incIn) { incIn.value = displayTextValue(targetObj.estimate_annual_income); toggleWarning(incIn); }
       }
       syncJsonOutput();
     };
@@ -8973,6 +8995,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         inputEl.value = val;
       }
       targetObj[f.key] = val;
+      // Hand-typed income provenance (v4.9.233): a typed income is
+      // real and profession/country changes must never move it.
+      if (f.key === 'estimate_annual_income') {
+        if (String(val).trim() === '' || Number(val) === 0) delete targetObj.income_explicit;
+        else targetObj.income_explicit = true;
+      }
       if (f.key === 'dob') {
         // (v4.9.154) A hand-edited birth date drops the stored
         // NID/BRN verdict so the next Check runs fresh.
@@ -12868,26 +12896,32 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     // guess. A hand income outside every range, and an income
     // already inside the current guess range (rolled once, kept),
     // never moves.
-    const notAbroadEntry = { ...entry, is_abroad: 0 };
     const prevCountryMid = prevM2 && Number(prevM2.is_abroad) === 1
       ? ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(prevM2.abroad_country)] : 0;
     const storedCountryMid = entry.abroad_country
       ? ABROAD_COUNTRY_INCOME[entry.abroad_country] : 0;
+    // v4.9.233: abroad, recognize every stale guess (incl. Husband
+    // fallback 60000 under প্রবাসী/Japan); not abroad, keep the old
+    // country-only recognition plus that fallback.
     const incomeOldMids = entry.is_abroad === 1
-      ? [incomeGuessMidForMember(notAbroadEntry, entry.livelihood_profession_id),
-         legacyIncomeMidForMember(notAbroadEntry, entry.livelihood_profession_id),
-         prevCountryMid]
-      : [storedCountryMid, prevCountryMid];
+      ? [...memberIncomeOldGuessMids(entry, entry.livelihood_profession_id), prevCountryMid, storedCountryMid]
+      : [storedCountryMid, prevCountryMid, entry.relation === 'Husband' ? 60000 : 0];
+    if ((memIncKnown && m?.income_explicit === true)
+      || (!memIncKnown && prevIncKnown && prevM2?.income_explicit === true)) {
+      entry.income_explicit = true;
+    }
     if (memIncKnown) {
       entry.estimate_annual_income = Number(memIncRaw);
       rederiveMemberIncome(entry, incomeOldMids);
     } else if (entry.livelihood_profession_id !== undefined && entry.livelihood_profession_id !== null && String(entry.livelihood_profession_id).trim() !== '' && incomeGuessMidForMember(entry, entry.livelihood_profession_id) === 0) {
       entry.estimate_annual_income = 0;
+      delete entry.income_explicit;
     } else if (prevIncKnown) {
       entry.estimate_annual_income = Number(prevIncRaw);
       rederiveMemberIncome(entry, incomeOldMids);
     } else {
       entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
+      delete entry.income_explicit;
     }
     // (v4.9.122) Govt job holder: the profession drives it — Govt Job
     // (213) => Yes (1), any other profession => No (0). The site

@@ -50,7 +50,9 @@
   // v110: based on v106/v4.9.228 (v107-v109 not carried). Normal-form
   // branch/dynamic/option/photo watchers restored to v96/v4.9.217
   // aggressive recovery; halnagad keeps the safer v101-v106 watcher.
-  const FC_INJECT_VERSION = 'v110';
+  // v111: panel income re-derivation fix (stale guess recognition);
+  // injector behaviour unchanged from v110.
+  const FC_INJECT_VERSION = 'v111';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---

@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v36';
+    var HELPER_VERSION = 'helper-v37';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -418,7 +418,8 @@
         if (verified === 1 || verified === '1' || verified === true) status = 'verified';
         else if (verified === 0 || verified === '0' || verified === false) status = 'rejected';
         else if (!status) status = rejectCount >= 1 ? 'edited' : 'pending';
-      } else if (verified === 1 || verified === '1' || verified === true
+      } else if ((kind === 'drafts' || kind === 'migration-drafts') && !status) status = 'draft';
+      else if (verified === 1 || verified === '1' || verified === true
         || verifiedText === 'yes' || verifiedText === 'verified' || verifiedText === 'approved') status = status || 'verified';
       else if (verified === 0 || verified === '0' || verified === false
         || verifiedText === 'no' || verifiedText === 'unverified' || verifiedText === 'pending') status = status || 'unverified';
@@ -2419,7 +2420,7 @@
     async function fetchApplicationFresh(row) {
       var vm = findAxiosVm(true);
       if (!vm) throw new Error('Site login/session not found.');
-      var id = encodeURIComponent(row.id);
+      var id = encodeURIComponent((row.kind === 'drafts' || row.kind === 'migration-drafts') ? (row.recordId || row.id) : row.id);
       var urls = [];
       if (row.kind === 'drafts' || row.kind === 'migration-drafts') urls.push('family-card/applications/draft/' + id);
       else if (row.kind === 'applied' || row.kind === 'migrated') urls.push('family-card/applications/applied/' + id);
@@ -2457,7 +2458,7 @@
       if (helperState.running) return { done: 0, failed: 0, message: 'Check already running' };
       rows = (rows || []).filter(function (r) { return r && r.id && !(helperState.notes[r.key] && helperState.notes[r.key].locked); }).slice(0, 500);
       helperState.running = true; helperState.stop = false;
-      var done = 0, failed = 0, index = 0, lastRender = 0;
+      var done = 0, failed = 0, index = 0, lastRender = 0, lastError = '';
       async function worker() {
         while (!helperState.stop && index < rows.length) {
           var row = rows[index++];
@@ -2466,7 +2467,7 @@
           // (100-row table) re-renders at most twice a second.
           updateProgressText();
           if (Date.now() - lastRender > 500) { lastRender = Date.now(); renderHelper(); }
-          try { await checkRow(row); done++; } catch (e) { failed++; }
+          try { await checkRow(row); done++; } catch (e) { failed++; lastError = errorMessage(e, 'unknown error'); }
         }
       }
       try {
@@ -2475,7 +2476,7 @@
       }
       finally {
         helperState.running = false;
-        helperState.progress = 'Check finished: ' + done + ' done, ' + failed + ' failed' + (helperState.stop ? ' (stopped)' : '');
+        helperState.progress = 'Check finished: ' + done + ' done, ' + failed + ' failed' + (failed && lastError ? ' — ' + lastError : '') + (helperState.stop ? ' (stopped)' : '');
         renderHelper();
         augmentSiteTable();
       }
@@ -3077,6 +3078,9 @@
         '#fc-helper-root .fch-footer{flex:0 0 auto;position:relative}' +
         '@media(max-width:768px){#fc-helper2-panel{height:90dvh;max-height:850px}}' +
         '@media(max-width:760px){#fc-helper2-panel{height:96dvh;max-height:none}}' +
+        '#fc-helper2-panel.open,#fc-helper2-panel.open *{touch-action:pan-y}' +
+        '#fc-helper2-panel.open .fch-table-wrap,#fc-helper2-panel.open .fch-table-wrap *{touch-action:pan-x pan-y}' +
+        '#fc-helper2-panel.open .fch-body{overflow-y:scroll;scrollbar-gutter:stable}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -4431,7 +4435,7 @@
     // forced 1.5s tick postMessaged ~40/min for an unchanged page.
     sendPageInfo(true);
     [100, 300, 700, 1500].forEach(function (ms) {
-      pageInfoTimeouts.push(setTimeout(function () { sendPageInfo(false); }, ms));
+      pageInfoTimeouts.push(setTimeout(function () { sendPageInfo(true); }, ms));
     });
     pageInfoInterval = setInterval(function () {
       var page = sendPageInfo(false); ensureHelperUi();
@@ -4448,7 +4452,7 @@
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v36') {
+      if (window.__FC_HELPER_VERSION__ === HELPER_VERSION) {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }
