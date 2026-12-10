@@ -34,7 +34,9 @@
   // v98: freeze loop-breakers — halnagad photo re-apply attempt
   // budget/backoff, capped member-row creation, cached auto-Next
   // VM polling, upload timeout, reduced watcher DOM scans.
-  const FC_INJECT_VERSION = 'v98';
+  // v99: auto-Next media-readiness gate on Image & Signature and
+  // watcher backoff for any uncleared re-apply signal.
+  const FC_INJECT_VERSION = 'v99';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -4808,9 +4810,11 @@
     let inFlight = false;
     let t0 = Date.now();
     let lastTick = t0;
-    // (v98) No-progress backoff: a wiped signal that re-apply
-    // cannot clear must not run the full fill every second.
-    let noProgressCycles = 0;
+    // (v98/v99) Uncleared-signal backoff: a wiped signal that
+    // re-apply cannot clear must not run the full fill every
+    // second, even if each attempt writes something ("progress")
+    // before the site/manual-submit return reverts it.
+    let unclearedCycles = 0;
     let nextCheckAt = 0;
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
@@ -4828,19 +4832,18 @@
           || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
         if (!vm || vm.loading) return;
         if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) {
-          noProgressCycles = 0;
+          unclearedCycles = 0;
+          nextCheckAt = 0;
           return;
         }
         inFlight = true;
-        const done = await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
-        const progressed = !!(done && (done.members || done.cash || done.photos
-          || done.head || done.address || done.pmt));
-        if (progressed) {
-          noProgressCycles = 0;
+        await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
+        if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) {
+          unclearedCycles = 0;
           nextCheckAt = 0;
         } else {
-          noProgressCycles++;
-          nextCheckAt = Date.now() + Math.min(10000, 1000 * Math.pow(2, noProgressCycles));
+          unclearedCycles++;
+          nextCheckAt = Date.now() + Math.min(10000, 1000 * Math.pow(2, unclearedCycles));
         }
       } catch (_) {
       } finally {
@@ -5018,12 +5021,61 @@
     } catch (_) {}
     return '';
   }
+  // (v99) Required halnagad media readiness. Site goNextTab only
+  // checks applicant/signature truthiness (a placeholder asset or
+  // missing house passes) and ensureMediaReadyForSave awaits
+  // pending resizes unbounded, so auto-Next must gate itself:
+  // applicant + signature + house each need a landed file,
+  // non-placeholder preview/data URL, or stored path, with no
+  // processing flag or pending resize still running.
+  function halnagadMediaReadiness(vm) {
+    const slots = [
+      { slot: 'image', label: 'applicant photo', file: 'imageFile',
+        dataUrl: 'imageDataUrl', preview: 'imageUrl',
+        processing: 'imageProcessing', pending: 'pendingApplicantImageResize',
+        stored: ['storedImagePath', 'draftStoredImagePath'], missing: 'draftApplicantImageMissing' },
+      { slot: 'signature', label: 'signature', file: 'signatureFile',
+        dataUrl: 'signatureDataUrl', preview: 'signUrl',
+        processing: 'signProcessing', pending: null,
+        stored: ['storedSignaturePath', 'draftStoredSignaturePath'], missing: null },
+      { slot: 'house_image', label: 'house photo', file: 'houseFile',
+        dataUrl: 'houseDataUrl', preview: 'houseImageUrl',
+        processing: 'houseProcessing', pending: 'pendingHouseImageResize',
+        stored: ['draftStoredHouseImagePath'], missing: 'draftHouseImageMissing' },
+    ];
+    const missing = [];
+    const processing = [];
+    for (const cfg of slots) {
+      if (!vm) { missing.push(cfg.label); continue; }
+      if (vm[cfg.processing] || (cfg.pending && vm[cfg.pending])) {
+        processing.push(cfg.label);
+        continue;
+      }
+      let stored = null;
+      try {
+        if (typeof storedMediaPath === 'function') stored = storedMediaPath(vm, cfg.slot);
+      } catch (_) {}
+      if (!stored) {
+        for (const k of cfg.stored) if (vm[k]) { stored = vm[k]; break; }
+      }
+      const file = vm[cfg.file];
+      const hasFile = !!file && (typeof File !== 'undefined' && file instanceof File
+        || typeof Blob !== 'undefined' && file instanceof Blob
+        || typeof file === 'object');
+      const hasPreview = !isPlaceholderPhotoValue(vm[cfg.dataUrl])
+        || !isPlaceholderPhotoValue(vm[cfg.preview]);
+      const flaggedMissing = !!(cfg.missing && vm[cfg.missing] && !hasFile && !hasPreview);
+      if (flaggedMissing || !(stored || hasFile || hasPreview)) missing.push(cfg.label);
+    }
+    return { ready: !missing.length && !processing.length, missing, processing };
+  }
   async function halnagadAutoNext(payload, targetMemberList, defs, force, opts) {
     const o = opts || {};
     const pollMs = o.pollMs || 450;
     const timeoutMs = o.timeoutMs || 60000;
     const validationGraceMs = o.validationGraceMs === undefined ? 5000 : o.validationGraceMs;
     const buttonWaitMs = o.buttonWaitMs === undefined ? 5000 : o.buttonWaitMs;
+    const mediaWaitMs = o.mediaWaitMs === undefined ? Math.min(timeoutMs, 20000) : o.mediaWaitMs;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // (v98) Cached VM lookup: polling used to pay a full
     // querySelectorAll('*') scan every 200ms. The VM object itself
@@ -5160,6 +5212,32 @@
         if (vm.$nextTick) { try { await vm.$nextTick(); } catch (_) {} }
         ({ vm, allVms } = findVm());
         if (!vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
+        // (v99) Never leave Image & Signature with an incomplete
+        // upload: wait bounded for required media to land, then
+        // stop on this tab with the slot named instead of letting
+        // the site advance and fail later at Submit.
+        if (st.key === 'image') {
+          const mediaDeadline = Date.now() + mediaWaitMs;
+          for (;;) {
+            const readiness = halnagadMediaReadiness(vm);
+            if (readiness.ready) break;
+            if (Date.now() >= mediaDeadline) {
+              const parts = [];
+              if (readiness.missing.length) parts.push(readiness.missing.join(', ') + ' missing');
+              if (readiness.processing.length) parts.push(readiness.processing.join(', ') + ' still processing/uploading');
+              return { done: false, stoppedTab: st.key, stoppedTitle: st.title,
+                reason: 'image not fully uploaded — ' + parts.join('; '), savedTabs };
+            }
+            await sleep(pollMs);
+            const cur = findVm();
+            if (!cur.vm) return { done: false, stoppedTab: st.key, stoppedTitle: st.title, reason: 'halnagad form disappeared', savedTabs };
+            vm = cur.vm; allVms = cur.allVms;
+            const nowTab = halnagadTabState(vm);
+            if (nowTab.index !== st.index || nowTab.key !== st.key) {
+              return { done: false, stoppedTab: nowTab.key, stoppedTitle: nowTab.title, reason: 'unexpected tab change before Next', savedTabs };
+            }
+          }
+        }
         const before = halnagadTabState(vm);
         if (before.index !== st.index || before.key !== st.key) {
           return { done: false, stoppedTab: before.key, stoppedTitle: before.title, reason: 'unexpected tab change before Next', savedTabs };
