@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.225';
+  const FC_PANEL_VERSION = '4.9.226';
   const FC_HELPER_VERSION = 'helper-v36';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -314,7 +314,7 @@
       const copy = JSON.parse(JSON.stringify(data));
       const stripItem = (it) => {
         if (!it || typeof it !== 'object') return it;
-        ['dataUrl', 'originalDataUrl', 'base64', 'preview'].forEach((k) => { delete it[k]; });
+        ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].forEach((k) => { delete it[k]; });
         return it;
       };
       if (Array.isArray(copy.pulledImages)) copy.pulledImages = copy.pulledImages.map(stripItem);
@@ -541,13 +541,13 @@
           var keys = ['vuex'];
           for (var ki = 0; ki < (store.length || 0); ki++) {
             var k = store.key && store.key(ki);
-            if (k && keys.indexOf(k) === -1) keys.push(k);
+            if (k && k !== SESSION_DRAFT_KEY && keys.indexOf(k) === -1) keys.push(k);
           }
           keys.forEach(function (key) {
             if (bhataUser) return;
             try {
               var raw = store.getItem(key);
-              if (!raw || raw.indexOf('familyCardUserData') === -1 && raw.indexOf('userData') === -1) return;
+              if (!raw || raw.length > 262144 || raw.indexOf('familyCardUserData') === -1 && raw.indexOf('userData') === -1) return;
               var parsed = JSON.parse(raw);
               if (parsed && typeof parsed === 'object') {
                 bhataUser = pickUser(parsed.familyCardUserData || parsed.userData
@@ -624,6 +624,7 @@
   // --- end bhata page info capture ---
 
   var lastBhataInfoJson = '';
+  var lastBhataInfo = null;
   var bhataInfoComplete = false;
   var bhataCaptureAttempts = 0;
   var lastBhataCaptureAt = 0;
@@ -633,6 +634,12 @@
       // request, or info still incomplete (bounded attempts with
       // backoff). A closed panel with complete info pays no scan.
       var nowMs = Date.now();
+      // (v4.9.226) Forced requests inside 5s resend the cached
+      // capture instead of rescanning the whole page each time.
+      if (force && lastBhataInfo && (nowMs - lastBhataCaptureAt < 5000 || (bhataInfoComplete && nowMs - lastBhataCaptureAt < 30000))) {
+        sendToPanel({ action: 'FC_BHATA_PAGE_INFO', bhataUser: lastBhataInfo.bhataUser, sidebarCounts: lastBhataInfo.sidebarCounts });
+        return;
+      }
       if (!force && !isOpen && bhataInfoComplete) return;
       if (!force && bhataInfoComplete && nowMs - lastBhataCaptureAt < 30000) return;
       if (!force && !bhataInfoComplete && bhataCaptureAttempts >= 12
@@ -640,6 +647,7 @@
       lastBhataCaptureAt = nowMs;
       bhataCaptureAttempts++;
       var info = captureBhataPageInfo();
+      lastBhataInfo = info;
       bhataInfoComplete = !!(info.bhataUser && info.sidebarCounts
         && Object.keys(info.sidebarCounts).length >= 3);
       if (bhataInfoComplete) bhataCaptureAttempts = 0;
@@ -802,6 +810,10 @@
 
   fcOnWindow('FC_PRO_AUTOFILL_RESULT', (event) => {
     sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: event.detail });
+  });
+
+  fcOnWindow('FC_PRO_PHOTO_STOPPED', (event) => {
+    sendToPanel({ action: 'FC_PHOTO_STOPPED', detail: event.detail });
   });
 
   fcOnWindow('FC_PRO_BENEFIT_RESULT', (event) => {

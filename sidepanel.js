@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.225-live';
+const CURRENT_VERSION_TAG = 'v4.9.226-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -3788,6 +3788,15 @@ function handleIncomingMessages(e) {
     }
   }
 
+  if (e.data.action === 'FC_PHOTO_STOPPED') {
+    const stopped = e.data.detail && Array.isArray(e.data.detail.stopped)
+      ? e.data.detail.stopped : [];
+    if (stopped.length) {
+      setStatus('⚠ ' + stopped.map((x) => x.reason || (x.slot + ' photo could not be restored')).join('; ')
+        + '. Please upload it on the website.', 'err');
+    }
+  }
+
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
     // (v4.9.166) Photo failure/deferred is not a green success.
     const photoBad = !!(e.data.detail && e.data.detail.photos
@@ -6560,7 +6569,35 @@ function uppercaseEnglishNames(data) {
   return data;
 }
 
+// (v4.9.226) Coalesced session saves: bursts (verdict batches,
+// per-keystroke preset edits) collapse into one trailing save
+// 150ms after the last call, built from current state at flush
+// time. Flush on hide/unload so nothing is lost on close.
+let saveSessionTimer = null;
 function saveSessionState() {
+  if (saveSessionTimer) return;
+  saveSessionTimer = setTimeout(() => {
+    saveSessionTimer = null;
+    saveSessionStateNow();
+  }, 150);
+  try { if (saveSessionTimer && typeof saveSessionTimer.unref === 'function') saveSessionTimer.unref(); } catch (e) {}
+}
+function cancelSaveSessionState() {
+  if (saveSessionTimer) { clearTimeout(saveSessionTimer); saveSessionTimer = null; }
+}
+function flushSaveSessionState() {
+  if (!saveSessionTimer) return;
+  clearTimeout(saveSessionTimer);
+  saveSessionTimer = null;
+  saveSessionStateNow();
+}
+try {
+  window.addEventListener('pagehide', flushSaveSessionState);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSaveSessionState();
+  });
+} catch (e) {}
+function saveSessionStateNow() {
   try {
     const payload = {
       head: state.head,
@@ -9768,6 +9805,7 @@ function clearAll() {
   state.manualNewForm = false;
   state.pulledCardExpanded = true;
   state.lastExtracted = null;
+  cancelSaveSessionState();
   postToParent({ action: 'FC_SAVE_SESSION', sessionData: null });
   renderPreviews('head');
   renderPreviews('other');

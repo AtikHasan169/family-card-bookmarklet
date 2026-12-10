@@ -35,13 +35,15 @@
   // v99: watcher backoff for any uncleared re-apply signal.
   // v100: halnagad automatic Next clicking removed entirely;
   // Auto-Fill leaves tab movement to the user.
+  // v104: bounded toast queue, no per-save budget reset,
+  // photo-restore stopped reason surfaced to the panel.
   // v101: safer watchers — cached VM owners + cheap model ticks,
   // per-signal attempt budgets with sustained-clear reset,
   // cross-watcher heavy-work mutex/yields, emit-skip when a
   // select/radio already shows the wanted value, and halnagad
   // needs/apply alignment (account/MFS/bank written empty-only;
   // unfixable signals dropped). Watchers are kept, not removed.
-  const FC_INJECT_VERSION = 'v103';
+  const FC_INJECT_VERSION = 'v104';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -624,7 +626,7 @@
       totalCap: totalCap || 24, category: category || '',
       attemptsByFp: {}, stoppedFps: {}, totalAttempts: 0,
       nextAt: 0, clearSince: 0, lastClearObservedAt: 0, reverts: 0,
-      revertPenalizedFor: 0, streak: 0, lastAttemptAt: 0
+      revertPenalizedFor: 0, streak: 0, lastAttemptAt: 0, epochGrants: []
     };
   }
   const watcherBudgetRegistry = {};
@@ -641,6 +643,19 @@
     st.attemptsByFp = {}; st.stoppedFps = {}; st.totalAttempts = 0;
     st.nextAt = 0; st.clearSince = 0; st.lastClearObservedAt = 0;
     st.reverts = 0; st.revertPenalizedFor = 0; st.streak = 0;
+  }
+  // (v104) A saving/reload epoch or row-length change grants ONE
+  // prompt recovery attempt (stopped fingerprints cleared, backoff
+  // lifted) but never resets total/streak/attempt counts, and at
+  // most 3 grants per minute — per-save heavy passes stay bounded
+  // by the total cap while genuine load-wipe recovery still runs.
+  function signalBudgetEpochAllowance(st, now) {
+    st.epochGrants = (st.epochGrants || []).filter((t) => now - t < 60000);
+    if (st.epochGrants.length >= 3) return false;
+    st.epochGrants.push(now);
+    st.stoppedFps = {};
+    st.nextAt = Math.min(st.nextAt || 0, now);
+    return true;
   }
   function signalBudgetNoteClear(st, now) {
     if (!st.totalAttempts && !Object.keys(st.stoppedFps).length) return;
@@ -4631,7 +4646,7 @@
           lastRowLength = rowLength0;
           lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
           try { reconcileHouseholdCount(vh0, vmMembers0, cached.allVms || allVms, ht0, targetMemberList); } catch (_) {}
-          signalBudgetReset(budget);
+          signalBudgetEpochAllowance(budget, nowTick);
           lastRowLength = vmMembers0 && Array.isArray(vmMembers0.familyMembers)
             ? vmMembers0.familyMembers.length : rowLength0;
         }
@@ -5390,7 +5405,16 @@
       } catch (_) {}
       try {
         const stopped = halnagadPhotoAttemptEnd(vm, payload, wipedPhotoEntries);
-        if (stopped.length) done.photoStopped = stopped;
+        if (stopped.length) {
+          done.photoStopped = stopped;
+          // (v104) Surface once per slot (attempt-end only reports
+          // newly stopped slots) instead of failing silently.
+          try {
+            window.dispatchEvent(new CustomEvent('FC_PRO_PHOTO_STOPPED', {
+              detail: { version: FC_INJECT_VERSION, stopped }
+            }));
+          } catch (_) {}
+        }
       } catch (_) {}
     }
     return done;
@@ -5517,7 +5541,7 @@
           lastRowLength = rowLength0;
           lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
           try { reconcileHouseholdCount(vm, vm, cached.allVms, vm.form, targetMemberList); } catch (_) {}
-          signalBudgetReset(budget);
+          signalBudgetEpochAllowance(budget, nowTick);
           lastRowLength = Array.isArray(vm.familyMembers) ? vm.familyMembers.length : rowLength0;
         }
         const signals = halnagadReapplySignals(
@@ -5589,7 +5613,7 @@
   // and are ignored.
   let toastAutoCloseState = {
     installed: false, observer: null, seen: new WeakSet(), delayMs: 0,
-    queue: [], queued: new Set(), processing: false, attempts: new WeakMap()
+    queue: [], head: 0, queued: new Set(), processing: false, attempts: new WeakMap(), overflowSweep: false
   };
   function dismissWebsiteToast(el) {
     if (!el || el.isConnected === false) return false;
@@ -5663,14 +5687,31 @@
   // queued (deduped, panel/Helper roots skipped by target), then
   // processed in capped slices on later tasks; a queued ancestor
   // covers its descendants, which are dropped without scanning.
+  // (v104) Bounded queue: a reload burst can add 10k nodes; only
+  // toast-like nodes are guaranteed a slot, other roots are dropped
+  // once 240 are pending (stale-drop), entries carry enqueue time,
+  // and dequeue uses a head index instead of O(n) shift().
+  function toastLikeNode(node) {
+    try { return /toast|snack/i.test(String(node.className || '')); } catch (_) { return false; }
+  }
   function queueToastScanNodes(nodes) {
     const st = toastAutoCloseState;
+    const now = Date.now();
     for (const node of nodes) {
       if (!node || node.nodeType !== 1 || st.queued.has(node)) continue;
+      // Direct toast: schedule now, never queued/dropped/delayed.
+      try {
+        if (node.matches && node.matches('.Vue-Toastification__toast, .v-toast, .toast, .v-snack__wrapper')) {
+          scheduleWebsiteToastAutoClose(node); continue;
+        }
+      } catch (_) {}
+      const pending = st.queue.length - st.head;
+      if (!toastLikeNode(node) && pending >= 240) { st.overflowSweep = true; continue; }
+      if (pending >= 300) { st.overflowSweep = true; continue; }
       st.queued.add(node);
-      st.queue.push(node);
+      st.queue.push({ node, at: now });
     }
-    if (st.queue.length && !st.processing) {
+    if (st.queue.length - st.head > 0 && !st.processing) {
       st.processing = true;
       const timer = setTimeout(processToastScanQueue, 0);
       try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
@@ -5682,11 +5723,17 @@
     let scanned = 0;   // roots actually scanned this slice
     let iterations = 0; // total dequeued, incl. free skips
     const covered = [];
+    const sliceStart = Date.now();
     try {
-      while (st.queue.length && scanned < 40 && iterations < 500) {
+      while (st.head < st.queue.length && scanned < 40 && iterations < 500) {
+        // (v104) Time-slice: never hold the main thread >~6ms.
+        if (iterations > 0 && Date.now() - sliceStart >= 6) break;
         iterations++;
-        const node = st.queue.shift();
+        const entry = st.queue[st.head++];
+        const node = entry && entry.node ? entry.node : entry;
         st.queued.delete(node);
+        // Stale non-toast roots from an old burst are dropped.
+        if (entry && entry.at && Date.now() - entry.at > 2500 && !toastLikeNode(node)) continue;
         if (node.isConnected === false) continue; // detached: free skip
         if (covered.some((a) => a !== node && a.contains && a.contains(node))) continue;
         try {
@@ -5702,11 +5749,23 @@
         } catch (_) {}
       }
     } catch (_) {}
-    if (st.queue.length) {
-      const timer = setTimeout(processToastScanQueue, 0);
+    if (st.head >= st.queue.length) { st.queue = []; st.head = 0; }
+    else if (st.head > 1024) { st.queue = st.queue.slice(st.head); st.head = 0; }
+    if (st.queue.length - st.head > 0) {
+      // Yield a frame between slices so touch/scroll interleave.
+      const timer = setTimeout(processToastScanQueue, 16);
       try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     } else {
       st.processing = false;
+      // Rescue sweep: a toast nested in a dropped container is
+      // still found once the queue drains (seen dedupes).
+      if (st.overflowSweep) {
+        st.overflowSweep = false;
+        try {
+          document.querySelectorAll('.Vue-Toastification__toast, .v-toast, .toast, .v-snack__wrapper')
+            .forEach((el) => scheduleWebsiteToastAutoClose(el));
+        } catch (_) {}
+      }
     }
   }
   function installWebsiteToastAutoClose() {
