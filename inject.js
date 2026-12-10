@@ -35,7 +35,13 @@
   // v99: watcher backoff for any uncleared re-apply signal.
   // v100: halnagad automatic Next clicking removed entirely;
   // Auto-Fill leaves tab movement to the user.
-  const FC_INJECT_VERSION = 'v100';
+  // v101: safer watchers — cached VM owners + cheap model ticks,
+  // per-signal attempt budgets with sustained-clear reset,
+  // cross-watcher heavy-work mutex/yields, emit-skip when a
+  // select/radio already shows the wanted value, and halnagad
+  // needs/apply alignment (account/MFS/bank written empty-only;
+  // unfixable signals dropped). Watchers are kept, not removed.
+  const FC_INJECT_VERSION = 'v101';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -567,6 +573,107 @@
     return result;
   }
 
+  // (v101) Cached VM/model owners for watcher cheap ticks: a 1s
+  // watcher must not pay querySelectorAll('*') to re-find the same
+  // VMs. The cache is reused while its owners are still connected
+  // (a load() rebuild mutates the same VM/models, so cheap model
+  // checks still see a wipe); a disconnected owner, or no owner
+  // yet (negative-cached 5s), triggers one fresh scan. Heavy
+  // watcher attempts refresh owners with getVueNodes() once,
+  // under the mutex below and their attempt budget.
+  function vueOwnerLive(vm) {
+    return !!vm && (!vm.$el || vm.$el.isConnected !== false);
+  }
+  function getCachedVueNodes() {
+    const c = vueNodesCache.result;
+    if (c && (vueOwnerLive(c.vmHead) || vueOwnerLive(c.vmMembers))) return c;
+    if (c && !c.vmHead && !c.vmMembers && Date.now() - vueNodesCache.at < 5000) return c;
+    return getVueNodes();
+  }
+  // (v101) Per-signal attempt budget. The same unchanged signal
+  // fingerprint gets a strict attempt cap with doubling backoff,
+  // then stable-stops until the signal clears AND stays clear for
+  // sustainedClearMs. An immediate clear-then-revert does not
+  // reset anything: the revert is counted and backed off first.
+  // A genuinely different fingerprint gets its own budget, but a
+  // total cap bounds fingerprint churn. Pure/state-only so the
+  // synthetic watcher tests can simulate 600s exactly.
+  function createSignalBudget(maxAttempts, baseDelayMs, maxDelayMs, sustainedClearMs) {
+    return {
+      maxAttempts: maxAttempts || 6,
+      baseDelayMs: baseDelayMs || 2000,
+      maxDelayMs: maxDelayMs || 60000,
+      sustainedClearMs: sustainedClearMs || 30000,
+      totalCap: 24,
+      attemptsByFp: {}, stoppedFps: {}, totalAttempts: 0,
+      nextAt: 0, clearSince: 0, reverts: 0, revertPenalizedFor: 0
+    };
+  }
+  function signalBudgetReset(st) {
+    st.attemptsByFp = {}; st.stoppedFps = {}; st.totalAttempts = 0;
+    st.nextAt = 0; st.clearSince = 0; st.reverts = 0; st.revertPenalizedFor = 0;
+  }
+  function signalBudgetNoteClear(st, now) {
+    if (!st.totalAttempts && !Object.keys(st.stoppedFps).length) return;
+    if (!st.clearSince) { st.clearSince = now; return; }
+    if (now - st.clearSince >= st.sustainedClearMs) signalBudgetReset(st);
+  }
+  function signalBudgetCanRun(st, fp, now) {
+    if (st.stoppedFps[fp]) return false;
+    if (st.totalAttempts >= st.totalCap) return false;
+    if (now < st.nextAt) return false;
+    // Clear-then-revert inside the sustained window: count it and
+    // back off before the next heavy attempt, once per clear.
+    if (st.clearSince && st.totalAttempts > 0
+        && now - st.clearSince < st.sustainedClearMs
+        && st.revertPenalizedFor !== st.clearSince) {
+      st.reverts++;
+      st.revertPenalizedFor = st.clearSince;
+      st.clearSince = 0;
+      // First genuine revert (load rebuild seconds after a clear)
+      // recovers at once; repeated clear-revert cycles back off.
+      if (st.reverts <= 1) return true;
+      st.nextAt = now + Math.min(30000,
+        st.baseDelayMs * Math.pow(2, Math.min(4, st.reverts - 2)));
+      return false;
+    }
+    if (st.clearSince && now - st.clearSince >= st.sustainedClearMs) {
+      signalBudgetReset(st);
+    }
+    return true;
+  }
+  function signalBudgetAfter(st, fp, cleared, now) {
+    st.totalAttempts++; // every heavy attempt counts toward the cap
+    if (cleared) {
+      // Not a reset: only a sustained clear (noteClear) resets.
+      if (!st.clearSince) st.clearSince = now;
+      return;
+    }
+    st.clearSince = 0;
+    st.attemptsByFp[fp] = (st.attemptsByFp[fp] || 0) + 1;
+    if (st.attemptsByFp[fp] >= st.maxAttempts) st.stoppedFps[fp] = 1;
+    st.nextAt = now + Math.min(st.maxDelayMs,
+      st.baseDelayMs * Math.pow(2, st.attemptsByFp[fp] - 1));
+  }
+  // (v101) Cross-watcher heavy-work mutex: branch / dynamic /
+  // option / halnagad / photo heavy passes never cluster in the
+  // same tick. A watcher that cannot take the gate defers (its
+  // budget is not charged) and retries on a later tick; stagger
+  // offsets keep deferred watchers from re-colliding.
+  const watcherHeavyGate = { owner: '', since: 0 };
+  function tryWatcherHeavy(name) {
+    if (watcherHeavyGate.owner && watcherHeavyGate.owner !== name) return false;
+    watcherHeavyGate.owner = name;
+    watcherHeavyGate.since = Date.now();
+    return true;
+  }
+  function releaseWatcherHeavy(name) {
+    if (watcherHeavyGate.owner === name) watcherHeavyGate.owner = '';
+  }
+  function watcherYield() {
+    return new Promise((r) => setTimeout(r, 0));
+  }
+
   // (v98) One placeholder test for every photo path. Empty counts
   // as placeholder; a data: URL is a real photo; a generic asset
   // name is not. (The halnagad signature placeholder is the site
@@ -857,6 +964,14 @@
       val = valKey ? targetItem[valKey] : (targetItem.value ?? targetItem.id ?? targetItem.code ?? targetItem);
     }
 
+    // (v101) Already showing the wanted value: emit nothing.
+    // Re-driving correct selects every watcher pass fired
+    // input/change (+ validation + site watchers) for no change.
+    const shownRaw = vInst.internalValue ?? vInst.lazyValue;
+    const shownVal = (shownRaw && typeof shownRaw === 'object')
+      ? optionItemId(vInst, shownRaw) : shownRaw;
+    if (shownVal !== undefined && shownVal !== null
+        && String(shownVal) === String(val)) return false;
     if (typeof vInst.selectItem === 'function') {
       try { vInst.selectItem(targetItem); } catch (_) {}
     }
@@ -1291,8 +1406,10 @@
       return String(it ?? '').trim() !== '';
     });
   }
-  function syncSingleBranch(vmHead, headTarget, desiredBranchId) {
-    const c = findBranchControl();
+  function syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl) {
+    const c = (cachedControl && cachedControl.vInst
+      && (!cachedControl.wrap || cachedControl.wrap.isConnected !== false))
+      ? cachedControl : findBranchControl();
     if (!c || c.vInst.disabled || c.vInst.readonly) return false;
     const validItems = branchValidItems(c.vInst);
     if (!validItems.length) return false;
@@ -1429,35 +1546,102 @@
   }
 
   function watchSingleBranch(desiredBranchId) {
+    // (v101) Safer branch watcher: cheap model-only ticks on the
+    // cached VM owner; a DOM scan only when the model is
+    // blank/stale or the display is mismatched AND the attempt
+    // budget allows it. A filled valid branch that differs from
+    // the panel id is a hand pick — never scanned/fought every
+    // tick. A display that stays undefined gets the same bounded
+    // budget + stable-stop as every other signal. Late null
+    // recovery is preserved: the model is still read every ~2s
+    // while stable-correct, inside the same 10-minute window.
     let t0 = Date.now();
     let lastTick = t0;
-    let nextDomScanAt = 0;
+    let nextCheckAt = 0;
+    let nextProbeAt = 0;
+    let probeDelayMs = 5000;
+    let cachedControl = null;
+    const budget = createSignalBudget(6, 2000, 60000, 30000);
     const timer = registerWatchTimer(setInterval(() => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       try {
-        // (v82) Keep watching ~10 minutes (like the halnagad
-        // watcher): the reload wipe can land long after the value
-        // first sticks, and the bank tab may only render when the
-        // user opens it. syncSingleBranch is a no-op while a valid
-        // branch is selected and showing, and never overwrites a
-        // valid hand-picked branch.
-        if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
-        const { vmHead, } = getVueNodes(900);
+        if (nowTick - t0 > 600000) { clearInterval(timer); return; }
+        if (nowTick < nextCheckAt) return;
+        const { vmHead } = getCachedVueNodes();
         const headTarget = getHeadTargetObj(vmHead);
-        if (!headTarget) return;
-        // (v98) Model before DOM: while branch_name holds a value,
-        // the display check needs the DOM scan only every 5s; an
-        // empty/mismatched model scans on the next tick at once.
+        if (!headTarget) { nextCheckAt = nowTick + 2000; return; }
         const modelVal = headTarget.branch_name;
-        const modelFilled = modelVal !== undefined && modelVal !== null && String(modelVal).trim() !== '';
-        const desiredMismatch = desiredBranchId !== undefined && desiredBranchId !== null
-          && String(desiredBranchId).trim() !== '' && String(modelVal ?? '') !== String(desiredBranchId);
-        if (modelFilled && !desiredMismatch && nowTick < nextDomScanAt) return;
-        const changed = syncSingleBranch(vmHead, headTarget, desiredBranchId);
-        const after = headTarget.branch_name;
-        nextDomScanAt = nowTick + ((after !== undefined && after !== null && String(after).trim() !== '' && !changed) ? 5000 : 1000);
+        const modelFilled = modelVal !== undefined && modelVal !== null
+          && String(modelVal).trim() !== '' && String(modelVal).trim() !== '0';
+        const controlLive = cachedControl && cachedControl.vInst
+          && (!cachedControl.wrap || cachedControl.wrap.isConnected !== false);
+        if (!controlLive) cachedControl = null;
+        let shown = undefined;
+        let modelValid = null;
+        if (cachedControl) {
+          const validItems = branchValidItems(cachedControl.vInst);
+          if (validItems.length) {
+            modelValid = validItems.some(
+              (it) => String(optionItemId(cachedControl.vInst, it)) === String(modelVal ?? ''));
+          }
+          const shownRaw = cachedControl.vInst.internalValue ?? cachedControl.vInst.lazyValue;
+          shown = (shownRaw && typeof shownRaw === 'object')
+            ? optionItemId(cachedControl.vInst, shownRaw) : shownRaw;
+        }
+        const stableCorrect = modelFilled && modelValid === true
+          && String(shown ?? '') === String(modelVal);
+        if (stableCorrect) {
+          signalBudgetNoteClear(budget, nowTick);
+          nextCheckAt = nowTick + 1000; // model-only, no scan/emit
+          return;
+        }
+        // Filled model, no live control to judge validity/display:
+        // probe for the control at a backing-off rate (bank tab may
+        // render late), never every tick.
+        if (modelFilled && !cachedControl && nowTick < nextProbeAt) {
+          nextCheckAt = Math.min(nextProbeAt, nowTick + 2000);
+          return;
+        }
+        const fp = 'branch:' + String(modelVal ?? '') + ':' + String(shown ?? '')
+          + ':' + String(desiredBranchId ?? '');
+        if (!signalBudgetCanRun(budget, fp, nowTick)) {
+          nextCheckAt = nowTick + 2000;
+          return;
+        }
+        if (!tryWatcherHeavy('branch')) { nextCheckAt = nowTick + 700; return; }
+        try {
+          if (!cachedControl) cachedControl = findBranchControl();
+          if (!cachedControl) {
+            // No branch control rendered yet: bounded probe, and
+            // not charged as a failed selection attempt.
+            nextProbeAt = nowTick + probeDelayMs;
+            probeDelayMs = Math.min(30000, probeDelayMs * 2);
+            nextCheckAt = nowTick + 2000;
+            return;
+          }
+          if (!branchValidItems(cachedControl.vInst).length) {
+            // Branch list not loaded yet: nothing to select, so
+            // probe at backoff instead of burning the budget.
+            nextProbeAt = nowTick + probeDelayMs;
+            probeDelayMs = Math.min(30000, probeDelayMs * 2);
+            nextCheckAt = nowTick + 2000;
+            return;
+          }
+          probeDelayMs = 5000;
+          syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl);
+          const after = headTarget.branch_name;
+          const afterRaw = cachedControl.vInst.internalValue ?? cachedControl.vInst.lazyValue;
+          const afterShown = (afterRaw && typeof afterRaw === 'object')
+            ? optionItemId(cachedControl.vInst, afterRaw) : afterRaw;
+          const cleared = after !== undefined && after !== null
+            && String(after).trim() !== '' && String(afterShown ?? '') === String(after);
+          signalBudgetAfter(budget, fp, cleared, Date.now());
+          nextCheckAt = Date.now() + (cleared ? 2000 : 1000);
+        } finally {
+          releaseWatcherHeavy('branch');
+        }
       } catch (_) {}
     }, 1000));
   }
@@ -1894,13 +2078,22 @@
   }
 
   function clickRadioValue(wrap, vInst, wantVal) {
+    // (v101) Already on the wanted value (model or checked input):
+    // no click, no fallback emit. The old fallback emitted
+    // input/change precisely when the correct radio was already
+    // checked and therefore not clicked.
+    const curRadio = vInst ? (vInst.internalValue ?? vInst.lazyValue) : undefined;
+    if (curRadio !== undefined && curRadio !== null && curRadio !== ''
+        && Number(curRadio) === Number(wantVal)) return false;
     let clicked = false;
+    let alreadyChecked = false;
     wrap.querySelectorAll('.v-radio').forEach(rEl => {
       const radVm = rEl.__vue__;
       const radVal = radVm ? radVm.value : rEl.querySelector('input')?.value;
       if (radVal !== undefined && Number(radVal) === Number(wantVal)) {
         const inp = rEl.querySelector('input[type="radio"]');
-        if (inp && !inp.disabled && !inp.checked) { inp.click(); clicked = true; }
+        if (inp && inp.checked) { clicked = true; alreadyChecked = true; }
+        else if (inp && !inp.disabled) { inp.click(); clicked = true; }
       }
     });
     if (!clicked && vInst) {
@@ -1909,9 +2102,10 @@
         if ('lazyValue' in vInst) vInst.lazyValue = wantVal;
         vInst.$emit('input', wantVal);
         vInst.$emit('change', wantVal);
+        clicked = true;
       } catch (_) {}
     }
-    return clicked;
+    return clicked && !alreadyChecked;
   }
 
   // Student flag (v54): the site's member-row question
@@ -2569,7 +2763,7 @@
   // live Vue row objects (same order as targetMemberList). `headMember` is
   // the payload head (for age/gender/relation-aware head defaults).
   // Returns an array of human-readable "not filled" notes for the result message.
-  async function syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, onlyEmpty, force, preCollectedControls) {
+  async function syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, onlyEmpty, force, preCollectedControls, syncOpts) {
     const unfilled = [];
     const forceSets = force || { headKeys: new Set(), rowKeys: new Set() };
     // The head row is the member whose relation is Head/Self (row 0
@@ -2583,7 +2777,10 @@
     const benefits = resolveMemberBenefits(vmMembers, targetMemberList, defs);
 
     const controls = preCollectedControls || collectOptionControls();
-    await waitForOptionItems(controls);
+    // (v101) Watcher passes do not wait up to 3s for items: they
+    // retry under their budget instead of holding the heavy gate.
+    await waitForOptionItems(controls,
+      syncOpts && syncOpts.waitMs !== undefined ? syncOpts.waitMs : 3000);
 
     // Index rendered controls by (scope, key) in DOM order.
     const byField = new Map();
@@ -2757,12 +2954,17 @@
           const row = memberRows[idx];
           if (!row || isEmptyModelVal(row[field.key])) return;
           const want = String(row[field.key]);
-          selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === want);
-          triggerVeeValidate(c.wrap);
+          const shownRaw = c.vInst.internalValue ?? c.vInst.lazyValue;
+          const shown = (shownRaw && typeof shownRaw === 'object')
+            ? optionItemId(c.vInst, shownRaw) : shownRaw;
+          if (String(shown ?? '') === want) return; // already correct: zero emits
+          if (selectVuetifyItem(c.vInst, it => String(optionItemId(c.vInst, it)) === want)) {
+            triggerVeeValidate(c.wrap);
+          }
         });
-      } else {
-        rendered.forEach(c => triggerVeeValidate(c.wrap));
       }
+      // Counts mismatch: no 1:1 drive and no blanket validation
+      // firing on every pass (v101).
     }
 
     // ---- Member radios: model first (0/1 are known), click where mapping is safe.
@@ -2807,8 +3009,9 @@
         rendered.forEach((c, idx) => {
           const row = memberRows[idx];
           if (!row || isEmptyModelVal(row[field.key])) return;
-          clickRadioValue(c.wrap, c.vInst, Number(row[field.key]));
-          triggerVeeValidate(c.wrap);
+          if (clickRadioValue(c.wrap, c.vInst, Number(row[field.key]))) {
+            triggerVeeValidate(c.wrap);
+          }
         });
       }
     }
@@ -2926,7 +3129,7 @@
       // (v38) allVms is not a parameter here — the address tab's model
       // lives on its own component VM, so re-scan for it (the fill
       // does the same at its start and after mounting tabs).
-      const afOwnerS = getVueNodes().allVms.find((v) => v && v.addressForm);
+      const afOwnerS = getCachedVueNodes().allVms.find((v) => v && v.addressForm);
       const afS = afOwnerS ? afOwnerS.addressForm : null;
       const headIdFields = [
         { scope: 'data', key: 'account_type', value: headMember.account_type },
@@ -2975,9 +3178,13 @@
           if (!Array.isArray(c.vInst.items) || !c.vInst.items.length) continue;
           const currentVal = c.vInst.internalValue ?? c.vInst.lazyValue;
           if (onlyEmpty && !isEmptyModelVal(currentVal)) continue;
+          const shownId = (currentVal && typeof currentVal === 'object')
+            ? optionItemId(c.vInst, currentVal) : currentVal;
+          if (Number(shownId) === want) continue; // already showing it
           if (!c.vInst.items.some((it) => Number(optionItemId(c.vInst, it)) === want)) continue;
-          selectVuetifyItem(c.vInst, (it) => Number(optionItemId(c.vInst, it)) === want);
-          triggerVeeValidate(c.wrap);
+          if (selectVuetifyItem(c.vInst, (it) => Number(optionItemId(c.vInst, it)) === want)) {
+            triggerVeeValidate(c.wrap);
+          }
         }
       }
     }
@@ -3516,7 +3723,7 @@
       hand, pulled, handPresent
     };
   }
-  async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt) {
+  async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt, syncOpts) {
     const unfilled = [];
     const gridNotes = [];
     const seenPmt = new Set();
@@ -3602,8 +3809,10 @@
     derivedProg.set(141, { number: 0 });
     // 138 (MFS provider): override-only, never guessed.
 
-    const controls = collectOptionControls();
-    await waitForOptionItems(controls);
+    const controls = (syncOpts && syncOpts.controls) || collectOptionControls();
+    await waitForOptionItems(controls,
+      syncOpts && syncOpts.waitMs !== undefined ? syncOpts.waitMs : 3000);
+    if (typeof watcherYield === 'function') await watcherYield();
 
     // PMT model array owner (for direct writes alongside select drives).
     const { pmtArray, pmtOwnerVm, pmtVariables } = resolvePmtState(vmHead, allVms, headTarget);
@@ -3732,15 +3941,25 @@
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
         if (assetsPick && pmtIdSetEqual(currentVal, choice.ids)) continue;
         const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
-        if (entry) setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? ids : ids[0]);
+        const entryChanged = entry
+          && JSON.stringify(entry.sub_variables ?? null) !== JSON.stringify(isMulti ? ids : ids[0]);
+        if (entryChanged) setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? ids : ids[0]);
+        const shownRawD = c.vInst.internalValue ?? c.vInst.lazyValue;
+        const shownIds = (Array.isArray(shownRawD) ? shownRawD : [shownRawD])
+          .map((v) => Number((v && typeof v === 'object') ? optionItemId(c.vInst, v) : v));
+        const displayCorrect = shownIds.length === ids.length
+          && ids.every((id) => shownIds.includes(Number(id)));
+        if (displayCorrect && !entryChanged) continue; // zero emits
         if (isMulti) {
-          try {
-            if ('internalValue' in c.vInst) c.vInst.internalValue = ids;
-            if ('lazyValue' in c.vInst) c.vInst.lazyValue = ids;
-            c.vInst.$emit('input', ids);
-            c.vInst.$emit('change', ids);
-          } catch (_) {}
-        } else {
+          if (!displayCorrect) {
+            try {
+              if ('internalValue' in c.vInst) c.vInst.internalValue = ids;
+              if ('lazyValue' in c.vInst) c.vInst.lazyValue = ids;
+              c.vInst.$emit('input', ids);
+              c.vInst.$emit('change', ids);
+            } catch (_) {}
+          }
+        } else if (!displayCorrect) {
           selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(ids[0]));
         }
         triggerVeeValidate(c.wrap);
@@ -3749,8 +3968,12 @@
         if (onlyEmpty && !isEmptyModelVal(currentVal)) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedProg.get(ident.id), progOverrides);
         if (!choice) { unfilled.push(`Program field ${ident.id} (${shortLabel})`); continue; }
-        selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(choice.ids[0]));
-        triggerVeeValidate(c.wrap);
+        const shownProg = (currentVal && typeof currentVal === 'object')
+          ? optionItemId(c.vInst, currentVal) : currentVal;
+        if (Number(shownProg) === Number(choice.ids[0])) continue;
+        if (selectVuetifyItem(c.vInst, it => Number(optionItemId(c.vInst, it)) === Number(choice.ids[0]))) {
+          triggerVeeValidate(c.wrap);
+        }
       }
     }
 
@@ -3781,7 +4004,10 @@
         if (homeOverride !== undefined && homeOverride !== null) {
           // Exactly one (v75): panel combo pick replaces the whole
           // selection — never merge the old floor/wall/roof in.
-          setReactive(pmtOwnerVm, entry, 'sub_variables', isMulti ? [choice.ids[0]] : choice.ids[0]);
+          const homeWant = isMulti ? [choice.ids[0]] : choice.ids[0];
+          if (JSON.stringify(entry.sub_variables ?? null) !== JSON.stringify(homeWant)) {
+            setReactive(pmtOwnerVm, entry, 'sub_variables', homeWant);
+          }
         } else if (isMulti) {
           const existing = Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number) : [];
           const ovMulti = pmtOverrides[qid] ?? pmtOverrides[String(qid)];
@@ -3804,7 +4030,9 @@
             || (qid === 1 && householdSizeNumber(counts.totalMembers) > 0)
             || (qid === 22 && (agricultureOccupation || q22.handPresent));
           if (!isEmptyModelVal(entry.sub_variables) && !overrideWins && !(forcePmt && forcePmt.qids && forcePmt.qids.has(qid))) continue;
-          setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
+          if (String(entry.sub_variables ?? '') !== String(choice.ids[0])) {
+            setReactive(pmtOwnerVm, entry, 'sub_variables', choice.ids[0]);
+          }
         }
       }
     }
@@ -3832,7 +4060,9 @@
         const fakeVInst = { items: fieldOptions, itemValue: 'id', returnObject: false };
         const choice = resolveChoice(fakeVInst, fid, derivedProg.get(fid), progOverrides);
         if (!choice) continue;
-        setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
+        if (String(curProgVal ?? '') !== String(choice.ids[0])) {
+          setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
+        }
       }
     }
 
@@ -4047,111 +4277,99 @@
   // (onlyEmpty: never overwrites a filled/user value) until every
   // derivable id has been seen and filled, or 30s pass.
   function watchDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, forcePmt) {
-    // Q22 (v97) is always checked, but only an exact value is
-    // required: agriculture 402 / no-labour 404 / hand-pulled exact.
-    // Ambiguous labour-like with no hand/pulled answer must not keep
-    // this watcher re-syncing for 10 minutes over a manual pick.
+    // (v101) Safer dynamic watcher: cheap model-only checks on
+    // cached owners; a full DOM sync only when the missing-signal
+    // fingerprint needs action and the budget allows it — whether
+    // or not it ever verified (no everVerified bypass: a wipe
+    // after verification is budgeted like any other signal, with
+    // sustained-clear reset). No sync at all while the model
+    // signature is verified/unchanged.
     const wantPmt = [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40, 567, 41, 22];
     const wantProg = [75, 142, 96, 139, 140, 141];
-    if (Number(counts.femaleCount) > 0) wantProg.push(77); // field 77 has no 0 option
-    let seenAny = false;
+    if (Number(counts.femaleCount) > 0) wantProg.push(77);
     let inFlight = false;
-    let verifiedTicks = 0;
-    let everVerified = false;
-    let lastSyncAt = 0;
     let t0 = Date.now();
     let lastTick = t0;
+    let nextCheckAt = 0;
+    const budget = createSignalBudget(8, 1000, 60000, 30000);
+    function missingSignals(vh, vms, ht) {
+      const missing = [];
+      const { pmtArray } = resolvePmtState(vh, vms, ht);
+      const { values: progVals } = resolveProgramState(vh, vms, ht);
+      if (!pmtArray && !(Array.isArray(progVals) && progVals.length)) {
+        return ['no-model'];
+      }
+      for (const id of wantPmt) {
+        const e = findPmtEntryIn(pmtArray, id);
+        if (id === 22) {
+          const q = q22OccupationState(headMember, targetMemberList, memberRows, ht, defs);
+          if (q.exact && (!e || Number(e.sub_variables) !== q.exact)) missing.push('pmt22');
+          continue;
+        }
+        if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
+            && (defs.pmt[47] ?? defs.pmt['47']).length === 0) {
+          if (e && !isEmptyModelVal(e.sub_variables)) missing.push('pmt47');
+          continue;
+        }
+        if (!e || isEmptyModelVal(e.sub_variables)) missing.push('pmt' + id);
+      }
+      if (halnagadPmtWiped(vh, vms, defs, counts.totalMembers,
+          q22OccupationState(headMember, targetMemberList, memberRows, ht, defs).exact)) {
+        missing.push('halnagad-pmt');
+      }
+      if (Array.isArray(progVals) && progVals.length) {
+        for (const id of wantProg) {
+          const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+          if (!e || isEmptyModelVal(
+              e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
+            missing.push('prog' + id);
+          }
+        }
+      }
+      return missing;
+    }
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       if (inFlight) return;
       try {
-        // (v64) Halnagad load()/save rebuilds applicationAllowanceValues
-        // from the beneficiary, wiping program picks minutes after a
-        // verified fill. Watch up to 10 min; once verified, each tick
-        // only checks the models and re-syncs if something was wiped.
-        if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
-        if (verifiedTicks >= 2) {
-          const fresh0 = getVueNodes(900);
-          const vh0 = fresh0.vmHead || vmHead;
-          const ht0 = getHeadTargetObj(vh0) || headTarget;
-          const { values: pv0 } = resolveProgramState(vh0, fresh0.allVms || allVms, ht0);
-          const { pmtArray: pa0 } = resolvePmtState(vh0, fresh0.allVms || allVms, ht0);
-          const progOk = !Array.isArray(pv0) || !pv0.length || wantProg.every(id => {
-            const e = pv0.find(x => x && allowanceFieldId(x) === Number(id));
-            return !e || !isEmptyModelVal(e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
-          });
-          const pmtOk = (!pa0 || wantPmt.every(id => {
-            const e = findPmtEntryIn(pa0, id);
-            if (id === 22) {
-              const q = q22OccupationState(headMember, targetMemberList, memberRows, ht0, defs);
-              return !q.exact || (!!e && Number(e.sub_variables) === q.exact);
-            }
-            if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
-                && (defs.pmt[47] ?? defs.pmt['47']).length === 0) return !e || isEmptyModelVal(e.sub_variables);
-            return !e || !isEmptyModelVal(e.sub_variables);
-          })) && !halnagadPmtWiped(vh0, fresh0.allVms || allVms, defs, counts.totalMembers,
-            q22OccupationState(headMember, targetMemberList, memberRows, ht0, defs).exact);
-          if (progOk && pmtOk) return;
-          verifiedTicks = 0; // wiped by a rebuild — fall through to re-sync
+        if (nowTick - t0 > 600000) { clearInterval(timer); return; }
+        if (nowTick < nextCheckAt) return;
+        const cached = getCachedVueNodes();
+        const vh0 = cached.vmHead || vmHead;
+        const ht0 = getHeadTargetObj(vh0) || headTarget;
+        const missing = missingSignals(vh0, cached.allVms || allVms, ht0);
+        if (!missing.length) {
+          signalBudgetNoteClear(budget, nowTick);
+          nextCheckAt = nowTick + 1000; // verified: model-only
+          return;
         }
-        // (v97) Backoff: a never-verified watcher used to run the
-        // full dynamic DOM sync every second for 10 minutes. After
-        // the first 30s, sync at most every 5s (cheap model check
-        // above still runs each tick once verified; a wipe after
-        // verification re-syncs immediately, everVerified).
-        if (!everVerified && nowTick - t0 > 30000 && nowTick - lastSyncAt < 5000) return;
-        lastSyncAt = nowTick;
+        const fp = 'dynamic:' + missing.join(',');
+        if (!signalBudgetCanRun(budget, fp, nowTick)) {
+          nextCheckAt = nowTick + 2000;
+          return;
+        }
+        if (!tryWatcherHeavy('dynamic')) { nextCheckAt = nowTick + 900; return; }
         inFlight = true;
-        const fresh = getVueNodes(900);
-        const vh = fresh.vmHead || vmHead;
-        const ht = getHeadTargetObj(vh) || headTarget;
-        const res = await syncDynamicSections(vh, fresh.allVms || allVms, ht, memberRows, targetMemberList, headMember, counts, defs, true, forcePmt);
-        if (res.seenPmt.size || res.seenProgram.size) seenAny = true;
-        try { syncSameAsPermanent(fresh.allVms || allVms); } catch (_) {}
-        // Verify against the live MODELS, not just "no unfilled
-        // notes": a drive can appear to succeed and then be wiped by
-        // a late rebuild. Require the values to stay filled for two
-        // consecutive ticks before stopping.
-        const { pmtArray } = resolvePmtState(vh, fresh.allVms || allVms, ht);
-        const { values: progVals } = resolveProgramState(vh, fresh.allVms || allVms, ht);
-        const pmtVerified = wantPmt.every(id => {
-          const e = findPmtEntryIn(pmtArray, id);
-          if (id === 22) {
-            const q = q22OccupationState(headMember, targetMemberList, memberRows, ht, defs);
-            return !q.exact || (!!e && Number(e.sub_variables) === q.exact);
-          }
-          if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
-              && (defs.pmt[47] ?? defs.pmt['47']).length === 0) return !!e && isEmptyModelVal(e.sub_variables);
-          return e && !isEmptyModelVal(e.sub_variables);
-        }) && !halnagadPmtWiped(vh, fresh.allVms || allVms, defs, counts.totalMembers,
-          q22OccupationState(headMember, targetMemberList, memberRows, ht, defs).exact);
-        let progVerified;
-        if (Array.isArray(progVals) && progVals.length) {
-          progVerified = wantProg.every(id => {
-            const e = progVals.find(x => x && allowanceFieldId(x) === Number(id));
-            return e && !isEmptyModelVal(e.allowance_program_additional_field_values_id);
-          });
-        } else {
-          const unfilledIds = new Set();
-          for (const n of res.unfilled) {
-            const m = n.match(/(?:PMT Q|Program field )(\d+)/);
-            if (m) unfilledIds.add(Number(m[1]));
-          }
-          progVerified = wantProg.every(id => res.seenProgram.has(id) && !unfilledIds.has(id));
+        try {
+          const fresh = getVueNodes(); // one owner refresh per attempt
+          const vh = fresh.vmHead || vmHead;
+          const ht = getHeadTargetObj(vh) || headTarget;
+          await syncDynamicSections(vh, fresh.allVms || allVms, ht, memberRows,
+            targetMemberList, headMember, counts, defs, true, forcePmt, { waitMs: 0 });
+          await watcherYield();
+          try { syncSameAsPermanent(fresh.allVms || allVms); } catch (_) {}
+          const after = missingSignals(vh, fresh.allVms || allVms, ht);
+          signalBudgetAfter(budget, fp, after.length === 0, Date.now());
+          nextCheckAt = Date.now() + 250;
+        } finally {
+          inFlight = false;
+          releaseWatcherHeavy('dynamic');
         }
-        if (pmtVerified && progVerified) {
-          verifiedTicks++;
-          if (verifiedTicks >= 2) everVerified = true;
-        } else {
-          verifiedTicks = 0;
-        }
-        if (!seenAny && !pmtArray && !(Array.isArray(progVals) && progVals.length) && Date.now() - t0 > 10000) clearInterval(timer);
       } catch (_) {
-        // Keep watching; a later pass may succeed.
-      } finally {
         inFlight = false;
+        releaseWatcherHeavy('dynamic');
       }
     }, 1000));
   }
@@ -4177,41 +4395,84 @@
   // until nothing changes any more, up to ~30s. Empty-only, so
   // hand corrections are never touched.
   function watchOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, force) {
+    // (v101) Safer option watcher: controls are collected once and
+    // cached (item lists update in place on the same VMs); cheap
+    // signature checks on the cached controls/models gate every
+    // pass, so a settled form costs no collect, no sync, no emits.
+    // Re-collect only when a cached wrap disconnects or no
+    // controls/items have rendered yet (backing-off probe).
+    // Attempts are budgeted; watcher passes never wait 3s.
     let inFlight = false;
     let stableTicks = 0;
     let seenData = false;
+    let cachedControls = null;
+    let lastSigAfter = '';
+    let nextProbeAt = 0;
+    let probeDelayMs = 2000;
+    let nextCheckAt = 0;
     let t0 = Date.now();
     let lastTick = t0;
+    const budget = createSignalBudget(6, 1000, 30000, 30000);
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       if (inFlight) return;
       try {
-        if (Date.now() - t0 > 30000) { clearInterval(timer); return; }
-        inFlight = true;
-        const fresh = getVueNodes(900);
-        const vh = fresh.vmHead || vmHead;
-        const vm = fresh.vmMembers || vmMembers;
+        if (nowTick - t0 > 30000) { clearInterval(timer); return; }
+        if (nowTick < nextCheckAt) return;
+        const cached = getCachedVueNodes();
+        const vh = cached.vmHead || vmHead;
+        const vm = cached.vmMembers || vmMembers;
         const ht = getHeadTargetObj(vh) || headTarget;
         const rows = (vm && Array.isArray(vm.familyMembers)) ? vm.familyMembers : memberRows;
-        const controls = collectOptionControls();
-        if (controls.some(c => c.vInst && Array.isArray(c.vInst.items) && c.vInst.items.length)) seenData = true;
-        const sigBefore = optionWatcherSignature(rows, ht, controls);
-        // (v98) Reuse the one collect for sync + after-signature:
-        // item lists update in place on the same control VMs.
-        await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember, defs, true, force, controls);
-        const sigAfter = optionWatcherSignature(rows, ht, controls);
-        if (sigAfter === sigBefore) {
-          if (seenData && ++stableTicks >= 2) { clearInterval(timer); return; }
-        } else {
-          stableTicks = 0;
+        const controlsLive = cachedControls && cachedControls.length
+          && cachedControls.every((c) => !c.wrap || c.wrap.isConnected !== false);
+        if (!controlsLive) {
+          if (cachedControls && cachedControls.length) cachedControls = null;
+          if (nowTick < nextProbeAt) { nextCheckAt = nowTick + 1000; return; }
+          if (!tryWatcherHeavy('option')) { nextCheckAt = nowTick + 1100; return; }
+          try {
+            cachedControls = collectOptionControls();
+          } finally { releaseWatcherHeavy('option'); }
+          nextProbeAt = nowTick + probeDelayMs;
+          probeDelayMs = Math.min(8000, probeDelayMs * 2);
+          if (!cachedControls.length) { nextCheckAt = nowTick + 1000; return; }
         }
-        if (!seenData && Date.now() - t0 > 10000) clearInterval(timer);
+        const controls = cachedControls;
+        if (controls.some((c) => c.vInst && Array.isArray(c.vInst.items) && c.vInst.items.length)) {
+          seenData = true;
+        }
+        const sigBefore = optionWatcherSignature(rows, ht, controls);
+        if (seenData && sigBefore === lastSigAfter) {
+          // Settled: signature unchanged since the last sync.
+          if (++stableTicks >= 2) { clearInterval(timer); return; }
+          nextCheckAt = nowTick + 1000;
+          return;
+        }
+        const fp = 'option:' + sigBefore;
+        if (!signalBudgetCanRun(budget, fp, nowTick)) {
+          nextCheckAt = nowTick + 1000;
+          return;
+        }
+        if (!tryWatcherHeavy('option')) { nextCheckAt = nowTick + 1100; return; }
+        inFlight = true;
+        try {
+          await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember,
+            defs, true, force, controls, { waitMs: 0 });
+          const sigAfter = optionWatcherSignature(rows, ht, controls);
+          lastSigAfter = sigAfter;
+          signalBudgetAfter(budget, fp, sigAfter !== sigBefore, Date.now());
+          stableTicks = sigAfter === sigBefore ? stableTicks + 1 : 0;
+          if (seenData && stableTicks >= 2) { clearInterval(timer); return; }
+          nextCheckAt = Date.now() + 250;
+        } finally {
+          inFlight = false;
+          releaseWatcherHeavy('option');
+        }
       } catch (_) {
-        // Keep watching; a later pass may succeed.
-      } finally {
         inFlight = false;
+        releaseWatcherHeavy('option');
       }
     }, 1000));
   }
@@ -4259,9 +4520,15 @@
       if (!row) return true;
       const wantId = String(m.nid_or_brn || m.nid || '').replace(/\s+/g, '');
       const rowId = String(row.verification_number || row.nid || row.brn_id || '').replace(/\s+/g, '');
-      if (wantId && !rowId) return true;
-      if (wantId && Number(row.verification_type) !== (determineIsNID(m.doc_type, wantId, m.dob) ? 1 : 2)) return true;
-      if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)) return true;
+      // (v101) A locked empty field cannot be written by re-apply;
+      // signalling it only loops the watcher. Digits-only names
+      // stay signalled (re-apply may replace those).
+      const lockedW = lockedFieldSet(row);
+      if (wantId && !rowId && !lockedW.has('nid') && !lockedW.has('brn_id')) return true;
+      if (wantId && !lockedW.has('verification_type')
+          && Number(row.verification_type) !== (determineIsNID(m.doc_type, wantId, m.dob) ? 1 : 2)) return true;
+      if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)
+          && (!lockedW.has('name_bn') || isDigitsOnlyName(row.name_bn))) return true;
       if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
       // Student radio (v72): lone wipe must trigger re-apply — it was
       // missing from the key list below, so '' survived when every
@@ -4290,6 +4557,7 @@
       if (benW && benW.facilitiesProvided && benW.facilities.length
           && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benW.facilities.map(Number))) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
+        if (lockedW.has(k)) continue;
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
       }
       return false;
@@ -4298,7 +4566,13 @@
   function halnagadCashWiped(vm, payload) {
     const wants = (payload && Array.isArray(payload.cash_usages) ? payload.cash_usages : [])
       .filter((u) => u && Number(u.amount) > 0);
-    if (!wants.length || !vm || !Array.isArray(vm.cashUsageRows)) return false;
+    if (!wants.length || !vm || !Array.isArray(vm.cashUsageRows)
+        || !vm.cashUsageRows.length) return false;
+    // (v101) No row carries a wanted lookup id: re-apply cannot
+    // land the amounts, so do not signal (rows rendering later
+    // re-create the signal then).
+    const wantIds = new Set(wants.map((u) => Number(u.lookup_id || u.id || 0)));
+    if (!vm.cashUsageRows.some((r) => wantIds.has(Number(r && r.lookup_id || 0)))) return false;
     // Only an all-zero wipe re-applies: a hand-changed amount (any
     // non-zero row) is the user's, never reverted.
     return vm.cashUsageRows.every((r) => !Number(r && r.amount));
@@ -4463,13 +4737,21 @@
     if (!owner) return false;
     const af = owner.addressForm;
     const w = halnagadAddressWants(payload, defs);
-    if (w.village && (isEmptyModelVal(af.address) || (w.villageCustom && String(af.address || '').trim() !== w.village))) return true;
-    if (w.permVillage && (isEmptyModelVal(af.permanent_address) || (w.villageCustom && String(af.permanent_address || '').trim() !== w.permVillage))) return true;
-    if (w.post && isEmptyModelVal(af.post_code)) return true;
-    if (w.permPost && isEmptyModelVal(af.permanent_post_code)) return true;
+    // (v101) Only signal keys the apply pass can actually write
+    // (present in addressForm); an absent key is unfixable here.
+    if (w.village && 'address' in af && (isEmptyModelVal(af.address) || (w.villageCustom && String(af.address || '').trim() !== w.village))) return true;
+    if (w.permVillage && 'permanent_address' in af && (isEmptyModelVal(af.permanent_address) || (w.villageCustom && String(af.permanent_address || '').trim() !== w.permVillage))) return true;
+    if (w.post && 'post_code' in af && isEmptyModelVal(af.post_code)) return true;
+    if (w.permPost && 'permanent_post_code' in af && isEmptyModelVal(af.permanent_post_code)) return true;
     const wardEmpty = (prefix) => HALNAGAD_WARD_LISTS.every(([, k]) => isEmptyModelVal(af[prefix + k]));
-    if (wardEmpty('') && (w.wardId || halnagadResolveWard(owner, '', w.wardNo))) return true;
-    if (wardEmpty('permanent_') && (w.permWardId || w.wardId || halnagadResolveWard(owner, 'permanent_', w.wardNo))) return true;
+    const wardWritable = (prefix, id, key) => {
+      if (id && key && (prefix + key) in af) return true;
+      const resolved = halnagadResolveWard(owner, prefix, w.wardNo);
+      return !!(resolved && resolved.key in af);
+    };
+    if (wardEmpty('') && wardWritable('', w.wardId, w.wardKey)) return true;
+    if (wardEmpty('permanent_')
+        && wardWritable('permanent_', w.permWardId || w.wardId, w.permWardKey || w.wardKey)) return true;
     return false;
   }
   function halnagadApplyAddress(vm, allVms, payload, defs, permanentOnly) {
@@ -4546,8 +4828,10 @@
       if (w.assetsExplicit ? !pmtIdSetEqual(got, w.assets) : !w.assets.every((id) => got.includes(id))) return true;
     }
     const e22 = findPmtEntryIn(pmtArray, 22);
-    if (w.occupation && (!e22 || Number(e22.sub_variables) !== w.occupation)
-      && (w.occupationForce || !e22 || ![402, 403, 404].includes(Number(e22.sub_variables)))) return true;
+    // (v101) No Q22 entry in the model: apply cannot write one,
+    // so it is not a re-apply signal (entry appearing later is).
+    if (w.occupation && e22 && Number(e22.sub_variables) !== w.occupation
+      && (w.occupationForce || ![402, 403, 404].includes(Number(e22.sub_variables)))) return true;
     const e500 = findPmtEntryIn(pmtArray, 500);
     if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
@@ -4602,6 +4886,22 @@
           setReactive(vm, vm.form, k, k === 'mobile' ? String(v).replace(/\D+/g, '') : v);
           done.head = true;
         }
+      }
+      // (v101) Bank/account/MFS: needs checked these empty vs the
+      // payload but re-apply never wrote them — an uncleared
+      // signal looping the full fill. Write empty-only (bank/
+      // branch id 0 counts as empty); a filled value, hand-typed
+      // or site-loaded, is never overwritten here.
+      const bankPairs = [
+        ['bank_name', head.bank_name_id], ['branch_name', head.branch_name_id],
+        ['account_number', head.account_number], ['account_name', head.account_name],
+        ['mfs_number', head.mfs_number]
+      ];
+      for (const [k, v] of bankPairs) {
+        if (!(k in vm.form) || !hasTextVal(v)) continue;
+        const cur = vm.form[k];
+        const curEmpty = isEmptyModelVal(cur) || String(cur).trim() === '0';
+        if (curEmpty) { setReactive(vm, vm.form, k, v); done.head = true; }
       }
     }
     // Members: recreate missing rows with the site's own empty-row
@@ -4689,7 +4989,8 @@
         }
       });
       try {
-        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force);
+        if (typeof watcherYield === 'function') await watcherYield();
+        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force, null, { waitMs: 0 });
       } catch (_) {}
     }
     // (v76, v84) A site reload can restore the OLD locked name/mobile
@@ -4725,29 +5026,41 @@
   }
   // Did a halnagad load() rebuild wipe Auto-Fill values? The
   // background watcher re-applies empty-only after manual tab saves.
-  function halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force) {
-    if (!vm) return false;
-    const headWiped = (() => {
-      const h = (payload && payload.head) || {};
-      const pairs = [['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
-        ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
-        ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
-      return pairs.some(([k, v]) => v !== undefined && v !== null && String(v).trim() !== ''
-        && vm.form && k in vm.form && isEmptyModelVal(vm.form[k]));
-    })();
-    if (headWiped) return true;
+  // (v101) Named re-apply signals: the watcher budgets by this
+  // fingerprint, so the same uncleared signal cannot full-reapply
+  // repeatedly. Every signal here has a matching write in
+  // reapplyHalnagadFill (needs/apply alignment).
+  function halnagadReapplySignals(vm, allVms, payload, targetMemberList, defs, force) {
+    const signals = [];
+    if (!vm) return signals;
+    const h = (payload && payload.head) || {};
+    const pairs = [['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
+      ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
+      ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
+    for (const [k, v] of pairs) {
+      if (v === undefined || v === null || String(v).trim() === '') continue;
+      if (!vm.form || !(k in vm.form)) continue;
+      const cur = vm.form[k];
+      // Bank/branch id 0 is empty, matching the apply write.
+      const curEmpty = isEmptyModelVal(cur)
+        || ((k === 'bank_name' || k === 'branch_name') && String(cur).trim() === '0');
+      if (curEmpty) signals.push('head:' + k);
+    }
     // Digits-only name reasserted by load() (v84) needs re-apply.
     try {
-      const h2 = (payload && payload.head) || {};
       for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn']) {
-        if (vm.form && isDigitsOnlyName(vm.form[k]) && hasTextVal(h2[k]) && !isDigitsOnlyName(h2[k])) return true;
+        if (vm.form && isDigitsOnlyName(vm.form[k]) && hasTextVal(h[k]) && !isDigitsOnlyName(h[k])) {
+          signals.push('digits-head:' + k);
+        }
       }
       if (Array.isArray(vm.familyMembers)) {
         for (let i = 0; i < targetMemberList.length; i++) {
           const r = vm.familyMembers[i], m = targetMemberList[i];
           if (!r || !m) continue;
           for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn']) {
-            if (isDigitsOnlyName(r[k]) && hasTextVal(m[k]) && !isDigitsOnlyName(m[k])) return true;
+            if (isDigitsOnlyName(r[k]) && hasTextVal(m[k]) && !isDigitsOnlyName(m[k])) {
+              signals.push('digits-member:' + i + ':' + k);
+            }
           }
         }
       }
@@ -4760,10 +5073,10 @@
             const got = toEnDigits(String(vm.form.mobile || '')).replace(/\D+/g, '');
             const row0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
             const gotRow = toEnDigits(String((row0 && row0.mobile_number) || '')).replace(/\D+/g, '');
-            if (want && (got !== want || (row0 && gotRow !== want))) return true;
+            if (want && (got !== want || (row0 && gotRow !== want))) signals.push('correction:mobile');
             continue;
           }
-          if (String(vm.form[k] || '').trim() !== String(v).trim()) return true;
+          if (String(vm.form[k] || '').trim() !== String(v).trim()) signals.push('correction:' + k);
         }
       }
       if (force && force.memberNameByIdx && force.memberNameByIdx.size && Array.isArray(vm.familyMembers)) {
@@ -4771,59 +5084,82 @@
           const row = vm.familyMembers[idx];
           if (!row) continue;
           for (const [k, v] of nm) {
-            if (String(row[k] || '').trim() !== String(v).trim()) return true;
+            if (String(row[k] || '').trim() !== String(v).trim()) {
+              signals.push('correction-member:' + idx + ':' + k);
+            }
           }
         }
       }
     } catch (_) {}
-    return halnagadMemberWiped(vm, targetMemberList)
-      || halnagadCashWiped(vm, payload)
-      || halnagadPhotosWiped(vm, payload)
-      || halnagadAddressWiped(vm, allVms, payload, defs)
-      || halnagadPmtWiped(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
+    if (halnagadMemberWiped(vm, targetMemberList)) signals.push('member');
+    if (halnagadCashWiped(vm, payload)) signals.push('cash');
+    if (halnagadPhotosWiped(vm, payload)) signals.push('photo');
+    if (halnagadAddressWiped(vm, allVms, payload, defs)) signals.push('address');
+    if (halnagadPmtWiped(vm, allVms, defs, desiredHouseholdSize(defs, targetMemberList, payload),
         typeof q22OccupationState === 'function'
-          ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null);
+          ? q22OccupationState((payload && payload.head) || targetMemberList[0], targetMemberList, vm.familyMembers, vm.form, defs).exact : null)) {
+      signals.push('pmt');
+    }
+    return signals;
+  }
+  function halnagadNeedsReapply(vm, allVms, payload, targetMemberList, defs, force) {
+    return halnagadReapplySignals(vm, allVms, payload, targetMemberList, defs, force).length > 0;
   }
   function watchHalnagadUpdate(payload, targetMemberList, defs, force) {
+    // (v101) Halnagad watcher kept (load-wipe recovery), made
+    // safer: cheap model-only signal check on cached owners every
+    // ~2s while clean; a full re-apply only under the per-signal
+    // budget (same fingerprint: max 6 attempts, doubling backoff,
+    // then stable-stop until a sustained clear) and the heavy
+    // mutex. Clear-then-revert does not reset the budget.
     let inFlight = false;
     let t0 = Date.now();
     let lastTick = t0;
-    // (v98/v99) Uncleared-signal backoff: a wiped signal that
-    // re-apply cannot clear must not run the full fill every
-    // second, even if each attempt writes something ("progress")
-    // before the site/manual-submit return reverts it.
-    let unclearedCycles = 0;
     let nextCheckAt = 0;
+    const budget = createSignalBudget(6, 2000, 60000, 30000);
     const timer = registerWatchTimer(setInterval(async () => {
       const nowTick = Date.now();
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       if (inFlight) return;
-      if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+      if (nowTick - t0 > 600000) { clearInterval(timer); return; }
       if (nowTick < nextCheckAt) return;
       try {
-        const fresh = getVueNodes(900);
-        const vm = (fresh.allVms || []).find(isHalnagadUpdateVm)
-          || (isHalnagadUpdateVm(fresh.vmMembers) ? fresh.vmMembers : null)
-          || (isHalnagadUpdateVm(fresh.vmHead) ? fresh.vmHead : null);
-        if (!vm || vm.loading) return;
-        if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) {
-          unclearedCycles = 0;
-          nextCheckAt = 0;
+        const cached = getCachedVueNodes();
+        const vm = (cached.allVms || []).find(isHalnagadUpdateVm)
+          || (isHalnagadUpdateVm(cached.vmMembers) ? cached.vmMembers : null)
+          || (isHalnagadUpdateVm(cached.vmHead) ? cached.vmHead : null);
+        if (!vm || vm.loading) { nextCheckAt = nowTick + 2000; return; }
+        const signals = halnagadReapplySignals(
+          vm, cached.allVms, payload, targetMemberList, defs, force);
+        if (!signals.length) {
+          signalBudgetNoteClear(budget, nowTick);
+          nextCheckAt = nowTick + 1000;
           return;
         }
+        const fp = 'halnagad:' + signals.join(',');
+        if (!signalBudgetCanRun(budget, fp, nowTick)) {
+          nextCheckAt = nowTick + 1000;
+          return;
+        }
+        if (!tryWatcherHeavy('halnagad')) { nextCheckAt = nowTick + 1300; return; }
         inFlight = true;
-        await reapplyHalnagadFill(vm, fresh.allVms, payload, targetMemberList, defs, force);
-        if (!halnagadNeedsReapply(vm, fresh.allVms, payload, targetMemberList, defs, force)) {
-          unclearedCycles = 0;
-          nextCheckAt = 0;
-        } else {
-          unclearedCycles++;
-          nextCheckAt = Date.now() + Math.min(10000, 1000 * Math.pow(2, unclearedCycles));
+        try {
+          const fresh = getVueNodes(); // one owner refresh per attempt
+          const freshVm = (fresh.allVms || []).find(isHalnagadUpdateVm) || vm;
+          await reapplyHalnagadFill(freshVm, fresh.allVms, payload, targetMemberList, defs, force);
+          await watcherYield();
+          const after = halnagadReapplySignals(
+            freshVm, fresh.allVms, payload, targetMemberList, defs, force);
+          signalBudgetAfter(budget, fp, after.length === 0, Date.now());
+          nextCheckAt = Date.now() + 250;
+        } finally {
+          inFlight = false;
+          releaseWatcherHeavy('halnagad');
         }
       } catch (_) {
-      } finally {
         inFlight = false;
+        releaseWatcherHeavy('halnagad');
       }
     }, 1000));
   }
@@ -6969,8 +7305,18 @@
           if (st.pending.get(rec.pendingKey) !== rec) continue; // replaced mid-tick
           let vm = rec.mediaVm;
           try {
-            if (typeof getVueNodes === 'function') {
-              const fresh = getVueNodes(900);
+            // (v101) Model-only compare on the cached media VM; no
+            // full DOM scan per second. A fresh scan only when the
+            // cached VM is disconnected (remount), at most /5s.
+            if (typeof getCachedVueNodes === 'function') {
+              const cached = getCachedVueNodes();
+              vm = findUploadMediaVm(cached.vmHead, cached.allVms) || vm;
+            }
+            if ((!vm || (vm.$el && vm.$el.isConnected === false))
+                && Date.now() - (st.lastScanAt || 0) >= 5000
+                && typeof getVueNodes === 'function') {
+              st.lastScanAt = Date.now();
+              const fresh = getVueNodes();
               vm = findUploadMediaVm(fresh.vmHead, fresh.allVms) || vm;
             }
           } catch (_) {}
@@ -7000,6 +7346,7 @@
           if (thirdPhoto) { st.pending.delete(rec.pendingKey); continue; }
           if (!reverted) continue;
           if (rec.reuploads >= 2) { st.pending.delete(rec.pendingKey); continue; }
+          if (typeof tryWatcherHeavy === 'function' && !tryWatcherHeavy('photo')) continue;
           rec.reuploads++;
           // Serialize through the same queue as main/halnagad runs:
           // a watcher re-upload can never race a queued photo run.
@@ -7013,6 +7360,7 @@
           photoUploadQueue = p.then(() => {}, () => {});
           try {
             const r = await p;
+            if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
             if (r && r.status === 'uploaded') {
               if (r.newPath) rec.newPath = r.newPath;
               if (r.newPreview) rec.newPreview = r.newPreview;
@@ -7023,7 +7371,10 @@
                 bySlot.set(rec.field, { key: rec.key, newPath: rec.newPath || null, newPreview: rec.newPreview || null });
               } catch (_) {}
             }
-          } catch (_) {}
+          } catch (_) {
+            if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
+          }
+          if (typeof watcherYield === 'function') await watcherYield();
         }
       } finally {
         st.tickBusy = false;

@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v34';
+    var HELPER_VERSION = 'helper-v35';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -93,7 +93,15 @@
       FamilyCardAppliedList: 'applied', FamilyCardMigratedList: 'migrated',
       FamilyCardNotListedList: 'not-listed'
     };
+    var cachedPageKey = '', cachedPage = null;
     function currentPage() {
+      // (helper-v35) Unchanged URL with a known page kind is
+      // served from cache: the 1.5s tick must not re-run route
+      // detection / Vue-router lookup for the same page.
+      var pageKey = location.pathname + location.hash + location.search;
+      if (cachedPage && cachedPageKey === pageKey && cachedPage.kind !== 'other') {
+        return cachedPage;
+      }
       var page = detectPage(location.pathname + location.hash);
       // The Vue router is authoritative when the URL shape is unusual
       // (the real screenshot showed list kind "other" on a list page).
@@ -116,6 +124,8 @@
         if (q.get('draft_id')) page.draftId = q.get('draft_id');
         if (!page.previewId && q.get('id')) page.previewId = q.get('id');
       } catch (e) {}
+      cachedPageKey = pageKey;
+      cachedPage = page;
       return page;
     }
 
@@ -2759,6 +2769,7 @@
       try { window.dispatchEvent(new CustomEvent('FC_HELPER_AI_PANEL', { detail: { open: !!open } })); } catch (e) {}
     }
     async function openHelper(theme) {
+      sendPageInfo(true); // one forced handshake send on open
       ensureHelperUi();
       applyHelperTheme(theme);
       var panel = document.getElementById('fc-helper2-panel');
@@ -4414,12 +4425,15 @@
     // No stored/application load at init: Helper opens or an actual
     // website list/inline use loads lazily. AI panel alone loads none.
     if (isListPage()) augmentSiteTable();
+    // (helper-v35) Page info is deduped: forced once at init
+    // (panel-ready handshake), then sent only on change. The old
+    // forced 1.5s tick postMessaged ~40/min for an unchanged page.
     sendPageInfo(true);
     [100, 300, 700, 1500].forEach(function (ms) {
-      pageInfoTimeouts.push(setTimeout(function () { sendPageInfo(true); }, ms));
+      pageInfoTimeouts.push(setTimeout(function () { sendPageInfo(false); }, ms));
     });
     pageInfoInterval = setInterval(function () {
-      var page = sendPageInfo(true); ensureHelperUi();
+      var page = sendPageInfo(false); ensureHelperUi();
       // Augment only on list pages; on form/other pages the tick
       // must not scan the form DOM. A leftover inline paint from a
       // list page is cleaned up once, then ticks stay scan-free.
@@ -4428,12 +4442,12 @@
       if (page && page.kind === 'list') augmentSiteTable(false);
       else if (inlineArtifactsPresent) removeInline();
     }, 1500);
-    onWindow('popstate', function () { sendPageInfo(true); scheduleAugment(); });
-    onWindow('hashchange', function () { sendPageInfo(true); scheduleAugment(); });
+    onWindow('popstate', function () { cachedPageKey = ''; sendPageInfo(false); scheduleAugment(); });
+    onWindow('hashchange', function () { cachedPageKey = ''; sendPageInfo(false); scheduleAugment(); });
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v34') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v35') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }

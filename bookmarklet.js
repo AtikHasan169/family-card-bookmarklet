@@ -18,12 +18,39 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.221';
-  const FC_HELPER_VERSION = 'helper-v34';
+  const FC_PANEL_VERSION = '4.9.222';
+  const FC_HELPER_VERSION = 'helper-v35';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
   const injectUrl = new URL('inject.js?v=' + FC_PANEL_VERSION, baseUrl).href;
+
+  // (v4.9.222) Singleton/teardown: rerunning the bookmarklet used
+  // to stack another page-info interval + window listeners each
+  // time (multiplying the 10s DOM scans). Tear the previous
+  // instance down first; this instance registers everything it
+  // adds so the next rerun can do the same.
+  try {
+    const prev = window.__FC_BOOKMARKLET_STATE__;
+    if (prev) {
+      if (prev.pageInfoInterval) clearInterval(prev.pageInfoInterval);
+      (prev.timeouts || []).forEach((t) => clearTimeout(t));
+      (prev.listeners || []).forEach(([type, fn]) => {
+        try { window.removeEventListener(type, fn); } catch (e) {}
+      });
+    }
+  } catch (e) {}
+  const fcState = { pageInfoInterval: 0, timeouts: [], listeners: [] };
+  window.__FC_BOOKMARKLET_STATE__ = fcState;
+  function fcOnWindow(type, fn) {
+    fcState.listeners.push([type, fn]);
+    window.addEventListener(type, fn);
+  }
+  function fcTimeout(fn, ms) {
+    const t = setTimeout(fn, ms);
+    fcState.timeouts.push(t);
+    return t;
+  }
 
   const existingRoot = document.getElementById('fc-floating-root');
   if (existingRoot) existingRoot.remove();
@@ -221,8 +248,8 @@
     root.classList.toggle('fc-mobile-view', mobile);
     root.classList.toggle('fc-desktop-view', !mobile);
   }
-  window.addEventListener('orientationchange', syncPanelViewClass);
-  window.addEventListener('resize', syncPanelViewClass);
+  fcOnWindow('orientationchange', syncPanelViewClass);
+  fcOnWindow('resize', syncPanelViewClass);
 
   const trigger = document.createElement('button');
   trigger.id = 'fc-trigger-btn';
@@ -445,6 +472,7 @@
     }
     var bhataUser = null;
     var counts = {};
+    var allNodesCache = null;
     // Vue store first (authoritative counts, incl. real zeros).
     // Live mount replaces #app with .v-application (no id), so scan
     // every element's __vue__ like inject.js does, not just #app.
@@ -459,8 +487,19 @@
         candidates.push(document.querySelector('.v-application'));
         candidates.push(document.querySelector('.family-card-shell'));
       }
-      if (document.querySelectorAll) {
-        Array.prototype.forEach.call(document.querySelectorAll('*'), function (el) {
+      // (v4.9.222) One shared full scan, only if the cheap
+      // candidates did not already carry the store; the same node
+      // list is reused by the label fallback below instead of a
+      // second querySelectorAll('*') + textContent walk.
+      var storeFromCheap = candidates.some(function (el) {
+        var vm = el && el.__vue__;
+        return vm && vm.$store && vm.$store.state
+          && (vm.$store.state.familyCardUserData || vm.$store.state.userData
+            || vm.$store.state.familyCardCounts);
+      });
+      if (!storeFromCheap && document.querySelectorAll) {
+        allNodesCache = Array.prototype.slice.call(document.querySelectorAll('*'));
+        allNodesCache.forEach(function (el) {
           if (el && el.__vue__) candidates.push(el);
         });
       }
@@ -535,9 +574,13 @@
           });
       }
     } catch (e) {}
-    // Sidebar DOM by exact label, filling any count the store lacked.
+    // Sidebar DOM by exact label, only when NO count was found at
+    // all (v4.9.222): a partial result no longer pays the full
+    // label textContent scan every capture.
     try {
-      var all = document.querySelectorAll ? Array.prototype.slice.call(document.querySelectorAll('*')) : [];
+      if (Object.keys(counts).length) throw 'partial-counts-skip-label-scan';
+      var all = allNodesCache
+        || (document.querySelectorAll ? Array.prototype.slice.call(document.querySelectorAll('*')) : []);
       var allLabels = [];
       Object.keys(LABELS).forEach(function (k) { LABELS[k].forEach(function (l) { allLabels.push({ key: k, label: l }); }); });
       Object.keys(LABELS).forEach(function (key) {
@@ -577,9 +620,25 @@
   // --- end bhata page info capture ---
 
   var lastBhataInfoJson = '';
+  var bhataInfoComplete = false;
+  var bhataCaptureAttempts = 0;
+  var lastBhataCaptureAt = 0;
   function pushBhataPageInfo(force) {
     try {
+      // (v4.9.222) Capture only when needed: panel open, a forced
+      // request, or info still incomplete (bounded attempts with
+      // backoff). A closed panel with complete info pays no scan.
+      var nowMs = Date.now();
+      if (!force && !isOpen && bhataInfoComplete) return;
+      if (!force && bhataInfoComplete && nowMs - lastBhataCaptureAt < 30000) return;
+      if (!force && !bhataInfoComplete && bhataCaptureAttempts >= 12
+          && nowMs - lastBhataCaptureAt < 60000) return;
+      lastBhataCaptureAt = nowMs;
+      bhataCaptureAttempts++;
       var info = captureBhataPageInfo();
+      bhataInfoComplete = !!(info.bhataUser && info.sidebarCounts
+        && Object.keys(info.sidebarCounts).length >= 3);
+      if (bhataInfoComplete) bhataCaptureAttempts = 0;
       var json = JSON.stringify(info);
       if (!force && json === lastBhataInfoJson) return;
       lastBhataInfoJson = json;
@@ -588,10 +647,12 @@
   }
   // Site store/counts load after panel open: re-capture until info
   // arrives, then only on change (panel reports changes to server).
-  setInterval(function () { pushBhataPageInfo(false); }, 10000);
+  // Singleton interval: torn down on bookmarklet rerun (above).
+  fcState.pageInfoInterval = setInterval(function () { pushBhataPageInfo(false); }, 10000);
 
   function pushSavedCredentials() {
-    pushBhataPageInfo();
+    // Panel-ready / panel-open handshake: one forced capture+send.
+    pushBhataPageInfo(true);
     try {
       let savedPresets = null;
       const rawPresets = localStorage.getItem(STORAGE_AREA_PRESETS);
@@ -657,9 +718,9 @@
     setTimeout(() => trigger.classList.remove('fc-jelly'), 400);
   });
   trigger.addEventListener('click', toggleSheet);
-  setTimeout(() => { if (!isOpen) toggleSheet(); }, 100);
+  fcTimeout(() => { if (!isOpen) toggleSheet(); }, 100);
 
-  window.addEventListener('message', (event) => {
+  fcOnWindow('message', (event) => {
     if (event.source !== iframe.contentWindow || !event.data) return;
     if (panelOrigin && panelOrigin !== 'null' && event.origin !== panelOrigin) return;
 
@@ -735,23 +796,23 @@
     }
   });
 
-  window.addEventListener('FC_PRO_AUTOFILL_RESULT', (event) => {
+  fcOnWindow('FC_PRO_AUTOFILL_RESULT', (event) => {
     sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: event.detail });
   });
 
-  window.addEventListener('FC_PRO_BENEFIT_RESULT', (event) => {
+  fcOnWindow('FC_PRO_BENEFIT_RESULT', (event) => {
     sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: event.detail });
   });
 
-  window.addEventListener('FC_PRO_PULL_RESULT', (event) => {
+  fcOnWindow('FC_PRO_PULL_RESULT', (event) => {
     sendToPanel({ action: 'FC_PULL_RESPONSE', detail: event.detail });
   });
 
-  window.addEventListener('FC_PRO_LIVE_EDUCATION_RESULT', (event) => {
+  fcOnWindow('FC_PRO_LIVE_EDUCATION_RESULT', (event) => {
     sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: event.detail });
   });
 
-  window.addEventListener('FC_HELPER_AI_PANEL', (event) => {
+  fcOnWindow('FC_HELPER_AI_PANEL', (event) => {
     if (event.detail && event.detail.open) {
       setLastMode('ai');
       isOpen = true;
@@ -765,19 +826,19 @@
       closeSheet();
     }
   });
-  window.addEventListener('FC_HELPER_CLOSED', () => {
+  fcOnWindow('FC_HELPER_CLOSED', () => {
     setLastMode('helper');
     sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'helper' });
     closeSheet();
   });
 
 
-  window.addEventListener('FC_HELPER_THEME_CHANGED', (event) => {
+  fcOnWindow('FC_HELPER_THEME_CHANGED', (event) => {
     const theme = event.detail && event.detail.theme === 'dark' ? 'dark' : 'light';
     sendToPanel({ action: 'FC_THEME_SET', theme });
   });
 
-  window.addEventListener('FC_HELPER2_CHECK_CURRENT_RESULT', (event) => {
+  fcOnWindow('FC_HELPER2_CHECK_CURRENT_RESULT', (event) => {
     sendToPanel({ action: 'FC_HELPER_CHECK_CURRENT_RESPONSE', detail: event.detail });
   });
 
