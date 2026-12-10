@@ -51,7 +51,13 @@
   // (dynamic/branch/option/photo guard are halnagad-only);
   // eligibility completes inside the fill, photo recheck stays
   // in-run, halnagad watcher gates on submit validation too.
-  const FC_INJECT_VERSION = 'v108';
+  // v109: normal form picture watcher restored (only that one):
+  // a late draft load after the in-run recheck reverted the
+  // applicant/signature/house photo with nothing to heal it, so
+  // one click did not stick. Bounded singleton 45s guard, max
+  // two re-uploads, changed photo once / same photo skips.
+  // Dynamic/branch/option/halnagad watchers stay halnagad-only.
+  const FC_INJECT_VERSION = 'v109';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -856,7 +862,8 @@
   }
   function armSettleShield(now, deadline) {
     const st = siteSavingGateState;
-    // (v107) Normal form: no watchers, no settle observer/RAF/timer.
+    // (v107/v109) Normal form: no settle observer/RAF/timer (the
+    // picture guard polls the gate directly, no settle wakes).
     // Halnagad arms via its route (pre-Auto-Fill clicks) or its
     // registered watcher wakes.
     if (!st.wakeCallbacks.size && !isHalnagadUpdateRoute()) return;
@@ -941,7 +948,7 @@
   }
   try { installSiteValidationQuietGate(); } catch (_) {}
 
-  // (v108) Tab-switch/Submit stuck guards, no background watcher:
+  // (v108) Tab-switch/Submit stuck guards:
   // 1) duplicate account/family GETs get a scoped 10s axios timeout
   //    (site catch already fail-opens); other requests untouched.
   // 2) consent model resyncs only after the user's own checkbox
@@ -993,10 +1000,18 @@
         const wrap = target.closest ? target.closest('.v-input') : null;
         const input = target.matches && target.matches('input[type="checkbox"]')
           ? target : (wrap && wrap.querySelector ? wrap.querySelector('input[type="checkbox"]') : null);
-        if (!input || !/সম্মতি|ঘোষণা|declaration|consent/i.test(text + ' ' + String(wrap && wrap.textContent || ''))) return;
-        const want = input.checked ? 1 : 0;
+        if (!input || input.disabled
+          || !/সম্মতি|ঘোষণা|declaration|consent/i.test(text + ' ' + String(wrap && wrap.textContent || ''))) return;
         setTimeout(() => {
           try {
+            // (v109) Read checked AFTER the click toggles it. This
+            // listener is capture-phase: input.checked here at click
+            // time is still the OLD state, and resyncing to that
+            // 50ms later undid the user's tick — the consent box
+            // could not be pressed at all. Post-toggle visible
+            // state is the user's choice; still click-only, never
+            // auto-consent.
+            const want = input.checked ? 1 : 0;
             const nodes = (typeof getCachedVueNodes === 'function' && getCachedVueNodes().allVms.length)
               ? getCachedVueNodes() : getVueNodes();
             for (const vm of [nodes.vmHead, ...(nodes.allVms || [])].filter(Boolean)) {
@@ -7544,11 +7559,12 @@
       }
 
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
-      // (v107) Background watchers are HALNAGAD-ONLY. Normal form:
-      // no branch/dynamic/option/halnagad watcher after Auto-Fill —
-      // eligibility completed in-fill above, photo recheck runs
-      // in-run below. Halnagad keeps every watcher (load-wipe
-      // recovery after manual Next/Save).
+      // (v107/v109) Branch/dynamic/option/halnagad watchers are
+      // HALNAGAD-ONLY. Normal form: none of those after Auto-Fill —
+      // eligibility completed in-fill above. The ONLY normal-form
+      // background watcher is the bounded picture guard armed in
+      // uploadPulledPhotosOnce. Halnagad keeps every watcher
+      // (load-wipe recovery after manual Next/Save).
       const isHalnagadForm = isHalnagadUpdateRoute()
         || isHalnagadUpdateVm(vmHead) || isHalnagadUpdateVm(vmMembers)
         || (allVms || []).some(isHalnagadUpdateVm);
@@ -8455,8 +8471,13 @@
   // deadline/re-upload budget instead of stacking a new watcher;
   // a different photo for the slot replaces the record.
   function watchUploadedPhotos(records, mediaVm, reupload) {
-    if (!records || !records.length) return;
     const st = photoWatchState;
+    // (v109) Empty records still (re)arm the singleton timer when
+    // pending records survive: a same-photo re-click skips every
+    // upload (uploadedSlots empty) but clearActiveWatchTimers
+    // killed the guard timer at that click's start — without this
+    // the pending picture guard would stay dead.
+    if ((!records || !records.length) && !st.pending.size) return;
     // One record per slot per media VM: a remounted/new form's
     // record must not be swallowed by a previous form's identical
     // photo record (its deadline/budget/VM are different).
@@ -8985,8 +9006,9 @@
         }
       }
     };
-    // (v107) Halnagad keeps deferred recheck + 45s guard; normal
-    // form rechecks inline inside Auto-Fill, no background timer.
+    // (v107/v109) Halnagad keeps deferred recheck; normal form
+    // rechecks inline inside Auto-Fill, then the 45s picture
+    // guard below watches for a later draft-load revert.
     const photoIsHalnagad = isHalnagadMediaVm(mediaVm) || isHalnagadUpdateRoute()
       || isHalnagadUpdateVm(vmHead) || (allVms || []).some(isHalnagadUpdateVm);
     if (recheck.length && !photoIsHalnagad) {
@@ -9036,9 +9058,13 @@
         }
       }
     }
-    // (v107) 45s photo guard is halnagad-only; normal form has no
-    // background photo watcher after Auto-Fill.
-    try { if (photoIsHalnagad) watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne); } catch (_) {}
+    // (v109) 45s picture guard on BOTH forms — the only normal-form
+    // background watcher. Singleton interval, one record per slot,
+    // max two re-uploads, saving/validation gate, third-photo
+    // (user's newer website choice) stops it. Same photo skipped
+    // above never reaches uploadedSlots, so it cannot re-upload;
+    // a changed photo uploads once in-run and is then guarded.
+    try { watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne); } catch (_) {}
     return summary;
   }
 
