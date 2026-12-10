@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.222-live';
+const CURRENT_VERSION_TAG = 'v4.9.223-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -9644,7 +9644,6 @@ async function openPhotoSlotCamera(slot) {
   try {
     panelCameraDeviceId = null;
     await startPanelCamera();
-    setPanelWide(true);
   } catch (_) {
     panelCameraPhotoSlot = null;
     stopPanelCamera();
@@ -9897,6 +9896,27 @@ let panelCameraZoom = { min: 1, max: 1, step: 0.1, value: 1, supported: false };
 function setPanelWide(wide) {
   try { postToParent({ action: 'FC_PRO_PANEL_WIDE', wide: !!wide }); } catch (_) {}
 }
+// (v4.9.223) Opening state: the modal and the wide panel appear at
+// tap time, before getUserMedia resolves, instead of after the first
+// frame. The sequence token makes Cancel during that wait final — a
+// late stream is stopped and never reopens the modal.
+let panelCameraOpening = false;
+let panelCameraStartSeq = 0;
+function setPanelCameraOpening(opening) {
+  panelCameraOpening = !!opening;
+  const capture = $('capturePhotoBtn');
+  if (capture) capture.disabled = panelCameraOpening;
+  const switchBtn = $('switchCameraBtn');
+  if (switchBtn) switchBtn.disabled = panelCameraOpening;
+}
+function showPanelCameraOpening() {
+  setPanelWide(true); // widen at tap time, before the first frame
+  const modal = $('cameraModal');
+  if (modal) modal.classList.add('open');
+  setCameraHint('Opening camera…', '');
+  updateFrameButton();
+  setPanelCameraOpening(true);
+}
 // Photo frame for Capture when there is no green-lock warp: landscape
 // 4:3 (the viewfinder) or portrait 3:4 (tall documents). Remembered
 // across sessions, like the perspective toggle.
@@ -9922,6 +9942,8 @@ function stopPanelCameraTracks() {
 }
 
 function stopPanelCamera() {
+  panelCameraStartSeq++; // a pending open must not resurrect the camera
+  setPanelCameraOpening(false);
   burstRunId++; // cancel a burst in progress (e.g. Cancel mid-burst)
   hideBurstPicker();
   stopPanelCameraTracks();
@@ -10290,20 +10312,42 @@ async function startPanelCamera() {
     audio: false,
   };
   if (panelCameraDeviceId) constraints.video.deviceId = { exact: panelCameraDeviceId };
-  panelCameraStream = await navigator.mediaDevices.getUserMedia(constraints);
-  video.srcObject = panelCameraStream;
-  $('cameraModal').classList.add('open');
-  await video.play();
-  setupCameraZoom();
-  if (!perspectiveEnabled) {
-    setCameraHint(frameHintText(), '');
-    drawCameraFrame();
+  // (v4.9.223) Modal + wide panel + Opening state at tap time,
+  // before the camera is acquired.
+  const seq = ++panelCameraStartSeq;
+  showPanelCameraOpening();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (seq !== panelCameraStartSeq) {
+      // Cancelled while opening: stop the late stream, stay closed.
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    panelCameraStream = stream;
+    video.srcObject = panelCameraStream;
+    $('cameraModal').classList.add('open');
+    await video.play();
+    if (seq !== panelCameraStartSeq) {
+      if (panelCameraStream === stream) stopPanelCameraTracks();
+      else stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    setupCameraZoom();
+    if (panelCameraPhotoSlot || !perspectiveEnabled) {
+      setCameraHint(frameHintText(), '');
+      drawCameraFrame();
+    } else {
+      setCameraHint('Point the camera at the card…', '');
+    }
+    // (v4.9.85) A slot camera hides the 4:3/3:4 toggle (fixed frame);
+    // an NID camera shows it again.
+    updateFrameButton();
+    if (panelCameraDetectTimer) clearInterval(panelCameraDetectTimer);
+    panelCameraDetectTimer = setInterval(runCameraEdgeDetect, 400);
+    return true;
+  } finally {
+    if (seq === panelCameraStartSeq) setPanelCameraOpening(false);
   }
-  // (v4.9.85) A slot camera hides the 4:3/3:4 toggle (fixed frame);
-  // an NID camera shows it again.
-  updateFrameButton();
-  if (panelCameraDetectTimer) clearInterval(panelCameraDetectTimer);
-  panelCameraDetectTimer = setInterval(runCameraEdgeDetect, 400);
 }
 
 async function openPanelCamera(category) {
@@ -10315,7 +10359,6 @@ async function openPanelCamera(category) {
   }
   try {
     await startPanelCamera();
-    setPanelWide(true); // bigger popup on tablet/desktop while shooting
   } catch (_) {
     stopPanelCamera();
     setStatus('Camera is blocked here — opening the phone camera instead.', 'err');
@@ -10708,6 +10751,7 @@ function useBurstShot() {
 }
 
 async function switchPanelCamera() {
+  if (panelCameraOpening) return; // one acquisition at a time
   const prevFacing = panelCameraFacing;
   const prevDeviceId = panelCameraStream && panelCameraStream.getVideoTracks
     && panelCameraStream.getVideoTracks()[0] && panelCameraStream.getVideoTracks()[0].getSettings

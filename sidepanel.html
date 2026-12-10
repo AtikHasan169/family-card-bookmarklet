@@ -2228,6 +2228,113 @@
         background:linear-gradient(90deg,#64748b,#2563eb) !important;
       }
     }
+
+    /* Camera speed final (v4.9.223): camera only. The nested Glass
+       backdrop blurs around the live video made opening/first frames
+       slow on the tablet, so every camera surface is solid muted
+       with a light shadow and no backdrop-filter. The rest of the
+       panel Glass (crop editor included) is unchanged. */
+    html body #cameraModal, html body #cameraModal *,
+    html body #cameraModal *::before, html body #cameraModal *::after {
+      backdrop-filter:none !important;
+      -webkit-backdrop-filter:none !important;
+    }
+    html body #cameraModal { background:rgba(15,23,42,.88) !important; }
+    html body #cameraModal .dialog-card {
+      background:#f1f5f9 !important; border:1px solid #94a3b8 !important;
+      box-shadow:0 8px 24px rgba(15,23,42,.35) !important;
+    }
+    html body #cameraModal .dialog-head {
+      background:#1e293b !important; border-bottom:1px solid #334155 !important;
+      box-shadow:none !important;
+    }
+    html body #cameraModal .camera-stage {
+      border:2px solid #334155 !important; box-shadow:none !important;
+    }
+    html body #cameraModal #cameraZoomRow,
+    html body #cameraModal #cameraZoomChips,
+    html body #cameraModal .dialog-actions {
+      background:#e2e8f0 !important; border:1px solid #b6c2d2 !important;
+      box-shadow:0 1px 3px rgba(15,23,42,.18) !important;
+    }
+    html body #cameraModal .dialog-actions button.btn,
+    html body #cameraModal #cameraZoomRow button.btn,
+    html body #cameraModal #cameraZoomChips button.camera-zoom-chip {
+      background:#e2e8f0 !important; color:#1e293b !important;
+      border:1px solid #b6c2d2 !important; text-shadow:none !important;
+      box-shadow:0 1px 3px rgba(15,23,42,.18) !important;
+    }
+    html body #cameraModal .dialog-actions button#capturePhotoBtn {
+      background:#166534 !important; color:#fff !important; border-color:#14532d !important;
+    }
+    html body #cameraModal .dialog-actions button#cancelCameraBtn {
+      background:#991b1b !important; color:#fff !important; border-color:#7f1d1d !important;
+    }
+    html body #cameraModal .dialog-actions button#perspectiveToggleCamBtn[data-state="on"],
+    html body #cameraModal #cameraZoomChips button.camera-zoom-chip.active {
+      background:#1d4ed8 !important; color:#fff !important; border-color:#1e40af !important;
+    }
+    html body #cameraModal #cameraZoomRow button#zoomOutBtn,
+    html body #cameraModal #cameraZoomRow button#zoomInBtn,
+    html body #cameraModal #zoomLabel {
+      background:#334155 !important; color:#f8fafc !important; border:1px solid #475569 !important;
+    }
+    html body #cameraModal #cameraHint {
+      background:#0f172a !important; color:#f8fafc !important;
+      border:1px solid #475569 !important; box-shadow:none !important;
+    }
+    html body #cameraModal #cameraHint.found { background:#166534 !important; color:#f0fdf4 !important; }
+    html body #cameraModal #cameraHint.warn { background:#92400e !important; color:#fffbeb !important; }
+    html[data-theme="dark"] body #cameraModal .dialog-card {
+      background:#1e293b !important; border-color:#475569 !important; color:#f8fafc !important;
+    }
+    html[data-theme="dark"] body #cameraModal #cameraZoomRow,
+    html[data-theme="dark"] body #cameraModal #cameraZoomChips,
+    html[data-theme="dark"] body #cameraModal .dialog-actions {
+      background:#334155 !important; border-color:#475569 !important; color:#f8fafc !important;
+    }
+    html[data-theme="dark"] body #cameraModal .dialog-actions button.btn,
+    html[data-theme="dark"] body #cameraModal #cameraZoomRow button.btn,
+    html[data-theme="dark"] body #cameraModal #cameraZoomChips button.camera-zoom-chip {
+      background:#334155 !important; color:#f8fafc !important; border-color:#64748b !important;
+    }
+    html[data-theme="dark"] body #cameraModal .dialog-actions button#capturePhotoBtn {
+      background:#166534 !important; color:#fff !important; border-color:#14532d !important;
+    }
+    html[data-theme="dark"] body #cameraModal .dialog-actions button#cancelCameraBtn {
+      background:#991b1b !important; color:#fff !important; border-color:#7f1d1d !important;
+    }
+    html[data-theme="dark"] body #cameraModal .dialog-actions button#perspectiveToggleCamBtn[data-state="on"],
+    html[data-theme="dark"] body #cameraModal #cameraZoomChips button.camera-zoom-chip.active {
+      background:#1d4ed8 !important; color:#fff !important; border-color:#1e40af !important;
+    }
+    /* Exact pre-Glass (v4.9.193) camera geometry above phone width:
+       Glass rows/head/actions had added ~78px of vertical chrome,
+       so under max-height the flex stage shrank. Phone-width camera
+       (v4.9.211) is already larger than pre-Glass and stays. */
+    @media (min-width:641px) {
+      html body #cameraModal { padding:12px !important; }
+      html body #cameraModal .dialog-card {
+        width:min(860px,calc(100vw - 24px)) !important;
+        max-height:calc(100vh - 24px) !important;
+      }
+      html body #cameraModal .dialog-head {
+        margin:0 !important; padding:12px 14px 8px !important;
+      }
+      html body #cameraModal .camera-stage {
+        margin:0 14px !important; border:none !important;
+        aspect-ratio:4 / 3 !important;
+      }
+      html body #cameraModal #cameraZoomRow {
+        margin:0 !important; padding:10px 4px 0 !important; border:none !important;
+      }
+      html body #cameraModal #cameraZoomChips {
+        margin:0 !important; padding:8px 4px 0 !important; border:none !important;
+      }
+      html body #cameraModal .dialog-actions {
+        margin:0 !important; padding:12px 14px 14px !important; border:none !important;
+      }
+    }
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
