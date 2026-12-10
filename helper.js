@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v32';
+    var HELPER_VERSION = 'helper-v33';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -232,9 +232,28 @@
       running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: '',
       siteCheck: 'all', sitePermanent: 'all', siteDate: 'all', siteReason: 'all',
-      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: ''
+      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
+    // helper-v33: applications load only when Helper is actually
+    // open (or an explicit website-toolbar action asks for them).
+    // Stored audits/notes load lazily and in yielded chunks.
+    var helperOpenFlag = false, storedLoadPromise = null;
+    var listLoadPromise = null, listLoadKey = '', renderQueued = false;
+    function helperIsOpen() {
+      var panel = document.getElementById('fc-helper2-panel');
+      return !!(helperOpenFlag && panel && panel.classList.contains('open'));
+    }
+    function yieldToBrowser() {
+      return new Promise(function (resolve) { setTimeout(resolve, 0); });
+    }
+    function scheduleRenderHelper() {
+      if (renderQueued || !helperIsOpen()) return;
+      renderQueued = true;
+      var run = function () { renderQueued = false; if (helperIsOpen()) renderHelper(); };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+      else setTimeout(run, 0);
+    }
     var dbPromise = null;
 
     function listEndpoint(kind) { return LIST_ENDPOINTS[kind] || ''; }
@@ -2440,30 +2459,35 @@
       }
       return { done: done, failed: failed };
     }
-    async function loadStored() {
-      var audits = await storageAll('auditIndex');
-      // Audits stored before the applied-shape fix can carry false
-      // Score 0 results. Leave them in storage but show those rows
-      // as unchecked until they are rechecked under this schema.
-      audits.forEach(function (a) {
-        if (!a) return;
-        var staleAppliedZero = a.auditVersion !== AUDIT_SCHEMA_VERSION
-          && (a.listKind === 'applied' || a.listKind === 'migrated'
-            || /^applied:/.test(a.key || '') || /^migrated:/.test(a.key || ''))
-          && Number(a.score) === 0;
-        // Schema <4 read the Q1 option id (e.g. 444) as the member
-        // count, so every such audit carries a false member-count
-        // finding (the uniform Score 91). Show those rows as
-        // unchecked until rechecked under this schema.
-        var staleMemberCount = a.auditVersion !== AUDIT_SCHEMA_VERSION
-          && (a.topFindings || []).some(function (f) {
-            return /ঘোষিত পরিবারের সদস্য সংখ্যা/.test(String(f && f.message || ''));
-          });
-        if (!staleAppliedZero && !staleMemberCount) helperState.audits[a.key] = a;
-        else delete helperState.audits[a.key];
-      });
-      var notes = await storageAll('notes');
-      notes.forEach(function (n) { helperState.notes[n.key] = n; });
+    function loadStored() {
+      if (helperState.storedLoaded) return Promise.resolve();
+      if (storedLoadPromise) return storedLoadPromise;
+      storedLoadPromise = (async function () {
+        var audits = await storageAll('auditIndex');
+        for (var i = 0; i < audits.length; i++) {
+          var a = audits[i];
+          if (a) {
+            var staleAppliedZero = a.auditVersion !== AUDIT_SCHEMA_VERSION
+              && (a.listKind === 'applied' || a.listKind === 'migrated'
+                || /^applied:/.test(a.key || '') || /^migrated:/.test(a.key || ''))
+              && Number(a.score) === 0;
+            var staleMemberCount = a.auditVersion !== AUDIT_SCHEMA_VERSION
+              && (a.topFindings || []).some(function (f) {
+                return /ঘোষিত পরিবারের সদস্য সংখ্যা/.test(String(f && f.message || ''));
+              });
+            if (!staleAppliedZero && !staleMemberCount) helperState.audits[a.key] = a;
+            else delete helperState.audits[a.key];
+          }
+          if (i && i % 200 === 0) await yieldToBrowser();
+        }
+        var notes = await storageAll('notes');
+        for (var j = 0; j < notes.length; j++) {
+          if (notes[j]) helperState.notes[notes[j].key] = notes[j];
+          if (j && j % 200 === 0) await yieldToBrowser();
+        }
+        helperState.storedLoaded = true;
+      })().then(function () { storedLoadPromise = null; }, function () { storedLoadPromise = null; });
+      return storedLoadPromise;
     }
     function reasonMatches(reason, text) {
       var t = String(text || '');
@@ -2727,16 +2751,28 @@
       applyHelperTheme(theme);
       var panel = document.getElementById('fc-helper2-panel');
       if (!panel) return;
+      var wasOpen = helperIsOpen();
       panel.classList.add('open');
-      helperEnterPending = true;
+      helperOpenFlag = true;
+      helperEnterPending = !wasOpen;
       setAiPanel(false);
-      await loadStored();
       var kind = effectiveListKind();
-      if (!helperState.rows.length || helperState.listKind !== kind
-        || (helperState.rows[0] && helperState.rows[0].kind !== kind)) await refreshList();
+      var needList = !helperState.rows.length || helperState.listKind !== kind
+        || (helperState.rows[0] && helperState.rows[0].kind !== kind);
+      if (needList) helperState.progress = 'Loading ' + (LIST_KIND_LABELS[kind] || kind) + ' list…';
+      // Paint the shell first, then yield so touch/scroll stays live
+      // while stored data and the first application page load.
       renderHelper();
+      await yieldToBrowser();
+      if (!helperIsOpen()) return;
+      var storedDone = loadStored().then(function () { scheduleRenderHelper(); });
+      if (needList) await refreshList({ fromOpen: true });
+      else scheduleRenderHelper();
+      // Do not block opening on a large audit/notes store.
+      storedDone.catch(function () {});
     }
     function closeHelper(backToAi) {
+      helperOpenFlag = false;
       var panel = document.getElementById('fc-helper2-panel');
       if (panel) panel.classList.remove('open');
       if (backToAi) setAiPanel(true);
@@ -2745,6 +2781,7 @@
       }
     }
     onWindow('FC_HELPER2_CLOSE_REQUEST', function () {
+      helperOpenFlag = false;
       var panel = document.getElementById('fc-helper2-panel');
       if (panel) panel.classList.remove('open');
     });
@@ -3010,6 +3047,12 @@
         '#fc-helper-root .fch-action-grid .fch-btn{min-height:33px}' +
         '#fc-helper-root .fch-audit-sub{font-size:11.5px;color:var(--fch-sub)}' +
         '}' +
+        '#fc-helper2-panel{min-height:0;max-height:100dvh;touch-action:pan-y}' +
+        '#fc-helper-root .fch-navbar{flex:0 0 auto}' +
+        '#fc-helper-root .fch-body{flex:1 1 auto;min-height:0;height:auto;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}' +
+        '#fc-helper-root .fch-footer{flex:0 0 auto;position:relative}' +
+        '@media(max-width:768px){#fc-helper2-panel{height:90dvh;max-height:850px}}' +
+        '@media(max-width:760px){#fc-helper2-panel{height:96dvh;max-height:none}}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -3041,17 +3084,38 @@
       applyHelperTheme('');
       if (settings().desktopLayout) setDesktopLayout(true);
     }
-    async function refreshList() {
+    function refreshList(opts) {
+      opts = opts || {};
+      // No application fetch while Helper is closed. Explicit panel
+      // actions run while open; website toolbar passes explicit:true.
+      if (!helperIsOpen() && !opts.explicit) return Promise.resolve(null);
       var kind = effectiveListKind();
+      var key = kind + ':' + helperState.page + ':' + rowsPerPage();
+      if (listLoadPromise && listLoadKey === key) return listLoadPromise;
       helperState.listKind = kind; saveSettings({ listKind: kind });
-      try {
-        helperState.progress = 'Loading ' + (LIST_KIND_LABELS[kind] || kind) + ' list…'; renderHelper();
-        var result = await fetchListPage(kind, helperState.page, rowsPerPage());
-        helperState.rows = result.rows; helperState.total = result.total;
-        helperState.progress = 'Loaded ' + result.rows.length + ' of ' + result.total;
-      } catch (e) { helperState.progress = 'List load failed: ' + errorMessage(e, 'unknown error'); }
-      renderHelper();
-      augmentSiteTable();
+      listLoadKey = key;
+      listLoadPromise = (async function () {
+        try {
+          helperState.progress = 'Loading ' + (LIST_KIND_LABELS[kind] || kind) + ' list…';
+          updateProgressText();
+          var result = await fetchListPage(kind, helperState.page, rowsPerPage());
+          helperState.rows = result.rows; helperState.total = result.total;
+          helperState.renderLimit = 25;
+          helperState.progress = 'Loaded ' + result.rows.length + ' of ' + result.total;
+        } catch (e) { helperState.progress = 'List load failed: ' + errorMessage(e, 'unknown error'); }
+        if (helperIsOpen()) renderHelper();
+        // Inline paint only matters on the website list page; avoid a
+        // full augment scan after every Helper-open list load.
+        if (currentPage().kind === 'list') setTimeout(augmentSiteTable, 0);
+        return helperState.rows;
+      })().then(function (rows) {
+        if (listLoadKey === key) { listLoadPromise = null; listLoadKey = ''; }
+        return rows;
+      }, function (e) {
+        if (listLoadKey === key) { listLoadPromise = null; listLoadKey = ''; }
+        throw e;
+      });
+      return listLoadPromise;
     }
     function selectedRows() {
       return helperState.rows.filter(function (r) { return helperState.selected[r.key]; });
@@ -3160,7 +3224,8 @@
       var oldNavbar = panel.querySelector('.fch-navbar');
       var page = currentPage();
       var rows = visibleRows();
-      var dup = findCrossDuplicates(Object.keys(helperState.audits).map(function (k) { return helperState.audits[k]; }));
+      var displayRows = rows.slice(0, Math.max(10, Number(helperState.renderLimit) || 25));
+      var dup = findCrossDuplicates(rows.map(function (r) { return helperState.audits[r.key]; }).filter(Boolean));
       var audit = helperState.lastAudit;
       var pageLabel = page.listKind || page.kind;
       panel.innerHTML =
@@ -3201,7 +3266,7 @@
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
         '<span class="fch-badge">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
         '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-score">Audit</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
-        rows.map(function (r) {
+        displayRows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
           var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
           var statusBadge = statusBadgeClass(r.status);
@@ -3222,7 +3287,9 @@
             '<button type="button" class="fch-btn fch-row-action" data-profile="' + esc(r.key) + '" aria-label="Open profile"' + ((profilePath(r) || r.kind === 'migration-drafts') ? ' title="Profile"' : ' disabled title="Profile not available for this list type"') + '>' + fchIcon('profile') + '</button>' +
             '<button type="button" class="fch-btn fch-row-action" data-pdf="' + esc(r.key) + '" aria-label="Open official PDF"' + (pdfEndpoint(r) ? ' title="PDF"' : ' disabled title="Official PDF not available for this list type"') + '>' + fchIcon('pdf') + '</button>' +
             '</div></td></tr>';
-        }).join('') + '</tbody></table></div></details>' +
+        }).join('') + '</tbody></table></div>' +
+        (rows.length > displayRows.length ? '<div class="fch-tools" style="padding:8px 12px"><button type="button" class="fch-btn fch-btn-xs" data-act="show-more-rows">Show more applications (' + displayRows.length + '/' + rows.length + ')</button></div>' : '') +
+        '</details>' +
         (audit ? '<section class="fch-card fch-audit-card"><div class="fch-card-head"><div class="fch-title-group">' +
           '<span class="fch-step">3</span><h2 class="fch-title">Audit — ' + esc(auditTitle(audit)) + '</h2></div>' +
           '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
@@ -3335,6 +3402,7 @@
             else if (act === 'theme-toggle') toggleHelperTheme();
             else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
+            else if (act === 'show-more-rows') { helperState.renderLimit = (Number(helperState.renderLimit) || 25) + 25; renderHelper(); }
             else if (act === 'refresh') await refreshList();
             else if (act === 'whole') await wholeListSearch(kind);
             else if (act === 'check-selected') await batchCheck(selectedRows(), 'Checking selected');
@@ -3791,7 +3859,8 @@
       });
       return out;
     }
-    async function ensureSiteMetadata(kind) {
+    async function ensureSiteMetadata(kind, explicit) {
+      if (!explicit && !helperIsOpen()) return;
       if (helperState.siteRowsLoading) return;
       if (helperState.rows.length && helperState.rows[0].kind === kind) return;
       helperState.siteRowsLoading = true;
@@ -3883,7 +3952,7 @@
           if (!btn || !toolbar.contains(btn)) return;
           if (btn.hasAttribute('data-site-mode')) {
             helperState.siteSearchMode = btn.getAttribute('data-site-mode');
-            if (helperState.siteSearchMode === 'member') ensureSiteMetadata(kind);
+            if (helperState.siteSearchMode === 'member') ensureSiteMetadata(kind, true);
           } else if (btn.hasAttribute('data-site-bulk')) {
             siteBulk(kind, btn.getAttribute('data-site-bulk'), table);
             return;
@@ -3898,7 +3967,7 @@
             helperState.sitePermanent = helperState.sitePermanent === value ? 'all' : value;
           } else if (btn.hasAttribute('data-site-date')) {
             helperState.siteDate = btn.getAttribute('data-site-date');
-            if (helperState.siteDate !== 'all') ensureSiteMetadata(kind);
+            if (helperState.siteDate !== 'all') ensureSiteMetadata(kind, true);
           } else return;
           augmentSiteTable();
           renderHelper();
@@ -3906,7 +3975,7 @@
         toolbar.addEventListener('input', function (e) {
           if (e.target && e.target.hasAttribute('data-site-query')) {
             helperState.siteQuery = e.target.value;
-            if (helperState.siteSearchMode === 'member') ensureSiteMetadata(kind);
+            if (helperState.siteSearchMode === 'member') ensureSiteMetadata(kind, true);
             augmentSiteTable();
           }
         });
@@ -3928,7 +3997,7 @@
               siteSelect.dispatchEvent(new Event('change', { bubbles: true }));
               siteSelect.dispatchEvent(new Event('input', { bubbles: true }));
             } else {
-              refreshList();
+              refreshList({ explicit: true });
             }
           }
         });
@@ -3996,6 +4065,9 @@
           return;
         }
         if (!inlineEnabled()) { removeInline(); return; }
+        if (!helperState.storedLoaded && !storedLoadPromise) {
+          loadStored().then(function () { augmentSiteTable(); });
+        }
         ensureInlineStyle();
         var mobile = inlineIsMobile();
         var toolbarPlaced = false;
@@ -4243,7 +4315,9 @@
 
     ensureHelperUi();
     ensureInlineObserver();
-    loadStored().then(function () { augmentSiteTable(); });
+    // No stored/application load at init: Helper opens or an actual
+    // website list/inline use loads lazily. AI panel alone loads none.
+    if (isListPage()) augmentSiteTable();
     sendPageInfo(true);
     [100, 300, 700, 1500].forEach(function (ms) {
       pageInfoTimeouts.push(setTimeout(function () { sendPageInfo(true); }, ms));
@@ -4261,7 +4335,7 @@
   } catch (e) {
     // Fail soft: helper must never break the main bookmarklet.
     try {
-      if (window.__FC_HELPER_VERSION__ === 'helper-v32') {
+      if (window.__FC_HELPER_VERSION__ === 'helper-v33') {
         window.__FC_HELPER_LOADED__ = false;
         window.__FC_HELPER_VERSION__ = null;
       }
