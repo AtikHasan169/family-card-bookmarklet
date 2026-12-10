@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.234-live';
+const CURRENT_VERSION_TAG = 'v4.9.235-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -252,6 +252,14 @@ const LIVELIHOOD_OPTIONS = [
 // Others (226) there — so picking it stores livelihood 226 plus
 // is_abroad 1, and a stored 226 + abroad Yes shows প্রবাসী selected.
 // No pseudo-id is ever stored or sent to the site/injector.
+// Leaving প্রবাসী for any other profession (incl. Others 226 itself
+// or blank) clears abroad to No (v4.9.235): the abroad Yes came from
+// the প্রবাসী pick, so it must not survive it — Elderly/Disabled/Sick
+// abroad Yes with country income was the reported bug. A normal
+// profession already abroad by an explicit toggle pick (e.g.
+// Agriculture + abroad Yes) keeps abroad Yes on a profession change:
+// only the প্রবাসী state (226 + abroad Yes) clears it. The country
+// stays on the record (hidden) so re-picking প্রবাসী restores it.
 const BIDESHI_PROFESSION_VALUE = 'bideshi';
 function memberProfessionSelectValue(rec) {
   const r = rec || {};
@@ -260,11 +268,13 @@ function memberProfessionSelectValue(rec) {
     ? String(r.livelihood_profession_id) : '';
 }
 function applyMemberProfessionSelection(rec, value) {
+  const wasBideshi = Number(rec.livelihood_profession_id) === 226 && Number(rec.is_abroad) === 1;
   if (value === BIDESHI_PROFESSION_VALUE) {
     rec.livelihood_profession_id = 226;
     rec.is_abroad = 1;
   } else {
     rec.livelihood_profession_id = value === '' ? undefined : Number(value);
+    if (wasBideshi) rec.is_abroad = 0;
   }
   return rec.livelihood_profession_id;
 }
@@ -8752,23 +8762,36 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // not equality with a fresh roll).
       const oldProf = targetObj.livelihood_profession_id;
       const oldMids = memberIncomeOldGuessMids(targetObj, oldProf);
-      // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes; a normal
-      // profession afterwards leaves the abroad toggle as-is.
+      const oldAbroad = Number(targetObj.is_abroad) === 1 ? 1 : 0;
+      // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes. Leaving
+      // প্রবাসী for another profession clears abroad to No
+      // (v4.9.235, see applyMemberProfessionSelection); an explicit
+      // abroad Yes under a normal profession is left as-is.
       applyMemberProfessionSelection(targetObj, v);
       if (v === BIDESHI_PROFESSION_VALUE) {
         // Country income (v4.9.173): default Other country, show
         // the country row under the abroad toggle.
         targetObj.abroad_country = normalizeAbroadCountry(targetObj.abroad_country);
-        if (cardContainer) {
-          const abroadSel = cardContainer.querySelector('select[data-field="is_abroad"]');
-          if (abroadSel) { abroadSel.value = '1'; toggleWarning(abroadSel); }
-          const countrySel = cardContainer.querySelector('select[data-field="abroad_country"]');
-          if (countrySel) {
-            countrySel.value = targetObj.abroad_country;
-            const countryRow = countrySel.closest('.record-row');
-            if (countryRow) countryRow.style.display = '';
-          }
+      }
+      // Sync the abroad toggle + country row with the stored state
+      // (Yes on প্রবাসী pick, No when leaving প্রবাসী).
+      if (cardContainer) {
+        const abroadSel = cardContainer.querySelector('select[data-field="is_abroad"]');
+        if (abroadSel) { abroadSel.value = Number(targetObj.is_abroad) === 1 ? '1' : '0'; toggleWarning(abroadSel); }
+        const countrySel = cardContainer.querySelector('select[data-field="abroad_country"]');
+        if (countrySel) {
+          countrySel.value = normalizeAbroadCountry(targetObj.abroad_country);
+          const countryRow = countrySel.closest('.record-row');
+          if (countryRow) countryRow.style.display = Number(targetObj.is_abroad) === 1 ? '' : 'none';
         }
+      }
+      // A profession-driven abroad change is a touched toggle: Q29 +
+      // abroad counts derive from the members from now on, so
+      // clearing the last abroad member zeroes them instead of
+      // leaving a pulled Yes/counts stale.
+      const abroadChanged = (Number(targetObj.is_abroad) === 1 ? 1 : 0) !== oldAbroad;
+      if (abroadChanged && typeof state !== 'undefined' && state.lastExtracted && state.lastExtracted.head) {
+        state.lastExtracted.head.abroad_derived_from_members = true;
       }
       // Re-derive only a recognized guess (blank/0/old range); while
       // abroad the new guess is the country income, kept exact when
@@ -8795,6 +8818,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : targetObj.livelihood_profession_id);
+      // Record the profession-driven abroad flip too, so a refill
+      // lands abroad No (or Yes) over the pulled state.
+      if (abroadChanged) notifyChange('is_abroad', Number(targetObj.is_abroad) === 1 ? 1 : 0);
     });
     // (v4.9.168) Same-value reselect refill, like the head card:
     // tapping the select fills only a blank/0 income from the
