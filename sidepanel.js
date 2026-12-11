@@ -56,13 +56,13 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.239-live';
-// (v4.9.239) The panel requires injector v115 (benefit invariant).
+const CURRENT_VERSION_TAG = 'v4.9.241-live';
+// (v4.9.241) The panel requires injector v117 (background watcher blank-only).
 // An older injector still loaded in the page (bookmarklet rerun
 // cannot replace its closures) shows a persistent banner and
 // Auto-Fill/Pull stay blocked until the page is reloaded — the
 // old injector's wholesale card fill must never run again.
-const EXPECTED_INJECTOR_VERSION = 'v115';
+const EXPECTED_INJECTOR_VERSION = 'v117';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -1823,6 +1823,65 @@ function benefitExplicit(person, kind) {
 // single gate: normalize, render, paint, apply, select, session,
 // export and the Auto-Fill payload all run it, so no path can
 // display or send a grown card list.
+// (v4.9.240) Programme -> auto card, self-contained for the
+// sanitize gate (benefit check keywords below mirror this).
+// Scholarship/stipend first: a disability stipend is 168, not 162.
+// Widow/disability/old-age/maternity programmes are exactly 162.
+function benefitProgramTextOf(person) {
+  if (!person || typeof person !== 'object') return '';
+  const raw = person.benefit_program || person.benefit_programme
+    || person.programme || person.program || person.current_program
+    || person.halnagad_program || '';
+  if (raw && typeof raw === 'object') {
+    return String(raw.name_bn || raw.name_en || raw.name || raw.title || '').trim();
+  }
+  return String(raw || '').trim();
+}
+function benefitAutoCardIdFromProgram(programText) {
+  const t = String(programText || '');
+  if (!t.trim()) return 0;
+  const table = [
+    [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
+    [/বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
+    [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
+    [/রেশন|ration/i, 164],
+    [/সার|fertilizer/i, 165],
+    [/টিসিবি|\btcb\b/i, 166],
+    [/মুক্তিযোদ্ধা|muktijoddha|freedom fighter/i, 167],
+    [/প্রবাসী|migrant/i, 169],
+    [/পেনশন|pension/i, 170],
+    [/কৃষি|agricultur/i, 171],
+    [/মৎস্য|মৎস্যজীবী|fisher/i, 172],
+  ];
+  for (const [re, id] of table) if (re.test(t)) return id;
+  return 0;
+}
+// Facilities arrive as ids, labels, {id}/{value} objects, a single
+// object, or an id-keyed map depending on source; normalize all.
+function normalizeFacilityIds(raw) {
+  const out = [];
+  const push = (v) => {
+    if (v === null || v === undefined || v === '') return;
+    if (Array.isArray(v)) { v.forEach(push); return; }
+    if (typeof v === 'object') {
+      const inner = v.id ?? v.value ?? v.facility_id ?? v.card_id
+        ?? v.lookup_id ?? v.gov_facility_id ?? v.name_en ?? v.name_bn ?? v.name ?? v.label;
+      if (inner !== undefined && inner !== null && inner !== '') { push(inner); return; }
+      for (const k of Object.keys(v)) {
+        if (/^\d+$/.test(k) && v[k]) push(Number(k));
+      }
+      return;
+    }
+    let n = Number(v);
+    if (Number.isNaN(n) && typeof v === 'string') {
+      n = benefitAutoCardIdFromProgram(v)
+        || (/সমাজসেবা|ভাতা কার্ড|welfare|allowance/i.test(v) ? 162 : 0);
+    }
+    if (!Number.isNaN(n) && n > 0 && !out.includes(n)) out.push(n);
+  };
+  push(raw);
+  return out;
+}
 function strongBenefitCardProof(person) {
   const raw = (person && person.facilities_card_proof
     && typeof person.facilities_card_proof === 'object'
@@ -1835,33 +1894,48 @@ function strongBenefitCardProof(person) {
   return proof;
 }
 function benefitEvidenceOf(person) {
-  if (!person) return { evidence: false, cardId: 0 };
-  const cardId = Number(person.benefit_auto_card_id || person.benefit_card_id || 0);
-  return { evidence: !!(person.benefit_program || cardId), cardId };
+  if (!person) return { evidence: false, cardId: 0, programCardId: 0 };
+  const program = benefitProgramTextOf(person);
+  const programCardId = benefitAutoCardIdFromProgram(program);
+  // Programme-only evidence (card id absent/0) still owns its card.
+  const cardId = programCardId === 162 ? 162
+    : (Number(person.benefit_auto_card_id || person.benefit_card_id || 0) || programCardId);
+  return { evidence: !!(program || cardId), cardId, programCardId };
 }
 function sanitizeBenefitCards(person, opts) {
   if (!person || typeof person !== 'object') return false;
   const o = opts || {};
   const valid = new Set([162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172]);
-  const ids = [...new Set((Array.isArray(person.facilities_ids) ? person.facilities_ids : [])
-    .map(v => Number(v)).filter(v => valid.has(v)))];
+  const ids = normalizeFacilityIds(
+    person.facilities_ids !== undefined ? person.facilities_ids : person.facilities)
+    .filter(v => valid.has(v));
   const prevSources = (person.facilities_card_sources
     && typeof person.facilities_card_sources === 'object'
     && !Array.isArray(person.facilities_card_sources))
     ? person.facilities_card_sources : {};
   const proofIn = strongBenefitCardProof(person);
   const ev = benefitEvidenceOf(person);
-  const autoCardId = o.clearAuto ? 0
-    : Number(o.autoCardId !== undefined ? o.autoCardId : ev.cardId) || 0;
+  let autoCardId = o.clearAuto ? 0
+    : (Number(o.autoCardId || 0) || ev.cardId || 0);
+  // (v4.9.240) Absolute 162: a widow/disability/old-age/maternity
+  // programme with SSNP Yes selects exactly 162 — no extras, no
+  // stale suppression/provenance beside or instead of it. Only a
+  // hand SSNP No stands (below). Scholarship derives 168 first.
+  const absolute162 = !o.clearAuto && ev.programCardId === 162;
+  if (absolute162) autoCardId = 162;
   const evidence = !o.clearAuto && !!(o.benefitEvidence || ev.evidence || autoCardId);
   const handSsnpNo = person.ssnp_explicit === true && Number(person.is_ssnp_covered) === 0;
   let suppressed = !!autoCardId
     && Number(person.benefit_card_hand_deselected || 0) === autoCardId;
   if (suppressed && proofIn[String(autoCardId)]) suppressed = false;
+  if (absolute162 && !handSsnpNo) suppressed = false;
   const kept = [];
   const sources = {};
   const proof = {};
-  if (!handSsnpNo) {
+  if (!handSsnpNo && absolute162) {
+    kept.push(162);
+    sources['162'] = 'auto';
+  } else if (!handSsnpNo) {
     for (const id of ids) {
       const strong = proofIn[String(id)];
       if (evidence && autoCardId && id === autoCardId && !strong) {
@@ -1889,7 +1963,9 @@ function sanitizeBenefitCards(person, opts) {
   const before = JSON.stringify([person.facilities_ids || null, prevSources,
     person.facilities_card_proof || null, person.benefit_auto_card_id || 0,
     person.is_ssnp_covered, person.ssnp_explicit === true,
-    person.benefit_card_hand_deselected || 0]);
+    person.benefit_card_hand_deselected || 0,
+    person.is_dss_training_or_financial_benefit, person.dss_explicit === true,
+    person.benefit_card_id || 0]);
   person.facilities_ids = kept;
   person.facilities_card_sources = sources;
   if (Object.keys(proof).length) person.facilities_card_proof = proof;
@@ -1902,6 +1978,18 @@ function sanitizeBenefitCards(person, opts) {
     person.is_ssnp_covered = 1;
     person.ssnp_explicit = true;
   }
+  // DSS Yes follows card 162 unless a hand-explicit DSS No stands.
+  if (!handSsnpNo && absolute162 && kept.includes(162) && Number(person.is_ssnp_covered) === 1
+      && Number(person.is_dss_training_or_financial_benefit) !== 1
+      && !(person.dss_explicit === true
+        && Number(person.is_dss_training_or_financial_benefit) === 0)) {
+    person.is_dss_training_or_financial_benefit = 1;
+    person.dss_explicit = true;
+  }
+  if (absolute162 && !handSsnpNo) {
+    if (!Number(person.benefit_card_id || 0)) person.benefit_card_id = 162;
+    delete person.benefit_card_hand_deselected;
+  }
   if (o.clearAuto) delete person.benefit_card_hand_deselected;
   else if (suppressed === false && autoCardId
       && Number(person.benefit_card_hand_deselected || 0) === autoCardId
@@ -1911,7 +1999,9 @@ function sanitizeBenefitCards(person, opts) {
   const after = JSON.stringify([person.facilities_ids, person.facilities_card_sources,
     person.facilities_card_proof || null, person.benefit_auto_card_id || 0,
     person.is_ssnp_covered, person.ssnp_explicit === true,
-    person.benefit_card_hand_deselected || 0]);
+    person.benefit_card_hand_deselected || 0,
+    person.is_dss_training_or_financial_benefit, person.dss_explicit === true,
+    person.benefit_card_id || 0]);
   return before !== after;
 }
 function sanitizeBenefitCardsInData(data) {
@@ -1958,6 +2048,13 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
     const v = (src && src[k] !== undefined) ? src[k] : (prev ? prev[k] : undefined);
     if (v !== undefined) person[k] = v;
   }
+  if (!person.benefit_program) {
+    person.benefit_program = benefitProgramTextOf(src) || benefitProgramTextOf(prev) || person.benefit_program;
+  }
+  if (!Number(person.benefit_card_id || 0)) {
+    const derived = benefitAutoCardIdFromProgram(person.benefit_program);
+    if (derived) person.benefit_card_id = derived;
+  }
   // Strong proof merges from the same person's prev record and the
   // incoming record itself; weak tags never upgrade here.
   const proof = { ...strongBenefitCardProof(prev), ...strongBenefitCardProof(src) };
@@ -1971,8 +2068,8 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
     && typeof originRec.facilities_card_sources === 'object'
     && !Array.isArray(originRec.facilities_card_sources))
     ? originRec.facilities_card_sources : null;
-  const ids = [...new Set((Array.isArray(person.facilities_ids) ? person.facilities_ids : [])
-    .map(v => Number(v)).filter(v => !Number.isNaN(v)))];
+  const ids = normalizeFacilityIds(
+    person.facilities_ids !== undefined ? person.facilities_ids : person.facilities);
   person.facilities_ids = ids;
   const sources = {};
   for (const id of ids) {
@@ -1987,7 +2084,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   const storedBenefit = !!(stored && stored.verdict === 'benefit');
   if (storedBenefit && !person.benefit_program) {
     person.benefit_program = stored.program || '';
-    if (!Number(person.benefit_card_id || 0)) person.benefit_card_id = Number(stored.cardId || 0);
+    if (!Number(person.benefit_card_id || 0)) person.benefit_card_id = Number(stored.cardId || 0) || benefitAutoCardIdFromProgram(person.benefit_program);
   }
   // Qualifying Pull (v4.9.239): first contact, no benefit evidence
   // in prev, no stored benefit verdict, no halnagad beneficiary in
@@ -2072,6 +2169,13 @@ function applyGovCardSelection(person, prevIds, nextIds) {
   if (Object.keys(proof).length) person.facilities_card_proof = proof;
   else delete person.facilities_card_proof;
   sanitizeBenefitCards(person);
+  // Absolute-162 programme: a hand deselect/extra is reverted by
+  // the sanitize gate; DSS follows the restored 162 (hand DSS No
+  // still stands inside syncDssFromGovCards).
+  if ((person.facilities_ids || []).includes(162)
+      && benefitAutoCardIdFromProgram(benefitProgramTextOf(person)) === 162) {
+    syncDssFromGovCards(person);
+  }
   // Only a newly added 162 auto-sets DSS: a hand-set DSS No stands
   // while 162 stays selected and other cards are added/removed;
   // re-selecting 162 after deselecting it sets Yes again.
@@ -4354,6 +4458,9 @@ function renderHalnagadNote() {
 }
 function applyHalnagadBenefit(hg) {
   if (!hg || !hg.program) { state.halnagad = null; renderHalnagadNote(); return; }
+  if (!Number(hg.cardId || 0)) {
+    hg = { ...hg, cardId: benefitAutoCardIdFromProgram(hg.program) };
+  }
   state.halnagad = hg;
   renderHalnagadNote();
   const d = state.lastExtracted;
@@ -4362,6 +4469,8 @@ function applyHalnagadBenefit(hg) {
     if (handSsnpNo) {
       // Hand SSNP No wins; suppress the halnagad card so flipping
       // SSNP back to Yes (or the injector seed) cannot resurrect it.
+      d.head.benefit_program = hg.program || '';
+      d.head.benefit_card_id = hg.cardId || 0;
       if (hg.cardId) d.head.benefit_card_hand_deselected = hg.cardId;
       sanitizeBenefitCards(d.head, { autoCardId: Number(hg.cardId || 0), benefitEvidence: true });
     } else {
@@ -5394,7 +5503,7 @@ const benefitBridgePending = new Map();
 let benefitBridgeSeq = 0;
 const BENEFIT_CARD_KEYWORDS = [
   [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
-  [/বয়স্ক|বিধবা|প্রতিবন্ধী|গর্ভবতী|মাতৃত্ব|old age|widow|disabilit|maternity/i, 162],
+  [/বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
   [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
   [/রেশন|ration/i, 164],
   [/সার|fertilizer/i, 165],
@@ -5420,7 +5529,7 @@ function classifyBenefitResult(input) {
   const programEn = cp && typeof cp === 'object' ? String(cp.name_en || '') : (typeof cp === 'string' ? cp : '');
   const program = (programBn || programEn).trim();
   const mainId = Number(payload.main_program_id || (cp && typeof cp === 'object' ? cp.id : 0) || 0);
-  const isDisability = mainId === 3 || /প্রতিবন্ধী|disabilit/i.test(programBn + ' ' + programEn);
+  const isDisability = mainId === 3 || /প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|disabilit|disabled/i.test(programBn + ' ' + programEn);
   const cardId = benefitCardId(programBn + ' ' + programEn) || (isDisability ? 162 : 0);
   if (payload.beneficiary_id || payload.migrate_source === 'beneficiary') {
     return { verdict: 'benefit', program, programEn, cardId, isDisability, mainProgramId: mainId };
@@ -5440,21 +5549,23 @@ function classifyBenefitResult(input) {
 function applyBenefitToRecord(rec, result) {
   if (!rec || !result || result.verdict !== 'benefit') return false;
   rec.benefit_program = result.program || '';
-  rec.benefit_card_id = result.cardId || 0;
+  rec.benefit_card_id = Number(result.cardId || 0)
+    || benefitAutoCardIdFromProgram(rec.benefit_program)
+    || (result.isDisability ? 162 : 0);
   rec.benefit_is_disability = !!result.isDisability;
   const handSsnpNo = rec.ssnp_explicit === true && Number(rec.is_ssnp_covered) === 0;
   if (!handSsnpNo) {
     rec.is_ssnp_covered = 1;
     rec.ssnp_explicit = true;
-  } else if (result.cardId) {
+  } else if (rec.benefit_card_id) {
     // Hand SSNP No: no card is added, and the programme card stays
     // suppressed so a stored verdict cannot resurrect it later.
-    rec.benefit_card_hand_deselected = Number(result.cardId);
+    rec.benefit_card_hand_deselected = Number(rec.benefit_card_id);
   }
   // Single auto slot (v4.9.239): exactly the programme card, plus
   // strong-proof hand/pulled cards only. Weak legacy extras beside
   // it are dropped here and on every other path (sanitize gate).
-  sanitizeBenefitCards(rec, { autoCardId: Number(result.cardId || 0), benefitEvidence: true });
+  sanitizeBenefitCards(rec, { autoCardId: Number(rec.benefit_card_id || 0), benefitEvidence: true });
   if (!handSsnpNo && typeof syncDssFromGovCards === 'function') syncDssFromGovCards(rec);
   if (result.isDisability) {
     if (!(rec.disabled_explicit === true && Number(rec.is_disabled) === 0)) rec.is_disabled = 1;
@@ -8830,7 +8941,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const facRow = facSel ? facSel.closest('.record-row') : null;
         if (v === '0') {
           const clearedAuto = Number(targetObj.benefit_auto_card_id || 0)
-            || Number(targetObj.benefit_card_id || 0);
+            || Number(targetObj.benefit_card_id || 0)
+            || benefitAutoCardIdFromProgram(benefitProgramTextOf(targetObj));
           if (clearedAuto) targetObj.benefit_card_hand_deselected = clearedAuto;
           targetObj.facilities_ids = [];
           targetObj.facilities_card_sources = {};
@@ -8840,6 +8952,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           if (facRow) facRow.style.display = 'none';
         } else if (v === '1') {
           if (facRow) facRow.style.display = '';
+          // (v4.9.240) SSNP Yes on a 162 programme selects exactly
+          // 162 at once (stale suppression cleared by the gate).
+          sanitizeBenefitCards(targetObj);
+          if (facSel) {
+            const idsNow = (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number);
+            Array.from(facSel.options).forEach(o => { o.selected = idsNow.includes(Number(o.value)); });
+          }
           // SSNP turned Yes with 162 already picked -> DSS Yes
           // (v4.9.159), same rule as selecting the card.
           if (syncDssFromGovCards(targetObj)) {
@@ -13150,7 +13269,17 @@ function prevMemberBenefitById(prev, nidOrBrn) {
 function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = null) {
   const s = (v) => (v == null ? '' : String(v).trim());
   const legacyId = (v, opts) => (typeof optionIdFromLabel === 'function' ? optionIdFromLabel(v, opts) : Number(v));
-  const legacyIds = (arr, opts) => (Array.isArray(arr) ? arr.map((v) => legacyId(v, opts)).filter((v) => !Number.isNaN(v)) : []);
+  const legacyIds = (arr, opts) => {
+    const raw = Array.isArray(arr) ? arr : normalizeFacilityIds(arr);
+    return raw.map((v) => {
+      if (v && typeof v === 'object') {
+        const inner = v.id ?? v.value ?? v.facility_id ?? v.card_id ?? v.lookup_id
+          ?? v.name_en ?? v.name_bn ?? v.name ?? v.label;
+        return legacyId(inner, opts);
+      }
+      return legacyId(v, opts);
+    }).filter((v) => !Number.isNaN(v) && Number(v) > 0);
+  };
   const literacyOpts = typeof LITERACY_LABELS !== 'undefined' ? Object.entries(LITERACY_LABELS).map(([id, label]) => ({ id: Number(id), label })) : null;
   // Student flag (v4.9.78): a Pull / Import / session restore carries
   // the form's own flag values, so any hand-set marks from the
@@ -13313,11 +13442,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // (v4.9.239) An empty facilities_ids array is authoritative —
   // prev cards only fill an ABSENT key, never resurrect extras
   // over a website/panel empty list.
-  if (preserveOrder && Array.isArray(h.facilities_ids)) {
-    head.facilities_ids = legacyIds(h.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+  if (preserveOrder && (h.facilities_ids !== undefined || h.facilities !== undefined)) {
+    head.facilities_ids = legacyIds(h.facilities_ids !== undefined ? h.facilities_ids : h.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
     headCardOrigin = 'src';
-  } else if (headPrev && Array.isArray(headPrev.facilities_ids)) {
-    head.facilities_ids = legacyIds(headPrev.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+  } else if (headPrev && (headPrev.facilities_ids !== undefined || headPrev.facilities !== undefined)) {
+    head.facilities_ids = legacyIds(headPrev.facilities_ids !== undefined ? headPrev.facilities_ids : headPrev.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
     headCardOrigin = 'prev';
   } else {
     head.facilities_ids = [];
@@ -13766,11 +13895,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       entry.is_ssnp_covered = 0;
     }
     let memberCardOrigin = null;
-    if (preserveOrder && Array.isArray(m?.facilities_ids)) {
-      entry.facilities_ids = legacyIds(m.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+    if (preserveOrder && (m?.facilities_ids !== undefined || m?.facilities !== undefined)) {
+      entry.facilities_ids = legacyIds(m.facilities_ids !== undefined ? m.facilities_ids : m.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
       memberCardOrigin = 'src';
-    } else if (prevM && Array.isArray(prevM.facilities_ids)) {
-      entry.facilities_ids = legacyIds(prevM.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+    } else if (prevM && (prevM.facilities_ids !== undefined || prevM.facilities !== undefined)) {
+      entry.facilities_ids = legacyIds(prevM.facilities_ids !== undefined ? prevM.facilities_ids : prevM.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
       memberCardOrigin = 'prev';
     } else {
       entry.facilities_ids = [];
@@ -13919,6 +14048,29 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && headSamePerson ? prev.nameCorrectionPicker : null);
     if (pickerSource) {
       try { result.nameCorrectionPicker = JSON.parse(JSON.stringify(pickerSource)); } catch (_) {}
+    }
+  }
+  // (v4.9.240) Pull halnagad beneficiary programme/card merges
+  // into the head benefit fields here too (not only the later
+  // applyHalnagadBenefit paint), so restore/import/pull payloads
+  // carrying halnagad alone still yield exactly [162] for a
+  // widow/disability/old-age/maternity programme. Hand SSNP No wins.
+  const hgRaw = raw && raw.halnagad;
+  if (hgRaw && hgRaw.isBeneficiary && hgRaw.program && result.head) {
+    const hgCard = Number(hgRaw.cardId || 0)
+      || benefitAutoCardIdFromProgram(hgRaw.program);
+    const handNo = result.head.ssnp_explicit === true
+      && Number(result.head.is_ssnp_covered) === 0;
+    result.head.benefit_program = hgRaw.program;
+    result.head.benefit_card_id = hgCard;
+    if (handNo) {
+      if (hgCard) result.head.benefit_card_hand_deselected = hgCard;
+      sanitizeBenefitCards(result.head, { autoCardId: hgCard, benefitEvidence: true });
+    } else {
+      result.head.is_ssnp_covered = 1;
+      result.head.ssnp_explicit = true;
+      sanitizeBenefitCards(result.head, { autoCardId: hgCard, benefitEvidence: true });
+      syncDssFromGovCards(result.head);
     }
   }
   sanitizeBenefitCardsInData(result);

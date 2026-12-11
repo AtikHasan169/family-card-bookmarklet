@@ -62,7 +62,14 @@
   // non-halnagad, member_options): one auto card + strong-proof
   // (hand-v239/pulled-v239) cards only, exact-set row correction
   // including empty, dump never seeds benefit/panel-owned fields.
-  const FC_INJECT_VERSION = 'v115';
+  // v116: photo media-VM discrimination (draft vs online token/
+  // draft_id, stored-path precedence, draft-missing exact, landing
+  // verification) + programme-only SSNP 162 absolute exact-set.
+  // v117: NO background watcher in the normal form (branch/dynamic/
+  // option/photo all removed); one-click Auto-Fill completes within
+  // the click + photo recheck. Halnagad watcher remains, blank-only:
+  // a non-blank manual website edit stands until explicit Auto-Fill.
+  const FC_INJECT_VERSION = 'v117';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -949,7 +956,7 @@
     const str = String(v || '').trim();
     if (!str) return true;
     if (str.startsWith('data:')) return false;
-    return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found|assets\/images\/(profile|sign)\.png|(^|\/)(profile|sign)\.png($|[?#]))/i.test(str);
+    return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found|assets\/images\/[^/?#]+\.png($|[?#])|(^|\/)(profile|sign|house_profile)\.png($|[?#]))/i.test(str);
   }
   // (v98) Photo fingerprint, memoized per payload image object:
   // watcher re-runs pass the same image objects, and
@@ -968,6 +975,160 @@
       photoFingerprintCache.set(im, { dataUrl: str, fp });
     }
     return fp;
+  }
+
+// (v116) Media VM discrimination. New bundle: online component
+  // uploadMediaField(field,file,mediaToken) + stored*Path; draft
+  // component uploadMediaField(field,file) with draft_id added
+  // internally from draftApplicationId + draftStored*Path. The old
+  // first-VM pick could upload through the wrong component, and a
+  // stale online stored path masked a draft-missing applicant.
+  function isStoredDraftMediaPath(v) {
+    const str = String(v || '').trim().replace(/[?#].*$/, '');
+    if (!str || str.startsWith('data:')) return false;
+    const norm = str.replace(/\\/g, '/');
+    return /(^|\/)(online-application|family-card)\/draft-media\//i.test(norm);
+  }
+  function mediaDraftIdValue(vm) {
+    if (!vm) return '';
+    const v = vm.draftApplicationId ?? vm.editingDraftId
+      ?? vm.draftApplicationDbId ?? '';
+    return (v === null || v === undefined) ? '' : String(v).trim();
+  }
+  function mediaVmMarkers(vm) {
+    const m = { draft: false, draftStrong: false, online: false, halnagad: false };
+    if (!vm || (typeof vm !== 'object' && typeof vm !== 'function')) return m;
+    try {
+      const draftKeys = ['draftStoredImagePath', 'draftStoredSignaturePath',
+        'draftStoredHouseImagePath', 'draftStoredNomineeImagePath',
+        'draftStoredNomineeSignaturePath', 'draftApplicantImageMissing',
+        'draftHouseImageMissing', 'draftApplicant'];
+      if (draftKeys.some((k) => k in vm)) m.draft = true;
+      if (mediaDraftIdValue(vm)
+          || 'draftApplicationId' in vm || 'editingDraftId' in vm
+          || 'draftApplicationDbId' in vm
+          || (vm.draftApplicant && typeof vm.draftApplicant === 'object')
+          || typeof vm.applyDraftMediaFromStorage === 'function') {
+        m.draft = true; m.draftStrong = true;
+      }
+      if (typeof vm.getMediaStoredPathKey === 'function') {
+        for (const f of ['image', 'signature', 'house_image']) {
+          try {
+            const k = vm.getMediaStoredPathKey(f);
+            if (typeof k === 'string' && k.startsWith('draftStored')) m.draft = true;
+            if (typeof k === 'string' && /^stored[A-Z]/.test(k)) m.online = true;
+          } catch (_) {}
+        }
+      }
+      const onlineKeys = ['storedImagePath', 'storedSignaturePath',
+        'storedHouseImagePath', 'storedNomineeImagePath',
+        'storedNomineeSignaturePath', 'mediaToken'];
+      if (onlineKeys.some((k) => k in vm)
+          || typeof vm.getStoredMediaPath === 'function'
+          || typeof vm.setStoredMediaPath === 'function') m.online = true;
+      m.halnagad = typeof vm.uploadMediaField !== 'function'
+        && 'imageDataUrl' in vm && 'signatureDataUrl' in vm
+        && 'houseDataUrl' in vm
+        && ((typeof isHalnagadUpdatePath === 'function' && isHalnagadUpdatePath())
+          || (vm.beneficiary && typeof vm.beneficiary === 'object')
+          || (vm.form && Array.isArray(vm.familyMembers)
+            && Array.isArray(vm.cashUsageRows) && 'activeTab' in vm)
+          || Array.isArray(vm.visibleTabDefs)
+          || typeof vm.goNextTab === 'function'
+          || typeof vm.saveCurrentTab === 'function'
+          || 'halnagadCurrentProgram' in vm
+          || 'halnagadMigrateSource' in vm);
+    } catch (_) {}
+    return m;
+  }
+  function mediaVmKind(vm) {
+    const m = mediaVmMarkers(vm);
+    if (m.halnagad) return 'halnagad';
+    if (m.draft) return 'draft';
+    if (m.online) return 'online';
+    return 'unknown';
+  }
+  function mediaVmConnectedRank(vm) {
+    try {
+      if (vm && vm.$el && vm.$el.isConnected === true) return 0;
+      if (vm && vm.$el && vm.$el.isConnected === false) return 2;
+    } catch (_) {}
+    return 1;
+  }
+  function hasMediaStateVm(v) {
+    return !!v && (
+      v.imageDataUrl !== undefined || v.signatureDataUrl !== undefined
+      || v.houseDataUrl !== undefined || v.nomineeImageDataUrl !== undefined
+      || v.nomineeSignatureDataUrl !== undefined
+      || (typeof v.imageUrl === 'string' && !!v.imageUrl)
+      || (typeof v.signUrl === 'string' && !!v.signUrl)
+      || (typeof v.houseImageUrl === 'string' && !!v.houseImageUrl)
+      || (typeof v.nomineeImageUrl === 'string' && !!v.nomineeImageUrl)
+      || (typeof v.nomineeSignUrl === 'string' && !!v.nomineeSignUrl)
+      || v.storedImagePath !== undefined || v.draftStoredImagePath !== undefined
+      || v.storedSignaturePath !== undefined || v.draftStoredSignaturePath !== undefined
+      || v.storedHouseImagePath !== undefined || v.draftStoredHouseImagePath !== undefined
+      || typeof v.uploadMediaField === 'function'
+    );
+  }
+  // Shared pull+upload selection: connected first; on a
+  // draft-marked form (any strong draft candidate) the draft VM
+  // wins over an online VM wherever it sits; otherwise head, then
+  // draft-key VM, then online. Halnagad only with no upload VM.
+  function selectMediaVm(vmHead, allVms, requireUpload) {
+    try {
+      const seen = new Set();
+      const cands = [];
+      for (const v of [vmHead, ...(allVms || [])]) {
+        if (!v || seen.has(v)) continue;
+        seen.add(v);
+        if (requireUpload
+            ? (typeof v.uploadMediaField === 'function' || mediaVmMarkers(v).halnagad)
+            : hasMediaStateVm(v)) cands.push(v);
+      }
+      if (!cands.length) return null;
+      const uploadCands = cands.filter((v) => typeof v.uploadMediaField === 'function');
+      const pool = uploadCands.length ? uploadCands : cands;
+      const draftMarkedForm = pool.some((v) => mediaVmMarkers(v).draftStrong);
+      const rank = (v) => {
+        const m = mediaVmMarkers(v);
+        let kindRank;
+        if (draftMarkedForm) kindRank = m.draft ? 0 : (m.online ? 2 : 1);
+        else if (v === vmHead && (m.draft || m.online)) kindRank = 0;
+        else kindRank = m.draft ? 1 : (m.online ? 2 : 3);
+        return [mediaVmConnectedRank(v), kindRank, v === vmHead ? 0 : 1];
+      };
+      pool.sort((a, b) => {
+        const ra = rank(a); const rb = rank(b);
+        for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+        return 0;
+      });
+      return pool[0];
+    } catch (_) { return null; }
+  }
+  // Draft-missing exact (new bundle): only a qualifying
+  // draft-media path counts; a real-looking non-draft preview or
+  // stale online stored path does not clear it.
+  function draftMediaMissing(vm, field) {
+    try {
+      if (!vm || !mediaVmMarkers(vm).draft) return false;
+      const d = (vm.data && typeof vm.data === 'object') ? vm.data : {};
+      const da = (vm.draftApplicant && typeof vm.draftApplicant === 'object')
+        ? vm.draftApplicant : {};
+      if (field === 'image') {
+        if (vm.draftApplicantImageMissing === true) return true;
+        return !vm.draftStoredImagePath
+          && !isStoredDraftMediaPath(da.image)
+          && !isStoredDraftMediaPath(d.image);
+      }
+      if (field === 'house_image') {
+        if (vm.draftHouseImageMissing === true) return true;
+        return !vm.draftStoredHouseImagePath
+          && !isStoredDraftMediaPath(da.house_image || da.houseImage || da.house)
+          && !isStoredDraftMediaPath(d.house_image);
+      }
+    } catch (_) {}
+    return false;
   }
 
   function determineIsNID(docType, cleanId, dob) {
@@ -1720,7 +1881,7 @@
       return String(it ?? '').trim() !== '';
     });
   }
-  function syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl) {
+  function syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl, syncOpts) {
     const c = (cachedControl && cachedControl.vInst
       && (!cachedControl.wrap || cachedControl.wrap.isConnected !== false))
       ? cachedControl : findBranchControl();
@@ -1732,6 +1893,13 @@
     const shownRaw = c.vInst.internalValue ?? c.vInst.lazyValue;
     const shown = (shownRaw && typeof shownRaw === 'object') ? idOf(shownRaw) : shownRaw;
     const currentItem = validItems.find(it => String(idOf(it)) === String(current ?? ''));
+    // (v117) Background: any non-blank branch is a manual website
+    // choice, even if the current list no longer contains it.
+    if (syncOpts && syncOpts.background && !isEmptyModelVal(current)
+        && String(current).trim() !== '0') {
+      if (currentItem) selectVuetifyItem(c.vInst, it => it === currentItem, { modelValue: current });
+      return false;
+    }
     if (currentItem) {
       selectVuetifyItem(c.vInst, it => it === currentItem, { modelValue: current });
       return false;
@@ -1892,7 +2060,7 @@
           const { vmHead } = getVueNodes();
           const headTarget = getHeadTargetObj(vmHead);
           if (!headTarget) return;
-          syncSingleBranch(vmHead, headTarget, desiredBranchId);
+          syncSingleBranch(vmHead, headTarget, desiredBranchId, null, { background: true });
         } catch (_) {}
       }, 500));
       return;
@@ -1994,7 +2162,7 @@
             return;
           }
           probeDelayMs = 5000;
-          syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl);
+          syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl, { background: true });
           const after = headTarget.branch_name;
           const afterRaw = cachedControl.vInst.internalValue ?? cachedControl.vInst.lazyValue;
           const afterShown = (afterRaw && typeof afterRaw === 'object')
@@ -3029,7 +3197,8 @@
   // extraction or pulled value. Head: the head form AND the head
   // member row (one person, two places). Member: the member row. A
   // blank correction never reaches here (the panel never sends one).
-  function applyNameCorrections(headName, memberNameByIdx, vmHead, vmMembers, headTarget, targetMemberList) {
+  function applyNameCorrections(headName, memberNameByIdx, vmHead, vmMembers, headTarget, targetMemberList, syncOpts) {
+    const background = !!(syncOpts && syncOpts.background);
     let changed = false;
     if (headName && headName.size && headTarget) {
       for (const [k, v] of headName) {
@@ -3041,16 +3210,19 @@
           const mob = toEnDigits(String(v)).replace(/\D+/g, '');
           if (!mob) continue;
           const oldMob = toEnDigits(String(headTarget.mobile || '')).replace(/\D+/g, '');
-          changed = setReactive(vmHead, headTarget, 'mobile', mob) || changed;
+          if (!background || !oldMob) changed = setReactive(vmHead, headTarget, 'mobile', mob) || changed;
           const acct = toEnDigits(String(headTarget.account_number || '')).replace(/\D+/g, '');
-          if ('account_number' in headTarget && (!acct || acct === oldMob)) {
+          if ('account_number' in headTarget && (!acct || (!background && acct === oldMob))) {
             changed = setReactive(vmHead, headTarget, 'account_number', mob) || changed;
           }
-        } else changed = setReactive(vmHead, headTarget, k, v) || changed;
+        } else if (!background || isEmptyModelVal(headTarget[k]) || isDigitsOnlyName(headTarget[k])) {
+          changed = setReactive(vmHead, headTarget, k, v) || changed;
+        }
       }
       const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
       const headRow = (headRowIdx >= 0 && vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers[headRowIdx] : null;
       if (headRow) for (const [k, v] of headName) {
+        if (background && !isEmptyModelVal(headRow[k]) && !isDigitsOnlyName(headRow[k])) continue;
         changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v) || changed;
       }
     }
@@ -3058,7 +3230,10 @@
       for (const [idx, nm] of memberNameByIdx) {
         const row = vmMembers.familyMembers[idx];
         if (!row) continue;
-        for (const [k, v] of nm) changed = setReactive(vmMembers, row, k, v) || changed;
+        for (const [k, v] of nm) {
+          if (background && !isEmptyModelVal(row[k]) && !isDigitsOnlyName(row[k])) continue;
+          changed = setReactive(vmMembers, row, k, v) || changed;
+        }
       }
     }
     return changed;
@@ -3078,7 +3253,7 @@
   // উপবৃত্তি" is a stipend (168), not a disability allowance (162).
   const HALNAGAD_CARD_KEYWORDS = [
     [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
-    [/বয়স্ক|বিধবা|প্রতিবন্ধী|গর্ভবতী|মাতৃত্ব|old age|widow|disabilit|maternity/i, 162],
+    [/বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
     [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
     [/রেশন|ration/i, 164],
     [/সার|fertilizer/i, 165],
@@ -3126,7 +3301,7 @@
     if (kind === 'ssnp') {
       return person.ssnp_explicit === true
         || Number(person.is_ssnp_covered) === 1
-        || (Array.isArray(person.facilities_ids) && person.facilities_ids.length > 0);
+        || normalizeFacilityIds(person.facilities_ids !== undefined ? person.facilities_ids : person.facilities).length > 0;
     }
     return person.dss_explicit === true
       || Number(person.is_dss_training_or_financial_benefit) === 1;
@@ -3139,6 +3314,41 @@
   // non-halnagad panel, and member_options alike. Without benefit
   // evidence the record's own deduped cards stand (stale
   // auto-source cards dropped).
+// (v116) Programme text / facilities normalization, mirror of
+  // panel v4.9.240. Programme-only evidence owns its card;
+  // scholarship/stipend derives 168 before disability 162.
+  function benefitProgramTextOf(person) {
+    if (!person || typeof person !== 'object') return '';
+    const raw = person.benefit_program || person.benefit_programme
+      || person.programme || person.program || person.current_program
+      || person.halnagad_program || '';
+    if (raw && typeof raw === 'object') {
+      return String(raw.name_bn || raw.name_en || raw.name || raw.title || '').trim();
+    }
+    return String(raw || '').trim();
+  }
+  function normalizeFacilityIds(raw) {
+    const out = [];
+    const push = (v) => {
+      if (v === null || v === undefined || v === '') return;
+      if (Array.isArray(v)) { v.forEach(push); return; }
+      if (typeof v === 'object') {
+        const inner = v.id ?? v.value ?? v.facility_id ?? v.card_id
+          ?? v.lookup_id ?? v.gov_facility_id ?? v.name_en ?? v.name_bn ?? v.name ?? v.label;
+        if (inner !== undefined && inner !== null && inner !== '') { push(inner); return; }
+        for (const k of Object.keys(v)) if (/^\d+$/.test(k) && v[k]) push(Number(k));
+        return;
+      }
+      let n = Number(v);
+      if (Number.isNaN(n) && typeof v === 'string'
+          && typeof keywordToId === 'function' && typeof FACILITY_KEYWORDS !== 'undefined') {
+        n = keywordToId(v, FACILITY_KEYWORDS) || halnagadCardId(v) || NaN;
+      }
+      if (!Number.isNaN(n) && n > 0 && !out.includes(n)) out.push(n);
+    };
+    push(raw);
+    return out;
+  }
   function strongBenefitCardProof(person) {
     const raw = (person && person.facilities_card_proof
       && typeof person.facilities_card_proof === 'object'
@@ -3154,33 +3364,37 @@
     if (!person || typeof person !== 'object') return [];
     const o = opts || {};
     const valid = new Set([162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172]);
-    const toId = (v) => {
-      if (typeof v === 'string' && !/^\d+$/.test(v.trim())
-          && typeof keywordToId === 'function' && typeof FACILITY_KEYWORDS !== 'undefined') {
-        return keywordToId(v, FACILITY_KEYWORDS);
-      }
-      return Number(v);
-    };
-    const ids = [...new Set((Array.isArray(person.facilities_ids) ? person.facilities_ids : [])
-      .map(toId).filter(v => valid.has(v)))];
+    const ids = normalizeFacilityIds(
+      person.facilities_ids !== undefined ? person.facilities_ids : person.facilities)
+      .filter(v => valid.has(v));
     const prevSources = (person.facilities_card_sources
       && typeof person.facilities_card_sources === 'object'
       && !Array.isArray(person.facilities_card_sources))
       ? person.facilities_card_sources : {};
     const proofIn = strongBenefitCardProof(person);
-    const evCard = Number(person.benefit_auto_card_id || person.benefit_card_id || 0);
-    const autoCardId = o.clearAuto ? 0
-      : Number(o.autoCardId !== undefined ? o.autoCardId : evCard) || 0;
+    const programText = benefitProgramTextOf(person);
+    const programCardId = halnagadCardId(programText);
+    const evCard = programCardId === 162 ? 162
+      : (Number(person.benefit_auto_card_id || person.benefit_card_id || 0) || programCardId);
+    let autoCardId = o.clearAuto ? 0 : (Number(o.autoCardId || 0) || evCard || 0);
+    // (v116) Absolute 162 programme: exactly [162], extras and
+    // stale suppression/provenance never stand. Hand SSNP No wins.
+    const absolute162 = !o.clearAuto && programCardId === 162;
+    if (absolute162) autoCardId = 162;
     const evidence = !o.clearAuto
-      && !!(o.benefitEvidence || person.benefit_program || evCard || autoCardId);
+      && !!(o.benefitEvidence || programText || evCard || autoCardId);
     const handSsnpNo = person.ssnp_explicit === true && Number(person.is_ssnp_covered) === 0;
     let suppressed = !!autoCardId
       && Number(person.benefit_card_hand_deselected || 0) === autoCardId;
     if (suppressed && proofIn[String(autoCardId)]) suppressed = false;
+    if (absolute162 && !handSsnpNo) suppressed = false;
     const kept = [];
     const sources = {};
     const proof = {};
-    if (!handSsnpNo) {
+    if (!handSsnpNo && absolute162) {
+      kept.push(162);
+      sources['162'] = 'auto';
+    } else if (!handSsnpNo) {
       for (const id of ids) {
         const strong = proofIn[String(id)];
         if (evidence && autoCardId && id === autoCardId && !strong) {
@@ -3207,6 +3421,21 @@
     else delete person.facilities_card_proof;
     person.benefit_auto_card_id = (evidence && autoCardId && kept.includes(autoCardId)
       && sources[String(autoCardId)] === 'auto') ? autoCardId : 0;
+    if (!handSsnpNo && kept.includes(162)) {
+      person.is_ssnp_covered = 1;
+      person.ssnp_explicit = true;
+      if (absolute162) {
+        if (!Number(person.benefit_card_id || 0)) person.benefit_card_id = 162;
+        delete person.benefit_card_hand_deselected;
+      }
+      // DSS Yes follows absolute 162 unless hand-explicit DSS No.
+      if (absolute162 && Number(person.is_dss_training_or_financial_benefit) !== 1
+          && !(person.dss_explicit === true
+            && Number(person.is_dss_training_or_financial_benefit) === 0)) {
+        person.is_dss_training_or_financial_benefit = 1;
+        person.dss_explicit = true;
+      }
+    }
     return kept;
   }
   function resolveMemberBenefits(vmMembers, targetMemberList, defs) {
@@ -3225,11 +3454,11 @@
       // array (even empty), sources/proof, benefit evidence or a
       // hand-deselect suppression. Provided lists are exact-set:
       // the row is corrected to precisely this list, empty too.
-      const panelOwnsCards = !!m && (Array.isArray(m.facilities_ids)
+      const panelOwnsCards = !!m && (m.facilities_ids !== undefined || m.facilities !== undefined
         || (m.facilities_card_sources && typeof m.facilities_card_sources === 'object')
         || (m.facilities_card_proof && typeof m.facilities_card_proof === 'object')
         || !!Number(m.benefit_card_hand_deselected || 0)
-        || !!m.benefit_program || !!Number(m.benefit_card_id || m.benefit_auto_card_id || 0));
+        || !!benefitProgramTextOf(m) || !!Number(m.benefit_card_id || m.benefit_auto_card_id || 0));
       const handSsnpNo = !!(m && m.ssnp_explicit === true
         && Number(m.is_ssnp_covered) === 0);
       let halnagadResolved = false;
@@ -3238,7 +3467,10 @@
         // card, merged with strong-proof panel cards only.
         halnagadResolved = true;
         b.ssnp = 1; b.ssnpProvided = true;
-        b.facilities = sanitizeBenefitCards(m || {}, {
+        const hgRec = m || {};
+        if (!benefitProgramTextOf(hgRec)) hgRec.benefit_program = halnagadProgram;
+        if (!Number(hgRec.benefit_card_id || 0) && halnagadCard) hgRec.benefit_card_id = halnagadCard;
+        b.facilities = sanitizeBenefitCards(hgRec, {
           autoCardId: halnagadCard, benefitEvidence: true,
         });
         b.facilitiesProvided = true;
@@ -3252,7 +3484,7 @@
           b.ssnp = 0; b.ssnpProvided = true;
           b.facilities = sanitizeBenefitCards(m, {
             autoCardId: halnagadCard || Number(m.benefit_card_id || m.benefit_auto_card_id || 0),
-            benefitEvidence: halnagadResolved || !!m.benefit_program
+            benefitEvidence: halnagadResolved || !!benefitProgramTextOf(m)
               || !!Number(m.benefit_card_id || m.benefit_auto_card_id || 0),
           });
           b.facilitiesProvided = true;
@@ -3261,7 +3493,7 @@
           // benefit-evidence record keeps one auto + strong proof.
           b.facilities = sanitizeBenefitCards(m);
           b.facilitiesProvided = true;
-          if (b.facilities.length || m.benefit_program
+          if (b.facilities.length || benefitProgramTextOf(m)
               || Number(m.benefit_card_id || m.benefit_auto_card_id || 0)) {
             if (!b.ssnpProvided || b.ssnp === 0) { b.ssnp = 1; b.ssnpProvided = true; }
           }
@@ -3272,7 +3504,8 @@
       }
       if (!b.ssnpProvided && over.is_ssnp_covered !== undefined && over.is_ssnp_covered !== null
           && benefitExplicit(over, 'ssnp')) { b.ssnp = Number(over.is_ssnp_covered); b.ssnpProvided = true; }
-      if (!b.facilitiesProvided && Array.isArray(over.facilities_ids)
+      if (!b.facilitiesProvided && (over.facilities_ids !== undefined || over.facilities !== undefined
+            || benefitProgramTextOf(over) || Number(over.benefit_card_id || over.benefit_auto_card_id || 0))
           && !(over.ssnp_explicit === true && Number(over.is_ssnp_covered) === 0)) {
         // member_options is pruned by the same invariant; an
         // explicit empty override list is exact-set too.
@@ -3301,7 +3534,14 @@
   // Returns an array of human-readable "not filled" notes for the result message.
   async function syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, onlyEmpty, force, preCollectedControls, syncOpts) {
     const unfilled = [];
-    const forceSets = force || { headKeys: new Set(), rowKeys: new Set() };
+    // (v117) Background watcher mode: corrections/provided values
+    // never overwrite a non-blank manual website edit. Explicit
+    // Auto-Fill does not set this flag and keeps force behaviour.
+    const background = !!(syncOpts && syncOpts.background);
+    if (background) onlyEmpty = true;
+    const forceSets = background
+      ? { headKeys: new Set(), rowKeys: new Set(), memberByIdx: new Map() }
+      : (force || { headKeys: new Set(), rowKeys: new Set() });
     // The head row is the member whose relation is Head/Self (row 0
     // when the head is in the list). Row corrections apply only to it.
     const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
@@ -3380,7 +3620,7 @@
           const memberForcedKeys = (forceSets.memberByIdx && forceSets.memberByIdx.get(idx)) || null;
           const isForcedRowField = (forceSets.rowKeys.has(field.key) && idx === headRowIdx)
             || (memberForcedKeys !== null && memberForcedKeys.has(field.key));
-          if (!isForcedRowField && !isEmptyModelVal(row[field.key]) && !(field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
+          if (!isForcedRowField && !isEmptyModelVal(row[field.key]) && !(!background && field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
           let overrideVal = memberOverrides[field.key] ?? m[field.key] ?? m[field.key.replace(/_id$/, '')];
           if (field.key === 'livelihood_profession_id' && !validLivelihoodId(overrideVal)) {
             // Invalid/cross-list/blank (v80): rescue, else derive —
@@ -3424,7 +3664,7 @@
         const memberForcedKeys = (forceSets.memberByIdx && forceSets.memberByIdx.get(idx)) || null;
         const isForcedRowField = (forceSets.rowKeys.has(field.key) && idx === headRowIdx)
           || (memberForcedKeys !== null && memberForcedKeys.has(field.key));
-        if (onlyEmpty && !isForcedRowField && !isEmptyModelVal(row[field.key]) && !(field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
+        if (onlyEmpty && !isForcedRowField && !isEmptyModelVal(row[field.key]) && !(!background && field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
         const age = calculateAgeYears(m.dob);
         const genderId = resolveGenderId(m);
         const pats = memberOptionPatterns(m, age, genderId, hasSpouseInHousehold, spousePresence);
@@ -3527,20 +3767,20 @@
         // stays empty-only so it never clobbers a hand-set Yes.
         const ben = benefits.byIdx[idx] || null;
         let val, forceIt = false;
-        if (field.key === 'is_ssnp_covered' && ben && ben.ssnpProvided) { val = ben.ssnp; forceIt = true; }
-        else if (field.key === 'is_dss_training_or_financial_benefit' && ben && ben.dssProvided) { val = ben.dss; forceIt = true; }
+        if (field.key === 'is_ssnp_covered' && ben && ben.ssnpProvided) { val = ben.ssnp; forceIt = !background; }
+        else if (field.key === 'is_dss_training_or_financial_benefit' && ben && ben.dssProvided) { val = ben.dss; forceIt = !background; }
         // Student flag (v54): a panel value (the user typed it, or the
         // panel derived it from a Student profession) forces the radio
         // even when the row already has a value — the panel is the
         // source of truth, and a 25+ hand-picked student must still
         // land Yes on a re-fill. A plain derivation stays empty-only.
-        else if (field.key === 'is_currently_student' && m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '') { val = Number(m.is_currently_student) ? 1 : 0; forceIt = true; }
+        else if (field.key === 'is_currently_student' && m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '') { val = Number(m.is_currently_student) ? 1 : 0; forceIt = !background; }
         // Govt job holder (v63): a panel value (the panel derived it
         // from a Govt Job profession) forces the radio even when the
         // row already has a value — the panel is the source of truth,
         // and a profession change 213 -> other must still land No on
         // a re-fill. A plain derivation stays empty-only.
-        else if (field.key === 'is_gov_job_holder' && m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '') { val = Number(m.is_gov_job_holder) ? 1 : 0; forceIt = true; }
+        else if (field.key === 'is_gov_job_holder' && m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '') { val = Number(m.is_gov_job_holder) ? 1 : 0; forceIt = !background; }
         else { val = (overrideVal === undefined || overrideVal === null) ? field.valueOf(m) : Number(overrideVal); }
         if (onlyEmpty && !forceIt && !isEmptyModelVal(row[field.key])) continue;
         if (String(row[field.key] ?? '') !== String(val)) setReactive(vmMembers, row, field.key, val);
@@ -3571,7 +3811,10 @@
       const ben = benefits.byIdx[idx] || null;
       if (ben && ben.facilitiesProvided) {
         const want = ben.facilities.map(Number);
-        const cur = (Array.isArray(row.facilities_ids) ? row.facilities_ids : []).map(Number);
+        const cur = normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities);
+        // (v117) Manual card set stands; manual SSNP No (0) also
+        // stands even though its card list is empty.
+        if (background && (cur.length || Number(row.is_ssnp_covered) === 0)) return;
         if (JSON.stringify(cur) !== JSON.stringify(want)) {
           setReactive(vmMembers, row, 'facilities_ids', want.slice());
         }
@@ -3580,10 +3823,11 @@
       // Legacy payload with no provided list: sanitized fallback
       // only, empty-only — never a wholesale union onto the row.
       const fallback = sanitizeBenefitCards({
-        facilities_ids: (m && m.facilities_ids) || memberOverrides.facilities_ids || [],
+        facilities_ids: (m && (m.facilities_ids !== undefined ? m.facilities_ids : m.facilities))
+          ?? memberOverrides.facilities_ids ?? memberOverrides.facilities ?? [],
         facilities_card_sources: m && m.facilities_card_sources,
         facilities_card_proof: m && m.facilities_card_proof,
-        benefit_program: m && m.benefit_program,
+        benefit_program: m && benefitProgramTextOf(m),
         benefit_card_id: m && m.benefit_card_id,
         benefit_auto_card_id: m && m.benefit_auto_card_id,
         benefit_card_hand_deselected: m && m.benefit_card_hand_deselected,
@@ -3591,8 +3835,8 @@
         is_ssnp_covered: m && m.is_ssnp_covered,
       });
       if (!fallback.length) return;
-      if (onlyEmpty && !isEmptyModelVal(row.facilities_ids)) return;
-      if (JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(fallback)) {
+      if (onlyEmpty && (!isEmptyModelVal(row.facilities_ids) || (background && Number(row.is_ssnp_covered) === 0))) return;
+      if (JSON.stringify(normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities)) !== JSON.stringify(fallback)) {
         setReactive(vmMembers, row, 'facilities_ids', fallback.slice());
       }
     });
@@ -3638,7 +3882,7 @@
               // A head correction (v25) overwrites the head form's
               // value even when it is already filled — but only the
               // corrected fields. Everything else stays empty-only.
-              if (onlyEmpty && !forceSets.headKeys.has(key) && !isEmptyModelVal(currentVal) && !(key === 'profession' && !validHeadProfessionId(currentVal))) continue;
+              if (onlyEmpty && !forceSets.headKeys.has(key) && !isEmptyModelVal(currentVal) && !(!background && key === 'profession' && !validHeadProfessionId(currentVal))) continue;
               const choice = resolveOptionChoice(c.vInst, overrideVal, field.patternsOf(headPats), field.excludesOf(headPats), field.idsOf(headPats));
               if (choice && choice.id !== undefined) {
                 const want = String(choice.id);
@@ -3659,7 +3903,7 @@
             // still has to land — write it straight into the head model;
             // the select renders from the model when its tab opens. A
             // filled head field without a correction is never touched.
-            if (forceSets.headKeys.has(key) || isEmptyModelVal(headTarget[key]) || (key === 'profession' && !validHeadProfessionId(headTarget[key]))) {
+            if (forceSets.headKeys.has(key) || isEmptyModelVal(headTarget[key]) || (!background && key === 'profession' && !validHeadProfessionId(headTarget[key]))) {
               const num = Number(overrideVal);
               if (overrideVal !== undefined && overrideVal !== null && String(overrideVal).trim() !== '' && !Number.isNaN(num)
                   && String(headTarget[key] ?? '') !== String(num)) {
@@ -3774,7 +4018,7 @@
     // (form_defaults.head_options.education_status) still wins.
     const rowEdu = headRowEducationId(memberRows, targetMemberList);
     const hasHeadEduOverride = headOverrides.education_status !== undefined && headOverrides.education_status !== null;
-    if (rowEdu !== null && !hasHeadEduOverride && headTarget && !onlyMemberFields) {
+    if (rowEdu !== null && !hasHeadEduOverride && headTarget && !onlyMemberFields && (!background || isEmptyModelVal(headTarget.education_status))) {
       for (const scope of ['data', 'form']) {
         const list = byField.get(scope + '.education_status') || [];
         for (const c of list) {
@@ -3806,6 +4050,7 @@
       const wantLit = rowEduId === LOOKUP_IDS.education.none ? LOOKUP_IDS.literacy.no
         : rowEduId === LOOKUP_IDS.education.prePrimary ? LOOKUP_IDS.literacy.readOnly : null;
       if (wantLit === null) return;
+      if (background && !isEmptyModelVal(row.literacy_id)) return;
       if (String(row.literacy_id ?? '') === String(wantLit)) return;
       const explicitLit = memberOverrides.literacy_id ?? m.literacy_id ?? m.literacy;
       if (explicitLit !== undefined && explicitLit !== null && String(explicitLit).trim() !== '') return;
@@ -4083,7 +4328,8 @@
     }
     return { wants, owner, rows, effectiveTotal, cashVerified: true };
   }
-  function syncCashUsage(vmHead, allVms, payload) {
+  function syncCashUsage(vmHead, allVms, payload, syncOpts) {
+    const background = !!(syncOpts && syncOpts.background);
     const eff = effectiveCashUsage(vmHead, allVms, payload);
     if (!eff.wants.size || !eff.owner) {
       return { filled: 0, total: 0, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
@@ -4094,8 +4340,8 @@
       const lid = Number(row.lookup_id || 0);
       const w = eff.wants.get(lid);
       if (!w) continue;
-      if (Number(row.amount || 0) !== w.amount) setReactive(eff.owner, row, 'amount', w.amount);
-      if (w.other_detail !== null && String(row.other_detail || '') !== w.other_detail) setReactive(eff.owner, row, 'other_detail', w.other_detail);
+      if ((!background || !Number(row.amount || 0)) && Number(row.amount || 0) !== w.amount) setReactive(eff.owner, row, 'amount', w.amount);
+      if (w.other_detail !== null && (!background || isEmptyModelVal(row.other_detail)) && String(row.other_detail || '') !== w.other_detail) setReactive(eff.owner, row, 'other_detail', w.other_detail);
       filled++;
       total += w.amount;
     }
@@ -4141,12 +4387,13 @@
     if (vmHead) { add(vmHead, vmHead); add(vmHead, vmHead.data); }
     return owners;
   }
-  function applyRoomsScalar(vmHead, allVms, headTarget, roomsRaw) {
+  function applyRoomsScalar(vmHead, allVms, headTarget, roomsRaw, syncOpts) {
     const rooms = roomsOptionId(roomsRaw);
     if (!rooms) return false;
     let done = false;
     const changedVms = new Set();
     for (const { vm, obj } of roomsScalarOwners(vmHead, allVms, headTarget)) {
+      if (syncOpts && syncOpts.background && Number(obj.no_of_room) > 0) continue;
       if (Number(obj.no_of_room) !== rooms) {
         setReactive(vm, obj, 'no_of_room', rooms);
         done = true; if (vm) changedVms.add(vm);
@@ -4164,7 +4411,7 @@
     const rooms = roomsOptionId(roomsRaw);
     if (!rooms) return false;
     const owners = roomsScalarOwners(vmHead, allVms, headTarget);
-    return owners.length > 0 && owners.some(({ obj }) => Number(obj.no_of_room) !== rooms);
+    return owners.length > 0 && owners.some(({ obj }) => !(Number(obj.no_of_room) > 0));
   }
 
   // Household Size (v77): PMT Q1's answer also lives in a scalar —
@@ -4190,12 +4437,13 @@
     if (vmHead) { add(vmHead, vmHead); add(vmHead, vmHead.data); }
     return owners;
   }
-  function applyHouseSizeScalar(vmHead, allVms, headTarget, totalRaw) {
+  function applyHouseSizeScalar(vmHead, allVms, headTarget, totalRaw, syncOpts) {
     const total = householdSizeNumber(totalRaw);
     if (!total) return false; // never write 0/blank over a correct size
     let done = false;
     const changedVms = new Set();
     for (const { vm, obj } of houseSizeScalarOwners(vmHead, allVms, headTarget)) {
+      if (syncOpts && syncOpts.background && householdSizeNumber(obj.house_size) > 0) continue;
       if (householdSizeNumber(obj.house_size) !== total) {
         setReactive(vm, obj, 'house_size', total);
         done = true; if (vm) changedVms.add(vm);
@@ -4210,10 +4458,10 @@
     const total = householdSizeNumber(totalRaw);
     if (!total) return false;
     const owners = houseSizeScalarOwners(vmHead, allVms, headTarget);
-    return owners.length > 0 && owners.some(({ obj }) => householdSizeNumber(obj.house_size) !== total);
+    return owners.length > 0 && owners.some(({ obj }) => !(householdSizeNumber(obj.house_size) > 0));
   }
   // PMT Q1 entry must hold the child whose label is the total.
-  function applyHouseSizePmtEntry(vm, allVms, totalRaw) {
+  function applyHouseSizePmtEntry(vm, allVms, totalRaw, syncOpts) {
     const total = householdSizeNumber(totalRaw);
     if (!total) return false;
     const { pmtArray, pmtOwnerVm, pmtVariables } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
@@ -4222,6 +4470,7 @@
     if (!entry || !question || !Array.isArray(question.children)) return false;
     const child = question.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === Math.min(10, total));
     if (!child || Number(entry.sub_variables) === Number(child.id)) return false;
+    if (syncOpts && syncOpts.background && !isEmptyModelVal(entry.sub_variables)) return false;
     setReactive(pmtOwnerVm || vm, entry, 'sub_variables', child.id);
     return true;
   }
@@ -4338,6 +4587,8 @@
   }
 
   async function syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, headMember, counts, defs, onlyEmpty, forcePmt, syncOpts) {
+    const background = !!(syncOpts && syncOpts.background);
+    if (background) { onlyEmpty = true; forcePmt = null; }
     const unfilled = [];
     const gridNotes = [];
     const seenPmt = new Set();
@@ -4541,23 +4792,23 @@
         const entry = findPmtEntry(ident.id);
         const currentVal = entry ? entry.sub_variables : (c.vInst.internalValue ?? c.vInst.lazyValue);
         // Q500 rooms: panel pick wins over the site default (v71).
-        const roomsPick = ident.id === 500 ? roomsOptionId(pmtOverrides[500] ?? pmtOverrides['500']) : null;
+        const roomsPick = !background && ident.id === 500 ? roomsOptionId(pmtOverrides[500] ?? pmtOverrides['500']) : null;
         // Q1 Household Size (v77): derived total wins over a stale
         // 0/wrong selection, like the rooms pick.
-        const housePick = ident.id === 1 && rowsMatchHouse && householdSizeNumber(counts.totalMembers) > 0;
+        const housePick = !background && ident.id === 1 && rowsMatchHouse && householdSizeNumber(counts.totalMembers) > 0;
         // Q22 (v97): agriculture 402 and a panel hand pick win over
         // a filled value; the 404 default / pulled answer never
         // overwrite a valid Q22 already picked on the website.
-        const occupationPick = ident.id === 22 && (agricultureOccupation || q22.handPresent);
+        const occupationPick = !background && ident.id === 22 && (agricultureOccupation || q22.handPresent);
         if (ident.id === 22 && !occupationPick && [402, 403, 404].includes(Number(currentVal))) continue;
         // Home made of (v75): floor Q536 is ft=2 multi, wall Q30 /
         // roof Q393 single — the panel combo pick is exactly one
         // material each and REPLACES any existing selection (the
         // old floor stayed selected beside the new one).
-        const homePick = [536, 30, 393].includes(ident.id)
+        const homePick = !background && [536, 30, 393].includes(ident.id)
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== undefined
           && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)]) !== null;
-        const assetsPick = ident.id === 47
+        const assetsPick = !background && ident.id === 47
           && (pmtOverrides[47] ?? pmtOverrides['47']) !== undefined
           && (pmtOverrides[47] ?? pmtOverrides['47']) !== null;
         if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick && !assetsPick) continue;
@@ -4653,6 +4904,7 @@
         if (!choice) continue;
         const isMulti = question ? Number(question.field_type) === 2 : Array.isArray(choice.ids) && choice.ids.length > 1;
         const homeOverride = [536, 30, 393].includes(qid) ? (pmtOverrides[qid] ?? pmtOverrides[String(qid)]) : undefined;
+        if (background && !isEmptyModelVal(entry.sub_variables)) continue;
         if (homeOverride !== undefined && homeOverride !== null) {
           // Exactly one (v75): panel combo pick replaces the whole
           // selection — never merge the old floor/wall/roof in.
@@ -4690,10 +4942,10 @@
       }
     }
     // Rooms scalar (v71): authoritative write, panel pick wins.
-    if (!onlyPmtIds || onlyPmtIds.has(500)) applyRoomsScalar(vmHead, allVms, headTarget, pmtOverrides[500] ?? pmtOverrides['500']);
+    if (!onlyPmtIds || onlyPmtIds.has(500)) applyRoomsScalar(vmHead, allVms, headTarget, pmtOverrides[500] ?? pmtOverrides['500'], { background });
     // Household Size scalar (v77): vm.house_size / data.house_size
     // follows the real total on every dynamic pass + watcher tick.
-    if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers);
+    if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers, { background });
     const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
     if (Array.isArray(progValues) && Array.isArray(progFields)) {
       const allFids = new Set([...derivedProg.keys(),
@@ -4776,6 +5028,7 @@
         }
       }
       const entryIds = entry && Array.isArray(entry.sub_variables) ? entry.sub_variables.map(Number) : [];
+      if (background && entryIds.length) return;
       // Multi-answer completeness: "filled" means ALL wanted ids are
       // present, not merely non-empty — a single stale id (draft load,
       // rebuild) must be completed, not treated as done.
@@ -4946,15 +5199,11 @@
         const q22 = q22OccupationState(headMember, targetMemberList, memberRows, ht, defs);
         return wantPmt.every((id) => {
           const e = findPmtEntryIn(pmtArray, id);
-          if (id === 22) return q22.exact === null || (e && Number(e.sub_variables) === q22.exact);
-          if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
-              && (defs.pmt[47] ?? defs.pmt['47']).length === 0) {
-            return !e || isEmptyModelVal(e.sub_variables);
-          }
+          if (id === 22) return q22.exact === null || !e || !isEmptyModelVal(e.sub_variables);
+          if (id === 47) return true; // manual subset/empty stands in background
           if (!e) return !ELIGIBILITY_PMT_CORE.includes(id);
           return !isEmptyModelVal(e.sub_variables);
-        }) && !halnagadPmtWiped(vh, vms, defs, counts.totalMembers,
-          q22.exact, targetMemberList.length);
+        });
       };
       const progOkFor = (vh, vms, ht, res) => {
         const { values: progVals } = resolveProgramState(vh, vms, ht);
@@ -4994,9 +5243,8 @@
           const vh = fresh.vmHead || vmHead;
           const ht = getHeadTargetObj(vh) || headTarget;
           const res = await syncDynamicSections(vh, fresh.allVms || allVms, ht,
-            memberRows, targetMemberList, headMember, counts, defs, true, forcePmt);
+            memberRows, targetMemberList, headMember, counts, defs, true, forcePmt, { background: true });
           if (res.seenPmt.size || res.seenProgram.size) seenAny = true;
-          try { syncSameAsPermanent(fresh.allVms || allVms); } catch (_) {}
           if (pmtOkFor(vh, fresh.allVms || allVms, ht)
               && progOkFor(vh, fresh.allVms || allVms, ht, res)) verifiedTicks++;
           else verifiedTicks = 0;
@@ -5042,12 +5290,12 @@
         const e = findPmtEntryIn(pmtArray, id);
         if (id === 22) {
           const q = q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs);
-          if (q.exact && (!e || Number(e.sub_variables) !== q.exact)) missing.push('pmt22');
+          if (q.exact && e && isEmptyModelVal(e.sub_variables)) missing.push('pmt22');
           continue;
         }
         if (id === 47 && Array.isArray(defs && defs.pmt && (defs.pmt[47] ?? defs.pmt['47']))
             && (defs.pmt[47] ?? defs.pmt['47']).length === 0) {
-          if (e && !isEmptyModelVal(e.sub_variables)) missing.push('pmt47');
+          // manual assets (including explicit empty) stand
           continue;
         }
         if (id === 1) {
@@ -5056,7 +5304,7 @@
             const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
             const child = q1 && Array.isArray(q1.children)
               ? q1.children.find((c) => (typeof householdSizeNumber === 'function' ? householdSizeNumber(c && (c.name_en ?? c.name_bn)) : Number(c && (c.name_en ?? c.name_bn))) === Math.min(10, targetMemberList.length)) : null;
-            if ((e && child && Number(e.sub_variables) !== Number(child.id))
+            if ((e && isEmptyModelVal(e.sub_variables))
                 || (typeof houseSizeScalarWiped === 'function' && houseSizeScalarWiped(vh, vms, ht, targetMemberList.length))) missing.push('pmt1');
           }
           continue;
@@ -5110,7 +5358,7 @@
         } else if (rowLength0 !== lastRowLength || (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0) !== lastGateEpoch) {
           lastRowLength = rowLength0;
           lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
-          try { reconcileHouseholdCount(vh0, vmMembers0, cached.allVms || allVms, ht0, targetMemberList); } catch (_) {}
+          try { reconcileHouseholdCount(vh0, vmMembers0, cached.allVms || allVms, ht0, targetMemberList, { background: true }); } catch (_) {}
           signalBudgetEpochAllowance(budget, nowTick);
           lastRowLength = vmMembers0 && Array.isArray(vmMembers0.familyMembers)
             ? vmMembers0.familyMembers.length : rowLength0;
@@ -5146,7 +5394,7 @@
           const scoped = !missing.includes('no-model');
           await syncDynamicSections(vh, fresh.allVms || allVms, ht, (fresh.vmMembers && Array.isArray(fresh.vmMembers.familyMembers)) ? fresh.vmMembers.familyMembers : liveRows0,
             targetMemberList, headMember, counts, defs, true, forcePmt,
-            { waitMs: 0, sharedControls: true,
+            { waitMs: 0, sharedControls: true, background: true,
               onlyPmtIds: scoped ? onlyPmtIds : undefined,
               onlyProgIds: scoped ? onlyProgIds : undefined });
           await watcherYield();
@@ -5180,10 +5428,14 @@
   // stops once this stops changing: values settled AND no new
   // option lists arriving.
   function optionWatcherSignature(memberRows, headTarget, controls) {
-    const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
+    const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit', 'facilities_ids'];
     const hKeys = ['education_status', 'profession', 'marital_status'];
     const vals = [];
-    for (const r of (memberRows || [])) for (const k of mKeys) vals.push(r ? (r[k] ?? null) : null);
+    for (const r of (memberRows || [])) for (const k of mKeys) {
+      vals.push(!r ? null : k === 'facilities_ids'
+        ? normalizeFacilityIds(r.facilities_ids !== undefined ? r.facilities_ids : r.facilities)
+        : (r[k] ?? null));
+    }
     for (const k of hKeys) vals.push(headTarget ? (headTarget[k] ?? null) : null);
     const items = (controls || []).map(c => (c.vInst && Array.isArray(c.vInst.items)) ? c.vInst.items.length : -1);
     return JSON.stringify([vals, items]);
@@ -5223,7 +5475,7 @@
           const controls = collectOptionControls();
           if (controls.some((c) => c.vInst && Array.isArray(c.vInst.items) && c.vInst.items.length)) seenData = true;
           const sigBefore = optionWatcherSignature(rows, ht, controls);
-          await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember, defs, true, force);
+          await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember, defs, true, force, null, { background: true });
           const sigAfter = optionWatcherSignature(rows, ht, collectOptionControls());
           if (sigAfter === sigBefore) {
             if (seenData && ++stableTicks >= 2) { clearInterval(timer); return; }
@@ -5315,7 +5567,7 @@
             const beforeVals = JSON.parse(sigBefore)[0];
             const afterVals = lastSigAfter ? JSON.parse(lastSigAfter)[0] : null;
             if (afterVals && beforeVals.length === afterVals.length) {
-              const keys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
+              const keys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'disability_type_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit', 'facilities_ids'];
               const changed = new Set();
               beforeVals.forEach((v, i) => {
                 if (JSON.stringify(v) !== JSON.stringify(afterVals[i]) && i < rows.length * keys.length) {
@@ -5326,7 +5578,7 @@
             }
           } catch (_) {}
           await syncOptionSelects(vh, vm, rows, targetMemberList, ht, headMember,
-            defs, true, force, controls, { waitMs: 0, onlyMemberFields });
+            defs, true, force, controls, { waitMs: 0, onlyMemberFields, background: true });
           if (siteSavingGate([vh, vm, vmHead, vmMembers], Date.now())) {
             t0 += 1000; nextCheckAt = Date.now() + 1000; return;
           }
@@ -5405,8 +5657,7 @@
       // stay signalled (re-apply may replace those).
       const lockedW = lockedFieldSet(row);
       if (wantId && !rowId && !lockedW.has('nid') && !lockedW.has('brn_id')) return true;
-      if (wantId && !lockedW.has('verification_type')
-          && Number(row.verification_type) !== (determineIsNID(m.doc_type, wantId, m.dob) ? 1 : 2)) return true;
+      if (wantId && !lockedW.has('verification_type') && isEmptyModelVal(row.verification_type)) return true;
       if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)
           && (!lockedW.has('name_bn') || isDigitsOnlyName(row.name_bn))) return true;
       if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
@@ -5417,7 +5668,6 @@
       const stuExplicit = (m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '')
         || Number(m.livelihood_profession_id) === 220 || Number(m.profession) === 106;
       if (isEmptyModelVal(row.is_currently_student)) return true;
-      if (stuExplicit && Number(row.is_currently_student) !== studentFlagForMember(m)) return true;
       // SSNP + govt-job radios (v72): same lone-wipe gap — panel may
       // send no explicit flag (derived No), so empty always counts;
       // explicit panel value / Govt Job profession wins over site No.
@@ -5426,16 +5676,14 @@
       const ssnpExplicit = benefitExplicit(m, 'ssnp');
       const dssExplicit = benefitExplicit(m, 'dss');
       if (isEmptyModelVal(row.is_gov_job_holder) || isEmptyModelVal(row.is_ssnp_covered)) return true;
-      if (govExplicit && Number(row.is_gov_job_holder) !== govtJobFlagForMember(m)) return true;
-      if (ssnpExplicit && Number(row.is_ssnp_covered) !== Number(m.is_ssnp_covered)) return true;
-      if (dssExplicit && Number(row.is_dss_training_or_financial_benefit) !== Number(m.is_dss_training_or_financial_benefit)) return true;
       // Halnagad beneficiary (head row): a wiped SSNP Yes/card/DSS
       // counts even when the panel value is an unknown default No.
       const benW = resolveMemberBenefits(vm, targetMemberList, {}).byIdx[idx];
-      if (benW && benW.ssnpProvided && Number(row.is_ssnp_covered) !== benW.ssnp) return true;
-      if (benW && benW.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benW.dss) return true;
-      if (benW && benW.facilitiesProvided
-          && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benW.facilities.map(Number))) return true;
+      if (benW && benW.ssnpProvided && isEmptyModelVal(row.is_ssnp_covered)) return true;
+      if (benW && benW.dssProvided && isEmptyModelVal(row.is_dss_training_or_financial_benefit)) return true;
+      if (benW && benW.facilitiesProvided && benW.facilities.length
+          && !normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities).length
+          && Number(row.is_ssnp_covered) !== 0) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
         if (lockedW.has(k)) continue;
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
@@ -5486,7 +5734,9 @@
   function photoDraftIdentity(vm) {
     try {
       const d = (vm && vm.data) || {};
-      const id = d.id || d.application_id || d.draft_id || (vm && (vm.applicationId || vm.draftId)) || '';
+      const id = (vm && (vm.draftApplicationId || vm.editingDraftId
+        || vm.draftApplicationDbId)) || d.id || d.application_id || d.draft_id
+        || (vm && (vm.applicationId || vm.draftId)) || '';
       // (v110) Pathname alone is not a draft identity: the same URL
       // can host a different draft, so unknown-old adoption must
       // never treat it as same-draft proof.
@@ -5552,6 +5802,10 @@
       if (spec && spec.missing && vm && vm[spec.missing] === true) return true;
       if (field === 'image' && vm && vm.draftApplicantImageMissing === true) return true;
       if (field === 'house_image' && vm && vm.draftHouseImageMissing === true) return true;
+      // (v116) Computed draft-missing: flag may lag / be absent
+      // while draftStored + data/draftApplicant hold no qualifying
+      // draft-media path.
+      if (typeof draftMediaMissing === 'function' && draftMediaMissing(vm, field)) return true;
     } catch (_) {}
     return false;
   }
@@ -5608,7 +5862,12 @@
           if (stored) reg.newPath = stored;
           continue;
         }
-        out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) });
+        // (v117) A different real photo is a manual website
+        // replacement and stands; only old/placeholder/missing heals.
+        const curReal = isHttpsPhotoValue(curPreview) || String(curPreview || '').startsWith('data:');
+        if (!curReal || curPreview === (reg && reg.oldPreview)) {
+          out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) });
+        }
       }
     }
     return out;
@@ -5722,8 +5981,8 @@
     const w = halnagadAddressWants(payload, defs);
     // (v101) Only signal keys the apply pass can actually write
     // (present in addressForm); an absent key is unfixable here.
-    if (w.village && 'address' in af && (isEmptyModelVal(af.address) || (w.villageCustom && String(af.address || '').trim() !== w.village))) return true;
-    if (w.permVillage && 'permanent_address' in af && (isEmptyModelVal(af.permanent_address) || (w.villageCustom && String(af.permanent_address || '').trim() !== w.permVillage))) return true;
+    if (w.village && 'address' in af && isEmptyModelVal(af.address)) return true;
+    if (w.permVillage && 'permanent_address' in af && isEmptyModelVal(af.permanent_address)) return true;
     if (w.post && 'post_code' in af && isEmptyModelVal(af.post_code)) return true;
     if (w.permPost && 'permanent_post_code' in af && isEmptyModelVal(af.permanent_post_code)) return true;
     const wardEmpty = (prefix) => HALNAGAD_WARD_LISTS.every(([, k]) => isEmptyModelVal(af[prefix + k]));
@@ -5737,7 +5996,7 @@
         && wardWritable('permanent_', w.permWardId || w.wardId, w.permWardKey || w.wardKey)) return true;
     return false;
   }
-  function halnagadApplyAddress(vm, allVms, payload, defs, permanentOnly) {
+  function halnagadApplyAddress(vm, allVms, payload, defs, permanentOnly, syncOpts) {
     const owner = halnagadAddressOwner(vm, allVms);
     if (!owner) return false;
     const af = owner.addressForm;
@@ -5747,8 +6006,8 @@
       if (v === undefined || v === null || String(v).trim() === '') return;
       if (k in af && (isEmptyModelVal(af[k]) || (overwrite && String(af[k] || '').trim() !== String(v).trim()))) { setReactive(owner, af, k, v); done = true; }
     };
-    if (!permanentOnly) put('address', w.village, w.villageCustom);
-    put('permanent_address', w.permVillage, w.villageCustom);
+    if (!permanentOnly) put('address', w.village, w.villageCustom && !(syncOpts && syncOpts.background));
+    put('permanent_address', w.permVillage, w.villageCustom && !(syncOpts && syncOpts.background));
     if (!permanentOnly) put('post_code', w.post);
     put('permanent_post_code', w.permPost);
     const wardSide = (prefix, id, key) => {
@@ -5803,20 +6062,16 @@
       const q1 = Array.isArray(pmtVariables) ? pmtVariables.find((q) => Number(q.id) === 1) : null;
       const child = q1 && Array.isArray(q1.children)
         ? q1.children.find((c) => householdSizeNumber(c && (c.name_en ?? c.name_bn)) === Math.min(10, w.houseSize)) : null;
-      if (e1 && child && Number(e1.sub_variables) !== Number(child.id)) return true;
+      if (e1 && child && isEmptyModelVal(e1.sub_variables)) return true;
     }
     const e47 = findPmtEntryIn(pmtArray, 47);
-    if (e47 && (w.assets.length || w.assetsExplicit)) {
-      const got = (Array.isArray(e47.sub_variables) ? e47.sub_variables : [e47.sub_variables]).map(Number);
-      if (w.assetsExplicit ? !pmtIdSetEqual(got, w.assets) : !w.assets.every((id) => got.includes(id))) return true;
-    }
+    if (e47 && w.assets.length && isEmptyModelVal(e47.sub_variables)) return true;
     const e22 = findPmtEntryIn(pmtArray, 22);
     // (v101) No Q22 entry in the model: apply cannot write one,
     // so it is not a re-apply signal (entry appearing later is).
-    if (w.occupation && e22 && Number(e22.sub_variables) !== w.occupation
-      && (w.occupationForce || ![402, 403, 404].includes(Number(e22.sub_variables)))) return true;
+    if (w.occupation && e22 && isEmptyModelVal(e22.sub_variables)) return true;
     const e500 = findPmtEntryIn(pmtArray, 500);
-    if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) return true;
+    if (e500 && w.rooms && isEmptyModelVal(e500.sub_variables)) return true;
     if (w.rooms && roomsScalarWiped(vm, allVms, vm && vm.form, w.rooms)) return true;
     // (v105) Complete eligibility coverage: any other wanted
     // PMT/program entry present but empty is a wipe. The apply
@@ -5848,32 +6103,25 @@
     const w = halnagadPmtWants(defs, totalRaw, q22Exact);
     let done = false;
     const rowsMatchHouse = Number(rowCount) === w.houseSize;
-    if (rowsMatchHouse && w.houseSize && applyHouseSizeScalar(vm, allVms, vm && vm.form, w.houseSize)) done = true;
-    if (rowsMatchHouse && w.houseSize && applyHouseSizePmtEntry(vm, allVms, w.houseSize)) done = true;
+    if (rowsMatchHouse && w.houseSize && applyHouseSizeScalar(vm, allVms, vm && vm.form, w.houseSize, { background: true })) done = true;
+    if (rowsMatchHouse && w.houseSize && applyHouseSizePmtEntry(vm, allVms, w.houseSize, { background: true })) done = true;
     const { pmtArray, pmtOwnerVm } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
     if (!pmtArray) {
-      return done || !!(w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms));
+      return done || !!(w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms, { background: true }));
     }
     const e47 = findPmtEntryIn(pmtArray, 47);
-    if (e47 && (w.assets.length || w.assetsExplicit)) {
-      const existing = (Array.isArray(e47.sub_variables) ? e47.sub_variables : []).map(Number).filter(Number.isFinite);
-      if (w.assetsExplicit) {
-        if (!pmtIdSetEqual(existing, w.assets)) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', w.assets.slice()); done = true; }
-      } else {
-        const merged = [...new Set([...existing, ...w.assets])];
-        if (merged.length !== existing.length) { setReactive(pmtOwnerVm || vm, e47, 'sub_variables', merged); done = true; }
-      }
+    if (e47 && w.assets.length && isEmptyModelVal(e47.sub_variables)) {
+      setReactive(pmtOwnerVm || vm, e47, 'sub_variables', w.assets.slice()); done = true;
     }
     const e22 = findPmtEntryIn(pmtArray, 22);
-    if (e22 && w.occupation && Number(e22.sub_variables) !== w.occupation
-      && (w.occupationForce || ![402, 403, 404].includes(Number(e22.sub_variables)))) {
+    if (e22 && w.occupation && isEmptyModelVal(e22.sub_variables)) {
       setReactive(pmtOwnerVm || vm, e22, 'sub_variables', w.occupation); done = true;
     }
     const e500 = findPmtEntryIn(pmtArray, 500);
-    if (e500 && w.rooms && Number(e500.sub_variables) !== w.rooms) {
+    if (e500 && w.rooms && isEmptyModelVal(e500.sub_variables)) {
       setReactive(pmtOwnerVm || vm, e500, 'sub_variables', w.rooms); done = true;
     }
-    if (w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms)) done = true;
+    if (w.rooms && applyRoomsScalar(vm, allVms, vm && vm.form, w.rooms, { background: true })) done = true;
     return done;
   }
   async function reapplyHalnagadFill(vm, allVms, payload, targetMemberList, defs, force, opts) {
@@ -5940,12 +6188,13 @@
         };
         // Panel doc type wins: empty rows default verification_type
         // to 1 (NID), so empty-only put() never landed BRN (v71).
-        if (!locked.has('verification_type') && Number(row.verification_type) !== (isNID ? 1 : 2)) {
+        if (!locked.has('verification_type') && isEmptyModelVal(row.verification_type)) {
           setReactive(vm, row, 'verification_type', isNID ? 1 : 2); done.members = true;
         }
-        if (!locked.has('nid') && !locked.has('brn_id') && cleanId) {
-          if (row[isNID ? 'nid' : 'brn_id'] !== cleanId) { setReactive(vm, row, isNID ? 'nid' : 'brn_id', cleanId); done.members = true; }
-          if (row[isNID ? 'brn_id' : 'nid']) setReactive(vm, row, isNID ? 'brn_id' : 'nid', '');
+        if (!locked.has('nid') && !locked.has('brn_id') && cleanId
+            && isEmptyModelVal(row.nid) && isEmptyModelVal(row.brn_id)
+            && isEmptyModelVal(row.verification_number)) {
+          setReactive(vm, row, isNID ? 'nid' : 'brn_id', cleanId); done.members = true;
           put('verification_number', cleanId);
         }
         const dobParts = parseDobParts(m.dob);
@@ -5957,40 +6206,28 @@
         if (relId) put('relationship_id', relId);
         if (!locked.has('gender_id')) put('gender_id', resolveGenderId(m));
         if (!locked.has('religion_id')) put('religion_id', resolveReligionId(m, familyReligionId));
-        put('is_member_disabled', Number(m.is_disabled) === 1 ? 1 : 0);
+        put('is_member_disabled', Number(m.is_disabled) === 1 ? 1 : 0); // put() is blank-only
         const govExplicit = (m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '')
           || Number(m.livelihood_profession_id) === 213;
-        if (govExplicit) {
-          if (Number(row.is_gov_job_holder) !== govtJobFlagForMember(m) || isEmptyModelVal(row.is_gov_job_holder)) {
-            setReactive(vm, row, 'is_gov_job_holder', govtJobFlagForMember(m)); done.members = true;
-          }
-        } else put('is_gov_job_holder', govtJobFlagForMember(m));
+        put('is_gov_job_holder', govtJobFlagForMember(m));
         // Student radio (v72): panel flag / Student profession wins
         // over site ''/No; plain derivation stays empty-only.
         const stuExplicit = (m.is_currently_student !== undefined && m.is_currently_student !== null && String(m.is_currently_student).trim() !== '')
           || Number(m.livelihood_profession_id) === 220 || Number(m.profession) === 106;
-        if (stuExplicit) {
-          if (Number(row.is_currently_student) !== studentFlagForMember(m) || isEmptyModelVal(row.is_currently_student)) {
-            setReactive(vm, row, 'is_currently_student', studentFlagForMember(m)); done.members = true;
-          }
-        } else put('is_currently_student', studentFlagForMember(m));
+        put('is_currently_student', studentFlagForMember(m));
         // Resolved benefit (v89): beneficiary Yes/card wins over an
         // unknown default No; a hand-explicit No wins over both.
         const benH = resolveMemberBenefits(vm, targetMemberList, defs || {}).byIdx[idx];
         if (benH && benH.ssnpProvided) {
-          if (Number(row.is_ssnp_covered) !== benH.ssnp || isEmptyModelVal(row.is_ssnp_covered)) {
-            setReactive(vm, row, 'is_ssnp_covered', benH.ssnp); done.members = true;
-          }
-          if (benH.facilitiesProvided
-              && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benH.facilities.map(Number))) {
+          put('is_ssnp_covered', benH.ssnp);
+          if (benH.facilitiesProvided && benH.facilities.length
+              && !normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities).length
+              && Number(row.is_ssnp_covered) !== 0) {
             setReactive(vm, row, 'facilities_ids', benH.facilities.slice()); done.members = true;
           }
         } else put('is_ssnp_covered', 0);
-        if (benH && benH.dssProvided) {
-          if (Number(row.is_dss_training_or_financial_benefit) !== benH.dss || isEmptyModelVal(row.is_dss_training_or_financial_benefit)) {
-            setReactive(vm, row, 'is_dss_training_or_financial_benefit', benH.dss); done.members = true;
-          }
-        } else put('is_dss_training_or_financial_benefit', 0);
+        if (benH && benH.dssProvided) put('is_dss_training_or_financial_benefit', benH.dss);
+        else put('is_dss_training_or_financial_benefit', 0);
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
         // Income: site 0 is a wipe/default, not a hand edit — panel
         // value wins over 0 (empty-only otherwise).
@@ -6003,7 +6240,7 @@
       try {
         if (typeof watcherYield === 'function') await watcherYield();
         if (quiet()) { done.aborted = 'quiet'; return done; }
-        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force, null, { waitMs: 0, sharedControls: true });
+        await syncOptionSelects(vm, vm, vm.familyMembers, targetMemberList, vm.form, head, defs || {}, true, force, null, { waitMs: 0, sharedControls: true, background: true });
       } catch (_) {}
     }
     // (v76, v84) A site reload can restore the OLD locked name/mobile
@@ -6013,12 +6250,12 @@
     try {
       if (hasSignal('correction', 'correction-member')
           && force && ((force.name && force.name.size) || (force.memberNameByIdx && force.memberNameByIdx.size))) {
-        done.head = applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList) || done.head;
+        done.head = applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList, { background: true }) || done.head;
       }
     } catch (_) {}
     if (quiet()) { done.aborted = 'quiet'; return done; }
     if (hasSignal('address')) {
-      try { done.address = halnagadApplyAddress(vm, allVms, payload, defs); } catch (_) {}
+      try { done.address = halnagadApplyAddress(vm, allVms, payload, defs, false, { background: true }); } catch (_) {}
     }
     if (quiet()) { done.aborted = 'quiet'; return done; }
     if (hasSignal('pmt')) {
@@ -6033,14 +6270,14 @@
         try {
           await syncDynamicSections(vm, allVms && allVms.length ? allVms : [vm],
             vm.form, vm.familyMembers, targetMemberList, head, opts.counts,
-            defs, true, opts.forcePmt, { waitMs: 0, sharedControls: true });
+            defs, true, opts.forcePmt, { waitMs: 0, sharedControls: true, background: true });
           done.pmt = true;
         } catch (_) {}
       }
     }
     if (quiet()) { done.aborted = 'quiet'; return done; }
     if (hasSignal('cash') && halnagadCashWiped(vm, payload)) {
-      try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload).filled > 0; } catch (_) {}
+      try { done.cash = syncCashUsage(vm, allVms && allVms.length ? allVms : [vm], payload, { background: true }).filled > 0; } catch (_) {}
     }
     if (quiet()) { done.aborted = 'quiet'; return done; }
     const wipedPhotoEntries = (hasSignal('photo') ? halnagadPhotoWipedSlots(vm, payload) : [])
@@ -6116,10 +6353,10 @@
             const got = toEnDigits(String(vm.form.mobile || '')).replace(/\D+/g, '');
             const row0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
             const gotRow = toEnDigits(String((row0 && row0.mobile_number) || '')).replace(/\D+/g, '');
-            if (want && (got !== want || (row0 && gotRow !== want))) signals.push('correction:mobile');
+            if (want && (!got || (row0 && !gotRow))) signals.push('correction:mobile');
             continue;
           }
-          if (String(vm.form[k] || '').trim() !== String(v).trim()) signals.push('correction:' + k);
+          if (isEmptyModelVal(vm.form[k]) || isDigitsOnlyName(vm.form[k])) signals.push('correction:' + k);
         }
       }
       if (force && force.memberNameByIdx && force.memberNameByIdx.size && Array.isArray(vm.familyMembers)) {
@@ -6127,7 +6364,7 @@
           const row = vm.familyMembers[idx];
           if (!row) continue;
           for (const [k, v] of nm) {
-            if (String(row[k] || '').trim() !== String(v).trim()) {
+            if (isEmptyModelVal(row[k]) || isDigitsOnlyName(row[k])) {
               signals.push('correction-member:' + idx + ':' + k);
             }
           }
@@ -6188,7 +6425,7 @@
         } else if (rowLength0 !== lastRowLength || (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0) !== lastGateEpoch) {
           lastRowLength = rowLength0;
           lastGateEpoch = (typeof siteSavingGateState !== 'undefined' ? siteSavingGateState.epoch : 0);
-          try { reconcileHouseholdCount(vm, vm, cached.allVms, vm.form, targetMemberList); } catch (_) {}
+          try { reconcileHouseholdCount(vm, vm, cached.allVms, vm.form, targetMemberList, { background: true }); } catch (_) {}
           signalBudgetEpochAllowance(budget, nowTick);
           lastRowLength = Array.isArray(vm.familyMembers) ? vm.familyMembers.length : rowLength0;
         }
@@ -6534,8 +6771,13 @@
       is_gov_job_holder: (m.is_gov_job_holder === 0 || m.is_gov_job_holder === 1) ? Number(m.is_gov_job_holder) : undefined,
       // Benefit (v26): what the form itself holds for this member.
       is_ssnp_covered: (m.is_ssnp_covered === 0 || m.is_ssnp_covered === 1) ? Number(m.is_ssnp_covered) : null,
-      ssnp_explicit: Number(m.is_ssnp_covered) === 1 || (Array.isArray(m.facilities_ids) && m.facilities_ids.length > 0),
-      facilities_ids: Array.isArray(m.facilities_ids) ? m.facilities_ids.slice() : [],
+      ssnp_explicit: Number(m.is_ssnp_covered) === 1
+        || normalizeFacilityIds(m.facilities_ids !== undefined ? m.facilities_ids : m.facilities).length > 0
+        || !!benefitProgramTextOf(m),
+      facilities_ids: normalizeFacilityIds(m.facilities_ids !== undefined ? m.facilities_ids : m.facilities),
+      benefit_program: benefitProgramTextOf(m) || undefined,
+      benefit_card_id: Number(m.benefit_card_id || m.benefit_auto_card_id || 0)
+        || halnagadCardId(benefitProgramTextOf(m)) || undefined,
       is_dss_training_or_financial_benefit: (m.is_dss_training_or_financial_benefit === 0 || m.is_dss_training_or_financial_benefit === 1) ? Number(m.is_dss_training_or_financial_benefit) : null,
       dss_explicit: Number(m.is_dss_training_or_financial_benefit) === 1,
       // Locked official fields (v26): the site's _lockedFields for this
@@ -6573,6 +6815,21 @@
       if (Number(row.is_member_disabled) === 1 && isEmptyModelVal(row.disability_type_id)) return false;
       if ((panelIncomeValue(targetMemberList[idx]) > 0 || abroadCountryIncomeMid(targetMemberList[idx]) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86) country income must land
     }
+    // (v116) Benefit exact-set is part of fully-filled: a missing
+    // programme 162 (or extras beside it) must not fast-path skip.
+    try {
+      const benFull = resolveMemberBenefits(vmMembers, targetMemberList, defs);
+      for (let idx = 0; idx < targetMemberList.length; idx++) {
+        const ben = benFull.byIdx[idx];
+        const row = rows[idx];
+        if (!ben || !row) continue;
+        if (ben.ssnpProvided && Number(row.is_ssnp_covered) !== ben.ssnp) return false;
+        if (ben.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== ben.dss) return false;
+        if (ben.facilitiesProvided
+            && JSON.stringify(normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities))
+              !== JSON.stringify(ben.facilities.map(Number))) return false;
+      }
+    } catch (_) { return false; }
     if (!headTarget) return false;
     for (const k of ['education_status', 'profession', 'marital_status']) {
       if (isEmptyModelVal(headTarget[k])) return false;
@@ -6819,15 +7076,15 @@
     } catch (_) {}
     return { trimmed, excess: Math.max(0, rows.length - target), blocked: rows.length > target };
   }
-  function reconcileHouseholdCount(vmHead, vmMembers, allVms, headTarget, targetMemberList) {
+  function reconcileHouseholdCount(vmHead, vmMembers, allVms, headTarget, targetMemberList, syncOpts) {
     if (!vmMembers || !Array.isArray(vmMembers.familyMembers)
         || !Array.isArray(targetMemberList) || !targetMemberList.length) return false;
     const target = targetMemberList.length;
     trimExcessMemberRows(vmMembers, target);
     if (vmMembers.familyMembers.length < target) ensureMemberRows(vmMembers, target);
     if (vmMembers.familyMembers.length !== target) return false;
-    let changed = applyHouseSizeScalar(vmHead, allVms, headTarget, target);
-    changed = applyHouseSizePmtEntry(vmHead, allVms, target) || changed;
+    let changed = applyHouseSizeScalar(vmHead, allVms, headTarget, target, syncOpts);
+    changed = applyHouseSizePmtEntry(vmHead, allVms, target, syncOpts) || changed;
     return changed;
   }
 
@@ -7320,7 +7577,7 @@
           const cur = (k) => { const x = Number(r[k]); return Number.isNaN(x) ? null : x; };
           if (ben.ssnpProvided && cur('is_ssnp_covered') !== ben.ssnp) benefitDiffers = true;
           if (ben.dssProvided && cur('is_dss_training_or_financial_benefit') !== ben.dss) benefitDiffers = true;
-          if (ben.facilitiesProvided && JSON.stringify((r.facilities_ids || []).map(Number)) !== JSON.stringify(ben.facilities.map(Number))) benefitDiffers = true;
+          if (ben.facilitiesProvided && JSON.stringify(normalizeFacilityIds(r.facilities_ids !== undefined ? r.facilities_ids : r.facilities)) !== JSON.stringify(ben.facilities.map(Number))) benefitDiffers = true;
         });
 
         // MFS (v4.9.49): a panel MFS pick (program_fields['138']) that
@@ -7380,7 +7637,7 @@
             if (benM && benM.ssnpProvided && Number(row.is_ssnp_covered) !== benM.ssnp) setReactive(vmMembers, row, 'is_ssnp_covered', benM.ssnp);
             if (benM && benM.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benM.dss) setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', benM.dss);
             if (benM && benM.facilitiesProvided
-                && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benM.facilities.map(Number))) {
+                && JSON.stringify(normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities)) !== JSON.stringify(benM.facilities.map(Number))) {
               setReactive(vmMembers, row, 'facilities_ids', benM.facilities.slice());
             }
             if (m.disability_type_id !== undefined && m.disability_type_id !== null && m.disability_type_id !== '' && Number(row.disability_type_id) !== Number(m.disability_type_id)) {
@@ -7635,7 +7892,7 @@
         const memberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
         optionUnfilled = await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, isRefill, correctionSets);
         await new Promise(r => setTimeout(r, isRefill ? 150 : 900));
-        const lateUnfilled = await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets);
+        const lateUnfilled = await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: true });
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
         // PMT + program additional fields (counts, location, age/education
         // bands). Runs after the option sync so head/spouse education ids
@@ -7643,9 +7900,9 @@
         // late pass covers PMT/program data that loads after the form.
         const dynUnfilled = (await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt)).unfilled;
         await new Promise(r => setTimeout(r, isRefill ? 150 : 600));
-        const dynLate = (await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, true, forcePmt)).unfilled;
+        const dynLate = (await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { background: true })).unfilled;
         await new Promise(r => setTimeout(r, isRefill ? 400 : 2000));
-        const dynLast = await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, true, forcePmt);
+        const dynLast = await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { background: true });
         const dynLate2 = dynLast.unfilled;
         gridCheckNotes.push(...(dynLast.gridNotes || []));
         optionUnfilled = [...new Set([...optionUnfilled, ...dynUnfilled, ...dynLate, ...dynLate2])];
@@ -7662,19 +7919,20 @@
         optionUnfilled.push('option sync error: ' + e.message);
       }
 
-      // Keep the single branch selected even if the site nulls it a
-      // few seconds later (enumerator-bank re-apply). Fire-and-forget.
-      try { watchSingleBranch(payload.head && payload.head.branch_name_id, vmHead, allVms, vmMembers); } catch (_) {}
-      // Keep the PMT/program sections filled even if their data
-      // arrives or rebuilds after autofill. Fire-and-forget.
+      // (v117) Normal form: NO background watchers at all. Manual
+      // website changes stand; only a new explicit Auto-Fill click
+      // writes panel values again. Halnagad only: Next/Save reloads
+      // from the server and wipes unsaved tabs, so its safer
+      // blank-only watcher remains.
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
-      try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
-      // Keep the member/head dropdowns filled even if their lookup
-      // lists arrive after the option passes. Fire-and-forget.
-      try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
-      // (v66) Halnagad update: Next/Save reloads from the server and
-      // wipes unsaved tabs — re-apply empty-only after each reload.
-      try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, counts, forcePmt); } catch (_) {}
+      const isHalnagadForm = isHalnagadUpdatePath()
+        || (allVms || []).some((v) => isHalnagadUpdateVm(v));
+      if (isHalnagadForm) {
+        try { watchSingleBranch(payload.head && payload.head.branch_name_id, vmHead, allVms, vmMembers); } catch (_) {}
+        try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
+        try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
+        try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, counts, forcePmt); } catch (_) {}
+      }
 
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
@@ -7934,33 +8192,10 @@
   }
 
   function findMediaVm(vmHead, allVms) {
-    const hasMediaState = (v) => !!v && (
-      v.imageDataUrl !== undefined || v.signatureDataUrl !== undefined ||
-      v.houseDataUrl !== undefined || v.nomineeImageDataUrl !== undefined ||
-      v.nomineeSignatureDataUrl !== undefined ||
-      // A saved draft's photo lives in a *Url (a relative path the
-      // preview helper resolves) — without these the media component
-      // was never found and the photo never resolved (v36). A
-      // non-empty string is required, so a component that merely
-      // declares an empty imageUrl does not count as the media one.
-      (typeof v.imageUrl === 'string' && !!v.imageUrl) ||
-      (typeof v.signUrl === 'string' && !!v.signUrl) ||
-      (typeof v.houseImageUrl === 'string' && !!v.houseImageUrl) ||
-      (typeof v.nomineeImageUrl === 'string' && !!v.nomineeImageUrl) ||
-      (typeof v.nomineeSignUrl === 'string' && !!v.nomineeSignUrl) ||
-      v.storedImagePath !== undefined ||
-      v.draftStoredImagePath !== undefined || v.storedSignaturePath !== undefined ||
-      v.draftStoredSignaturePath !== undefined
-    );
-    try {
-      if (hasMediaState(vmHead)) return vmHead;
-      for (const v of (allVms || [])) {
-        if (hasMediaState(v)) return v;
-      }
-    } catch (_) {}
-    return vmHead || null;
+    // (v116) Shared selection with upload: connected, draft-marked
+    // form -> draft VM, otherwise head.
+    return selectMediaVm(vmHead, allVms, false) || vmHead || null;
   }
-
   function blobToDataUrl(blob) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
@@ -8150,7 +8385,7 @@
   const PULLED_IMAGE_SLOTS = [
     { key: 'image', name: 'Applicant Photo', dataUrls: ['imageDataUrl'], urls: ['imageUrl'], files: ['image'], paths: ['draftStoredImagePath', 'storedImagePath'] },
     { key: 'signature', name: 'Signature', dataUrls: ['signatureDataUrl'], urls: ['signUrl'], files: ['signature'], paths: ['draftStoredSignaturePath', 'storedSignaturePath'] },
-    { key: 'house_image', name: 'House Photo', dataUrls: ['houseDataUrl'], urls: ['houseImageUrl'], files: ['house_image'], paths: ['draftStoredHouseImagePath'] },
+    { key: 'house_image', name: 'House Photo', dataUrls: ['houseDataUrl'], urls: ['houseImageUrl'], files: ['house_image'], paths: ['draftStoredHouseImagePath', 'storedHouseImagePath'] },
     { key: 'nominee_image', name: 'Nominee Photo', dataUrls: ['nomineeImageDataUrl'], urls: ['nomineeImageUrl'], files: ['nominee_image'], paths: ['draftStoredNomineeImagePath', 'storedNomineeImagePath'] },
     { key: 'nominee_signature', name: 'Nominee Signature', dataUrls: ['nomineeSignatureDataUrl'], urls: ['nomineeSignUrl'], files: ['nominee_signature'], paths: ['draftStoredNomineeSignaturePath', 'storedNomineeSignaturePath'] }
   ];
@@ -8199,19 +8434,7 @@
   const AUTOFILL_PHOTO_FIELDS = ['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'];
 
   function findUploadMediaVm(vmHead, allVms) {
-    try {
-      if (vmHead && typeof vmHead.uploadMediaField === 'function') return vmHead;
-      for (const v of (allVms || [])) {
-        if (v && typeof v.uploadMediaField === 'function') return v;
-      }
-      // (v64) Halnagad update component has no uploadMediaField: its
-      // photos live in imageFile/imageDataUrl/imageUrl (+ signature/
-      // house twins) on the form VM itself (bundle-verified).
-      const isHalnagadMedia = (v) => v && 'imageDataUrl' in v && 'signatureDataUrl' in v && 'houseDataUrl' in v;
-      if (isHalnagadMedia(vmHead)) return vmHead;
-      for (const v of (allVms || [])) if (isHalnagadMedia(v)) return v;
-    } catch (_) {}
-    return null;
+    return selectMediaVm(vmHead, allVms, true);
   }
   const HALNAGAD_PHOTO_KEYS = {
     image: { file: 'imageFile', dataUrl: 'imageDataUrl', preview: 'imageUrl' },
@@ -8221,8 +8444,10 @@
     nominee_signature: { file: 'nomineeSignatureFile', dataUrl: 'nomineeSignatureDataUrl', preview: 'nomineeSignUrl' }
   };
   function isHalnagadMediaVm(mediaVm) {
-    return !!(mediaVm && typeof mediaVm.uploadMediaField !== 'function'
-      && 'imageDataUrl' in mediaVm && 'signatureDataUrl' in mediaVm);
+    // (v116) Tightened: no-upload + dataUrls alone is a normal VM
+    // missing its method, never halnagad direct-set. Halnagad
+    // needs its route or shape markers too.
+    return !!(mediaVm && mediaVmMarkers(mediaVm).halnagad);
   }
 
   // (v79) Stored path reader for BOTH site components. The normal
@@ -8237,17 +8462,28 @@
   function storedMediaPath(mediaVm, field) {
     try {
       if (!mediaVm) return null;
+      const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
+      let siteKey = null;
+      if (typeof mediaVm.getMediaStoredPathKey === 'function') {
+        try { siteKey = mediaVm.getMediaStoredPathKey(field); } catch (_) {}
+      }
+      // Site key first when it is the draft key; draft keys before
+      // online keys so a stale online path never masks draft state.
+      if (siteKey && String(siteKey).startsWith('draftStored') && mediaVm[siteKey]) {
+        return mediaVm[siteKey];
+      }
+      if (spec) {
+        for (const k of spec.stored) {
+          if (k.startsWith('draftStored') && mediaVm[k]) return mediaVm[k];
+        }
+      }
+      if (siteKey && mediaVm[siteKey]) return mediaVm[siteKey];
+      if (spec) {
+        for (const k of spec.stored) if (mediaVm[k]) return mediaVm[k];
+      }
       if (typeof mediaVm.getStoredMediaPath === 'function') {
         const p = mediaVm.getStoredMediaPath(field);
         if (p) return p;
-      }
-      if (typeof mediaVm.getMediaStoredPathKey === 'function') {
-        const k = mediaVm.getMediaStoredPathKey(field);
-        if (k && mediaVm[k]) return mediaVm[k];
-      }
-      const spec = (typeof MEDIA_SLOT_KEYS !== 'undefined') ? MEDIA_SLOT_KEYS[field] : null;
-      if (spec) {
-        for (const k of spec.stored) if (mediaVm[k]) return mediaVm[k];
       }
     } catch (_) {}
     return null;
@@ -8429,36 +8665,46 @@
     if (!isTrustedPhotoUrl(dataUrl)) return false;
     const key = storageKeyFromPhotoUrl(dataUrl);
     if (!key || !mediaVm) return false;
-    // The final submit's appendStoredMediaToFormData reads the
-    // mixin's keys; the draft submit's appendDraftMediaToFormData and
-    // the form's own submit gates read the draft keys. Set both, so
-    // the photo is present whichever path submits it.
-    const MIXIN_STORED = { image: 'storedImagePath', signature: 'storedSignaturePath', nominee_image: 'storedNomineeImagePath', nominee_signature: 'storedNomineeSignaturePath' };
-    const MIXIN_PREVIEW = { image: 'imageUrl', signature: 'signUrl', nominee_image: 'nomineeImageUrl', nominee_signature: 'nomineeSignUrl' };
-    const storedKey = (typeof mediaVm.getMediaStoredPathKey === 'function') ? mediaVm.getMediaStoredPathKey(field) : null;
-    const previewKey = (typeof mediaVm.getMediaPreviewKey === 'function') ? mediaVm.getMediaPreviewKey(field) : null;
+    // (v116) Link only into the selected component's own key set.
+    // Draft VM: only a qualifying draft-media key counts — a
+    // non-draft stored file must not clear draft-missing or count
+    // as landed (byte upload / honest failure instead). Online VM:
+    // online stored key only, never draftStored*.
+    const kind = mediaVmKind(mediaVm);
+    if (kind === 'halnagad') return false;
+    const DRAFT_STORED = { image: 'draftStoredImagePath', signature: 'draftStoredSignaturePath', house_image: 'draftStoredHouseImagePath', nominee_image: 'draftStoredNomineeImagePath', nominee_signature: 'draftStoredNomineeSignaturePath' };
+    const ONLINE_STORED = { image: 'storedImagePath', signature: 'storedSignaturePath', house_image: 'storedHouseImagePath', nominee_image: 'storedNomineeImagePath', nominee_signature: 'storedNomineeSignaturePath' };
+    const PREVIEW = { image: 'imageUrl', signature: 'signUrl', house_image: 'houseImageUrl', nominee_image: 'nomineeImageUrl', nominee_signature: 'nomineeSignUrl' };
+    const isDraft = kind === 'draft';
+    if (isDraft && !isStoredDraftMediaPath(key)) return false;
+    const storedKey = isDraft ? DRAFT_STORED[field] : ONLINE_STORED[field];
+    if (!storedKey) return false;
+    let previewKey = PREVIEW[field] || null;
+    try {
+      if (typeof mediaVm.getMediaPreviewKey === 'function') {
+        previewKey = mediaVm.getMediaPreviewKey(field) || previewKey;
+      }
+    } catch (_) {}
     let linkChanged = false;
     const setKey = (k, v) => {
-      if (!k || (k in mediaVm && sameModelValue(mediaVm[k], v))) return false;
+      if (!k || (k in mediaVm && typeof sameModelValue === 'function' && sameModelValue(mediaVm[k], v))) return false;
+      if (!k || (k in mediaVm && mediaVm[k] === v)) return false;
       try { if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm, k, v); else mediaVm[k] = v; } catch (_) { try { mediaVm[k] = v; } catch (_) {} }
       linkChanged = true;
       return true;
     };
-    // The site's own draft-media path first: it sets the preview URL
-    // (rebuilt from the key) and the stored key, and clears any
-    // stale File for the slot.
-    try {
-      if (typeof mediaVm.applyDraftMediaFromStorage === 'function' && storedKey && previewKey
-          && !(mediaVm[storedKey] === key && mediaVm[previewKey] === dataUrl)) {
-        mediaVm.applyDraftMediaFromStorage({ path: key, url: dataUrl, previewKey, storedKey, dataKey: field });
-      }
-    } catch (_) {}
-    if (storedKey) setKey(storedKey, key);
+    if (isDraft) {
+      try {
+        if (typeof mediaVm.applyDraftMediaFromStorage === 'function' && previewKey
+            && !(mediaVm[storedKey] === key && mediaVm[previewKey] === dataUrl)) {
+          mediaVm.applyDraftMediaFromStorage({ path: key, url: dataUrl, previewKey, storedKey, dataKey: field });
+        }
+      } catch (_) {}
+    }
+    setKey(storedKey, key);
     if (previewKey) setKey(previewKey, dataUrl);
-    if (MIXIN_STORED[field]) setKey(MIXIN_STORED[field], key);
-    if (MIXIN_PREVIEW[field]) setKey(MIXIN_PREVIEW[field], dataUrl);
-    if (field === 'image' && 'draftApplicantImageMissing' in mediaVm) setKey('draftApplicantImageMissing', false);
-    if (field === 'house_image' && 'draftHouseImageMissing' in mediaVm) setKey('draftHouseImageMissing', false);
+    if (isDraft && field === 'image' && 'draftApplicantImageMissing' in mediaVm) setKey('draftApplicantImageMissing', false);
+    if (isDraft && field === 'house_image' && 'draftHouseImageMissing' in mediaVm) setKey('draftHouseImageMissing', false);
     try { if (mediaVm.data && mediaVm.data[field] !== null) { mediaVm.data[field] = null; linkChanged = true; } } catch (_) {}
     if (linkChanged) {
       try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
@@ -8466,19 +8712,16 @@
     try {
       if (mediaVm.mediaUploadState) {
         const st = { status: 'success', progress: 100, error: null, file: null };
-        if (!sameModelValue(mediaVm.mediaUploadState[field], st)) {
+        const same = typeof sameModelValue === 'function'
+          ? sameModelValue(mediaVm.mediaUploadState[field], st)
+          : mediaVm.mediaUploadState[field] === st;
+        if (!same) {
           if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
           else mediaVm.mediaUploadState[field] = st;
         }
       }
     } catch (_) {}
-    // Verify the stored path actually landed (the draft key at
-    // least); otherwise the submit would not see the photo.
-    try {
-      if (storedKey && mediaVm[storedKey] === key) return true;
-      if (MIXIN_STORED[field] && mediaVm[MIXIN_STORED[field]] === key) return true;
-    } catch (_) {}
-    return false;
+    try { return mediaVm[storedKey] === key; } catch (_) { return false; }
   }
 
   // (v57) One photo slot's keys on the form, for replacing a photo
@@ -8490,11 +8733,11 @@
   // set and the draft set). house_image has no mixin stored key, only
   // the draft one.
   const MEDIA_SLOT_KEYS = {
-    image: { stored: ['storedImagePath', 'draftStoredImagePath'], preview: ['imageUrl'], dataUrl: ['imageDataUrl'], data: ['image', 'imageUrl'], file: ['imageFile'], missing: 'draftApplicantImageMissing' },
-    signature: { stored: ['storedSignaturePath', 'draftStoredSignaturePath'], preview: ['signUrl'], dataUrl: ['signatureDataUrl'], data: ['signature', 'signUrl'], file: ['signatureFile'], missing: null },
-    house_image: { stored: ['draftStoredHouseImagePath'], preview: ['houseImageUrl'], dataUrl: ['houseDataUrl'], data: ['house_image', 'houseImageUrl'], file: ['houseFile'], missing: 'draftHouseImageMissing' },
-    nominee_image: { stored: ['storedNomineeImagePath', 'draftStoredNomineeImagePath'], preview: ['nomineeImageUrl'], dataUrl: ['nomineeImageDataUrl'], data: ['nominee_image', 'nomineeImageUrl'], file: ['nomineeImageFile'], missing: null },
-    nominee_signature: { stored: ['storedNomineeSignaturePath', 'draftStoredNomineeSignaturePath'], preview: ['nomineeSignUrl'], dataUrl: ['nomineeSignatureDataUrl'], data: ['nominee_signature', 'nomineeSignUrl'], file: ['nomineeSignatureFile'], missing: null }
+    image: { stored: ['draftStoredImagePath', 'storedImagePath'], preview: ['imageUrl'], dataUrl: ['imageDataUrl'], data: ['image', 'imageUrl'], file: ['imageFile'], missing: 'draftApplicantImageMissing' },
+    signature: { stored: ['draftStoredSignaturePath', 'storedSignaturePath'], preview: ['signUrl'], dataUrl: ['signatureDataUrl'], data: ['signature', 'signUrl'], file: ['signatureFile'], missing: null },
+    house_image: { stored: ['draftStoredHouseImagePath', 'storedHouseImagePath'], preview: ['houseImageUrl'], dataUrl: ['houseDataUrl'], data: ['house_image', 'houseImageUrl'], file: ['houseFile'], missing: 'draftHouseImageMissing' },
+    nominee_image: { stored: ['draftStoredNomineeImagePath', 'storedNomineeImagePath'], preview: ['nomineeImageUrl'], dataUrl: ['nomineeImageDataUrl'], data: ['nominee_image', 'nomineeImageUrl'], file: ['nomineeImageFile'], missing: null },
+    nominee_signature: { stored: ['draftStoredNomineeSignaturePath', 'storedNomineeSignaturePath'], preview: ['nomineeSignUrl'], dataUrl: ['nomineeSignatureDataUrl'], data: ['nominee_signature', 'nomineeSignUrl'], file: ['nomineeSignatureFile'], missing: null }
   };
   function mediaSetKey(mediaVm, k, v) {
     if (!mediaVm || !k) return false;
@@ -8518,29 +8761,63 @@
   function applyUploadedMedia(mediaVm, field, res) {
     const spec = MEDIA_SLOT_KEYS[field];
     if (!mediaVm || !spec) return storedMediaPath(mediaVm, field);
-    const path = (res && res.path) || storedMediaPath(mediaVm, field);
-    if (path) {
-      let storedKey = null;
-      try { storedKey = typeof mediaVm.getMediaStoredPathKey === 'function' ? mediaVm.getMediaStoredPathKey(field) : null; } catch (_) {}
-      if (storedKey) mediaSetKey(mediaVm, storedKey, path);
-      spec.stored.forEach((k) => { if (k in mediaVm) mediaSetKey(mediaVm, k, path); });
+    // (v116) Response shapes: path / data.path (+ url twins).
+    const respPath = (res && (res.path
+      || (res.data && (res.data.path
+        || (res.data.data && res.data.data.path))))) || null;
+    const respUrl = (res && (res.url
+      || (res.data && (res.data.url
+        || (res.data.data && res.data.data.url))))) || null;
+    const kind = mediaVmKind(mediaVm);
+    const isDraft = kind === 'draft';
+    const draftKey = spec.stored.find((k) => k.startsWith('draftStored')) || null;
+    const onlineKey = spec.stored.find((k) => /^stored[A-Z]/.test(k)) || null;
+    let landed = null;
+    if (isDraft) {
+      // Site-set draftStored (upload method landed it) counts as
+      // is; a response path we apply ourselves must qualify as
+      // draft-media. An online/non-draft path is never copied into
+      // draftStored* and never clears draft-missing.
+      const siteDraft = draftKey ? mediaVm[draftKey] : null;
+      const d = (mediaVm.data && typeof mediaVm.data === 'object') ? mediaVm.data : {};
+      const da = (mediaVm.draftApplicant && typeof mediaVm.draftApplicant === 'object')
+        ? mediaVm.draftApplicant : {};
+      const dataPath = [d[field], da[field],
+        field === 'house_image' ? (da.houseImage || da.house) : null]
+        .find((v) => isStoredDraftMediaPath(v)) || null;
+      if (siteDraft) landed = siteDraft;
+      else if (respPath && isStoredDraftMediaPath(respPath)) {
+        if (draftKey) mediaSetKey(mediaVm, draftKey, respPath);
+        landed = draftKey && mediaVm[draftKey] === respPath ? respPath : null;
+      } else if (dataPath) {
+        if (draftKey) mediaSetKey(mediaVm, draftKey, dataPath);
+        landed = dataPath;
+      }
+      if (!landed) return null;
+    } else {
+      const path = respPath || (onlineKey ? mediaVm[onlineKey] : null)
+        || storedMediaPath(mediaVm, field);
+      if (path && onlineKey) mediaSetKey(mediaVm, onlineKey, path);
+      landed = path || null;
+      if (!landed) return null;
     }
     let preview = null;
-    try { preview = typeof mediaVm.resolveStorageMediaUrl === 'function' ? mediaVm.resolveStorageMediaUrl(path) : null; } catch (_) {}
+    try { preview = typeof mediaVm.resolveStorageMediaUrl === 'function' ? mediaVm.resolveStorageMediaUrl(landed) : null; } catch (_) {}
     if (!preview) {
-      try { preview = typeof mediaVm.rewriteMediaGatewayUrl === 'function' ? mediaVm.rewriteMediaGatewayUrl(res && res.url) : null; } catch (_) {}
+      try { preview = typeof mediaVm.rewriteMediaGatewayUrl === 'function' ? mediaVm.rewriteMediaGatewayUrl(respUrl) : null; } catch (_) {}
     }
-    if (!preview) preview = (res && res.url) || null;
+    if (!preview) preview = respUrl || null;
     if (preview) {
       spec.preview.forEach((k) => {
         mediaSetKey(mediaVm, k, preview);
         if (mediaVm.data && k in mediaVm.data && mediaVm.data[k] !== preview) { try { mediaVm.data[k] = preview; } catch (_) {} }
       });
     }
-    try { if (mediaVm.data && mediaVm.data[field] !== null) mediaVm.data[field] = null; } catch (_) {}
+    try { if (mediaVm.data && mediaVm.data[field] !== null
+      && !(isDraft && isStoredDraftMediaPath(mediaVm.data[field]))) mediaVm.data[field] = null; } catch (_) {}
     if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, { status: 'success', progress: 100, error: null, file: null }); else if (mediaVm.mediaUploadState) mediaVm.mediaUploadState[field] = { status: 'success', progress: 100, error: null, file: null };
-    if (spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
-    return storedMediaPath(mediaVm, field) || path || null;
+    if (isDraft && spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
+    return landed;
   }
   // Snapshot one slot's photo state, so a failed replacement can put
   // the old photo back exactly as it was.
@@ -8624,6 +8901,9 @@
     // tick, no saving/settle gate and no heavy mutex. Halnagad keeps
     // the safer gated watcher.
     const normalPhotoWatcher = !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath();
+    // (v117) Normal form has no photo watcher: upload + in-click
+    // recheck only. Halnagad keeps its gated photo guard.
+    if (normalPhotoWatcher) return;
     const st = photoWatchState;
     // One record per slot per media VM: a remounted/new form's
     // record must not be swallowed by a previous form's identical
@@ -8756,7 +9036,7 @@
             if (isPlaceholderPhotoValue(curPreview) && isPlaceholderPhotoValue(curDataUrl)) reverted = true;
             else if (curPreview === rec.oldPreview || curDataUrl === rec.oldPreview) reverted = true;
             else if (!String(curPreview || '').startsWith('data:') && !String(curDataUrl || '').startsWith('data:')
-              && rec.im && rec.im.replace) reverted = true;
+              && rec.im && rec.im.replace && !isHttpsPhotoValue(curPreview) && !isHttpsPhotoValue(curDataUrl)) reverted = true;
             else thirdPhoto = true;
           } else { st.pending.delete(rec.pendingKey); continue; }
           if (thirdPhoto) { st.pending.delete(rec.pendingKey); continue; }
@@ -8860,6 +9140,32 @@
       images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); summary.slots.push({ slot: im.slot, status: 'failed', message: 'Photo upload not available on this form' }); } });
       return summary;
     }
+    // (v116) Draft component adds draft_id internally from
+    // draftApplicationId: if that key exists but is still empty,
+    // wait bounded (mount-wait pattern) for it to land, rescanning
+    // for the draft VM. Never fall back to an online VM; if it
+    // never lands, fail honestly without an upload call. Old-bundle
+    // draft VMs without the key proceed (route/editing id internal).
+    if (mediaVmKind(mediaVm) === 'draft'
+        && ('draftApplicationId' in mediaVm || 'editingDraftId' in mediaVm
+          || 'draftApplicationDbId' in mediaVm)
+        && !mediaDraftIdValue(mediaVm)) {
+      for (let attempt = 0; attempt < 6 && !mediaDraftIdValue(mediaVm); attempt++) {
+        await new Promise((r) => setTimeout(r, 500));
+        try {
+          if (typeof getVueNodes === 'function') {
+            const fresh = getVueNodes();
+            const cand = findUploadMediaVm(fresh.vmHead, fresh.allVms);
+            if (cand && mediaVmKind(cand) === 'draft') mediaVm = cand;
+          }
+        } catch (_) {}
+      }
+      if (!mediaDraftIdValue(mediaVm)) {
+        const msg = 'Draft photo upload not ready (draft id missing) — reopen the draft, then Auto-Fill again';
+        images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: msg }); summary.slots.push({ slot: im.slot, status: 'failed', message: msg }); } });
+        return summary;
+      }
+    }
     // (v59) One slot's upload, with a single retry inside the run:
     // a transient failure (network, timeout, gateway byte-fetch)
     // used to need a second Auto-Fill click. Returns the outcome
@@ -8923,9 +9229,16 @@
         // draft-missing is visually missing (applicant screenshot:
         // signature/house landed, applicant placeholder skipped).
         // It must upload/heal in this click, replace or not.
-        const visuallyMissing0 = !pickedFile0
-          && isPlaceholderPhotoValue(curPreview0) && isPlaceholderPhotoValue(curData0)
-          && (curMissingPre || curPlaceholderPre || !!storedMediaPath(mediaVm, field) || curEmptyPreview0);
+        const samePreview0 = typeof im.dataUrl === 'string' && !!im.dataUrl
+          && (curPreview0 === im.dataUrl || curData0 === im.dataUrl);
+        // (v116) Draft-missing exact overrides a real-looking
+        // non-draft preview / stale online stored path too: heal
+        // by uploading, unless a picked File or the same panel
+        // bytes are already previewing.
+        const visuallyMissing0 = !pickedFile0 && !samePreview0
+          && (curMissingPre
+            || (isPlaceholderPhotoValue(curPreview0) && isPlaceholderPhotoValue(curData0)
+              && (curPlaceholderPre || !!storedMediaPath(mediaVm, field) || curEmptyPreview0)));
         if (visuallyMissing0 && !forceWatch
           && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
@@ -8934,6 +9247,10 @@
           if (spec0.missing && spec0.missing in mediaVm) mediaSetKey(mediaVm, spec0.missing, false);
           return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
             curPath: storedMediaPath(mediaVm, field), curPreview: im.dataUrl };
+        }
+        if (samePreview0 && curMissingPre && !forceWatch && !im.replace) {
+          return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
+            curPath: storedMediaPath(mediaVm, field), curPreview: curPreview0 || curData0 || null };
         }
         if ((visuallyMissing0 || curEmptyPreview0) && !forceWatch && !curMissingPre) {
           // Same landed photo, preview wiped: repair preview from
@@ -9027,11 +9344,21 @@
           }
           // (v98) A hung site upload must not block the serialized
           // photo queue forever.
+          if (typeof mediaVm.uploadMediaField !== 'function') {
+            throw new Error('Photo upload not available on this form');
+          }
           const uploadTimeoutMs = Number(photoWatchState.uploadTimeoutMs) > 0
             ? Number(photoWatchState.uploadTimeoutMs) : 30000;
           uploadCalled = true;
+          // (v116) Draft: 2 args (site adds draft_id internally).
+          // Online: mediaToken as third arg when present, else
+          // undefined — never a fabricated token.
+          const uploadPromise = mediaVmKind(mediaVm) === 'draft'
+            ? mediaVm.uploadMediaField(field, file)
+            : mediaVm.uploadMediaField(field, file,
+                mediaVm.mediaToken ? mediaVm.mediaToken : undefined);
           const res = await Promise.race([
-            mediaVm.uploadMediaField(field, file),
+            uploadPromise,
             new Promise((_, reject) => {
               const t = setTimeout(() => reject(new Error('Photo upload timed out')), uploadTimeoutMs);
               try { if (t && typeof t.unref === 'function') t.unref(); } catch (_) {}
@@ -9053,16 +9380,19 @@
               // blind duplicate upload.
               const oldPreview2 = oldSlot && previewKey
                 ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || oldPreview0) : oldPreview0;
-              if (isHttpsPhotoValue(newPreview) && newPreview !== oldPreview2
+              if (mediaVmKind(mediaVm) !== 'draft'
+                && isHttpsPhotoValue(newPreview) && newPreview !== oldPreview2
                 && !photoSlotMissingFlag(mediaVm, field)) {
                 return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview, oldPreview: oldPreview2 };
               }
-              if (attempt === 0 && isPlaceholderPhotoValue(newPreview)
+              if (attempt === 0 && (isPlaceholderPhotoValue(newPreview)
+                  || mediaVmKind(mediaVm) === 'draft')
                 && !storedMediaPath(mediaVm, field)) {
                 uploadCalled = false;
                 continue;
               }
-              if (oldSlot && isPlaceholderPhotoValue(newPreview)) restoreMediaSlot(mediaVm, field, oldSlot);
+              if (oldSlot && (isPlaceholderPhotoValue(newPreview)
+                  || mediaVmKind(mediaVm) === 'draft')) restoreMediaSlot(mediaVm, field, oldSlot);
               return { status: 'failed', message: 'Upload did not land on the form' };
             }
             const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
@@ -9082,10 +9412,14 @@
             const spec3 = MEDIA_SLOT_KEYS[field];
             const pk3 = spec3 && spec3.preview && spec3.preview[0];
             const landedPreview = pk3 ? (mediaVm[pk3] || (mediaVm.data && mediaVm.data[pk3]) || null) : null;
+            const draftKey3 = spec3 && spec3.stored.find((k) => k.startsWith('draftStored'));
+            const draftLanded = mediaVmKind(mediaVm) !== 'draft'
+              || !!(draftKey3 && mediaVm[draftKey3]
+                && mediaVm[draftKey3] !== oldPath);
             const changedPath = landedPath && landedPath !== oldPath;
             const changedPreview = isHttpsPhotoValue(landedPreview)
               && landedPreview !== oldPreview0;
-            if ((changedPath || changedPreview)
+            if (draftLanded && (changedPath || changedPreview)
               && !isExplicitPlaceholderPhotoValue(landedPreview)
               && !photoSlotMissingFlag(mediaVm, field)) {
               return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
@@ -9181,7 +9515,8 @@
     // matches the one the upload set, upload once more in the same
     // run. A re-upload that fails counts the original upload as
     // lost (the old photo is back) instead of keeping it.
-    const recheck = uploadedSlots.filter((rec) => rec.newPath || rec.newPreview);
+    const recheck = uploadedSlots.filter((rec) => !rec.failedReplace
+      && (rec.newPath || rec.newPreview));
     const doPhotoRecheck = async () => {
       for (const rec of recheck) {
         let cur = null;
@@ -9656,8 +9991,13 @@
           disability_type_id: pullId(headRowPull.disability_type_id),
           health_condition_id: pullId(headRowPull.health_condition_id),
           is_ssnp_covered: (headRowPull.is_ssnp_covered === 0 || headRowPull.is_ssnp_covered === 1) ? Number(headRowPull.is_ssnp_covered) : undefined,
-          ssnp_explicit: Number(headRowPull.is_ssnp_covered) === 1 || (Array.isArray(headRowPull.facilities_ids) && headRowPull.facilities_ids.length > 0),
-          facilities_ids: Array.isArray(headRowPull.facilities_ids) ? headRowPull.facilities_ids.map(Number).filter((n) => !Number.isNaN(n)) : [],
+          ssnp_explicit: Number(headRowPull.is_ssnp_covered) === 1
+            || normalizeFacilityIds(headRowPull.facilities_ids !== undefined ? headRowPull.facilities_ids : headRowPull.facilities).length > 0
+            || !!benefitProgramTextOf(headRowPull),
+          facilities_ids: normalizeFacilityIds(headRowPull.facilities_ids !== undefined ? headRowPull.facilities_ids : headRowPull.facilities),
+          benefit_program: benefitProgramTextOf(headRowPull) || undefined,
+          benefit_card_id: Number(headRowPull.benefit_card_id || headRowPull.benefit_auto_card_id || 0)
+            || halnagadCardId(benefitProgramTextOf(headRowPull)) || undefined,
           is_dss_training_or_financial_benefit: (headRowPull.is_dss_training_or_financial_benefit === 0 || headRowPull.is_dss_training_or_financial_benefit === 1) ? Number(headRowPull.is_dss_training_or_financial_benefit) : undefined,
           dss_explicit: Number(headRowPull.is_dss_training_or_financial_benefit) === 1
         } : {}),
@@ -9774,6 +10114,20 @@
         isBeneficiary: pullHalnagadSource === 'beneficiary' && !!pullHalnagadProgram.trim(),
         cardId: (pullHalnagadSource === 'beneficiary' && pullHalnagadProgram.trim()) ? halnagadCardId(pullHalnagadProgram) : 0
       };
+      // (v116) Merge beneficiary programme/card into head benefit
+      // fields in the pull payload itself: programme-only yields
+      // exactly [162] for widow/disability/old-age/maternity.
+      if (pullHalnagad.isBeneficiary) {
+        head.benefit_program = pullHalnagad.program;
+        head.benefit_card_id = pullHalnagad.cardId;
+        head.is_ssnp_covered = 1;
+        head.ssnp_explicit = true;
+        sanitizeBenefitCards(head, {
+          autoCardId: pullHalnagad.cardId, benefitEvidence: true,
+        });
+      } else if (benefitProgramTextOf(head)) {
+        sanitizeBenefitCards(head);
+      }
 
       window.dispatchEvent(new CustomEvent('FC_PRO_PULL_RESULT', {
         detail: { version: FC_INJECT_VERSION, success: true, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap } }
