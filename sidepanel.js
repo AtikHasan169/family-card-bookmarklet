@@ -56,13 +56,14 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.241-live';
-// (v4.9.241) The panel requires injector v117 (background watcher blank-only).
+const CURRENT_VERSION_TAG = 'v4.9.242-live';
+// (v4.9.242) The panel requires injector v118 (one-click in-click
+// completion: programme snake/camel + photo retry, no normal watcher).
 // An older injector still loaded in the page (bookmarklet rerun
 // cannot replace its closures) shows a persistent banner and
 // Auto-Fill/Pull stay blocked until the page is reloaded — the
 // old injector's wholesale card fill must never run again.
-const EXPECTED_INJECTOR_VERSION = 'v117';
+const EXPECTED_INJECTOR_VERSION = 'v118';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {

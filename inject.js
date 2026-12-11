@@ -69,7 +69,14 @@
   // option/photo all removed); one-click Auto-Fill completes within
   // the click + photo recheck. Halnagad watcher remains, blank-only:
   // a non-blank manual website edit stands until explicit Auto-Fill.
-  const FC_INJECT_VERSION = 'v117';
+  // v118: one-click completion inside the click (still NO normal
+  // watcher): programme tab snake+camel arrays filled/verified with
+  // definition-free fallback ids + entry creation (v108 fix restored
+  // after the v110 base dropped it), bounded in-click retry loop
+  // until programme/PMT/options verify; photo upload retries failed
+  // slots in-click with fresh VM/token/draft-id rescan + landing
+  // poll, both-marker media VM no longer misread as draft.
+  const FC_INJECT_VERSION = 'v118';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -1004,10 +1011,18 @@
         'draftStoredNomineeSignaturePath', 'draftApplicantImageMissing',
         'draftHouseImageMissing', 'draftApplicant'];
       if (draftKeys.some((k) => k in vm)) m.draft = true;
+      // (v118) An EMPTY draft-id key is not strong draft proof: a
+      // fresh online component can carry draft keys plus a live
+      // mediaToken, and reading it as draft hard-failed every photo
+      // ("draft id missing") without one upload call. Strong =
+      // non-empty id, a draftApplicant object, a stored draft path,
+      // a true draft-missing flag, or the draft storage applier.
       if (mediaDraftIdValue(vm)
-          || 'draftApplicationId' in vm || 'editingDraftId' in vm
-          || 'draftApplicationDbId' in vm
           || (vm.draftApplicant && typeof vm.draftApplicant === 'object')
+          || vm.draftStoredImagePath || vm.draftStoredSignaturePath
+          || vm.draftStoredHouseImagePath
+          || vm.draftApplicantImageMissing === true
+          || vm.draftHouseImageMissing === true
           || typeof vm.applyDraftMediaFromStorage === 'function') {
         m.draft = true; m.draftStrong = true;
       }
@@ -1015,7 +1030,7 @@
         for (const f of ['image', 'signature', 'house_image']) {
           try {
             const k = vm.getMediaStoredPathKey(f);
-            if (typeof k === 'string' && k.startsWith('draftStored')) m.draft = true;
+            if (typeof k === 'string' && k.startsWith('draftStored')) { m.draft = true; m.draftStrong = true; }
             if (typeof k === 'string' && /^stored[A-Z]/.test(k)) m.online = true;
           } catch (_) {}
         }
@@ -1044,6 +1059,10 @@
   function mediaVmKind(vm) {
     const m = mediaVmMarkers(vm);
     if (m.halnagad) return 'halnagad';
+    if (m.draftStrong) return 'draft';
+    // (v118) Both-marker VM with a live token and no strong draft
+    // proof is the online component: upload with the token.
+    if (m.online && vm && vm.mediaToken) return 'online';
     if (m.draft) return 'draft';
     if (m.online) return 'online';
     return 'unknown';
@@ -1092,10 +1111,11 @@
       const draftMarkedForm = pool.some((v) => mediaVmMarkers(v).draftStrong);
       const rank = (v) => {
         const m = mediaVmMarkers(v);
+        const kind = mediaVmKind(v);
         let kindRank;
-        if (draftMarkedForm) kindRank = m.draft ? 0 : (m.online ? 2 : 1);
+        if (draftMarkedForm) kindRank = kind === 'draft' ? 0 : (kind === 'online' ? 2 : 1);
         else if (v === vmHead && (m.draft || m.online)) kindRank = 0;
-        else kindRank = m.draft ? 1 : (m.online ? 2 : 3);
+        else kindRank = kind === 'draft' ? 1 : (kind === 'online' ? 2 : 3);
         return [mediaVmConnectedRank(v), kindRank, v === vmHead ? 0 : 1];
       };
       pool.sort((a, b) => {
@@ -1111,7 +1131,7 @@
   // stale online stored path does not clear it.
   function draftMediaMissing(vm, field) {
     try {
-      if (!vm || !mediaVmMarkers(vm).draft) return false;
+      if (!vm || mediaVmKind(vm) !== 'draft') return false;
       const d = (vm.data && typeof vm.data === 'object') ? vm.data : {};
       const da = (vm.draftApplicant && typeof vm.draftApplicant === 'object')
         ? vm.draftApplicant : {};
@@ -4270,25 +4290,54 @@
     // mutates entries that already exist, so returning the populated
     // array is safe for it too).
     let values = null, fields = null, firstValues = null;
+    const valuesArrays = [];
     const consider = (v) => {
       if (!v) return;
-      if (Array.isArray(v.applicationAllowanceValues)) {
-        if (!firstValues) firstValues = v.applicationAllowanceValues;
-        if (!values && v.applicationAllowanceValues.length) values = v.applicationAllowanceValues;
+      // (v118) The normal form's live/submit programme model is
+      // snake-case data.application_allowance_values; the programme
+      // component uses camelCase applicationAllowanceValues. The
+      // v108 fix collected BOTH distinct arrays and filled/verified
+      // every one; the v110 base (from v106) dropped it, so an
+      // unopened Programme tab wrote nowhere on the first click and
+      // only the (now removed) normal watcher masked it. Collect
+      // every distinct array again — a filled shadow array must
+      // never hide a blank rendered/submit array.
+      for (const arr of [v.applicationAllowanceValues, v.application_allowance_values]) {
+        if (!Array.isArray(arr) || valuesArrays.includes(arr)) continue;
+        valuesArrays.push(arr);
+        if (!firstValues) firstValues = arr;
+        if (!values && arr.length) values = arr;
       }
       if (!fields && Array.isArray(v.displayAdditionalFields) && v.displayAdditionalFields.length) fields = v.displayAdditionalFields;
-      if (v.data) {
-        if (Array.isArray(v.data.applicationAllowanceValues)) {
-          if (!firstValues) firstValues = v.data.applicationAllowanceValues;
-          if (!values && v.data.applicationAllowanceValues.length) values = v.data.applicationAllowanceValues;
-        }
-        if (!fields && Array.isArray(v.data.displayAdditionalFields) && v.data.displayAdditionalFields.length) fields = v.data.displayAdditionalFields;
-      }
+      if (v.data && v.data !== v) consider(v.data);
     };
     consider(vmHead);
     if (headTarget) consider(headTarget);
     (allVms || []).forEach(consider);
-    return { values: values || firstValues, fields };
+    return { values: values || firstValues, valuesArrays, fields };
+  }
+
+  // (v118) Deterministic programme option ids when the field
+  // definitions are not mounted (Programme tab never opened):
+  // count fields are base+number (same bases the pull naming uses,
+  // PROGRAM_COUNT_BASE below), DSS 96 is 650/651, MFS/abroad arrive
+  // as numeric overrides. Ranges are the site's option counts;
+  // out-of-range counts resolve to null (reported, never guessed).
+  const PROGRAM_COUNT_RANGE = { 75: [0, 10], 77: [1, 10], 142: [0, 6], 139: [0, 6], 140: [0, 6], 141: [0, 6] };
+  function programFallbackId(fid, derived, progOverrides) {
+    const ov = progOverrides ? (progOverrides[fid] ?? progOverrides[String(fid)]) : undefined;
+    if (ov !== undefined && ov !== null && ov !== false && /^\d+$/.test(String(ov).trim())) return Number(ov);
+    if (derived && typeof derived === 'object' && derived.number !== undefined) {
+      const base = (typeof PROGRAM_COUNT_BASE !== 'undefined') ? PROGRAM_COUNT_BASE[fid] : undefined;
+      const range = PROGRAM_COUNT_RANGE[fid];
+      const num = Number(derived.number);
+      if (base === undefined || !Number.isFinite(num)) return null;
+      if (range && (num < range[0] || num > range[1])) return null;
+      if (Number(fid) === 77 && num === 0) return null; // no 0 option
+      return base + num;
+    }
+    if (typeof derived === 'number') return derived;
+    return null;
   }
 
   // Cash usage — the 2500 Tk distribution (v27). The form component
@@ -4946,30 +4995,76 @@
     // Household Size scalar (v77): vm.house_size / data.house_size
     // follows the real total on every dynamic pass + watcher tick.
     if (rowsMatchHouse && (!onlyPmtIds || onlyPmtIds.has(1))) applyHouseSizeScalar(vmHead, allVms, headTarget, counts.totalMembers, { background });
-    const { values: progValues, fields: progFields } = resolveProgramState(vmHead, allVms, headTarget);
-    if (Array.isArray(progValues) && Array.isArray(progFields)) {
-      const allFids = new Set([...derivedProg.keys(),
-        ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
-      for (const fid of allFids) {
-        if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
-        const entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
-        if (!entry) continue;
-        // A forced question (v26: program 96 DSS, re-derived from the
-        // members) overwrites even when already filled — same rule as
-        // the PMT pass above. Everything else stays empty-only.
-        const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
-        if (!isEmptyModelVal(curProgVal) && !(forcePmt && forcePmt.qids && forcePmt.qids.has(fid))) continue;
-        const field = progFields.find(f => Number(f.id) === Number(fid));
-        // (v64) Halnagad program fields may carry options under the
-        // plural key; accept either (bundle uses singular, API plural).
-        const fieldOptions = field && (field.additional_field_value || field.additional_field_values);
-        if (!field || !Array.isArray(fieldOptions) || !fieldOptions.length) continue;
-        const fakeVInst = { items: fieldOptions, itemValue: 'id', returnObject: false };
-        const choice = resolveChoice(fakeVInst, fid, derivedProg.get(fid), progOverrides);
-        if (!choice) continue;
-        if (String(curProgVal ?? '') !== String(choice.ids[0])) {
-          setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', choice.ids[0]);
+    // (v118) Programme model pass, every distinct snake+camel
+    // array, definitions optional: an unopened Programme tab has no
+    // displayAdditionalFields and may have no entries yet, so the
+    // old gate (values AND fields AND pre-existing entry AND live
+    // options) silently wrote nothing on the first click. Choice
+    // resolves through live options when present, else the
+    // deterministic fallback id; missing entries are created in
+    // every array. Explicit Auto-Fill writes the exact wanted id
+    // (counts/DSS/MFS/abroad); background (halnagad watcher) stays
+    // blank-only so a manual website edit stands.
+    const progState = resolveProgramState(vmHead, allVms, headTarget);
+    const progFields = progState.fields;
+    const progWanted = new Set([...derivedProg.keys(),
+      ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
+    const progChoiceByFid = new Map();
+    for (const fid of progWanted) {
+      const ov = progOverrides[fid] ?? progOverrides[String(fid)];
+      if (ov === null || ov === false) continue;
+      if (Number(fid) === 77 && Number(counts.femaleCount) === 0
+          && ov === undefined) continue; // no 0 option for female count
+      const field = Array.isArray(progFields) ? progFields.find(f => Number(f.id) === Number(fid)) : null;
+      // (v64) Halnagad program fields may carry options under the
+      // plural key; accept either (bundle uses singular, API plural).
+      const fieldOptions = field && (field.additional_field_value || field.additional_field_values);
+      let choice = null;
+      if (Array.isArray(fieldOptions) && fieldOptions.length) {
+        choice = resolveChoice({ items: fieldOptions, itemValue: 'id', returnObject: false },
+          fid, derivedProg.get(fid), progOverrides);
+      }
+      if (!choice) {
+        const fallbackId = programFallbackId(fid, derivedProg.get(fid), progOverrides);
+        if (fallbackId) choice = { ids: [fallbackId] };
+      }
+      if (choice) progChoiceByFid.set(Number(fid), Number(choice.ids[0]));
+    }
+    for (const [fid, wantId] of progChoiceByFid) {
+      if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
+      for (const progValues of progState.valuesArrays) {
+        let entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
+        if (!entry) {
+          entry = {
+            allowance_program_additional_field_id: Number(fid),
+            allowance_program_additional_fields_id: Number(fid),
+            allowance_program_additional_field_values_id: null,
+            value: null,
+          };
+          progValues.push(entry);
         }
+        const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
+        if (background && !isEmptyModelVal(curProgVal)) continue;
+        if (String(curProgVal ?? '') !== String(wantId)) {
+          setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', wantId);
+        }
+      }
+    }
+    // (v118) Exact programme verification for the in-click loop:
+    // every wanted field must hold the wanted id in EVERY array;
+    // no array at all is missing, never "verified". Background
+    // mode verifies blank-only (manual non-blank stands).
+    const progMissing = [];
+    for (const [fid, wantId] of progChoiceByFid) {
+      if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
+      if (!progState.valuesArrays.length) { progMissing.push(Number(fid)); continue; }
+      for (const progValues of progState.valuesArrays) {
+        const entry = progValues.find(e => e && allowanceFieldId(e) === Number(fid));
+        const cur = entry
+          ? (entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id)
+          : undefined;
+        const ok = background ? !isEmptyModelVal(cur) : Number(cur) === Number(wantId);
+        if (!ok) { progMissing.push(Number(fid)); break; }
       }
     }
 
@@ -5165,7 +5260,7 @@
         }
       }
     }
-    return { unfilled, seenPmt, seenProgram, gridNotes };
+    return { unfilled, seenPmt, seenProgram, gridNotes, progMissing, progWanted: [...progChoiceByFid.keys()] };
   }
 
   // Background watcher for the PMT + program sections. The program
@@ -5206,14 +5301,14 @@
         });
       };
       const progOkFor = (vh, vms, ht, res) => {
-        const { values: progVals } = resolveProgramState(vh, vms, ht);
-        if (Array.isArray(progVals) && progVals.length) {
-          return wantProg.every((id) => {
-            const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+        const progSt = resolveProgramState(vh, vms, ht);
+        if (progSt.valuesArrays.length) {
+          return wantProg.every((id) => progSt.valuesArrays.every((arr) => {
+            const e = arr.find((x) => x && allowanceFieldId(x) === Number(id));
             if (!e) return !ELIGIBILITY_PROG_CORE.includes(id);
             return !isEmptyModelVal(
               e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id);
-          });
+          }));
         }
         if (!res) return false;
         const unfilledIds = new Set();
@@ -5282,8 +5377,9 @@
       const rowsForSignals = Array.isArray(liveRows) ? liveRows : memberRows;
       const missing = [];
       const { pmtArray, pmtVariables } = resolvePmtState(vh, vms, ht);
-      const { values: progVals } = resolveProgramState(vh, vms, ht);
-      if (!pmtArray && !(Array.isArray(progVals) && progVals.length)) {
+      const progStSig = resolveProgramState(vh, vms, ht);
+      const progVals = progStSig.values;
+      if (!pmtArray && !progStSig.valuesArrays.length) {
         return ['no-model'];
       }
       for (const id of wantPmt) {
@@ -5318,15 +5414,15 @@
           q22OccupationState(headMember, targetMemberList, rowsForSignals, ht, defs).exact, rowsForSignals.length)) {
         missing.push('halnagad-pmt');
       }
-      if (Array.isArray(progVals) && progVals.length) {
-        for (const id of wantProg) {
-          const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+      for (const id of wantProg) {
+        for (const arr of progStSig.valuesArrays) {
+          const e = arr.find((x) => x && allowanceFieldId(x) === Number(id));
           if (e && isEmptyModelVal(
               e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
-            missing.push('prog' + id);
+            missing.push('prog' + id); break;
           } else if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
               || ELIGIBILITY_PROG_CORE.includes(id))) {
-            missing.push('prog' + id);
+            missing.push('prog' + id); break;
           }
         }
       }
@@ -6085,11 +6181,11 @@
       if (e && isEmptyModelVal(e.sub_variables)) return true;
     }
     try {
-      const { values: progVals } = resolveProgramState(
+      const progStWipe = resolveProgramState(
         vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
-      if (Array.isArray(progVals) && progVals.length) {
-        for (const id of wanted.prog) {
-          const e = progVals.find((x) => x && allowanceFieldId(x) === Number(id));
+      for (const id of wanted.prog) {
+        for (const arr of progStWipe.valuesArrays) {
+          const e = arr.find((x) => x && allowanceFieldId(x) === Number(id));
           if (e && isEmptyModelVal(
               e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) {
             return true;
@@ -6898,20 +6994,36 @@
     }
     // Rooms scalar completeness (v71): panel pick must match.
     if (roomsScalarWiped(vmHead, allVms, headTarget, (defs && defs.pmt) ? (defs.pmt[500] ?? defs.pmt['500']) : null)) return false;
-    // Program: every derivable field answered (field 77 has no 0
-    // option, so it is only required when females exist). When the
-    // program section never rendered, there is nothing to verify.
-    const { values: progVals } = resolveProgramState(vmHead, allVms, headTarget);
-    if (Array.isArray(progVals) && progVals.length) {
+    // Program (v118): exact wanted id in EVERY snake+camel array.
+    // Absent/empty model is NOT verified (the old camel-only,
+    // non-empty-only check fast-pathed "Already filled" while the
+    // Programme tab was blank, so it never filled). Field 77 has
+    // no 0 option, so it is only required when females exist.
+    {
+      const progStateFull = resolveProgramState(vmHead, allVms, headTarget);
+      if (!progStateFull.valuesArrays.length) return false;
+      const progOvFull = (defs && defs.program_fields) || {};
+      const anyDssFull = rows.some(r => r && Number(r.is_dss_training_or_financial_benefit) === 1)
+        || targetMemberList.some(m => m && Number(m.is_dss_training_or_financial_benefit) === 1);
+      const derivedFull = new Map([
+        [75, { number: counts.maleCount }], [77, { number: counts.femaleCount }],
+        [142, { number: counts.otherGenderCount || 0 }],
+        [96, anyDssFull ? 650 : 651],
+        [139, { number: 0 }], [140, { number: 0 }], [141, { number: 0 }],
+      ]);
       const wantProg = (typeof eligibilityWantedIds === 'function')
         ? eligibilityWantedIds(defs, counts).prog
         : [75, 142, 96, 139, 140, 141, 77];
       for (const fid of wantProg) {
-        const e = progVals.find(x => x && allowanceFieldId(x) === Number(fid));
-        if (e && isEmptyModelVal(
-            e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)) return false;
-        if (!e && (typeof ELIGIBILITY_PROG_CORE === 'undefined'
-            || ELIGIBILITY_PROG_CORE.includes(fid))) return false;
+        const wantId = programFallbackId(fid, derivedFull.get(Number(fid)), progOvFull);
+        if (!wantId) continue;
+        for (const arr of progStateFull.valuesArrays) {
+          const e = arr.find(x => x && allowanceFieldId(x) === Number(fid));
+          const cur = e
+            ? (e.allowance_program_additional_field_values_id ?? e.allow_addi_field_values_id)
+            : undefined;
+          if (Number(cur) !== Number(wantId)) return false;
+        }
       }
     }
     // Branch pick (v82, mirroring syncSingleBranch): not complete
@@ -7588,9 +7700,12 @@
         mfsDiffers = false;
         const mfsPick = defs && defs.program_fields && defs.program_fields['138'];
         if (mfsPick !== undefined && mfsPick !== null && String(mfsPick).trim() !== '') {
-          const { values: progVals0 } = resolveProgramState(vmHead, allVms, headTarget);
-          const e138 = Array.isArray(progVals0) ? progVals0.find(x => x && allowanceFieldId(x) === 138) : null;
-          if (!e138 || isEmptyModelVal(e138.allowance_program_additional_field_values_id) || Number(e138.allowance_program_additional_field_values_id) !== Number(mfsPick)) mfsDiffers = true;
+          const progState0 = resolveProgramState(vmHead, allVms, headTarget);
+          if (!progState0.valuesArrays.length) mfsDiffers = true;
+          for (const arr138 of progState0.valuesArrays) {
+            const e138 = arr138.find(x => x && allowanceFieldId(x) === 138);
+            if (!e138 || Number(e138.allowance_program_additional_field_values_id ?? e138.allow_addi_field_values_id) !== Number(mfsPick)) mfsDiffers = true;
+          }
         }
 
         for (let idx = 0; idx < targetMemberList.length; idx++) {
@@ -7898,14 +8013,58 @@
         // bands). Runs after the option sync so head/spouse education ids
         // are already in the models for the PMT band mapping. A third
         // late pass covers PMT/program data that loads after the form.
-        const dynUnfilled = (await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt)).unfilled;
-        await new Promise(r => setTimeout(r, isRefill ? 150 : 600));
-        const dynLate = (await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { background: true })).unfilled;
-        await new Promise(r => setTimeout(r, isRefill ? 400 : 2000));
-        const dynLast = await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { background: true });
-        const dynLate2 = dynLast.unfilled;
-        gridCheckNotes.push(...(dynLast.gridNotes || []));
-        optionUnfilled = [...new Set([...optionUnfilled, ...dynUnfilled, ...dynLate, ...dynLate2])];
+        // (v118) One-click completion INSIDE the click (no normal
+        // watcher): explicit passes (never background, so forced
+        // DSS 96 / MFS 138 keep their force) repeat with fresh Vue
+        // scans until the Programme tab verifies exact in every
+        // snake+camel array and PMT/options report nothing missing,
+        // two clean programme verifies ~500ms apart, or a bounded
+        // deadline. A late site rebuild that wipes programme picks
+        // is re-filled here instead of needing a second click.
+        // Unchanged missing fingerprint three passes running stops
+        // early (e.g. Q22 ambiguous manual pick) with honest notes.
+        let dynRes = await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt);
+        let dynUnfilledAll = [...(dynRes.unfilled || [])];
+        gridCheckNotes.push(...(dynRes.gridNotes || []));
+        {
+          const dynDeadline = Date.now() + 9000;
+          const dynDelays = [500, 700, 1200, 2000, 2500];
+          let cleanStreak = (dynRes.progMissing && dynRes.progMissing.length) ? 0 : 1;
+          let lastFingerprint = '';
+          let sameFingerprint = 0;
+          for (let pass = 0; pass < dynDelays.length; pass++) {
+            const progMissingNow = dynRes.progMissing || [];
+            const needMore = progMissingNow.length > 0
+              || (dynRes.unfilled && dynRes.unfilled.length > 0)
+              || cleanStreak < 2;
+            if (!needMore) break;
+            if (Date.now() >= dynDeadline) break;
+            await new Promise(r => setTimeout(r, dynDelays[pass]));
+            let vh2 = vmHead, vms2 = allVms, ht2 = headTarget, rows2 = memberRows;
+            try {
+              const fresh2 = getVueNodes();
+              if (fresh2.vmHead) vh2 = fresh2.vmHead;
+              if (fresh2.allVms && fresh2.allVms.length) vms2 = fresh2.allVms;
+              ht2 = getHeadTargetObj(vh2) || headTarget;
+              const vmM2 = fresh2.vmMembers || vmMembers;
+              if (vmM2 && Array.isArray(vmM2.familyMembers) && vmM2.familyMembers.length) rows2 = vmM2.familyMembers;
+            } catch (_) {}
+            dynRes = await syncDynamicSections(vh2, vms2, ht2, rows2, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400 });
+            dynUnfilledAll.push(...(dynRes.unfilled || []));
+            gridCheckNotes.push(...(dynRes.gridNotes || []));
+            try { syncSingleBranch(vh2, ht2, payload.head && payload.head.branch_name_id); } catch (_) {}
+            const fingerprint = JSON.stringify([dynRes.progMissing || [], dynRes.unfilled || []]);
+            if (fingerprint === lastFingerprint) sameFingerprint++;
+            else { lastFingerprint = fingerprint; sameFingerprint = 0; }
+            cleanStreak = (dynRes.progMissing && dynRes.progMissing.length) ? 0 : cleanStreak + 1;
+            if (sameFingerprint >= 2 && cleanStreak < 2) break;
+          }
+          if (dynRes.progMissing && dynRes.progMissing.length) {
+            optionUnfilled.push('Programme tab not ready: fields '
+              + dynRes.progMissing.join(', ') + ' could not be verified');
+          }
+        }
+        optionUnfilled = [...new Set([...optionUnfilled, ...(dynRes.unfilled || [])])];
         // Cash usage (2500 Tk distribution, v27): fill the amounts the
         // panel sent, after the PMT/program passes.
         try { cashUsage = syncCashUsage(vmHead, allVms, payload); } catch (_) {}
@@ -9192,8 +9351,10 @@
         bySlot.set(field, { key, newPath: newPath || null, newPreview: newPreview || null });
       } catch (_) {}
     };
-    async function uploadOne(im, field, vmOverride, forceWatch) {
-      const mediaVm = vmOverride || mediaVmRef;
+    async function uploadOne(im, field, vmOverride, forceWatch, uploadOpts) {
+      let mediaVm = vmOverride || mediaVmRef;
+      const maxAttempts = Math.max(1, Math.min(3,
+        Number(uploadOpts && uploadOpts.maxAttempts) || 3));
       let oldSlot = null;
       let oldPath = null;
       let oldPreview0 = null;
@@ -9317,8 +9478,72 @@
         try { oldPath = storedMediaPath(mediaVm, field); } catch (_) { oldPath = null; }
         oldSlot = clearMediaSlot(mediaVm, field);
       }
+      // (v118) Bounded in-click retry per slot: a server/transient
+      // failure (ব্যর্থ) retries up to 3 attempts with backoff and a
+      // fresh media-VM/token/draft-id rescan between attempts, all
+      // inside this click — no normal-form watcher. Before any
+      // re-upload the slot is polled for a late landing, so a photo
+      // that actually landed is never uploaded twice; a timeout
+      // polls longer and does not blind-retry. Final failure is
+      // reported honestly with the attempt count.
+      const landedOutcome = () => {
+        let landedPath = null;
+        try { landedPath = storedMediaPath(mediaVm, field); } catch (_) {}
+        const spec3 = MEDIA_SLOT_KEYS[field];
+        const pk3 = spec3 && spec3.preview && spec3.preview[0];
+        const landedPreview = pk3 ? (mediaVm[pk3] || (mediaVm.data && mediaVm.data[pk3]) || null) : null;
+        const draftKey3 = spec3 && spec3.stored.find((k) => k.startsWith('draftStored'));
+        const draftLanded = mediaVmKind(mediaVm) !== 'draft'
+          || !!(draftKey3 && mediaVm[draftKey3] && mediaVm[draftKey3] !== oldPath);
+        const changedPath = landedPath && landedPath !== oldPath;
+        const changedPreview = isHttpsPhotoValue(landedPreview)
+          && landedPreview !== oldPreview0;
+        if (draftLanded && (changedPath || changedPreview)
+          && !isExplicitPlaceholderPhotoValue(landedPreview)
+          && !photoSlotMissingFlag(mediaVm, field)) {
+          return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
+        }
+        return null;
+      };
+      const waitLanded = async (waits) => {
+        for (const w of waits) {
+          if (w) await new Promise((r) => setTimeout(r, w));
+          const hit = landedOutcome();
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const rescanMediaVm = () => {
+        try {
+          if (typeof getVueNodes !== 'function') return;
+          const fresh = getVueNodes();
+          const cand = findUploadMediaVm(fresh.vmHead, fresh.allVms);
+          if (cand && (typeof cand.uploadMediaField === 'function' || isHalnagadMediaVm(cand))) mediaVm = cand;
+        } catch (_) {}
+      };
       let uploadCalled = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let lastFailMessage = 'Upload failed';
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        uploadCalled = false;
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, attempt === 1 ? 700 : 1800));
+          rescanMediaVm();
+          // A different real photo appeared meanwhile (manual
+          // website change): never overwrite it with a retry.
+          try {
+            const specT = MEDIA_SLOT_KEYS[field];
+            const pkT = specT && specT.preview && specT.preview[0];
+            const curPrevT = pkT ? (mediaVm[pkT] || (mediaVm.data && mediaVm.data[pkT]) || null) : null;
+            const curPathT = storedMediaPath(mediaVm, field);
+            if (!isPlaceholderPhotoValue(curPrevT) && curPrevT !== oldPreview0
+              && curPrevT !== im.dataUrl && !isHttpsPhotoValue(curPrevT)) {
+              return { status: 'failed', message: 'Photo changed on the form — retry stopped' };
+            }
+            if (curPathT && oldPath && curPathT !== oldPath && landedOutcome()) {
+              return landedOutcome();
+            }
+          } catch (_) {}
+        }
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field);
           // (v64) Halnagad update: set file + dataUrl + preview
@@ -9345,7 +9570,30 @@
           // (v98) A hung site upload must not block the serialized
           // photo queue forever.
           if (typeof mediaVm.uploadMediaField !== 'function') {
-            throw new Error('Photo upload not available on this form');
+            if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
+            return { status: 'failed', message: 'Photo upload not available on this form' };
+          }
+          // (v118) Readiness: online mediaToken / draft id may land
+          // a tick after mount. Poll bounded with rescan instead of
+          // sending an empty token / draft_id and failing the slot.
+          if (mediaVmKind(mediaVm) === 'online' && 'mediaToken' in mediaVm && !mediaVm.mediaToken) {
+            for (let w = 0; w < 6 && mediaVmKind(mediaVm) === 'online' && !mediaVm.mediaToken; w++) {
+              await new Promise((r) => setTimeout(r, 500));
+              rescanMediaVm();
+            }
+          }
+          if (mediaVmKind(mediaVm) === 'draft'
+            && ('draftApplicationId' in mediaVm || 'editingDraftId' in mediaVm
+              || 'draftApplicationDbId' in mediaVm)
+            && !mediaDraftIdValue(mediaVm)) {
+            for (let w = 0; w < 6 && !mediaDraftIdValue(mediaVm); w++) {
+              await new Promise((r) => setTimeout(r, 500));
+              rescanMediaVm();
+            }
+            if (!mediaDraftIdValue(mediaVm)) {
+              if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
+              return { status: 'failed', message: 'Draft photo upload not ready (draft id missing) — reopen the draft, then Auto-Fill again' };
+            }
           }
           const uploadTimeoutMs = Number(photoWatchState.uploadTimeoutMs) > 0
             ? Number(photoWatchState.uploadTimeoutMs) : 30000;
@@ -9385,47 +9633,45 @@
                 && !photoSlotMissingFlag(mediaVm, field)) {
                 return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview, oldPreview: oldPreview2 };
               }
-              if (attempt === 0 && (isPlaceholderPhotoValue(newPreview)
+              const lateHit = await waitLanded([300, 700]);
+              if (lateHit) return lateHit;
+              if (attempt < maxAttempts - 1 && (isPlaceholderPhotoValue(newPreview)
                   || mediaVmKind(mediaVm) === 'draft')
                 && !storedMediaPath(mediaVm, field)) {
-                uploadCalled = false;
+                lastFailMessage = 'Upload did not land on the form';
                 continue;
               }
               if (oldSlot && (isPlaceholderPhotoValue(newPreview)
                   || mediaVmKind(mediaVm) === 'draft')) restoreMediaSlot(mediaVm, field, oldSlot);
-              return { status: 'failed', message: 'Upload did not land on the form' };
+              return { status: 'failed', message: 'Upload did not land on the form (tried ' + maxAttempts + ' time' + (maxAttempts === 1 ? '' : 's') + ')' };
             }
             const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
             return { status: 'uploaded', replaced: !!oldSlot, newPath, oldPath, newPreview, oldPreview };
           }
-          if (attempt === 0) continue;
+          lastFailMessage = (res && res.message) || 'Upload failed';
+          const hitAfterFail = await waitLanded([300, 700]);
+          if (hitAfterFail) return hitAfterFail;
+          if (attempt < maxAttempts - 1) continue;
           if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
-          return { status: 'failed', message: (res && res.message) || 'Upload failed' };
+          return { status: 'failed', message: lastFailMessage + ' (tried ' + maxAttempts + ' time' + (maxAttempts === 1 ? '' : 's') + ')' };
         } catch (e) {
           if (uploadCalled) {
-            // (v105) The upload was already sent (e.g. timeout):
-            // it may still land. Adopt a stored path / HTTPS
-            // preview if present; otherwise fail without a blind
-            // second upload that would duplicate the photo.
-            let landedPath = null;
-            try { landedPath = storedMediaPath(mediaVm, field); } catch (_) {}
+            // (v118) Server/transient failure (ব্যর্থ): poll for a
+            // late landing first (no duplicate upload of a landed
+            // photo), then retry in-click with backoff. A timeout
+            // may still land server-side: poll longer, no blind
+            // re-upload. Definite validation rejections do not retry.
+            lastFailMessage = e && e.message ? e.message : 'Upload failed';
+            const isTimeout = /timed out|timeout/i.test(lastFailMessage);
+            const hit = await waitLanded(isTimeout ? [500, 1000, 1500] : [300, 700]);
+            if (hit) return hit;
+            const definiteReject = /\b422\b|invalid|validation|file type|too large|format not|unsupported/i.test(lastFailMessage);
+            if (!isTimeout && !definiteReject && attempt < maxAttempts - 1) continue;
             const spec3 = MEDIA_SLOT_KEYS[field];
             const pk3 = spec3 && spec3.preview && spec3.preview[0];
             const landedPreview = pk3 ? (mediaVm[pk3] || (mediaVm.data && mediaVm.data[pk3]) || null) : null;
-            const draftKey3 = spec3 && spec3.stored.find((k) => k.startsWith('draftStored'));
-            const draftLanded = mediaVmKind(mediaVm) !== 'draft'
-              || !!(draftKey3 && mediaVm[draftKey3]
-                && mediaVm[draftKey3] !== oldPath);
-            const changedPath = landedPath && landedPath !== oldPath;
-            const changedPreview = isHttpsPhotoValue(landedPreview)
-              && landedPreview !== oldPreview0;
-            if (draftLanded && (changedPath || changedPreview)
-              && !isExplicitPlaceholderPhotoValue(landedPreview)
-              && !photoSlotMissingFlag(mediaVm, field)) {
-              return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
-            }
             if (oldSlot && isPlaceholderPhotoValue(landedPreview)) restoreMediaSlot(mediaVm, field, oldSlot);
-            return { status: 'failed', message: e && e.message ? e.message : 'Upload failed' };
+            return { status: 'failed', message: lastFailMessage + ' (tried ' + (attempt + 1) + ' time' + (attempt === 0 ? '' : 's') + ')' };
           }
           // Bytes unreachable (the gateway blocks cross-origin reads)
           // — link the file that is already stored instead of failing
@@ -9433,9 +9679,10 @@
           let linked = false;
           try { linked = linkPulledPhoto(mediaVm, im.dataUrl, field); } catch (_) { linked = false; }
           if (linked) return { status: 'linked', replaced: !!oldSlot };
-          if (attempt === 0) continue;
+          lastFailMessage = e && e.message ? e.message : 'Upload failed';
+          if (attempt < maxAttempts - 1) continue;
           if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
-          return { status: 'failed', message: e && e.message ? e.message : 'Upload failed' };
+          return { status: 'failed', message: lastFailMessage };
         }
       }
       return { status: 'failed', message: 'Upload failed' };
@@ -9515,9 +9762,19 @@
     // matches the one the upload set, upload once more in the same
     // run. A re-upload that fails counts the original upload as
     // lost (the old photo is back) instead of keeping it.
-    const recheck = uploadedSlots.filter((rec) => !rec.failedReplace
-      && (rec.newPath || rec.newPreview));
-    const doPhotoRecheck = async () => {
+    // (v118) Failed slots are rechecked too (v117 excluded them, so
+    // a failed applicant photo got no further attempt in the click).
+    const recheck = uploadedSlots.filter((rec) => rec.failedReplace
+      || rec.newPath || rec.newPreview);
+    const doPhotoRecheck = async (recheckPass) => {
+      // Fresh media VM: the component may have remounted during fill.
+      try {
+        if (typeof getVueNodes === 'function') {
+          const freshR = getVueNodes();
+          const candR = findUploadMediaVm(freshR.vmHead, freshR.allVms);
+          if (candR) mediaVm = candR;
+        }
+      } catch (_) {}
       for (const rec of recheck) {
         let cur = null;
         try { cur = storedMediaPath(mediaVm, rec.field); } catch (_) { cur = null; }
@@ -9550,7 +9807,13 @@
         if (!curPlaceholder && !curMissing
           && (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:'))
           && curPrev !== rec.oldPreview && curData !== rec.oldPreview) continue;
-        const r2 = await uploadOne(rec.im, rec.field);
+        // Bounded total: a failed slot already used its in-click
+        // retries, so the recheck adds exactly one fresh attempt;
+        // a reverted counted slot gets up to two. Second pass only
+        // re-uploads a counted slot that reverted again.
+        if (recheckPass >= 2 && !rec.counted) continue;
+        const r2 = await uploadOne(rec.im, rec.field, mediaVm, false,
+          { maxAttempts: rec.counted ? 2 : 1 });
         const wasCounted = !!rec.counted;
         if (!rec.counted && (r2.status === 'uploaded' || r2.status === 'linked')) {
           const fi = summary.failed.findIndex((x) => x.slot === rec.field);
@@ -9575,24 +9838,38 @@
           if (wasCounted) summary.linked++;
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) sl.status = 'linked';
-        } else {
-          if (rec.counted) {
-            summary.uploaded--;
-            if (rec.replaced) summary.replaced--;
-            const msg0 = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
-            summary.failed.push({ slot: rec.field, message: msg0 });
-          }
+        } else if (wasCounted) {
+          summary.uploaded--;
+          if (rec.replaced) summary.replaced--;
+          rec.counted = false;
+          rec.failedReplace = true;
           const msg = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
+          summary.failed.push({ slot: rec.field, message: msg });
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) { sl.status = 'failed'; sl.message = msg; }
+        } else {
+          // Failed slot retry exhausted: keep one honest failure
+          // entry with the latest server message.
+          const msg = r2.message || 'Upload failed';
+          const fe = summary.failed.find((x) => x.slot === rec.field);
+          if (fe) { if (!/tried \d+ times/.test(fe.message)) fe.message = msg; }
+          else summary.failed.push({ slot: rec.field, message: msg });
+          const sl = summary.slots.find((x) => x.slot === rec.field);
+          if (sl) { sl.status = 'failed'; if (!/tried \d+ times/.test(sl.message || '')) sl.message = msg; }
         }
       }
     };
     if (recheck.length) {
       if (!isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()) {
-        // (v110) Normal form v96 recheck: exactly 1.5s, no saving gate.
+        // (v118) Normal form: two in-click recheck passes (1.5s
+        // apart), still no background watcher. Pass 1 retries
+        // failed slots once more on a fresh VM and heals reverts;
+        // pass 2 verifies again so a late draft-load revert is
+        // caught inside the same click or reported honestly.
         await new Promise((r) => setTimeout(r, 1500));
-        await doPhotoRecheck();
+        await doPhotoRecheck(1);
+        await new Promise((r) => setTimeout(r, 1500));
+        await doPhotoRecheck(2);
       } else if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
         // (v106) Gated recheck is deferred to settle, never dropped.
         let deferredDone = false;
@@ -9602,7 +9879,7 @@
           deferredDone = true;
           const run = async () => {
             photoUploadInFlight = true;
-            try { await doPhotoRecheck(); } finally { photoUploadInFlight = false; }
+            try { await doPhotoRecheck(1); } finally { photoUploadInFlight = false; }
           };
           const p = photoUploadQueue.then(run, run);
           photoUploadQueue = p.then(() => {}, () => {});
@@ -9625,14 +9902,14 @@
             deferredDone = true;
             const run = async () => {
               photoUploadInFlight = true;
-              try { await doPhotoRecheck(); } finally { photoUploadInFlight = false; }
+              try { await doPhotoRecheck(1); } finally { photoUploadInFlight = false; }
             };
             const p = photoUploadQueue.then(run, run);
             photoUploadQueue = p.then(() => {}, () => {});
           };
           if (typeof registerSettleWake === 'function') registerSettleWake(runDeferred);
         } else {
-          await doPhotoRecheck();
+          await doPhotoRecheck(1);
         }
       }
     }
