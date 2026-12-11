@@ -22,7 +22,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.235-live';
+const CURRENT_VERSION_TAG = 'v4.9.237-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -1718,7 +1718,7 @@ function benefitExplicit(person, kind) {
   return person.dss_explicit === true
     || Number(person.is_dss_training_or_financial_benefit) === 1;
 }
-function normalizeBenefitProvenance(person, src, prev) {
+function normalizeBenefitProvenance(person, src, prev, cardOrigin) {
   const pick = (flag) => {
     if (src && src[flag] === true) return true;
     if (prev && prev[flag] === true) return true;
@@ -1728,10 +1728,63 @@ function normalizeBenefitProvenance(person, src, prev) {
     || (Array.isArray(person.facilities_ids) && person.facilities_ids.length > 0);
   person.dss_explicit = pick('dss_explicit')
     || Number(person.is_dss_training_or_financial_benefit) === 1;
-  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','health_explicit','disabled_explicit']) {
+  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','health_explicit','disabled_explicit']) {
     const v = (src && src[k] !== undefined) ? src[k] : (prev ? prev[k] : undefined);
     if (v !== undefined) person[k] = v;
   }
+  // Per-card provenance (v4.9.237): facilities_card_sources maps a
+  // card id to 'hand' / 'pulled' / 'auto'. The auto benefit (benefit
+  // check or halnagad) owns exactly ONE slot (benefit_auto_card_id);
+  // hand/pulled cards are independent and survive an auto apply,
+  // while a card with NO provenance (legacy/stale, e.g. 163/164 left
+  // beside a disability 162) is unknown and dropped by the next auto
+  // apply. Cards arriving on a preserveOrder src with no benefit
+  // info at all are the website's own (Pull) or an imported record's
+  // — tagged 'pulled' BEFORE any benefit/halnagad apply. A legacy
+  // src/prev carrying benefit_program + benefit_card_id marks that
+  // one card 'auto' and leaves the extras unknown. Provenance only
+  // ever comes from src (same record) or prev (same person, matched
+  // by the caller) — never across people.
+  const originRec = cardOrigin === 'prev' ? prev
+    : cardOrigin === 'src' ? src
+    : ((src && ((Array.isArray(src.facilities_ids) && src.facilities_ids.length)
+        || (src.facilities_card_sources && typeof src.facilities_card_sources === 'object'))) ? src : prev);
+  const rawIds = Array.isArray(person.facilities_ids)
+    ? person.facilities_ids.map(v => Number(v)).filter(v => !Number.isNaN(v)) : [];
+  const ids = [...new Set(rawIds)];
+  if (Array.isArray(person.facilities_ids)) person.facilities_ids = ids;
+  const originSources = (originRec && originRec.facilities_card_sources
+    && typeof originRec.facilities_card_sources === 'object'
+    && !Array.isArray(originRec.facilities_card_sources))
+    ? originRec.facilities_card_sources : null;
+  const originAutoId = originRec ? Number(originRec.benefit_auto_card_id || 0) : 0;
+  const originBenefitCardId = originRec ? Number(originRec.benefit_card_id || 0) : 0;
+  const srcIsPlainPull = cardOrigin === 'src' && src && !originSources
+    && !src.benefit_program && !Number(src.benefit_card_id || 0)
+    && !Number(src.benefit_auto_card_id || 0);
+  const sources = {};
+  for (const id of ids) {
+    const v = originSources ? originSources[String(id)] : undefined;
+    if (v === 'hand' || v === 'pulled' || v === 'auto') sources[String(id)] = v;
+    else if (originAutoId && id === originAutoId) sources[String(id)] = 'auto';
+    else if (originBenefitCardId && id === originBenefitCardId
+        && originRec && originRec.benefit_program) sources[String(id)] = 'auto';
+    else if (srcIsPlainPull) sources[String(id)] = 'pulled';
+    // else unknown: no entry — the next auto apply drops it.
+  }
+  // At most one auto card: a second 'auto' entry is stale.
+  let autoSeen = 0;
+  for (const id of ids) {
+    if (sources[String(id)] === 'auto') {
+      autoSeen++;
+      if (autoSeen > 1) delete sources[String(id)];
+    }
+  }
+  if (ids.length || originSources
+      || (originRec && originRec.benefit_card_hand_deselected !== undefined)) {
+    person.facilities_card_sources = sources;
+  }
+  person.benefit_auto_card_id = ids.find(id => sources[String(id)] === 'auto') || 0;
   // A card with an unknown/default SSNP No means the benefit IS
   // provided — SSNP becomes Yes instead of dropping the card.
   if (Array.isArray(person.facilities_ids) && person.facilities_ids.length
@@ -1739,10 +1792,16 @@ function normalizeBenefitProvenance(person, src, prev) {
     person.is_ssnp_covered = 1;
     person.ssnp_explicit = true;
   }
-  // Only a hand-explicit SSNP No clears cards.
+  // Only a hand-explicit SSNP No clears cards. The auto card it
+  // cleared stays suppressed, so a stored verdict cannot resurrect
+  // it if SSNP is later flipped back to Yes by hand.
   if (person.ssnp_explicit && Number(person.is_ssnp_covered) === 0
       && Array.isArray(person.facilities_ids) && person.facilities_ids.length) {
+    const clearedAuto = person.benefit_auto_card_id || Number(person.benefit_card_id || 0);
+    if (clearedAuto) person.benefit_card_hand_deselected = clearedAuto;
     person.facilities_ids = [];
+    person.facilities_card_sources = {};
+    person.benefit_auto_card_id = 0;
   }
   return person;
 }
@@ -1763,8 +1822,35 @@ function syncDssFromGovCards(person, force) {
 }
 function applyGovCardSelection(person, prevIds, nextIds) {
   const prev = (Array.isArray(prevIds) ? prevIds : []).map(v => Number(v));
-  const next = (Array.isArray(nextIds) ? nextIds : []).map(v => Number(v)).filter(v => !Number.isNaN(v));
+  const next = [...new Set((Array.isArray(nextIds) ? nextIds : []).map(v => Number(v)).filter(v => !Number.isNaN(v)))];
+  // Provenance (v4.9.237): a card the hand just added is 'hand'; a
+  // card that stayed selected keeps its source (auto stays auto, so
+  // a later programme change still removes it; hand/pulled stay
+  // independent). Deselecting the auto/benefit card by hand
+  // suppresses it — a stored verdict must not resurrect it.
+  // Re-picking it by hand clears the suppression.
+  const prevSources = (person.facilities_card_sources
+    && typeof person.facilities_card_sources === 'object')
+    ? person.facilities_card_sources : {};
+  const sources = {};
+  for (const id of next) {
+    const kept = prev.includes(id) ? prevSources[String(id)] : undefined;
+    sources[String(id)] = (kept === 'hand' || kept === 'pulled' || kept === 'auto') ? kept : 'hand';
+  }
+  for (const id of prev) {
+    if (next.includes(id)) continue;
+    if (prevSources[String(id)] === 'auto'
+        || Number(person.benefit_auto_card_id || 0) === id
+        || (Number(person.benefit_card_id || 0) === id && person.benefit_program)) {
+      person.benefit_card_hand_deselected = id;
+    }
+  }
+  if (next.includes(Number(person.benefit_card_hand_deselected || 0))) {
+    delete person.benefit_card_hand_deselected;
+  }
   person.facilities_ids = next;
+  person.facilities_card_sources = sources;
+  person.benefit_auto_card_id = next.find(id => sources[String(id)] === 'auto') || 0;
   // Only a newly added 162 auto-sets DSS: a hand-set DSS No stands
   // while 162 stays selected and other cards are added/removed;
   // re-selecting 162 after deselecting it sets Yes again.
@@ -3242,14 +3328,28 @@ function initApp() {
   // Device rotation: the frame/guide/outline are drawn from live sizes,
   // but a stored green-lock quad belongs to the old orientation — drop it
   // and re-draw immediately instead of waiting for the next 400ms tick.
-  const resyncCameraView = () => {
-    const modal = $('cameraModal');
-    if (!modal || !modal.classList.contains('open')) return;
-    panelCameraQuad = null;
-    runCameraEdgeDetect();
+  let cameraResizeRaf = 0;
+  let cameraStageW = 0;
+  let cameraStageH = 0;
+  const resyncCameraView = (force) => {
+    if (cameraResizeRaf) return; // coalesce resize bursts to one frame
+    const raf = window.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+    cameraResizeRaf = raf(() => {
+      cameraResizeRaf = 0;
+      const modal = $('cameraModal');
+      if (!modal || !modal.classList.contains('open')) return;
+      const overlay = $('cameraOverlay');
+      const stage = overlay && overlay.parentElement;
+      const w = stage ? stage.clientWidth : 0;
+      const h = stage ? stage.clientHeight : 0;
+      if (!force && w === cameraStageW && h === cameraStageH) return;
+      cameraStageW = w; cameraStageH = h;
+      panelCameraQuad = null;
+      runCameraEdgeDetect();
+    });
   };
-  window.addEventListener('orientationchange', resyncCameraView);
-  window.addEventListener('resize', resyncCameraView);
+  window.addEventListener('orientationchange', () => resyncCameraView(true));
+  window.addEventListener('resize', () => resyncCameraView(false));
   updateFrameButton();
 
   $('extractBtn').addEventListener('click', runExtraction);
@@ -4014,10 +4114,43 @@ function applyHalnagadBenefit(hg) {
   renderHalnagadNote();
   const d = state.lastExtracted;
   if (d && d.head && hg.isBeneficiary
+      && d.head.ssnp_explicit === true && Number(d.head.is_ssnp_covered) === 0) {
+    // Hand SSNP No wins; suppress the halnagad card so flipping
+    // SSNP back to Yes (or the injector seed) cannot resurrect it.
+    if (hg.cardId) d.head.benefit_card_hand_deselected = hg.cardId;
+  }
+  if (d && d.head && hg.isBeneficiary
       && !(d.head.ssnp_explicit === true && Number(d.head.is_ssnp_covered) === 0)) {
     d.head.is_ssnp_covered = 1;
     d.head.ssnp_explicit = true;
-    if (hg.cardId) d.head.facilities_ids = [hg.cardId];
+    d.head.benefit_program = hg.program || '';
+    d.head.benefit_card_id = hg.cardId || 0;
+    // Single auto slot (v4.9.237): halnagad contributes exactly one
+    // card. Independently hand/pulled cards stay; a previous auto
+    // card and unknown/stale extras are removed, never unioned.
+    {
+      const prevSources = (d.head.facilities_card_sources
+        && typeof d.head.facilities_card_sources === 'object')
+        ? d.head.facilities_card_sources : {};
+      const kept = (Array.isArray(d.head.facilities_ids) ? d.head.facilities_ids : [])
+        .map(v => Number(v))
+        .filter(id => prevSources[String(id)] === 'hand' || prevSources[String(id)] === 'pulled');
+      const sources = {};
+      for (const id of kept) sources[String(id)] = prevSources[String(id)];
+      const suppressed = !!hg.cardId
+        && Number(d.head.benefit_card_hand_deselected || 0) === hg.cardId;
+      if (hg.cardId && !suppressed) {
+        if (!kept.includes(hg.cardId)) kept.push(hg.cardId);
+        if (!sources[String(hg.cardId)]) sources[String(hg.cardId)] = 'auto';
+        if (Number(d.head.benefit_card_hand_deselected || 0)
+            && Number(d.head.benefit_card_hand_deselected) !== hg.cardId) {
+          delete d.head.benefit_card_hand_deselected;
+        }
+      }
+      d.head.facilities_ids = kept;
+      d.head.facilities_card_sources = sources;
+      d.head.benefit_auto_card_id = kept.find(id => sources[String(id)] === 'auto') || 0;
+    }
     // Card 162 beneficiary -> DSS Yes too (v4.9.159).
     syncDssFromGovCards(d.head);
     saveSessionState();
@@ -4027,8 +4160,9 @@ function applyHalnagadBenefit(hg) {
       const ssnpSel = headCard.querySelector('[data-field="is_ssnp_covered"]');
       if (ssnpSel) ssnpSel.value = '1';
       const facSel = headCard.querySelector('[data-field="facilities_ids"]');
-      if (facSel && hg.cardId) {
-        Array.from(facSel.options).forEach(o => { o.selected = (Number(o.value) === hg.cardId); });
+      if (facSel) {
+        const curIds = (Array.isArray(d.head.facilities_ids) ? d.head.facilities_ids : []).map(Number);
+        Array.from(facSel.options).forEach(o => { o.selected = curIds.includes(Number(o.value)); });
         const facRow = facSel.closest('.record-row');
         if (facRow) facRow.style.display = '';
       }
@@ -5097,12 +5231,39 @@ function applyBenefitToRecord(rec, result) {
   if (!handSsnpNo) {
     rec.is_ssnp_covered = 1;
     rec.ssnp_explicit = true;
-    if (result.cardId) {
-      const ids = Array.isArray(rec.facilities_ids) ? rec.facilities_ids.map(v => Number(v)) : [];
-      if (!ids.includes(result.cardId)) ids.push(result.cardId);
-      rec.facilities_ids = ids;
+    // Single auto slot (v4.9.237): the auto benefit contributes
+    // exactly one Govt Card (প্রতিবন্ধী ভাতা -> only 162). Cards
+    // proven hand/pulled stay independent; a previous auto card
+    // (programme change) and unknown/stale extras (legacy 163/164
+    // beside 162) are removed — never unioned onto the old list.
+    const prevSources = (rec.facilities_card_sources
+      && typeof rec.facilities_card_sources === 'object')
+      ? rec.facilities_card_sources : {};
+    const kept = (Array.isArray(rec.facilities_ids) ? rec.facilities_ids : [])
+      .map(v => Number(v))
+      .filter(id => prevSources[String(id)] === 'hand' || prevSources[String(id)] === 'pulled');
+    const sources = {};
+    for (const id of kept) sources[String(id)] = prevSources[String(id)];
+    const cardId = Number(result.cardId || 0);
+    const suppressed = !!cardId
+      && Number(rec.benefit_card_hand_deselected || 0) === cardId;
+    if (cardId && !suppressed) {
+      if (!kept.includes(cardId)) kept.push(cardId);
+      if (!sources[String(cardId)]) sources[String(cardId)] = 'auto';
+      if (Number(rec.benefit_card_hand_deselected || 0)
+          && Number(rec.benefit_card_hand_deselected) !== cardId) {
+        delete rec.benefit_card_hand_deselected;
+      }
     }
+    rec.facilities_ids = kept;
+    rec.facilities_card_sources = sources;
+    rec.benefit_auto_card_id = kept.find(id => sources[String(id)] === 'auto') || 0;
     if (typeof syncDssFromGovCards === 'function') syncDssFromGovCards(rec);
+  } else if (result.cardId) {
+    // Hand SSNP No: no card is added, and the programme card stays
+    // suppressed so a stored verdict cannot resurrect it later.
+    rec.benefit_card_hand_deselected = Number(result.cardId);
+    rec.benefit_auto_card_id = 0;
   }
   if (result.isDisability) {
     if (!(rec.disabled_explicit === true && Number(rec.is_disabled) === 0)) rec.is_disabled = 1;
@@ -5111,8 +5272,32 @@ function applyBenefitToRecord(rec, result) {
   }
   return true;
 }
+// Verdict none/application (v4.9.237): the previous auto card is
+// stale and goes; hand/pulled cards stay. Suppression clears with
+// the programme, so a future benefit can apply its card again.
+function clearAutoBenefitCard(rec) {
+  if (!rec) return;
+  const prevSources = (rec.facilities_card_sources
+    && typeof rec.facilities_card_sources === 'object')
+    ? rec.facilities_card_sources : {};
+  const kept = (Array.isArray(rec.facilities_ids) ? rec.facilities_ids : [])
+    .map(v => Number(v))
+    .filter(id => prevSources[String(id)] === 'hand' || prevSources[String(id)] === 'pulled');
+  const sources = {};
+  for (const id of kept) sources[String(id)] = prevSources[String(id)];
+  rec.facilities_ids = kept;
+  rec.facilities_card_sources = sources;
+  rec.benefit_auto_card_id = 0;
+  delete rec.benefit_card_hand_deselected;
+}
 function paintBenefitNote(cardEl, rec, result, opts) {
   if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
+  // (v4.9.237) Benefit flips Disabled Yes AFTER the card rendered
+  // (type row hidden then) — refresh the type row on EVERY paint
+  // path, including checking/none/render-time, not only benefit.
+  if (rec && typeof refreshDisabilityTypeAsk === 'function') {
+    try { refreshDisabilityTypeAsk(cardEl, rec); } catch (_) {}
+  }
   let el = cardEl.querySelector ? cardEl.querySelector('[data-benefit-note]') : null;
   const manual = !!(opts && opts.manual);
   const verdict = result && result.verdict;
@@ -5130,6 +5315,16 @@ function paintBenefitNote(cardEl, rec, result, opts) {
     el.textContent = verdict === 'checking' ? 'Benefit checking…'
       : verdict === 'unverifiable' ? "Benefit: couldn't verify" : 'Benefit: nai';
     el.style.display = '';
+    // A none/application verdict pruned the stale auto card — the
+    // card select must show the pruned list, not the old selection.
+    if (rec && cardEl.querySelector) {
+      const fac0 = cardEl.querySelector('[data-field="facilities_ids"]');
+      if (fac0 && Array.isArray(rec.facilities_ids)) {
+        Array.from(fac0.options || []).forEach(o => { o.selected = rec.facilities_ids.map(Number).includes(Number(o.value)); });
+        const row0 = fac0.closest ? fac0.closest('.record-row') : null;
+        if (row0) row0.style.display = Number(rec.is_ssnp_covered) === 1 ? '' : 'none';
+      }
+    }
     return;
   }
   if ((result && verdict !== 'benefit') || (!program && !manual)) { if (el) el.style.display = 'none'; return; }
@@ -5155,7 +5350,8 @@ function paintBenefitNote(cardEl, rec, result, opts) {
     const fac = cardEl.querySelector('[data-field="facilities_ids"]');
     if (fac && Array.isArray(rec.facilities_ids)) {
       Array.from(fac.options || []).forEach(o => { o.selected = rec.facilities_ids.map(Number).includes(Number(o.value)); });
-      const row = fac.closest ? fac.closest('.record-row') : null; if (row) row.style.display = '';
+      const row = fac.closest ? fac.closest('.record-row') : null;
+      if (row) row.style.display = Number(rec.is_ssnp_covered) === 1 ? '' : 'none';
     }
     if (typeof refreshDisabilityTypeAsk === 'function') { try { refreshDisabilityTypeAsk(cardEl, rec); } catch (_) {} }
   }
@@ -5214,6 +5410,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
   const settle = (out, showManual) => {
     if (out && (out.verdict === 'none' || out.verdict === 'application')) {
       record.benefit_program = ''; record.benefit_card_id = 0; record.benefit_is_disability = false;
+      clearAutoBenefitCard(record);
     }
     applyBenefitToRecord(record, out);
     paintBenefitNote(cardEl, record, out, { manual: showManual });
@@ -7830,9 +8027,19 @@ function refreshDisabilityTypeAsk(cardContainer, targetObj) {
   if (!cardContainer || !targetObj) return;
   const typeSel = cardContainer.querySelector('[data-field="disability_type_id"]');
   const hint = cardContainer.querySelector('[data-disability-type-hint="1"]');
-  const needsType = (targetObj.is_disabled === 1 || targetObj.is_disabled === '1')
-    && (targetObj.disability_type_id === undefined || targetObj.disability_type_id === null || String(targetObj.disability_type_id).trim() === '');
+  const hasType = !(targetObj.disability_type_id === undefined || targetObj.disability_type_id === null || String(targetObj.disability_type_id).trim() === '');
+  const needsType = (targetObj.is_disabled === 1 || targetObj.is_disabled === '1') && !hasType;
   if (typeSel) {
+    // (v4.9.237) Central visibility: the type dropdown shows
+    // whenever Disabled is Yes OR a type is stored, on every path
+    // (hand toggle, benefit post-render, pull/import/restore
+    // render) — the render gate alone hid it when benefit flipped
+    // Disabled Yes after the card was built. The type itself stays
+    // blank/manual; nothing here picks one.
+    const typeRow = typeSel.closest ? typeSel.closest('.record-row') : null;
+    if (typeRow) {
+      typeRow.style.display = (Number(targetObj.is_disabled) === 1 || hasType) ? '' : 'none';
+    }
     if (needsType) typeSel.classList.add('field-warning');
     else typeSel.classList.remove('field-warning');
     typeSel.title = needsType ? 'প্রতিবন্ধিতার ধরণ বাছুন' : '';
@@ -8357,7 +8564,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const facSel = cardContainer.querySelector('[data-field="facilities_ids"]');
         const facRow = facSel ? facSel.closest('.record-row') : null;
         if (v === '0') {
+          const clearedAuto = Number(targetObj.benefit_auto_card_id || 0)
+            || Number(targetObj.benefit_card_id || 0);
+          if (clearedAuto) targetObj.benefit_card_hand_deselected = clearedAuto;
           targetObj.facilities_ids = [];
+          targetObj.facilities_card_sources = {};
+          targetObj.benefit_auto_card_id = 0;
           if (facSel) Array.from(facSel.options).forEach(o => { o.selected = false; });
           if (facRow) facRow.style.display = 'none';
         } else if (v === '1') {
@@ -9145,6 +9357,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     });
   }
   toggleWarning(inputEl);
+  // (v4.9.236) An invalid mobile arriving by extraction/Pull/Import/
+  // restore warns on first render, not only after typing/blur.
+  if (f.key === 'mobile_number') toggleMobileWarning(inputEl, targetObj);
   if (f.key === 'nid' || f.key === 'nid_or_brn') {
     toggleIdWarning(inputEl, targetObj, f.key);
     // NID check (v4.9.99): the NID row keeps only the verdict span —
@@ -9985,6 +10200,9 @@ let panelCameraDeviceId = null;
 let panelCameraCategory = 'head';
 let panelCameraQuad = null; // {points, at} — last live-detected quad, raw video px
 let panelCameraDetectTimer = null;
+let panelCameraKnownDeviceIds = {}; // facing -> deviceId, repeat opens skip facing search
+let panelCameraScanCanvas = null;
+let panelCameraScanGray = null;
 // Camera zoom (the camera's own zoom control). {min, max, step, value}
 // come from the video track's capabilities; supported is false when the
 // camera reports no zoom range at all.
@@ -10071,7 +10289,8 @@ function drawCameraOverlay(quad, color) {
   const sw = stage ? stage.clientWidth : 0;
   const sh = stage ? stage.clientHeight : 0;
   if (!sw || !sh) return;
-  overlay.width = sw; overlay.height = sh;
+  if (overlay.width !== sw) overlay.width = sw;
+  if (overlay.height !== sh) overlay.height = sh;
   const ctx = overlay.getContext('2d');
   ctx.clearRect(0, 0, sw, sh);
   if (!quad || !video.videoWidth) return;
@@ -10102,7 +10321,8 @@ function drawCameraGuide() {
   const sw = stage ? stage.clientWidth : 0;
   const sh = stage ? stage.clientHeight : 0;
   if (!sw || !sh) return;
-  overlay.width = sw; overlay.height = sh;
+  if (overlay.width !== sw) overlay.width = sw;
+  if (overlay.height !== sh) overlay.height = sh;
   const ctx = overlay.getContext('2d');
   ctx.clearRect(0, 0, sw, sh);
   const m = 0.14;
@@ -10183,7 +10403,8 @@ function drawCameraFrame() {
   const sw = stage ? stage.clientWidth : 0;
   const sh = stage ? stage.clientHeight : 0;
   if (!sw || !sh) return;
-  overlay.width = sw; overlay.height = sh;
+  if (overlay.width !== sw) overlay.width = sw;
+  if (overlay.height !== sh) overlay.height = sh;
   const ctx = overlay.getContext('2d');
   ctx.clearRect(0, 0, sw, sh);
   const fr = cameraFrameRect();
@@ -10257,12 +10478,15 @@ function runCameraEdgeDetect() {
     const scale = Math.min(1, maxW / video.videoWidth);
     const w = Math.max(2, Math.round(video.videoWidth * scale));
     const h = Math.max(2, Math.round(video.videoHeight * scale));
-    const cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
+    if (!panelCameraScanCanvas) panelCameraScanCanvas = document.createElement('canvas');
+    const cv = panelCameraScanCanvas;
+    if (cv.width !== w) cv.width = w;
+    if (cv.height !== h) cv.height = h;
     const ctx = cv.getContext('2d');
     ctx.drawImage(video, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h).data;
-    const gray = new Float32Array(w * h);
+    if (!panelCameraScanGray || panelCameraScanGray.length !== w * h) panelCameraScanGray = new Float32Array(w * h);
+    const gray = panelCameraScanGray;
     for (let i = 0; i < w * h; i++) {
       gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
     }
@@ -10397,6 +10621,15 @@ function setupCameraZoom() {
   updateCameraZoomUI();
 }
 
+// (v4.9.236) Periodic work only for live document detection. Slot and
+// perspective-off frames are static: drawn once, redrawn on resize.
+function syncPanelCameraDetectTimer() {
+  if (panelCameraDetectTimer) { clearInterval(panelCameraDetectTimer); panelCameraDetectTimer = null; }
+  if (panelCameraStream && !panelCameraPhotoSlot && perspectiveEnabled) {
+    panelCameraDetectTimer = setInterval(runCameraEdgeDetect, 400);
+  }
+}
+
 async function startPanelCamera() {
   const video = $('cameraVideo');
   const constraints = {
@@ -10407,30 +10640,41 @@ async function startPanelCamera() {
     // 1500px, so the file stays small; it just gets sharper, which also
     // helps the AI read the card. The panel never uploads photos to the
     // site, so the site's 200 KB photo limit does not apply here.
-    video: { facingMode: panelCameraFacing, width: { ideal: 3840 }, height: { ideal: 2160 } },
+    video: { facingMode: panelCameraFacing, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
     audio: false,
   };
-  if (panelCameraDeviceId) constraints.video.deviceId = { exact: panelCameraDeviceId };
+  const knownDeviceId = !panelCameraDeviceId && panelCameraKnownDeviceIds[panelCameraFacing];
+  if (panelCameraDeviceId || knownDeviceId) constraints.video.deviceId = { exact: panelCameraDeviceId || knownDeviceId };
   // (v4.9.223) Modal + wide panel + Opening state at tap time,
   // before the camera is acquired.
   const seq = ++panelCameraStartSeq;
   showPanelCameraOpening();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      if (!knownDeviceId || seq !== panelCameraStartSeq) throw err;
+      // Remembered camera is gone: forget it and retry by facing once.
+      delete panelCameraKnownDeviceIds[panelCameraFacing];
+      delete constraints.video.deviceId;
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    }
     if (seq !== panelCameraStartSeq) {
       // Cancelled while opening: stop the late stream, stay closed.
       stream.getTracks().forEach((t) => t.stop());
       return false;
     }
     panelCameraStream = stream;
+    try {
+      const track = stream.getVideoTracks && stream.getVideoTracks()[0];
+      const settings = track && track.getSettings ? track.getSettings() : null;
+      if (settings && settings.deviceId) panelCameraKnownDeviceIds[panelCameraFacing] = settings.deviceId;
+    } catch (_) {}
     video.srcObject = panelCameraStream;
     $('cameraModal').classList.add('open');
-    await video.play();
-    if (seq !== panelCameraStartSeq) {
-      if (panelCameraStream === stream) stopPanelCameraTracks();
-      else stream.getTracks().forEach((t) => t.stop());
-      return false;
-    }
+    // (v4.9.236) Zoom/hint/frame setup runs while play() waits for the
+    // first frame, instead of adding layout work after it resolves.
     setupCameraZoom();
     if (panelCameraPhotoSlot || !perspectiveEnabled) {
       setCameraHint(frameHintText(), '');
@@ -10438,11 +10682,14 @@ async function startPanelCamera() {
     } else {
       setCameraHint('Point the camera at the card…', '');
     }
-    // (v4.9.85) A slot camera hides the 4:3/3:4 toggle (fixed frame);
-    // an NID camera shows it again.
     updateFrameButton();
-    if (panelCameraDetectTimer) clearInterval(panelCameraDetectTimer);
-    panelCameraDetectTimer = setInterval(runCameraEdgeDetect, 400);
+    syncPanelCameraDetectTimer();
+    await video.play();
+    if (seq !== panelCameraStartSeq) {
+      if (panelCameraStream === stream) stopPanelCameraTracks();
+      else stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
     return true;
   } finally {
     if (seq === panelCameraStartSeq) setPanelCameraOpening(false);
@@ -11818,6 +12065,7 @@ function togglePerspective() {
   perspectiveEnabled = !perspectiveEnabled;
   try { localStorage.setItem('fc_pro_perspective', perspectiveEnabled ? '1' : '0'); } catch (_) {}
   updatePerspectiveToggle();
+  syncPanelCameraDetectTimer();
   if (perspectiveEnabled) {
     setStatus('Perspective detection on.', 'ok');
   } else {
@@ -12552,10 +12800,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   } else {
     head.is_ssnp_covered = 0;
   }
+  let headCardOrigin = null;
   if (preserveOrder && Array.isArray(h.facilities_ids) && h.facilities_ids.length) {
     head.facilities_ids = legacyIds(h.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+    headCardOrigin = 'src';
   } else if (headPrev && Array.isArray(headPrev.facilities_ids) && headPrev.facilities_ids.length) {
     head.facilities_ids = legacyIds(headPrev.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+    headCardOrigin = 'prev';
   }
   if (preserveOrder && (h.is_dss_training_or_financial_benefit === 0 || h.is_dss_training_or_financial_benefit === 1 || h.is_dss_training_or_financial_benefit === '0' || h.is_dss_training_or_financial_benefit === '1')) {
     head.is_dss_training_or_financial_benefit = Number(h.is_dss_training_or_financial_benefit);
@@ -12564,7 +12815,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
   } else {
     head.is_dss_training_or_financial_benefit = 0;
   }
-  normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev);
+  normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev, headCardOrigin);
   // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
   syncDssFromGovCards(head);
   // Phone + MFS (v4.9.49, v4.9.81): the head's mobile number and MFS provider.
@@ -12838,6 +13089,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
       entry.marital_status = legacyId(prevM2.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
       entry.maritial_status_id = entry.marital_status;
     }
+    // Disabled carry (v4.9.237): an AI extract returns is_disabled
+    // 0/absent (it cannot know), which used to erase a same-person
+    // Disabled Yes with a still-blank type on rebuild. The previous
+    // record (prevM2, same NID/BRN only) wins on extract; a hand
+    // Disabled No (disabled_explicit) also stands against the AI.
+    // Pull/import/restore (preserveOrder) keep the form's own flag.
+    if (!preserveOrder && prevM2) {
+      if (Number(prevM2.is_disabled) === 1) entry.is_disabled = 1;
+      else if (prevM2.disabled_explicit === true && Number(prevM2.is_disabled) === 0) entry.is_disabled = 0;
+    }
     // Disability type (v4.9.49): keep an explicit pick through
     // rebuilds, same as livelihood/marital — the AI cannot know the
     // type, so it is always the user's hand pick (or the form's, on
@@ -12987,10 +13248,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     } else {
       entry.is_ssnp_covered = 0;
     }
+    let memberCardOrigin = null;
     if (preserveOrder && Array.isArray(m?.facilities_ids) && m.facilities_ids.length) {
       entry.facilities_ids = legacyIds(m.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+      memberCardOrigin = 'src';
     } else if (prevM && Array.isArray(prevM.facilities_ids) && prevM.facilities_ids.length) {
       entry.facilities_ids = legacyIds(prevM.facilities_ids, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+      memberCardOrigin = 'prev';
     }
     if (preserveOrder && (m?.is_dss_training_or_financial_benefit === 0 || m?.is_dss_training_or_financial_benefit === 1 || m?.is_dss_training_or_financial_benefit === '0' || m?.is_dss_training_or_financial_benefit === '1')) {
       entry.is_dss_training_or_financial_benefit = Number(m.is_dss_training_or_financial_benefit);
@@ -12999,7 +13263,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null) {
     } else {
       entry.is_dss_training_or_financial_benefit = 0;
     }
-    normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM);
+    normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM, memberCardOrigin);
     // SSNP Yes + card 162 -> DSS Yes (v4.9.159), restored records too.
     syncDssFromGovCards(entry);
     // (Abroad + country resolved above, before the income.)

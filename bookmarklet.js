@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.235';
+  const FC_PANEL_VERSION = '4.9.237';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -210,7 +210,9 @@
          slide-out (delayed visibility), no permanent will-change
          layer. Opening cancels the delay so slide-in is visible. */
       visibility: hidden;
-      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.3s;
+      /* (v4.9.236) Camera widening is instant: animating iframe width
+         reflowed the whole panel for ~300ms while the camera started. */
+      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.3s;
     }
 
     .fc-mobile-view #fc-drawer-iframe {

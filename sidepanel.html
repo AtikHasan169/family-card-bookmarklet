@@ -1492,6 +1492,18 @@
     html[data-theme="dark"] .record-row input:not([type="checkbox"]), html[data-theme="dark"] .record-row textarea {
       background: linear-gradient(180deg, rgba(39,39,42,.92), rgba(24,24,27,.88)) !important; color: #fafafa !important; border-color: rgba(255,255,255,.18) !important;
     }
+    /* Field warning over glass (v4.9.236): the record-row glass rules
+       above outrank .field-warning, so an invalid mobile/NID/blank
+       input showed no red. Same glass gradient, red-tinted. */
+    html body .record-row input.field-warning:not([type="checkbox"]) {
+      background: radial-gradient(120px 38px at 18% 0%, rgba(255,255,255,.92), rgba(255,255,255,0) 72%),
+        linear-gradient(180deg, rgba(255,241,242,.96), rgba(254,226,226,.92)) !important;
+      border-color: var(--danger) !important;
+    }
+    html[data-theme="dark"] body .record-row input.field-warning:not([type="checkbox"]) {
+      background: linear-gradient(180deg, rgba(127,29,29,.55), rgba(69,10,10,.55)) !important;
+      border-color: var(--danger) !important;
+    }
     /* MFS select (v4.9.201): same clean solid dropdown as every
        other select — never stuck solid blue. */
     select, select[data-field="mfs_provider_id"] {

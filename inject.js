@@ -52,7 +52,13 @@
   // aggressive recovery; halnagad keeps the safer v101-v106 watcher.
   // v111: panel income re-derivation fix (stale guess recognition);
   // injector behaviour unchanged from v110.
-  const FC_INJECT_VERSION = 'v111';
+  // v112: applicant placeholder over a stale stored path / draft-
+  // missing flag no longer skips one-click upload or watcher heal.
+  // v113: halnagad auto card is a single slot merged with proven
+  // hand/pulled panel cards only (unknown/stale panel extras and a
+  // hand-deselected auto card never resurrect); a panel-owned empty
+  // card list clears stale row cards.
+  const FC_INJECT_VERSION = 'v113';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3133,19 +3139,52 @@
     const byIdx = targetMemberList.map((m, idx) => {
       const b = { ssnp: 0, ssnpProvided: false, facilities: [], facilitiesProvided: false, dss: 0, dssProvided: false };
       const isHead = idx === headRowIdx;
-      if (isHead && halnagadIsBeneficiary) {
+      // Per-card provenance (v113, panel v4.9.237):
+      // facilities_card_sources marks hand/pulled/auto cards; the
+      // auto benefit owns exactly one slot. A present sources map
+      // (even empty) or a hand-deselect suppression means the panel
+      // owns the card list — an empty list then clears stale row
+      // cards instead of leaving them standing.
+      const cardSources = (m && m.facilities_card_sources
+        && typeof m.facilities_card_sources === 'object'
+        && !Array.isArray(m.facilities_card_sources)) ? m.facilities_card_sources : null;
+      const panelOwnsCards = !!cardSources
+        || !!(m && Number(m.benefit_card_hand_deselected || 0));
+      const handSsnpNo = !!(m && m.ssnp_explicit === true
+        && Number(m.is_ssnp_covered) === 0);
+      let halnagadResolved = false;
+      if (isHead && halnagadIsBeneficiary && !handSsnpNo) {
+        // Single auto slot: halnagad contributes exactly its one
+        // card, merged with independently hand/pulled panel cards.
+        // Unknown/stale panel extras (legacy 163/164 beside a
+        // disability 162) and a previous auto card are dropped,
+        // and a hand-deselected halnagad card stays deselected.
+        // The panel list no longer overwrites the seed wholesale.
+        halnagadResolved = true;
         b.ssnp = 1; b.ssnpProvided = true;
-        if (halnagadCard) { b.facilities = [halnagadCard]; b.facilitiesProvided = true; }
+        const kept = (m && Array.isArray(m.facilities_ids) ? m.facilities_ids : [])
+          .map(v => Number(v))
+          .filter(id => cardSources
+            && (cardSources[String(id)] === 'hand' || cardSources[String(id)] === 'pulled'));
+        const suppressed = !!halnagadCard && !!m
+          && Number(m.benefit_card_hand_deselected || 0) === halnagadCard;
+        if (halnagadCard && !suppressed && !kept.includes(halnagadCard)) kept.push(halnagadCard);
+        b.facilities = kept; b.facilitiesProvided = true;
       }
       if (m) {
         const ss = (m.is_ssnp_covered === 0 || m.is_ssnp_covered === 1 || m.is_ssnp_covered === '0' || m.is_ssnp_covered === '1') ? Number(m.is_ssnp_covered) : null;
         // Only an explicit panel SSNP wins over halnagad; an
         // unknown/default No leaves the beneficiary Yes standing.
-        if (ss !== null && benefitExplicit(m, 'ssnp')) { b.ssnp = ss; b.ssnpProvided = true; }
-        if (Array.isArray(m.facilities_ids) && m.facilities_ids.length
-            && !(m.ssnp_explicit === true && ss === 0)) {
+        if (ss !== null && benefitExplicit(m, 'ssnp') && !halnagadResolved) { b.ssnp = ss; b.ssnpProvided = true; }
+        if (handSsnpNo) { b.ssnp = 0; b.ssnpProvided = true; }
+        if (!halnagadResolved && Array.isArray(m.facilities_ids) && m.facilities_ids.length
+            && !handSsnpNo) {
           b.facilities = m.facilities_ids.slice(); b.facilitiesProvided = true;
           if (!b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
+        } else if (!halnagadResolved && panelOwnsCards && !handSsnpNo) {
+          // Panel-owned empty list (hand deselect / auto pruned):
+          // provided, so the fill clears stale row cards.
+          b.facilities = []; b.facilitiesProvided = true;
         }
         const ddRaw = (m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null) ? m.is_dss_training_or_financial_benefit : m.is_dss_training;
         const dd = (ddRaw === 0 || ddRaw === 1 || ddRaw === '0' || ddRaw === '1') ? Number(ddRaw) : null;
@@ -3448,6 +3487,15 @@
       // SSNP No clears any cards the row still holds (explicit No only).
       if (ben && ben.ssnpProvided && ben.ssnp === 0 && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
         setReactive(vmMembers, row, 'facilities_ids', []);
+        return;
+      }
+      // (v113) A provided-but-empty card list (hand deselect, auto
+      // pruned, halnagad card suppressed) clears stale row cards —
+      // the m.facilities_ids fallback must not resurrect them.
+      if (ben && ben.facilitiesProvided && !ben.facilities.length) {
+        if (Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
+          setReactive(vmMembers, row, 'facilities_ids', []);
+        }
         return;
       }
       const ids = (ben && ben.facilities.length) ? ben.facilities : (m.facilities_ids || memberOverrides.facilities_ids);
@@ -5449,7 +5497,7 @@
       // no-replace restore can fix, and must not loop the watcher.
       let stored = null;
       try { stored = storedMediaPath(vm, im.slot); } catch (_) {}
-      if (placeholder && !stored) { out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) }); continue; }
+      if (placeholder && (!stored || photoSlotMissingFlag(vm, im.slot))) { out.push({ im, slot: im.slot, key: halnagadPhotoKey(im) }); continue; }
       // (v78) Deliberate replace capture: site reload bringing the
       // old beneficiary https preview back over it is a wipe. A
       // different data: photo picked on the website is the user's
@@ -8384,6 +8432,9 @@
     spec.file.forEach((k) => mediaSetKey(mediaVm, k, null));
     if (mediaVm.data) spec.data.forEach((k) => { try { if (mediaVm.data[k] !== null) mediaVm.data[k] = null; } catch (_) {} });
     if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, { status: 'idle', progress: 0, error: null, file: null }); else if (mediaVm.mediaUploadState) mediaVm.mediaUploadState[field] = { status: 'idle', progress: 0, error: null, file: null };
+    // (v112) Clear draft-missing before upload (applicant/house);
+    // restoreMediaSlot puts the snapshot value back on failure.
+    if (spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
     return snap;
   }
   // Put a cleared slot back exactly as snapshotMediaSlot found it.
@@ -8728,7 +8779,43 @@
         const curData0 = hk0 ? mediaVm[hk0.dataUrl] || null : null;
         const curEmptyPreview0 = isPlaceholderPhotoValue(curPreview0)
           && isPlaceholderPhotoValue(curData0);
-        if (!forceWatch && !(im.replace && curEmptyPreview0)
+        const curMissingPre = photoSlotMissingFlag(mediaVm, field);
+        const curPlaceholderPre = isExplicitPlaceholderPhotoValue(curPreview0)
+          || isExplicitPlaceholderPhotoValue(curData0);
+        const pickedFile0 = (mediaVm.data && mediaVm.data[field] instanceof File)
+          || (hk0 && mediaVm[hk0.file] instanceof File);
+        // (v112) Stale stored path + placeholder/empty preview or
+        // draft-missing is visually missing (applicant screenshot:
+        // signature/house landed, applicant placeholder skipped).
+        // It must upload/heal in this click, replace or not.
+        const visuallyMissing0 = !pickedFile0
+          && (curMissingPre || curPlaceholderPre);
+        if (visuallyMissing0 && !forceWatch
+          && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
+          && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
+          // Same photo bytes already there: repair preview/flag, skip.
+          if (pk0) mediaSetKey(mediaVm, pk0, im.dataUrl);
+          if (spec0.missing && spec0.missing in mediaVm) mediaSetKey(mediaVm, spec0.missing, false);
+          return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
+            curPath: storedMediaPath(mediaVm, field), curPreview: im.dataUrl };
+        }
+        if ((visuallyMissing0 || curEmptyPreview0) && !forceWatch && !curMissingPre) {
+          // Same landed photo, preview wiped: repair preview from
+          // its stored path instead of re-uploading identical bytes.
+          try {
+            const reg0 = photoRegistryGet(field, im);
+            const stored0 = storedMediaPath(mediaVm, field);
+            if (reg0 && stored0 && reg0.newPath === stored0) {
+              applyUploadedMedia(mediaVm, field, { path: stored0, url: reg0.newPreview || null });
+              const repaired = pk0 ? (mediaVm[pk0] || (mediaVm.data && mediaVm.data[pk0]) || null) : null;
+              if (!isPlaceholderPhotoValue(repaired)) {
+                return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
+                  curPath: stored0, curPreview: repaired };
+              }
+            }
+          } catch (_) {}
+        }
+        if (!forceWatch && !visuallyMissing0 && !(im.replace && curEmptyPreview0)
           && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
           return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
@@ -8747,7 +8834,7 @@
           const previewNow = isHttpsPhotoValue(curPreview0) ? curPreview0
             : (isHttpsPhotoValue(curData0) ? curData0 : (curPreview0 || curData0 || null));
           const storedNow = storedMediaPath(mediaVm, field);
-          if (!forceWatch && !(im.replace && curEmptyPreview0) && photoAdoptionOk(reg, {
+          if (!forceWatch && !visuallyMissing0 && !(im.replace && curEmptyPreview0) && photoAdoptionOk(reg, {
             path: storedNow, preview: previewNow, missing: curMissing0,
             draftId: photoDraftIdentity(mediaVm)
           })) {
@@ -8760,7 +8847,7 @@
         try {
           const landed = photoWatchState.landed.get(mediaVm);
           const rec = landed && landed.get(field);
-          if (!forceWatch && !(im.replace && curEmptyPreview0)
+          if (!forceWatch && !visuallyMissing0 && !(im.replace && curEmptyPreview0)
             && !curMissing0 && !curPlaceholder0 && rec && rec.key === key
             && (rec.newPath
               ? storedMediaPath(mediaVm, field) === rec.newPath
@@ -8769,7 +8856,7 @@
               curPath: storedMediaPath(mediaVm, field), curPreview: curPreview0 || curData0 || null };
           }
         } catch (_) {}
-        if (!im.replace && !forceWatch) return { status: 'skipped' };
+        if (!im.replace && !forceWatch && !visuallyMissing0) return { status: 'skipped' };
         // A replace:true entry is the user deliberately replacing the
         // photo already on the form — clear the slot first (the
         // empty-only guard would otherwise skip it), remembering the
@@ -8910,11 +8997,12 @@
         summary.slots.push({ slot: field, status: 'skipped' });
         // (v110) A skipped deliberate replace still arms the watcher:
         // if the slot later reverts to placeholder, recovery exists.
-        if (im.replace) {
+        if (im.replace || photoSlotMissingFlag(mediaVm, field)
+          || isExplicitPlaceholderPhotoValue(mediaVm[(MEDIA_SLOT_KEYS[field] || {}).preview?.[0]])) {
           uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
             newPath: r.curPath || null, oldPath: r.oldPath || null,
             newPreview: r.curPreview || (typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null),
-            oldPreview: r.oldPreview || null, replaced: true, skippedReplace: true });
+            oldPreview: r.oldPreview || null, replaced: true, skippedReplace: true, counted: false });
         }
         continue;
       }
@@ -8924,13 +9012,13 @@
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'uploaded', replaced: !!r.replaced });
         rememberLanded(mediaVm, field, photoKeyOf(im, field), r.newPath, r.newPreview, { oldPath: r.oldPath ?? null, oldPreview: r.oldPreview ?? null });
-        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced });
+        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced, counted: true });
       } else if (r.status === 'linked') {
         summary.linked++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'linked', replaced: !!r.replaced });
         rememberLanded(mediaVm, field, photoKeyOf(im, field), storedMediaPath(mediaVm, field), null, { oldPath: r.oldPath ?? null, oldPreview: r.oldPreview ?? null });
-        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced });
+        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced, counted: true });
       } else {
         summary.failed.push({ slot: field, message: r.message || 'Upload failed' });
         summary.slots.push({ slot: field, status: 'failed', message: r.message || 'Upload failed' });
@@ -8939,12 +9027,10 @@
         // watcher; otherwise one click ends with no recovery path.
         // The watcher retries at most twice and stops on a third
         // different website photo.
-        if (im.replace) {
-          uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
-            newPath: null, oldPath: r.oldPath || null,
-            newPreview: typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null,
-            oldPreview: r.oldPreview || null, replaced: true, failedReplace: true });
-        }
+        uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
+          newPath: null, oldPath: r.oldPath || null,
+          newPreview: typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null,
+          oldPreview: r.oldPreview || null, replaced: !!im.replace, failedReplace: true, counted: false });
       }
     }
     // (v59) The site's draft load can land after the upload and
@@ -8970,8 +9056,9 @@
         const curMissing = photoSlotMissingFlag(mediaVm, rec.field);
         const curPlaceholder = isExplicitPlaceholderPhotoValue(curPrev)
           || isExplicitPlaceholderPhotoValue(curData);
-        if (!curMissing && !curPlaceholder && rec.newPath && cur === rec.newPath) continue;
-        if (!curMissing && !curPlaceholder
+        if (!curMissing && !curPlaceholder && rec.newPath && cur === rec.newPath
+          && (!isPlaceholderPhotoValue(curPrev) || !isPlaceholderPhotoValue(curData))) continue;
+        if (!curMissing && !curPlaceholder && rec.newPreview
           && (curPrev === rec.newPreview || curData === rec.newPreview)) continue;
         // (v106) Adopt only a value changed from the recorded old
         // photo; old path/preview returning is a revert to heal.
@@ -8989,13 +9076,17 @@
           && (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:'))
           && curPrev !== rec.oldPreview && curData !== rec.oldPreview) continue;
         const r2 = await uploadOne(rec.im, rec.field);
-        if (rec.failedReplace && (r2.status === 'uploaded' || r2.status === 'linked')) {
+        const wasCounted = !!rec.counted;
+        if (!rec.counted && (r2.status === 'uploaded' || r2.status === 'linked')) {
           const fi = summary.failed.findIndex((x) => x.slot === rec.field);
           if (fi >= 0) summary.failed.splice(fi, 1);
-          const sl0 = summary.slots.find((x) => x.slot === rec.field && x.status === 'failed');
+          const sl0 = summary.slots.find((x) => x.slot === rec.field && (x.status === 'failed' || x.status === 'skipped'));
           if (sl0) { sl0.status = r2.status; delete sl0.message; }
           if (r2.status === 'uploaded') summary.uploaded++;
+          if (r2.status === 'linked') summary.linked++;
+          if (rec.skippedReplace && summary.skipped > 0) summary.skipped--;
           rec.failedReplace = false;
+          rec.counted = true;
         }
         if (r2.status === 'uploaded') {
           if (r2.newPath) rec.newPath = r2.newPath;
@@ -9004,16 +9095,19 @@
         } else if (r2.status === 'linked') {
           rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
           rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
-          if (summary.uploaded > 0) summary.uploaded--;
-          if (rec.replaced && summary.replaced > 0) summary.replaced--;
-          summary.linked++;
+          if (wasCounted && summary.uploaded > 0) summary.uploaded--;
+          if (wasCounted && rec.replaced && summary.replaced > 0) summary.replaced--;
+          if (wasCounted) summary.linked++;
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) sl.status = 'linked';
         } else {
-          summary.uploaded--;
-          if (rec.replaced) summary.replaced--;
+          if (rec.counted) {
+            summary.uploaded--;
+            if (rec.replaced) summary.replaced--;
+            const msg0 = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
+            summary.failed.push({ slot: rec.field, message: msg0 });
+          }
           const msg = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
-          summary.failed.push({ slot: rec.field, message: msg });
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) { sl.status = 'failed'; sl.message = msg; }
         }
