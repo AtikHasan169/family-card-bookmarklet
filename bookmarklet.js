@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.242';
+  const FC_PANEL_VERSION = '4.9.243';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -313,24 +313,65 @@
     }, 300);
   }
 
-  // (v4.9.157, seed gated v4.9.161) Panel session persistence:
-  // sessionStorage is primary (per Chrome tab — two tabs can work
-  // two families), localStorage is only a backup. The Halnagad
-  // update page opens in a new tab / new token URL, so ONLY a
-  // halnagad update tab with empty sessionStorage seeds once from
-  // the backup, then owns its copy and never re-reads localStorage.
-  // A brand-new normal tab starts blank — seeding there (v157-v160)
-  // restored the last family into every second tab. Saves update
-  // the tab copy and refresh the backup for the halnagad handoff.
-  // Quota-safe: a payload with form-photo dataUrls can exceed
-  // storage quota; retry stripped of image bytes so the extracted
-  // data at least survives.
+  // (v4.9.243) Cross-Chrome-tab panel data: sessionStorage is each
+  // tab's working copy (two active tabs keep separate families and
+  // never read each other's copy); localStorage holds the LATEST
+  // published snapshot, which a brand-new tab (normal or halnagad)
+  // seeds once, then owns its copy. Publishing is guarded so an
+  // idle/stale tab, a blank New Form, or Clear in one tab cannot
+  // silently erase another active tab's latest snapshot: only a
+  // changed save publishes over another tab's snapshot, and clear
+  // removes the shared snapshot only when this tab owns/claimed it.
+  const TAB_ID_KEY = 'fc_pro_tab_id';
+  let panelTabId = '';
+  try { panelTabId = sessionStorage.getItem(TAB_ID_KEY) || ''; } catch (e) {}
+  if (!panelTabId) {
+    panelTabId = 'tab-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    try { sessionStorage.setItem(TAB_ID_KEY, panelTabId); } catch (e) {}
+  }
+  let lastOwnFingerprint = null;
+  let claimedSharedKey = null;
+  function sessionKeyOf(data) {
+    if (!data || typeof data !== 'object') return null;
+    return [data._savedAt || '', data._ownerTabId || '', data._rev || ''].join('|');
+  }
+  function fingerprintOf(data) {
+    try {
+      const copy = { ...(data || {}) };
+      delete copy._savedAt; delete copy._ownerTabId; delete copy._rev; delete copy._photosStripped;
+      const json = JSON.stringify(copy);
+      let h = 5381;
+      for (let i = 0; i < json.length; i++) h = ((h << 5) + h + json.charCodeAt(i)) | 0;
+      return json.length + ':' + (h >>> 0).toString(36);
+    } catch (e) { return null; }
+  }
+  function sessionMeaningful(data) {
+    if (!data || typeof data !== 'object') return false;
+    if ((data.head || []).length || (data.other || []).length || (data.pulledImages || []).length) return true;
+    for (const k of ['nidVerdicts', 'mobileVerdicts', 'benefitVerdicts', 'brnVerdicts']) {
+      if (Array.isArray(data[k]) && data[k].length) return true;
+    }
+    const le = data.lastExtracted;
+    if (!le || typeof le !== 'object') return false;
+    if (Array.isArray(le.family_members) && le.family_members.length) return true;
+    const head = le.head || {};
+    return !!(head.name_en || head.name_bn || head.nid_or_brn || head.nid || head.brn_id || head.mobile_number);
+  }
+  function stripNestedImages(value, seen) {
+    if (!value || typeof value !== 'object') return value;
+    seen = seen || new WeakSet();
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    if (Array.isArray(value)) return value.map((v) => stripNestedImages(v, seen));
+    const copy = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].includes(k)) continue;
+      if (k === 'page_url' && typeof v === 'string') { copy[k] = v.split('?')[0]; continue; }
+      copy[k] = stripNestedImages(v, seen);
+    }
+    return copy;
+  }
   function stripSessionImages(data) {
-    // (v4.9.239) Shallow structural copy only: the old deep
-    // JSON.parse(JSON.stringify(...)) re-parsed every photo byte
-    // on each save. Nested records are shared (only stringified
-    // afterwards); image items are copied before keys are deleted,
-    // so the live payload is never mutated.
     try {
       if (!data || typeof data !== 'object') return data;
       const stripItem = (it) => {
@@ -339,75 +380,107 @@
         ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].forEach((k) => { delete copy[k]; });
         return copy;
       };
-      const copy = { ...data };
+      const copy = { ...data, _photosStripped: true };
       if (Array.isArray(copy.pulledImages)) copy.pulledImages = copy.pulledImages.map(stripItem);
-      if (Array.isArray(copy.head)) copy.head = copy.head.map(stripItem);
-      if (Array.isArray(copy.other)) copy.other = copy.other.map(stripItem);
+      // Byte-less NID/BRN entries are ghosts (undefined thumbnails,
+      // broken extraction) — drop them from a stripped copy.
+      if (Array.isArray(copy.head)) copy.head = [];
+      if (Array.isArray(copy.other)) copy.other = [];
       if (copy.lastExtracted && typeof copy.lastExtracted === 'object') {
-        copy.lastExtracted = { ...copy.lastExtracted };
+        copy.lastExtracted = stripNestedImages(copy.lastExtracted);
         delete copy.lastExtracted.images;
       }
       return copy;
     } catch (e) { return data; }
   }
+  function readSharedSession() {
+    try {
+      const raw = localStorage.getItem(SESSION_DRAFT_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
   function savePanelSession(data) {
     if (!data) {
-      try { localStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
       try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+      const shared = readSharedSession();
+      if (!shared || shared._ownerTabId === panelTabId || claimedSharedKey === sessionKeyOf(shared)) {
+        try { localStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+      }
+      claimedSharedKey = null;
+      lastOwnFingerprint = null;
       return true;
     }
-    const payload = { ...data, _savedAt: Date.now() };
+    const sharedBefore = readSharedSession();
+    const payload = {
+      ...data,
+      _savedAt: Date.now(),
+      _ownerTabId: panelTabId,
+      _rev: ((sharedBefore && sharedBefore._rev) || 0) + 1,
+    };
+    let fullJson = null;
     let strippedJson = null;
+    const getFullJson = () => {
+      if (fullJson === null) fullJson = JSON.stringify(payload);
+      return fullJson;
+    };
     const getStrippedJson = () => {
       if (strippedJson === null) strippedJson = JSON.stringify(stripSessionImages(payload));
       return strippedJson;
     };
     let saved = false;
-    try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); saved = true; } catch (e) {}
+    try { sessionStorage.setItem(SESSION_DRAFT_KEY, getFullJson()); saved = true; } catch (e) {}
     if (!saved) {
       try { sessionStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); saved = true; } catch (e) {}
     }
-    // Refresh the shared backup for the halnagad handoff; a tab
-    // that already owns a session never reads it back, and a normal
-    // new tab never seeds from it (loadPanelSession).
-    // (v4.9.177) The localStorage backup NEVER carries photo bytes:
-    // citizen photos stay only in the per-tab sessionStorage copy.
-    // The halnagad handoff restores the record data; photos are
-    // re-pulled from the form there.
+    // Publish latest for another Chrome tab, photos included where
+    // storage permits (stripped fallback on quota). Guards: a blank
+    // form or an unchanged idle flush must not erase another tab's
+    // newer snapshot; a genuinely changed save becomes the latest.
+    const fingerprint = fingerprintOf(data);
+    const changed = fingerprint !== lastOwnFingerprint;
+    const sharedKey = sessionKeyOf(sharedBefore);
+    const sharedIsOthers = !!sharedBefore && sharedBefore._ownerTabId !== panelTabId
+      && claimedSharedKey !== sharedKey;
+    let publish = true;
+    if (sharedIsOthers && sessionMeaningful(sharedBefore) && !sessionMeaningful(data)) publish = false;
+    if (sharedIsOthers && !changed) publish = false;
     let backedUp = false;
-    try { localStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); backedUp = true; } catch (e) {}
-    saved = saved || backedUp;
-    return saved;
+    if (publish) {
+      try { localStorage.setItem(SESSION_DRAFT_KEY, getFullJson()); backedUp = true; } catch (e) {}
+      if (!backedUp) {
+        try { localStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); backedUp = true; } catch (e) {}
+      }
+      if (backedUp) claimedSharedKey = sessionKeyOf(payload);
+    }
+    lastOwnFingerprint = fingerprint;
+    return saved || backedUp;
   }
   function loadPanelSession() {
-    let raw = null;
-    let ownTab = false;
-    try { raw = sessionStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {}
-    if (raw) ownTab = true;
-    if (!raw) {
-      // Seed from the shared backup ONLY on the halnagad update
-      // page (new token-URL tab handoff). Any other page with an
-      // empty tab session starts blank.
-      let halnagad = false;
-      try { halnagad = location.pathname.indexOf('/online-application-family-card/update') !== -1; } catch (e) {}
-      if (halnagad) { try { raw = localStorage.getItem(SESSION_DRAFT_KEY); } catch (e) {} }
-    }
-    if (!raw) return null;
+    const fresh = (data) => data && !(data._savedAt && Date.now() - data._savedAt > 24 * 3600 * 1000);
+    let own = null;
     try {
-      const data = JSON.parse(raw);
-      // Stale session (24h, v4.9.177 — was 7 days) does not
-      // restore over a fresh start; citizen data is not kept longer.
-      if (data && data._savedAt && Date.now() - data._savedAt > 24 * 3600 * 1000) {
-        savePanelSession(null);
-        return null;
-      }
-      // Seed-once: a brand-new halnagad tab copies the backup into
-      // its own sessionStorage; from then on this tab is isolated.
-      if (!ownTab) {
-        try { sessionStorage.setItem(SESSION_DRAFT_KEY, raw); } catch (e) {}
-      }
-      return data;
-    } catch (e) { return null; }
+      const raw = sessionStorage.getItem(SESSION_DRAFT_KEY);
+      if (raw) own = JSON.parse(raw);
+    } catch (e) {}
+    if (own && fresh(own)) {
+      claimedSharedKey = sessionKeyOf(own);
+      lastOwnFingerprint = fingerprintOf(own);
+      return own;
+    }
+    if (own) { try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    // Brand-new tab: seed the latest published snapshot once (any
+    // page — normal or halnagad), then this tab owns its copy and
+    // never re-reads the shared snapshot.
+    const shared = readSharedSession();
+    if (!shared) return null;
+    if (!fresh(shared)) {
+      try { localStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+      return null;
+    }
+    try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(shared)); } catch (e) {}
+    claimedSharedKey = sessionKeyOf(shared);
+    lastOwnFingerprint = fingerprintOf(shared);
+    return shared;
   }
   root.__fcSession = { save: savePanelSession, load: loadPanelSession };
 

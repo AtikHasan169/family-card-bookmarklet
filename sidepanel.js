@@ -56,7 +56,9 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.242-live';
+const CURRENT_VERSION_TAG = 'v4.9.243-live';
+// (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
+// publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.242) The panel requires injector v118 (one-click in-click
 // completion: programme snake/camel + photo retry, no normal watcher).
 // An older injector still loaded in the page (bookmarklet rerun
@@ -4142,8 +4144,13 @@ function handleIncomingMessages(e) {
     sessionRestored = true;
     const s = e.data.sessionData;
     if (s) {
-      if (Array.isArray(s.head) && !state.head.length) state.head = s.head;
-      if (Array.isArray(s.other) && !state.other.length) state.other = s.other;
+      // (v4.9.243) A late restore must never swap verdicts/photos
+      // under a family already started in this tab, and byte-less
+      // photo entries (quota-stripped snapshot) are ghosts.
+      const restoreHadData = !!(state.lastExtracted || state.head.length || state.other.length || state.pulledImages.length);
+      const usablePhoto = (im) => !!(im && (im.base64 || im.dataUrl || im.url));
+      if (Array.isArray(s.head) && !state.head.length) state.head = s.head.filter(usablePhoto);
+      if (Array.isArray(s.other) && !state.other.length) state.other = s.other.filter(usablePhoto);
       if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
         state.pulledImages = dedupePhotoEntries(s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
           ? { ...im, replace: true } : im));
@@ -4163,31 +4170,31 @@ function handleIncomingMessages(e) {
       // back blank even for NIDs already checked. Runs even when
       // lastExtracted is already set (the verdicts ride with the
       // session, not the render).
-      if (Array.isArray(s.nidVerdicts) && typeof nidCheckVerdicts !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.nidVerdicts) && typeof nidCheckVerdicts !== 'undefined') {
         try { nidCheckVerdicts.clear(); for (const [k, v] of s.nidVerdicts) if (k) nidCheckVerdicts.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.mobileVerdicts) && typeof mobileCheckVerdicts !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.mobileVerdicts) && typeof mobileCheckVerdicts !== 'undefined') {
         try { mobileCheckVerdicts.clear(); for (const [k, v] of s.mobileVerdicts) if (k) mobileCheckVerdicts.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.benefitVerdicts) && typeof benefitVerdicts !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.benefitVerdicts) && typeof benefitVerdicts !== 'undefined') {
         try { benefitVerdicts.clear(); for (const [k, v] of s.benefitVerdicts) if (k) benefitVerdicts.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.brnVerdicts) && typeof brnCheckVerdicts !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.brnVerdicts) && typeof brnCheckVerdicts !== 'undefined') {
         try { brnCheckVerdicts.clear(); for (const [k, v] of s.brnVerdicts) if (k) brnCheckVerdicts.set(String(k), v); } catch (_) {}
       }
       // (v4.9.104) Restore the BRN name notes with the verdicts, so
       // the wrappers re-show them — same in-memory-Map problem as
       // the verdicts had.
-      if (Array.isArray(s.brnNameNotes) && typeof brnNameNotes !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.brnNameNotes) && typeof brnNameNotes !== 'undefined') {
         try { brnNameNotes.clear(); for (const [k, v] of s.brnNameNotes) if (k) brnNameNotes.set(String(k), v); } catch (_) {}
       }
       // (v4.9.107) Restore the portal spellings and the picked names
       // with the notes, so the wrappers rebuild the dropdowns and
       // the picked lines — same in-memory-Map problem.
-      if (Array.isArray(s.brnPortalData) && typeof brnPortalData !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.brnPortalData) && typeof brnPortalData !== 'undefined') {
         try { brnPortalData.clear(); for (const [k, v] of s.brnPortalData) if (k) brnPortalData.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.brnNamePicked) && typeof brnNamePicked !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.brnNamePicked) && typeof brnNamePicked !== 'undefined') {
         try { brnNamePicked.clear(); for (const [k, v] of s.brnNamePicked) if (k) brnNamePicked.set(String(k), v); } catch (_) {}
       }
       // (v4.9.113) Restore the saved AI spellings with the portal
@@ -4195,23 +4202,23 @@ function handleIncomingMessages(e) {
       // re-checking. (v4.9.129) No manual-AI picks are restored any
       // more — the portal is absolute, and a stale pick from an older
       // session must never block a re-apply.
-      if (Array.isArray(s.brnNameAi) && typeof brnNameAi !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.brnNameAi) && typeof brnNameAi !== 'undefined') {
         try { brnNameAi.clear(); for (const [k, v] of s.brnNameAi) if (k) brnNameAi.set(String(k), v); } catch (_) {}
       }
       // (v4.9.131) Restore the NID portal names + match state
       // the same way. A session saved before v4.9.131 has none of
       // these fields — the guards leave the maps empty and restore
       // proceeds; a manual Check tap then fetches the names once.
-      if (Array.isArray(s.nidNameNotes) && typeof nidNameNotes !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.nidNameNotes) && typeof nidNameNotes !== 'undefined') {
         try { nidNameNotes.clear(); for (const [k, v] of s.nidNameNotes) if (k) nidNameNotes.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.nidPortalData) && typeof nidPortalData !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.nidPortalData) && typeof nidPortalData !== 'undefined') {
         try { nidPortalData.clear(); for (const [k, v] of s.nidPortalData) if (k) nidPortalData.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.nidNamePicked) && typeof nidNamePicked !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.nidNamePicked) && typeof nidNamePicked !== 'undefined') {
         try { nidNamePicked.clear(); for (const [k, v] of s.nidNamePicked) if (k) nidNamePicked.set(String(k), v); } catch (_) {}
       }
-      if (Array.isArray(s.nidNameAi) && typeof nidNameAi !== 'undefined') {
+      if (!restoreHadData && Array.isArray(s.nidNameAi) && typeof nidNameAi !== 'undefined') {
         try { nidNameAi.clear(); for (const [k, v] of s.nidNameAi) if (k) nidNameAi.set(String(k), v); } catch (_) {}
       }
       // (v4.9.143) Restore never auto-pushes; Auto-Fill is manual.
@@ -7173,12 +7180,16 @@ function cancelSaveSessionState() {
 }
 function flushSaveSessionState(force) {
   if (panelCameraWorkDeferred && !force) { deferredSessionSavePending = true; return; }
+  // (v4.9.243) Hide/pagehide flushes only work actually pending —
+  // an idle tab must not republish its stale family as the latest
+  // cross-tab snapshot merely by being hidden or closed.
+  const pending = !!saveSessionTimer || deferredSessionSavePending;
   if (force) {
     panelCameraWorkDeferred = false;
     deferredSessionSavePending = false;
     deferredJsonSyncPending = false;
   }
-  if (!saveSessionTimer && !force) return;
+  if (!pending) return;
   if (saveSessionTimer) { clearTimeout(saveSessionTimer); saveSessionTimer = null; }
   saveSessionStateNow();
 }
