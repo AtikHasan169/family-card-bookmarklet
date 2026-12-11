@@ -58,7 +58,11 @@
   // hand/pulled panel cards only (unknown/stale panel extras and a
   // hand-deselected auto card never resurrect); a panel-owned empty
   // card list clears stale row cards.
-  const FC_INJECT_VERSION = 'v114';
+  // v115: benefit-card invariant in every branch (halnagad,
+  // non-halnagad, member_options): one auto card + strong-proof
+  // (hand-v239/pulled-v239) cards only, exact-set row correction
+  // including empty, dump never seeds benefit/panel-owned fields.
+  const FC_INJECT_VERSION = 'v115';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -3127,6 +3131,84 @@
     return person.dss_explicit === true
       || Number(person.is_dss_training_or_financial_benefit) === 1;
   }
+  // (v115) Benefit-card invariant, mirror of panel v4.9.239: the
+  // auto benefit owns exactly one card; another card beside it
+  // needs STRONG proof (facilities_card_proof hand-v239 /
+  // pulled-v239). Weak hand/pulled tags and unknown extras on a
+  // benefit-evidence record are pruned in EVERY branch — halnagad,
+  // non-halnagad panel, and member_options alike. Without benefit
+  // evidence the record's own deduped cards stand (stale
+  // auto-source cards dropped).
+  function strongBenefitCardProof(person) {
+    const raw = (person && person.facilities_card_proof
+      && typeof person.facilities_card_proof === 'object'
+      && !Array.isArray(person.facilities_card_proof))
+      ? person.facilities_card_proof : {};
+    const proof = {};
+    for (const k of Object.keys(raw)) {
+      if (raw[k] === 'hand-v239' || raw[k] === 'pulled-v239') proof[String(Number(k))] = raw[k];
+    }
+    return proof;
+  }
+  function sanitizeBenefitCards(person, opts) {
+    if (!person || typeof person !== 'object') return [];
+    const o = opts || {};
+    const valid = new Set([162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172]);
+    const toId = (v) => {
+      if (typeof v === 'string' && !/^\d+$/.test(v.trim())
+          && typeof keywordToId === 'function' && typeof FACILITY_KEYWORDS !== 'undefined') {
+        return keywordToId(v, FACILITY_KEYWORDS);
+      }
+      return Number(v);
+    };
+    const ids = [...new Set((Array.isArray(person.facilities_ids) ? person.facilities_ids : [])
+      .map(toId).filter(v => valid.has(v)))];
+    const prevSources = (person.facilities_card_sources
+      && typeof person.facilities_card_sources === 'object'
+      && !Array.isArray(person.facilities_card_sources))
+      ? person.facilities_card_sources : {};
+    const proofIn = strongBenefitCardProof(person);
+    const evCard = Number(person.benefit_auto_card_id || person.benefit_card_id || 0);
+    const autoCardId = o.clearAuto ? 0
+      : Number(o.autoCardId !== undefined ? o.autoCardId : evCard) || 0;
+    const evidence = !o.clearAuto
+      && !!(o.benefitEvidence || person.benefit_program || evCard || autoCardId);
+    const handSsnpNo = person.ssnp_explicit === true && Number(person.is_ssnp_covered) === 0;
+    let suppressed = !!autoCardId
+      && Number(person.benefit_card_hand_deselected || 0) === autoCardId;
+    if (suppressed && proofIn[String(autoCardId)]) suppressed = false;
+    const kept = [];
+    const sources = {};
+    const proof = {};
+    if (!handSsnpNo) {
+      for (const id of ids) {
+        const strong = proofIn[String(id)];
+        if (evidence && autoCardId && id === autoCardId && !strong) {
+          if (!suppressed) { kept.push(id); sources[String(id)] = 'auto'; }
+        } else if (strong) {
+          kept.push(id);
+          proof[String(id)] = strong;
+          sources[String(id)] = strong === 'hand-v239' ? 'hand' : 'pulled';
+        } else if (!evidence && prevSources[String(id)] !== 'auto') {
+          kept.push(id);
+          if (prevSources[String(id)] === 'hand' || prevSources[String(id)] === 'pulled') {
+            sources[String(id)] = prevSources[String(id)];
+          }
+        }
+      }
+      if (evidence && autoCardId && !suppressed && !kept.includes(autoCardId)) {
+        kept.push(autoCardId);
+        sources[String(autoCardId)] = 'auto';
+      }
+    }
+    person.facilities_ids = kept;
+    person.facilities_card_sources = sources;
+    if (Object.keys(proof).length) person.facilities_card_proof = proof;
+    else delete person.facilities_card_proof;
+    person.benefit_auto_card_id = (evidence && autoCardId && kept.includes(autoCardId)
+      && sources[String(autoCardId)] === 'auto') ? autoCardId : 0;
+    return kept;
+  }
   function resolveMemberBenefits(vmMembers, targetMemberList, defs) {
     const over = (defs && defs.member_options) || {};
     const halnagadProgram = (vmMembers && typeof vmMembers.halnagadCurrentProgram === 'string') ? vmMembers.halnagadCurrentProgram : '';
@@ -3139,52 +3221,50 @@
     const byIdx = targetMemberList.map((m, idx) => {
       const b = { ssnp: 0, ssnpProvided: false, facilities: [], facilitiesProvided: false, dss: 0, dssProvided: false };
       const isHead = idx === headRowIdx;
-      // Per-card provenance (v113, panel v4.9.237):
-      // facilities_card_sources marks hand/pulled/auto cards; the
-      // auto benefit owns exactly one slot. A present sources map
-      // (even empty) or a hand-deselect suppression means the panel
-      // owns the card list — an empty list then clears stale row
-      // cards instead of leaving them standing.
-      const cardSources = (m && m.facilities_card_sources
-        && typeof m.facilities_card_sources === 'object'
-        && !Array.isArray(m.facilities_card_sources)) ? m.facilities_card_sources : null;
-      const panelOwnsCards = !!cardSources
-        || !!(m && Number(m.benefit_card_hand_deselected || 0));
+      // (v115) Panel-owned card list: an explicit facilities_ids
+      // array (even empty), sources/proof, benefit evidence or a
+      // hand-deselect suppression. Provided lists are exact-set:
+      // the row is corrected to precisely this list, empty too.
+      const panelOwnsCards = !!m && (Array.isArray(m.facilities_ids)
+        || (m.facilities_card_sources && typeof m.facilities_card_sources === 'object')
+        || (m.facilities_card_proof && typeof m.facilities_card_proof === 'object')
+        || !!Number(m.benefit_card_hand_deselected || 0)
+        || !!m.benefit_program || !!Number(m.benefit_card_id || m.benefit_auto_card_id || 0));
       const handSsnpNo = !!(m && m.ssnp_explicit === true
         && Number(m.is_ssnp_covered) === 0);
       let halnagadResolved = false;
       if (isHead && halnagadIsBeneficiary && !handSsnpNo) {
         // Single auto slot: halnagad contributes exactly its one
-        // card, merged with independently hand/pulled panel cards.
-        // Unknown/stale panel extras (legacy 163/164 beside a
-        // disability 162) and a previous auto card are dropped,
-        // and a hand-deselected halnagad card stays deselected.
-        // The panel list no longer overwrites the seed wholesale.
+        // card, merged with strong-proof panel cards only.
         halnagadResolved = true;
         b.ssnp = 1; b.ssnpProvided = true;
-        const kept = (m && Array.isArray(m.facilities_ids) ? m.facilities_ids : [])
-          .map(v => Number(v))
-          .filter(id => cardSources
-            && (cardSources[String(id)] === 'hand' || cardSources[String(id)] === 'pulled'));
-        const suppressed = !!halnagadCard && !!m
-          && Number(m.benefit_card_hand_deselected || 0) === halnagadCard;
-        if (halnagadCard && !suppressed && !kept.includes(halnagadCard)) kept.push(halnagadCard);
-        b.facilities = kept; b.facilitiesProvided = true;
+        b.facilities = sanitizeBenefitCards(m || {}, {
+          autoCardId: halnagadCard, benefitEvidence: true,
+        });
+        b.facilitiesProvided = true;
       }
       if (m) {
         const ss = (m.is_ssnp_covered === 0 || m.is_ssnp_covered === 1 || m.is_ssnp_covered === '0' || m.is_ssnp_covered === '1') ? Number(m.is_ssnp_covered) : null;
         // Only an explicit panel SSNP wins over halnagad; an
         // unknown/default No leaves the beneficiary Yes standing.
         if (ss !== null && benefitExplicit(m, 'ssnp') && !halnagadResolved) { b.ssnp = ss; b.ssnpProvided = true; }
-        if (handSsnpNo) { b.ssnp = 0; b.ssnpProvided = true; }
-        if (!halnagadResolved && Array.isArray(m.facilities_ids) && m.facilities_ids.length
-            && !handSsnpNo) {
-          b.facilities = m.facilities_ids.slice(); b.facilitiesProvided = true;
-          if (!b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
-        } else if (!halnagadResolved && panelOwnsCards && !handSsnpNo) {
-          // Panel-owned empty list (hand deselect / auto pruned):
-          // provided, so the fill clears stale row cards.
-          b.facilities = []; b.facilitiesProvided = true;
+        if (handSsnpNo) {
+          b.ssnp = 0; b.ssnpProvided = true;
+          b.facilities = sanitizeBenefitCards(m, {
+            autoCardId: halnagadCard || Number(m.benefit_card_id || m.benefit_auto_card_id || 0),
+            benefitEvidence: halnagadResolved || !!m.benefit_program
+              || !!Number(m.benefit_card_id || m.benefit_auto_card_id || 0),
+          });
+          b.facilitiesProvided = true;
+        } else if (!halnagadResolved && panelOwnsCards) {
+          // Non-halnagad branch prunes exactly like halnagad: a
+          // benefit-evidence record keeps one auto + strong proof.
+          b.facilities = sanitizeBenefitCards(m);
+          b.facilitiesProvided = true;
+          if (b.facilities.length || m.benefit_program
+              || Number(m.benefit_card_id || m.benefit_auto_card_id || 0)) {
+            if (!b.ssnpProvided || b.ssnp === 0) { b.ssnp = 1; b.ssnpProvided = true; }
+          }
         }
         const ddRaw = (m.is_dss_training_or_financial_benefit !== undefined && m.is_dss_training_or_financial_benefit !== null) ? m.is_dss_training_or_financial_benefit : m.is_dss_training;
         const dd = (ddRaw === 0 || ddRaw === 1 || ddRaw === '0' || ddRaw === '1') ? Number(ddRaw) : null;
@@ -3192,10 +3272,13 @@
       }
       if (!b.ssnpProvided && over.is_ssnp_covered !== undefined && over.is_ssnp_covered !== null
           && benefitExplicit(over, 'ssnp')) { b.ssnp = Number(over.is_ssnp_covered); b.ssnpProvided = true; }
-      if (!b.facilitiesProvided && Array.isArray(over.facilities_ids) && over.facilities_ids.length
+      if (!b.facilitiesProvided && Array.isArray(over.facilities_ids)
           && !(over.ssnp_explicit === true && Number(over.is_ssnp_covered) === 0)) {
-        b.facilities = over.facilities_ids.slice(); b.facilitiesProvided = true;
-        if (!b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
+        // member_options is pruned by the same invariant; an
+        // explicit empty override list is exact-set too.
+        b.facilities = sanitizeBenefitCards({ ...over });
+        b.facilitiesProvided = true;
+        if (b.facilities.length && !b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
       }
       if (!b.dssProvided && over.is_dss_training_or_financial_benefit !== undefined && over.is_dss_training_or_financial_benefit !== null
           && benefitExplicit(over, 'dss')) { b.dss = Number(over.is_dss_training_or_financial_benefit); b.dssProvided = true; }
@@ -3204,7 +3287,7 @@
       if (b.ssnp === 1 && b.facilities.map(Number).includes(162) && !b.dssProvided) {
         b.dss = 1; b.dssProvided = true;
       }
-      if (b.ssnp === 0 && b.ssnpProvided) { b.facilities = []; b.facilitiesProvided = false; }
+      if (b.ssnp === 0 && b.ssnpProvided) { b.facilities = []; b.facilitiesProvided = true; }
       return b;
     });
     const anyDss = byIdx.some(b => b.dss === 1);
@@ -3474,7 +3557,9 @@
     }
 
     // ---- Member facilities (multi-select): only from explicit payload data.
-    // String names ("TCB", "রেশন কার্ড") map through the keyword table.
+    // (v115) A provided benefit list is exact-set: the row is
+    // corrected to precisely the sanitized list, empty included —
+    // stale website extras never stand beside the one auto card.
     // The model is written even when the control is not rendered yet
     // (v26): SSNP=1 makes the control appear on the next pass, and the
     // watcher re-runs this block — but the model must hold the cards
@@ -3484,31 +3569,32 @@
       const row = memberRows[idx];
       if (!row) return;
       const ben = benefits.byIdx[idx] || null;
-      // SSNP No clears any cards the row still holds (explicit No only).
-      if (ben && ben.ssnpProvided && ben.ssnp === 0 && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
-        setReactive(vmMembers, row, 'facilities_ids', []);
-        return;
-      }
-      // (v113) A provided-but-empty card list (hand deselect, auto
-      // pruned, halnagad card suppressed) clears stale row cards —
-      // the m.facilities_ids fallback must not resurrect them.
-      if (ben && ben.facilitiesProvided && !ben.facilities.length) {
-        if (Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
-          setReactive(vmMembers, row, 'facilities_ids', []);
+      if (ben && ben.facilitiesProvided) {
+        const want = ben.facilities.map(Number);
+        const cur = (Array.isArray(row.facilities_ids) ? row.facilities_ids : []).map(Number);
+        if (JSON.stringify(cur) !== JSON.stringify(want)) {
+          setReactive(vmMembers, row, 'facilities_ids', want.slice());
         }
         return;
       }
-      const ids = (ben && ben.facilities.length) ? ben.facilities : (m.facilities_ids || memberOverrides.facilities_ids);
-      if (!Array.isArray(ids) || !ids.length) return;
-      // A provided benefit forces the cards even when the row already
-      // has some (the user changed the card); otherwise empty-only.
-      const forceIt = !!(ben && ben.facilitiesProvided);
-      if (onlyEmpty && !forceIt && !isEmptyModelVal(row.facilities_ids)) return;
-      const resolved = ids.map(v => {
-        if (typeof v === 'string' && !/^\d+$/.test(v.trim())) return keywordToId(v, FACILITY_KEYWORDS);
-        return Number(v);
-      }).filter(v => v !== null && !Number.isNaN(v));
-      if (resolved.length && JSON.stringify(row.facilities_ids || []) !== JSON.stringify(resolved)) setReactive(vmMembers, row, 'facilities_ids', resolved);
+      // Legacy payload with no provided list: sanitized fallback
+      // only, empty-only — never a wholesale union onto the row.
+      const fallback = sanitizeBenefitCards({
+        facilities_ids: (m && m.facilities_ids) || memberOverrides.facilities_ids || [],
+        facilities_card_sources: m && m.facilities_card_sources,
+        facilities_card_proof: m && m.facilities_card_proof,
+        benefit_program: m && m.benefit_program,
+        benefit_card_id: m && m.benefit_card_id,
+        benefit_auto_card_id: m && m.benefit_auto_card_id,
+        benefit_card_hand_deselected: m && m.benefit_card_hand_deselected,
+        ssnp_explicit: m && m.ssnp_explicit,
+        is_ssnp_covered: m && m.is_ssnp_covered,
+      });
+      if (!fallback.length) return;
+      if (onlyEmpty && !isEmptyModelVal(row.facilities_ids)) return;
+      if (JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(fallback)) {
+        setReactive(vmMembers, row, 'facilities_ids', fallback.slice());
+      }
     });
 
     // ---- Head selects (data.* / form.*): drive the single rendered control.
@@ -5348,7 +5434,7 @@
       const benW = resolveMemberBenefits(vm, targetMemberList, {}).byIdx[idx];
       if (benW && benW.ssnpProvided && Number(row.is_ssnp_covered) !== benW.ssnp) return true;
       if (benW && benW.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benW.dss) return true;
-      if (benW && benW.facilitiesProvided && benW.facilities.length
+      if (benW && benW.facilitiesProvided
           && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benW.facilities.map(Number))) return true;
       for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
         if (lockedW.has(k)) continue;
@@ -5895,11 +5981,9 @@
           if (Number(row.is_ssnp_covered) !== benH.ssnp || isEmptyModelVal(row.is_ssnp_covered)) {
             setReactive(vm, row, 'is_ssnp_covered', benH.ssnp); done.members = true;
           }
-          if (benH.ssnp === 1 && benH.facilities.length
+          if (benH.facilitiesProvided
               && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benH.facilities.map(Number))) {
             setReactive(vm, row, 'facilities_ids', benH.facilities.slice()); done.members = true;
-          } else if (benH.ssnp === 0 && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
-            setReactive(vm, row, 'facilities_ids', []); done.members = true;
           }
         } else put('is_ssnp_covered', 0);
         if (benH && benH.dssProvided) {
@@ -6838,8 +6922,14 @@
         const panelDiffers = (panelRec, k, v) => panelRec
           && panelRec[k] !== undefined && panelRec[k] !== null
           && String(panelRec[k]).trim() !== '' && String(panelRec[k]).trim() !== String(v).trim();
+        const dumpBenefitKey = (k) => k === 'facilities_ids' || k === 'is_ssnp_covered'
+          || k === 'is_dss_training_or_financial_benefit'
+          || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
+          || k === 'ssnp_explicit' || k === 'dss_explicit';
         if (dump.head_data && headTarget) {
           Object.entries(dump.head_data).forEach(([k, v]) => {
+            // (v115) Dump never seeds benefit/panel-owned fields.
+            if (dumpBenefitKey(k)) return;
             if (dumpNameKeys.includes(k) && (isDigitsOnlyName(v) || dumpHeadLocked.has(k)
               || panelDiffers(payload.head, k, v))) return;
             if ((k === 'mobile' || k === 'mobile_number') && payload.head && hasTextVal(payload.head.mobile_number)
@@ -6882,6 +6972,7 @@
             }
             if (!targetRow) return;
             Object.entries(rawRow).forEach(([k, v]) => {
+              if (dumpBenefitKey(k)) return;
               if (dumpNameKeys.includes(k)) {
                 if (isDigitsOnlyName(v)) return;
                 if (lockedFieldSet(targetRow).has(k) || panelDiffers(panelRec, k, v)) return;
@@ -7229,8 +7320,7 @@
           const cur = (k) => { const x = Number(r[k]); return Number.isNaN(x) ? null : x; };
           if (ben.ssnpProvided && cur('is_ssnp_covered') !== ben.ssnp) benefitDiffers = true;
           if (ben.dssProvided && cur('is_dss_training_or_financial_benefit') !== ben.dss) benefitDiffers = true;
-          if (ben.facilitiesProvided && ben.facilities.length && JSON.stringify(r.facilities_ids || []) !== JSON.stringify(ben.facilities)) benefitDiffers = true;
-          if (ben.ssnpProvided && ben.ssnp === 0 && Array.isArray(r.facilities_ids) && r.facilities_ids.length) benefitDiffers = true;
+          if (ben.facilitiesProvided && JSON.stringify((r.facilities_ids || []).map(Number)) !== JSON.stringify(ben.facilities.map(Number))) benefitDiffers = true;
         });
 
         // MFS (v4.9.49): a panel MFS pick (program_fields['138']) that
@@ -7289,10 +7379,9 @@
             const benM = (benefits && benefits.byIdx[idx]) || null;
             if (benM && benM.ssnpProvided && Number(row.is_ssnp_covered) !== benM.ssnp) setReactive(vmMembers, row, 'is_ssnp_covered', benM.ssnp);
             if (benM && benM.dssProvided && Number(row.is_dss_training_or_financial_benefit) !== benM.dss) setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', benM.dss);
-            if (benM && benM.ssnp === 1 && benM.facilities.length && JSON.stringify(row.facilities_ids || []) !== JSON.stringify(benM.facilities)) {
+            if (benM && benM.facilitiesProvided
+                && JSON.stringify((row.facilities_ids || []).map(Number)) !== JSON.stringify(benM.facilities.map(Number))) {
               setReactive(vmMembers, row, 'facilities_ids', benM.facilities.slice());
-            } else if (benM && benM.ssnp === 0 && benM.ssnpProvided && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
-              setReactive(vmMembers, row, 'facilities_ids', []);
             }
             if (m.disability_type_id !== undefined && m.disability_type_id !== null && m.disability_type_id !== '' && Number(row.disability_type_id) !== Number(m.disability_type_id)) {
               setReactive(vmMembers, row, 'disability_type_id', Number(m.disability_type_id));
@@ -7401,10 +7490,8 @@
           if (!ben || ben.dssProvided || isEmptyModelVal(row.is_dss_training_or_financial_benefit)) {
             setReactive(vmMembers, row, 'is_dss_training_or_financial_benefit', ben ? ben.dss : 0);
           }
-          if (ben && ben.ssnp === 1 && ben.facilities.length) {
+          if (ben && ben.facilitiesProvided) {
             setReactive(vmMembers, row, 'facilities_ids', ben.facilities.slice());
-          } else if (ben && ben.ssnp === 0 && ben.ssnpProvided && Array.isArray(row.facilities_ids) && row.facilities_ids.length) {
-            setReactive(vmMembers, row, 'facilities_ids', []);
           }
           if (m.disability_type_id !== undefined && m.disability_type_id !== null && m.disability_type_id !== '') {
             setReactive(vmMembers, row, 'disability_type_id', Number(m.disability_type_id));

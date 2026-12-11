@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.238';
+  const FC_PANEL_VERSION = '4.9.239';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -120,14 +120,22 @@
   // injector closures; rerunning the bookmarklet cannot replace
   // them safely (double listeners), so name the required reload
   // instead of silently running new panel + old photo code.
-  if (window.__FC_INJECTOR_LOADED__ && window.FC_INJECT_VERSION !== 'v114') {
+  const FC_EXPECTED_INJECTOR_VERSION = 'v115';
+  if (window.__FC_INJECTOR_LOADED__ && window.FC_INJECT_VERSION !== FC_EXPECTED_INJECTOR_VERSION) {
     try { alert('Family Card Pro updated. Please reload this page, then tap the bookmarklet again.'); } catch (e) {}
   }
   if (!window.__FC_INJECTOR_LOADED__) {
     const injectScript = document.createElement('script');
     injectScript.src = injectUrl;
     injectScript.setAttribute('data-fc-inject', 'true');
+    // (v4.9.239) Tell the panel the loaded injector version as
+    // soon as it lands, so its old-injector banner/block is exact.
+    injectScript.onload = () => { try { sendStatusReply(); } catch (e) {} };
     (document.head || document.documentElement).appendChild(injectScript);
+  }
+  function injectorVersionBlocked() {
+    return !!window.__FC_INJECTOR_LOADED__
+      && window.FC_INJECT_VERSION !== FC_EXPECTED_INJECTOR_VERSION;
   }
 
   const isMobileDevice = window.screen.width <= 768;
@@ -318,17 +326,27 @@
   // storage quota; retry stripped of image bytes so the extracted
   // data at least survives.
   function stripSessionImages(data) {
+    // (v4.9.239) Shallow structural copy only: the old deep
+    // JSON.parse(JSON.stringify(...)) re-parsed every photo byte
+    // on each save. Nested records are shared (only stringified
+    // afterwards); image items are copied before keys are deleted,
+    // so the live payload is never mutated.
     try {
-      const copy = JSON.parse(JSON.stringify(data));
+      if (!data || typeof data !== 'object') return data;
       const stripItem = (it) => {
         if (!it || typeof it !== 'object') return it;
-        ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].forEach((k) => { delete it[k]; });
-        return it;
+        const copy = { ...it };
+        ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].forEach((k) => { delete copy[k]; });
+        return copy;
       };
+      const copy = { ...data };
       if (Array.isArray(copy.pulledImages)) copy.pulledImages = copy.pulledImages.map(stripItem);
       if (Array.isArray(copy.head)) copy.head = copy.head.map(stripItem);
       if (Array.isArray(copy.other)) copy.other = copy.other.map(stripItem);
-      if (copy.lastExtracted && typeof copy.lastExtracted === 'object') delete copy.lastExtracted.images;
+      if (copy.lastExtracted && typeof copy.lastExtracted === 'object') {
+        copy.lastExtracted = { ...copy.lastExtracted };
+        delete copy.lastExtracted.images;
+      }
       return copy;
     } catch (e) { return data; }
   }
@@ -339,10 +357,15 @@
       return true;
     }
     const payload = { ...data, _savedAt: Date.now() };
+    let strippedJson = null;
+    const getStrippedJson = () => {
+      if (strippedJson === null) strippedJson = JSON.stringify(stripSessionImages(payload));
+      return strippedJson;
+    };
     let saved = false;
     try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(payload)); saved = true; } catch (e) {}
     if (!saved) {
-      try { sessionStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); saved = true; } catch (e) {}
+      try { sessionStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); saved = true; } catch (e) {}
     }
     // Refresh the shared backup for the halnagad handoff; a tab
     // that already owns a session never reads it back, and a normal
@@ -352,7 +375,7 @@
     // The halnagad handoff restores the record data; photos are
     // re-pulled from the form there.
     let backedUp = false;
-    try { localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(stripSessionImages(payload))); backedUp = true; } catch (e) {}
+    try { localStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); backedUp = true; } catch (e) {}
     saved = saved || backedUp;
     return saved;
   }
@@ -394,6 +417,14 @@
     // that reaches it, and the source check on replies still holds.
     const target = (panelOrigin && panelOrigin !== 'null') ? panelOrigin : '*';
     if (iframe.contentWindow) iframe.contentWindow.postMessage(message, target);
+  }
+
+  // (v4.9.239) Status always carries the loaded injector version.
+  function sendStatusReply() {
+    sendToPanel({
+      action: 'FC_STATUS_REPLY', online: true,
+      injectorVersion: window.FC_INJECT_VERSION || '',
+    });
   }
 
   // --- bhata page info capture ---
@@ -708,7 +739,7 @@
       iframe.classList.add('open');
       trigger.classList.add('active');
       trigger.setAttribute('aria-expanded', 'true');
-      sendToPanel({ action: 'FC_STATUS_REPLY', online: true });
+      sendStatusReply();
       pushSavedCredentials();
       if (getLastMode() === 'helper') openHelperWhenReady(0);
       else sendToPanel({ action: 'FC_HELPER_SWITCH_STATE', mode: 'ai' });
@@ -720,7 +751,7 @@
   }
 
   iframe.addEventListener('load', () => {
-    sendToPanel({ action: 'FC_STATUS_REPLY', online: true });
+    sendStatusReply();
     pushSavedCredentials();
   });
 
@@ -750,7 +781,7 @@
     if (data.action === 'FC_REQUEST_BHATA_PAGE_INFO') pushBhataPageInfo(true);
     if (data.action === 'FC_PRO_PANEL_WIDE') iframe.classList.toggle('fc-wide', !!data.wide);
     if (data.action === 'FC_CHECK_STATUS' || data.action === 'FC_GET_API_KEY') {
-      sendToPanel({ action: 'FC_STATUS_REPLY', online: true });
+      sendStatusReply();
       pushSavedCredentials();
     }
     if (data.action === 'FC_SAVE_API_KEY') {
@@ -764,14 +795,30 @@
       savePanelSession(data.sessionData || null);
     }
     if (data.action === 'FILL_VUE_FORM') {
-      pushBhataPageInfo();
-      window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL', { detail: data.payload }));
+      if (injectorVersionBlocked()) {
+        sendStatusReply();
+        sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: {
+          version: window.FC_INJECT_VERSION || '', success: false,
+          message: 'Old injector (' + (window.FC_INJECT_VERSION || '?') + ') — Auto-Fill blocked. Reload this page, then tap the bookmarklet again.',
+        } });
+      } else {
+        pushBhataPageInfo();
+        window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL', { detail: data.payload }));
+      }
     }
     if (data.action === 'FC_BENEFIT_CHECK') {
       window.dispatchEvent(new CustomEvent('FC_PRO_BENEFIT_REQUEST', { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
     }
     if (data.action === 'FC_PULL_DRAFT') {
-      window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
+      if (injectorVersionBlocked()) {
+        sendStatusReply();
+        sendToPanel({ action: 'FC_PULL_RESPONSE', detail: {
+          version: window.FC_INJECT_VERSION || '', success: false,
+          message: 'Old injector (' + (window.FC_INJECT_VERSION || '?') + ') — Pull blocked. Reload this page, then tap the bookmarklet again.',
+        } });
+      } else {
+        window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
+      }
     }
     if (data.action === 'FC_HELPER_OPEN') {
       setLastMode('helper');
