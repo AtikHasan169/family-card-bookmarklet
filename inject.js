@@ -58,7 +58,7 @@
   // hand/pulled panel cards only (unknown/stale panel extras and a
   // hand-deselected auto card never resurrect); a panel-owned empty
   // card list clears stale row cards.
-  const FC_INJECT_VERSION = 'v113';
+  const FC_INJECT_VERSION = 'v114';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -945,7 +945,7 @@
     const str = String(v || '').trim();
     if (!str) return true;
     if (str.startsWith('data:')) return false;
-    return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found)/i.test(str);
+    return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found|assets\/images\/(profile|sign)\.png|(^|\/)(profile|sign)\.png($|[?#]))/i.test(str);
   }
   // (v98) Photo fingerprint, memoized per payload image object:
   // watcher re-runs pass the same image objects, and
@@ -8036,7 +8036,7 @@
     }
     // 2. In-memory data URL (fresh capture / processed image).
     const dataUrl = pickFirst(mediaVm, slot.dataUrls) || pickFirst(d, slot.dataUrls);
-    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image')) {
+    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image') && !isPlaceholderPhotoValue(dataUrl)) {
       return downscaleDataUrl(dataUrl);
     }
     // 3. Preview URL — a data: URL, an http(s) URL, or a stored path
@@ -8047,13 +8047,13 @@
     if (typeof url === 'string' && url.startsWith('data:image')) {
       return downscaleDataUrl(url);
     }
-    if (typeof url === 'string' && url) {
+    if (typeof url === 'string' && url && !isPlaceholderPhotoValue(url)) {
       const got = await previewPathToDataUrl(url, mediaVm);
       if (got) return got;
     }
     // 4. Server path only — ask the site's own helper for a preview URL.
     const path = pickFirst(mediaVm, slot.paths) || pickFirst(d, slot.paths);
-    if (typeof path === 'string' && path) {
+    if (typeof path === 'string' && path && !isPlaceholderPhotoValue(path)) {
       const got = await previewPathToDataUrl(path, mediaVm);
       if (got) return got;
     }
@@ -8194,14 +8194,62 @@
     return false;
   }
 
+  // (v114) Normalize every source (capture/pull/import/https) to a
+  // site-accepted JPEG within the slot limit. Panel captures were
+  // already fitted, but pulled/imported applicant PNG/WebP or a
+  // >200KB JPEG reached uploadMediaField unchanged and could be
+  // rejected while signature/house landed.
+  async function normalizePhotoFile(blob, field) {
+    const limit = field === 'house_image' ? 524288 : 204800;
+    const name = field + '.jpg';
+    if (!blob || !blob.size) throw new Error('Empty photo');
+    if (blob.size <= limit && /^image\/(jpeg|jpg|png|webp)$/i.test(blob.type || '')) {
+      return new File([blob], name, { type: blob.type });
+    }
+    let bitmap = null;
+    let objectUrl = '';
+    try {
+      if (typeof createImageBitmap === 'function') bitmap = await createImageBitmap(blob);
+      else {
+        objectUrl = URL.createObjectURL(blob);
+        bitmap = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = reject;
+          img.src = objectUrl;
+        });
+      }
+      let w = bitmap.width || bitmap.naturalWidth;
+      let h = bitmap.height || bitmap.naturalHeight;
+      if (!w || !h) throw new Error('Photo could not be decoded');
+      for (let round = 0; round < 8; round++) {
+        for (const q of [0.85, 0.75, 0.65, 0.55, 0.45, 0.35]) {
+          const cv = document.createElement('canvas');
+          cv.width = Math.max(1, Math.round(w));
+          cv.height = Math.max(1, Math.round(h));
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cv.width, cv.height);
+          ctx.drawImage(bitmap, 0, 0, cv.width, cv.height);
+          const out = await new Promise((resolve) => cv.toBlob(resolve, 'image/jpeg', q));
+          if (out && out.size <= limit) return new File([out], name, { type: 'image/jpeg' });
+        }
+        w *= 0.8; h *= 0.8;
+      }
+      throw new Error('Photo could not be reduced to the site size limit');
+    } finally {
+      try { if (bitmap && bitmap.close) bitmap.close(); } catch (_) {}
+      try { if (objectUrl) URL.revokeObjectURL(objectUrl); } catch (_) {}
+    }
+  }
+
   async function pulledPhotoToFile(mediaVm, dataUrl, field) {
     const name = field + '.jpg';
     if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
       const res = await fetch(dataUrl);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const blob = await res.blob();
-      if (!blob || !blob.size) throw new Error('Empty photo');
-      return new File([blob], name, { type: blob.type || 'image/jpeg' });
+      return normalizePhotoFile(blob, field);
     }
     // An https preview URL (a pulled photo whose bytes the pull could
     // not fetch): the bytes must come from the page, and there are
@@ -8247,7 +8295,7 @@
     if (trustedPhoto && mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
       try {
         const f = await withTimeout(() => mediaVm.fetchStorageFile(dataUrl, name));
-        if (f) return f;
+        if (f) return normalizePhotoFile(f, field);
       } catch (_) {}
     }
     if (trustedPhoto && mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
@@ -8256,7 +8304,7 @@
           responseType: 'blob', ...(signal ? { signal } : {})
         }));
         const f = toFile(r && r.data);
-        if (f) return f;
+        if (f) return normalizePhotoFile(f, field);
       } catch (_) {}
     }
     try {
@@ -8267,7 +8315,7 @@
         });
         return res.ok ? toFile(await res.blob()) : null;
       });
-      if (f) return f;
+      if (f) return normalizePhotoFile(f, field);
     } catch (_) {}
     throw new Error('Could not fetch photo bytes');
   }
@@ -8594,8 +8642,8 @@
           const regWatch = (typeof photoLandedRegistry !== 'undefined')
             ? photoLandedRegistry.get(rec.key) : null;
           const watchMissing = photoSlotMissingFlag(vm, rec.field);
-          const watchPlaceholder = isExplicitPlaceholderPhotoValue(curPreview)
-            || isExplicitPlaceholderPhotoValue(curDataUrl);
+          const watchPlaceholder = (isExplicitPlaceholderPhotoValue(curPreview) || isExplicitPlaceholderPhotoValue(curDataUrl))
+            && isPlaceholderPhotoValue(curPreview) && isPlaceholderPhotoValue(curDataUrl);
           const watchEmptyPreview = isPlaceholderPhotoValue(curPreview)
             && isPlaceholderPhotoValue(curDataUrl);
           if (!watchPlaceholder && !watchMissing && !watchEmptyPreview && photoAdoptionOk(regWatch, {
@@ -8789,7 +8837,8 @@
         // signature/house landed, applicant placeholder skipped).
         // It must upload/heal in this click, replace or not.
         const visuallyMissing0 = !pickedFile0
-          && (curMissingPre || curPlaceholderPre);
+          && isPlaceholderPhotoValue(curPreview0) && isPlaceholderPhotoValue(curData0)
+          && (curMissingPre || curPlaceholderPre || !!storedMediaPath(mediaVm, field) || curEmptyPreview0);
         if (visuallyMissing0 && !forceWatch
           && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
@@ -8884,6 +8933,9 @@
             mediaSetKey(mediaVm, hk.file, file);
             mediaSetKey(mediaVm, hk.dataUrl, dataUrl);
             mediaSetKey(mediaVm, hk.preview, dataUrl);
+            const specH = MEDIA_SLOT_KEYS[field];
+            if (specH && specH.missing && specH.missing in mediaVm) mediaSetKey(mediaVm, specH.missing, false);
+            if (mediaVm[hk.dataUrl] !== dataUrl && mediaVm[hk.preview] !== dataUrl) throw new Error('Upload did not land on the form');
             return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || oldPreview0) : oldPreview0 };
           }
           // (v98) A hung site upload must not block the serialized
@@ -8906,6 +8958,7 @@
             try { newPath = applyUploadedMedia(mediaVm, field, res); } catch (_) { newPath = storedMediaPath(mediaVm, field); }
             const previewKey = spec && spec.preview && spec.preview[0];
             const newPreview = previewKey ? (mediaVm[previewKey] || (mediaVm.data && mediaVm.data[previewKey]) || null) : null;
+            if (newPath && oldPath && newPath === oldPath && isPlaceholderPhotoValue(newPreview)) newPath = null;
             if (!newPath) {
               // (v106) Ambiguous success: adopt only an HTTPS preview
               // changed from the old one. Placeholder + no stored

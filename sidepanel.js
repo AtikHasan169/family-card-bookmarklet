@@ -6,7 +6,7 @@
 // the user's IP/referrer and could carry auth in the injector.
 function isTrustedPhotoDataUrl(value) {
   const v = String(value || '');
-  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(v)) return true;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif|bmp);base64,/i.test(v)) return true;
   try {
     const u = new URL(v);
     if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
@@ -15,6 +15,40 @@ function isTrustedPhotoDataUrl(value) {
     return false;
   } catch (_) { return false; }
 }
+// (v4.9.238) Old pull/import/session shapes used slot aliases and
+// bare base64; normalize instead of silently dropping applicant.
+function normalizePhotoSlot(slot) {
+  const s = String(slot || 'image').trim().toLowerCase();
+  if (['image', 'applicant', 'applicant_photo', 'applicant_image', 'photo', 'image_url'].includes(s)) return 'image';
+  if (['signature', 'sign', 'sign_url', 'signature_url'].includes(s)) return 'signature';
+  if (['house_image', 'house', 'house_photo', 'house_image_url'].includes(s)) return 'house_image';
+  if (['nominee_image', 'nominee_photo'].includes(s)) return 'nominee_image';
+  if (['nominee_signature', 'nominee_sign'].includes(s)) return 'nominee_signature';
+  return '';
+}
+function normalizePhotoDataUrl(value) {
+  const v = String(value || '').trim();
+  if (/^data:image\/(jpeg|jpg|png|webp|gif|bmp);base64,/i.test(v)) return v;
+  if (/^[A-Za-z0-9+/=\s]{100,}$/.test(v)) return 'data:image/jpeg;base64,' + v.replace(/\s+/g, '');
+  return v;
+}
+function validPhotoEntry(im) {
+  const slot = normalizePhotoSlot(im && im.slot);
+  const dataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
+  return !!(slot && dataUrl && isTrustedPhotoDataUrl(dataUrl));
+}
+function dedupePhotoEntries(list) {
+  const bySlot = new Map();
+  for (const im of (Array.isArray(list) ? list : [])) {
+    if (!validPhotoEntry(im)) continue;
+    const slot = normalizePhotoSlot(im.slot);
+    const entry = { ...im, slot, dataUrl: normalizePhotoDataUrl(im.dataUrl || im.base64 || im.url) };
+    const old = bySlot.get(slot);
+    const score = (x) => (x.replace ? 2 : 0) + (x.captured || x.source === 'camera' || x.source === 'upload' ? 1 : 0);
+    if (!old || score(entry) >= score(old)) bySlot.set(slot, entry);
+  }
+  return [...bySlot.values()];
+}
 const STORAGE_KEY = 'fc_pro_api_key';
 const STORAGE_MODEL = 'fc_pro_model';
 const STORAGE_AREA_PRESETS = 'fc_pro_area_presets';
@@ -22,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.237-live';
+const CURRENT_VERSION_TAG = 'v4.9.238-live';
 
 // Dropdowns never stay focused/blue after a pick (v4.9.211):
 // Android Chrome paints a focused select solid blue, so every
@@ -1718,6 +1752,43 @@ function benefitExplicit(person, kind) {
   return person.dss_explicit === true
     || Number(person.is_dss_training_or_financial_benefit) === 1;
 }
+// (v4.9.238) Existing auto-detected records prune immediately on
+// normalize/restore/repaint, not only on the next benefit apply.
+// Proven hand/pulled cards survive; unknown legacy extras beside the
+// one auto card do not. A hand-deselected auto card stays suppressed.
+function pruneLegacyBenefitExtras(person) {
+  if (!person || (!person.benefit_program && !Number(person.benefit_card_id || person.benefit_auto_card_id || 0))) return false;
+  const ids = [...new Set((Array.isArray(person.facilities_ids) ? person.facilities_ids : [])
+    .map(v => Number(v)).filter(v => !Number.isNaN(v)))];
+  const prevSources = (person.facilities_card_sources
+    && typeof person.facilities_card_sources === 'object'
+    && !Array.isArray(person.facilities_card_sources))
+    ? person.facilities_card_sources : {};
+  const benefitCardId = Number(person.benefit_auto_card_id || person.benefit_card_id || 0);
+  const kept = [];
+  const sources = {};
+  for (const id of ids) {
+    const source = prevSources[String(id)];
+    if (source === 'hand' || source === 'pulled') {
+      kept.push(id); sources[String(id)] = source;
+    } else if (source === 'auto' && benefitCardId && id === benefitCardId) {
+      kept.push(id); sources[String(id)] = 'auto';
+    }
+  }
+  const handSsnpNo = person.ssnp_explicit === true && Number(person.is_ssnp_covered) === 0;
+  const suppressed = !!benefitCardId
+    && Number(person.benefit_card_hand_deselected || 0) === benefitCardId;
+  if (benefitCardId && !handSsnpNo && !suppressed && !kept.includes(benefitCardId)) {
+    kept.push(benefitCardId);
+    sources[String(benefitCardId)] = 'auto';
+  }
+  const changed = JSON.stringify(ids) !== JSON.stringify(kept)
+    || JSON.stringify(prevSources) !== JSON.stringify(sources);
+  person.facilities_ids = kept;
+  person.facilities_card_sources = sources;
+  person.benefit_auto_card_id = kept.find(id => sources[String(id)] === 'auto') || 0;
+  return changed;
+}
 function normalizeBenefitProvenance(person, src, prev, cardOrigin) {
   const pick = (flag) => {
     if (src && src[flag] === true) return true;
@@ -1785,6 +1856,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin) {
     person.facilities_card_sources = sources;
   }
   person.benefit_auto_card_id = ids.find(id => sources[String(id)] === 'auto') || 0;
+  if (typeof pruneLegacyBenefitExtras === 'function') pruneLegacyBenefitExtras(person);
   // A card with an unknown/default SSNP No means the benefit IS
   // provided — SSNP becomes Yes instead of dropping the card.
   if (Array.isArray(person.facilities_ids) && person.facilities_ids.length
@@ -1835,7 +1907,10 @@ function applyGovCardSelection(person, prevIds, nextIds) {
   const sources = {};
   for (const id of next) {
     const kept = prev.includes(id) ? prevSources[String(id)] : undefined;
-    sources[String(id)] = (kept === 'hand' || kept === 'pulled' || kept === 'auto') ? kept : 'hand';
+    if (kept === 'hand' || kept === 'pulled' || kept === 'auto') sources[String(id)] = kept;
+    else if (!prev.includes(id)) sources[String(id)] = 'hand';
+    // (v4.9.238) Merely touching the select must not launder a
+    // legacy unknown extra into proven hand provenance.
   }
   for (const id of prev) {
     if (next.includes(id)) continue;
@@ -3806,8 +3881,8 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.head) && !state.head.length) state.head = s.head;
       if (Array.isArray(s.other) && !state.other.length) state.other = s.other;
       if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
-        state.pulledImages = s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
-          ? { ...im, replace: true } : im);
+        state.pulledImages = dedupePhotoEntries(s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
+          ? { ...im, replace: true } : im));
       }
       if (s.nextId) nextId = s.nextId;
       // (v4.9.84) Restore the extraction-attempt flag with the rest
@@ -4061,9 +4136,9 @@ function handleIncomingMessages(e) {
       // (v4.9.166) Pull must not wipe a captured replacement: keep
       // captured/replace entries over the pulled same-slot photo.
       {
-        const kept = (state.pulledImages || []).filter((im) => im && (im.replace || im.captured || im.source === 'camera' || im.source === 'upload'));
+        const kept = dedupePhotoEntries(state.pulledImages).filter((im) => im.replace || im.captured || im.source === 'camera' || im.source === 'upload');
         const keptSlots = new Set(kept.map((im) => im.slot));
-        state.pulledImages = pulled.filter((im) => !keptSlots.has(im.slot)).concat(kept);
+        state.pulledImages = dedupePhotoEntries(pulled.filter((im) => !keptSlots.has(normalizePhotoSlot(im.slot))).concat(kept));
       }
       renderPulledImages();
       saveSessionState();
@@ -5292,6 +5367,12 @@ function clearAutoBenefitCard(rec) {
 }
 function paintBenefitNote(cardEl, rec, result, opts) {
   if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
+  if (rec && (!result || result.verdict === 'benefit' || result.verdict === 'checking')
+      && typeof pruneLegacyBenefitExtras === 'function'
+      && pruneLegacyBenefitExtras(rec)
+      && typeof saveSessionState === 'function') {
+    try { saveSessionState(); } catch (_) {}
+  }
   // (v4.9.237) Benefit flips Disabled Yes AFTER the card rendered
   // (type row hidden then) — refresh the type row on EVERY paint
   // path, including checking/none/render-time, not only benefit.
@@ -5400,13 +5481,6 @@ async function checkSingleBenefit(record, cardEl, opts) {
   const key = verificationType + '|' + chk.value + '|' + normalizeVerdictDob(dob);
   // Auto batch reuses the stored verdict; a manual Check NID/BRN tap
   // always fresh-checks the benefit and shows its state on the card.
-  const stored = benefitVerdicts.get(key);
-  if (!manual && stored && stored.verdict && stored.verdict !== 'unverifiable') {
-    applyBenefitToRecord(record, stored);
-    paintBenefitNote(cardEl, record, stored, opts);
-    return stored;
-  }
-  if (manual) paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts);
   const settle = (out, showManual) => {
     if (out && (out.verdict === 'none' || out.verdict === 'application')) {
       record.benefit_program = ''; record.benefit_card_id = 0; record.benefit_is_disability = false;
@@ -5416,6 +5490,14 @@ async function checkSingleBenefit(record, cardEl, opts) {
     paintBenefitNote(cardEl, record, out, { manual: showManual });
     return out;
   };
+  const stored = benefitVerdicts.get(key);
+  if (!manual && stored && stored.verdict && stored.verdict !== 'unverifiable') {
+    settle(stored, false);
+    if (typeof saveSessionState === 'function') saveSessionState();
+    if (typeof syncJsonOutput === 'function') syncJsonOutput();
+    return stored;
+  }
+  if (manual) paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts);
   if (benefitCheckInFlight.has(key)) {
     const entry = benefitCheckInFlight.get(key);
     if (manual) entry.manual = true;
@@ -15929,14 +16011,15 @@ function sendAutofillPayload() {
   if (Array.isArray(state.pulledImages) && state.pulledImages.length) {
     const bySlot = new Map();
     for (const im of state.pulledImages) {
-      if (!im || !['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'].includes(im.slot)) continue;
-      if (typeof im.dataUrl !== 'string' || !im.dataUrl) continue;
-      if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(im.dataUrl)) continue;
-      const entry = { slot: im.slot, name: im.name, dataUrl: im.dataUrl };
+      const slot = normalizePhotoSlot(im && im.slot);
+      const dataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
+      if (!slot || !dataUrl) continue;
+      if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(dataUrl)) continue;
+      const entry = { slot, name: im.name, dataUrl };
       if (im.replace || im.captured || im.source === 'camera' || im.source === 'upload') entry.replace = true;
       if (im.captured) entry.captured = true;
       if (im.source) entry.source = im.source;
-      bySlot.set(im.slot, entry);
+      bySlot.set(slot, entry);
     }
     if (bySlot.size) payload.images = [...bySlot.values()];
   }
@@ -16138,10 +16221,12 @@ function restoreImportedImages(images) {
       // so keep both. Before v38 only data: URLs were restored, so a
       // photo exported as a gateway URL vanished on import ("we dont
       // get the photo") even though the export had it.
-      if (!im || typeof im.dataUrl !== 'string' || !(isTrustedPhotoDataUrl(im.dataUrl))) return;
-      if (!['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'].includes(im.slot || 'image')) return;
-      if (im.dataUrl.length > 8 * 1024 * 1024) return;
-      const sameBytes = (state.pulledImages || []).find((it) => it.dataUrl === im.dataUrl);
+      const importedSlot = normalizePhotoSlot(im && im.slot);
+      const importedDataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
+      if (!importedSlot || !importedDataUrl || !isTrustedPhotoDataUrl(importedDataUrl)) return;
+      if (importedDataUrl.length > 8 * 1024 * 1024) return;
+      im = { ...im, slot: importedSlot, dataUrl: importedDataUrl };
+      const sameBytes = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === im.slot && it.dataUrl === im.dataUrl);
       if (sameBytes) {
         if (im.replace || im.captured) { sameBytes.replace = true; sameBytes.captured = true; }
         return;
@@ -16156,9 +16241,9 @@ function restoreImportedImages(images) {
       // of an imported capture still marks replace:true (one click).
       if (im.source === 'camera' || im.source === 'upload') entry.source = im.source;
       else if (im.captured) entry.source = 'camera';
-      const sameSlot = (state.pulledImages || []).findIndex((it) => it.slot === entry.slot);
-      if (sameSlot >= 0) state.pulledImages[sameSlot] = entry;
-      else state.pulledImages.push(entry);
+      const oldSlot = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === entry.slot);
+      if (oldSlot && (oldSlot.replace || oldSlot.captured)) entry.replace = true;
+      state.pulledImages = dedupePhotoEntries((state.pulledImages || []).filter((it) => normalizePhotoSlot(it.slot) !== entry.slot).concat(entry));
       restored++;
     });
   }
