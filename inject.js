@@ -110,6 +110,16 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v144: normal photo ONE network upload: no pre-upload File
+  // assignment to form/data/mediaUploadState (v251 set data+state
+  // only; v138+ also form[field]=File, which the website change/
+  // ensure paths can pick up as a first upload, then the explicit
+  // uploadMediaField(field,file) uploaded again: first label
+  // (0 B), then image.jpg). Explicit call only, plus an
+  // uploadMediaField gate joining any website-initiated call for
+  // the same slot and returning the landed result afterwards.
+  // Label name+size patched at first landing (immediate +
+  // rerender reapply), size metadata never downgraded to name-only.
   // v143: normal photo exactly-once (v251 single-owner claim/
   // coalesce principle inside partial flow): identity+slot+hash
   // ledger across continuation/pending/watcher/recheck/Next/
@@ -184,7 +194,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v143';
+  const FC_INJECT_ACTUAL_VERSION = 'v144';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -203,7 +213,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 268 && expected >= 115 && expected < 143) {
+        if (panelN >= 240 && panelN < 269 && expected >= 115 && expected < 144) {
           return 'v' + expected;
         }
       }
@@ -14564,7 +14574,27 @@
         try { mediaVm[field + 'FileName'] = meta.name; } catch (_) {}
         try { mediaVm[field + 'FileSize'] = meta.size; } catch (_) {}
       }
-      return fcPhotoLabelPatchDom(field, meta);
+      const patched = fcPhotoLabelPatchDom(field, meta);
+      // (v144) Vue rerenders the file input when data[field]
+      // becomes the stored path, wiping the patch and showing
+      // (0 B) first, name later. Reapply on the next frames so
+      // the first landed label already carries name+size.
+      try {
+        const reapply = () => {
+          try {
+            if (path && mediaVm
+                && storedMediaPath(mediaVm, field)
+                && storedMediaPath(mediaVm, field) !== path) return;
+            fcPhotoLabelPatchDom(field, meta);
+          } catch (_) {}
+        };
+        if (typeof queueMicrotask === 'function') queueMicrotask(reapply);
+        for (const ms of [0, 50, 300]) {
+          const t = setTimeout(reapply, ms);
+          try { if (t && typeof t.unref === 'function') t.unref(); } catch (_) {}
+        }
+      } catch (_) {}
+      return patched;
     } catch (_) { return false; }
   }
   // (v143) Exactly-once ledger, restoring the v251 single-owner
@@ -14634,16 +14664,33 @@
       size: (file && Number(file.size) > 0) ? Number(file.size)
         : (Number(prev.size) || 0),
       at: Date.now() };
+    // (v144) A size-less landed record (skipped/linked path)
+    // must not downgrade known label size to name-only
+    // (screenshot: image.jpg with no size).
+    if (!(rec.size > 0) && rec.path) {
+      const known = fcPhotoLabelMeta.get(rec.field + '|' + rec.path)
+        || fcPhotoLabelPending.get(rec.field);
+      if (known && Number(known.size) > 0) {
+        rec.size = Number(known.size);
+        if (known.name) rec.name = known.name;
+      }
+    }
     fcExactOnce.landed.set(key, rec);
     fcExactOnceSave();
     if (rec.size > 0 || rec.name) {
       const meta = { field: rec.field, name: rec.name, size: rec.size,
         type: 'image/jpeg', path: rec.path, preview: rec.preview,
         at: rec.at };
-      fcPhotoLabelPending.set(rec.field, meta);
+      const pend0 = fcPhotoLabelPending.get(rec.field);
+      if (!(pend0 && Number(pend0.size) > 0 && !(meta.size > 0))) {
+        fcPhotoLabelPending.set(rec.field, meta);
+      }
       if (rec.path) {
-        fcPhotoLabelMeta.set(rec.field + '|' + rec.path, meta);
-        fcPhotoLabelSave();
+        const known0 = fcPhotoLabelMeta.get(rec.field + '|' + rec.path);
+        if (!(known0 && Number(known0.size) > 0 && !(meta.size > 0))) {
+          fcPhotoLabelMeta.set(rec.field + '|' + rec.path, meta);
+          fcPhotoLabelSave();
+        }
       }
     }
     return rec;
@@ -14690,16 +14737,118 @@
           if (Number.isFinite(len) && len > 0) size = len;
         } catch (_) {}
       }
-      const meta = { field, name: field + '.jpg', size,
+      const knownMeta = fcPhotoLabelFor(field, path, preview);
+      const meta = { field,
+        name: (knownMeta && knownMeta.name) || (field + '.jpg'),
+        size: size || (knownMeta && Number(knownMeta.size)) || 0,
         type: 'image/jpeg', path: path || null,
         preview: preview || null, at: Date.now() };
-      fcPhotoLabelPending.set(field, meta);
+      const pend1 = fcPhotoLabelPending.get(field);
+      if (!(pend1 && Number(pend1.size) > 0 && !(meta.size > 0))) {
+        fcPhotoLabelPending.set(field, meta);
+      }
       if (path) {
-        fcPhotoLabelMeta.set(field + '|' + path, meta);
-        fcPhotoLabelSave();
+        const known1 = fcPhotoLabelMeta.get(field + '|' + path);
+        if (!(known1 && Number(known1.size) > 0 && !(meta.size > 0))) {
+          fcPhotoLabelMeta.set(field + '|' + path, meta);
+          fcPhotoLabelSave();
+        }
       }
       return fcApplyPhotoLabel(mediaVm, field, path, preview, null);
     } catch (_) { return false; }
+  }
+
+  // (v144) One network upload per slot, whoever calls it.
+  // Saved/live JS: the file input is v-model data[field] with
+  // @change previewImage/previewSign/previewHouseImage, and each
+  // preview handler uploads; ensureMediaUploadsBeforeNext uploads
+  // any data[field] File without a stored path. Assigning the
+  // File to form/data/state before our explicit call therefore
+  // risks a website-first upload (label (0 B) once the stored
+  // path replaces the File) plus our explicit second upload
+  // (label image.jpg). v251 assigned data+state only and had one
+  // pending owner. Now: no pre-upload File assignment at all,
+  // explicit uploadMediaField(field,file) only, and this gate
+  // joins any website-initiated call for the same slot while one
+  // is in flight and returns the landed result (no network) for
+  // later calls while the stored path still stands. A cleared
+  // slot (replace/manual pick clears the stored path first)
+  // uploads again as before; a failed upload clears the gate so
+  // the bounded retry still works.
+  const fcUploadGateByVm = new WeakMap();
+  function fcInstallUploadGate(mediaVm) {
+    try {
+      if (!mediaVm || typeof mediaVm.uploadMediaField !== 'function') return mediaVm;
+      if (mediaVm.uploadMediaField.__fcUploadGate) return mediaVm;
+      const orig = mediaVm.uploadMediaField.__fcUploadOrig
+        || mediaVm.uploadMediaField;
+      let gate = fcUploadGateByVm.get(mediaVm);
+      if (!gate) {
+        gate = { inflight: new Map(), landed: new Map() };
+        fcUploadGateByVm.set(mediaVm, gate);
+      }
+      const wrapped = function (field, file) {
+        const vm = this;
+        const inFlight = gate.inflight.get(field);
+        if (inFlight) return inFlight;
+        const landed = gate.landed.get(field);
+        if (landed && landed.path) {
+          let curPath = null;
+          try { curPath = storedMediaPath(vm, field); } catch (_) {}
+          const st = vm.mediaUploadState && vm.mediaUploadState[field];
+          const fileName = file && file.name ? String(file.name) : '';
+          if (curPath === landed.path
+              && (!st || st.status === 'success')
+              && (!fileName || !landed.name || fileName === landed.name)) {
+            return Promise.resolve({ success: true, path: landed.path,
+              url: landed.url || null });
+          }
+          if (curPath !== landed.path) gate.landed.delete(field);
+        }
+        // Register in-flight BEFORE invoking the original: a
+        // website handler reacting synchronously inside the
+        // upload must join this promise, not recurse.
+        let settle;
+        const promise = new Promise((resolve, reject) => {
+          settle = { resolve, reject };
+        });
+        gate.inflight.set(field, promise);
+        Promise.resolve()
+          .then(() => orig.call(vm, field, file))
+          .then(settle.resolve, settle.reject);
+        promise.then((res) => {
+          if (gate.inflight.get(field) === promise) gate.inflight.delete(field);
+          const path = (typeof res === 'string' && res.trim()) ? res.trim()
+            : (res && (res.path
+              || (res.data && (res.data.path
+                || (res.data.data && res.data.data.path))))) || null;
+          const ok = !!path || !!(res && res.success);
+          if (ok) {
+            let stored = path;
+            try { stored = storedMediaPath(vm, field) || path; } catch (_) {}
+            if (stored) {
+              gate.landed.set(field, { path: stored,
+                url: (res && res.url) || null,
+                name: (file && file.name) || (field + '.jpg'),
+                size: (file && Number(file.size)) || 0 });
+              try {
+                if (file && Number(file.size) > 0) {
+                  fcPhotoLabelRecord(field, file, stored,
+                    (res && res.url) || null);
+                }
+              } catch (_) {}
+            }
+          }
+        }, () => {
+          if (gate.inflight.get(field) === promise) gate.inflight.delete(field);
+        });
+        return promise;
+      };
+      wrapped.__fcUploadGate = true;
+      wrapped.__fcUploadOrig = orig;
+      mediaVm.uploadMediaField = wrapped;
+    } catch (_) {}
+    return mediaVm;
   }
   // (v79) Land a successful upload's path/preview ourselves when
   // the site method reported success but left the stored key or
@@ -15914,6 +16063,7 @@
       images.forEach((im) => { if (im && im.slot) summary.slots.push({ slot: im.slot, status: 'pending-verification', message: summary.note }); });
       return summary;
     }
+    fcInstallUploadGate(mediaVm);
     const photoHeadId = fcPayloadHeadId(payload);
     if (photoHeadId) {
       const livePhoto = fcLiveIdentityState(allVms, photoHeadId);
@@ -16184,7 +16334,11 @@
               mediaSetKey(mediaVm, specM.missing, false);
             }
           }
-          try { fcApplyPhotoLabel(mediaVm, field, landedPath, landedPreview, null); } catch (_) {}
+          try { fcApplyPhotoLabel(mediaVm, field, landedPath, landedPreview, attemptFile); } catch (_) {}
+          try {
+            if (exactKey) fcExactOnceMarkLanded(exactKey, field,
+              landedPath, landedPreview, attemptFile);
+          } catch (_) {}
           return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
         }
         return null;
@@ -16206,6 +16360,7 @@
         } catch (_) {}
       };
       let uploadCalled = false;
+      let attemptFile = null;
       let lastFailMessage = 'Upload failed';
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (photoStale()) return { status: 'failed', message: 'Photo run superseded by halnagad image staging' };
@@ -16236,6 +16391,7 @@
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
             { ...photoOpOpts(), forceJpeg: true });
+          attemptFile = file;
           // (v142) Actual normalized name+size for the label.
           try { fcPhotoLabelRecord(field, file, null, null); } catch (_) {}
           // (v64) Halnagad update: set file + dataUrl + preview
@@ -16295,35 +16451,20 @@
           } catch (_) {}
           if (photoOpts.deadline) uploadTimeoutMs = Math.min(uploadTimeoutMs,
             Math.max(1, photoOpts.deadline - Date.now()));
-          // (v119) Family Card uploadMediaField(field) reads the
-          // File from form[field] (data[field] on the dummy bundle):
-          // set both, call with ONE argument. Generic online keeps
-          // (field, file, mediaToken).
-          try {
-            // (v138) Restore the form[field] set dropped in
-            // v245: draft uploadMediaField(field) reads the
-            // File from form[field]; without it every panel
-            // photo failed + required-missing on the normal
-            // form after Verify. Set form, data and upload
-            // state so every bundle shape finds the File.
-            if (mediaVm.form && typeof mediaVm.form === 'object') {
-              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.form, field, file);
-              else mediaVm.form[field] = file;
-            }
-            if (mediaVm.data && typeof mediaVm.data === 'object') {
-              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.data, field, file);
-              else mediaVm.data[field] = file;
-            }
-            if (mediaVm.mediaUploadState && typeof mediaVm.mediaUploadState === 'object') {
-              const st0 = mediaVm.mediaUploadState[field] || {};
-              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, { ...st0, file });
-              else mediaVm.mediaUploadState[field] = { ...st0, file };
-            }
-          } catch (_) {}
+          // (v144) NO pre-upload File assignment to form/data/
+          // mediaUploadState. Saved/live uploadMediaField(field,
+          // file) takes the File as its argument (draft + online;
+          // token/draft_id read internally), so the assignments
+          // v138 added are not needed to find the File — and a
+          // File sitting in data[field]/form[field] is exactly
+          // what the website @change preview handlers and
+          // ensureMediaUploadsBeforeNext upload on their own,
+          // giving a website-first upload ((0 B) label) plus this
+          // explicit second upload (image.jpg label). v251 set
+          // data+state only with one pending owner; now nothing
+          // is assigned and the gate joins any website call.
+          fcInstallUploadGate(mediaVm);
           uploadCalled = true;
-          // (v139) Saved JS: uploadMediaField(field,file) for
-          // both draft and online; token/draft_id are read
-          // internally. Form-only live shape ignores extra file.
           const uploadPromise = Promise.resolve(
             mediaVm.uploadMediaField(field, file));
           let uploadRaceTimedOut = false;
@@ -16341,6 +16482,14 @@
                   hitLate && hitLate.newPreview,
                   { oldPath: oldPath ?? null,
                     oldPreview: oldPreview0 ?? null });
+                try { fcApplyPhotoLabel(mediaVm, field,
+                  storedMediaPath(mediaVm, field),
+                  hitLate && hitLate.newPreview, file); } catch (_) {}
+                try {
+                  if (exactKey) fcExactOnceMarkLanded(exactKey, field,
+                    storedMediaPath(mediaVm, field),
+                    hitLate && hitLate.newPreview, file);
+                } catch (_) {}
                 if (!isHalnagadMediaVm(mediaVm)
                     && typeof fcConsentReevaluateAfterHeal === 'function') {
                   fcConsentReevaluateAfterHeal('late-photo-landing', null);
@@ -16404,6 +16553,13 @@
               return { status: 'failed', message: 'Upload did not land on the form (tried ' + maxAttempts + ' time' + (maxAttempts === 1 ? '' : 's') + ')' };
             }
             const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
+            // (v144) Name+size label + ledger from the actual
+            // normalized File at first landing, not name-only.
+            try { fcApplyPhotoLabel(mediaVm, field, newPath, newPreview, file); } catch (_) {}
+            try {
+              if (exactKey) fcExactOnceMarkLanded(exactKey, field,
+                newPath, newPreview, file);
+            } catch (_) {}
             return { status: 'uploaded', replaced: !!oldSlot, newPath, oldPath, newPreview, oldPreview };
           }
           lastFailMessage = (res === null
