@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.256-live';
+const CURRENT_VERSION_TAG = 'v4.9.257-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.256-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v131';
+const EXPECTED_INJECTOR_VERSION = 'v132';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -1635,7 +1635,7 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  // (v4.9.256) No DSS benefit details (বিবরণ) panel field: an
+  // (v4.9.257) No DSS benefit details (বিবরণ) panel field: an
   // existing website/imported value rides the record pass-through
   // (normalizeOutput) but is never panel-edited or required.
 ];
@@ -4342,10 +4342,18 @@ function handleIncomingMessages(e) {
         && halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
         && tok.fingerprint === fpNow
         && (!e.data.detail.fingerprint || e.data.detail.fingerprint === fpNow)) {
-      tok.used = true;
-      postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK', detail: { ok: true } });
-      setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
-      sendAutofillPayload();
+      ensureInjectorVersionOk().then((versionOk) => {
+        if (!versionOk) {
+          postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
+            detail: { ok: false, reason: 'injector updating' } });
+          setStatus('Halnagad: auto-start blocked — injector updating. Press Auto-Fill.', 'err');
+          return;
+        }
+        tok.used = true;
+        setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
+        sendAutofillPayload();
+        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK', detail: { ok: true } });
+      });
     } else if (tok && !tok.used) {
       postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
         detail: { ok: false, reason: 'panel data changed or identity mismatch' } });
@@ -13699,7 +13707,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   } else {
     head.is_dss_training_or_financial_benefit = 0;
   }
-  head.dss_benefit_details = String((preserveOrder && h && 'dss_benefit_details' in h) ? (h.dss_benefit_details ?? '') : ((headPrev && headPrev.dss_benefit_details) ?? '')).slice(0,255);
+  head.dss_benefit_details = (() => { const cur = (preserveOrder && h && typeof h.dss_benefit_details === 'string') ? h.dss_benefit_details.trim() : ''; const prev = (headPrev && typeof headPrev.dss_benefit_details === 'string') ? headPrev.dss_benefit_details.trim() : ''; return (cur || prev).slice(0,255); })(); // string-only, blank key preserves pass-through
   normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev, headCardOrigin, {
     source: (normOpts && normOpts.source) || (preserveOrder ? 'pull' : ''),
     halnagadBeneficiary: !!(normOpts && normOpts.halnagadBeneficiary),
@@ -14153,7 +14161,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     } else {
       entry.is_dss_training_or_financial_benefit = 0;
     }
-    entry.dss_benefit_details = String((preserveOrder && m && 'dss_benefit_details' in m) ? (m.dss_benefit_details ?? '') : ((prevM && prevM.dss_benefit_details) ?? '')).slice(0,255);
+    entry.dss_benefit_details = (() => { const cur = (preserveOrder && m && typeof m.dss_benefit_details === 'string') ? m.dss_benefit_details.trim() : ''; const prev = (prevM && typeof prevM.dss_benefit_details === 'string') ? prevM.dss_benefit_details.trim() : ''; return (cur || prev).slice(0,255); })();
     normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM, memberCardOrigin, {
       source: (normOpts && normOpts.source) || (preserveOrder ? 'pull' : ''),
     });
@@ -16874,7 +16882,7 @@ const EDUCATION_OPTIONS = [
   { id: 93, label: 'স্নাতকোত্তর / কামিল / Post Graduate' }
 ];
 
-// (v4.9.256) One-press halnagad auto-start: the user's normal
+// (v4.9.257) One-press halnagad auto-start: the user's normal
 // Auto-Fill press arms an identity-bound token; after auto-Yes +
 // halnagad hydration the injector asks once and the panel
 // dispatches the sequential Auto-Fill itself — no second press.
@@ -16894,11 +16902,9 @@ function halnagadIdsMatch(a, b) {
 }
 function halnagadPayloadFingerprint(record) {
   try {
-    const h = (record && record.head) || {};
-    const ids = ((record && record.family_members) || []).map(m => String((m && (m.nid_or_brn || m.nid)) || ''));
-    const str = JSON.stringify([h.nid || h.nid_or_brn || '', h.name_en || '', h.mobile_number || '',
-      h.address_division_id || '', h.address_text || '', ids,
-      (record && record.cash_usages) || []]);
+    const clone = { ...(record || {}) };
+    delete clone.images; delete clone._fcHalnagadAutoStart;
+    const str = JSON.stringify(clone);
     let hash = 0;
     for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
     return String(hash);
