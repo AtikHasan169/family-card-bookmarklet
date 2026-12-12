@@ -56,16 +56,16 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.247-live';
+const CURRENT_VERSION_TAG = 'v4.9.248-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
-// (v4.9.242) The panel requires injector v118 (one-click in-click
-// completion: programme snake/camel + photo retry, no normal watcher).
-// An older injector still loaded in the page (bookmarklet rerun
-// cannot replace its closures) shows a persistent banner and
-// Auto-Fill/Pull stay blocked until the page is reloaded — the
-// old injector's wholesale card fill must never run again.
-const EXPECTED_INJECTOR_VERSION = 'v122';
+// (v4.9.248) The panel requires injector v123. The bookmarklet
+// replaces an older injector in place (unique protocol namespace
+// + fresh load + destroy registry), so no page reload is needed
+// after an update — even when a bfcache/SPA restore resurrects
+// the old closure. The banner shows only while the replacement
+// is still loading.
+const EXPECTED_INJECTOR_VERSION = 'v123';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -87,30 +87,40 @@ function renderInjectorVersionBanner() {
         + ' font-size:13px; font-weight:700; padding:10px 12px; text-align:center;';
       document.body.insertBefore(banner, document.body.firstChild);
     }
-    banner.textContent = '⚠ Old injector (' + injectorVersionKnown + ') is still loaded. '
-      + 'Reload this page, then tap the bookmarklet again. Auto-Fill and Pull are blocked until reload.';
+    banner.textContent = '⚠ Injector (' + injectorVersionKnown + ') is updating in place. '
+      + 'Auto-Fill and Pull unlock in a moment — no reload needed. If this stays, tap the bookmarklet again.';
     banner.style.display = '';
   } catch (_) {}
 }
 function noteInjectorVersion(version) {
   if (!version) return injectorVersionBlocked();
+  // Monotonic guard: a late stale reply from a replaced injector
+  // must never re-block after the new version was noted.
+  const num = (v) => { const m = /^v(\d+)$/.exec(String(v || '')); return m ? Number(m[1]) : -1; };
+  if (injectorVersionKnown && num(version) < num(injectorVersionKnown)) {
+    return injectorVersionBlocked();
+  }
   injectorVersionKnown = String(version);
   renderInjectorVersionBanner();
-  const waiters = injectorVersionWaiters;
-  injectorVersionWaiters = [];
-  waiters.forEach((resolve) => { try { resolve(injectorVersionBlocked()); } catch (_) {} });
+  if (!injectorVersionBlocked()) {
+    const waiters = injectorVersionWaiters;
+    injectorVersionWaiters = [];
+    waiters.forEach((resolve) => { try { resolve(false); } catch (_) {} });
+  }
   return injectorVersionBlocked();
 }
 async function ensureInjectorVersionOk() {
-  if (injectorVersionKnown) return !injectorVersionBlocked();
-  // Unknown yet (injector may still be loading): ask the parent
-  // for status and wait briefly; a known old version blocks, a
-  // still-unknown one (standalone/dummy) does not wedge the panel.
+  if (injectorVersionKnown && !injectorVersionBlocked()) return true;
+  // (v4.9.248) The bookmarklet replaces the injector in place;
+  // a known old version may become v123 within a second. Ask
+  // the parent for status and wait for the new version before
+  // blocking. A still-unknown version (standalone/dummy) does
+  // not wedge the panel.
   try {
     if (typeof postToParent === 'function') postToParent({ action: 'FC_CHECK_STATUS' });
   } catch (_) {}
   await new Promise((resolve) => {
-    const timer = setTimeout(resolve, 500);
+    const timer = setTimeout(resolve, injectorVersionKnown ? 4000 : 500);
     injectorVersionWaiters.push(() => { clearTimeout(timer); resolve(); });
   });
   return !injectorVersionBlocked();
@@ -3721,7 +3731,7 @@ function initApp() {
 
   $('pullFromWebBtn').addEventListener('click', async () => {
     if (!(await ensureInjectorVersionOk())) {
-      setStatus('Old injector (' + injectorVersionKnown + ') — Pull blocked. Reload this page, then tap the bookmarklet again.', 'err');
+      setStatus('Injector (' + injectorVersionKnown + ') is updating — Pull blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
       return;
     }
     postToParent({ action: 'FC_PULL_DRAFT' });
@@ -4393,7 +4403,7 @@ function handleIncomingMessages(e) {
     const res = e.data.detail;
     if (res && res.version) noteInjectorVersion(res.version);
     if (injectorVersionBlocked()) {
-      setStatus('Old injector (' + injectorVersionKnown + ') — Pull blocked. Reload this page, then tap the bookmarklet again.', 'err');
+      setStatus('Injector (' + injectorVersionKnown + ') is updating — Pull blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
       return;
     }
     if (res.success && res.payload) {
@@ -16673,7 +16683,7 @@ function sendAutofillPayload() {
   // the pull keeps it out; with no pulled photos the key is absent
   // and the fill is unchanged.
   if (injectorVersionBlocked()) {
-    setStatus('Old injector (' + injectorVersionKnown + ') — Auto-Fill blocked. Reload this page, then tap the bookmarklet again.', 'err');
+    setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
     return;
   }
   sanitizeBenefitCardsInData(state.lastExtracted);
@@ -16725,7 +16735,7 @@ function sendAutofillPayload() {
 async function triggerFormAutofill() {
   if (!state.lastExtracted) return;
   if (!(await ensureInjectorVersionOk())) {
-    setStatus('Old injector (' + injectorVersionKnown + ') — Auto-Fill blocked. Reload this page, then tap the bookmarklet again.', 'err');
+    setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
     return;
   }
   // (v4.9.136) Device activation gate (see runExtraction).

@@ -2,8 +2,31 @@
 (function () {
   'use strict';
 
-  if (window.__FC_INJECTOR_LOADED__) return;
+  // (v123) In-place replacement: a rerun bookmarklet loads a
+  // fresh injector bound to a unique protocol namespace instead
+  // of demanding a page reload (bfcache/SPA restores resurrect
+  // the old closure). A v123+ predecessor is destroyed first
+  // (listeners/watchers/observers); a legacy predecessor (<=v122,
+  // anonymous listeners, no registry) is isolated by protocol —
+  // it never hears the new event names. Direct loads (dummy/
+  // tests) keep the legacy FC_PRO namespace.
+  try {
+    const prevInjector = window.__FC_INJECTOR_STATE__;
+    if (prevInjector && typeof prevInjector.destroy === 'function') {
+      try { prevInjector.destroy(); } catch (_) {}
+    }
+  } catch (_) {}
   window.__FC_INJECTOR_LOADED__ = true;
+  const FC_PROTOCOL = /^[A-Za-z0-9_]+$/.test(String(window.__FC_INJECTOR_PROTOCOL__ || ''))
+    ? String(window.__FC_INJECTOR_PROTOCOL__) : 'FC_PRO';
+  const fcEvent = (name) => FC_PROTOCOL + '_' + name;
+  const fcInjectorListeners = [];
+  function fcOnWindow(type, fn, options) {
+    fcInjectorListeners.push([type, fn, options]);
+    window.addEventListener(type, fn, options);
+  }
+  let fcInjectorDestroyed = false;
+  function fcInjectorAlive() { return !fcInjectorDestroyed; }
 
   // Version shown in the sidepanel so the user can tell whether the
   // newly uploaded inject.js actually loaded. Bump on every release.
@@ -76,6 +99,8 @@
   // until programme/PMT/options verify; photo upload retries failed
   // slots in-click with fresh VM/token/draft-id rescan + landing
   // poll, both-marker media VM no longer misread as draft.
+  // v123: in-place injector replacement (protocol isolation +
+  // destroy registry); no page reload after an update.
   // v122: fix row-is-not-defined in benefitDiffers DSS-details check (r, not row).
   // v121: user asked to keep watchers for photo, bank and Programme
   // info in the normal form. Bounded scoped watchers ONLY those
@@ -85,7 +110,7 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
-  const FC_INJECT_VERSION = 'v122';
+  const FC_INJECT_VERSION = 'v123';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -933,7 +958,7 @@
     const st = siteSavingGateState;
     if (st.clickInstalled || typeof document === 'undefined' || !document.addEventListener) return false;
     st.clickInstalled = true;
-    document.addEventListener('click', (ev) => {
+    st.clickHandler = (ev) => {
       try {
         const target = ev && ev.target;
         const btn = target && target.closest ? target.closest('button') : null;
@@ -958,7 +983,8 @@
         // validation stops the save, it releases at the deadline.
         if (typeof armSettleShield === 'function') armSettleShield(now, st.validationUntil);
       } catch (_) {}
-    }, true);
+    };
+    document.addEventListener('click', st.clickHandler, true);
     return true;
   }
   try { installSiteValidationQuietGate(); } catch (_) {}
@@ -2214,7 +2240,7 @@
   // (v121) Cleanup: pagehide stops every watcher (bank/programme/
   // photo/halnagad timers + photo pending records).
   try {
-    window.addEventListener('pagehide', () => {
+    fcOnWindow('pagehide', () => {
       clearActiveWatchTimers();
       try { photoWatchState.pending.clear(); photoWatchState.timer = null; } catch (_) {}
     });
@@ -6800,7 +6826,7 @@
           // (v104) Surface once per slot (attempt-end only reports
           // newly stopped slots) instead of failing silently.
           try {
-            window.dispatchEvent(new CustomEvent('FC_PRO_PHOTO_STOPPED', {
+            window.dispatchEvent(new CustomEvent(fcEvent('PHOTO_STOPPED'), {
               detail: { version: FC_INJECT_VERSION, stopped }
             }));
           } catch (_) {}
@@ -7618,13 +7644,14 @@
 
   let autofillInFlight = false;
 
-  window.addEventListener('FC_PRO_AUTOFILL', async (event) => {
+  fcOnWindow(fcEvent('AUTOFILL'), async (event) => {
+    if (!fcInjectorAlive()) return;
     const payload = event.detail;
     if (!payload) return;
     normalizePayloadScripts(payload); // v32: Bangla-digit NID -> English, wrong-script name letters stripped
 
     if (autofillInFlight) {
-      window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' }
       }));
       return;
@@ -7632,7 +7659,7 @@
 
     let { vmHead, vmMembers, allVms } = getVueNodes();
     if (!vmHead && !vmMembers && (!allVms || !allVms.length)) {
-      window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: false, message: 'Vue application form not detected on this page.' }
       }));
       return;
@@ -7644,7 +7671,7 @@
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
-    window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
+    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
 
@@ -7657,6 +7684,7 @@
       // second click. Then re-read the Vue nodes: components may have
       // re-mounted while loading.
       await waitForFormReady(vmHead, vmMembers);
+      if (!fcInjectorAlive()) { autofillInFlight = false; return; }
       const fresh = getVueNodes();
       if (fresh.vmHead) vmHead = fresh.vmHead;
       if (fresh.vmMembers) vmMembers = fresh.vmMembers;
@@ -8585,7 +8613,7 @@
       const pendingNote = landing.pending.length
         ? ` Corrections pending (not landed yet — they will be retried on the next Auto-Fill): ${landing.pending.join('; ')}.`
         : '';
-      window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: {
           version: FC_INJECT_VERSION,
           success: true,
@@ -8603,7 +8631,7 @@
         }
       }));
     } catch (err) {
-      window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: false, message: `Autofill error: ${err.message}` }
       }));
     } finally {
@@ -10422,9 +10450,10 @@
   // Benefit check bridge (v92): panel asks, injector fetches the
   // halnagad eligibility preview from the bhata page origin (CORS),
   // no token. Preview only — never confirms migration.
-  window.addEventListener('FC_PRO_BENEFIT_REQUEST', async (event) => {
+  fcOnWindow(fcEvent('BENEFIT_REQUEST'), async (event) => {
+    if (!fcInjectorAlive()) return;
     const d = (event && event.detail) || {};
-    const reply = (detail) => window.dispatchEvent(new CustomEvent('FC_PRO_BENEFIT_RESULT', { detail: { requestId: d.requestId, ...detail } }));
+    const reply = (detail) => window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_RESULT'), { detail: { requestId: d.requestId, ...detail } }));
     try {
       const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
         method: 'POST',
@@ -10438,10 +10467,11 @@
     }
   });
 
-  window.addEventListener('FC_PRO_PULL_REQUEST', async () => {
+  fcOnWindow(fcEvent('PULL_REQUEST'), async () => {
+    if (!fcInjectorAlive()) return;
     let { vmHead, vmMembers, allVms } = getVueNodes();
     if (!vmHead && !vmMembers && (!allVms || !allVms.length)) {
-      window.dispatchEvent(new CustomEvent('FC_PRO_PULL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: false, message: 'No active Vue form instance found on this page.' }
       }));
       return;
@@ -10471,6 +10501,7 @@
       // values are already there; re-reads the VMs after, in case a
       // late mount replaced them.
       await waitForProgramValues(4000);
+      if (!fcInjectorAlive()) return;
       const freshProg = getVueNodes();
       if (freshProg.vmHead) vmHead = freshProg.vmHead;
       if (freshProg.vmMembers) vmMembers = freshProg.vmMembers;
@@ -10871,11 +10902,11 @@
         sanitizeBenefitCards(head);
       }
 
-      window.dispatchEvent(new CustomEvent('FC_PRO_PULL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: true, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap } }
       }));
     } catch (err) {
-      window.dispatchEvent(new CustomEvent('FC_PRO_PULL_RESULT', {
+      window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: false, message: err.message }
       }));
     }
@@ -10886,9 +10917,10 @@
   // A hand-filled value (or one from an earlier fill) must not be
   // asked again. Reads the Vue MODEL, not the DOM selects, so it works
   // even when the head/member tab is not the one showing.
-  window.addEventListener('FC_PRO_LIVE_EDUCATION_REQUEST', async () => {
+  fcOnWindow(fcEvent('LIVE_EDUCATION_REQUEST'), async () => {
+    if (!fcInjectorAlive()) return;
     const reply = (detail) => {
-      try { window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_RESULT', { detail })); } catch (_) {}
+      try { window.dispatchEvent(new CustomEvent(fcEvent('LIVE_EDUCATION_RESULT'), { detail })); } catch (_) {}
     };
     try {
       const { vmHead, vmMembers } = getVueNodes();
@@ -10920,5 +10952,53 @@
       reply({ version: FC_INJECT_VERSION, success: false, message: String(err && err.message || err) });
     }
   });
+
+  // (v123) Destroy registry: the next bookmarklet run replaces
+  // this injector in place. Remove every listener this closure
+  // added, stop watcher/photo/settle timers and observers, and
+  // mark the closure dead so in-flight async work stops writing.
+  window.__FC_INJECTOR_STATE__ = {
+    version: FC_INJECT_VERSION,
+    protocol: FC_PROTOCOL,
+    destroy() {
+      if (fcInjectorDestroyed) return;
+      fcInjectorDestroyed = true;
+      fcInjectorListeners.forEach(([type, fn, options]) => {
+        try { window.removeEventListener(type, fn, options); } catch (_) {}
+      });
+      fcInjectorListeners.length = 0;
+      try { clearActiveWatchTimers(); } catch (_) {}
+      try {
+        if (photoWatchState.timer) { clearInterval(photoWatchState.timer); photoWatchState.timer = null; }
+        photoWatchState.pending.clear();
+        photoWatchState.coalesced.clear();
+      } catch (_) {}
+      try { stopSettleWatch(); } catch (_) {}
+      try {
+        siteSavingGateState.wakeCallbacks.clear();
+        if (siteSavingGateState.clickHandler && typeof document !== 'undefined') {
+          document.removeEventListener('click', siteSavingGateState.clickHandler, true);
+          siteSavingGateState.clickHandler = null;
+          siteSavingGateState.clickInstalled = false;
+        }
+      } catch (_) {}
+      try {
+        if (toastAutoCloseState.observer) {
+          toastAutoCloseState.observer.disconnect();
+          toastAutoCloseState.observer = null;
+        }
+        toastAutoCloseState.installed = false;
+        toastAutoCloseState.queue = [];
+        toastAutoCloseState.head = 0;
+        toastAutoCloseState.queued.clear();
+        toastAutoCloseState.processing = false;
+      } catch (_) {}
+      try {
+        if (window.__FC_INJECTOR_STATE__ && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL) {
+          window.__FC_INJECTOR_STATE__ = null;
+        }
+      } catch (_) {}
+    },
+  };
 
 })();

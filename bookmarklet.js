@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.247';
+  const FC_PANEL_VERSION = '4.9.248';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -116,26 +116,50 @@
     }
   } catch (e) {}
 
-  // Load inject.js once. An already-open page keeps the old
-  // injector closures; rerunning the bookmarklet cannot replace
-  // them safely (double listeners), so name the required reload
-  // instead of silently running new panel + old photo code.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v122';
-  if (window.__FC_INJECTOR_LOADED__ && window.FC_INJECT_VERSION !== FC_EXPECTED_INJECTOR_VERSION) {
-    try { alert('Family Card Pro updated. Please reload this page, then tap the bookmarklet again.'); } catch (e) {}
-  }
-  if (!window.__FC_INJECTOR_LOADED__) {
-    const injectScript = document.createElement('script');
-    injectScript.src = injectUrl;
-    injectScript.setAttribute('data-fc-inject', 'true');
-    // (v4.9.239) Tell the panel the loaded injector version as
-    // soon as it lands, so its old-injector banner/block is exact.
-    injectScript.onload = () => { try { sendStatusReply(); } catch (e) {} };
-    (document.head || document.documentElement).appendChild(injectScript);
-  }
+  // (v4.9.248) Replace the injector in place — no page reload.
+  // A bfcache/SPA restore can resurrect an old injector (v121)
+  // whose anonymous listeners cannot be removed. So every
+  // bookmarklet run mints a unique protocol namespace, loads a
+  // fresh inject.js bound to it, and only ever dispatches/listens
+  // on that namespace: legacy listeners never hear the new
+  // protocol, and a v123+ injector additionally destroys its
+  // predecessor (listeners/watchers/observers) on load.
+  const FC_EXPECTED_INJECTOR_VERSION = 'v123';
+  const FC_PROTOCOL = 'FC_PRO_' + FC_PANEL_VERSION.replace(/\./g, '_')
+    + '_' + Date.now().toString(36)
+    + Math.random().toString(36).slice(2, 8);
+  window.__FC_INJECTOR_PROTOCOL__ = FC_PROTOCOL;
+  const fcEvent = (name) => FC_PROTOCOL + '_' + name;
+  let injectorReady = false;
+  let injectorLoadFailed = false;
+  // Predecessor is destroyed by the new injector itself on
+  // execution — never before load, so a failed load cannot
+  // leave the page with no injector at all.
+  const injectScript = document.createElement('script');
+  // Cache-bust per run so a stale cached inject.js can never be
+  // the copy that executes after an update.
+  injectScript.src = injectUrl + '&cb=' + encodeURIComponent(FC_PROTOCOL);
+  injectScript.setAttribute('data-fc-inject', FC_EXPECTED_INJECTOR_VERSION);
+  injectScript.onload = () => {
+    injectorReady = window.FC_INJECT_VERSION === FC_EXPECTED_INJECTOR_VERSION
+      && !!window.__FC_INJECTOR_STATE__
+      && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL;
+    injectorLoadFailed = !injectorReady;
+    try { sendStatusReply(); } catch (e) {}
+  };
+  injectScript.onerror = () => {
+    injectorReady = false;
+    injectorLoadFailed = true;
+    try { sendStatusReply(); } catch (e) {}
+  };
+  (document.head || document.documentElement).appendChild(injectScript);
   function injectorVersionBlocked() {
-    return !!window.__FC_INJECTOR_LOADED__
-      && window.FC_INJECT_VERSION !== FC_EXPECTED_INJECTOR_VERSION;
+    return !injectorReady;
+  }
+  function injectorBlockedMessage(what) {
+    return injectorLoadFailed
+      ? 'Injector update failed to load — ' + what + ' blocked. Tap the bookmarklet again.'
+      : 'Injector is updating — ' + what + ' blocked for a moment. Try again in a second.';
   }
 
   const isMobileDevice = window.screen.width <= 768;
@@ -496,7 +520,7 @@
   function sendStatusReply() {
     sendToPanel({
       action: 'FC_STATUS_REPLY', online: true,
-      injectorVersion: window.FC_INJECT_VERSION || '',
+      injectorVersion: injectorReady ? window.FC_INJECT_VERSION : (window.FC_INJECT_VERSION || ''),
     });
   }
 
@@ -872,25 +896,33 @@
         sendStatusReply();
         sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: {
           version: window.FC_INJECT_VERSION || '', success: false,
-          message: 'Old injector (' + (window.FC_INJECT_VERSION || '?') + ') — Auto-Fill blocked. Reload this page, then tap the bookmarklet again.',
+          message: injectorBlockedMessage('Auto-Fill'),
         } });
       } else {
         pushBhataPageInfo();
-        window.dispatchEvent(new CustomEvent('FC_PRO_AUTOFILL', { detail: data.payload }));
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL'), { detail: data.payload }));
       }
     }
     if (data.action === 'FC_BENEFIT_CHECK') {
-      window.dispatchEvent(new CustomEvent('FC_PRO_BENEFIT_REQUEST', { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
+      if (injectorVersionBlocked()) {
+        sendStatusReply();
+        sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: {
+          requestId: data.requestId, version: window.FC_INJECT_VERSION || '', success: false,
+          message: injectorBlockedMessage('Benefit check'),
+        } });
+      } else {
+        window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_REQUEST'), { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
+      }
     }
     if (data.action === 'FC_PULL_DRAFT') {
       if (injectorVersionBlocked()) {
         sendStatusReply();
         sendToPanel({ action: 'FC_PULL_RESPONSE', detail: {
           version: window.FC_INJECT_VERSION || '', success: false,
-          message: 'Old injector (' + (window.FC_INJECT_VERSION || '?') + ') — Pull blocked. Reload this page, then tap the bookmarklet again.',
+          message: injectorBlockedMessage('Pull'),
         } });
       } else {
-        window.dispatchEvent(new CustomEvent('FC_PRO_PULL_REQUEST'));
+        window.dispatchEvent(new CustomEvent(fcEvent('PULL_REQUEST')));
       }
     }
     if (data.action === 'FC_HELPER_OPEN') {
@@ -904,7 +936,11 @@
       window.dispatchEvent(new CustomEvent('FC_HELPER2_CLEAR_CURRENT_CHECK_REQUEST'));
     }
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
-      window.dispatchEvent(new CustomEvent('FC_PRO_LIVE_EDUCATION_REQUEST'));
+      if (injectorVersionBlocked()) {
+        sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: { version: window.FC_INJECT_VERSION || '', success: false, head: null, spouse: null, members: [] } });
+      } else {
+        window.dispatchEvent(new CustomEvent(fcEvent('LIVE_EDUCATION_REQUEST')));
+      }
     }
     if (data.action === 'FC_DOWNLOAD_JSON') {
       try {
@@ -936,23 +972,23 @@
     }
   });
 
-  fcOnWindow('FC_PRO_AUTOFILL_RESULT', (event) => {
+  fcOnWindow(fcEvent('AUTOFILL_RESULT'), (event) => {
     sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: event.detail });
   });
 
-  fcOnWindow('FC_PRO_PHOTO_STOPPED', (event) => {
+  fcOnWindow(fcEvent('PHOTO_STOPPED'), (event) => {
     sendToPanel({ action: 'FC_PHOTO_STOPPED', detail: event.detail });
   });
 
-  fcOnWindow('FC_PRO_BENEFIT_RESULT', (event) => {
+  fcOnWindow(fcEvent('BENEFIT_RESULT'), (event) => {
     sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: event.detail });
   });
 
-  fcOnWindow('FC_PRO_PULL_RESULT', (event) => {
+  fcOnWindow(fcEvent('PULL_RESULT'), (event) => {
     sendToPanel({ action: 'FC_PULL_RESPONSE', detail: event.detail });
   });
 
-  fcOnWindow('FC_PRO_LIVE_EDUCATION_RESULT', (event) => {
+  fcOnWindow(fcEvent('LIVE_EDUCATION_RESULT'), (event) => {
     sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: event.detail });
   });
 
