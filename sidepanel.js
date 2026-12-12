@@ -26,11 +26,66 @@ function normalizePhotoSlot(slot) {
   if (['nominee_signature', 'nominee_sign'].includes(s)) return 'nominee_signature';
   return '';
 }
+function isPlaceholderPhotoUrl(value) {
+  const v = String(value || '').trim();
+  if (!v || v.startsWith('data:')) return false;
+  return /(placeholder|no[-_ ]?image|no[-_ ]?photo|default[-_ ]?(image|photo|avatar)|avatar[-_ ]?default|dummy[-_ ]?(image|photo)|blank[-_ ]?(image|photo)|image[-_ ]?not[-_ ]?found|assets\/images\/[^/?#]+\.png($|[?#])|(^|\/)(profile|sign|house_profile)\.png($|[?#]))/i.test(v);
+}
+function isStrippedPhotoEntry(im) {
+  if (!im || !normalizePhotoSlot(im.slot)) return false;
+  const v = String(im.dataUrl || im.base64 || im.url || '').trim();
+  return !v || v.startsWith('blob:') || isPlaceholderPhotoUrl(v);
+}
 function normalizePhotoDataUrl(value) {
   const v = String(value || '').trim();
   if (/^data:image\/(jpeg|jpg|png|webp|gif|bmp);base64,/i.test(v)) return v;
   if (/^[A-Za-z0-9+/=\s]{100,}$/.test(v)) return 'data:image/jpeg;base64,' + v.replace(/\s+/g, '');
+  // (v4.9.265) Relative stored path -> gateway cloud URL (the
+  // form origin cannot resolve a panel-relative path).
+  if (v && !/^https?:\/\//i.test(v) && !v.startsWith('blob:')
+      && !isPlaceholderPhotoUrl(v)
+      && /^(cloud|storage|family-card|online-application)\//i.test(v.replace(/^\/+/, ''))) {
+    const rel = v.replace(/^\/+/, '');
+    return (rel.startsWith('cloud/') || rel.startsWith('storage/'))
+      ? 'https://gateway.bhata.gov.bd/' + rel
+      : 'https://gateway.bhata.gov.bd/cloud/' + rel;
+  }
   return v;
+}
+// (v4.9.265) blob: URLs belong to the panel origin and are
+// invalid in the injector (form origin). Convert panel-side to
+// dataURL bytes before payload/export/session so the photo
+// survives. Returns {converted, failed}.
+async function convertBlobPhotosInState() {
+  let converted = 0, failed = 0;
+  const list = (typeof state !== 'undefined' && Array.isArray(state.pulledImages))
+    ? state.pulledImages : [];
+  for (const im of list) {
+    const v = im && String(im.dataUrl || im.url || '');
+    if (!v.startsWith('blob:')) continue;
+    try {
+      const res = await fetch(v);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 32768) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      }
+      im.dataUrl = 'data:' + (blob.type || 'image/jpeg') + ';base64,' + btoa(bin);
+      delete im.url;
+      converted++;
+    } catch (_) { failed++; }
+  }
+  if (converted && typeof saveSessionState === 'function') {
+    try { saveSessionState(); } catch (_) {}
+  }
+  return { converted, failed };
+}
+function stateHasBlobPhotos() {
+  return typeof state !== 'undefined' && Array.isArray(state.pulledImages)
+    && state.pulledImages.some((im) => im
+      && String(im.dataUrl || im.url || '').startsWith('blob:'));
 }
 function validPhotoEntry(im) {
   const slot = normalizePhotoSlot(im && im.slot);
@@ -56,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.264-live';
+const CURRENT_VERSION_TAG = 'v4.9.265-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.264-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v139';
+const EXPECTED_INJECTOR_VERSION = 'v140';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -4376,8 +4431,13 @@ function handleIncomingMessages(e) {
       if (Array.isArray(s.head) && !state.head.length) state.head = s.head.filter(usablePhoto);
       if (Array.isArray(s.other) && !state.other.length) state.other = s.other.filter(usablePhoto);
       if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
+        const strippedSlots = s.pulledImages.filter(isStrippedPhotoEntry)
+          .map((im) => normalizePhotoSlot(im.slot) || im.slot);
+        if (strippedSlots.length) state._strippedPhotoSlots = [...new Set(strippedSlots)];
         state.pulledImages = dedupePhotoEntries(s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
           ? { ...im, replace: true } : im));
+        // Panel blob photos restored from session: convert bytes now.
+        if (stateHasBlobPhotos()) convertBlobPhotosInState().catch(() => {});
       }
       if (s.nextId) nextId = s.nextId;
       // (v4.9.84) Restore the extraction-attempt flag with the rest
@@ -17559,6 +17619,14 @@ function refreshHalnagadAutoStartFingerprint(beforeFp) {
   } catch (_) { return false; }
 }
 function sendAutofillPayload(opts) {
+  // (v4.9.265) Convert panel blob photos to dataURL bytes first.
+  if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {
+    convertBlobPhotosInState().then((r) => {
+      if (r.failed) setStatus('A photo could not be read — re-add it in Form Photos, then Auto-Fill.', 'err');
+      sendAutofillPayload({ ...(opts || {}), _blobConverted: true });
+    }).catch(() => sendAutofillPayload({ ...(opts || {}), _blobConverted: true }));
+    return true;
+  }
   if (injectorVersionBlocked()) {
     setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
     return false;
@@ -17669,10 +17737,10 @@ function sendAutofillPayload(opts) {
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
-  // Unified pre-Verify partial: every panel Auto-Fill carries the
-  // verification subset + benefit verdict. Injector writes only
-  // verification on an unverified normal form, then continues full
-  // after Verify (or halnagad sequence if the live dialog appears).
+  // (v4.9.265) Normal like v251: benefit-none/checker-off fills
+  // the full form first, photos pending until Verify; benefit-
+  // known migratable is arm-only partial above. Verdict +
+  // verification subset ride every payload for the injector gate.
   try {
     const storedPre = (typeof storedBenefitVerdictFor === 'function'
       && state.lastExtracted.head)
@@ -17758,6 +17826,14 @@ function exportJsonFilename(record, datePart, presetVillage) {
 // EXPORT_FILENAME_END
 
 function exportExtractedJson() {
+  if (stateHasBlobPhotos() && !exportExtractedJson._blobConverted) {
+    exportExtractedJson._blobConverted = true;
+    convertBlobPhotosInState().then(() => {
+      exportExtractedJson._blobConverted = false;
+      exportExtractedJson();
+    }).catch(() => { exportExtractedJson._blobConverted = false; exportExtractedJson(); });
+    return;
+  }
   if (!state.lastExtracted) {
     setStatus('Nothing to export yet — Extract or Pull Draft first.', 'err');
     return;
@@ -17860,7 +17936,10 @@ function importExtractedJson(e) {
       $('autofillBtn').disabled = false;
       let restoredPhotos = 0;
       if (incomingImages) restoredPhotos = restoreImportedImages(incomingImages);
-      setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}! Click 2. Auto-Fill Form to apply.`, 'ok');
+      const strippedNote = (state._strippedPhotoSlots && state._strippedPhotoSlots.length)
+        ? ` Photo bytes missing for ${state._strippedPhotoSlots.join(', ')} (stripped/placeholder) — re-add in Form Photos.` : '';
+      state._strippedPhotoSlots = [];
+      setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
     } catch (err) {
       setStatus(`Import error: ${err.message}`, 'err');
     }
@@ -17896,7 +17975,12 @@ function restoreImportedImages(images) {
       // get the photo") even though the export had it.
       const importedSlot = normalizePhotoSlot(im && im.slot);
       const importedDataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
-      if (!importedSlot || !importedDataUrl || !isTrustedPhotoDataUrl(importedDataUrl)) return;
+      if (!importedSlot || !importedDataUrl || !isTrustedPhotoDataUrl(importedDataUrl)) {
+        if (isStrippedPhotoEntry(im)) {
+          state._strippedPhotoSlots = [...new Set([...(state._strippedPhotoSlots || []), importedSlot || im.slot])];
+        }
+        return;
+      }
       if (importedDataUrl.length > 8 * 1024 * 1024) return;
       im = { ...im, slot: importedSlot, dataUrl: importedDataUrl };
       const sameBytes = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === im.slot && it.dataUrl === im.dataUrl);

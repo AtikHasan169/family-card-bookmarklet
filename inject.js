@@ -167,7 +167,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v139';
+  const FC_INJECT_ACTUAL_VERSION = 'v140';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -5893,20 +5893,40 @@
       if(/house/.test(t))return 'house_image';
       return t;
     };
+    // (v140) Pending-verification slots report ONE pending
+    // message only: never also failed/required for the same slot
+    // (live status showed all three for pre-Verify photos).
+    const pendingSlots=new Set();
+    if(ex.photoResults){
+      fcPhotoResultList(ex.photoResults.pendingVerification,ex.photoResults,
+        ['pending-verification','pending']).forEach(x=>pendingSlots.add(photoSlotOf(x)));
+      fcPhotoResultList(ex.photoResults.deferred,ex.photoResults,
+        ['pending-verification','pending','deferred']).forEach(x=>pendingSlots.add(photoSlotOf(x)));
+    }
+    try{
+      const pp0=(typeof photoWatchState!=='undefined'&&photoWatchState)
+        ? photoWatchState.pendingVerification : null;
+      if(pp0&&Date.now()<=(pp0.expiresAt||0)
+          &&pp0.payload&&Array.isArray(pp0.payload.images)){
+        pp0.payload.images.forEach(im=>{ if(im&&im.slot)pendingSlots.add(photoSlotOf(im.slot)); });
+      }
+    }catch(_){}
     const failedSlots=new Set(ex.photoResults
       ? fcPhotoResultList(ex.photoResults.failed,ex.photoResults,['failed'])
-          .map(photoSlotOf) : []);
+          .map(photoSlotOf).filter(x=>!pendingSlots.has(x)) : []);
     (Array.isArray(ex.optionUnfilled)?ex.optionUnfilled:[]).forEach(x=>{
       const t=String(x);
       if(/^Required photo missing:/i.test(t)
-          && failedSlots.has(photoSlotOf(t)))return;
+          && (failedSlots.has(photoSlotOf(t))
+            || pendingSlots.has(photoSlotOf(t))))return;
       add(t);
     });
     (Array.isArray(ex.landingPending)?ex.landingPending:[])
       .forEach(x=>add('Correction not landed: '+x));
     if(ex.photoResults){
       const pr=ex.photoResults;
-      const failed=fcPhotoResultList(pr.failed,pr,['failed']);
+      const failed=fcPhotoResultList(pr.failed,pr,['failed'])
+        .filter(slot=>!pendingSlots.has(photoSlotOf(slot)));
       if(failed.length){
         const firstFailure=fcFirstPhotoFailure(pr);
         add('Photo upload failed: '+failed.join(', ')
@@ -5923,7 +5943,8 @@
         if(deferred.length)add('Photo pending: '+deferred.join(', '));
       }
       const required=fcPhotoResultList(pr.requiredMissing,pr,['missing','required-missing'])
-        .filter(slot=>!failedSlots.has(photoSlotOf(slot)));
+        .filter(slot=>!failedSlots.has(photoSlotOf(slot))
+          &&!pendingSlots.has(photoSlotOf(slot)));
       if(required.length)add('Required photo missing: '+required.join(', '));
     }
     // Existing pending-verification record blocks even when the
@@ -6035,6 +6056,8 @@
         if(!live.matched)return false; // blank/mismatch fail closed
       }
       if(ctx.skippedTabs&&ctx.skippedTabs.length)return false;
+      // (v140) No consent tick/removal/toast before Verify.
+      if(!fcStrictVerified(ctx.headId,nodes.allVms))return false;
       const ht=getHeadTargetObj(nodes.vmHead);
       const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,
         nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,
@@ -10558,20 +10581,32 @@
       const consentEvaluate = !seqOpts.inner && !fcHalForm && !routeFlipped;
       const consentMissing = consentEvaluate
         ? consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras) : [];
-      const consentWant = consentEvaluate && consentMissing.length === 0;
+      // (v140) v251 normal flow: full fill first, but consent is
+      // never ticked/removed before Verify. Keep the context so
+      // post-Verify photo proof re-evaluates and ticks then.
+      const preVerifyConsent = consentEvaluate
+        && !fcStrictVerified(fcPayloadHeadId(payload), allVms);
+      if (preVerifyConsent
+          && !consentMissing.some((x) => /pending NID verification/i.test(x))) {
+        consentMissing.push('NID verification pending');
+      }
+      const consentWant = consentEvaluate && !preVerifyConsent
+        && consentMissing.length === 0;
       if (consentEvaluate) {
         const pendingPhoto = !!(photoResults && (photoResults.pendingVerification || photoResults.deferred));
         consentContext = { targetMemberList, counts, defs, extras: consentExtras, at: Date.now(),
-          expiresAt: Date.now() + (pendingPhoto ? 1800000 : 600000),
+          expiresAt: Date.now() + ((pendingPhoto || preVerifyConsent) ? 1800000 : 600000),
           headId: fcPayloadHeadId(payload),
           binding: fcFormBinding(payload,'normal',allVms),
           skippedTabs: [],
           kind: 'normal' };
         fcActiveWatcherBinding = consentContext.binding;
-        applyConsentValue(vmHead,allVms,headTarget,consentWant);
-        if (consentWant) consentManualUntick = false;
+        if (!preVerifyConsent) {
+          applyConsentValue(vmHead,allVms,headTarget,consentWant);
+          if (consentWant) consentManualUntick = false;
+        }
       }
-      const consentNote=(fcHalForm||seqOpts.inner)?' Consent: manual only on halnagad.':(consentWant?' Consent tick: auto-ticked (form complete).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const consentNote=(fcHalForm||seqOpts.inner)?' Consent: manual only on halnagad.':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (form complete).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.'))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
@@ -10593,7 +10628,7 @@
           rowsReordered,
           cashUsage,
           photos: photoResults,
-          consent: (fcHalForm||seqOpts.inner)?'manual':(consentWant?'ticked':'blocked'),
+          consent: (fcHalForm||seqOpts.inner)?'manual':(preVerifyConsent?'pending-verification':(consentWant?'ticked':'blocked')),
           consentMissing,
           message: alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
@@ -13189,31 +13224,27 @@
         } catch (_) {}
         await runAutofill(payload);
       };
-      // (v138) Partial invariant, every unverified normal entry
-      // path: benefit none/known/checker-off/imported JSON/
-      // manual data/draft-reopen-unverified all write ONLY
-      // verification identity pre-Verify. A payload without
-      // panel meta gets the same gate (verification subset is
-      // derived from the head record); there is no full-fill
-      // bypass for a missing _fcPreVerify flag.
-      // Unified pre-Verify partial (normal + checker-off + benefit
-      // none): unverified form gets ONLY verification identity;
-      // full payload stays identity-bound for continuation after
-      // Verify. Already verified / draft-edit form full-fills now.
+      // (v140) Normal like v251: benefit-none / checker-off /
+      // no-verdict / unverifiable / imported unverified Auto-Fill
+      // fills the FULL form first; photos stay pendingVerification
+      // (no draft/photo upload/consent tick before Verify) and
+      // upload automatically after Verify. Benefit-known
+      // migratable stays partial Verification + halnagad arm —
+      // normal full is never pushed for it. Already verified
+      // full-fills with photos.
+      const benefitVerdict = String((payload._fcPreVerify
+        && payload._fcPreVerify.verdict) || '');
+      const benefitKnown = ['benefit', 'not_receiving', 'application']
+        .includes(benefitVerdict);
       const verification = fcVerificationFromPayload(payload);
       const expectedId = fcPayloadHeadId(payload)
         || String(verification.verification_number || '').replace(/\D+/g, '');
       const fill = await fcFillVerificationOnly(verification, expectedId);
       if (!fill.formFound) {
-        // Verification VM not mounted: full-fill only with
-        // verified evidence for this identity elsewhere.
-        // Otherwise arm continuation and stop partial — never
-        // push personal/member/PMT/bank/address/cash/photos/
-        // draft/consent into an unverified form.
-        const stMissing = fcVerificationState(expectedId);
-        if (stMissing.verified && stMissing.identityMatch) {
-          await fullNormal(); return;
-        }
+        // Verification VM not mounted: benefit-known arms partial
+        // continuation; normal full-fills the mounted form tabs
+        // (photos pending, consent pending) like v251.
+        if (!benefitKnown) { await fullNormal(); return; }
         fcArmAutoStart(payload);
         fcWatcherEpoch++;
         clearActiveWatchTimers();
@@ -13262,14 +13293,38 @@
         }));
         return;
       }
-      // (v138) Draft context / unlocked tab alone is NOT
-      // verification: a reopened unverified draft and a
-      // manually opened later tab still partial-fill only.
-      // Full fill requires already-verified evidence.
+      if (stNow.dialogOpen && stNow.dialogId
+          && fcIdsMatch(expectedId, stNow.dialogId)
+          && !(fill.alreadyVerified && !benefitKnown
+            && benefitVerdict === 'none')) {
+        // Migration offer already open for this person: pause
+        // normal fill; dialog auto-Yes/No drives continuation.
+        // (Checker-off/no-verdict reaches here too.)
+        {
+          fcArmAutoStart(payload);
+          fcWatcherEpoch++; clearActiveWatchTimers();
+          try { consentContext = null; } catch (_) {}
+          const recD = fcArmPreVerifyContinuation(payload, fill);
+          recD.dialogSeenAt = Date.now();
+          recD.dialogKey = stNow.dialogKey;
+          fcSetPreVerifyRecord(recD);
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+            detail: { version: FC_INJECT_VERSION, success: true,
+              verificationOnly: true, preVerify: true,
+              message: 'Halnagad offer is open; normal fill is paused.' }
+          }));
+          return;
+        }
+      }
+      if (!benefitKnown) {
+        // v251 normal: full form first (verified or not). Photos
+        // pending pre-Verify; already verified uploads now.
+        await fullNormal();
+        return;
+      }
       if (fill.alreadyVerified
           || (stNow.verified && stNow.identityMatch)) {
-        if (stNow.dialogOpen && stNow.dialogId
-            && fcIdsMatch(expectedId, stNow.dialogId)) {
+        if (false) {
           // Migration offer already open: pause normal full fill;
           // dialog decision (auto-Yes/No) drives continuation.
           fcArmAutoStart(payload);
@@ -13315,9 +13370,9 @@
         message = 'Verification partly filled; missing ' + fill.missing.join(', ')
           + '. Fill it manually, then press Verify. Full Auto-Fill will continue automatically.';
       } else if (fill.captchaNeeded) {
-        message = 'Verification filled — enter captcha, then press Verify. Full Auto-Fill will continue automatically.';
+        message = 'Benefit known — verification filled; enter captcha, then press Verify for halnagad migration.';
       } else {
-        message = 'Verification filled — press Verify. Full Auto-Fill will continue automatically.';
+        message = 'Benefit known — verification filled; press Verify for halnagad migration.';
       }
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success,
@@ -13998,41 +14053,72 @@
   }
   async function pulledPhotoToFile(mediaVm, dataUrl, field, opts) {
     const name = field + '.jpg';
-    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
-      const o = opts || {};
-      const ms = Math.max(1, Math.min(Number(o.timeoutMs) || 8000,
-        o.deadline ? o.deadline - Date.now() : 8000));
-      const boundedData = (factory, label) => {
-        if (typeof setTimeout !== 'function') return Promise.resolve(factory());
-        let timer = null, poll = null, done = false;
-        return new Promise((resolve, reject) => {
-          const finish = (fn, v) => {
-            if (done) return; done = true;
-            if (timer) clearTimeout(timer); if (poll) clearInterval(poll); fn(v);
-          };
-          let result;
-          try { result = factory(); } catch (e) { finish(reject, e); return; }
-          Promise.resolve(result).then((v) => finish(resolve, v), (e) => finish(reject, e));
-          timer = setTimeout(() => {
-            const e = new Error(label + ' timed out'); e.code = 'FC_BOUNDED_TIMEOUT'; e.timedOut = true;
-            finish(reject, e);
-          }, ms);
-          poll = setInterval(() => {
-            let stopped = false;
-            try { stopped = !!(o.stopToken && o.stopToken.stopped)
-              || (typeof o.stopCheck === 'function' && o.stopCheck()); } catch (_) {}
-            if (stopped) {
-              const e = new Error(label + ' stopped by user'); e.code = 'FC_STOPPED'; e.stopped = true;
-              finish(reject, e);
-            }
-          }, 50);
-          try { if (timer.unref) timer.unref(); if (poll.unref) poll.unref(); } catch (_) {}
-        });
-      };
-      const res = await boundedData(() => fetch(dataUrl), 'Photo dataURL fetch');
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const blob = await boundedData(() => res.blob(), 'Photo dataURL blob read');
-      return normalizePhotoFile(blob, field, opts);
+    const rawPhoto = typeof dataUrl === 'string' ? dataUrl.trim() : dataUrl;
+    // (v140) Stripped/placeholder entries have no bytes: name it
+    // honestly instead of a fetch failure.
+    if (typeof rawPhoto === 'string' && rawPhoto
+        && !rawPhoto.startsWith('data:')
+        && typeof isPlaceholderPhotoValue === 'function'
+        && isPlaceholderPhotoValue(rawPhoto)) {
+      throw new Error('Photo bytes missing (stripped/placeholder) — re-add the photo in the panel');
+    }
+    if (typeof rawPhoto === 'string' && rawPhoto.startsWith('blob:')) {
+      // A panel-origin blob: URL is invalid in the form origin.
+      // The panel converts blob photos to dataURL before payload;
+      // an old payload reaching here cannot be read.
+      throw new Error('Photo blob URL cannot be read on the form — re-add the photo in the panel');
+    }
+    const bareB64 = typeof rawPhoto === 'string'
+      && /^[A-Za-z0-9+/=\s]{100,}$/.test(rawPhoto)
+      ? 'data:image/jpeg;base64,' + rawPhoto.replace(/\s+/g, '') : null;
+    const dataPhoto = bareB64
+      || (typeof rawPhoto === 'string' && rawPhoto.startsWith('data:')
+        ? rawPhoto : null);
+    if (dataPhoto) {
+      // (v140) Manual dataURL decode — fetch(data:) is blocked by
+      // CSP on some tablets and failed all three live photos.
+      const comma = dataPhoto.indexOf(',');
+      if (comma < 0) throw new Error('Photo data is incomplete — re-add the photo in the panel');
+      const meta = dataPhoto.slice(5, comma);
+      const mime = (meta.split(';')[0] || 'image/jpeg').trim() || 'image/jpeg';
+      const body = dataPhoto.slice(comma + 1);
+      let bytes;
+      if (/;base64/i.test(meta)) {
+        let bin;
+        try { bin = atob(body.replace(/\s+/g, '')); }
+        catch (_) { throw new Error('Photo data is corrupt — re-add the photo in the panel'); }
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        const text = decodeURIComponent(body);
+        bytes = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
+      }
+      if (!bytes.length) throw new Error('Photo data is empty — re-add the photo in the panel');
+      return normalizePhotoFile(new Blob([bytes], { type: mime }), field, opts);
+    }
+    // (v140) Relative stored path: resolve through the site's own
+    // preview helper, else the gateway cloud URL the site builds.
+    if (typeof rawPhoto === 'string' && rawPhoto
+        && !/^https?:\/\//i.test(rawPhoto)) {
+      let resolved = null;
+      const helper = mediaVm && (mediaVm.resolveStorageMediaUrl
+        || mediaVm.getFamilyCardMediaPreviewUrl);
+      if (typeof helper === 'function') {
+        try {
+          const u = helper.call(mediaVm, rawPhoto);
+          if (typeof u === 'string' && /^https:\/\//i.test(u)) resolved = u;
+        } catch (_) {}
+      }
+      if (!resolved) {
+        const rel = rawPhoto.replace(/^\/+/, '');
+        resolved = (rel.startsWith('cloud/') || rel.startsWith('storage/'))
+          ? 'https://gateway.bhata.gov.bd/' + rel
+          : 'https://gateway.bhata.gov.bd/cloud/' + rel;
+      }
+      dataUrl = resolved;
+    } else {
+      dataUrl = rawPhoto;
     }
     // An https preview URL (a pulled photo whose bytes the pull could
     // not fetch): the bytes must come from the page, and there are
@@ -14918,6 +15004,21 @@
   // BEFORE uploading, instead of failing every slot. Returns the
   // (possibly rescanned) media VM and an honest error when saving
   // cannot produce a draft id.
+  // (v140) Strict Verify evidence only: status_code 200 /
+  // nidVerified for this identity. A draft id + verification
+  // number alone is NOT verification — pre-Verify normal photos
+  // stay pending (never attempted/failed) and consent is not
+  // evaluated/ticked until Verify succeeds.
+  function fcStrictVerified(expectedId, vms) {
+    try {
+      const st = fcVerificationState(expectedId || '');
+      if (st.verified && (!expectedId || st.identityMatch)) return true;
+    } catch (_) {}
+    return (vms || []).some((v) => v
+      && (Number(v.status_code) === 200 || v.nidVerified === true
+        || (v.data && (Number(v.data.status_code) === 200
+          || v.data.nidVerified === true))));
+  }
   function applicantVerifiedForPhotos(vms) {
     return (vms || []).some((v) => {
       if (!v) return false;
@@ -14990,7 +15091,16 @@
         const stt = fcLiveIdentityState([v], rec.headId || rec.headNid);
         return stt.matched || stt.status === 'blank';
       }) && live.matched;
-      if (!mediaDraftIdValue(mediaVm) && !verifiedIdentityOk) return;
+      // (v140) Draft id alone never releases pending photos:
+      // strict Verify evidence required. A matching halnagad
+      // dialog pauses normal upload so auto-Yes can decide first;
+      // user No/close releases it on a later tick.
+      try {
+        const dst = fcVerificationState(rec.headId || rec.headNid);
+        if (dst.dialogOpen && dst.dialogId
+            && fcIdsMatch(rec.headId || rec.headNid, dst.dialogId)) return;
+      } catch (_) {}
+      if (!verifiedIdentityOk) return;
       if (st.pendingVerification !== rec) return;
       st.pendingVerification = null;
       st.pendingClaim = { headId: rec.headId || rec.headNid,
@@ -15303,17 +15413,33 @@
       } catch (_) {}
     }
     if (!mediaVm) {
+      // (v140) Pre-Verify with media VM not mounted yet: pending
+      // only, never failed; timer uploads after Verify+mount.
+      if (!payload._fcAllowDraftCreate && !isHalnagadUpdatePath()
+          && !fcOnHalnagadForm(allVms)
+          && !fcStrictVerified(fcPayloadHeadId(payload),
+            [vmHead, ...(allVms || [])])) {
+        armPendingVerificationPhotos(payload, vmHead, allVms);
+        summary.deferred = true; summary.pendingVerification = true;
+        summary.note = 'Photos pending NID verification — they will upload automatically after verification.';
+        images.forEach((im) => { if (im && im.slot) summary.slots.push({ slot: im.slot, status: 'pending-verification', message: summary.note }); });
+        return summary;
+      }
       images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); summary.slots.push({ slot: im.slot, status: 'failed', message: 'Photo upload not available on this form' }); } });
       return summary;
     }
-    // (v126) Never create a draft before NID verification: our own
-    // draft makes Verify report "already in Family Card". Existing
-    // draft / verified / halnagad flows are unchanged. Pending
-    // photos upload automatically once verification/draft exists.
-    if (!payload._fcAllowDraftCreate && mediaVmKind(mediaVm) === 'draft'
+    // (v140) Pre-Verify normal photos are pending ONLY — never
+    // attempted, never failed, no draft creation, whatever the
+    // media VM kind or existing draft id (live: online/draft-id
+    // forms attempted and failed 'Could not fetch photo bytes'
+    // before Verify). Strict Verify evidence (or the verified
+    // pending-claim/continuation flag) releases the upload;
+    // halnagad image staging is exempt.
+    if (!payload._fcAllowDraftCreate
         && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
-        && !mediaDraftIdValue(mediaVm)
-        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])) {
+        && !fcOnHalnagadForm(allVms)
+        && !fcStrictVerified(fcPayloadHeadId(payload),
+          [mediaVm, vmHead, ...(allVms || [])])) {
       armPendingVerificationPhotos(payload, vmHead, allVms);
       summary.deferred = true; summary.pendingVerification = true;
       summary.note = 'Photos pending NID verification — they will upload automatically after verification.';
