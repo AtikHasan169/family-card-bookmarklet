@@ -110,6 +110,10 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v129: checker-off halnagad auto-Yes — live dialog itself
+  // (server can_offer_migrate + programme/source + identity)
+  // arms Yes once when no panel verdict; stale none/
+  // unverifiable overridden with announcement; ID mismatch blocks.
   // v128: halnagad popup Yes auto-click (guarded, once) +
   // sequential halnagad tab machine fill->Next/save->wait
   // save+show->verify->next; consent only on final tab;
@@ -120,7 +124,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_VERSION = 'v128';
+  const FC_INJECT_VERSION = 'v129';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -9104,11 +9108,15 @@
     }));
   }
 
-  // (v128) Popup Yes auto-click, gated on the PANEL benefit verdict
-  // for the head: only a migration record (benefit / not_receiving
-  // incl. Waiting / application) may auto-Yes. Benefit nai (none),
-  // unverifiable, or no verdict: never click. Dialog identity must
-  // match the gate head id; once per dialog; user No/close wins.
+  // (v129) Popup Yes auto-click. Panel benefit verdict for the
+  // head (benefit / not_receiving incl. Waiting / application)
+  // arms it directly. Checker off (no verdict): the live dialog
+  // itself — server can_offer_migrate already true, programme +
+  // source on the VM, form identity present — arms Yes once.
+  // A same-id stored none/unverifiable verdict contradicted by
+  // the live popup is stale: live dialog wins, announced. A gate
+  // id for a DIFFERENT person still blocks. Once per dialog;
+  // user No/close wins.
   let halnagadGate = null; // {id, verdict, program, at}
   const halnagadYesClicked = new Set();
   let halnagadUserSaidNo = '';
@@ -9157,20 +9165,42 @@
         if (isHalnagadUpdatePath()) return; // already on update form
         const vm = halnagadDialogVm();
         if (!vm || !vm.halnagadDialog || vm.halnagadLoading) return;
-        if (!halnagadGate) return;
-        if (!['benefit', 'not_receiving', 'application'].includes(halnagadGate.verdict)) return;
         const formId = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
-        if (!gateIdMatches(halnagadGate.id, formId)) return;
+        if (String(formId || '').replace(/\D+/g, '').length < 10) return;
+        // Live-dialog evidence: dialog open means the server
+        // already returned can_offer_migrate; require programme
+        // + a beneficiary/application source (site defaults a
+        // missing source to beneficiary) before trusting it.
+        const prog = vm.halnagadCurrentProgram || null;
+        const progName = prog && (prog.name_en || prog.name_bn || prog.name || '');
+        const source = String(vm.halnagadMigrateSource || 'beneficiary').trim().toLowerCase();
+        const liveDialog = !!(prog && (progName || prog.id)
+          && (source === 'beneficiary' || source === 'application'));
+        let reason = '';
+        if (halnagadGate && halnagadGate.id) {
+          if (!gateIdMatches(halnagadGate.id, formId)) return; // different person
+          if (['benefit', 'not_receiving', 'application'].includes(halnagadGate.verdict)) {
+            reason = 'benefit record: ' + (halnagadGate.program || progName || halnagadGate.verdict);
+          } else if (liveDialog && (halnagadGate.verdict === 'none' || halnagadGate.verdict === 'unverifiable')) {
+            reason = 'stale checker verdict (' + halnagadGate.verdict
+              + ') overridden by live dialog: ' + (progName || source);
+          } else if (liveDialog) {
+            // Imported JSON / checker off: identity published,
+            // no verdict — live dialog is the evidence.
+            reason = 'checker off / no benefit verdict — live dialog: ' + (progName || source);
+          } else return;
+        } else if (liveDialog) {
+          reason = 'checker off / no benefit verdict — live dialog: ' + (progName || source);
+        } else return;
         const key = String(vm.halnagadDialogAnimKey || '') + '|' + String(formId || '');
         if (halnagadYesClicked.has(key) || halnagadUserSaidNo === key) return;
         if (typeof vm.confirmHalnagadYes !== 'function') return;
         halnagadYesClicked.add(key);
-        seqStatusPill('Halnagad: benefit record found — opening migration form…');
+        seqStatusPill('Halnagad: migration record found — opening migration form…');
         setTimeout(() => seqStatusPill(''), 4000);
         try {
           window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'), {
-            detail: { kind: 'warning', text: 'Halnagad: auto Yes (benefit record: '
-              + (halnagadGate.program || halnagadGate.verdict) + ')' } }));
+            detail: { kind: 'warning', text: 'Halnagad: auto Yes (' + reason + ')' } }));
         } catch (_) {}
         const p = vm.confirmHalnagadYes();
         if (p && typeof p.catch === 'function') p.catch(() => {});

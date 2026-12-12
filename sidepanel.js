@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.253-live';
+const CURRENT_VERSION_TAG = 'v4.9.254-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.253-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v128';
+const EXPECTED_INJECTOR_VERSION = 'v129';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -5878,9 +5878,11 @@ async function checkSingleBenefit(record, cardEl, opts) {
   // always fresh-checks the benefit and shows its state on the card.
   const settle = (out, showManual) => {
     settleBenefitRecord(record, out);
-    // (v4.9.253) Publish head benefit verdict as the halnagad
-    // auto-Yes gate: migration record only (benefit/not_receiving
-    // incl. Waiting/application); none/unverifiable never auto-Yes.
+    // (v4.9.254) Publish head benefit verdict for halnagad
+    // auto-Yes. Migration record (benefit/not_receiving incl.
+    // Waiting/application) arms it directly; checker off (no
+    // verdict) or stale none/unverifiable is overridden by the
+    // live server dialog in the injector, with announcement.
     if (opts.isHead && typeof postToParent === 'function') {
       try { postToParent({ action: 'FC_HALNAGAD_GATE', id: chk.value,
         verdict: out && out.verdict, program: (out && (out.program || out.statusSource)) || '' }); } catch (_) {}
@@ -5947,6 +5949,27 @@ async function runBenefitBatchCheck(data, findCard) {
     return out;
   });
   return Promise.all(jobs);
+}
+// (v4.9.254) Imported JSON runs no benefit batch, so no verdict
+// may exist even with the checker on. Publish head identity
+// (stored verdict if one exists, else verdict '') so the
+// injector live-dialog fallback can identity-match the popup.
+function publishHalnagadGateIdentity(data) {
+  try {
+    if (!data || !data.head || typeof postToParent !== 'function') return;
+    const head = data.head;
+    const chk = checkIdNumber(identityRecordId(head, true), head.dob, head.doc_type);
+    const id = (chk && chk.value) || String(identityRecordId(head, true) || '').replace(/\D+/g, '');
+    if (!id) return;
+    let verdict = ''; let program = '';
+    const dob = chk && chk.ok ? parseNidDob(head.dob) : null;
+    if (dob && typeof benefitVerdicts !== 'undefined' && benefitVerdicts) {
+      const type = String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
+      const stored = benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob));
+      if (stored && stored.verdict) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
+    }
+    postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program });
+  } catch (_) {}
 }
 // BENEFIT_CHECK_END
 
@@ -17028,6 +17051,7 @@ function importExtractedJson(e) {
 
       state.lastExtracted = normalized;
       renderExtractedCards(normalized);
+      publishHalnagadGateIdentity(normalized);
       runMobileBatchCheck(normalized);
       $('autofillBtn').disabled = false;
       let restoredPhotos = 0;
