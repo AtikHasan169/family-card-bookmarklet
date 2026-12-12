@@ -110,6 +110,18 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v139: normal photo JS-audit corrections — explicit
+  // uploadMediaField(field,file), Family Card classification,
+  // any successful draft path lands, JPEG<=200KB, route draft
+  // confirm, continuation readiness/retry, queue requeue.
+  // v138: saving-only settle grace generalized to every
+  // halnagad destination tab (bank screenshot: branch filled,
+  // busy:saving, identity/keys/signature ok, yet hung because
+  // v137 grace was family_card_info-only). Tab-specific
+  // hydration proof + stable core/identity/keys, only
+  // saving/isSaving busy; proof-absent long-stable fallback
+  // fills current tab only. Image/address stricter proof;
+  // location/photo-processing flags never bypassed.
   // v137: family_card_info reload settle — cached VM/300ms poll,
   // diagnostic busy/identity/keys/signature status, conditional
   // tab changes, bounded signature churn, saving-only grace only
@@ -155,7 +167,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v137';
+  const FC_INJECT_ACTUAL_VERSION = 'v139';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -174,7 +186,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 262 && expected >= 115 && expected < 137) {
+        if (panelN >= 240 && panelN < 264 && expected >= 115 && expected < 139) {
           return 'v' + expected;
         }
       }
@@ -1271,6 +1283,28 @@
     }
     return (v === null || v === undefined) ? '' : String(v).trim();
   }
+  function mediaConfirmedDraftId(vm) {
+    if (!vm) return '';
+    // Live getActiveDraftId sources: draftId || data.draft_id ||
+    // application.draft_id || route (route handled separately).
+    const v = vm.editingDraftId ?? vm.draftId ?? vm.draftApplicationId
+      ?? vm.draftApplicationBusinessId
+      ?? (vm.data && vm.data.draft_id)
+      ?? (vm.application && vm.application.draft_id)
+      ?? (vm.draftApplicant && vm.draftApplicant.draft_id) ?? '';
+    return (v === null || v === undefined) ? '' : String(v).trim();
+  }
+  function mediaRouteDraftId(vm) {
+    try {
+      const q = vm && vm.$route && vm.$route.query;
+      if (q && q.draft_id) return String(q.draft_id).trim();
+    } catch (_) {}
+    try {
+      const params = new URLSearchParams(String(
+        (typeof location !== 'undefined' && location.search) || ''));
+      return String(params.get('draft_id') || '').trim();
+    } catch (_) { return ''; }
+  }
   function isFamilyCardMediaVm(vm) {
     return !!vm && (typeof vm.saveDraftModule === 'function'
       || typeof vm.getActiveDraftId === 'function');
@@ -1340,10 +1374,11 @@
   function mediaVmKind(vm) {
     const m = mediaVmMarkers(vm);
     if (m.halnagad) return 'halnagad';
-    // (v119) Family Card component wins over a generic online
-    // mediaToken marker on the same VM; online is separate.
-    if (m.online && vm && vm.mediaToken && !draftStrongProof(vm)) return 'online';
+    // (v139) Family Card markers override mediaToken: the draft
+    // component can carry a token, but its endpoint/draft_id
+    // contract is authoritative. Token is internal to site JS.
     if (isFamilyCardMediaVm(vm) || m.draftStrong) return 'draft';
+    if (m.online && vm && vm.mediaToken) return 'online';
     if (m.draft) return 'draft';
     if (m.online) return 'online';
     return 'unknown';
@@ -1417,12 +1452,14 @@
       const da = (vm.draftApplicant && typeof vm.draftApplicant === 'object')
         ? vm.draftApplicant : {};
       if (field === 'image') {
+        if (vm.draftStoredImagePath) return false;
         if (vm.draftApplicantImageMissing === true) return true;
         return !vm.draftStoredImagePath
           && !isStoredDraftMediaPath(da.image)
           && !isStoredDraftMediaPath(d.image);
       }
       if (field === 'house_image') {
+        if (vm.draftStoredHouseImagePath) return false;
         if (vm.draftHouseImageMissing === true) return true;
         return !vm.draftStoredHouseImagePath
           && !isStoredDraftMediaPath(da.house_image || da.houseImage || da.house)
@@ -2622,9 +2659,15 @@
       if (!owner) return !seenOwner; // no address form mounted: nothing to verify
       seenOwner = true;
       const af = owner.addressForm;
-      const busy = !!(owner.saving || owner.loading || owner.isSaving
+      // (v138) Generic saving/isSaving is not cascade-busy:
+      // it can stay true after the destination tab merged
+      // (saving-only settle grace), and counting it here made
+      // the address tab stop after a successful grace fill.
+      // Location/address/loading flags still block.
+      const busy = !!(owner.loading
         || owner.isLoading || owner.addressLoading || owner.locationLoading
-        || owner.contactLocationLoading || owner.permanentLocationLoading);
+        || owner.contactLocationLoading || owner.permanentLocationLoading
+        || owner.suppressLocationUiHandlers);
       if (!busy) {
         fcFillBothAddressSides(owner, af, true);
         const boxPre = fcFindSameAddressBox();
@@ -5804,6 +5847,22 @@
     }
     return [];
   }
+  function fcFirstPhotoFailure(photoResults){
+    const failed=Array.isArray(photoResults&&photoResults.failed)
+      ? photoResults.failed : [];
+    const seen=new Set();
+    for(const f of failed){
+      const raw=String((f&&f.message)||'').trim();
+      if(!raw)continue;
+      const clean=raw.replace(/\s*\(tried \d+ times?\)\s*$/i,'').trim();
+      const key=clean.toLowerCase();
+      if(seen.has(key))continue;
+      seen.add(key);
+      if(/superseded|stopped by user/i.test(clean))continue;
+      return clean;
+    }
+    return '';
+  }
   function consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,extras){
     const missing=[]; const add=x=>{if(x&&!missing.includes(x))missing.push(x);};
     const ht=headTarget||getHeadTargetObj(vmHead)||{};
@@ -5824,13 +5883,35 @@
       if(!full)add('Member/PMT/Programme fields');
     }
     const ex=extras||{};
-    (Array.isArray(ex.optionUnfilled)?ex.optionUnfilled:[]).forEach(x=>add(String(x)));
+    // (v138) One message per photo slot: a failed slot is also
+    // required-missing, and optionUnfilled may repeat it as
+    // "Required photo missing: applicant" — report it once.
+    const photoSlotOf=(x)=>{
+      const t=String(x||'').toLowerCase();
+      if(/applicant|\bimage\b/.test(t))return 'image';
+      if(/signature/.test(t))return 'signature';
+      if(/house/.test(t))return 'house_image';
+      return t;
+    };
+    const failedSlots=new Set(ex.photoResults
+      ? fcPhotoResultList(ex.photoResults.failed,ex.photoResults,['failed'])
+          .map(photoSlotOf) : []);
+    (Array.isArray(ex.optionUnfilled)?ex.optionUnfilled:[]).forEach(x=>{
+      const t=String(x);
+      if(/^Required photo missing:/i.test(t)
+          && failedSlots.has(photoSlotOf(t)))return;
+      add(t);
+    });
     (Array.isArray(ex.landingPending)?ex.landingPending:[])
       .forEach(x=>add('Correction not landed: '+x));
     if(ex.photoResults){
       const pr=ex.photoResults;
       const failed=fcPhotoResultList(pr.failed,pr,['failed']);
-      if(failed.length)add('Photo upload failed: '+failed.join(', '));
+      if(failed.length){
+        const firstFailure=fcFirstPhotoFailure(pr);
+        add('Photo upload failed: '+failed.join(', ')
+          +(firstFailure?' — '+firstFailure:''));
+      }
       // Boolean pendingVerification/deferred shapes normalize:
       // consent must not tick until verification + upload land.
       const pending=fcPhotoResultList(pr.pendingVerification,pr,
@@ -5841,7 +5922,8 @@
           ['pending-verification','pending','deferred']);
         if(deferred.length)add('Photo pending: '+deferred.join(', '));
       }
-      const required=fcPhotoResultList(pr.requiredMissing,pr,['missing','required-missing']);
+      const required=fcPhotoResultList(pr.requiredMissing,pr,['missing','required-missing'])
+        .filter(slot=>!failedSlots.has(photoSlotOf(slot)));
       if(required.length)add('Required photo missing: '+required.join(', '));
     }
     // Existing pending-verification record blocks even when the
@@ -5900,14 +5982,35 @@
     try{
       const mv=findUploadMediaVm(nodes.vmHead,nodes.allVms);
       if(mv){
+        // (v138) Current server/preview proof wins over stale
+        // photoResults: a slot with a stored path or a real
+        // preview is not failed/required-missing anymore.
+        const stored=new Set();
         const req=[];
         for(const f of ['image','signature','house_image']){
-          if(!storedMediaPath(mv,f)&&!(mv.data&&mv.data[f])&&!(mv.form&&mv.form[f]))req.push(f);
+          let has=false;
+          try{has=!!storedMediaPath(mv,f);}catch(_){}
+          if(!has){
+            const spec=(typeof MEDIA_SLOT_KEYS!=='undefined')
+              ? MEDIA_SLOT_KEYS[f] : null;
+            const pk=spec&&spec.preview&&spec.preview[0];
+            const prev=pk?(mv[pk]||(mv.data&&mv.data[pk])||null):null;
+            const hk=(typeof HALNAGAD_PHOTO_KEYS!=='undefined')
+              ? HALNAGAD_PHOTO_KEYS[f] : null;
+            const dataUrl=hk?mv[hk.dataUrl]||null:null;
+            has=!isPlaceholderPhotoValue(prev)||!isPlaceholderPhotoValue(dataUrl);
+            try{has=has&&!photoSlotMissingFlag(mv,f);}catch(_){}
+          }
+          if(has)stored.add(f); else req.push(f);
         }
-        if(req.length){
-          freshExtras.photoResults={...(freshExtras.photoResults||{}),
-            requiredMissing:req};
-        }
+        const base=freshExtras.photoResults||{};
+        const keepFailed=(Array.isArray(base.failed)?base.failed:[])
+          .filter(x=>!stored.has(String((x&&x.slot)||x)));
+        freshExtras.photoResults={...base,failed:keepFailed,
+          requiredMissing:req,
+          slots:(Array.isArray(base.slots)?base.slots:[]).map(x=>
+            stored.has(String((x&&x.slot)||''))
+              ? {...x,status:'uploaded'} : x)};
       }
     }catch(_){}
     return freshExtras;
@@ -10846,14 +10949,190 @@
     const fresh = !beforeRefs || !beforeRefs.length
       || arrays.some((arr) => !beforeRefs.includes(arr));
     const draftKeys = fcHalnagadDraftTabKeys(vm);
-    const draftMerged = draftKeys.includes('image')
-      || draftKeys.includes('family_card_info');
+    const draftMerged = draftKeys.includes('family_card_info');
     const allValued = required.every((id) => {
       const e = best.arr.find((x) => Number(x
         && (x.allowance_program_additional_field_id ?? x.field_id ?? x.id)) === id);
       return e && e.value !== null && e.value !== undefined && e.value !== '';
     });
     return fresh || draftMerged || allValued;
+  }
+
+  // (v138) Tab-specific hydration proof for the saving-only
+  // settle grace. The website `saving` flag can stay true on
+  // EVERY destination tab after postTabSave advanced the tab
+  // and load()/show merged the server state (bank screenshot:
+  // Sonali bank + branch filled, busy:saving, identity match,
+  // keys ok, signature stable — hung because the v137 grace
+  // only knew family_card_info). Proof = this tab's merged
+  // values are present/stable, so remaining load() hydration
+  // will not reset them again. `before` carries pre-save array
+  // refs/draft keys: a fresh merged array or a newly-listed
+  // saved tab also proves /show landed. Returns {ok,label,sig}
+  // where sig is a compact stability signature of the proof
+  // values (never the raw values).
+  function fcHalnagadBeforeSnapshot(vm) {
+    const pmtArrays = [];
+    for (const arr of [vm && vm.form && vm.form.application_pmt,
+      vm && vm.data && vm.data.application_pmt,
+      vm && vm.applicationPmt]) {
+      if (Array.isArray(arr) && !pmtArrays.includes(arr)) pmtArrays.push(arr);
+    }
+    return {
+      allowanceRefs: fcHalnagadAllowanceArrays(vm),
+      pmtRefs: pmtArrays,
+      familyMembersRef: (vm && vm.familyMembers) || null,
+      cashRowsRef: (vm && vm.cashUsageRows) || null,
+      draftKeys: fcHalnagadDraftTabKeys(vm),
+    };
+  }
+  function fcHalnagadTabHydrationProof(vm, key, before, beforeKey) {
+    const form = (vm && vm.form) || {};
+    const data = (vm && vm.data) || {};
+    const addr = (vm && vm.addressForm) || {};
+    const val = (k) => form[k] ?? data[k] ?? addr[k] ?? (vm && vm[k]);
+    const has = (k) => {
+      const v = val(k);
+      return v !== null && v !== undefined && v !== '' && Number(v) !== 0;
+    };
+    const sigVal = (v) => {
+      if (v === null || v === undefined || v === '') return '';
+      const str = String(v);
+      return str.length > 48
+        ? str.length + ':' + str.slice(0, 16) + ':' + str.slice(-16)
+        : str;
+    };
+    const draftKeys = fcHalnagadDraftTabKeys(vm);
+    const beforeDraft = (before && before.draftKeys) || [];
+    // Destination tab newly listed by draftTabs after the
+    // save proves the /show merge landed. The previous tab
+    // newly listed only proves its own POST, not that this
+    // tab's values hydrated, so it is not proof here.
+    const draftMerged = draftKeys.some((k) => !beforeDraft.includes(k)
+      && k === key);
+    let ok = false, sig = '';
+    if (key === 'personal_info') {
+      const mobile = toEnDigits(String(val('mobile') || ''))
+        .replace(/\D+/g, '');
+      ok = /^01\d{9}$/.test(mobile);
+      sig = mobile;
+    } else if (key === 'address') {
+      // Stricter: both sides' location ids present. Location
+      // cascade flags are excluded by saving-only itself.
+      const sideA = ['permanent_division_id', 'permanent_district_id',
+        'permanent_thana_id', 'permanent_union_id'];
+      const sideB = ['division_id', 'district_id', 'thana_id', 'union_id'];
+      ok = sideA.every(has) && sideB.every(has);
+      sig = [...sideA, ...sideB].map((k) => sigVal(val(k))).join(',')
+        + '|' + sigVal(val('permanent_ward_no')) + ','
+        + sigVal(val('ward_no')) + '|' + sigVal(val('permanent_village'))
+        + ',' + sigVal(val('village'));
+    } else if (key === 'image') {
+      // Stricter: all three server previews/paths present and
+      // non-placeholder. Photo-processing flags are excluded
+      // by saving-only itself.
+      const slot = (preview, dataUrl, paths) => {
+        for (const v of [vm && vm[preview], vm && vm[dataUrl],
+          ...(paths || []).map((k) => vm && vm[k])]) {
+          if (v && !isPlaceholderPhotoValue(v)) return sigVal(v);
+        }
+        return '';
+      };
+      const parts = [
+        slot('imageUrl', 'imageDataUrl',
+          ['draftStoredImagePath', 'storedImagePath']),
+        slot('signUrl', 'signatureDataUrl',
+          ['draftStoredSignaturePath', 'storedSignaturePath']),
+        slot('houseImageUrl', 'houseDataUrl',
+          ['draftStoredHouseImagePath', 'storedHouseImagePath']),
+      ];
+      ok = parts.every(Boolean);
+      sig = parts.join('|');
+    } else if (key === 'family_card_info') {
+      ok = fcHalnagadProgrammeHydrated(vm,
+        (before && before.allowanceRefs) || []);
+      const required = [75, 77, 142, 96, 138, 139, 140, 141];
+      sig = fcHalnagadAllowanceArrays(vm).map((arr) => required.map((id) => {
+        const e = arr.find((x) => Number(x
+          && (x.allowance_program_additional_field_id ?? x.field_id ?? x.id)) === id);
+        return e ? sigVal(e.value) : '';
+      }).join(',')).join('|');
+    } else if (key === 'bank_mfs_info') {
+      const type = Number(val('account_type'));
+      const bankOk = has('bank_name') && has('branch_name');
+      const mfsOk = has('mfs_name');
+      ok = type === 2 ? mfsOk : (type === 1 ? bankOk : (bankOk || mfsOk));
+      sig = [sigVal(val('account_type')), sigVal(val('bank_name')),
+        sigVal(val('branch_name')), sigVal(val('mfs_name')),
+        sigVal(val('account_number')) ? 'acct' : '',
+        sigVal(val('mfs_number')) ? 'mfsnum' : ''].join(',');
+    } else if (key === 'eligibility') {
+      const arrays = [];
+      for (const arr of [form.application_pmt, data.application_pmt,
+        vm && vm.applicationPmt]) {
+        if (Array.isArray(arr) && !arrays.includes(arr)) arrays.push(arr);
+      }
+      const beforeRefs = (before && before.pmtRefs) || [];
+      for (const arr of arrays) {
+        if (arr.length < 10) continue;
+        const answered = arr.filter((e) => {
+          const v = e && (e.sub_variables ?? e.sub_variable_ids);
+          return Array.isArray(v) ? v.length > 0
+            : (v !== null && v !== undefined && v !== '');
+        }).length;
+        const fresh = beforeRefs.length > 0 && !beforeRefs.includes(arr);
+        if (fresh || answered > 0) ok = true;
+        sig += arr.length + ':' + answered + ';';
+      }
+    } else if (key === 'family_members') {
+      const rows = Array.isArray(vm && vm.familyMembers)
+        ? vm.familyMembers : [];
+      const head = rows[0] || {};
+      const headKnown = !!(head.verification_number || head.nid
+        || head.brn_id || head.name_en || head.name_bn);
+      const fresh = !!(before && before.familyMembersRef
+        && rows !== before.familyMembersRef);
+      ok = rows.length > 0 && headKnown && (fresh || draftMerged
+        || rows.some((r) => r && (r.name_en || r.name_bn)
+          && (r.relationship_id || r.relation_id)));
+      sig = rows.length + ':' + rows.map((r) => sigVal(r
+        && (r.verification_number || r.nid || r.brn_id || r.name_en)))
+        .join(',');
+    } else if (key === 'cash_usage') {
+      const rows = Array.isArray(vm && vm.cashUsageRows)
+        ? vm.cashUsageRows : [];
+      const fresh = !!(before && before.cashRowsRef
+        && rows !== before.cashRowsRef);
+      ok = rows.length > 0 && (fresh || draftMerged
+        || rows.some((r) => Number(r && r.amount) > 0));
+      sig = rows.map((r) => sigVal(r && r.lookup_id) + '='
+        + sigVal(r && r.amount)).join(',');
+    } else if (key === 'nominee') {
+      const keys = ['nominee_bn', 'nominee_en', 'nominee_name_bn',
+        'nominee_name_en', 'nominee_verification_number',
+        'nominee_date_of_birth', 'nominee_address',
+        'nominee_relation_with_beneficiary', 'nominee_nationality',
+        'is_nominnee_optional', 'is_nominee_optional'];
+      const present = keys.filter((k) => k in form || k in data
+        || (vm && k in vm));
+      ok = present.length > 0 && (draftMerged
+        || present.some((k) => {
+          const v = val(k);
+          return v !== null && v !== undefined && v !== '';
+        }));
+      sig = present.map((k) => k + '=' + sigVal(val(k))).join(',');
+    } else if (key === 'consent') {
+      // Hydration proof only — consent itself stays manual.
+      ok = (vm && 'isDeclarationConsented' in vm)
+        || 'is_declaration_consented' in data
+        || 'is_declaration_consented' in form;
+      sig = sigVal(vm && vm.isDeclarationConsented) + ','
+        + sigVal(data.is_declaration_consented);
+    }
+    if (!ok && draftMerged && key !== 'image' && key !== 'address') {
+      ok = true;
+    }
+    return { ok, label: ok ? key : 'pending', sig: key + ':' + sig };
   }
   function fcHalnagadKeysState(beforeKeys, info) {
     const before = (beforeKeys || []).filter(Boolean);
@@ -10895,6 +11174,11 @@
     let stable = 0, sawBusy = false, quietSince = 0, missingSince = 0;
     let lastSig = '', lastCore = '', coreStable = 0, churnSince = 0;
     let mismatchPolls = 0, lastVm = null, lastDiag = '';
+    let lastProofSig = '', proofStable = 0, proofStableSince = 0;
+    let coreStableSince = 0;
+    const graceMs = fcTimeoutMs('__FC_HALNAGAD_SETTLE_GRACE_MS__', 2500, 300);
+    const longStableMs = fcTimeoutMs(
+      '__FC_HALNAGAD_SETTLE_LONG_STABLE_MS__', 5000, 300);
     while (Date.now() - t0 < (timeoutMs || 60000)) {
       if (seqStopExplicit || halnagadSeqStop) return { ok: false, reason: 'stopped by user' };
       if (!fcInjectorAlive()) return { ok: false, reason: 'injector replaced' };
@@ -10918,16 +11202,43 @@
         const busy = halnagadBusyFlags(vm);
         const keys = fcHalnagadKeysState(o.beforeKeys, info);
         const core = fcHalnagadCoreSignature(vm, info, live);
-        coreStable = core === lastCore ? coreStable + 1 : 1;
+        if (core === lastCore) coreStable++;
+        else { coreStable = 1; coreStableSince = Date.now(); }
         lastCore = core;
+        const proof = fcHalnagadTabHydrationProof(vm, info.key, null, beforeKey);
+        if (proof.sig === lastProofSig) proofStable++;
+        else {
+          proofStable = 1; proofStableSince = Date.now();
+          lastProofSig = proof.sig;
+        }
         const sig = core + '|' + busy.join(',');
         if (Date.now() - t0 > 2500) {
           const diag = 'Halnagad: reloading ' + info.key
             + ' — busy:' + (busy.join(',') || 'none')
             + '; identity:' + (o.expectedId ? live.status : 'n/a')
             + '; keys:' + keys.label
-            + '; signature:' + (coreStable >= 2 ? 'stable' : 'churning') + '…';
+            + '; signature:' + (coreStable >= 2 ? 'stable' : 'churning')
+            + '; proof:' + proof.label + '…';
           if (diag !== lastDiag) { lastDiag = diag; seqStatusPill(diag); }
+        }
+        // (v138) Same saving-only grace for the final/consent
+        // settle wait: only saving/isSaving busy, identity/keys
+        // ok, core+proof stable, bounded grace (proof) or
+        // long-stable (no proof). Consent stays manual.
+        const savingOnly = busy.length > 0
+          && busy.every((k) => k === 'saving' || k === 'isSaving');
+        const tabOkGrace = o.allowSameTab ? true : info.key !== beforeKey;
+        if (savingOnly && tabOkGrace && identityOk
+            && (keys.ok || coreStable >= 2)
+            && coreStable >= 2 && proofStable >= 2) {
+          const stableMs = Date.now()
+            - Math.max(coreStableSince, proofStableSince);
+          if ((proof.ok && Date.now() - t0 > graceMs)
+              || (!proof.ok && stableMs > longStableMs)) {
+            return { ok: true, vm, info, signature: sig,
+              savingOnlyGrace: true, graceTab: info.key,
+              hydrationProof: proof.ok ? proof.label : 'long-stable' };
+          }
         }
         if (busy.length) { sawBusy = true; stable = 0; quietSince = 0; lastSig = ''; }
         else {
@@ -10986,18 +11297,18 @@
     const beforeKey = before.key;
     const timeoutMs = o.timeoutMs || fcHalnagadSaveTimeoutMs();
     const graceMs = fcTimeoutMs('__FC_HALNAGAD_SETTLE_GRACE_MS__', 2500, 300);
+    const longStableMs = fcTimeoutMs(
+      '__FC_HALNAGAD_SETTLE_LONG_STABLE_MS__', 5000, 300);
     const t0 = Date.now();
     const state = { pending: true, resolved: false, rejected: false,
       error: null, settledAt: 0, tabAdvanced: false, savedProven: false,
       phase: o.phaseLabel || ('saving ' + beforeKey), busyFlags: [],
-      identity: '', keysLabel: '', signatureLabel: '' };
-    // Allowance array refs before the save: a fresh merged array
-    // after /show proves programme hydration already landed.
-    let beforeAllowanceRefs = [];
-    try {
-      const vm0 = halnagadVmNow();
-      beforeAllowanceRefs = fcHalnagadAllowanceArrays(vm0);
-    } catch (_) {}
+      identity: '', keysLabel: '', signatureLabel: '', proofLabel: '' };
+    // Pre-save refs/draft keys: a fresh merged array or newly
+    // listed saved tab after /show proves hydration landed.
+    let beforeSnapshot = null;
+    try { beforeSnapshot = fcHalnagadBeforeSnapshot(halnagadVmNow()); }
+    catch (_) {}
     let actionResult;
     try { actionResult = o.action(); }
     catch (e) {
@@ -11018,6 +11329,8 @@
     let lastSig = '', lastCore = '', coreStable = 0, churnSince = 0;
     let lastPhase = '', lastInfo = before, lastVm = null;
     let advancedAt = 0, mismatchPolls = 0, blankSince = 0, lastDiagAt = 0;
+    let destinationAt = 0, coreStableSince = 0, lastProofSig = '';
+    let proofStable = 0, proofStableSince = 0;
     const finish = (ok, reason, extra) => ({ ok, reason: reason || null,
       ...(extra || {}),
       vm: lastVm, info: lastInfo, signature: lastSig,
@@ -11026,7 +11339,8 @@
       saveRejected: state.rejected, phase: state.phase,
       busyFlags: state.busyFlags.slice(),
       identity: state.identity, keysLabel: state.keysLabel,
-      signatureLabel: state.signatureLabel });
+      signatureLabel: state.signatureLabel,
+      proofLabel: state.proofLabel });
     while (Date.now() - t0 < timeoutMs) {
       if (seqStopExplicit || halnagadSeqStop) {
         return finish(false, 'stopped by user');
@@ -11071,9 +11385,18 @@
         const keys = fcHalnagadKeysState(before.keys, info);
         state.keysLabel = keys.label;
         const core = fcHalnagadCoreSignature(vm, info, live);
-        coreStable = core === lastCore ? coreStable + 1 : 1;
+        if (core === lastCore) coreStable++;
+        else { coreStable = 1; coreStableSince = Date.now(); }
         lastCore = core;
         state.signatureLabel = coreStable >= 2 ? 'stable' : 'churning';
+        const proof = fcHalnagadTabHydrationProof(
+          vm, info.key, beforeSnapshot, beforeKey);
+        state.proofLabel = proof.label;
+        if (proof.sig === lastProofSig) proofStable++;
+        else {
+          proofStable = 1; proofStableSince = Date.now();
+          lastProofSig = proof.sig;
+        }
         const locationBusy = state.busyFlags.some((k) =>
           /LocationLoading|addressLoading|locationLoading|suppressLocationUiHandlers/.test(k));
         state.phase = locationBusy
@@ -11090,7 +11413,8 @@
             + ' — busy:' + (state.busyFlags.join(',') || 'none')
             + '; identity:' + state.identity
             + '; keys:' + state.keysLabel
-            + '; signature:' + state.signatureLabel + '…'
+            + '; signature:' + state.signatureLabel
+            + '; proof:' + state.proofLabel + '…'
           : 'Halnagad: ' + state.phase + '…';
         if (statusText !== lastPhase) {
           lastPhase = statusText;
@@ -11099,24 +11423,45 @@
         }
         const tabOk = o.allowSameTab ? targetOk : state.tabAdvanced;
         const keysOk = keys.ok || coreStable >= 2;
-        // (v137) Tab-specific saving-only grace. Screenshot:
-        // image save succeeded, toast shown, family_card_info
-        // visible, programme fields merged, location flags
-        // clear — only `saving` remained and the silent gate
-        // hung. Remaining load() hydration after programme
-        // merge does not reset allowance values again, so after
-        // a bounded grace with stable core it is safe to fill
-        // family_card_info. Never for image/address (pending
-        // photo/address hydration can wipe those tabs), and
-        // never while any location/photo/loading flag is busy.
+        // (v138) Saving-only grace, every destination tab. The
+        // website `saving` flag stays true after postTabSave
+        // advanced the tab and load()/show merged server state
+        // (family v137, then bank screenshot: branch filled,
+        // busy:saving, identity/keys/signature ok). Only
+        // saving/isSaving may be busy — location cascade,
+        // photo-processing and loading flags are never
+        // bypassed. Destination must be proven reached (tab
+        // advanced, resume navigation target, or same-tab save
+        // resolved), identity/keys ok, core + tab proof values
+        // stable. With tab-specific hydration proof, a bounded
+        // grace suffices; without proof, a longer stable
+        // signature proceeds to fill the current tab only
+        // (tab-scoped fill; post-fill missing-field/photo-proof
+        // verification and resume protect against a late
+        // hydration wipe). Image/address proof is stricter
+        // (all photo previews/paths, both address sides).
         const savingOnly = state.busyFlags.length > 0
           && state.busyFlags.every((k) => k === 'saving' || k === 'isSaving');
-        if (savingOnly && info.key === 'family_card_info'
-            && state.tabAdvanced && identityOk && keysOk
-            && coreStable >= 2 && advancedAt
-            && Date.now() - advancedAt > graceMs
-            && fcHalnagadProgrammeHydrated(vm, beforeAllowanceRefs)) {
-          return finish(true, null, { savingOnlyGrace: true });
+        const destinationProven = state.tabAdvanced
+          || (o.navigationOnly && targetOk)
+          || (o.allowSameTab && state.resolved);
+        if (destinationProven && !destinationAt) {
+          destinationAt = advancedAt || Date.now();
+        }
+        if (savingOnly && destinationProven && identityOk && keysOk
+            && coreStable >= 2 && proofStable >= 2 && destinationAt) {
+          const atDestinationMs = Date.now() - destinationAt;
+          const stableMs = Date.now()
+            - Math.max(coreStableSince, proofStableSince);
+          if (proof.ok && atDestinationMs > graceMs) {
+            return finish(true, null, { savingOnlyGrace: true,
+              graceTab: info.key, hydrationProof: proof.label });
+          }
+          if (!proof.ok && atDestinationMs > longStableMs
+              && stableMs > longStableMs) {
+            return finish(true, null, { savingOnlyGrace: true,
+              graceTab: info.key, hydrationProof: 'long-stable' });
+          }
         }
         if (state.busyFlags.length) {
           sawBusy = true; stable = 0; quietSince = 0; lastSig = '';
@@ -11163,6 +11508,7 @@
       + '; identity:' + (state.identity || 'unknown')
       + '; keys:' + (state.keysLabel || 'unknown')
       + '; signature:' + (state.signatureLabel || 'unknown')
+      + '; proof:' + (state.proofLabel || 'unknown')
       + (state.pending ? '; website save promise still pending' : '')
       + ') — press Auto-Fill to resume', { timedOut: true });
   }
@@ -11964,6 +12310,20 @@
         missing: [], captchaNeeded: false, changed: [] };
     }
     if (verified && !currentId) {
+      // Identity may live in the member row/beneficiary while
+      // verification data is blank (verified draft reopen).
+      try {
+        const live = fcLiveIdentityState(getVueNodes().allVms, panelId);
+        if (live.matched) {
+          return { ok: true, formFound: true, alreadyVerified: true,
+            missing: [], captchaNeeded: false, changed: [],
+            identityMatch: true };
+        }
+        if (live.status === 'mismatch') {
+          return { ok: false, formFound: true, verifiedMismatch: true,
+            missing: [], captchaNeeded: false, changed: [] };
+        }
+      } catch (_) {}
       return { ok: false, formFound: true, verifiedBlank: true,
         missing: ['verification identity'], captchaNeeded: false, changed: [] };
     }
@@ -12067,8 +12427,14 @@
     const dialogVm = (typeof halnagadDialogVm === 'function') ? halnagadDialogVm() : null;
     const dvm = dialogVm || vm;
     const data = (vm && vm.data) || {};
-    const formId = String(data.verification_number || data.nid || data.brn_id || '')
+    let formId = String(data.verification_number || data.nid || data.brn_id || '')
       .replace(/\D+/g, '');
+    if (!formId && expectedId) {
+      try {
+        const live = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+        if (live.matched) formId = String(expectedId).replace(/\D+/g, '');
+      } catch (_) {}
+    }
     let verified = !!(vm && (vm.nidVerified === true || Number(vm.status_code) === 200
       || data.nidVerified === true || Number(data.status_code) === 200));
     if (!verified && vm) {
@@ -12150,6 +12516,56 @@
     } catch (_) {}
     return rec;
   }
+
+  function fcPhotoCommonFailure(summary, images) {
+    const failed = Array.isArray(summary && summary.failed)
+      ? summary.failed : [];
+    if (!failed.length) return false;
+    const msgs = failed.map((f) => String((f && f.message) || '')
+      .replace(/\s*\(tried \d+ times?\)\s*$/i, '').trim().toLowerCase())
+      .filter(Boolean);
+    if (msgs.some((m) => /draft|media|token|not available|superseded|timed out|identity|no form file|upload did not land/.test(m))) return true;
+    const total = Array.isArray(images) ? images.length : failed.length;
+    return failed.length >= Math.max(1, total)
+      && new Set(msgs).size <= 1;
+  }
+  async function fcWaitContinuationPhotoReadiness(payload, expectedId) {
+    const images = payload && Array.isArray(payload.images)
+      ? payload.images : [];
+    if (!images.length) return true;
+    let waitMs = 12000;
+    try {
+      const seam = Number(window.__FC_CONTINUATION_PHOTO_READY_MS__);
+      if (Number.isFinite(seam) && seam >= 100 && seam < waitMs) waitMs = seam;
+    } catch (_) {}
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      try {
+        if (isHalnagadUpdatePath() || halnagadVmNow()) return false;
+        const nodes = getVueNodes();
+        const live = expectedId
+          ? fcLiveIdentityState(nodes.allVms, expectedId) : { matched: true };
+        if (live.matched) {
+          const mv = findUploadMediaVm(nodes.vmHead, nodes.allVms);
+          if (mv && typeof mv.uploadMediaField === 'function'
+              && !(mv.$el && mv.$el.isConnected === false)) {
+            const kind = mediaVmKind(mv);
+            if (kind === 'online') {
+              if (!('mediaToken' in mv) || mv.mediaToken) return true;
+            } else if (kind === 'draft') {
+              const pool = [mv, nodes.vmHead, ...(nodes.allVms || [])];
+              if (pool.some((v) => v && mediaConfirmedDraftId(v))
+                  || mediaRouteDraftId(mv)
+                  || pool.some((v) => v
+                    && typeof v.saveDraftModule === 'function')) return true;
+            } else return true;
+          }
+        }
+      } catch (_) {}
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return false; // bounded: proceed, pending retry is the backstop
+  }
   async function fcRunPreVerifyContinuation(rec) {
     if (!rec || rec.claimed || autofillInFlight || halnagadSeqActive) return false;
     rec.claimed = true;
@@ -12166,8 +12582,47 @@
       }
     } catch (_) {}
     const payload = rec.payload;
+    // (v139) Continuation owns the photo run: cancel a
+    // same-identity pendingVerification record so its timer
+    // cannot race the full fill. An already-claimed pending
+    // upload is joined/coalesced, never duplicated.
+    try {
+      const pp = photoWatchState.pendingVerification;
+      if (pp && fcIdsMatch(pp.headId || pp.headNid, rec.id)) {
+        fcClearPendingPhotosForFamily();
+      } else {
+        const handed = window.__FC_PENDING_PHOTOS__;
+        if (handed && fcIdsMatch(handed.headId || handed.headNid, rec.id)) {
+          window.__FC_PENDING_PHOTOS__ = null;
+        }
+      }
+      const claim = photoWatchState.pendingClaim;
+      if (claim && claim.promise && fcIdsMatch(claim.headId, rec.id)) {
+        await Promise.race([
+          Promise.resolve(claim.promise).catch(() => null),
+          new Promise((r) => setTimeout(r, 20000)),
+        ]);
+      }
+    } catch (_) {}
     try { delete payload._fcPreVerify; delete payload._fcHalnagadAutoStart; } catch (_) {}
-    await runAutofill(payload);
+    // Verify already succeeded for this identity: photo draft
+    // creation is allowed in the automatic full fill even if
+    // the verified flag lives only on the verification VM and
+    // not on the media/head VMs the photo path scans.
+    payload._fcAllowDraftCreate = true;
+    await fcWaitContinuationPhotoReadiness(payload, rec.id);
+    const detail = await runAutofill(payload);
+    try {
+      const photos = detail && detail.photos;
+      if (photos && fcPhotoCommonFailure(photos, payload.images)
+          && !isHalnagadUpdatePath() && !halnagadVmNow()) {
+        const nodes = getVueNodes();
+        if (fcLiveIdentityState(nodes.allVms, rec.id).matched) {
+          armPendingVerificationPhotos(payload, nodes.vmHead,
+            nodes.allVms, { retry: true, at: Date.now(), retryCount: 0 });
+        }
+      }
+    } catch (_) {}
     return true;
   }
   function fcTickPreVerifyContinuation() {
@@ -12734,9 +13189,13 @@
         } catch (_) {}
         await runAutofill(payload);
       };
-      const preMeta = payload._fcPreVerify;
-      const panelAutoFill = !!(preMeta || payload._fcHalnagadAutoStart);
-      if (!panelAutoFill) { await fullNormal(); return; }
+      // (v138) Partial invariant, every unverified normal entry
+      // path: benefit none/known/checker-off/imported JSON/
+      // manual data/draft-reopen-unverified all write ONLY
+      // verification identity pre-Verify. A payload without
+      // panel meta gets the same gate (verification subset is
+      // derived from the head record); there is no full-fill
+      // bypass for a missing _fcPreVerify flag.
       // Unified pre-Verify partial (normal + checker-off + benefit
       // none): unverified form gets ONLY verification identity;
       // full payload stays identity-bound for continuation after
@@ -12745,7 +13204,31 @@
       const expectedId = fcPayloadHeadId(payload)
         || String(verification.verification_number || '').replace(/\D+/g, '');
       const fill = await fcFillVerificationOnly(verification, expectedId);
-      if (!fill.formFound) { await fullNormal(); return; }
+      if (!fill.formFound) {
+        // Verification VM not mounted: full-fill only with
+        // verified evidence for this identity elsewhere.
+        // Otherwise arm continuation and stop partial — never
+        // push personal/member/PMT/bank/address/cash/photos/
+        // draft/consent into an unverified form.
+        const stMissing = fcVerificationState(expectedId);
+        if (stMissing.verified && stMissing.identityMatch) {
+          await fullNormal(); return;
+        }
+        fcArmAutoStart(payload);
+        fcWatcherEpoch++;
+        clearActiveWatchTimers();
+        fcClearHalnagadCarry();
+        try { consentContext = null; } catch (_) {}
+        try { fcClearPendingPhotosForFamily(); } catch (_) {}
+        if (expectedId) fcArmPreVerifyContinuation(payload, fill);
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+          detail: { version: FC_INJECT_VERSION, success: false,
+            verificationOnly: true, preVerify: true,
+            verificationMissing: ['verification form'],
+            message: 'Verification form not found — nothing else was filled. Open the verification tab, press Verify, and full Auto-Fill will continue automatically.' }
+        }));
+        return;
+      }
       if (fill.verifiedMismatch) {
         fcCancelPreVerify('already verified for a different person',
           { dispatch: false, clearAutoStart: true });
@@ -12779,7 +13262,12 @@
         }));
         return;
       }
-      if (fill.alreadyVerified || draftContext || unlocked) {
+      // (v138) Draft context / unlocked tab alone is NOT
+      // verification: a reopened unverified draft and a
+      // manually opened later tab still partial-fill only.
+      // Full fill requires already-verified evidence.
+      if (fill.alreadyVerified
+          || (stNow.verified && stNow.identityMatch)) {
         if (stNow.dialogOpen && stNow.dialogId
             && fcIdsMatch(expectedId, stNow.dialogId)) {
           // Migration offer already open: pause normal full fill;
@@ -13691,7 +14179,7 @@
     if (previewKey) setKey(previewKey, dataUrl);
     if (isDraft && field === 'image' && 'draftApplicantImageMissing' in mediaVm) setKey('draftApplicantImageMissing', false);
     if (isDraft && field === 'house_image' && 'draftHouseImageMissing' in mediaVm) setKey('draftHouseImageMissing', false);
-    try { if (mediaVm.data && mediaVm.data[field] !== null) { mediaVm.data[field] = null; linkChanged = true; } } catch (_) {}
+    try { if (mediaVm.data && mediaVm.data[field] !== key) { mediaVm.data[field] = key; linkChanged = true; } } catch (_) {}
     if (linkChanged) {
       try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
     }
@@ -13748,7 +14236,8 @@
     const spec = MEDIA_SLOT_KEYS[field];
     if (!mediaVm || !spec) return storedMediaPath(mediaVm, field);
     // (v116) Response shapes: path / data.path (+ url twins).
-    const respPath = (res && (res.path
+    const respPath = (typeof res === 'string' && res.trim()) ? res.trim()
+      : (res && (res.path
       || (res.data && (res.data.path
         || (res.data.data && res.data.data.path))))) || null;
     const respUrl = (res && (res.url
@@ -13770,9 +14259,13 @@
         ? mediaVm.draftApplicant : {};
       const dataPath = [d[field], da[field],
         field === 'house_image' ? (da.houseImage || da.house) : null]
-        .find((v) => isStoredDraftMediaPath(v)) || null;
+        .find((v) => typeof v === 'string' && v.trim()
+          && !isPlaceholderPhotoValue(v)) || null;
       if (siteDraft) landed = siteDraft;
-      else if (respPath && isStoredDraftMediaPath(respPath)) {
+      else if (respPath && !isPlaceholderPhotoValue(respPath)) {
+        // (v139) Successful draft endpoint path is landing proof
+        // regardless of storage prefix; do not reject a real
+        // server path merely because it is not draft-media/.
         if (draftKey) mediaSetKey(mediaVm, draftKey, respPath);
         landed = draftKey && mediaVm[draftKey] === respPath ? respPath : null;
       } else if (dataPath) {
@@ -13799,8 +14292,19 @@
         if (mediaVm.data && k in mediaVm.data && mediaVm.data[k] !== preview) { try { mediaVm.data[k] = preview; } catch (_) {} }
       });
     }
-    try { if (mediaVm.data && mediaVm.data[field] !== null
-      && !(isDraft && isStoredDraftMediaPath(mediaVm.data[field]))) mediaVm.data[field] = null; } catch (_) {}
+    // Live success: setStoredMediaPath(draftStored*),
+    // data[field]=path, markDraftModuleDirty('media').
+    try {
+      if (typeof mediaVm.setStoredMediaPath === 'function') {
+        mediaVm.setStoredMediaPath(field, landed);
+      }
+    } catch (_) {}
+    try { if (mediaVm.data && typeof mediaVm.data === 'object') {
+      mediaVm.data[field] = landed;
+    } } catch (_) {}
+    try { if (typeof mediaVm.markDraftModuleDirty === 'function') {
+      mediaVm.markDraftModuleDirty('media');
+    } } catch (_) {}
     if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, { status: 'success', progress: 100, error: null, file: null }); else if (mediaVm.mediaUploadState) mediaVm.mediaUploadState[field] = { status: 'success', progress: 100, error: null, file: null };
     if (isDraft && spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
     return landed;
@@ -14252,6 +14756,11 @@
       id: ++st.queueSeq, key, headId, mediaVm: mediaVm0, priority,
       epoch: (typeof fcWatcherEpoch !== 'undefined') ? fcWatcherEpoch : undefined,
       generation: st.queueGeneration, startedAt: 0, abandoned: false,
+      route: String((typeof location !== 'undefined'
+        && location.pathname) || ''),
+      normal: !priority && !fcOnHalnagadForm(allVms)
+        && !isHalnagadUpdatePath(),
+      requeued: !!(o && o._fcQueueRequeued),
       label: priority ? 'halnagad-image' : 'photo'
     };
     const abandonedSummary = () => ({
@@ -14261,10 +14770,58 @@
       slots: images.map((im) => ({ slot: im && im.slot, status: 'failed',
         message: 'Superseded by halnagad image staging' })), expected: {}
     });
+    const requeueNormalOnce = async () => {
+      // (v139) Abandoned normal run, same identity + same route
+      // (epoch remount): requeue once on fresh VMs instead of
+      // synthesizing all-failed. Halnagad route/identity change
+      // never requeues.
+      if (!meta.normal || meta.priority || meta.requeued) return null;
+      const until = Date.now() + 5000;
+      while (((st.queueActive && st.queueActive.priority)
+          || [...st.queueWaiting.values()].some((m) => m && m.priority)
+          || [...st.coalescedMeta.values()].some((m) => m && m.priority
+            && !m.abandoned && m.startedAt))
+          && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      try {
+        const routeNow = String((typeof location !== 'undefined'
+          && location.pathname) || '');
+        if (meta.route && routeNow && meta.route !== routeNow) return null;
+        if (isHalnagadUpdatePath()) return null;
+        const fresh = getVueNodes();
+        if (fcOnHalnagadForm(fresh.allVms)) return null;
+        if (headId && !fcLiveIdentityState(fresh.allVms, headId).matched) {
+          return null;
+        }
+        const meta2 = { ...meta, id: ++st.queueSeq,
+          epoch: (typeof fcWatcherEpoch !== 'undefined')
+            ? fcWatcherEpoch : undefined,
+          generation: st.queueGeneration, startedAt: Date.now(),
+          abandoned: false, requeued: true,
+          mediaVm: findUploadMediaVm(fresh.vmHead, fresh.allVms) };
+        if (!st.queueActive || st.queueActive.abandoned) {
+          st.queueActive = meta2;
+        }
+        st.inFlightCount = (Number(st.inFlightCount) || 0) + 1;
+        photoUploadInFlight = true;
+        try {
+          return await uploadPulledPhotosOnce(payload, fresh.vmHead,
+            fresh.allVms, { ...o, _fcQueueRequeued: true,
+              queueOwner: meta2, isStale: () => meta2.abandoned });
+        } finally {
+          st.inFlightCount = Math.max(0,
+            (Number(st.inFlightCount) || 1) - 1);
+          photoUploadInFlight = st.inFlightCount > 0;
+          if (st.queueActive === meta2) st.queueActive = null;
+        }
+      } catch (_) { return null; }
+    };
     const run = async () => {
       st.queueWaiting.delete(meta.id);
       if (meta.abandoned || meta.generation !== st.queueGeneration && !meta.priority) {
-        return abandonedSummary();
+        const requeued = await requeueNormalOnce();
+        return requeued || abandonedSummary();
       }
       if (!fcInjectorAlive()) {
         return { attempted: 0, uploaded: 0, skipped: 0,
@@ -14276,10 +14833,16 @@
       st.inFlightCount = (Number(st.inFlightCount) || 0) + 1;
       photoUploadInFlight = true;
       try {
-        return await uploadPulledPhotosOnce(payload, vmHead, allVms, {
-          ...o, queueOwner: meta,
-          isStale: () => meta.abandoned
-        });
+        const summary = await uploadPulledPhotosOnce(payload, vmHead,
+          allVms, { ...o, queueOwner: meta,
+            isStale: () => meta.abandoned });
+        if (meta.abandoned && summary && Array.isArray(summary.failed)
+            && summary.failed.some((f) => /superseded/i
+              .test(String((f && f.message) || '')))) {
+          const requeued = await requeueNormalOnce();
+          if (requeued) return requeued;
+        }
+        return summary;
       } finally {
         st.inFlightCount = Math.max(0, (Number(st.inFlightCount) || 1) - 1);
         photoUploadInFlight = st.inFlightCount > 0;
@@ -14356,7 +14919,15 @@
   // (possibly rescanned) media VM and an honest error when saving
   // cannot produce a draft id.
   function applicantVerifiedForPhotos(vms) {
-    return (vms || []).some((v) => v && (Number(v.status_code) === 200 || v.nidVerified === true));
+    return (vms || []).some((v) => {
+      if (!v) return false;
+      if (Number(v.status_code) === 200 || v.nidVerified === true) return true;
+      const d = v.data || {};
+      // Live preview callers: draft + verification_number also
+      // counts as applicant-verified for photo upload.
+      return !!mediaDraftIdValue(v)
+        && !!(d.verification_number || v.verification_number);
+    });
   }
   function armPendingVerificationPhotos(payload, vmHead, allVms, opts) {
     const st = photoWatchState;
@@ -14365,10 +14936,12 @@
       .map((im) => (im && im.slot) + ':' + photoFingerprint(im)).join('|');
     const existing = st.pendingVerification;
     const handed = (typeof window !== 'undefined' && window.__FC_PENDING_PHOTOS__) || null;
-    const sameExisting = existing && fcIdsMatch(existing.headId || existing.headNid, headId)
+    const sameExisting = !(opts && opts.retry) && existing
+      && fcIdsMatch(existing.headId || existing.headNid, headId)
       && existing.photoKey === photoKey;
     const at = sameExisting ? existing.at
-      : ((opts && opts.at) || (handed && fcIdsMatch(handed.headId || handed.headNid, headId)
+      : ((opts && opts.at) || (!(opts && opts.retry) && handed
+        && fcIdsMatch(handed.headId || handed.headNid, headId)
         ? handed.at : Date.now()));
     if (Date.now() - at >= 1800000) { // expired: never rearm
       if (existing) fcClearPendingPhotosForFamily();
@@ -14379,6 +14952,7 @@
     if (existing && !sameExisting) fcClearPendingPhotosForFamily();
     st.pendingVerification = { payload, vmHead, allVms, epoch: fcWatcherEpoch,
       at, expiresAt, headId, headNid: headId, photoKey,
+      retryCount: Number(opts && opts.retryCount) || 0,
       binding: fcFormBinding(payload, fcOnHalnagadForm(allVms) ? 'halnagad' : 'normal', allVms) };
     try { window.__FC_PENDING_PHOTOS__ = { payload, at, headId, headNid: headId }; } catch (_) {}
     if (st.pendingVerificationTimer && typeof activeWatchTimers !== 'undefined' && !activeWatchTimers.has(st.pendingVerificationTimer)) st.pendingVerificationTimer = null;
@@ -14446,6 +15020,22 @@
       }
       if (!fcOnHalnagadForm(vms)) {
         try { fcConsentReevaluateAfterHeal('pending-photo-upload', summary); } catch (_) {}
+        // (v139) Claim-once must not be a dead end: a common
+        // media/draft/token failure rearms identity-bound,
+        // bounded to two pending retries.
+        try {
+          if (summary && Array.isArray(summary.failed)
+              && summary.failed.length
+              && Number(rec.retryCount || 0) < 2
+              && fcPhotoCommonFailure(summary, rec.payload.images)
+              && fcLiveIdentityState(getVueNodes().allVms,
+                rec.headId || rec.headNid).matched) {
+            const freshR = getVueNodes();
+            armPendingVerificationPhotos(rec.payload, freshR.vmHead,
+              freshR.allVms, { retry: true, at: Date.now(),
+                retryCount: Number(rec.retryCount || 0) + 1 });
+          }
+        } catch (_) {}
       }
     }, 1000);
     st.pendingVerificationTimer = timer;
@@ -14458,10 +15048,61 @@
         && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])) {
       return { mediaVm, error: 'Photos pending NID verification' };
     }
-    if (mediaDraftIdValue(mediaVm)) return { mediaVm, error: '' };
+    // (v139) Route-only draft id confirm/refresh: a confirmed VM
+    // id always wins over a stale route id. Route-only is polled
+    // briefly for VM confirmation, then confirmed into
+    // editingDraftId only when live identity matches (or is
+    // blank); identity mismatch falls through to draft creation.
+    {
+      const vms0 = [mediaVm, vmHead, ...(allVms || [])].filter(Boolean);
+      let confirmed = '';
+      for (const v of vms0) { confirmed = mediaConfirmedDraftId(v); if (confirmed) break; }
+      const routeId = mediaRouteDraftId(mediaVm);
+      if (confirmed) {
+        try { mediaVm.editingDraftId = confirmed; } catch (_) {}
+        return { mediaVm, error: '' };
+      }
+      if (routeId) {
+        const deadline0 = Date.now() + 3000;
+        while (Date.now() < deadline0) {
+          await new Promise((r) => setTimeout(r, 250));
+          try {
+            const fresh0 = getVueNodes();
+            const cand0 = findUploadMediaVm(fresh0.vmHead, fresh0.allVms);
+            const pool0 = [cand0, mediaVm, fresh0.vmHead,
+              ...(fresh0.allVms || [])].filter(Boolean);
+            for (const v of pool0) {
+              confirmed = mediaConfirmedDraftId(v);
+              if (confirmed) break;
+            }
+            if (confirmed) {
+              const mv0 = (cand0 && mediaVmKind(cand0) === 'draft')
+                ? cand0 : mediaVm;
+              try { mv0.editingDraftId = confirmed; } catch (_) {}
+              return { mediaVm: mv0, error: '' };
+            }
+          } catch (_) {}
+          if (opts && opts.stopToken && opts.stopToken.stopped) break;
+        }
+        let identityOk = true;
+        try {
+          if (opts && opts.headId) {
+            const live0 = fcLiveIdentityState(
+              getVueNodes().allVms, opts.headId);
+            identityOk = live0.matched || live0.status === 'blank';
+          }
+        } catch (_) {}
+        if (identityOk) {
+          try { mediaVm.editingDraftId = routeId; } catch (_) {}
+          return { mediaVm, error: '' };
+        }
+      } else if (mediaDraftIdValue(mediaVm)) {
+        return { mediaVm, error: '' };
+      }
+    }
     const draftBounded = (promise, label) => {
-      const ms = Math.max(1, Math.min(15000,
-        (opts && opts.deadline) ? opts.deadline - Date.now() : 15000));
+      const ms = Math.max(1, Math.min(65000,
+        (opts && opts.deadline) ? opts.deadline - Date.now() : 65000));
       let timer=null, poll=null, done=false;
       return new Promise((resolve,reject)=>{
         const finish=(fn,v)=>{ if(done)return; done=true;
@@ -14486,24 +15127,140 @@
       if(r&&r.id){try{mediaVm.editingDraftId=r.id;}catch(_){} return{mediaVm,error:''};}
       return{mediaVm,error:(r&&r.error)||'Draft could not be created for photo upload'};
     }
+    // Live contract: Verify creates no draft and upload needs
+    // no draft_id. Verified applicant uploads directly; draft
+    // linking save happens after upload. Never block all
+    // photos on draft creation.
+    if (applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])
+        || (opts && opts.allowNoDraft)) {
+      return { mediaVm, error: '' };
+    }
     const owner=[mediaVm,vmHead,...(allVms||[])].find(v=>v&&typeof v.saveDraftModule==='function');
     if(!owner)return{mediaVm,error:'Draft could not be created for photo upload (save method not found)'};
-    photoWatchState.draftCreatePromise=(async()=>{
+    // (v138) Same-click draft retry: verification-module save
+    // first (minimal, avoids the full-save 500); if it yields
+    // no draft id, fall back to saveDraftModule('all') in the
+    // same click instead of failing all three photo slots.
+    // Rescan the media VM after creation (remount) and
+    // propagate the draft id to every VM that carries the key.
+    const rescanAndPropagate=(id)=>{
+      let mv=mediaVm;
       try{
-        let res=await draftBounded(owner.saveDraftModule('verification',{silent:true,showSuccessToast:false}),'Draft creation');
-        let id=res&&res.data&&(res.data.draft_id??res.data.id);
-        if(!id&&res&&res.success!==false){for(let i=0;i<6&&!mediaDraftIdValue(owner)&&!mediaDraftIdValue(mediaVm);i++)await new Promise(r=>setTimeout(r,300));}
-        id=id||mediaDraftIdValue(owner)||mediaDraftIdValue(mediaVm);
-        if(id){for(const v of [owner,mediaVm])try{v.editingDraftId=id;}catch(_){} return{id:String(id)};}
-        const msg=(res&&((res.error&&res.error.response&&res.error.response.data&&res.error.response.data.message)||res.message||(res.data&&res.data.message)))||'no draft id after save';
-        return{error:'Draft could not be created for photo upload: '+msg};
-      }catch(e){const msg=(e&&e.response&&e.response.data&&e.response.data.message)||(e&&e.message)||'Draft save failed';return{error:'Draft could not be created for photo upload: '+msg};}
+        const fresh=getVueNodes();
+        const cand=findUploadMediaVm(fresh.vmHead,fresh.allVms);
+        if(cand&&mediaVmKind(cand)==='draft')mv=cand;
+        for(const v of [owner,mediaVm,mv,vmHead,...(fresh.allVms||[]),...(allVms||[])]){
+          if(v&&id&&('editingDraftId' in v||v===mv||v===owner)){
+            try{v.editingDraftId=id;}catch(_){}
+          }
+        }
+      }catch(_){
+        for(const v of [owner,mediaVm])try{if(id)v.editingDraftId=id;}catch(_){}
+      }
+      return mv;
+    };
+    const trySaveModule=async(moduleName)=>{
+      let res=null,errMsg='',settled=false;
+      const savePromise=Promise.resolve(owner.saveDraftModule(moduleName,
+        {silent:true,showSuccessToast:false})).then((r)=>{
+          settled=true; return r;
+        },(e)=>{ settled=true; throw e; });
+      // (v139) Slow draft creation: poll for a confirmed draft
+      // id while save is pending (site can take >15s); fallback
+      // only after a definite failure/no-id result, never merely
+      // because 15s elapsed.
+      const pollId=async()=>{
+        const until=Date.now()+60000;
+        while(Date.now()<until){
+          const found=mediaConfirmedDraftId(owner)
+            ||mediaConfirmedDraftId(mediaVm);
+          if(found)return found;
+          if(settled)return '';
+          if(opts&&opts.stopToken&&opts.stopToken.stopped)return '';
+          if(opts&&opts.deadline&&Date.now()>=opts.deadline)return '';
+          await new Promise(r=>setTimeout(r,400));
+        }
+        return '';
+      };
+      try{
+        const raced=await Promise.race([
+          draftBounded(savePromise,'Draft creation')
+            .then((r)=>({res:r})),
+          pollId().then((id)=>({polledId:id}))
+        ]);
+        if(raced.polledId)return{id:String(raced.polledId),error:''};
+        res=raced.res;
+      }catch(e){
+        const found=mediaConfirmedDraftId(owner)
+          ||mediaConfirmedDraftId(mediaVm);
+        if(found)return{id:String(found),error:''};
+        errMsg=(e&&e.response&&e.response.data&&e.response.data.message)
+          ||(e&&e.message)||'Draft save failed';
+      }
+      let id=res&&(res.draftId??res.draft_id
+        ??(res.data&&(res.data.draftId??res.data.draft_id??res.data.id))
+        ??(res.application&&(res.application.draft_id??res.application.id)));
+      if(!id&&!errMsg&&(!res||res.success!==false)){
+        for(let i=0;i<20&&!mediaConfirmedDraftId(owner)
+            &&!mediaConfirmedDraftId(mediaVm);i++){
+          await new Promise(r=>setTimeout(r,400));
+        }
+      }
+      id=id||mediaConfirmedDraftId(owner)||mediaConfirmedDraftId(mediaVm);
+      if(!errMsg&&res&&res.success===false){
+        errMsg=String((res.error&&res.error.response&&res.error.response.data
+          &&res.error.response.data.message)||res.message
+          ||(res.data&&res.data.message)||'Draft save failed');
+      }
+      return{id:id?String(id):'',error:errMsg};
+    };
+    photoWatchState.draftCreatePromise=(async()=>{
+      // Live saveDraftModule default is personal and requires
+      // verification_number; do not assume verification/photos
+      // module names exist live.
+      try {
+        const vn = (opts && opts.headId) || '';
+        for (const v of [owner, mediaVm, vmHead]) {
+          if (!v) continue;
+          if (vn && v.data && !v.data.verification_number) {
+            v.data.verification_number = vn;
+          }
+          if (vn && !v.verification_number) v.verification_number = vn;
+        }
+      } catch (_) {}
+      let attempt=await trySaveModule('personal');
+      if(!attempt.id){
+        try{
+          if(typeof owner.markDraftModuleDirty==='function'){
+            for(const m of ['personal','media','address','program',
+              'bank','nominee','pmt','family','cash_usage',
+              'external','consent']){
+              try{owner.markDraftModuleDirty(m);}catch(_){}
+            }
+          }
+        }catch(_){}
+        const fallback=await trySaveModule('media');
+        if(fallback.id)attempt=fallback;
+        else {
+          const allFallback=await trySaveModule('all');
+          if(allFallback.id)attempt=allFallback;
+          else if(allFallback.error)attempt={id:'',error:allFallback.error};
+          else if(fallback.error)attempt={id:'',error:fallback.error};
+        }
+      }
+      if(attempt.id){
+        const mv=rescanAndPropagate(attempt.id);
+        return{id:attempt.id,mediaVm:mv};
+      }
+      return{error:'Draft could not be created for photo upload: '
+        +(attempt.error||'no draft id after save')};
     })();
     let r;
     try { r=await draftBounded(photoWatchState.draftCreatePromise,'Draft creation wait'); }
     catch(e){ r={error:'Draft could not be created for photo upload: '+((e&&e.message)||e)}; }
     photoWatchState.draftCreatePromise=null;
-    return r&&r.id?{mediaVm,error:''}:{mediaVm,error:(r&&r.error)||'Draft could not be created for photo upload'};
+    return r&&r.id?{mediaVm:r.mediaVm||mediaVm,error:''}
+      :{mediaVm,error:(r&&r.error)||'Draft could not be created for photo upload'};
   }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms, opts) {
     const photoOpts = opts || {};
@@ -14742,13 +15499,20 @@
         const landedPreview = pk3 ? (mediaVm[pk3] || (mediaVm.data && mediaVm.data[pk3]) || null) : null;
         const draftKey3 = spec3 && spec3.stored.find((k) => k.startsWith('draftStored'));
         const draftLanded = mediaVmKind(mediaVm) !== 'draft'
-          || !!(draftKey3 && mediaVm[draftKey3] && mediaVm[draftKey3] !== oldPath);
+          || !!(draftKey3 && mediaVm[draftKey3] && mediaVm[draftKey3] !== oldPath)
+          || !!(landedPath && landedPath !== oldPath);
         const changedPath = landedPath && landedPath !== oldPath;
         const changedPreview = isHttpsPhotoValue(landedPreview)
           && landedPreview !== oldPreview0;
         if (draftLanded && (changedPath || changedPreview)
           && !isExplicitPlaceholderPhotoValue(landedPreview)
-          && !photoSlotMissingFlag(mediaVm, field)) {
+          && (!photoSlotMissingFlag(mediaVm, field) || changedPath)) {
+          if (changedPath) {
+            const specM = MEDIA_SLOT_KEYS[field];
+            if (specM && specM.missing && specM.missing in mediaVm) {
+              mediaSetKey(mediaVm, specM.missing, false);
+            }
+          }
           return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
         }
         return null;
@@ -14799,7 +15563,7 @@
         }
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
-            { ...photoOpOpts(), forceJpeg: isHalnagadMediaVm(mediaVm) });
+            { ...photoOpOpts(), forceJpeg: true });
           // (v64) Halnagad update: set file + dataUrl + preview
           // directly — ensureMediaReadyForSave/resolveImagePayloadValue
           // read exactly these keys on save.
@@ -14834,16 +15598,26 @@
               rescanMediaVm();
             }
           }
-          if (mediaVmKind(mediaVm) === 'draft' && !mediaDraftIdValue(mediaVm)) {
-            const ensured = await ensureDraftForPhotos(mediaVm, vmHead, allVms, photoOpOpts());
+          if (mediaVmKind(mediaVm) === 'draft') {
+            const ensured = await ensureDraftForPhotos(mediaVm, vmHead, allVms, { ...photoOpOpts(), headId: photoHeadId });
             mediaVm = ensured.mediaVm;
             if (ensured.error) {
               if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
               return { status: 'failed', message: ensured.error };
             }
           }
+          // (v139) Site axios upload timeout is 120s; align the
+          // bounded race to it instead of failing at 30s while
+          // the website upload is still legitimately running.
           let uploadTimeoutMs = Number(photoWatchState.uploadTimeoutMs) > 0
-            ? Number(photoWatchState.uploadTimeoutMs) : 30000;
+            ? Math.min(120000, Number(photoWatchState.uploadTimeoutMs))
+            : 120000;
+          try {
+            const seam = Number(window.__FC_PHOTO_UPLOAD_TIMEOUT_MS__);
+            if (Number.isFinite(seam) && seam >= 100 && seam < uploadTimeoutMs) {
+              uploadTimeoutMs = seam;
+            }
+          } catch (_) {}
           if (photoOpts.deadline) uploadTimeoutMs = Math.min(uploadTimeoutMs,
             Math.max(1, photoOpts.deadline - Date.now()));
           // (v119) Family Card uploadMediaField(field) reads the
@@ -14851,6 +15625,16 @@
           // set both, call with ONE argument. Generic online keeps
           // (field, file, mediaToken).
           try {
+            // (v138) Restore the form[field] set dropped in
+            // v245: draft uploadMediaField(field) reads the
+            // File from form[field]; without it every panel
+            // photo failed + required-missing on the normal
+            // form after Verify. Set form, data and upload
+            // state so every bundle shape finds the File.
+            if (mediaVm.form && typeof mediaVm.form === 'object') {
+              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.form, field, file);
+              else mediaVm.form[field] = file;
+            }
             if (mediaVm.data && typeof mediaVm.data === 'object') {
               if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.data, field, file);
               else mediaVm.data[field] = file;
@@ -14862,15 +15646,40 @@
             }
           } catch (_) {}
           uploadCalled = true;
-          const uploadPromise = mediaVmKind(mediaVm) === 'draft'
-            ? mediaVm.uploadMediaField(field, file)
-            : mediaVm.uploadMediaField(field, file);
+          // (v139) Saved JS: uploadMediaField(field,file) for
+          // both draft and online; token/draft_id are read
+          // internally. Form-only live shape ignores extra file.
+          const uploadPromise = Promise.resolve(
+            mediaVm.uploadMediaField(field, file));
+          let uploadRaceTimedOut = false;
+          uploadPromise.then((lateRes) => {
+            if (!uploadRaceTimedOut) return;
+            try {
+              if ((typeof lateRes === 'string' && lateRes.trim())
+                  || (lateRes && lateRes.success)) {
+                applyUploadedMedia(mediaVm, field, lateRes);
+              }
+              const hitLate = landedOutcome();
+              if (hitLate || storedMediaPath(mediaVm, field)) {
+                rememberLanded(mediaVm, field, photoKeyOf(im, field),
+                  storedMediaPath(mediaVm, field),
+                  hitLate && hitLate.newPreview,
+                  { oldPath: oldPath ?? null,
+                    oldPreview: oldPreview0 ?? null });
+                if (!isHalnagadMediaVm(mediaVm)
+                    && typeof fcConsentReevaluateAfterHeal === 'function') {
+                  fcConsentReevaluateAfterHeal('late-photo-landing', null);
+                }
+              }
+            } catch (_) {}
+          }, () => {});
           if (photoStale()) return { status: 'failed', message: 'Photo run superseded by halnagad image staging' };
           if (photoStopped()) return { status: 'failed', message: 'Photo staging stopped by user', stopped: true };
           const res = await Promise.race([
             uploadPromise,
             new Promise((_, reject) => {
               const t = setTimeout(() => {
+                uploadRaceTimedOut = true;
                 const e = new Error('Photo upload timed out'); e.timedOut = true; reject(e);
               }, uploadTimeoutMs);
               const poll = setInterval(() => {
@@ -14886,7 +15695,7 @@
                 if (poll && typeof poll.unref === 'function') poll.unref(); } catch (_) {}
             })
           ]);
-          if (res && res.success) {
+          if ((typeof res === 'string' && res.trim()) || (res && res.success)) {
             const spec = MEDIA_SLOT_KEYS[field];
             // (v79) Verify/land stored path + preview + missing flag
             // (the submit gates read the draft-missing flags).
@@ -14922,7 +15731,12 @@
             const oldPreview = oldSlot && previewKey ? (oldSlot.keys[previewKey] || oldSlot.dataKeys[previewKey] || null) : null;
             return { status: 'uploaded', replaced: !!oldSlot, newPath, oldPath, newPreview, oldPreview };
           }
-          lastFailMessage = (res && res.message) || 'Upload failed';
+          lastFailMessage = (res === null
+            ? 'Photo upload returned no path' : null)
+            || (res && (res.message
+            || (res.data && res.data.message)
+            || (res.error && res.error.response && res.error.response.data
+              && res.error.response.data.message))) || 'Upload failed';
           const hitAfterFail = await waitLanded([300, 700]);
           if (hitAfterFail) return hitAfterFail;
           if (attempt < maxAttempts - 1) continue;
@@ -14935,7 +15749,9 @@
             // photo), then retry in-click with backoff. A timeout
             // may still land server-side: poll longer, no blind
             // re-upload. Definite validation rejections do not retry.
-            lastFailMessage = e && e.message ? e.message : 'Upload failed';
+            lastFailMessage = (e && e.response && e.response.data
+              && e.response.data.message)
+              || (e && e.message) || 'Upload failed';
             const isTimeout = /timed out|timeout/i.test(lastFailMessage);
             const hit = await waitLanded(isTimeout ? [500, 1000, 1500] : [300, 700]);
             if (hit) return hit;
@@ -15258,6 +16074,75 @@
     // (v78) Keep guarding the uploaded slots briefly after the run:
     // a draft load landing later than the recheck above must not
     // leave the old photo on the form until a second click.
+    // Live: upload first (no draft required after Verify), then
+    // save media/personal draft to link stored paths. Link-save
+    // failure never un-counts uploaded photos.
+    if (!isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
+        && mediaVmKind(mediaVm) === 'draft'
+        && (summary.uploaded > 0 || summary.linked > 0)
+        && !photoStopped() && !photoStale()) {
+      try {
+        const poolL = [mediaVm, vmHead, ...(allVms || [])].filter(Boolean);
+        const ownerL = poolL.find((v) =>
+          typeof v.saveDraftModule === 'function');
+        if (ownerL) {
+          for (const v of poolL) {
+            try {
+              if (photoHeadId && v.data && !v.data.verification_number) {
+                v.data.verification_number = photoHeadId;
+              }
+              if (typeof v.markDraftModuleDirty === 'function') {
+                v.markDraftModuleDirty('media');
+              }
+            } catch (_) {}
+          }
+          let linkRes = null, linkErr = '';
+          for (const moduleName of ['media', 'personal']) {
+            try {
+              linkRes = await Promise.race([
+                Promise.resolve(ownerL.saveDraftModule(moduleName,
+                  { silent: true, showSuccessToast: false })),
+                new Promise((_, reject) => {
+                  const t = setTimeout(() => reject(
+                    new Error('Draft link save timed out')), 65000);
+                  try { if (t.unref) t.unref(); } catch (_) {}
+                }),
+              ]);
+              const linkId = linkRes && (linkRes.draftId
+                ?? linkRes.draft_id
+                ?? (linkRes.data && (linkRes.data.draftId
+                  ?? linkRes.data.draft_id ?? linkRes.data.id))
+                ?? (linkRes.application
+                  && (linkRes.application.draft_id
+                    ?? linkRes.application.id)));
+              const foundId = linkId || mediaConfirmedDraftId(ownerL)
+                || mediaConfirmedDraftId(mediaVm) || mediaRouteDraftId(mediaVm);
+              if (foundId) {
+                summary.draftId = String(foundId);
+                for (const v of poolL) {
+                  try { v.editingDraftId = String(foundId); } catch (_) {}
+                  try { if (v.data) v.data.draft_id = String(foundId); } catch (_) {}
+                }
+                linkErr = '';
+                break;
+              }
+              if (linkRes && linkRes.success === false) {
+                linkErr = String(linkRes.message || 'Draft link save failed');
+                continue;
+              }
+              break; // saved, id may land via route/VM refresh
+            } catch (e) {
+              linkErr = String((e && e.response && e.response.data
+                && e.response.data.message) || (e && e.message)
+                || 'Draft link save failed');
+            }
+          }
+          if (linkErr) summary.draftLinkError = linkErr;
+        }
+      } catch (e) {
+        summary.draftLinkError = String((e && e.message) || e);
+      }
+    }
     if(mediaVmKind(mediaVm)==='draft'){summary.requiredMissing=['image','signature','house_image'].filter(f=>draftMediaMissing(mediaVm,f)&&!storedMediaPath(mediaVm,f)); if(summary.requiredMissing.length)summary.note='Required photo missing: '+summary.requiredMissing.join(', ');}
     try { uploadedSlots.forEach((r) => { r.identityKey = fcPhotoIdentityKey(payload, allVms, mediaVm); }); watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne, fcFormBinding(payload, fcOnHalnagadForm(allVms) ? 'halnagad' : 'normal', allVms)); } catch (_) {}
     return summary;
@@ -15270,7 +16155,8 @@
     // failed slots, so a live "3 failed" gave nobody the cause. Show
     // the first failure's message — the slots usually share one cause
     // (e.g. the gateway bytes could not be fetched).
-    const reason = failed.length && failed[0] && failed[0].message ? ` — ${failed[0].message}` : '';
+    const firstFailure = fcFirstPhotoFailure(photos);
+    const reason = firstFailure ? ` — ${firstFailure}` : '';
     const linked = photos.linked || 0;
     const replaced = photos.replaced || 0;
     // (v79) Per-slot truth: which slot uploaded/failed/skipped.
