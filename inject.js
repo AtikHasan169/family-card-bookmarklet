@@ -110,6 +110,10 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v135: halnagad save/settle race — never bare-await website
+  // goNextTab/saveCurrentTab (postTabSave can advance, then
+  // load()/show + address cascades hang forever, making settle
+  // and Stop unreachable). Poll tab/identity/busy flags instead.
   // v134: teacher profession aliases (MPO/Government/Private
   // Non-MPO) — valid site ids, equal head/member income, gov flag.
   // v133: audit blockers — sequential resume/Stop/settle/validate,
@@ -140,7 +144,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v134';
+  const FC_INJECT_ACTUAL_VERSION = 'v135';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -159,7 +163,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 259 && expected >= 115 && expected < 134) {
+        if (panelN >= 240 && panelN < 260 && expected >= 115 && expected < 135) {
           return 'v' + expected;
         }
       }
@@ -10324,9 +10328,27 @@
     return { keys, rawKeys, idx, key: keys[idx] || ('tab ' + (idx + 1)),
       isLast: keys.length ? idx >= keys.length - 1 : /consent/i.test(String(at || '')) };
   }
+  const HALNAGAD_BUSY_KEYS = ['saving', 'loading', 'processing',
+    'isSaving', 'isLoading', 'imageProcessing', 'signProcessing',
+    'houseProcessing', 'contactLocationLoading',
+    'permanentLocationLoading', 'addressLoading', 'locationLoading',
+    'suppressLocationUiHandlers'];
+  function halnagadBusyFlags(vm) {
+    if (!vm) return [];
+    return HALNAGAD_BUSY_KEYS.filter((k) => !!vm[k]);
+  }
   function halnagadBusy(vm) {
-    return !!(vm && (vm.saving || vm.loading || vm.processing || vm.isSaving || vm.isLoading
-      || vm.imageProcessing || vm.signProcessing || vm.houseProcessing));
+    return halnagadBusyFlags(vm).length > 0;
+  }
+  function fcHalnagadSaveTimeoutMs() {
+    // Hard cap is 60s. A lower window value is a test-only seam
+    // so the permanently-busy path can be regression-tested
+    // without a real 60s wait; it can never raise the cap.
+    try {
+      const v = Number(window.__FC_HALNAGAD_SAVE_TIMEOUT_MS__);
+      if (Number.isFinite(v) && v >= 1000 && v < 60000) return v;
+    } catch (_) {}
+    return 60000;
   }
   function halnagadSettleSignature(vm, expectedId) {
     const live = fcLiveIdentityState(getVueNodes().allVms, expectedId);
@@ -10379,6 +10401,129 @@
     }
     return { ok: false, reason: 'timed out waiting for save + reload' };
   }
+  // (v135) Save/settle race. The website goNextTab() is:
+  // postTabSave(current) -> advance tab -> await load()/show ->
+  // address location cascades. That promise can hang AFTER the
+  // POST succeeded and the tab advanced (screenshot: status
+  // "saving address", image tab visible), so bare-awaiting it
+  // made settle/Stop unreachable. Start it, handle late
+  // resolve/reject, and poll instead: proceed only when the
+  // tab advanced (or same-tab save), identity matches, tab
+  // keys are stable, hydration signature is stable, and every
+  // busy flag is false — so a pending load() can never land
+  // later and wipe the next tab (photos included). If busy
+  // clears but the promise never resolves, proceed. Stop is
+  // honoured during the pending promise; hard cap 60s.
+  async function halnagadSaveAndSettle(opts) {
+    const o = opts || {};
+    const before = o.info || { key: o.beforeKey || '', keys: o.beforeKeys || [], idx: -1 };
+    const beforeKey = before.key;
+    const timeoutMs = o.timeoutMs || fcHalnagadSaveTimeoutMs();
+    const t0 = Date.now();
+    const state = { pending: true, resolved: false, rejected: false,
+      error: null, settledAt: 0, tabAdvanced: false, savedProven: false,
+      phase: o.phaseLabel || ('saving ' + beforeKey), busyFlags: [] };
+    let actionResult;
+    try { actionResult = o.action(); }
+    catch (e) {
+      state.pending = false; state.rejected = true;
+      state.error = e; state.settledAt = Date.now();
+    }
+    if (state.pending) {
+      Promise.resolve(actionResult).then(() => {
+        state.pending = false; state.resolved = true;
+        state.settledAt = Date.now();
+        if (o.proveOnResolve) state.savedProven = true;
+      }, (e) => {
+        state.pending = false; state.rejected = true;
+        state.error = e; state.settledAt = Date.now();
+      });
+    }
+    let stable = 0, sawBusy = false, quietSince = 0, missingSince = 0;
+    let lastSig = '', lastPhase = '', lastInfo = before, lastVm = null;
+    const finish = (ok, reason, extra) => ({ ok, reason: reason || null,
+      ...(extra || {}),
+      vm: lastVm, info: lastInfo, signature: lastSig,
+      savedProven: state.savedProven, tabAdvanced: state.tabAdvanced,
+      savePending: state.pending, saveResolved: state.resolved,
+      saveRejected: state.rejected, phase: state.phase,
+      busyFlags: state.busyFlags.slice() });
+    while (Date.now() - t0 < timeoutMs) {
+      if (seqStopExplicit || halnagadSeqStop) {
+        return finish(false, 'stopped by user');
+      }
+      if (!fcInjectorAlive()) return finish(false, 'injector replaced');
+      if (!isHalnagadUpdatePath() && !halnagadVmNow()) {
+        if (!missingSince) missingSince = Date.now();
+        if (Date.now() - missingSince > 3000) {
+          return finish(false, 'left halnagad form during save');
+        }
+      }
+      const vm = halnagadVmNow();
+      if (vm) {
+        missingSince = 0;
+        lastVm = vm;
+        const info = halnagadTabInfo(vm);
+        lastInfo = info;
+        state.tabAdvanced = info.key !== beforeKey
+          || (typeof before.idx === 'number' && before.idx >= 0 && info.idx > before.idx);
+        if (state.tabAdvanced) state.savedProven = true;
+        state.busyFlags = halnagadBusyFlags(vm);
+        const locationBusy = state.busyFlags.some((k) =>
+          /LocationLoading|addressLoading|locationLoading|suppressLocationUiHandlers/.test(k));
+        state.phase = locationBusy
+          ? 'loading address locations'
+          : (state.tabAdvanced
+            ? 'reloading ' + info.key
+            : (o.phaseLabel || ('saving ' + beforeKey)));
+        if (state.phase !== lastPhase) {
+          lastPhase = state.phase;
+          seqStatusPill('Halnagad: ' + state.phase + '…');
+        }
+        if (state.busyFlags.length) {
+          sawBusy = true; stable = 0; quietSince = 0; lastSig = '';
+        } else {
+          if (!quietSince) quietSince = Date.now();
+          const sig = halnagadSettleSignature(vm, o.expectedId);
+          const identityOk = !o.expectedId
+            || fcLiveIdentityState(getVueNodes().allVms, o.expectedId).matched;
+          const tabOk = o.allowSameTab ? true : state.tabAdvanced;
+          const keysOk = !before.keys || !before.keys.length
+            || info.keys.filter((k) => k !== 'nominee').join(',')
+              === before.keys.filter((k) => k !== 'nominee').join(',');
+          if (identityOk && tabOk && keysOk && sig === lastSig) stable++;
+          else stable = (identityOk && tabOk && keysOk) ? 1 : 0;
+          lastSig = sig;
+          if (stable >= 2 && (o.allowSameTab
+              ? (sawBusy || state.resolved || Date.now() - t0 > 1200)
+              : true)) {
+            return finish(true);
+          }
+          if (state.rejected && !state.tabAdvanced
+              && Date.now() - state.settledAt > 500) {
+            const err = window.__FC_LAST_WEBSITE_ERROR__;
+            return finish(false, (err && err.at > t0 - 1000 && err.text)
+              ? err.text
+              : ((o.actionLabel || 'save/next') + ' failed: '
+                + ((state.error && state.error.message) || state.error || 'website error')));
+          }
+          if (!o.allowSameTab && !state.tabAdvanced && state.resolved
+              && Date.now() - quietSince > 2500) {
+            const err = window.__FC_LAST_WEBSITE_ERROR__;
+            return finish(false, (err && err.at > t0 - 1000 && err.text)
+              ? err.text : 'tab did not advance after save (validation?)');
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const secs = Math.round(timeoutMs / 1000);
+    return finish(false, 'timed out after ' + secs
+      + 's waiting for save + reload (' + state.phase
+      + (state.busyFlags.length ? '; busy: ' + state.busyFlags.join(', ') : '')
+      + (state.pending ? '; website save promise still pending' : '')
+      + ') — press Auto-Fill to resume', { timedOut: true });
+  }
   function seqStatusPill(text) {
     try {
       if (typeof document === 'undefined' || !document.body) return;
@@ -10404,7 +10549,7 @@
           seqStopExplicit = true;
           suppressFallbackRefill = true;
           const sp = document.getElementById('fc-seq-status-text');
-          if (sp) sp.textContent = 'Halnagad: stopping — current save will finish, then sequence stops…';
+          if (sp) sp.textContent = 'Halnagad: stopping now — press Auto-Fill to resume…';
         });
         el.appendChild(span); el.appendChild(btn);
         document.body.appendChild(el);
@@ -10537,12 +10682,12 @@
       return { ok: false, skippedTabs, skippedVerified: false,
         reason: 'earlier tabs not verified saved and goToTab(0) unavailable' };
     }
-    try { await vm.goToTab(0); } catch (e) {
-      return { ok: false, skippedTabs, skippedVerified: false,
-        reason: 'could not return to first tab: ' + ((e && e.message) || e) };
-    }
-    const settled = await waitHalnagadSettle(info.key, 15000,
-      { expectedId, beforeKeys: info.keys });
+    const settled = await halnagadSaveAndSettle({
+      info, expectedId, timeoutMs: 30000,
+      phaseLabel: 'returning to first tab',
+      actionLabel: 'could not return to first tab',
+      action: () => vm.goToTab(0),
+    });
     if (!settled.ok || settled.info.idx !== 0) {
       return { ok: false, skippedTabs, skippedVerified: false,
         reason: settled.reason || 'first tab did not load' };
@@ -10588,10 +10733,12 @@
           return { ok: false, reason: 'image photo proof failed and goToTab unavailable for retry' };
         }
         seqStatusPill('Halnagad: photo proof failed — returning to image tab once…');
-        try { await vmR.goToTab(info.idx); }
-        catch (e) { return { ok: false, reason: 'could not return to image tab: ' + ((e && e.message) || e) }; }
-        const settledBack = await waitHalnagadSettle(infoR.key, 30000,
-          { expectedId, beforeKeys: info.keys });
+        const settledBack = await halnagadSaveAndSettle({
+          info: infoR, expectedId, timeoutMs: 30000,
+          phaseLabel: 'returning to image tab',
+          actionLabel: 'could not return to image tab',
+          action: () => vmR.goToTab(info.idx),
+        });
         if (!settledBack.ok) return { ok: false, reason: settledBack.reason };
         vmR = halnagadVmNow() || vmR;
         infoR = halnagadTabInfo(vmR);
@@ -10624,20 +10771,20 @@
       }
       if (seqStopExplicit || halnagadSeqStop) return { ok: false, detail: detailR, reason: 'stopped by user' };
       seqStatusPill('Halnagad: re-saving image…');
-      try {
-        if (info.isLast) {
-          if (typeof vmR2.saveCurrentTab !== 'function') throw new Error('saveCurrentTab missing');
-          await vmR2.saveCurrentTab();
-        } else if (typeof vmR2.goNextTab === 'function') await vmR2.goNextTab();
-        else if (typeof vmR2.saveCurrentTab === 'function') await vmR2.saveCurrentTab();
-        else throw new Error('goNextTab/saveCurrentTab missing');
-      } catch (e) {
-        return { ok: false, detail: detailR,
-          reason: 'image re-save failed: ' + ((e && e.message) || e) };
+      const useSaveCurrentR = info.isLast || typeof vmR2.goNextTab !== 'function';
+      if (useSaveCurrentR && typeof vmR2.saveCurrentTab !== 'function') {
+        return { ok: false, detail: detailR, reason: 'goNextTab/saveCurrentTab missing on image retry' };
       }
-      const settledR = await waitHalnagadSettle('image', 60000,
-        { expectedId, beforeKeys: info.keys, allowSameTab: !!info.isLast });
-      if (!settledR.ok) return { ok: false, detail: detailR, reason: settledR.reason };
+      const settledR = await halnagadSaveAndSettle({
+        info, expectedId, allowSameTab: !!info.isLast || useSaveCurrentR,
+        proveOnResolve: useSaveCurrentR, actionLabel: 'image re-save',
+        action: () => useSaveCurrentR ? vmR2.saveCurrentTab() : vmR2.goNextTab(),
+      });
+      if (!settledR.ok) {
+        return { ok: false, detail: detailR, reason: settledR.reason,
+          savedProven: settledR.savedProven, timedOut: !!settledR.timedOut,
+          resumeTab: (settledR.info && settledR.info.key) || 'image' };
+      }
       const proofR = fcHalPhotoProof(halnagadVmNow() || vmR2, payload,
         oldPhotoState, stagedR, detailR);
       if (!proofR.ok) {
@@ -10721,11 +10868,20 @@
               break;
             }
             if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
-            try { await vm.saveCurrentTab(); }
-            catch (e) { stopReason = 'save failed: ' + ((e && e.message) || e); break; }
-            const settledFinal = await waitHalnagadSettle(info.key, 60000,
-              { expectedId, beforeKeys: info.keys, allowSameTab: true });
-            if (!settledFinal.ok) { stopReason = settledFinal.reason; break; }
+            seqStatusPill('Halnagad: saving ' + info.key + '…');
+            const settledFinal = await halnagadSaveAndSettle({
+              info, expectedId, allowSameTab: true, proveOnResolve: true,
+              actionLabel: 'save', action: () => vm.saveCurrentTab(),
+            });
+            if (!settledFinal.ok) {
+              if (settledFinal.savedProven && !doneTabs.includes(info.key)) {
+                doneTabs.push(info.key);
+                if (info.key !== 'image') halnagadVerifiedSavedTabs.add(info.key);
+              }
+              if (settledFinal.timedOut) suppressFallbackRefill = true;
+              stopTab = (settledFinal.info && settledFinal.info.key) || info.key;
+              stopReason = settledFinal.reason; break;
+            }
             finalSaveReload = 'saved-reloaded';
           } else {
             const settledFinal = await waitHalnagadSettle(info.key, 8000,
@@ -10745,6 +10901,10 @@
               const retryF = await halImageProofRetry(info, oldPhotoState);
               if (!retryF.ok) {
                 suppressFallbackRefill = true;
+                if (retryF.savedProven && !doneTabs.includes(info.key)) {
+                  doneTabs.push(info.key);
+                }
+                stopTab = retryF.resumeTab || info.key;
                 stopReason = retryF.reason
                   || ('image photo proof failed: ' + proofF.failed.join(', '));
                 break;
@@ -10777,24 +10937,49 @@
           break;
         }
         seqStatusPill('Halnagad: saving ' + info.key + '…');
-        try {
-          if (typeof vm.goNextTab === 'function') await vm.goNextTab();
-          else if (typeof vm.saveCurrentTab === 'function') await vm.saveCurrentTab();
-          else {
-            const btn = [...document.querySelectorAll('button')].find((b) =>
-              !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
-              && /পরবর্তী|next/i.test(b.textContent || ''));
-            if (!btn) { stopReason = 'Next button/method not found'; break; }
-            btn.click();
+        const useSaveCurrent = typeof vm.goNextTab !== 'function'
+          && typeof vm.saveCurrentTab === 'function';
+        let nextBtn = null;
+        if (typeof vm.goNextTab !== 'function' && !useSaveCurrent) {
+          nextBtn = [...document.querySelectorAll('button')].find((b) =>
+            !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
+            && /পরবর্তী|next/i.test(b.textContent || ''));
+          if (!nextBtn) { stopReason = 'Next button/method not found'; break; }
+        }
+        const settled = await halnagadSaveAndSettle({
+          info, expectedId,
+          // saveCurrentTab fallback does not advance by itself;
+          // its resolve proves the POST, then we still require
+          // busy-clear/stable before filling anything else. The
+          // loop then re-reads the current tab.
+          allowSameTab: useSaveCurrent, proveOnResolve: useSaveCurrent,
+          actionLabel: 'save/next after our validation passed (website re-validation)',
+          action: () => {
+            if (typeof vm.goNextTab === 'function') return vm.goNextTab();
+            if (useSaveCurrent) return vm.saveCurrentTab();
+            nextBtn.click(); return null;
+          },
+        });
+        if (!settled.ok) {
+          if (settled.savedProven && !doneTabs.includes(info.key)) {
+            doneTabs.push(info.key);
+            if (info.key !== 'image') halnagadVerifiedSavedTabs.add(info.key);
           }
-        } catch (e) {
-          stopReason = 'save/next failed after our validation passed (website re-validation): ' + ((e && e.message) || e);
+          if (settled.timedOut) suppressFallbackRefill = true;
+          stopTab = (settled.info && settled.info.key) || info.key;
+          stopReason = settled.reason; break;
+        }
+        if (useSaveCurrent && !settled.tabAdvanced) {
+          // Saved in place; move on only if website advanced,
+          // otherwise stop honestly instead of looping.
+          if (settled.savedProven && !doneTabs.includes(info.key)) {
+            doneTabs.push(info.key);
+            if (info.key !== 'image') halnagadVerifiedSavedTabs.add(info.key);
+          }
+          stopTab = info.key;
+          stopReason = 'tab saved in place but did not advance (saveCurrentTab fallback)';
           break;
         }
-        if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
-        const settled = await waitHalnagadSettle(info.key, 60000,
-          { expectedId, beforeKeys: info.keys });
-        if (!settled.ok) { stopReason = settled.reason; break; }
         if (info.key === 'image') {
           const proof = fcHalPhotoProof(halnagadVmNow() || vm, payload,
             oldPhotoState, stagedPhotoState, detail);
@@ -10802,6 +10987,10 @@
             const retry = await halImageProofRetry(info, oldPhotoState);
             if (!retry.ok) {
               suppressFallbackRefill = true;
+              if (retry.savedProven && !doneTabs.includes(info.key)) {
+                doneTabs.push(info.key);
+              }
+              stopTab = retry.resumeTab || info.key;
               stopReason = retry.reason
                 || ('image photo proof failed: ' + proof.failed.join(', '));
               break;
