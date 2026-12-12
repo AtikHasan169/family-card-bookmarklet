@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.243-live';
+const CURRENT_VERSION_TAG = 'v4.9.244-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.242) The panel requires injector v118 (one-click in-click
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.243-live';
 // cannot replace its closures) shows a persistent banner and
 // Auto-Fill/Pull stay blocked until the page is reloaded — the
 // old injector's wholesale card fill must never run again.
-const EXPECTED_INJECTOR_VERSION = 'v118';
+const EXPECTED_INJECTOR_VERSION = 'v119';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -1947,7 +1947,9 @@ function sanitizeBenefitCards(person, opts) {
         kept.push(id);
         proof[String(id)] = strong;
         sources[String(id)] = strong === 'hand-v239' ? 'hand' : 'pulled';
-      } else if (!evidence && prevSources[String(id)] !== 'auto') {
+      } else if (!evidence && prevSources[String(id)] !== 'auto'
+          && (!o.clearAuto || prevSources[String(id)] === 'hand'
+            || prevSources[String(id)] === 'pulled')) {
         kept.push(id);
         if (prevSources[String(id)] === 'hand' || prevSources[String(id)] === 'pulled') {
           sources[String(id)] = prevSources[String(id)];
@@ -5589,6 +5591,32 @@ function clearAutoBenefitCard(rec) {
   if (!rec) return;
   sanitizeBenefitCards(rec, { clearAuto: true });
 }
+
+// (v4.9.244) Selected Govt Cards must be unmistakable in both
+// themes: native multi-select highlighting alone was invisible on
+// the tablet (first three rows merely looked selected). Paint the
+// exact record ids with a checkmark + accent highlight; unselected
+// rows keep their plain label. Called on build, change and every
+// benefit-note DOM sync, so display always mirrors the record.
+function paintGovCardSelect(selectEl, ids) {
+  if (!selectEl || !selectEl.options) return;
+  const wanted = new Set((Array.isArray(ids) ? ids : []).map(v => String(Number(v))));
+  Array.from(selectEl.options).forEach(o => {
+    const base = o.dataset && o.dataset.baseLabel
+      ? o.dataset.baseLabel : String(o.textContent || '').replace(/^✓\s*/, '');
+    if (o.dataset) o.dataset.baseLabel = base;
+    const selected = wanted.has(String(Number(o.value)));
+    o.selected = selected;
+    o.textContent = (selected ? '✓ ' : '') + base;
+    if (o.dataset) o.dataset.selected = selected ? '1' : '0';
+    if (o.style) {
+      o.style.background = selected ? 'var(--accent)' : '';
+      o.style.color = selected ? '#ffffff' : '';
+      o.style.fontWeight = selected ? '800' : '';
+    }
+  });
+  if (selectEl.dataset) selectEl.dataset.selectedIds = [...wanted].join(',');
+}
 function syncBenefitCardDom(cardEl, rec) {
   if (!cardEl || !rec || !cardEl.querySelector) return;
   const setSel = (field, val) => {
@@ -5603,7 +5631,7 @@ function syncBenefitCardDom(cardEl, rec) {
   const fac = cardEl.querySelector('[data-field="facilities_ids"]');
   if (fac) {
     const ids = (Array.isArray(rec.facilities_ids) ? rec.facilities_ids : []).map(Number);
-    Array.from(fac.options || []).forEach(o => { o.selected = ids.includes(Number(o.value)); });
+    paintGovCardSelect(fac, ids);
     const row = fac.closest ? fac.closest('.record-row') : null;
     if (row) row.style.display = Number(rec.is_ssnp_covered) === 1 ? '' : 'none';
   }
@@ -8825,7 +8853,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // from the invariant list only, never a grown stored list.
     sanitizeBenefitCards(targetObj);
     const curIds = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.map(v => String(v)) : [];
-    Array.from(inputEl.options).forEach(o => { o.selected = curIds.includes(o.value); });
+    paintGovCardSelect(inputEl, curIds);
     // What this select last showed from the record. A change whose
     // DOM selection differs from the record by MORE than the one
     // card a tap toggles is stale DOM (painted before a prune):
@@ -8840,7 +8868,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const toggled = nextIds.filter(id => !shownIds.includes(id)).length
         + shownIds.filter(id => !nextIds.includes(id)).length;
       if (domStale || toggled !== 1) {
-        Array.from(inputEl.options).forEach(o => { o.selected = prevIds.includes(Number(o.value)); });
+        paintGovCardSelect(inputEl, prevIds);
         shownIds = prevIds.slice();
         toggleWarning(inputEl);
         return;
@@ -8852,7 +8880,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         if (dssSel) { dssSel.value = '1'; toggleWarning(dssSel); }
       }
       shownIds = (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number);
-      Array.from(inputEl.options).forEach(o => { o.selected = shownIds.includes(Number(o.value)); });
+      paintGovCardSelect(inputEl, shownIds);
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();

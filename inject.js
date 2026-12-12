@@ -76,7 +76,7 @@
   // until programme/PMT/options verify; photo upload retries failed
   // slots in-click with fresh VM/token/draft-id rescan + landing
   // poll, both-marker media VM no longer misread as draft.
-  const FC_INJECT_VERSION = 'v118';
+  const FC_INJECT_VERSION = 'v119';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -998,9 +998,22 @@
   }
   function mediaDraftIdValue(vm) {
     if (!vm) return '';
-    const v = vm.draftApplicationId ?? vm.editingDraftId
-      ?? vm.draftApplicationDbId ?? '';
+    // (v119) Family Card bundle: editingDraftId / getActiveDraftId()
+    // (route draft_id fallback). There is no draftApplicationId.
+    let v = '';
+    try { if (typeof vm.getActiveDraftId === 'function') v = vm.getActiveDraftId(); } catch (_) {}
+    if (v === null || v === undefined || String(v).trim() === '') {
+      v = vm.editingDraftId ?? vm.draftApplicationDbId
+        ?? (vm.$route && vm.$route.query && vm.$route.query.draft_id) ?? '';
+    }
     return (v === null || v === undefined) ? '' : String(v).trim();
+  }
+  function isFamilyCardMediaVm(vm) {
+    return !!vm && (typeof vm.saveDraftModule === 'function'
+      || typeof vm.saveAsDraft === 'function'
+      || typeof vm.getActiveDraftId === 'function'
+      || 'editingDraftId' in vm || 'draftStoredImagePath' in vm
+      || 'draftApplicantImageMissing' in vm);
   }
   function mediaVmMarkers(vm) {
     const m = { draft: false, draftStrong: false, online: false, halnagad: false };
@@ -1017,7 +1030,8 @@
       // ("draft id missing") without one upload call. Strong =
       // non-empty id, a draftApplicant object, a stored draft path,
       // a true draft-missing flag, or the draft storage applier.
-      if (mediaDraftIdValue(vm)
+      if (isFamilyCardMediaVm(vm)
+          || mediaDraftIdValue(vm)
           || (vm.draftApplicant && typeof vm.draftApplicant === 'object')
           || vm.draftStoredImagePath || vm.draftStoredSignaturePath
           || vm.draftStoredHouseImagePath
@@ -1059,7 +1073,9 @@
   function mediaVmKind(vm) {
     const m = mediaVmMarkers(vm);
     if (m.halnagad) return 'halnagad';
-    if (m.draftStrong) return 'draft';
+    // (v119) Family Card component wins over a generic online
+    // mediaToken marker on the same VM; online is separate.
+    if (isFamilyCardMediaVm(vm) || m.draftStrong) return 'draft';
     // (v118) Both-marker VM with a live token and no strong draft
     // proof is the online component: upload with the token.
     if (m.online && vm && vm.mediaToken) return 'online';
@@ -1924,8 +1940,29 @@
       selectVuetifyItem(c.vInst, it => it === currentItem, { modelValue: current });
       return false;
     }
-    const desiredItem = validItems.find(it => String(idOf(it)) === String(desiredBranchId ?? ''))
-      || (validItems.length === 1 ? validItems[0] : null);
+    const desired = (desiredBranchId && typeof desiredBranchId === 'object')
+      ? desiredBranchId : { id: desiredBranchId, names: [] };
+    let desiredItem = validItems.find(it => String(idOf(it)) === String(desired.id ?? ''));
+    if (!desiredItem && Array.isArray(desired.names) && desired.names.length) {
+      const norm = (v) => String(v || '').toLowerCase()
+        .replace(/branch|শাখা|bank|ব্যাংক|[-–—_.,()]/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+      const labelOf = (it) => norm(typeof it === 'object'
+        ? (it.name_bn || it.name_en || it.name || it.text || it.label || it.title || '')
+        : it);
+      const labels = validItems.map(labelOf);
+      for (const rawName of desired.names) {
+        const want = norm(rawName);
+        if (!want) continue;
+        let hits = validItems.filter((it, i) => labels[i] === want);
+        if (!hits.length) hits = validItems.filter((it, i) => labels[i] && (labels[i].includes(want) || want.includes(labels[i])));
+        // Unique match only: several Sonali branches in one
+        // thana/district must never be guessed.
+        if (hits.length === 1) { desiredItem = hits[0]; break; }
+        if (hits.length > 1 && rawName === desired.names[0]) break;
+      }
+    }
+    if (!desiredItem && validItems.length === 1) desiredItem = validItems[0];
     if (!desiredItem) return false;
     const branchId = idOf(desiredItem);
     if (branchId === undefined || branchId === null || String(branchId).trim() === '') return false;
@@ -1934,6 +1971,129 @@
       { modelValue: modelChanged ? undefined : branchId });
     if (modelChanged || shownChanged) triggerVeeValidate(c.wrap);
     return !!(modelChanged || shownChanged);
+  }
+
+
+  function branchDesiredFromPayload(head) {
+    const h = head || {};
+    return {
+      id: h.branch_name_id,
+      names: [h.branch_name, h.address_thana_name,
+        h.permanent_address_thana_name, h.bank_district_name,
+        h.address_district_name, h.permanent_address_district_name]
+        .filter(v => v !== undefined && v !== null && String(v).trim() !== ''),
+    };
+  }
+  // (v119) Bank selected but branch blank: load options through the
+  // site's own methods inside this click and wait for them, then
+  // select by panel id / exact-unique branch, thana or district
+  // name. Enumerator-assigned branch (applyEnumeratorBankSelection)
+  // is authoritative when present. No unique match = no guess.
+  async function ensureBranchInClick(vmHead, allVms, headTarget, payloadHead) {
+    const h = payloadHead || {};
+    const accountType = Number((headTarget && headTarget.account_type) ?? h.account_type ?? 0);
+    if (accountType !== 1) return { needed: false, filled: true };
+    const desired = branchDesiredFromPayload(h);
+    const current = headTarget ? headTarget.branch_name : undefined;
+    if (!isEmptyModelVal(current) && String(current).trim() !== '0') {
+      syncSingleBranch(vmHead, headTarget, desired);
+      return { needed: true, filled: true };
+    }
+    const owners = [];
+    for (const v of [vmHead, ...(allVms || [])]) {
+      if (v && !owners.includes(v) && (typeof v.getBranches === 'function'
+        || typeof v.applyEnumeratorBankSelection === 'function'
+        || typeof v.loadPaymentProcessors === 'function'
+        || Array.isArray(v.branches) || Array.isArray(v.branchs))) owners.push(v);
+    }
+    const bankId = (headTarget && headTarget.bank_name) ?? h.bank_name_id;
+    // Bank division/district derive from panel/address when blank,
+    // so getBranches(bank) is scoped to the right district.
+    if (headTarget) {
+      const divId = h.bank_division_id || h.address_division_id
+        || h.permanent_address_division_id;
+      const distId = h.bank_district_id || h.address_district_id
+        || h.permanent_address_district_id;
+      if (divId && isEmptyModelVal(headTarget.bank_division_id)) {
+        setReactive(vmHead, headTarget, 'bank_division_id', divId);
+      }
+      if (distId && isEmptyModelVal(headTarget.bank_district_id)) {
+        setReactive(vmHead, headTarget, 'bank_district_id', distId);
+      }
+      for (const owner of owners) {
+        try {
+          if (headTarget.bank_division_id
+              && typeof owner.onChangeDivisionBank === 'function') {
+            await owner.onChangeDivisionBank(headTarget.bank_division_id);
+            if (distId && isEmptyModelVal(headTarget.bank_district_id)) {
+              setReactive(vmHead, headTarget, 'bank_district_id', distId);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    for (const owner of owners) {
+      try {
+        if (typeof owner.applyEnumeratorBankSelection === 'function'
+            && (owner.isEnumeratorBankAssigned
+              || (owner.currentUser && owner.currentUser.bank_id))) {
+          await owner.applyEnumeratorBankSelection({ preserveBranch: true });
+        }
+      } catch (_) {}
+      try {
+        if (bankId && typeof owner.getBranches === 'function') await owner.getBranches(bankId);
+      } catch (_) {}
+    }
+    for (let w = 0; w < 10; w++) {
+      let vh = vmHead, ht = headTarget;
+      try {
+        const fresh = getVueNodes();
+        if (fresh.vmHead) vh = fresh.vmHead;
+        ht = getHeadTargetObj(vh) || headTarget;
+      } catch (_) {}
+      syncSingleBranch(vh, ht, desired);
+      const now = ht ? ht.branch_name : undefined;
+      if (!isEmptyModelVal(now) && String(now).trim() !== '0') {
+        return { needed: true, filled: true };
+      }
+      // Options may be on the owner model before the select mounts.
+      for (const owner of owners) {
+        const list = (owner.branches || owner.branchs
+          || (owner.currentUser && owner.currentUser.bank_branches) || [])
+          .filter(it => it && typeof it === 'object'
+            ? (it.id ?? it.value) !== undefined && String(it.id ?? it.value).trim() !== ''
+            : String(it ?? '').trim() !== '');
+        if (Array.isArray(list) && list.length && ht) {
+          const idOf = (it) => (it && typeof it === 'object') ? (it.id ?? it.value) : it;
+          let pick = list.find(it => String(idOf(it)) === String(desired.id ?? ''));
+          if (!pick && list.length === 1) pick = list[0];
+          if (!pick && desired.names.length) {
+            const norm = (v) => String(v || '').toLowerCase()
+              .replace(/branch|শাখা|bank|ব্যাংক|[-–—_.,()]/g, ' ')
+              .replace(/\s+/g, ' ').trim();
+            const labelOf = (it) => norm(typeof it === 'object'
+              ? (it.name_bn || it.name_en || it.name || it.text || it.label || '') : it);
+            for (const rawName of desired.names) {
+              const want = norm(rawName);
+              if (!want) continue;
+              let hits = list.filter(it => labelOf(it) === want);
+              if (!hits.length) hits = list.filter(it => labelOf(it)
+                && (labelOf(it).includes(want) || want.includes(labelOf(it))));
+              if (hits.length === 1) { pick = hits[0]; break; }
+              if (hits.length > 1 && rawName === desired.names[0]) break;
+            }
+          }
+          const pickId = pick ? idOf(pick) : null;
+          if (pickId !== undefined && pickId !== null && String(pickId).trim() !== '') {
+            setReactive(vh, ht, 'branch_name', pickId);
+            syncSingleBranch(vh, ht, desired);
+            return { needed: true, filled: true };
+          }
+        }
+      }
+      if (w < 9) await new Promise(r => setTimeout(r, 400));
+    }
+    return { needed: true, filled: false };
   }
 
   // Background watcher: the site can null branch_name seconds after
@@ -5830,8 +5990,7 @@
   function photoDraftIdentity(vm) {
     try {
       const d = (vm && vm.data) || {};
-      const id = (vm && (vm.draftApplicationId || vm.editingDraftId
-        || vm.draftApplicationDbId)) || d.id || d.application_id || d.draft_id
+      const id = mediaDraftIdValue(vm) || d.id || d.application_id || d.draft_id
         || (vm && (vm.applicationId || vm.draftId)) || '';
       // (v110) Pathname alone is not a draft identity: the same URL
       // can host a different draft, so unknown-old adoption must
@@ -7037,6 +7196,11 @@
       const desired = targetMemberList[0] ? targetMemberList[0].branch_name_id : undefined;
       if (!ids.includes(String(headTarget.branch_name ?? ''))) {
         if (validItems.length === 1 || ids.includes(String(desired ?? ''))) return false;
+        // (v119) Bank account + blank required branch is never
+        // "already filled": the click must load/match options.
+        if (Number(headTarget.account_type) === 1
+            && (isEmptyModelVal(headTarget.branch_name)
+              || String(headTarget.branch_name).trim() === '0')) return false;
       }
     }
     return true;
@@ -8052,7 +8216,7 @@
             dynRes = await syncDynamicSections(vh2, vms2, ht2, rows2, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400 });
             dynUnfilledAll.push(...(dynRes.unfilled || []));
             gridCheckNotes.push(...(dynRes.gridNotes || []));
-            try { syncSingleBranch(vh2, ht2, payload.head && payload.head.branch_name_id); } catch (_) {}
+            try { syncSingleBranch(vh2, ht2, branchDesiredFromPayload(payload.head)); } catch (_) {}
             const fingerprint = JSON.stringify([dynRes.progMissing || [], dynRes.unfilled || []]);
             if (fingerprint === lastFingerprint) sameFingerprint++;
             else { lastFingerprint = fingerprint; sameFingerprint = 0; }
@@ -8070,7 +8234,12 @@
         try { cashUsage = syncCashUsage(vmHead, allVms, payload); } catch (_) {}
         // Bank branch: re-apply the single-option pick late, after the
         // site's payment-processors reload has had a chance to null it.
-        try { syncSingleBranch(vmHead, headTarget, payload.head && payload.head.branch_name_id); } catch (_) {}
+        try {
+          const branchRes = await ensureBranchInClick(vmHead, allVms, headTarget, payload.head);
+          if (branchRes.needed && !branchRes.filled) {
+            optionUnfilled.push('Bank branch (no unique branch matched panel/address data)');
+          }
+        } catch (_) {}
         // Same-address checkbox: copy the permanent address into the
         // collection address once the permanent fields are filled.
         try { syncSameAsPermanent(allVms); } catch (_) {}
@@ -9279,6 +9448,47 @@
     p.then(cleanup, cleanup);
     return p;
   }
+
+  // (v119) Family Card photos need an active draft id. When Auto-
+  // Fill runs on a fresh form (editingDraftId null), create/save the
+  // draft through the site's own saveDraftModule('all', silent)
+  // BEFORE uploading, instead of failing every slot. Returns the
+  // (possibly rescanned) media VM and an honest error when saving
+  // cannot produce a draft id.
+  async function ensureDraftForPhotos(mediaVm, vmHead, allVms) {
+    if (!mediaVm || mediaVmKind(mediaVm) !== 'draft') return { mediaVm, error: '' };
+    if (mediaDraftIdValue(mediaVm)) return { mediaVm, error: '' };
+    const candidates = [];
+    for (const v of [mediaVm, vmHead, ...(allVms || [])]) {
+      if (v && !candidates.includes(v)
+        && (typeof v.saveDraftModule === 'function' || typeof v.saveAsDraft === 'function')) {
+        candidates.push(v);
+      }
+    }
+    let saveError = '';
+    for (const owner of candidates) {
+      try {
+        const res = typeof owner.saveDraftModule === 'function'
+          ? await owner.saveDraftModule('all', { silent: true, showSuccessToast: false })
+          : await owner.saveAsDraft();
+        if (res && res.success === false) {
+          saveError = String(res.message || (res.data && res.data.message)
+            || (res.error && res.error.message) || 'Draft save failed');
+        }
+      } catch (e) { saveError = e && e.message ? e.message : 'Draft save failed'; }
+      try {
+        const fresh = getVueNodes();
+        const cand = findUploadMediaVm(fresh.vmHead, fresh.allVms);
+        if (cand && mediaVmKind(cand) === 'draft') mediaVm = cand;
+      } catch (_) {}
+      if (mediaDraftIdValue(mediaVm)) return { mediaVm, error: '' };
+      // Save owner itself may now carry the id even if rescan missed.
+      if (mediaDraftIdValue(owner)) return { mediaVm: owner, error: '' };
+    }
+    return { mediaVm, error: saveError
+      ? 'Draft could not be created for photo upload: ' + saveError
+      : 'Draft could not be created for photo upload (no draft id after save)' };
+  }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms) {
     const summary = { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [], slots: [] };
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
@@ -9299,29 +9509,14 @@
       images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); summary.slots.push({ slot: im.slot, status: 'failed', message: 'Photo upload not available on this form' }); } });
       return summary;
     }
-    // (v116) Draft component adds draft_id internally from
-    // draftApplicationId: if that key exists but is still empty,
-    // wait bounded (mount-wait pattern) for it to land, rescanning
-    // for the draft VM. Never fall back to an online VM; if it
-    // never lands, fail honestly without an upload call. Old-bundle
-    // draft VMs without the key proceed (route/editing id internal).
-    if (mediaVmKind(mediaVm) === 'draft'
-        && ('draftApplicationId' in mediaVm || 'editingDraftId' in mediaVm
-          || 'draftApplicationDbId' in mediaVm)
-        && !mediaDraftIdValue(mediaVm)) {
-      for (let attempt = 0; attempt < 6 && !mediaDraftIdValue(mediaVm); attempt++) {
-        await new Promise((r) => setTimeout(r, 500));
-        try {
-          if (typeof getVueNodes === 'function') {
-            const fresh = getVueNodes();
-            const cand = findUploadMediaVm(fresh.vmHead, fresh.allVms);
-            if (cand && mediaVmKind(cand) === 'draft') mediaVm = cand;
-          }
-        } catch (_) {}
-      }
-      if (!mediaDraftIdValue(mediaVm)) {
-        const msg = 'Draft photo upload not ready (draft id missing) — reopen the draft, then Auto-Fill again';
-        images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: msg }); summary.slots.push({ slot: im.slot, status: 'failed', message: msg }); } });
+    // (v119) Fresh Family Card form: save/create the draft first
+    // (site's own saveDraftModule), then upload. Only a failed save
+    // fails the slots, with the save reason named.
+    {
+      const ensured = await ensureDraftForPhotos(mediaVm, vmHead, allVms);
+      mediaVm = ensured.mediaVm;
+      if (ensured.error) {
+        images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: ensured.error }); summary.slots.push({ slot: im.slot, status: 'failed', message: ensured.error }); } });
         return summary;
       }
     }
@@ -9582,27 +9777,38 @@
               rescanMediaVm();
             }
           }
-          if (mediaVmKind(mediaVm) === 'draft'
-            && ('draftApplicationId' in mediaVm || 'editingDraftId' in mediaVm
-              || 'draftApplicationDbId' in mediaVm)
-            && !mediaDraftIdValue(mediaVm)) {
-            for (let w = 0; w < 6 && !mediaDraftIdValue(mediaVm); w++) {
-              await new Promise((r) => setTimeout(r, 500));
-              rescanMediaVm();
-            }
-            if (!mediaDraftIdValue(mediaVm)) {
+          if (mediaVmKind(mediaVm) === 'draft' && !mediaDraftIdValue(mediaVm)) {
+            const ensured = await ensureDraftForPhotos(mediaVm, vmHead, allVms);
+            mediaVm = ensured.mediaVm;
+            if (ensured.error) {
               if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
-              return { status: 'failed', message: 'Draft photo upload not ready (draft id missing) — reopen the draft, then Auto-Fill again' };
+              return { status: 'failed', message: ensured.error };
             }
           }
           const uploadTimeoutMs = Number(photoWatchState.uploadTimeoutMs) > 0
             ? Number(photoWatchState.uploadTimeoutMs) : 30000;
+          // (v119) Family Card uploadMediaField(field) reads the
+          // File from form[field] (data[field] on the dummy bundle):
+          // set both, call with ONE argument. Generic online keeps
+          // (field, file, mediaToken).
+          try {
+            if (mediaVm.form && typeof mediaVm.form === 'object') {
+              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.form, field, file);
+              else mediaVm.form[field] = file;
+            }
+            if (mediaVm.data && typeof mediaVm.data === 'object') {
+              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.data, field, file);
+              else mediaVm.data[field] = file;
+            }
+            if (mediaVm.mediaUploadState && typeof mediaVm.mediaUploadState === 'object') {
+              const st0 = mediaVm.mediaUploadState[field] || {};
+              if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, { ...st0, file });
+              else mediaVm.mediaUploadState[field] = { ...st0, file };
+            }
+          } catch (_) {}
           uploadCalled = true;
-          // (v116) Draft: 2 args (site adds draft_id internally).
-          // Online: mediaToken as third arg when present, else
-          // undefined — never a fabricated token.
           const uploadPromise = mediaVmKind(mediaVm) === 'draft'
-            ? mediaVm.uploadMediaField(field, file)
+            ? mediaVm.uploadMediaField(field)
             : mediaVm.uploadMediaField(field, file,
                 mediaVm.mediaToken ? mediaVm.mediaToken : undefined);
           const res = await Promise.race([
