@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.254';
+  const FC_PANEL_VERSION = '4.9.256';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -124,15 +124,34 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v129';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v131';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
   // watcher silently died whenever the bookmarklet was tapped
   // again. Replacement still happens on a version mismatch.
+  // (v4.9.255) Version gates are numeric >=, never exact equality.
+  // Exact equality treated a NEWER injector as "still updating":
+  // cache skew (cached bookmarklet/panel pair vs the always-fresh
+  // cache-busted inject.js) then blocked Auto-Fill/Pull forever,
+  // and tapping the bookmarklet again re-ran the same skewed pair
+  // so the banner could never clear. A newer injector speaks the
+  // same protocol events, so reuse/accept it; only an OLDER one
+  // is replaced. actualVersion wins over the reported version
+  // (a shimmed injector loaded by a cached older bookmarklet
+  // reports that loader's expected version but is really newer).
+  const fcInjectorNum = (v) => {
+    const m = /^v(\d+)$/.exec(String(v || ''));
+    return m ? Number(m[1]) : -1;
+  };
+  const fcInjectorActualVersion = () => {
+    const st = window.__FC_INJECTOR_STATE__;
+    return (st && (st.actualVersion || st.version)) || window.FC_INJECT_VERSION || '';
+  };
   const existingInjector = window.__FC_INJECTOR_STATE__;
   const reuseInjector = !!(existingInjector
-    && existingInjector.version === FC_EXPECTED_INJECTOR_VERSION
+    && fcInjectorNum(existingInjector.actualVersion || existingInjector.version)
+      >= fcInjectorNum(FC_EXPECTED_INJECTOR_VERSION)
     && typeof existingInjector.protocol === 'string'
     && /^[A-Za-z0-9_]+$/.test(existingInjector.protocol));
   const FC_PROTOCOL = reuseInjector ? existingInjector.protocol
@@ -152,14 +171,25 @@
     // the copy that executes after an update.
     injectScript.src = injectUrl + '&cb=' + encodeURIComponent(FC_PROTOCOL);
     injectScript.setAttribute('data-fc-inject', FC_EXPECTED_INJECTOR_VERSION);
+    // Load watchdog: a CSP/network hang must surface as a failed
+    // load (honest message + status), not an eternal "updating".
+    const injectLoadTimer = fcTimeout(() => {
+      if (!injectorReady && !injectorLoadFailed) {
+        injectorLoadFailed = true;
+        try { sendStatusReply(); } catch (e) {}
+      }
+    }, 10000);
     injectScript.onload = () => {
-      injectorReady = window.FC_INJECT_VERSION === FC_EXPECTED_INJECTOR_VERSION
+      clearTimeout(injectLoadTimer);
+      injectorReady = fcInjectorNum(fcInjectorActualVersion())
+          >= fcInjectorNum(FC_EXPECTED_INJECTOR_VERSION)
         && !!window.__FC_INJECTOR_STATE__
         && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL;
       injectorLoadFailed = !injectorReady;
       try { sendStatusReply(); } catch (e) {}
     };
     injectScript.onerror = () => {
+      clearTimeout(injectLoadTimer);
       injectorReady = false;
       injectorLoadFailed = true;
       try { sendStatusReply(); } catch (e) {}
@@ -323,6 +353,12 @@
 
   root.append(trigger, iframe);
   (document.body || document.documentElement).appendChild(root);
+  // (v4.9.255) A panel restored from bfcache/cache can carry a
+  // stale "updating" banner without re-running its init status
+  // check. Push status on iframe load and on pageshow restore so
+  // the banner clears itself; sendStatusReply is hoisted.
+  iframe.addEventListener('load', () => { try { sendStatusReply(); } catch (e) {} });
+  fcOnWindow('pageshow', () => { try { sendStatusReply(); } catch (e) {} });
 
   const STORAGE_KEY = 'fc_pro_api_key';
   const STORAGE_MODEL = 'fc_pro_model';
@@ -533,7 +569,9 @@
   function sendStatusReply() {
     sendToPanel({
       action: 'FC_STATUS_REPLY', online: true,
-      injectorVersion: injectorReady ? window.FC_INJECT_VERSION : (window.FC_INJECT_VERSION || ''),
+      injectorVersion: fcInjectorActualVersion(),
+      injectorReady,
+      injectorLoadFailed,
     });
   }
 
@@ -908,7 +946,7 @@
       if (injectorVersionBlocked()) {
         sendStatusReply();
         sendToPanel({ action: 'FC_AUTOFILL_RESPONSE', detail: {
-          version: window.FC_INJECT_VERSION || '', success: false,
+          version: fcInjectorActualVersion(), success: false,
           message: injectorBlockedMessage('Auto-Fill'),
         } });
       } else {
@@ -924,7 +962,7 @@
       if (injectorVersionBlocked()) {
         sendStatusReply();
         sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: {
-          requestId: data.requestId, version: window.FC_INJECT_VERSION || '', success: false,
+          requestId: data.requestId, version: fcInjectorActualVersion(), success: false,
           message: injectorBlockedMessage('Benefit check'),
         } });
       } else {
@@ -935,7 +973,7 @@
       if (injectorVersionBlocked()) {
         sendStatusReply();
         sendToPanel({ action: 'FC_PULL_RESPONSE', detail: {
-          version: window.FC_INJECT_VERSION || '', success: false,
+          version: fcInjectorActualVersion(), success: false,
           message: injectorBlockedMessage('Pull'),
         } });
       } else {
@@ -954,10 +992,13 @@
     }
     if (data.action === 'FC_READ_LIVE_EDUCATION') {
       if (injectorVersionBlocked()) {
-        sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: { version: window.FC_INJECT_VERSION || '', success: false, head: null, spouse: null, members: [] } });
+        sendToPanel({ action: 'FC_LIVE_EDUCATION_RESPONSE', detail: { version: fcInjectorActualVersion(), success: false, head: null, spouse: null, members: [] } });
       } else {
         window.dispatchEvent(new CustomEvent(fcEvent('LIVE_EDUCATION_REQUEST')));
       }
+    }
+    if (data.action === 'FC_HALNAGAD_AUTO_START_ACK') {
+      try { window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_AUTO_START_ACK'), { detail: data.detail })); } catch (e) {}
     }
     if (data.action === 'FC_DOWNLOAD_JSON') {
       try {
@@ -995,6 +1036,10 @@
 
   fcOnWindow(fcEvent('PHOTO_STOPPED'), (event) => {
     sendToPanel({ action: 'FC_PHOTO_STOPPED', detail: event.detail });
+  });
+
+  fcOnWindow(fcEvent('HALNAGAD_AUTO_START'), (event) => {
+    sendToPanel({ action: 'FC_HALNAGAD_AUTO_START', detail: event.detail });
   });
 
   fcOnWindow(fcEvent('WEBSITE_TOAST'), (event) => {

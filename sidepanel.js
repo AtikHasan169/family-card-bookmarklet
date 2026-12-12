@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.254-live';
+const CURRENT_VERSION_TAG = 'v4.9.256-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,11 +65,21 @@ const CURRENT_VERSION_TAG = 'v4.9.254-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v129';
+const EXPECTED_INJECTOR_VERSION = 'v131';
 let injectorVersionKnown = '';
+let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
+function injectorVersionNum(v) {
+  const m = /^v(\d+)$/.exec(String(v || ''));
+  return m ? Number(m[1]) : -1;
+}
 function injectorVersionBlocked() {
-  return !!injectorVersionKnown && injectorVersionKnown !== EXPECTED_INJECTOR_VERSION;
+  // (v4.9.255) Only an OLDER injector blocks. Exact equality made
+  // a newer injector (cache skew: cached panel vs fresh inject.js)
+  // show "updating in place" and block forever; re-tapping the
+  // bookmarklet re-ran the same skewed pair and never cleared it.
+  return !!injectorVersionKnown
+    && injectorVersionNum(injectorVersionKnown) < injectorVersionNum(EXPECTED_INJECTOR_VERSION);
 }
 function renderInjectorVersionBanner() {
   try {
@@ -87,17 +97,21 @@ function renderInjectorVersionBanner() {
         + ' font-size:13px; font-weight:700; padding:10px 12px; text-align:center;';
       document.body.insertBefore(banner, document.body.firstChild);
     }
-    banner.textContent = '⚠ Injector (' + injectorVersionKnown + ') is updating in place. '
-      + 'Auto-Fill and Pull unlock in a moment — no reload needed. If this stays, tap the bookmarklet again.';
+    banner.textContent = injectorLoadFailedKnown
+      ? '⚠ Injector update failed to load. Tap the bookmarklet again.'
+      : '⚠ Injector (' + injectorVersionKnown + ') is updating in place. '
+        + 'Auto-Fill and Pull unlock in a moment — no reload needed. If this stays, tap the bookmarklet again.';
     banner.style.display = '';
   } catch (_) {}
 }
-function noteInjectorVersion(version) {
-  if (!version) return injectorVersionBlocked();
+function noteInjectorVersion(version, loadFailed) {
+  if (loadFailed !== undefined) injectorLoadFailedKnown = !!loadFailed;
+  if (!version) { renderInjectorVersionBanner(); return injectorVersionBlocked(); }
   // Monotonic guard: a late stale reply from a replaced injector
   // must never re-block after the new version was noted.
-  const num = (v) => { const m = /^v(\d+)$/.exec(String(v || '')); return m ? Number(m[1]) : -1; };
-  if (injectorVersionKnown && num(version) < num(injectorVersionKnown)) {
+  if (injectorVersionKnown
+      && injectorVersionNum(version) < injectorVersionNum(injectorVersionKnown)) {
+    renderInjectorVersionBanner();
     return injectorVersionBlocked();
   }
   injectorVersionKnown = String(version);
@@ -1621,7 +1635,9 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  { key: 'dss_benefit_details', label: 'DSS benefit details (বিবরণ)' },
+  // (v4.9.256) No DSS benefit details (বিবরণ) panel field: an
+  // existing website/imported value rides the record pass-through
+  // (normalizeOutput) but is never panel-edited or required.
 ];
 
 // Household / other info (v4.9.78): everything that is NOT one person's
@@ -1789,7 +1805,6 @@ const MEMBER_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  { key: 'dss_benefit_details', label: 'DSS benefit details (বিবরণ)' }
 ];
 // Government Card types (lookup type 42). 185 (NO Card) is not offered
 // — it means "no card", which is SSNP No.
@@ -4113,6 +4128,11 @@ function initApp() {
   if (typeof deviceInitOnOpen === 'function') void deviceInitOnOpen();
   postToParent({ action: 'FC_CHECK_STATUS' });
   postToParent({ action: 'FC_GET_API_KEY' });
+  // (v4.9.255) bfcache-restored panel: init does not re-run, so a
+  // stale injector banner would stay. Re-ask on pageshow.
+  window.addEventListener('pageshow', () => {
+    postToParent({ action: 'FC_CHECK_STATUS' });
+  });
 }
 
 if (document.readyState === 'loading') {
@@ -4313,6 +4333,26 @@ function handleIncomingMessages(e) {
     }
   }
 
+  if (e.data.action === 'FC_HALNAGAD_AUTO_START') {
+    const tok = halnagadAutoStartToken;
+    const askId = e.data.detail && e.data.detail.id;
+    const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
+    if (tok && !tok.used && Date.now() - tok.at < 1800000
+        && halnagadIdsMatch(tok.id, askId)
+        && halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
+        && tok.fingerprint === fpNow
+        && (!e.data.detail.fingerprint || e.data.detail.fingerprint === fpNow)) {
+      tok.used = true;
+      postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK', detail: { ok: true } });
+      setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
+      sendAutofillPayload();
+    } else if (tok && !tok.used) {
+      postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
+        detail: { ok: false, reason: 'panel data changed or identity mismatch' } });
+      setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
+    }
+  }
+
   if (e.data.action === 'FC_WEBSITE_TOAST') {
     const toastText = e.data.detail && e.data.detail.text ? String(e.data.detail.text).slice(0, 300) : '';
     if (toastText) setStatus('Website: ' + toastText, 'err');
@@ -4410,7 +4450,7 @@ function handleIncomingMessages(e) {
     }
   }
   if (e.data.action === 'FC_STATUS_REPLY') {
-    if (e.data.injectorVersion) noteInjectorVersion(e.data.injectorVersion);
+    noteInjectorVersion(e.data.injectorVersion, e.data.injectorLoadFailed);
     const pill = $('connStatus');
     if (e.data.online) {
       pill.classList.add('online');
@@ -5747,7 +5787,6 @@ function syncBenefitCardDom(cardEl, rec) {
   }
 }
 function paintBenefitNote(cardEl, rec, result, opts) {
-  if (rec && Number(rec.is_dss_training_or_financial_benefit)===1 && !String(rec.dss_benefit_details||'').trim()) { const w=cardEl&&cardEl.querySelector('[data-field="dss_benefit_details"]'); if(w){w.classList.add('field-warning'); w.title='DSS Yes হলে বিবরণ লিখুন';} }
   if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
   // (v4.9.239) Sanitize + DOM sync on EVERY paint path, before any
   // return: a restored/open card can never show a grown list, and
@@ -10642,6 +10681,8 @@ function clearIdentityVerdicts() {
     typeof brnNameAi !== 'undefined' ? brnNameAi : null,
   ];
   for (const m of maps) { try { if (m && m.clear) m.clear(); } catch (_) {} }
+  try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
+  try { if (typeof postToParent === 'function') postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
   try { if (typeof nidCheckInFlight !== 'undefined') nidCheckInFlight.clear(); } catch (_) {}
   try { if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.clear(); } catch (_) {}
 }
@@ -14218,7 +14259,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         if (k === 'facilities_ids' || k === 'is_ssnp_covered'
             || k === 'is_dss_training_or_financial_benefit'
             || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
-            || k === 'ssnp_explicit' || k === 'dss_explicit') delete row[k];
+            || k === 'ssnp_explicit' || k === 'dss_explicit' || k === 'dss_benefit_details') delete row[k];
       }
     };
     stripDumpBenefit(result.full_form_dump.head_data);
@@ -16833,7 +16874,37 @@ const EDUCATION_OPTIONS = [
   { id: 93, label: 'স্নাতকোত্তর / কামিল / Post Graduate' }
 ];
 
-function sendAutofillPayload() {
+// (v4.9.256) One-press halnagad auto-start: the user's normal
+// Auto-Fill press arms an identity-bound token; after auto-Yes +
+// halnagad hydration the injector asks once and the panel
+// dispatches the sequential Auto-Fill itself — no second press.
+let halnagadAutoStartToken = null; // {id, at, used}
+function halnagadHeadIdOf(record) {
+  const h = (record && record.head) || {};
+  return String(h.nid || h.nid_or_brn || h.brn_id || '').replace(/\D+/g, '');
+}
+function halnagadIdsMatch(a, b) {
+  const x = String(a || '').replace(/\D+/g, '');
+  const y = String(b || '').replace(/\D+/g, '');
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const pair = x.length < y.length ? [x, y] : [y, x];
+  return pair[0].length === 13 && pair[1].length === 17
+    && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
+}
+function halnagadPayloadFingerprint(record) {
+  try {
+    const h = (record && record.head) || {};
+    const ids = ((record && record.family_members) || []).map(m => String((m && (m.nid_or_brn || m.nid)) || ''));
+    const str = JSON.stringify([h.nid || h.nid_or_brn || '', h.name_en || '', h.mobile_number || '',
+      h.address_division_id || '', h.address_text || '', ids,
+      (record && record.cash_usages) || []]);
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+    return String(hash);
+  } catch (_) { return ''; }
+}
+function sendAutofillPayload(opts) {
   // (v4.9.61) The pulled draft photos ride along (from a Pull or an
   // imported JSON export) so Auto-Fill can upload them to the form —
   // before this they only ever displayed in the panel. A shallow copy
@@ -16858,7 +16929,7 @@ function sendAutofillPayload() {
           if (k === 'facilities_ids' || k === 'is_ssnp_covered'
               || k === 'is_dss_training_or_financial_benefit'
               || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
-              || k === 'ssnp_explicit' || k === 'dss_explicit') delete row[k];
+              || k === 'ssnp_explicit' || k === 'dss_explicit' || k === 'dss_benefit_details') delete row[k];
         }
       };
       stripDump(dump.head_data);
@@ -16885,6 +16956,12 @@ function sendAutofillPayload() {
       bySlot.set(slot, entry);
     }
     if (bySlot.size) payload.images = [...bySlot.values()];
+  }
+  if (opts && opts.armAutoStart) {
+    const id = halnagadHeadIdOf(state.lastExtracted);
+    const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
+    halnagadAutoStartToken = id ? { id, at: Date.now(), used: false, fingerprint } : null;
+    if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
   postToParent({ action: 'FILL_VUE_FORM', payload });
   setStatus('Filling form — please wait…', 'idle');
@@ -16914,7 +16991,7 @@ async function triggerFormAutofill() {
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
-  sendAutofillPayload();
+  sendAutofillPayload({ armAutoStart: true });
 }
 
 // EXPORT_FILENAME_START
