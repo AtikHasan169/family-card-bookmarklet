@@ -110,13 +110,17 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v128: halnagad popup Yes auto-click (guarded, once) +
+  // sequential halnagad tab machine fill->Next/save->wait
+  // save+show->verify->next; consent only on final tab;
+  // never auto-submit. Normal form unchanged otherwise.
   // v125: benefit status differentiation — only Active beneficiary
   // counts; Inactive/Waiting/Deleted/application clear auto SSNP/DSS.
   // v124: halnagad watcher actually heals live — arm data handed
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_VERSION = 'v126';
+  const FC_INJECT_VERSION = 'v128';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -4666,15 +4670,103 @@
     if(isMfs){ if(/^\+88(01[3-9]\d{8})$/.test(x))x=x.slice(3); else if(/^88(01[3-9]\d{8})$/.test(x))x=x.slice(2); }
     return x;
   }
+  function consentCheckboxEl(){
+    try{
+      const els=[...document.querySelectorAll('input[type="checkbox"]')];
+      return els.find(e=>{
+        if(e.closest && e.closest('#fc-floating-root,#fc-helper-root'))return false;
+        const wrap=e.closest?e.closest('.v-input'):null;
+        const txt=((wrap&&wrap.textContent)||'')+' '+(e.name||'')+' '+(e.id||'');
+        return /সম্মতি|ঘোষণা|consent|declaration/i.test(txt);
+      })||null;
+    }catch(_){return null;}
+  }
   function consentStatus(vmHead,allVms,headTarget){
-    const vals=[]; const push=v=>{if(v!==undefined&&v!==null)vals.push(v);};
-    if(headTarget){push(headTarget.is_declaration_consented);push(headTarget.isDeclarationConsented);}
-    for(const v of [vmHead,...(allVms||[])]){if(!v)continue;push(v.isDeclarationConsented);push(v.is_declaration_consented);if(v.data){push(v.data.is_declaration_consented);push(v.data.isDeclarationConsented);}}
-    if(vals.some(v=>v===true||Number(v)===1))return 'checked';
-    if(vals.length)return 'unchecked';
-    try{const els=[...document.querySelectorAll('input[type="checkbox"]')];const el=els.find(e=>/সম্মতি|ঘোষণা|consent|declaration/i.test((e.closest('label')?.textContent||'')+' '+(e.name||'')+' '+(e.id||'')));if(el)return el.checked?'checked':'unchecked';}catch(_){}
+    for(const v of [vmHead,...(allVms||[])]){if(v&&'isDeclarationConsented' in v)return Number(v.isDeclarationConsented)===1?'checked':'unchecked';}
+    const el=consentCheckboxEl(); if(el)return el.checked?'checked':'unchecked';
+    if(headTarget&&headTarget.is_declaration_consented!==undefined)return Number(headTarget.is_declaration_consented)===1?'checked':'unchecked';
     return 'not-found';
   }
+  let consentContext=null; let consentManualUntick=false;
+  function consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,extras){
+    const missing=[]; const add=x=>{if(x&&!missing.includes(x))missing.push(x);};
+    const ht=headTarget||getHeadTargetObj(vmHead)||{};
+    const mob=toEnDigits(String(ht.mobile||'')).replace(/\D+/g,'');
+    if(!/^01\d{9}$/.test(mob))add('Mobile number');
+    if(!String(ht.name_bn||'').trim())add('Head name (Bangla)');
+    if(!String(ht.name_en||'').trim())add('Head name (English)');
+    if(!(ht.verification_number||ht.nid||ht.brn_id))add('Head NID/BRN');
+    if(!(ht.date_of_birth||ht.dob))add('Head date of birth');
+    if(isEmptyModelVal(ht.education_status))add('Head education');
+    if(isEmptyModelVal(ht.profession)||!validHeadProfessionId(ht.profession))add('Head profession');
+    if(isEmptyModelVal(ht.marital_status))add('Head marital status');
+    if(Number(ht.account_type)===1){ if(isEmptyModelVal(ht.bank_name))add('Bank name'); if(isEmptyModelVal(ht.branch_name)||String(ht.branch_name)==='0')add('Bank branch'); }
+    else if(Number(ht.account_type)===2){ if(isEmptyModelVal(ht.mfs_name))add('MFS name'); }
+    else add('Account type');
+    if(targetMemberList&&targetMemberList.length&&counts&&defs){
+      let full=false; try{full=isFormFullyFilled(vmHead,vmMembers,allVms,ht,targetMemberList,counts,defs);}catch(_){}
+      if(!full)add('Member/PMT/Programme fields');
+    }
+    const ex=extras||{};
+    (ex.optionUnfilled||[]).forEach(x=>add(String(x)));
+    (ex.landingPending||[]).forEach(x=>add('Correction not landed: '+x));
+    if(ex.photoResults){
+      const pr=ex.photoResults;
+      if(pr.failed&&pr.failed.length)add('Photo upload failed: '+pr.failed.join(', '));
+      if(pr.pendingVerification&&pr.pendingVerification.length)add('Photo pending NID verification: '+pr.pendingVerification.join(', '));
+      if(pr.deferred&&pr.deferred.length)add('Photo pending: '+pr.deferred.join(', '));
+      if(pr.requiredMissing&&pr.requiredMissing.length)add('Required photo missing: '+pr.requiredMissing.join(', '));
+    }
+    if(ex.cashUsage&&Array.isArray(ex.cashUsage.warnings))ex.cashUsage.warnings.forEach(x=>add(String(x)));
+    return missing;
+  }
+  function applyConsentValue(vmHead,allVms,headTarget,want){
+    const val=want?1:0; let touched=false; const seen=new Set();
+    for(const v of [vmHead,...(allVms||[])]){
+      if(!v||seen.has(v))continue; seen.add(v);
+      const isFormVm=('isDeclarationConsented' in v)||typeof v.markDraftModuleDirty==='function'||Array.isArray(v.familyMembers);
+      if(!isFormVm)continue;
+      if(!('isDeclarationConsented' in v)&&v!==vmHead)continue;
+      setReactive(v,v,'isDeclarationConsented',val); touched=true;
+      if(v.data&&typeof v.data==='object'&&'is_declaration_consented' in v.data)setReactive(v,v.data,'is_declaration_consented',val);
+      try{if(typeof v.markDraftModuleDirty==='function')v.markDraftModuleDirty('consent');}catch(_){}
+      try{if(typeof v.$forceUpdate==='function')v.$forceUpdate();}catch(_){}
+    }
+    if(headTarget&&'is_declaration_consented' in headTarget)setReactive(vmHead,headTarget,'is_declaration_consented',val);
+    const el=consentCheckboxEl();
+    if(el){el.checked=!!want; try{el.setAttribute&&el.setAttribute('aria-checked',want?'true':'false');}catch(_){}
+      const wrap=el.closest?el.closest('.v-input'):null;
+      if(wrap&&wrap.__vue__){const cv=wrap.__vue__; try{cv.internalValue=val;cv.lazyValue=val;if('isActive' in cv)cv.isActive=!!want;cv.$forceUpdate&&cv.$forceUpdate();}catch(_){}}
+    }
+    return touched||!!el;
+  }
+  function installConsentGuard(){
+    if(typeof document==='undefined'||!document.addEventListener)return;
+    const handler=(event)=>{
+      if(!fcInjectorAlive())return;
+      const t=event&&event.target; if(!t||(t.closest&&t.closest('#fc-floating-root,#fc-helper-root')))return;
+      const wrap=t.closest?t.closest('.v-input'):null; if(!wrap)return;
+      if(!/সম্মতি|ঘোষণা|consent|declaration/i.test(wrap.textContent||''))return;
+      const input=wrap.querySelector?wrap.querySelector('input[type="checkbox"]'):null; if(!input||input.disabled)return;
+      setTimeout(()=>{
+        if(!fcInjectorAlive())return;
+        let nodes; try{nodes=getVueNodes();}catch(_){return;}
+        const ht=getHeadTargetObj(nodes.vmHead); const ctx=consentContext;
+        const missing=ctx?consentMissingFields(nodes.vmHead,nodes.vmMembers,nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,ctx.extras)
+          :consentMissingFields(nodes.vmHead,nodes.vmMembers,nodes.allVms,ht,null,null,null,null);
+        const cv=wrap.__vue__;
+        const wantNow=cv&&cv.internalValue!==undefined?Number(cv.internalValue)===1:!!input.checked;
+        if(missing.length){
+          applyConsentValue(nodes.vmHead,nodes.allVms,ht,false); consentManualUntick=false;
+          try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),{detail:{kind:'warning',text:'Consent tick removed — missing: '+missing.join('; ')}}));}catch(_){}
+        }else{ applyConsentValue(nodes.vmHead,nodes.allVms,ht,wantNow); consentManualUntick=!wantNow; }
+      },50);
+    };
+    document.addEventListener('click',handler,true);
+    fcInjectorListeners.push(['__document_click__',handler,true]);
+  }
+  installConsentGuard();
+
   function resolveProgramState(vmHead, allVms, headTarget) {
     // (v40) Prefer a NON-EMPTY applicationAllowanceValues array: the
     // main form component initialises it to [] and it only fills when
@@ -7827,13 +7919,15 @@
 
   let autofillInFlight = false;
 
-  fcOnWindow(fcEvent('AUTOFILL'), async (event) => {
-    if (!fcInjectorAlive()) return;
-    const payload = event.detail;
-    if (!payload) return;
+  // (v128) Fill core extracted so the halnagad sequential machine
+  // can run it once per tab (inner runs suppress result/watchers/
+  // consent-tick; the wrapper owns those). Normal form: one run,
+  // unchanged behaviour.
+  async function runAutofill(payload, seqOpts) {
+    seqOpts = seqOpts || {};
     normalizePayloadScripts(payload); // v32: Bangla-digit NID -> English, wrong-script name letters stripped
 
-    if (autofillInFlight) {
+    if (!seqOpts.inner && autofillInFlight) {
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' }
       }));
@@ -7842,10 +7936,9 @@
 
     let { vmHead, vmMembers, allVms } = getVueNodes();
     if (!vmHead && !vmMembers && (!allVms || !allVms.length)) {
-      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: false, message: 'Vue application form not detected on this page.' }
-      }));
-      return;
+      const noForm = { version: FC_INJECT_VERSION, success: false, message: 'Vue application form not detected on this page.' };
+      if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: noForm }));
+      return noForm;
     }
 
     autofillInFlight = true;
@@ -7855,7 +7948,7 @@
     // keeps refilling.
     clearActiveWatchTimers();
     try { const pp = photoWatchState.pendingVerification; if (pp) { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms); } } catch (_) {}
-    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+    if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
 
@@ -7868,7 +7961,7 @@
       // second click. Then re-read the Vue nodes: components may have
       // re-mounted while loading.
       await waitForFormReady(vmHead, vmMembers);
-      if (!fcInjectorAlive()) { autofillInFlight = false; return; }
+      if (!fcInjectorAlive()) { if (!seqOpts.inner) autofillInFlight = false; return null; }
       const fresh = getVueNodes();
       if (fresh.vmHead) vmHead = fresh.vmHead;
       if (fresh.vmMembers) vmMembers = fresh.vmMembers;
@@ -8721,7 +8814,7 @@
       if (!isHalnagadForm) {
         try { watchNormalBankProgramme(vmHead, allVms, vmMembers, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, payload.head || null); } catch (_) {}
       }
-      if (isHalnagadForm) {
+      if (isHalnagadForm && (!seqOpts.inner || seqOpts.armWatchers)) {
         try { watchSingleBranch(branchDesiredFromPayload(payload.head), vmHead, allVms, vmMembers); } catch (_) {}
         try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
         try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
@@ -8787,18 +8880,24 @@
           cashUsage = { ...cashUsage, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
         } catch (_) { cashUsage = { ...cashUsage, effectiveTotal: null, cashVerified: false }; }
       }
-      const consentNote=(()=>{const c=consentStatus(vmHead,allVms,headTarget);return c==='unchecked'?' Needs manual selection: Consent/declaration tick.':c==='not-found'?' Consent/declaration not checked (control not found).':'';})(); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const landing0=correctionLanding(correctionsHead, memberSets, headTarget, finalMemberRows, targetMemberList);
+      const consentExtras={optionUnfilled,landingPending:landing0.pending,photoResults,cashUsage};
+      consentContext={targetMemberList,counts,defs,extras:consentExtras};
+      const consentMissing=consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras);
+      const consentWant=(!seqOpts.inner||seqOpts.finalTab)?consentMissing.length===0:false;
+      applyConsentValue(vmHead,allVms,headTarget,consentWant);
+      if(consentWant)consentManualUntick=false;
+      const consentNote=consentWant?' Consent tick: auto-ticked (form complete).':((seqOpts.inner&&!seqOpts.finalTab)?' Consent tick: pending final tab.':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
       // landed ones; a pending correction survives for the next
       // Auto-Fill instead of being consumed by a fill that merely ran.
-      const landing = correctionLanding(correctionsHead, memberSets, headTarget, finalMemberRows, targetMemberList);
+      const landing = landing0;
       const pendingNote = landing.pending.length
         ? ` Corrections pending (not landed yet — they will be retried on the next Auto-Fill): ${landing.pending.join('; ')}.`
         : '';
-      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-        detail: {
+      const resultDetail = {
           version: FC_INJECT_VERSION,
           success: true,
           correctionsApplied: landing.landed.length,
@@ -8809,18 +8908,297 @@
           rowsReordered,
           cashUsage,
           photos: photoResults,
+          consent: consentWant?'ticked':'blocked',
+          consentMissing,
           message: alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
             : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`
-        }
-      }));
+      };
+      if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: resultDetail }));
+      return resultDetail;
     } catch (err) {
-      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: false, message: `Autofill error: ${err.message}` }
-      }));
+      const errDetail = { version: FC_INJECT_VERSION, success: false, message: `Autofill error: ${err.message}` };
+      if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: errDetail }));
+      return errDetail;
     } finally {
+      if (!seqOpts.inner) autofillInFlight = false;
+    }
+  }
+
+
+  // (v128) Halnagad sequential machine + popup Yes auto-click.
+  // Save posts ONLY the current tab, then /show rebuilds the whole
+  // form from the server draft — filling all tabs first loses the
+  // unsaved ones. So: fill -> website Next/save -> wait save+show
+  // hydration -> verify tab advanced -> refill next tab. Real-time
+  // visible tab movement; never auto-submit.
+  let halnagadSeqActive = false;
+  let halnagadSeqStop = false;
+  function halnagadVmNow() {
+    try {
+      const n = getVueNodes();
+      return (n.allVms || []).find(isHalnagadUpdateVm)
+        || (isHalnagadUpdateVm(n.vmMembers) ? n.vmMembers : null)
+        || (isHalnagadUpdateVm(n.vmHead) ? n.vmHead : null);
+    } catch (_) { return null; }
+  }
+  function halnagadTabInfo(vm) {
+    const defs = (vm && Array.isArray(vm.visibleTabDefs)) ? vm.visibleTabDefs : [];
+    const keys = defs.map((d) => (d && (d.key || d.id || d.name)) != null ? String(d.key || d.id || d.name) : '').filter(Boolean);
+    let idx = -1;
+    const at = vm ? vm.activeTab : null;
+    if (typeof at === 'number' && keys[at] !== undefined && String(at) !== keys[at]) idx = at;
+    if (idx < 0 && at != null) idx = keys.indexOf(String(at));
+    if (idx < 0 && vm && typeof vm.activeTabId === 'number') idx = vm.activeTabId;
+    if (idx < 0) idx = 0;
+    return { keys, idx, key: keys[idx] || ('tab ' + (idx + 1)),
+      isLast: keys.length ? idx >= keys.length - 1 : /consent/i.test(String(at || '')) };
+  }
+  function halnagadBusy(vm) {
+    return !!(vm && (vm.saving || vm.loading || vm.processing || vm.isSaving || vm.isLoading
+      || vm.imageProcessing || vm.signProcessing || vm.houseProcessing));
+  }
+  async function waitHalnagadSettle(beforeKey, timeoutMs) {
+    const t0 = Date.now();
+    let stable = 0, sawBusy = false, quietSince = 0;
+    while (Date.now() - t0 < (timeoutMs || 60000)) {
+      if (halnagadSeqStop) return { ok: false, reason: 'stopped by user' };
+      if (!fcInjectorAlive()) return { ok: false, reason: 'injector replaced' };
+      const vm = halnagadVmNow();
+      if (vm) {
+        if (halnagadBusy(vm)) { sawBusy = true; stable = 0; quietSince = 0; }
+        else {
+          const info = halnagadTabInfo(vm);
+          if (info.key !== beforeKey) {
+            stable++;
+            if (stable >= 2) return { ok: true, vm, info };
+          } else {
+            stable = 0;
+            if (!quietSince) quietSince = Date.now();
+            // Save+show finished but tab did not move: validation or
+            // server error. Give slow hydration a grace window first.
+            if (sawBusy && Date.now() - quietSince > 2500) {
+              const err = window.__FC_LAST_WEBSITE_ERROR__;
+              return { ok: false, reason: (err && err.at > t0 - 1000 && err.text)
+                ? err.text : 'tab did not advance after save (validation?)' };
+            }
+            if (!sawBusy && Date.now() - t0 > 8000) {
+              const err = window.__FC_LAST_WEBSITE_ERROR__;
+              return { ok: false, reason: (err && err.at > t0 - 1000 && err.text)
+                ? err.text : 'Next/save did not start' };
+            }
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return { ok: false, reason: 'timed out waiting for save + reload' };
+  }
+  function seqStatusPill(text) {
+    try {
+      if (typeof document === 'undefined' || !document.body) return;
+      let el = document.getElementById('fc-seq-status');
+      if (!text) { if (el) el.remove(); return; }
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'fc-seq-status';
+        el.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;background:#0f2a43;color:#fff;'
+          + 'font:600 13px system-ui;padding:8px 10px;border-radius:10px;display:flex;gap:10px;align-items:center;'
+          + 'box-shadow:0 4px 18px rgba(0,0,0,.35);max-width:80vw';
+        const span = document.createElement('span'); span.id = 'fc-seq-status-text';
+        const btn = document.createElement('button');
+        btn.textContent = 'Stop';
+        btn.style.cssText = 'background:#dc2626;color:#fff;border:0;border-radius:8px;padding:4px 10px;font-weight:700';
+        btn.addEventListener('click', () => { halnagadSeqStop = true; });
+        el.appendChild(span); el.appendChild(btn);
+        document.body.appendChild(el);
+      }
+      const span = el.querySelector('#fc-seq-status-text');
+      if (span) span.textContent = text;
+    } catch (_) {}
+  }
+  async function runHalnagadSequential(payload) {
+    if (autofillInFlight) {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' }
+      }));
+      return;
+    }
+    autofillInFlight = true;
+    halnagadSeqActive = true;
+    halnagadSeqStop = false;
+    const doneTabs = [];
+    let lastDetail = null, stopTab = '', stopReason = '';
+    try {
+      for (let guard = 0; guard < 16; guard++) {
+        if (halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+        const vm0 = halnagadVmNow();
+        if (!vm0) { stopReason = 'halnagad form not found'; break; }
+        const info = halnagadTabInfo(vm0);
+        stopTab = info.key;
+        seqStatusPill('Halnagad: filling ' + info.key + '…');
+        const detail = await runAutofill(payload, {
+          inner: true, finalTab: info.isLast, armWatchers: info.isLast });
+        lastDetail = detail;
+        if (!detail || detail.success === false) {
+          stopReason = (detail && detail.message) || 'fill failed';
+          break;
+        }
+        if (info.isLast) { doneTabs.push(info.key); stopReason = ''; break; }
+        if (halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+        const vm = halnagadVmNow() || vm0;
+        // Validate current tab before saving it.
+        if (typeof vm.validateTab === 'function') {
+          let valid = true;
+          try { valid = await vm.validateTab(info.idx); } catch (_) { valid = true; }
+          if (valid === false) {
+            stopReason = 'incomplete: ' + ((detail.consentMissing || []).join('; ')
+              || 'required fields missing on this tab');
+            break;
+          }
+        }
+        seqStatusPill('Halnagad: saving ' + info.key + '…');
+        try {
+          if (typeof vm.goNextTab === 'function') await vm.goNextTab();
+          else if (typeof vm.saveCurrentTab === 'function') await vm.saveCurrentTab();
+          else {
+            const btn = [...document.querySelectorAll('button')].find((b) =>
+              !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
+              && /পরবর্তী|next/i.test(b.textContent || ''));
+            if (!btn) { stopReason = 'Next button/method not found'; break; }
+            btn.click();
+          }
+        } catch (e) {
+          stopReason = 'save failed: ' + (e && e.message || e);
+          break;
+        }
+        const settled = await waitHalnagadSettle(info.key);
+        if (!settled.ok) { stopReason = settled.reason; break; }
+        doneTabs.push(info.key);
+      }
+    } finally {
+      halnagadSeqActive = false;
+      seqStatusPill('');
       autofillInFlight = false;
     }
+    // Stopped before final tab: one last inner fill arms the
+    // blank-only halnagad watcher (paused during sequence) and
+    // leaves consent unticked. Resume = Auto-Fill again from here.
+    if (stopReason && lastDetail && lastDetail.success !== false) {
+      try {
+        autofillInFlight = true;
+        lastDetail = await runAutofill(payload, { inner: true, finalTab: false, armWatchers: true }) || lastDetail;
+      } catch (_) {} finally { autofillInFlight = false; }
+    }
+    const base = lastDetail || { version: FC_INJECT_VERSION, success: false };
+    const seqNote = stopReason
+      ? ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
+        + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
+        + '. Fix and press Auto-Fill to resume from this tab.'
+      : ' Halnagad sequence complete: ' + doneTabs.join(' → ') + '. Submit is yours to press.';
+    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+      detail: { ...base, version: FC_INJECT_VERSION,
+        success: stopReason ? false : base.success !== false,
+        halnagadSequence: { doneTabs, stoppedAt: stopReason ? stopTab : null, reason: stopReason || null },
+        message: String(base.message || '') + seqNote }
+    }));
+  }
+
+  // (v128) Popup Yes auto-click, gated on the PANEL benefit verdict
+  // for the head: only a migration record (benefit / not_receiving
+  // incl. Waiting / application) may auto-Yes. Benefit nai (none),
+  // unverifiable, or no verdict: never click. Dialog identity must
+  // match the gate head id; once per dialog; user No/close wins.
+  let halnagadGate = null; // {id, verdict, program, at}
+  const halnagadYesClicked = new Set();
+  let halnagadUserSaidNo = '';
+  fcOnWindow(fcEvent('HALNAGAD_GATE'), (event) => {
+    const d = event && event.detail;
+    if (!d) return;
+    halnagadGate = { id: String(d.id || '').replace(/\D+/g, ''),
+      verdict: String(d.verdict || ''), program: String(d.program || ''), at: Date.now() };
+  });
+  function gateIdMatches(gateId, formId) {
+    const a = String(gateId || '').replace(/\D+/g, '');
+    const b = String(formId || '').replace(/\D+/g, '');
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // 13-digit NID vs 17-digit (birth-year prefix) forms.
+    return a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10);
+  }
+  function halnagadDialogVm() {
+    try {
+      const n = getVueNodes();
+      return (n.allVms || []).find((v) => v && 'halnagadDialog' in v) || null;
+    } catch (_) { return null; }
+  }
+  function installHalnagadYesAutoClick() {
+    // User No/close always wins for that dialog instance.
+    try {
+      const noHandler = (event) => {
+        const t = event && event.target;
+        const btn = t && t.closest ? t.closest('button') : null;
+        if (!btn || btn.closest('#fc-floating-root,#fc-helper-root')) return;
+        const txt = String(btn.textContent || '').trim();
+        if (/^(না|no\b)/i.test(txt)) {
+          const vm = halnagadDialogVm();
+          if (vm && vm.halnagadDialog) {
+            halnagadUserSaidNo = String(vm.halnagadDialogAnimKey || '')
+              + '|' + String((vm.data && vm.data.verification_number) || '');
+          }
+        }
+      };
+      document.addEventListener('click', noHandler, true);
+      fcInjectorListeners.push(['__document_click__', noHandler, true]);
+    } catch (_) {}
+    const tick = () => {
+      try {
+        if (!fcInjectorAlive() || halnagadSeqActive) return;
+        if (isHalnagadUpdatePath()) return; // already on update form
+        const vm = halnagadDialogVm();
+        if (!vm || !vm.halnagadDialog || vm.halnagadLoading) return;
+        if (!halnagadGate) return;
+        if (!['benefit', 'not_receiving', 'application'].includes(halnagadGate.verdict)) return;
+        const formId = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
+        if (!gateIdMatches(halnagadGate.id, formId)) return;
+        const key = String(vm.halnagadDialogAnimKey || '') + '|' + String(formId || '');
+        if (halnagadYesClicked.has(key) || halnagadUserSaidNo === key) return;
+        if (typeof vm.confirmHalnagadYes !== 'function') return;
+        halnagadYesClicked.add(key);
+        seqStatusPill('Halnagad: benefit record found — opening migration form…');
+        setTimeout(() => seqStatusPill(''), 4000);
+        try {
+          window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'), {
+            detail: { kind: 'warning', text: 'Halnagad: auto Yes (benefit record: '
+              + (halnagadGate.program || halnagadGate.verdict) + ')' } }));
+        } catch (_) {}
+        const p = vm.confirmHalnagadYes();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    };
+    // setTimeout chain (not a watcher interval): dialog poll must
+    // not count as / be cancelled with Auto-Fill watcher timers.
+    let timer = null;
+    const loop = () => { tick(); if (fcInjectorAlive()) { timer = setTimeout(loop, 500);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      fcInjectorListeners.push(['__timeout__', timer, null]); } };
+    timer = setTimeout(loop, 500);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    fcInjectorListeners.push(['__timeout__', timer, null]);
+  }
+  installHalnagadYesAutoClick();
+
+  fcOnWindow(fcEvent('AUTOFILL'), async (event) => {
+    if (!fcInjectorAlive()) return;
+    const payload = event.detail;
+    if (!payload) return;
+    let hal = false;
+    try {
+      hal = isHalnagadUpdatePath()
+        || (getVueNodes().allVms || []).some((v) => isHalnagadUpdateVm(v));
+    } catch (_) {}
+    if (hal) await runHalnagadSequential(payload);
+    else await runAutofill(payload);
   });
 
   // --- Pull Draft photos (applicant photo / signature / house photo) ---
@@ -11200,7 +11578,7 @@
       if (fcInjectorDestroyed) return;
       fcInjectorDestroyed = true;
       fcInjectorListeners.forEach(([type, fn, options]) => {
-        try { window.removeEventListener(type, fn, options); } catch (_) {}
+        try { if(type==='__document_click__')document.removeEventListener('click',fn,options); else if(type==='__interval__')clearInterval(fn); else if(type==='__timeout__')clearTimeout(fn); else window.removeEventListener(type, fn, options); } catch (_) {}
       });
       fcInjectorListeners.length = 0;
       try { clearActiveWatchTimers(); } catch (_) {}
