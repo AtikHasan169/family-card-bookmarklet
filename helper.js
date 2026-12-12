@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v38';
+    var HELPER_VERSION = 'helper-v39';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -813,6 +813,40 @@
       }
       return NaN;
     }
+
+    // Teacher profession aliases (helper-v39): panel-only choices
+    // audit as their valid website ids. Ambiguous Teacher/শিক্ষক
+    // alone never guesses MPO/Government/Private.
+    var AUDIT_PROFESSION_ALIASES = {
+      mpo_teacher: { value: 'mpo_teacher', livelihood: 212, head: 107, gov: 0,
+        labels: ['এমপিওভুক্ত শিক্ষক / MPO Teacher', 'এমপিওভুক্ত শিক্ষক', 'MPO Teacher'] },
+      government_teacher: { value: 'government_teacher', livelihood: 213, head: 107, gov: 1,
+        labels: ['সরকারি শিক্ষক / Government Teacher', 'সরকারি শিক্ষক', 'Government Teacher', 'Govt Teacher'] },
+      private_non_mpo_teacher: { value: 'private_non_mpo_teacher', livelihood: 212, head: 107, gov: 0,
+        labels: ['বেসরকারি (নন-এমপিও) শিক্ষক / Private (Non-MPO) Teacher',
+          'বেসরকারি (নন-এমপিও) শিক্ষক', 'Private (Non-MPO) Teacher',
+          'Private Teacher', 'Non-MPO Teacher'] }
+    };
+    function auditProfessionAlias(value) {
+      var raw = value && typeof value === 'object'
+        ? (value.value || value.id || value.label || value.name || '') : value;
+      var text = String(raw == null ? '' : raw).normalize('NFC').trim();
+      if (!text) return null;
+      var key = text.toLowerCase().replace(/[\s-]+/g, '_');
+      if (AUDIT_PROFESSION_ALIASES[key]) return AUDIT_PROFESSION_ALIASES[key];
+      var keys = Object.keys(AUDIT_PROFESSION_ALIASES);
+      for (var i = 0; i < keys.length; i++) {
+        var def = AUDIT_PROFESSION_ALIASES[keys[i]];
+        for (var j = 0; j < def.labels.length; j++) {
+          if (auditLabelKey(def.labels[j]) === auditLabelKey(text)) return def;
+        }
+      }
+      if (/non[-\s]?mpo|নন[-\s]?এমপিও|বেসরকারি.*শিক্ষক|private.*teacher|teacher.*private/i.test(text)) return AUDIT_PROFESSION_ALIASES.private_non_mpo_teacher;
+      if (/এমপিওভুক্ত|এমপিও.*শিক্ষক|\bmpo\b.*teacher|teacher.*\bmpo\b/i.test(text)) return AUDIT_PROFESSION_ALIASES.mpo_teacher;
+      if (/সরকারি.*শিক্ষক|government.*teacher|govt\.?.*teacher|teacher.*government/i.test(text)) return AUDIT_PROFESSION_ALIASES.government_teacher;
+      return null;
+    }
+
     function auditGenderName(value) {
       var raw = String(value && typeof value === 'object' ? (value.value || value.label || value.name || '') : (value == null ? '' : value)).normalize('NFC').trim();
       var key = raw.toLowerCase();
@@ -869,6 +903,18 @@
       var rawDob = pick(out, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']); out.date_of_birth = parseDobValue(rawDob) || rawDob; out.dob = out.date_of_birth;
       out.education_id = auditOptionId(pick(out, ['education_id', 'education_status_id']), 'education');
       out.education_status_id = out.education_id;
+      var aliasDef = auditProfessionAlias(out.profession_alias)
+        || auditProfessionAlias(out.profession)
+        || auditProfessionAlias(out.livelihood_profession_id);
+      if (aliasDef) {
+        out.profession_alias = aliasDef.value;
+        out.livelihood_profession_id = aliasDef.livelihood;
+        out.profession = isHead ? aliasDef.head : aliasDef.livelihood;
+        out.is_gov_job_holder = aliasDef.gov;
+        out.is_govt_job = aliasDef.gov;
+      } else if (out.profession_alias !== undefined) {
+        delete out.profession_alias;
+      }
       var liv = auditOptionId(out.livelihood_profession_id, 'livelihood');
       if (Number.isNaN(liv)) liv = auditOptionId(out.livelihood_profession_id, 'profession');
       if (!Number.isNaN(liv)) out.livelihood_profession_id = liv;
@@ -896,6 +942,9 @@
       if (!Number.isNaN(mfsId)) out.mfs_provider_id = mfsId;
       var lit = auditOptionId(out.literacy_id, 'literacy'); if (!Number.isNaN(lit)) out.literacy_id = lit;
       out.income = pick(out, ['income', 'yearly_income', 'estimate_annual_income']);
+      if (out.is_gov_job_holder === undefined && out.is_govt_job !== undefined) {
+        out.is_gov_job_holder = out.is_govt_job;
+      }
       var health = auditOptionId(pick(out, ['health_status_id', 'health_condition_id']), 'health');
       out.health_status_id = Number.isNaN(health) ? pick(out, ['health_status_id', 'health_condition_id']) : health;
       out.health_condition_id = out.health_status_id;
