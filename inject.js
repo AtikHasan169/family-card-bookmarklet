@@ -110,6 +110,13 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v143: normal photo exactly-once (v251 single-owner claim/
+  // coalesce principle inside partial flow): identity+slot+hash
+  // ledger across continuation/pending/watcher/recheck/Next/
+  // second Auto-Fill; landed slots repair/relabel, never
+  // re-upload; form/data/state File cleared after landing so
+  // website ensureMediaUploadsBeforeNext cannot upload twice;
+  // existing 0 B slots relabel from panel bytes/HEAD/name-only.
   // v142: uploaded-photo label shows actual normalized file
   // name+size (not 0 B) while data[field] stays the stored path;
   // label metadata persists and the photo watcher reapplies it
@@ -177,7 +184,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v142';
+  const FC_INJECT_ACTUAL_VERSION = 'v143';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -196,7 +203,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 267 && expected >= 115 && expected < 142) {
+        if (panelN >= 240 && panelN < 268 && expected >= 115 && expected < 143) {
           return 'v' + expected;
         }
       }
@@ -14265,6 +14272,7 @@
     if (isDraft && field === 'image' && 'draftApplicantImageMissing' in mediaVm) setKey('draftApplicantImageMissing', false);
     if (isDraft && field === 'house_image' && 'draftHouseImageMissing' in mediaVm) setKey('draftHouseImageMissing', false);
     try { if (mediaVm.data && mediaVm.data[field] !== key) { mediaVm.data[field] = key; linkChanged = true; } } catch (_) {}
+    try { if (mediaVm.form && mediaVm.form[field] instanceof File) { mediaVm.form[field] = key; linkChanged = true; } } catch (_) {}
     if (linkChanged) {
       try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
     }
@@ -14353,7 +14361,7 @@
       const obj = raw ? JSON.parse(raw) : null;
       if (obj && typeof obj === 'object') {
         for (const [k, v] of Object.entries(obj)) {
-          if (v && v.field && Number(v.size) > 0) fcPhotoLabelMeta.set(k, v);
+          if (v && v.field && (Number(v.size) > 0 || v.name)) fcPhotoLabelMeta.set(k, v);
         }
       }
     } catch (_) {}
@@ -14398,39 +14406,81 @@
     } catch (_) { return []; }
   }
   function fcPhotoLabelRootFor(field) {
-    const roots = fcPhotoLabelRoots();
-    if (!roots.length) return null;
-    const inputId = (root) => {
+    const allRoots = fcPhotoLabelRoots();
+    if (!allRoots.length) return null;
+    const visible = (r) => {
       try {
-        const input = root.querySelector && root.querySelector('input[type="file"]');
-        return (input && input.id) || root.id || '';
-      } catch (_) { return root.id || ''; }
+        if (r.hidden) return false;
+        const st = r.style || {};
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        if (typeof r.getBoundingClientRect === 'function') {
+          const b = r.getBoundingClientRect();
+          if (b && (b.width === 0 || b.height === 0)) return false;
+        }
+      } catch (_) {}
+      return true;
     };
-    const byId = roots.find((r) => inputId(r) === field);
+    const roots = allRoots.filter(visible);
+    const pool = roots.length ? roots : allRoots;
+    const inputOf = (root) => {
+      try { return root.querySelector && root.querySelector('input[type="file"]'); }
+      catch (_) { return null; }
+    };
+    const idOf = (root) => {
+      const input = inputOf(root);
+      return String((input && (input.id || input.name
+        || (input.getAttribute && (input.getAttribute('name')
+          || input.getAttribute('aria-label'))))) || root.id || '');
+    };
+    const byId = pool.find((r) => idOf(r) === field
+      || idOf(r).toLowerCase().includes(field));
     if (byId) return byId;
-    const textOf = (r) => String((r && r.textContent) || '');
+    // Screenshot structure: the field label (ছবি/স্বাক্ষর/বাড়ির ছবি)
+    // sits OUTSIDE .v-file-input, whose own text is only
+    // "আপলোড (0 B)". Read ancestor container text too, and prefer
+    // the nearest ancestor that names exactly one slot.
+    const contextOf = (r) => {
+      let out = String((r && r.textContent) || '');
+      let node = r;
+      for (let i = 0; i < 4 && node; i++) {
+        node = node.parentElement || node.parentNode || null;
+        if (!node) break;
+        const t = String(node.textContent || '');
+        if (t && t.length < 600) out += ' ' + t;
+      }
+      return out;
+    };
+    const named = pool.map((r) => ({ r, t: contextOf(r) }));
+    const isSig = (t) => /signature|স্বাক্ষর/i.test(t);
+    const isHouse = (t) => /house|বাড়ির/i.test(t);
     if (field === 'signature' || field === 'nominee_signature') {
-      const hit = roots.find((r) => /signature|স্বাক্ষর/i.test(textOf(r)));
-      if (hit) return hit;
+      const hit = named.find((x) => isSig(x.t) && !isHouse(x.t));
+      if (hit) return hit.r;
     }
     if (field === 'house_image') {
-      const hit = roots.find((r) => /house|বাড়ির/i.test(textOf(r)));
-      if (hit) return hit;
+      const hit = named.find((x) => isHouse(x.t));
+      if (hit) return hit.r;
     }
     if (field === 'image') {
-      const hit = roots.find((r) => !/signature|স্বাক্ষর|house|বাড়ির/i.test(textOf(r))
-        && /upload|আপলোড|choose|নির্বাচন/i.test(textOf(r)));
-      if (hit) return hit;
+      const hit = named.find((x) => !isSig(x.t) && !isHouse(x.t)
+        && /upload|আপলোড|choose|নির্বাচন|ছবি/i.test(x.t));
+      if (hit) return hit.r;
     }
+    // Visible order on the normal form is image, signature,
+    // house (nominee inputs are hidden/absent there). Hidden
+    // extra roots must not defeat the order fallback.
     const order = ['image', 'signature', 'house_image'];
     const idx = order.indexOf(field);
-    return idx >= 0 && roots.length === 3 ? roots[idx] : null;
+    if (idx >= 0 && pool.length >= 3) return pool[idx];
+    return idx >= 0 && pool.length === 1 ? pool[0] : null;
   }
   function fcPhotoLabelPatchDom(field, meta) {
-    if (!meta || !(Number(meta.size) > 0)) return false;
+    if (!meta || (!meta.name && !(Number(meta.size) > 0))) return false;
     const root = fcPhotoLabelRootFor(field);
     if (!root) return false;
-    const label = meta.name + ' (' + fcPhotoLabelFormatSize(meta.size) + ')';
+    const sizeText = fcPhotoLabelFormatSize(meta.size);
+    const label = String(meta.name || (field + '.jpg'))
+      + (sizeText ? ' (' + sizeText + ')' : '');
     const walk = (el, out) => {
       if (!el) return out;
       out.push(el);
@@ -14454,7 +14504,14 @@
     }
     if (!target) return false;
     try {
-      target.textContent = label;
+      const curText = String(target.textContent || '');
+      target.textContent = /\(\s*0\s*B\s*\)/.test(curText)
+        && !hasCls(target, 'v-file-input__text')
+        && !hasCls(target, 'v-select__selection')
+        && !/^\s*(upload|আপলোড)?\s*\(\s*0\s*B\s*\)\s*$/i.test(curText)
+        ? curText.replace(/\(\s*0\s*B\s*\)/,
+            sizeText ? '(' + sizeText + ')' : '')
+        : label;
       if (target.dataset) target.dataset.fcPhotoLabel = field;
       if (root.dataset) root.dataset.fcPhotoLabel = field;
       return true;
@@ -14484,6 +14541,22 @@
         if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, st);
         else mediaVm.mediaUploadState[field] = st;
       }
+      // (v143) No File may remain in form/data/state after
+      // landing: website ensureMediaUploadsBeforeNext/draft save
+      // treats a remaining File as un-uploaded and uploads the
+      // same photo a second time on Next. Stored path stands.
+      if (mediaVm && path) {
+        try {
+          if (mediaVm.form && mediaVm.form[field] instanceof File) {
+            mediaVm.form[field] = path;
+          }
+        } catch (_) {}
+        try {
+          if (mediaVm.data && mediaVm.data[field] instanceof File) {
+            mediaVm.data[field] = path;
+          }
+        } catch (_) {}
+      }
       // Metadata-only keys (never a File): templates that read a
       // display name/size get the truth; submit paths read
       // data[field]/draftStored*, which stay the stored path.
@@ -14492,6 +14565,140 @@
         try { mediaVm[field + 'FileSize'] = meta.size; } catch (_) {}
       }
       return fcPhotoLabelPatchDom(field, meta);
+    } catch (_) { return false; }
+  }
+  // (v143) Exactly-once ledger, restoring the v251 single-owner
+  // principle inside the partial flow (not its full-first flow).
+  // v251 coalesced on the photo set only and had ONE pending
+  // owner; v267 split ownership by draft/token/VM identity and
+  // left form[field]=File after landing, so continuation +
+  // pending timer + recheck + watcher + website Next could each
+  // upload the same photo again. One ledger keyed
+  // identity|slot|photo-hash now owns every normal upload:
+  // landed -> repair/relabel only, uploading -> join, across
+  // continuation, pending timer, watcher, recheck, draft save,
+  // Next and second Auto-Fill. Persisted (path/preview/name/
+  // size only, never bytes) so reload/remount/replacement of
+  // the injector cannot re-upload either.
+  const fcExactOnce = (() => {
+    try {
+      if (window.__FC_PHOTO_EXACT_ONCE__
+          && window.__FC_PHOTO_EXACT_ONCE__.landed instanceof Map) {
+        return window.__FC_PHOTO_EXACT_ONCE__;
+      }
+    } catch (_) {}
+    const state = { landed: new Map(), uploading: new Map() };
+    try { window.__FC_PHOTO_EXACT_ONCE__ = state; } catch (_) {}
+    return state;
+  })();
+  let fcExactOnceCurrent = null;
+  function fcExactOnceKey(headId, field, im) {
+    const id = String(headId || '').replace(/\D+/g, '');
+    if (!id || !field || !im) return '';
+    return id + '|' + field + '|' + photoFingerprint(im);
+  }
+  function fcExactOnceLoad() {
+    try {
+      const store = fcPhotoLabelStorage();
+      const raw = store && store.getItem('fc_photo_exact_once_v1');
+      const obj = raw ? JSON.parse(raw) : null;
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          if (v && (v.path || v.preview)
+              && Date.now() - (Number(v.at) || 0) < 2592000000) {
+            fcExactOnce.landed.set(k, v);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  function fcExactOnceSave() {
+    try {
+      const store = fcPhotoLabelStorage();
+      if (!store) return;
+      const entries = [...fcExactOnce.landed.entries()]
+        .sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0))
+        .slice(0, 200);
+      store.setItem('fc_photo_exact_once_v1',
+        JSON.stringify(Object.fromEntries(entries)));
+    } catch (_) {}
+  }
+  fcExactOnceLoad();
+  function fcExactOnceMarkLanded(key, field, path, preview, file) {
+    if (!key || (!path && !preview)) return null;
+    const prev = fcExactOnce.landed.get(key) || {};
+    const rec = { field: field || prev.field || '',
+      path: path || prev.path || null,
+      preview: preview || prev.preview || null,
+      name: (file && file.name) || prev.name || ((field || 'photo') + '.jpg'),
+      size: (file && Number(file.size) > 0) ? Number(file.size)
+        : (Number(prev.size) || 0),
+      at: Date.now() };
+    fcExactOnce.landed.set(key, rec);
+    fcExactOnceSave();
+    if (rec.size > 0 || rec.name) {
+      const meta = { field: rec.field, name: rec.name, size: rec.size,
+        type: 'image/jpeg', path: rec.path, preview: rec.preview,
+        at: rec.at };
+      fcPhotoLabelPending.set(rec.field, meta);
+      if (rec.path) {
+        fcPhotoLabelMeta.set(rec.field + '|' + rec.path, meta);
+        fcPhotoLabelSave();
+      }
+    }
+    return rec;
+  }
+  // Derive a label for an already-uploaded slot with no v142
+  // metadata: normalized panel bytes first (data:/bare base64,
+  // local only), then a safe HEAD content-length on the stored
+  // preview, else filename only — never "(0 B)" when the panel
+  // photo is known.
+  async function fcEnsurePhotoLabel(mediaVm, field, im, path, preview) {
+    try {
+      const existing = fcPhotoLabelFor(field, path, preview);
+      if (existing && Number(existing.size) > 0) {
+        return fcApplyPhotoLabel(mediaVm, field, path, preview, null);
+      }
+      let file = null;
+      const raw = im && typeof im.dataUrl === 'string' ? im.dataUrl : '';
+      if (raw.startsWith('data:')
+          || /^[A-Za-z0-9+/=\s]{100,}$/.test(raw)) {
+        try {
+          file = await pulledPhotoToFile(mediaVm, raw, field,
+            { forceJpeg: true, timeoutMs: 8000 });
+        } catch (_) { file = null; }
+      }
+      if (file && Number(file.size) > 0) {
+        return fcApplyPhotoLabel(mediaVm, field, path, preview, file);
+      }
+      let size = 0;
+      const headUrl = isHttpsPhotoValue(preview) ? preview
+        : (isHttpsPhotoValue(path) ? path : null);
+      if (headUrl && typeof fetch === 'function') {
+        try {
+          const res = await Promise.race([
+            fetch(headUrl, { method: 'HEAD', credentials: 'omit',
+              referrerPolicy: 'no-referrer' }),
+            new Promise((_, reject) => {
+              const t = setTimeout(() => reject(new Error('HEAD timeout')), 4000);
+              try { if (t.unref) t.unref(); } catch (_) {}
+            }),
+          ]);
+          const len = res && res.headers
+            && typeof res.headers.get === 'function'
+            ? Number(res.headers.get('content-length')) : 0;
+          if (Number.isFinite(len) && len > 0) size = len;
+        } catch (_) {}
+      }
+      const meta = { field, name: field + '.jpg', size,
+        type: 'image/jpeg', path: path || null,
+        preview: preview || null, at: Date.now() };
+      fcPhotoLabelPending.set(field, meta);
+      if (path) {
+        fcPhotoLabelMeta.set(field + '|' + path, meta);
+        fcPhotoLabelSave();
+      }
+      return fcApplyPhotoLabel(mediaVm, field, path, preview, null);
     } catch (_) { return false; }
   }
   // (v79) Land a successful upload's path/preview ourselves when
@@ -14576,6 +14783,13 @@
     try { if (mediaVm.data && typeof mediaVm.data === 'object') {
       mediaVm.data[field] = landed;
     } } catch (_) {}
+    // (v143) form[field] must not keep the File (see label note):
+    // website Next/draft-save would upload it a second time.
+    try {
+      if (mediaVm.form && mediaVm.form[field] instanceof File) {
+        mediaVm.form[field] = landed;
+      }
+    } catch (_) {}
     try { if (typeof mediaVm.markDraftModuleDirty === 'function') {
       mediaVm.markDraftModuleDirty('media');
     } } catch (_) {}
@@ -14583,6 +14797,12 @@
     if (isDraft && spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
     // (v142) Actual name+size label; data[field] stays landed path.
     try { fcApplyPhotoLabel(mediaVm, field, landed, preview, labelFile); } catch (_) {}
+    try {
+      if (fcExactOnceCurrent && fcExactOnceCurrent.field === field) {
+        fcExactOnceMarkLanded(fcExactOnceCurrent.key, field,
+          landed, preview, labelFile);
+      }
+    } catch (_) {}
     return landed;
   }
   // Snapshot one slot's photo state, so a failed replacement can put
@@ -14827,6 +15047,44 @@
                 curPreview || curDataUrl || rec.newPreview, null);
             }
           } catch (_) {}
+          // (v143) Watcher never re-uploads a landed identity+
+          // slot+hash. A placeholder preview / draft-missing flag
+          // over the landed path is repaired from the ledger
+          // (path/preview/label), with zero network. A different
+          // real manual photo still stands (third-photo rule).
+          try {
+            const ekW = String(rec.headId || '').replace(/\D+/g, '')
+              + '|' + rec.key;
+            const landedW = rec.normal
+              ? fcExactOnce.landed.get(ekW) : null;
+            if (landedW && (landedW.path || landedW.preview)) {
+              const manualW = curPath && landedW.path
+                && curPath !== landedW.path
+                && curPath !== rec.oldPath
+                && !isPlaceholderPhotoValue(curPreview);
+              if (!manualW) {
+                if (landedW.path && curPath !== landedW.path) {
+                  applyUploadedMedia(vm, rec.field,
+                    { path: landedW.path, url: landedW.preview });
+                  rec.newPath = landedW.path;
+                }
+                if (landedW.preview
+                    && isPlaceholderPhotoValue(curPreview)
+                    && previewKey) {
+                  mediaSetKey(vm, previewKey, landedW.preview);
+                  rec.newPreview = landedW.preview;
+                }
+                const specW = MEDIA_SLOT_KEYS[rec.field];
+                if (specW && specW.missing && specW.missing in vm) {
+                  mediaSetKey(vm, specW.missing, false);
+                }
+                await fcEnsurePhotoLabel(vm, rec.field, rec.im,
+                  landedW.path || curPath,
+                  landedW.preview || curPreview);
+                continue;
+              }
+            }
+          } catch (_) {}
           let reverted = false;
           let thirdPhoto = false;
           // (v106) Placeholder / draft-missing overrides a stale
@@ -15029,8 +15287,16 @@
       if (pp && fcIdsMatch(pp.headId || pp.headNid, headId)
           && fcOnHalnagadForm(allVms)) fcClearPendingPhotosForFamily();
     } catch (_) {}
-    const key = identityKey + '|' + images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0')
-      + ':' + photoFingerprint(im)).join('|');
+    // (v143) v251 single-owner coalesce principle: key is the
+    // identity + photo set ONLY. Draft id/token/VM identity/
+    // replace flag/allow-draft flag change between continuation,
+    // pending timer and second Auto-Fill and must not split
+    // ownership into duplicate runs. Halnagad priority staging
+    // keeps its own key so it can still preempt a stale owner.
+    const key = (priority ? 'halnagad-image|' : 'normal|')
+      + String(headId || '').replace(/\D+/g, '') + '|'
+      + images.map((im) => (im && im.slot) + ':'
+        + photoFingerprint(im)).join('|');
     const existing = st.coalesced.get(key);
     if (existing) {
       const existingMeta = st.coalescedMeta.get(key);
@@ -15688,6 +15954,69 @@
     };
     async function uploadOne(im, field, vmOverride, forceWatch, uploadOpts) {
       let mediaVm = vmOverride || mediaVmRef;
+      // (v143) Exactly-once owner per identity+slot+hash (normal
+      // form). Landed: repair/relabel only, never network.
+      // Uploading: join the owner promise. Halnagad staging is
+      // exempt (it must re-stage after a /show wipe; no upload
+      // network happens there).
+      const exactKey = (!isHalnagadMediaVm(mediaVm)
+        && !isHalnagadUpdatePath())
+        ? fcExactOnceKey(photoHeadId, field, im) : '';
+      if (exactKey && !(uploadOpts && uploadOpts._fcExactOnceOwner)) {
+        const landedRec = fcExactOnce.landed.get(exactKey);
+        if (landedRec && (landedRec.path || landedRec.preview)) {
+          const specL = MEDIA_SLOT_KEYS[field];
+          const pkL = specL && specL.preview && specL.preview[0];
+          const curPathL = storedMediaPath(mediaVm, field);
+          const curPrevL = pkL ? (mediaVm[pkL]
+            || (mediaVm.data && mediaVm.data[pkL]) || null) : null;
+          const manualDifferent = curPathL && landedRec.path
+            && curPathL !== landedRec.path
+            && !isPlaceholderPhotoValue(curPrevL);
+          if (!manualDifferent) {
+            if (landedRec.path && curPathL !== landedRec.path) {
+              try { applyUploadedMedia(mediaVm, field,
+                { path: landedRec.path, url: landedRec.preview }); } catch (_) {}
+            } else if (landedRec.preview
+                && isPlaceholderPhotoValue(curPrevL) && pkL) {
+              try { mediaSetKey(mediaVm, pkL, landedRec.preview); } catch (_) {}
+            }
+            try {
+              if (mediaVm.form && mediaVm.form[field] instanceof File) {
+                mediaVm.form[field] = landedRec.path || curPathL;
+              }
+              if (mediaVm.data && mediaVm.data[field] instanceof File) {
+                mediaVm.data[field] = landedRec.path || curPathL;
+              }
+            } catch (_) {}
+            await fcEnsurePhotoLabel(mediaVm, field, im,
+              landedRec.path || curPathL,
+              landedRec.preview || curPrevL);
+          }
+          return { status: 'skipped', key: photoKeyOf(im, field),
+            oldPath: curPathL, oldPreview: curPrevL,
+            curPath: manualDifferent ? curPathL
+              : (landedRec.path || curPathL),
+            curPreview: manualDifferent ? curPrevL
+              : (landedRec.preview || curPrevL) };
+        }
+        const inFlight = fcExactOnce.uploading.get(exactKey);
+        if (inFlight) {
+          try { await inFlight; } catch (_) {}
+          return uploadOne(im, field, vmOverride, forceWatch, uploadOpts);
+        }
+        const ownerPromise = (async () => uploadOne(im, field,
+          vmOverride, forceWatch,
+          { ...(uploadOpts || {}), _fcExactOnceOwner: true }))();
+        fcExactOnce.uploading.set(exactKey, ownerPromise);
+        try { return await ownerPromise; }
+        finally {
+          if (fcExactOnce.uploading.get(exactKey) === ownerPromise) {
+            fcExactOnce.uploading.delete(exactKey);
+          }
+        }
+      }
+      if (exactKey) fcExactOnceCurrent = { key: exactKey, field };
       const maxAttempts = Math.max(1, Math.min(3,
         Number(uploadOpts && uploadOpts.maxAttempts) || 3));
       let oldSlot = null;
@@ -15804,11 +16133,19 @@
           }
         } catch (_) {}
         if (!im.replace && !forceWatch && !visuallyMissing0) {
-          // (v142) Reload/remount: already-landed photo keeps its
-          // actual name+size label from persisted metadata.
-          try { fcApplyPhotoLabel(mediaVm, field,
-            storedMediaPath(mediaVm, field), curPreview0 || curData0, null); } catch (_) {}
-          return { status: 'skipped' };
+          // (v143) Already-uploaded slot (incl. pre-v142 uploads
+          // with no label metadata): derive actual size from
+          // panel bytes/HEAD, else filename only — never 0 B.
+          const curPathS = storedMediaPath(mediaVm, field);
+          try { await fcEnsurePhotoLabel(mediaVm, field, im,
+            curPathS, curPreview0 || curData0); } catch (_) {}
+          if (exactKey && curPathS) {
+            fcExactOnceMarkLanded(exactKey, field, curPathS,
+              isHttpsPhotoValue(curPreview0) ? curPreview0 : null, null);
+          }
+          return { status: 'skipped', key, oldPath,
+            oldPreview: oldPreview0, curPath: curPathS,
+            curPreview: curPreview0 || curData0 || null };
         }
         // A replace:true entry is the user deliberately replacing the
         // photo already on the form — clear the slot first (the
@@ -16187,11 +16524,24 @@
       if (r.status === 'skipped') {
         summary.skipped++;
         summary.slots.push({ slot: field, status: 'skipped' });
+        try {
+          const curP = r.curPath || storedMediaPath(mediaVm, field);
+          if (curP) {
+            await fcEnsurePhotoLabel(mediaVm, field, im, curP,
+              r.curPreview || null);
+            const ek = fcExactOnceKey(photoHeadId, field, im);
+            if (ek && !isHalnagadMediaVm(mediaVm)) {
+              fcExactOnceMarkLanded(ek, field, curP,
+                isHttpsPhotoValue(r.curPreview) ? r.curPreview : null,
+                null);
+            }
+          }
+        } catch (_) {}
         // (v110) A skipped deliberate replace still arms the watcher:
         // if the slot later reverts to placeholder, recovery exists.
         if (im.replace || photoSlotMissingFlag(mediaVm, field)
           || isExplicitPlaceholderPhotoValue(mediaVm[(MEDIA_SLOT_KEYS[field] || {}).preview?.[0]])) {
-          uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
+          uploadedSlots.push({ im, field, headId: photoHeadId, key: photoKeyOf(im, field),
             newPath: r.curPath || null, oldPath: r.oldPath || null,
             newPreview: r.curPreview || (typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null),
             oldPreview: r.oldPreview || null, replaced: true, skippedReplace: true, counted: false });
@@ -16206,7 +16556,7 @@
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'staged', replaced: !!r.replaced });
         summary.expected[field] = r.newPreview || null;
-        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: null,
+        uploadedSlots.push({ im, field, headId: photoHeadId, key: photoKeyOf(im, field), newPath: null,
           oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview,
           replaced: r.replaced, counted: true, staged: true });
       } else if (r.status === 'uploaded') {
@@ -16214,13 +16564,16 @@
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'uploaded', replaced: !!r.replaced });
         rememberLanded(mediaVm, field, photoKeyOf(im, field), r.newPath, r.newPreview, { oldPath: r.oldPath ?? null, oldPreview: r.oldPreview ?? null });
-        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced, counted: true });
+        uploadedSlots.push({ im, field, headId: photoHeadId, key: photoKeyOf(im, field), newPath: r.newPath, oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview, replaced: r.replaced, counted: true });
       } else if (r.status === 'linked') {
         summary.linked++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'linked', replaced: !!r.replaced });
         rememberLanded(mediaVm, field, photoKeyOf(im, field), storedMediaPath(mediaVm, field), null, { oldPath: r.oldPath ?? null, oldPreview: r.oldPreview ?? null });
-        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced, counted: true });
+        try { const ekL = fcExactOnceKey(photoHeadId, field, im);
+          if (ekL) fcExactOnceMarkLanded(ekL, field,
+            storedMediaPath(mediaVm, field), null, null); } catch (_) {}
+        uploadedSlots.push({ im, field, headId: photoHeadId, key: photoKeyOf(im, field), newPath: storedMediaPath(mediaVm, field), oldPath: r.oldPath || null, newPreview: null, oldPreview: null, replaced: r.replaced, counted: true });
       } else {
         summary.failed.push({ slot: field, message: r.message || 'Upload failed' });
         summary.slots.push({ slot: field, status: 'failed', message: r.message || 'Upload failed' });
@@ -16229,7 +16582,7 @@
         // watcher; otherwise one click ends with no recovery path.
         // The watcher retries at most twice and stops on a third
         // different website photo.
-        uploadedSlots.push({ im, field, key: photoKeyOf(im, field),
+        uploadedSlots.push({ im, field, headId: photoHeadId, key: photoKeyOf(im, field),
           newPath: null, oldPath: r.oldPath || null,
           newPreview: typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:') ? im.dataUrl : null,
           oldPreview: r.oldPreview || null, replaced: !!im.replace, failedReplace: true, counted: false });
@@ -16296,6 +16649,25 @@
         // a reverted counted slot gets up to two. Second pass only
         // re-uploads a counted slot that reverted again.
         if (recheckPass >= 2 && !rec.counted) continue;
+        // (v143) Recheck never re-uploads a landed identity+slot+
+        // hash: repair path/preview/label from the ledger only.
+        try {
+          const ekR = String(photoHeadId || '').replace(/\D+/g, '')
+            + '|' + rec.key;
+          const landedR = fcExactOnce.landed.get(ekR);
+          if (landedR && (landedR.path || landedR.preview)
+              && !isHalnagadMediaVm(mediaVm)) {
+            if (landedR.path && cur !== landedR.path) {
+              applyUploadedMedia(mediaVm, rec.field,
+                { path: landedR.path, url: landedR.preview });
+              rec.newPath = landedR.path;
+            }
+            if (landedR.preview) rec.newPreview = landedR.preview;
+            await fcEnsurePhotoLabel(mediaVm, rec.field, rec.im,
+              landedR.path || cur, landedR.preview || curPreview);
+            continue;
+          }
+        } catch (_) {}
         const r2 = await uploadOne(rec.im, rec.field, mediaVm, false,
           { maxAttempts: rec.counted ? 2 : 1 });
         const wasCounted = !!rec.counted;
@@ -16434,6 +16806,20 @@
         && !photoStopped() && !photoStale()) {
       try {
         const poolL = [mediaVm, vmHead, ...(allVms || [])].filter(Boolean);
+        // (v143) Draft save must not re-upload: no File may
+        // remain in form/data for a landed slot.
+        for (const fL of ['image', 'signature', 'house_image']) {
+          const pL = storedMediaPath(mediaVm, fL);
+          if (!pL) continue;
+          try {
+            if (mediaVm.form && mediaVm.form[fL] instanceof File) {
+              mediaVm.form[fL] = pL;
+            }
+            if (mediaVm.data && mediaVm.data[fL] instanceof File) {
+              mediaVm.data[fL] = pL;
+            }
+          } catch (_) {}
+        }
         const ownerL = poolL.find((v) =>
           typeof v.saveDraftModule === 'function');
         if (ownerL) {
@@ -16495,11 +16881,16 @@
       }
     }
     if(mediaVmKind(mediaVm)==='draft'){summary.requiredMissing=['image','signature','house_image'].filter(f=>draftMediaMissing(mediaVm,f)&&!storedMediaPath(mediaVm,f)); if(summary.requiredMissing.length)summary.note='Required photo missing: '+summary.requiredMissing.join(', ');}
-    // (v142) Final label pass after draft-link save/rerender.
-    try { uploadedSlots.forEach((r) => {
-      if (r.counted || r.newPath) fcApplyPhotoLabel(mediaVm, r.field,
-        r.newPath || storedMediaPath(mediaVm, r.field), r.newPreview, null);
-    }); } catch (_) {}
+    // (v143) Final label pass after draft-link save/rerender:
+    // derive size for existing slots too, never leave 0 B.
+    try {
+      for (const r of uploadedSlots) {
+        if (r.counted || r.newPath) {
+          await fcEnsurePhotoLabel(mediaVm, r.field, r.im,
+            r.newPath || storedMediaPath(mediaVm, r.field), r.newPreview);
+        }
+      }
+    } catch (_) {}
     try { uploadedSlots.forEach((r) => { r.identityKey = fcPhotoIdentityKey(payload, allVms, mediaVm); }); watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne, fcFormBinding(payload, fcOnHalnagadForm(allVms) ? 'halnagad' : 'normal', allVms)); } catch (_) {}
     return summary;
   }
