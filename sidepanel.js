@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.261-live';
+const CURRENT_VERSION_TAG = 'v4.9.253-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,21 +65,11 @@ const CURRENT_VERSION_TAG = 'v4.9.261-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v136';
+const EXPECTED_INJECTOR_VERSION = 'v128';
 let injectorVersionKnown = '';
-let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
-function injectorVersionNum(v) {
-  const m = /^v(\d+)$/.exec(String(v || ''));
-  return m ? Number(m[1]) : -1;
-}
 function injectorVersionBlocked() {
-  // (v4.9.255) Only an OLDER injector blocks. Exact equality made
-  // a newer injector (cache skew: cached panel vs fresh inject.js)
-  // show "updating in place" and block forever; re-tapping the
-  // bookmarklet re-ran the same skewed pair and never cleared it.
-  return !!injectorVersionKnown
-    && injectorVersionNum(injectorVersionKnown) < injectorVersionNum(EXPECTED_INJECTOR_VERSION);
+  return !!injectorVersionKnown && injectorVersionKnown !== EXPECTED_INJECTOR_VERSION;
 }
 function renderInjectorVersionBanner() {
   try {
@@ -97,21 +87,17 @@ function renderInjectorVersionBanner() {
         + ' font-size:13px; font-weight:700; padding:10px 12px; text-align:center;';
       document.body.insertBefore(banner, document.body.firstChild);
     }
-    banner.textContent = injectorLoadFailedKnown
-      ? '⚠ Injector update failed to load. Tap the bookmarklet again.'
-      : '⚠ Injector (' + injectorVersionKnown + ') is updating in place. '
-        + 'Auto-Fill and Pull unlock in a moment — no reload needed. If this stays, tap the bookmarklet again.';
+    banner.textContent = '⚠ Injector (' + injectorVersionKnown + ') is updating in place. '
+      + 'Auto-Fill and Pull unlock in a moment — no reload needed. If this stays, tap the bookmarklet again.';
     banner.style.display = '';
   } catch (_) {}
 }
-function noteInjectorVersion(version, loadFailed) {
-  if (loadFailed !== undefined) injectorLoadFailedKnown = !!loadFailed;
-  if (!version) { renderInjectorVersionBanner(); return injectorVersionBlocked(); }
+function noteInjectorVersion(version) {
+  if (!version) return injectorVersionBlocked();
   // Monotonic guard: a late stale reply from a replaced injector
   // must never re-block after the new version was noted.
-  if (injectorVersionKnown
-      && injectorVersionNum(version) < injectorVersionNum(injectorVersionKnown)) {
-    renderInjectorVersionBanner();
+  const num = (v) => { const m = /^v(\d+)$/.exec(String(v || '')); return m ? Number(m[1]) : -1; };
+  if (injectorVersionKnown && num(version) < num(injectorVersionKnown)) {
     return injectorVersionBlocked();
   }
   injectorVersionKnown = String(version);
@@ -382,28 +368,18 @@ const LIVELIHOOD_OPTIONS = [
 const BIDESHI_PROFESSION_VALUE = 'bideshi';
 function memberProfessionSelectValue(rec) {
   const r = rec || {};
-  const alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(r.profession_alias) : '';
-  if (alias && typeof professionAliasCompatible === 'function' && professionAliasCompatible(alias, r, false)) return alias;
   if (Number(r.livelihood_profession_id) === 226 && Number(r.is_abroad) === 1) return BIDESHI_PROFESSION_VALUE;
   return r.livelihood_profession_id !== undefined && r.livelihood_profession_id !== null && String(r.livelihood_profession_id).trim() !== ''
     ? String(r.livelihood_profession_id) : '';
 }
 function applyMemberProfessionSelection(rec, value) {
   const wasBideshi = Number(rec.livelihood_profession_id) === 226 && Number(rec.is_abroad) === 1;
-  const alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(value) : '';
-  if (alias && typeof applyProfessionAliasToRecord === 'function') {
-    applyProfessionAliasToRecord(rec, alias, false);
-    if (wasBideshi) rec.is_abroad = 0;
-  } else if (value === BIDESHI_PROFESSION_VALUE) {
-    delete rec.profession_alias;
+  if (value === BIDESHI_PROFESSION_VALUE) {
     rec.livelihood_profession_id = 226;
     rec.is_abroad = 1;
-    rec.is_gov_job_holder = 0;
   } else {
-    delete rec.profession_alias;
     rec.livelihood_profession_id = value === '' ? undefined : Number(value);
     if (wasBideshi) rec.is_abroad = 0;
-    rec.is_gov_job_holder = Number(rec.livelihood_profession_id) === 213 ? 1 : 0;
   }
   return rec.livelihood_profession_id;
 }
@@ -431,8 +407,6 @@ function validLivelihoodId(v) {
 }
 function headProfessionSelectValue(rec) {
   const r = rec || {};
-  const alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(r.profession_alias) : '';
-  if (alias && typeof professionAliasCompatible === 'function' && professionAliasCompatible(alias, r, true)) return alias;
   if (Number(r.profession) === 109 && Number(r.livelihood_profession_id) === 219) return HEAD_DOMESTIC_PROFESSION_VALUE;
   if (validHeadProfessionId(r.profession)) return String(Number(r.profession));
   if (validLivelihoodId(r.livelihood_profession_id)) {
@@ -444,24 +418,15 @@ function headProfessionSelectValue(rec) {
 function applyHeadProfessionSelection(rec, value) {
   if (!rec) return undefined;
   delete rec._profession_defaulted;
-  const alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(value) : '';
-  if (alias && typeof applyProfessionAliasToRecord === 'function') {
-    applyProfessionAliasToRecord(rec, alias, true);
-  } else if (value === HEAD_DOMESTIC_PROFESSION_VALUE) {
-    delete rec.profession_alias;
+  if (value === HEAD_DOMESTIC_PROFESSION_VALUE) {
     rec.profession = 109;
     rec.livelihood_profession_id = 219;
-    rec.is_gov_job_holder = 0;
   } else if (value === '' || value === undefined || value === null) {
-    delete rec.profession_alias;
     rec.profession = undefined;
     rec.livelihood_profession_id = undefined;
-    rec.is_gov_job_holder = 0;
   } else if (validHeadProfessionId(value)) {
-    delete rec.profession_alias;
     rec.profession = Number(value);
     rec.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[Number(value)];
-    rec.is_gov_job_holder = Number(rec.livelihood_profession_id) === 213 ? 1 : 0;
   }
   return rec.profession;
 }
@@ -473,13 +438,6 @@ function applyHeadProfessionSelection(rec, value) {
 // Homemaker 225) instead of staying missing.
 function syncHeadProfession(rec) {
   if (!rec) return rec;
-  const alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(rec.profession_alias) : '';
-  if (alias && typeof applyProfessionAliasToRecord === 'function') {
-    applyProfessionAliasToRecord(rec, alias, true);
-    delete rec._profession_defaulted;
-    return rec;
-  }
-  if (rec.profession_alias !== undefined) delete rec.profession_alias;
   let prof = validHeadProfessionId(rec.profession) ? Number(rec.profession) : undefined;
   let liv = validLivelihoodId(rec.livelihood_profession_id) ? Number(rec.livelihood_profession_id) : undefined;
   // Cross-list rescue: a type-44 id sitting in `profession` (or a
@@ -511,7 +469,6 @@ function syncHeadProfession(rec) {
   }
   rec.profession = prof;
   rec.livelihood_profession_id = liv;
-  rec.is_gov_job_holder = Number(liv) === 213 ? 1 : 0;
   return rec;
 }
 
@@ -538,89 +495,6 @@ function syncHeadProfession(rec) {
 // (v4.9.91) Roll step is 5000 now (was 1000), so guesses read 55000/60000/65000.
 const INCOME_RANGE_PCT = 0.07;
 const INCOME_ROLL_STEP = 5000;
-
-// Teacher profession aliases (v4.9.259): panel-only choices. The
-// website has no teacher profession, so the record keeps
-// profession_alias for display/session/export while the valid site
-// ids ride beside it: member Private/Govt Job, head Service. Head
-// and member teacher income midpoints are equal (not the lowered
-// generic head Service guess). Ambiguous "Teacher" / "শিক্ষক" alone
-// deliberately resolves to no alias.
-const PROFESSION_ALIASES = {
-  mpo_teacher: {
-    value: 'mpo_teacher', label: 'এমপিওভুক্ত শিক্ষক / MPO Teacher',
-    memberProfessionId: 212, headProfessionId: 107, govJobHolder: 0, income: 260000
-  },
-  government_teacher: {
-    value: 'government_teacher', label: 'সরকারি শিক্ষক / Government Teacher',
-    memberProfessionId: 213, headProfessionId: 107, govJobHolder: 1, income: 320000
-  },
-  private_non_mpo_teacher: {
-    value: 'private_non_mpo_teacher', label: 'বেসরকারি (নন-এমপিও) শিক্ষক / Private (Non-MPO) Teacher',
-    memberProfessionId: 212, headProfessionId: 107, govJobHolder: 0, income: 180000
-  }
-};
-function normalizeProfessionAlias(value) {
-  const raw = value && typeof value === 'object'
-    ? (value.value ?? value.id ?? value.label ?? value.name ?? '') : value;
-  const text = String(raw ?? '').normalize('NFC').trim();
-  if (!text) return '';
-  const key = text.toLowerCase().replace(/[\s-]+/g, '_');
-  if (PROFESSION_ALIASES[key]) return key;
-  for (const def of Object.values(PROFESSION_ALIASES)) {
-    if (text === def.label || text === def.label.split('/')[0].trim()
-        || text.toLowerCase() === def.label.split('/')[1].trim().toLowerCase()) return def.value;
-  }
-  if (/non[-\s]?mpo|নন[-\s]?এমপিও|বেসরকারি.*শিক্ষক|private.*teacher|teacher.*private/i.test(text)) return 'private_non_mpo_teacher';
-  if (/এমপিওভুক্ত|এমপিও.*শিক্ষক|\bmpo\b.*teacher|teacher.*\bmpo\b/i.test(text)) return 'mpo_teacher';
-  if (/সরকারি.*শিক্ষক|government.*teacher|govt\.?.*teacher|teacher.*government/i.test(text)) return 'government_teacher';
-  return '';
-}
-function professionAliasDef(value) {
-  const alias = normalizeProfessionAlias(value);
-  return alias ? PROFESSION_ALIASES[alias] : null;
-}
-function professionAliasCompatible(value, rec, isHead) {
-  const def = professionAliasDef(value);
-  if (!def || !rec) return false;
-  const liv = rec.livelihood_profession_id;
-  if (liv !== undefined && liv !== null && String(liv).trim() !== ''
-      && Number(liv) !== def.memberProfessionId) return false;
-  if (isHead) {
-    const prof = rec.profession;
-    if (prof !== undefined && prof !== null && String(prof).trim() !== ''
-        && Number(prof) !== def.headProfessionId) return false;
-  }
-  return true;
-}
-function applyProfessionAliasToRecord(rec, value, isHead) {
-  const def = professionAliasDef(value);
-  if (!rec || !def) return false;
-  rec.profession_alias = def.value;
-  rec.livelihood_profession_id = def.memberProfessionId;
-  if (isHead || 'profession' in rec) rec.profession = def.headProfessionId;
-  rec.is_gov_job_holder = def.govJobHolder;
-  return true;
-}
-function resolveProfessionAlias(rawAlias, prevAlias, recLike, isHead, opts) {
-  const raw = normalizeProfessionAlias(rawAlias);
-  if (raw) return raw;
-  const prev = normalizeProfessionAlias(prevAlias);
-  if (!prev) return '';
-  const o = opts || {};
-  if (!o.rawProfessionPresent && !o.rawLivelihoodPresent) return prev;
-  if (!professionAliasCompatible(prev, recLike || {}, isHead)) return '';
-  // Pull: website ids cannot prove the alias, but the same person's
-  // panel alias survives when the pulled ids still match its mapping.
-  // Import/old JSON: compatible generic ids alone never infer it.
-  if (o.source === 'pull' || !o.preserveOrder) return prev;
-  return '';
-}
-function professionAliasIncomeMid(rec) {
-  const def = rec ? professionAliasDef(rec.profession_alias) : null;
-  return def ? def.income : 0;
-}
-
 const PROFESSION_INCOME = {
   210: 75000,  // Agriculture
   211: 90000,  // Business
@@ -648,12 +522,12 @@ function incomeForProfession(professionId) {
 // The +/-7% range around a table value, rounded to the nearest 5000
 // so the number still looks like a real yearly income. 0 stays 0.
 function incomeRollStepFor(mid) {
-  // Country income (v4.9.173): bigger roll step — country midpoints
-  // are >= 360000. Government Teacher is 320000 and keeps the
-  // approved nearest-5000 roll, so the country tier starts at 340000.
+  // Country income (v4.9.173): bigger roll step — midpoints are
+  // >= 360000, far above every profession/head midpoint (<= 200000),
+  // so magnitude alone picks the tier and normal guesses keep 5000.
   const m = Number(mid) || 0;
   if (m >= 1000000) return 50000;
-  if (m >= 340000) return 20000;
+  if (m >= 300000) return 20000;
   return INCOME_ROLL_STEP;
 }
 function incomeRangeFor(mid) {
@@ -690,7 +564,7 @@ function isGuessedIncome(value, mid) {
   if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
   // Country guess values land on the tiered step (v4.9.173) — a
   // hand income inside the range but off-step is not a guess.
-  if (Number(mid) >= 340000) return Number(value) % incomeRollStepFor(mid) === 0;
+  if (Number(mid) >= 300000) return Number(value) % incomeRollStepFor(mid) === 0;
   return true;
 }
 // Head profession income (type-34 ids, v4.9.75): the head card never
@@ -721,13 +595,6 @@ function incomeGuessForHeadProfession(professionId) {
 // Head গৃহকর্মী (v4.9.168): less than member Domestic Worker.
 const HEAD_DOMESTIC_INCOME = 55000;
 function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME); }
-function incomeMidForHeadRecord(rec) {
-  const aliasMid = professionAliasIncomeMid(rec);
-  if (aliasMid) return aliasMid;
-  if (rec && Number(rec.livelihood_profession_id) === 219) return HEAD_DOMESTIC_INCOME;
-  return incomeForHeadProfession(rec && rec.profession);
-}
-function incomeGuessForHeadRecord(rec) { return rollIncome(incomeMidForHeadRecord(rec)); }
 // The income a member would show from a profession alone (v4.9.74,
 // rolled since v4.9.75): student-age (6–24) with no profession (the
 // derived Student) or Student itself is 0 — but an explicitly picked
@@ -776,8 +643,6 @@ function incomeGuessForMember(entry, profId) {
   const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
   const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
   if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
-  const aliasMid = professionAliasIncomeMid(entry);
-  if (aliasMid) return rollIncome(aliasMid);
   if (hasProf) return incomeGuessForProfession(profId);
   return entry && entry.relation === 'Husband' ? rollIncome(60000) : 0;
 }
@@ -790,8 +655,6 @@ function incomeGuessMidForMember(entry, profId) {
   const isStudentAge = entry && entry.age !== null && entry.age !== undefined && entry.age >= 6 && entry.age <= 24;
   const hasProf = profId !== undefined && profId !== null && String(profId).trim() !== '';
   if (isStudentAge && (!hasProf || Number(profId) === 220 || entry.age < 18)) return 0;
-  const aliasMid = professionAliasIncomeMid(entry);
-  if (aliasMid) return aliasMid;
   if (hasProf) return incomeForProfession(profId);
   return entry && entry.relation === 'Husband' ? 60000 : 0;
 }
@@ -821,7 +684,6 @@ function legacyIncomeMidForMember(entry, profId) {
 }
 function legacyIncomeMidForHead(rec) {
   if (!rec) return 0;
-  if (professionAliasIncomeMid(rec)) return 0;
   if (Number(rec.livelihood_profession_id) === 219) return LEGACY_HEAD_DOMESTIC_INCOME;
   return LEGACY_HEAD_PROFESSION_INCOME[Number(rec.profession)] || 0;
 }
@@ -840,7 +702,6 @@ function memberIncomeOldGuessMids(entry, profId) {
   if (!entry) return [];
   const notAbroad = { ...entry, is_abroad: 0 };
   const mids = [
-    professionAliasIncomeMid(entry),
     incomeGuessMidForMember(entry, profId),
     incomeGuessMidForMember(notAbroad, profId),
     legacyIncomeMidForMember(entry, profId),
@@ -1760,9 +1621,7 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  // (v4.9.257) No DSS benefit details (বিবরণ) panel field: an
-  // existing website/imported value rides the record pass-through
-  // (normalizeOutput) but is never panel-edited or required.
+  { key: 'dss_benefit_details', label: 'DSS benefit details (বিবরণ)' },
 ];
 
 // Household / other info (v4.9.78): everything that is NOT one person's
@@ -1930,6 +1789,7 @@ const MEMBER_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
+  { key: 'dss_benefit_details', label: 'DSS benefit details (বিবরণ)' }
 ];
 // Government Card types (lookup type 42). 185 (NO Card) is not offered
 // — it means "no card", which is SSNP No.
@@ -2186,63 +2046,12 @@ function storedBenefitVerdictFor(person) {
     if (!person || typeof benefitVerdicts === 'undefined' || !benefitVerdicts) return null;
     if (typeof checkIdNumber !== 'function' || typeof parseNidDob !== 'function'
         || typeof normalizeVerdictDob !== 'function') return null;
-    const rawId = (typeof identityRecordId === 'function')
-      ? identityRecordId(person, true)
-      : (person.nid || person.nid_or_brn || person.brn_id || '');
+    const rawId = person.nid || person.nid_or_brn || person.brn_id || '';
     const chk = checkIdNumber(rawId, person.dob, person.doc_type);
     const dob = chk.ok && chk.value ? parseNidDob(person.dob) : null;
     if (!chk.ok || !chk.value || !dob) return null;
     const type = String(person.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
     return benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob)) || null;
-  } catch (_) { return null; }
-}
-function knownHalnagadBenefitForHead(record) {
-  try {
-    const head = record && record.head;
-    if (!head) return null;
-    const id = (typeof halnagadHeadIdOf === 'function')
-      ? halnagadHeadIdOf(record)
-      : String(head.nid || head.nid_or_brn || head.brn_id || '').replace(/\D+/g, '');
-    if (!id) return null;
-    const migratable = ['benefit', 'not_receiving', 'application'];
-    const stored = (typeof storedBenefitVerdictFor === 'function')
-      ? storedBenefitVerdictFor(head) : null;
-    if (stored && stored.verdict && migratable.includes(stored.verdict)) {
-      return { verdict: stored.verdict,
-        program: stored.program || stored.statusSource || '', source: 'stored' };
-    }
-    // Stored none/unverifiable vs strong record evidence below:
-    // evidence wins (stale none must not push normal form).
-    const program = String(head.benefit_status_program || head.benefit_program
-      || (typeof benefitProgramTextOf === 'function' ? benefitProgramTextOf(head) : '') || '').trim();
-    const source = String(head.benefit_status_source || '').trim().toLowerCase();
-    const codeRaw = head.benefit_status_code;
-    const code = (codeRaw === undefined || codeRaw === null || codeRaw === '')
-      ? null : Number(codeRaw);
-    if (source === 'beneficiary' && (program || code !== null)) {
-      return { verdict: (code === null || code === 1) ? 'benefit' : 'not_receiving',
-        program, source: 'record' };
-    }
-    if (source === 'application' && (program || code !== null)) {
-      return { verdict: 'application', program, source: 'record' };
-    }
-    // Hand-picked SSNP/card alone is not known benefit evidence.
-    if (program && head.benefit_ssnp_auto === true) {
-      return { verdict: 'benefit', program, source: 'record' };
-    }
-    const hg = (typeof state !== 'undefined' && state) ? state.halnagad : null;
-    const hgId = hg && String(hg.headId || hg.id || hg.verification_number || '').replace(/\D+/g, '');
-    const hgIdentityOk = !hgId || (typeof halnagadIdsMatch === 'function'
-      ? halnagadIdsMatch(id, hgId) : id === hgId);
-    if (hg && hgIdentityOk && hg.program && program
-        && String(hg.program).trim().toLowerCase() === program.toLowerCase()) {
-      const hgSource = String(hg.source || '').trim().toLowerCase();
-      if (hg.isBeneficiary) return { verdict: 'benefit', program: hg.program, source: 'halnagad' };
-      if (hgSource === 'application') return { verdict: 'application', program: hg.program, source: 'halnagad' };
-      if (hgSource === 'beneficiary') return { verdict: 'not_receiving', program: hg.program, source: 'halnagad' };
-      return null; // blank source: not known
-    }
-    return null;
   } catch (_) { return null; }
 }
 function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
@@ -4304,11 +4113,6 @@ function initApp() {
   if (typeof deviceInitOnOpen === 'function') void deviceInitOnOpen();
   postToParent({ action: 'FC_CHECK_STATUS' });
   postToParent({ action: 'FC_GET_API_KEY' });
-  // (v4.9.255) bfcache-restored panel: init does not re-run, so a
-  // stale injector banner would stay. Re-ask on pageshow.
-  window.addEventListener('pageshow', () => {
-    postToParent({ action: 'FC_CHECK_STATUS' });
-  });
 }
 
 if (document.readyState === 'loading') {
@@ -4509,170 +4313,6 @@ function handleIncomingMessages(e) {
     }
   }
 
-  if (e.data.action === 'FC_HALNAGAD_AUTO_START') {
-    const detail = e.data.detail || {};
-    const tok = halnagadAutoStartToken;
-    const ack = (ok, reason, retry) => {
-      try {
-        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
-          detail: { ok: !!ok, reason: reason || '', retry: !!retry,
-            retryable: !!retry, id: detail.id || '',
-            ackNonce: detail.ackNonce || '', dialogKey: detail.dialogKey || '',
-            fingerprint: detail.fingerprint || '' } });
-      } catch (_) {}
-    };
-    if (!tok) { ack(false, 'no auto-start token', false); return; }
-    // Duplicate ask after a lost ACK: re-ACK, never redispatch.
-    if (tok.used) {
-      if (detail.ackNonce && tok.ackNonce && detail.ackNonce === tok.ackNonce
-          && detail.dialogKey && tok.dialogKey && detail.dialogKey === tok.dialogKey
-          && detail.fingerprint && detail.fingerprint === tok.fingerprint
-          && halnagadIdsMatch(tok.id, detail.id)) {
-        ack(true, 'already dispatched', false);
-      } else ack(false, 'stale auto-start ask', false);
-      return;
-    }
-    if (tok.terminalAck) {
-      if (detail.ackNonce && detail.ackNonce === tok.terminalAck.ackNonce) {
-        ack(tok.terminalAck.ok, tok.terminalAck.reason, tok.terminalAck.retry);
-      } else ack(false, 'stale auto-start ask', false);
-      return;
-    }
-    if (tok.pendingClaim) { ack(false, 'auto-start dispatch pending', true); return; }
-    // Fail-closed: nonce/dialog/fingerprint/id all required exact.
-    if (!detail.ackNonce || !detail.dialogKey || !detail.fingerprint
-        || !detail.id || !halnagadIdsMatch(tok.id, detail.id)
-        || (tok.ackNonce && detail.ackNonce !== tok.ackNonce)
-        || (tok.dialogKey && detail.dialogKey !== tok.dialogKey)
-        || detail.fingerprint !== tok.fingerprint) {
-      ack(false, 'stale auto-start ask', false); return;
-    }
-    const deadline = halnagadAutoStartDeadline(tok, detail);
-    if (Date.now() > deadline) {
-      tok.terminalAck = { ok: false, reason: 'auto-start expired', retry: false,
-        ackNonce: detail.ackNonce || '' };
-      ack(false, 'auto-start expired', false);
-      setStatus('Halnagad: auto-start expired — press Auto-Fill.', 'err');
-      return;
-    }
-    const fpNow0 = halnagadPayloadFingerprint(state.lastExtracted);
-    if (!halnagadIdsMatch(tok.id, detail.id)
-        || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
-        || tok.fingerprint !== fpNow0
-        || detail.fingerprint !== fpNow0) {
-      tok.terminalAck = { ok: false,
-        reason: 'panel data changed or identity mismatch', retry: false,
-        ackNonce: detail.ackNonce || '' };
-      ack(false, 'panel data changed or identity mismatch', false);
-      setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
-      return;
-    }
-    // Synchronous pending claim before any await: duplicate asks
-    // cannot dispatch twice while the injector-version check waits.
-    tok.pendingClaim = true;
-    tok.ackNonce = detail.ackNonce || tok.ackNonce || '';
-    tok.dialogKey = detail.dialogKey || tok.dialogKey || '';
-    ensureInjectorVersionOk().then((versionOk) => {
-      try {
-        if (halnagadAutoStartToken !== tok || tok.used || tok.terminalAck) return;
-        if (!versionOk) {
-          ack(false, 'injector updating', true);
-          setStatus('Halnagad: auto-start blocked — injector updating. Press Auto-Fill.', 'err');
-          return;
-        }
-        if (Date.now() > halnagadAutoStartDeadline(tok, detail)) {
-          tok.terminalAck = { ok: false, reason: 'auto-start expired', retry: false,
-            ackNonce: detail.ackNonce || '' };
-          ack(false, 'auto-start expired', false);
-          setStatus('Halnagad: auto-start expired — press Auto-Fill.', 'err');
-          return;
-        }
-        const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
-        if (!halnagadIdsMatch(tok.id, detail.id)
-            || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
-            || tok.fingerprint !== fpNow
-            || detail.fingerprint !== fpNow) {
-          tok.terminalAck = { ok: false,
-            reason: 'panel data changed or identity mismatch', retry: false,
-            ackNonce: detail.ackNonce || '' };
-          ack(false, 'panel data changed or identity mismatch', false);
-          setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
-          return;
-        }
-        setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
-        try {
-          const dispatched = sendAutofillPayload({ autoStartAck: {
-            id: detail.id, ackNonce: detail.ackNonce,
-            dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
-          if (dispatched !== true) {
-            ack(false, 'auto-start dispatch failed', true);
-            setStatus('Halnagad: auto-start dispatch failed — press Auto-Fill.', 'err');
-            return;
-          }
-          // ACK ok only after injector sequence acceptance.
-          tok.awaitingAcceptance = { ackNonce: detail.ackNonce,
-            dialogKey: detail.dialogKey, fingerprint: detail.fingerprint,
-            id: detail.id, at: Date.now() };
-          setTimeout(() => {
-            if (halnagadAutoStartToken === tok && !tok.used
-                && tok.awaitingAcceptance
-                && tok.awaitingAcceptance.ackNonce === detail.ackNonce) {
-              tok.awaitingAcceptance = null; tok.pendingClaim = false;
-              ack(false, 'auto-start not accepted by injector', true);
-            }
-          }, 4000);
-        } catch (_) {
-          ack(false, 'auto-start dispatch failed', true);
-          setStatus('Halnagad: auto-start dispatch failed — press Auto-Fill.', 'err');
-        }
-      } finally {
-        if (!tok.awaitingAcceptance) tok.pendingClaim = false;
-      }
-    }).catch(() => {
-      tok.pendingClaim = false;
-      ack(false, 'auto-start dispatch failed', true);
-    });
-  }
-  if (e.data.action === 'FC_HALNAGAD_AUTO_START_ACCEPTED'
-      || e.data.action === 'FC_AUTOFILL_DISPATCH_FAILED') {
-    const d = e.data.detail || {};
-    const tokA = halnagadAutoStartToken;
-    if (tokA && tokA.awaitingAcceptance
-        && d.ackNonce === tokA.awaitingAcceptance.ackNonce
-        && d.dialogKey === tokA.awaitingAcceptance.dialogKey
-        && d.fingerprint === tokA.awaitingAcceptance.fingerprint
-        && halnagadIdsMatch(tokA.id, d.id)) {
-      const acc = tokA.awaitingAcceptance;
-      tokA.awaitingAcceptance = null; tokA.pendingClaim = false;
-      if (e.data.action === 'FC_HALNAGAD_AUTO_START_ACCEPTED') {
-        tokA.used = true;
-        tokA.ackNonce = acc.ackNonce; tokA.dialogKey = acc.dialogKey;
-        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
-          detail: { ok: true, reason: '', retry: false, retryable: false,
-            id: acc.id, ackNonce: acc.ackNonce, dialogKey: acc.dialogKey,
-            fingerprint: acc.fingerprint } });
-      } else {
-        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
-          detail: { ok: false, reason: d.reason || 'dispatch blocked',
-            retry: true, retryable: true, id: acc.id,
-            ackNonce: acc.ackNonce, dialogKey: acc.dialogKey,
-            fingerprint: acc.fingerprint } });
-        setStatus('Halnagad: auto-start dispatch blocked — press Auto-Fill.', 'err');
-      }
-    }
-  }
-  if (e.data.action === 'FC_HALNAGAD_ARM_ONLY_FALLBACK') {
-    const d = e.data.detail || {};
-    const tokF = halnagadAutoStartToken;
-    if (tokF && tokF.knownBenefit && !tokF.used && !tokF.pendingClaim
-        && halnagadIdsMatch(tokF.id, d.id)
-        && d.fingerprint === tokF.fingerprint) {
-      halnagadAutoStartToken = null;
-      postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
-      setStatus('Verify succeeded but no halnagad offer appeared — filling normal form.', 'err');
-      sendAutofillPayload({});
-    }
-  }
   if (e.data.action === 'FC_WEBSITE_TOAST') {
     const toastText = e.data.detail && e.data.detail.text ? String(e.data.detail.text).slice(0, 300) : '';
     if (toastText) setStatus('Website: ' + toastText, 'err');
@@ -4680,18 +4320,6 @@ function handleIncomingMessages(e) {
 
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
     if (e.data.detail && e.data.detail.version) noteInjectorVersion(e.data.detail.version);
-    if (e.data.detail && e.data.detail.verificationOnly) {
-      const vd = e.data.detail;
-      if (vd.armOnlyFailed || vd.continuationCancelled) {
-        halnagadAutoStartToken = null;
-        postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
-      }
-      setStatus(vd.message || (vd.success
-        ? 'Verification filled — press Verify. Full Auto-Fill will continue automatically.'
-        : 'Verification could not be filled — press Auto-Fill again.'),
-        vd.success ? 'ok' : 'err');
-      return;
-    }
     // (v4.9.166) Photo failure/deferred is not a green success.
     const photoBad = !!(e.data.detail && e.data.detail.photos
       && ((Array.isArray(e.data.detail.photos.failed) && e.data.detail.photos.failed.length)
@@ -4740,9 +4368,6 @@ function handleIncomingMessages(e) {
     const applied = e.data.detail && e.data.detail.correctionsApplied;
     const landed = e.data.detail && e.data.detail.correctionsLanded;
     const stale = e.data.detail && e.data.detail.correctionsStale;
-    const fpBeforeCorrectionClear = (typeof halnagadAutoStartToken !== 'undefined'
-      && halnagadAutoStartToken && typeof halnagadPayloadFingerprint === 'function')
-      ? halnagadPayloadFingerprint(state.lastExtracted) : '';
     if (e.data.detail.success && state.lastExtracted && state.lastExtracted.corrections) {
       if (Array.isArray(landed)) {
         const clearKeys = landed.concat(Array.isArray(stale) ? stale : []);
@@ -4782,14 +4407,10 @@ function handleIncomingMessages(e) {
         delete state.lastExtracted.corrections;
         saveSessionState();
       }
-      if (fpBeforeCorrectionClear
-          && typeof refreshHalnagadAutoStartFingerprint === 'function') {
-        refreshHalnagadAutoStartFingerprint(fpBeforeCorrectionClear);
-      }
     }
   }
   if (e.data.action === 'FC_STATUS_REPLY') {
-    noteInjectorVersion(e.data.injectorVersion, e.data.injectorLoadFailed);
+    if (e.data.injectorVersion) noteInjectorVersion(e.data.injectorVersion);
     const pill = $('connStatus');
     if (e.data.online) {
       pill.classList.add('online');
@@ -4881,9 +4502,6 @@ function renderHalnagadNote() {
   el.textContent = txt;
 }
 function applyHalnagadBenefit(hg) {
-  const fpBeforeMirror = (typeof halnagadAutoStartToken !== 'undefined'
-    && halnagadAutoStartToken && typeof halnagadPayloadFingerprint === 'function')
-    ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   if (!hg || !hg.program) { state.halnagad = null; renderHalnagadNote(); return; }
   if (hg.isBeneficiary && !Number(hg.cardId || 0)) {
     hg = { ...hg, cardId: benefitAutoCardIdFromProgram(hg.program) };
@@ -4926,9 +4544,6 @@ function applyHalnagadBenefit(hg) {
       syncBenefitCardDom(headCard, d.head);
     }
     syncJsonOutput();
-    if (fpBeforeMirror && typeof refreshHalnagadAutoStartFingerprint === 'function') {
-      refreshHalnagadAutoStartFingerprint(fpBeforeMirror);
-    }
   }
 }
 function toEnglishDigits(str) {
@@ -5219,9 +4834,7 @@ function inferDocType(idStr, explicitType) {
 // Returns the raw filled value (checkIdNumber normalises digits).
 function identityRecordId(record, isHead) {
   if (!record) return '';
-  const isBrn = String(record.doc_type || '').toUpperCase().trim() === 'BRN';
-  const keys = isBrn ? ['brn_id', 'nid_or_brn', 'nid']
-    : (isHead ? ['nid', 'nid_or_brn', 'brn_id'] : ['nid_or_brn', 'nid', 'brn_id']);
+  const keys = isHead ? ['nid', 'nid_or_brn', 'brn_id'] : ['nid_or_brn', 'nid', 'brn_id'];
   for (const k of keys) {
     const v = record[k];
     if (v !== undefined && v !== null && String(v).trim() !== '') return v;
@@ -6134,24 +5747,16 @@ function syncBenefitCardDom(cardEl, rec) {
   }
 }
 function paintBenefitNote(cardEl, rec, result, opts) {
+  if (rec && Number(rec.is_dss_training_or_financial_benefit)===1 && !String(rec.dss_benefit_details||'').trim()) { const w=cardEl&&cardEl.querySelector('[data-field="dss_benefit_details"]'); if(w){w.classList.add('field-warning'); w.title='DSS Yes হলে বিবরণ লিখুন';} }
   if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
   // (v4.9.239) Sanitize + DOM sync on EVERY paint path, before any
   // return: a restored/open card can never show a grown list, and
   // the select always mirrors the record (no stale DOM extras for
   // a later change event to launder into hand cards).
-  const fpBeforePaintSanitize = (rec && typeof state !== 'undefined' && state
-      && state.lastExtracted && rec === state.lastExtracted.head
-      && typeof halnagadAutoStartToken !== 'undefined' && halnagadAutoStartToken
-      && typeof halnagadPayloadFingerprint === 'function')
-    ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   if (rec && typeof sanitizeBenefitCards === 'function'
       && sanitizeBenefitCards(rec)
       && typeof saveSessionState === 'function') {
     try { saveSessionState(); } catch (_) {}
-  }
-  if (fpBeforePaintSanitize
-      && typeof refreshHalnagadAutoStartFingerprint === 'function') {
-    refreshHalnagadAutoStartFingerprint(fpBeforePaintSanitize);
   }
   syncBenefitCardDom(cardEl, rec);
   // (v4.9.237) Benefit flips Disabled Yes AFTER the card rendered
@@ -6273,11 +5878,9 @@ async function checkSingleBenefit(record, cardEl, opts) {
   // always fresh-checks the benefit and shows its state on the card.
   const settle = (out, showManual) => {
     settleBenefitRecord(record, out);
-    // (v4.9.254) Publish head benefit verdict for halnagad
-    // auto-Yes. Migration record (benefit/not_receiving incl.
-    // Waiting/application) arms it directly; checker off (no
-    // verdict) or stale none/unverifiable is overridden by the
-    // live server dialog in the injector, with announcement.
+    // (v4.9.253) Publish head benefit verdict as the halnagad
+    // auto-Yes gate: migration record only (benefit/not_receiving
+    // incl. Waiting/application); none/unverifiable never auto-Yes.
     if (opts.isHead && typeof postToParent === 'function') {
       try { postToParent({ action: 'FC_HALNAGAD_GATE', id: chk.value,
         verdict: out && out.verdict, program: (out && (out.program || out.statusSource)) || '' }); } catch (_) {}
@@ -6286,7 +5889,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
     return out;
   };
   const stored = benefitVerdicts.get(key);
-  if (!manual && !opts.forceFresh && stored && stored.verdict && stored.verdict !== 'unverifiable') {
+  if (!manual && stored && stored.verdict && stored.verdict !== 'unverifiable') {
     settle(stored, false);
     if (typeof saveSessionState === 'function') saveSessionState();
     if (typeof syncJsonOutput === 'function') syncJsonOutput();
@@ -6301,7 +5904,6 @@ async function checkSingleBenefit(record, cardEl, opts) {
   }
   const task = (async () => {
     const out = await benefitCheckFetch(chk.value, dob, verificationType);
-    out.at = Date.now();
     if (out.verdict !== 'unverifiable') benefitVerdicts.set(key, out);
     return out;
   })();
@@ -6345,31 +5947,6 @@ async function runBenefitBatchCheck(data, findCard) {
     return out;
   });
   return Promise.all(jobs);
-}
-// (v4.9.254) Imported JSON runs no benefit batch, so no verdict
-// may exist even with the checker on. Publish head identity
-// (stored verdict if one exists, else verdict '') so the
-// injector live-dialog fallback can identity-match the popup.
-function publishHalnagadGateIdentity(data) {
-  try {
-    if (!data || !data.head || typeof postToParent !== 'function') return;
-    const head = data.head;
-    const chk = checkIdNumber(identityRecordId(head, true), head.dob, head.doc_type);
-    const id = (chk && chk.value) || String(identityRecordId(head, true) || '').replace(/\D+/g, '');
-    if (!id) return;
-    let verdict = ''; let program = '';
-    const dob = chk && chk.ok ? parseNidDob(head.dob) : null;
-    if (dob && typeof benefitVerdicts !== 'undefined' && benefitVerdicts) {
-      const type = String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
-      const stored = benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob));
-      if (stored && stored.verdict) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
-    }
-    if (!verdict && typeof knownHalnagadBenefitForHead === 'function') {
-      const known = knownHalnagadBenefitForHead(data);
-      if (known) { verdict = known.verdict; program = known.program || program; }
-    }
-    postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program });
-  } catch (_) {}
 }
 // BENEFIT_CHECK_END
 
@@ -7999,8 +7576,6 @@ function syncStudentFlag(record, isHead, force) {
 // normalizeOutput, when a profession is set, does the profession win.
 function govtJobFlagForRecord(record) {
   if (!record) return 0;
-  const aliasDef = typeof professionAliasDef === 'function' ? professionAliasDef(record.profession_alias) : null;
-  if (aliasDef) return aliasDef.govJobHolder;
   const prof = record.livelihood_profession_id;
   if (prof === undefined || prof === null || String(prof).trim() === '') return 0;
   return Number(prof) === 213 ? 1 : 0;
@@ -8654,7 +8229,6 @@ function recalculateHouseholdSummary(data) {
         if (dg) m.gender = dg;
       }
       m.age = calculateAgeYears(m.dob);
-      if (typeof applyProfessionAliasToRecord === 'function' && m.profession_alias) applyProfessionAliasToRecord(m, m.profession_alias, false);
       if (!validLivelihoodId(m.livelihood_profession_id)) {
         m.livelihood_profession_id = validHeadProfessionId(m.livelihood_profession_id)
           ? HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.livelihood_profession_id)]
@@ -9859,14 +9433,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
-    // Teacher aliases (v4.9.259): panel-only, store Service 107 +
-    // row Private/Govt Job; profession_alias keeps the exact choice.
-    Object.values(PROFESSION_ALIASES).forEach((def) => {
-      const o = document.createElement('option');
-      o.value = def.value;
-      o.textContent = def.label;
-      inputEl.appendChild(o);
-    });
     // গৃহকর্মী (v4.9.167): panel-only, stores 109 + row 219.
     const domesticOpt = document.createElement('option');
     domesticOpt.value = HEAD_DOMESTIC_PROFESSION_VALUE;
@@ -9880,13 +9446,16 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // like the member livelihood handler (v4.9.74): only while the
       // current income is still a guess — blank, 0, or inside the OLD
       // profession's +/-7% range. A hand-typed income never moves.
-      const oldMid = incomeMidForHeadRecord(targetObj);
+      const oldProf = targetObj.profession;
+      const oldMid = Number(targetObj.livelihood_profession_id) === 219
+        ? HEAD_DOMESTIC_INCOME : incomeForHeadProfession(oldProf);
       const oldLegacyMid = legacyIncomeMidForHead(targetObj);
       const curIncome = targetObj.estimate_annual_income;
       applyHeadProfessionSelection(targetObj, v);
       if (v === '') syncHeadProfession(targetObj);
       if (targetObj.income_explicit !== true && (curIncome === undefined || curIncome === null || String(curIncome).trim() === '' || Number(curIncome) === 0 || isGuessedIncome(Number(curIncome), oldMid) || isLegacyGuessedIncome(Number(curIncome), oldLegacyMid))) {
-        targetObj.estimate_annual_income = incomeGuessForHeadRecord(targetObj);
+        targetObj.estimate_annual_income = Number(targetObj.livelihood_profession_id) === 219
+          ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
         delete targetObj.income_explicit;
         if (cardContainer) {
           const incIn = cardContainer.querySelector('input[data-field="estimate_annual_income"]');
@@ -9905,10 +9474,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange('profession', targetObj.profession === undefined ? null : Number(targetObj.profession));
-      notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : Number(targetObj.livelihood_profession_id));
-      notifyChange('profession_alias', targetObj.profession_alias || '');
-      notifyChange('is_gov_job_holder', Number(targetObj.is_gov_job_holder) === 1 ? 1 : 0);
-      if (String(targetObj.estimate_annual_income ?? '') !== String(curIncome ?? '')) notifyChange('estimate_annual_income', targetObj.estimate_annual_income);
     });
     // (v4.9.168) Re-selecting the SAME profession fires no change
     // event, so a missing/0 income next to an earning profession
@@ -9917,11 +9482,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     const refillHeadIncome = () => {
       if (targetObj.income_explicit === true) return;
       const cur = targetObj.estimate_annual_income;
-      const curMid = incomeMidForHeadRecord(targetObj);
+      const curMid = Number(targetObj.livelihood_profession_id) === 219
+        ? HEAD_DOMESTIC_INCOME : incomeForHeadProfession(targetObj.profession);
       const legacyOnly = isLegacyGuessedIncome(Number(cur), legacyIncomeMidForHead(targetObj))
         && !isGuessedIncome(Number(cur), curMid);
       if (!(cur === undefined || cur === null || String(cur).trim() === '' || Number(cur) === 0 || legacyOnly)) return;
-      const guess = incomeGuessForHeadRecord(targetObj);
+      const guess = Number(targetObj.livelihood_profession_id) === 219
+        ? incomeGuessForHeadDomestic() : incomeGuessForHeadProfession(targetObj.profession);
       if (!guess) return;
       targetObj.estimate_annual_income = guess;
       if (cardContainer) {
@@ -9948,14 +9515,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
-    // Teacher aliases (v4.9.259): panel-only, store Private/Govt Job;
-    // profession_alias keeps the exact choice.
-    Object.values(PROFESSION_ALIASES).forEach((def) => {
-      const o = document.createElement('option');
-      o.value = def.value;
-      o.textContent = def.label;
-      inputEl.appendChild(o);
-    });
     // প্রবাসী (v4.9.160): panel-only option, stored as Others 226 +
     // is_abroad 1 (see applyMemberProfessionSelection).
     const bideshiOpt = document.createElement('option');
@@ -9977,7 +9536,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // not equality with a fresh roll).
       const oldProf = targetObj.livelihood_profession_id;
       const oldMids = memberIncomeOldGuessMids(targetObj, oldProf);
-      const oldIncome = targetObj.estimate_annual_income;
       const oldAbroad = Number(targetObj.is_abroad) === 1 ? 1 : 0;
       // প্রবাসী (v4.9.160): stores Others 226 + abroad Yes. Leaving
       // প্রবাসী for another profession clears abroad to No
@@ -10034,9 +9592,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : targetObj.livelihood_profession_id);
-      notifyChange('profession_alias', targetObj.profession_alias || '');
-      notifyChange('is_gov_job_holder', Number(targetObj.is_gov_job_holder) === 1 ? 1 : 0);
-      if (String(targetObj.estimate_annual_income ?? '') !== String(oldIncome ?? '')) notifyChange('estimate_annual_income', targetObj.estimate_annual_income);
       // Record the profession-driven abroad flip too, so a refill
       // lands abroad No (or Yes) over the pulled state.
       if (abroadChanged) notifyChange('is_abroad', Number(targetObj.is_abroad) === 1 ? 1 : 0);
@@ -10773,13 +10328,15 @@ function togglePulledCard() {
 // slots do NOT exist for Atik's users (removed v4.9.178): pulled
 // nominee photo data, if a draft ever carries it, stays invisible
 // in state.pulledImages and still rides Auto-Fill — no visible slot.
-// Halnagad image save accepts at most 200 KB (204800) for every
-// slot, house included. A capture is compressed to fit before it is
+// Size limits are the site's own, verified in app.ea9222ad:
+// previewImage/previewSign reject a file over 200 KB (204800) and
+// previewHouseImage over 512 KB (524288); applyWebcamCapture enforces
+// 204800 the same way. A capture is compressed to fit before it is
 // stored, so the upload cannot be rejected for size.
 const PHOTO_SLOTS = [
   { slot: 'image', name: 'Applicant photo', maxBytes: 204800 },
   { slot: 'signature', name: 'Signature', maxBytes: 204800 },
-  { slot: 'house_image', name: 'House photo', maxBytes: 204800 }
+  { slot: 'house_image', name: 'House photo', maxBytes: 524288 }
 ];
 function photoSlotDef(slot) {
   return PHOTO_SLOTS.find((s) => s.slot === slot) || null;
@@ -11062,8 +10619,6 @@ function clearIdentityVerdicts() {
     typeof brnNameAi !== 'undefined' ? brnNameAi : null,
   ];
   for (const m of maps) { try { if (m && m.clear) m.clear(); } catch (_) {} }
-  try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
-  try { if (typeof postToParent === 'function') postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
   try { if (typeof nidCheckInFlight !== 'undefined') nidCheckInFlight.clear(); } catch (_) {}
   try { if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.clear(); } catch (_) {}
 }
@@ -13829,16 +13384,15 @@ STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 3. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
 4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. The Husband MUST be the FIRST item in 'family_members' ("relation": "Husband").
 5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
-6. PROFESSION ALIAS: Only when a document explicitly proves it, set "profession_alias" to "mpo_teacher" for এমপিওভুক্ত/MPO Teacher, "government_teacher" for সরকারি/Government Teacher, or "private_non_mpo_teacher" for বেসরকারি (নন-এমপিও)/Private (Non-MPO) Teacher. Ambiguous "Teacher" or "শিক্ষক" alone MUST stay blank; never guess MPO/Government/Private.
 
 JSON SCHEMA:
 {
   "head": {
-    "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "profession_alias": "", "source_images": ["S1_1"]
+    "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "source_images": ["S1_1"]
   },
   "family_members": [
     {
-      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
+      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "is_disabled": 0, "source_images": ["S1_1"]
     }
   ]
 }`;
@@ -13964,16 +13518,6 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const sameHead0 = !!(prev && prev.head && samePersonId(cleanHeadId, prevHeadId0));
     const optProf = raw?.form_defaults?.head_options?.profession;
     const corrProf = raw?.corrections?.head?.profession;
-    const prevHeadPerson = prevMemberBenefitById(prev, cleanHeadId);
-    const corrAliasPresent = !!(raw?.corrections?.head
-      && Object.prototype.hasOwnProperty.call(raw.corrections.head, 'profession_alias'));
-    const rawHeadAlias = corrAliasPresent ? raw.corrections.head.profession_alias
-      : (h.profession_alias ?? h.profession ?? h.livelihood_profession_id
-        ?? raw?.form_defaults?.head_options?.profession_alias);
-    const rawHeadProfessionPresent = [h.profession, h.profession_id, optProf, corrProf]
-      .some((v) => v !== undefined && v !== null && String(v).trim() !== '');
-    const rawHeadLivelihoodPresent = h.livelihood_profession_id !== undefined
-      && h.livelihood_profession_id !== null && String(h.livelihood_profession_id).trim() !== '';
     head.profession = h.profession !== undefined && h.profession !== null && String(h.profession).trim() !== '' ? h.profession
       : (h.profession_id !== undefined && h.profession_id !== null && String(h.profession_id).trim() !== '' ? h.profession_id
       : (optProf !== undefined && optProf !== null && String(optProf).trim() !== '' ? optProf
@@ -13984,14 +13528,6 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       : (sameHead0 ? prev.head.livelihood_profession_id : undefined);
     if (head.profession !== undefined && head.profession !== null && String(head.profession).trim() !== '') { const hp = legacyId(head.profession, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null); head.profession = Number.isNaN(hp) ? legacyId(head.profession, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null) : hp; }
     if (head.livelihood_profession_id !== undefined && head.livelihood_profession_id !== null && String(head.livelihood_profession_id).trim() !== '') { const hl = legacyId(head.livelihood_profession_id, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null); head.livelihood_profession_id = Number.isNaN(hl) ? legacyId(head.livelihood_profession_id, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null) : hl; }
-    const resolvedHeadAlias = corrAliasPresent && !normalizeProfessionAlias(rawHeadAlias)
-      ? '' : resolveProfessionAlias(rawHeadAlias, prevHeadPerson && prevHeadPerson.profession_alias, head, true, {
-        preserveOrder, source: normOpts && normOpts.source,
-        rawProfessionPresent: rawHeadProfessionPresent,
-        rawLivelihoodPresent: rawHeadLivelihoodPresent
-      });
-    if (resolvedHeadAlias) head.profession_alias = resolvedHeadAlias;
-    else delete head.profession_alias;
     syncHeadProfession(head);
   }
   if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
@@ -14060,29 +13596,17 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // is stored as the income, so it sticks on the next Extract.
   const headIncRaw = h.estimate_annual_income;
   const headIncKnown = headIncRaw !== undefined && headIncRaw !== null && String(headIncRaw).trim() !== '' && Number(headIncRaw) !== 0;
-  const headPrevIncKnown = !!(headPrev && headPrev.estimate_annual_income !== undefined && headPrev.estimate_annual_income !== null && String(headPrev.estimate_annual_income).trim() !== '' && Number(headPrev.estimate_annual_income) !== 0);
-  if ((headIncKnown && h.income_explicit === true)
-      || (!headIncKnown && headPrevIncKnown && headPrev.income_explicit === true)) {
-    head.income_explicit = true;
-  }
-  const headAliasMid = professionAliasIncomeMid(head);
-  const headStaleGenericGuess = (value) => !!headAliasMid
-    && !(normOpts && normOpts.source === 'pull')
-    && head.income_explicit !== true
-    && !isGuessedIncome(Number(value), headAliasMid)
-    && [incomeForHeadProfession(head.profession), LEGACY_HEAD_PROFESSION_INCOME[Number(head.profession)] || 0,
-      incomeForProfession(head.livelihood_profession_id), LEGACY_PROFESSION_INCOME[Number(head.livelihood_profession_id)] || 0]
-      .some((mid) => mid > 0 && isGuessedIncome(Number(value), mid));
-  if (headIncKnown && !headStaleGenericGuess(headIncRaw)) {
+  if (headIncKnown) {
     head.estimate_annual_income = Number(headIncRaw);
-  } else if (!headIncKnown && headPrevIncKnown && !headStaleGenericGuess(headPrev.estimate_annual_income)) {
+  } else if (headPrev && headPrev.estimate_annual_income !== undefined && headPrev.estimate_annual_income !== null && String(headPrev.estimate_annual_income).trim() !== '' && Number(headPrev.estimate_annual_income) !== 0) {
     head.estimate_annual_income = Number(headPrev.estimate_annual_income);
-  } else if (incomeMidForHeadRecord(head) === 0) {
+  } else if (Number(head.livelihood_profession_id) === 219) {
+    // গৃহকর্মী (v4.9.167): income follows the domestic-worker guess.
+    head.estimate_annual_income = incomeGuessForHeadDomestic();
+  } else if (incomeForHeadProfession(head.profession) === 0) {
     head.estimate_annual_income = 0;
-    delete head.income_explicit;
   } else {
-    head.estimate_annual_income = incomeGuessForHeadRecord(head);
-    delete head.income_explicit;
+    head.estimate_annual_income = incomeGuessForHeadProfession(head.profession);
   }
   if (preserveOrder && (h.is_ssnp_covered === 0 || h.is_ssnp_covered === 1 || h.is_ssnp_covered === '0' || h.is_ssnp_covered === '1')) {
     head.is_ssnp_covered = Number(h.is_ssnp_covered);
@@ -14111,7 +13635,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   } else {
     head.is_dss_training_or_financial_benefit = 0;
   }
-  head.dss_benefit_details = (() => { const cur = (preserveOrder && h && typeof h.dss_benefit_details === 'string') ? h.dss_benefit_details.trim() : ''; const prev = (headPrev && typeof headPrev.dss_benefit_details === 'string') ? headPrev.dss_benefit_details.trim() : ''; return (cur || prev).slice(0,255); })(); // string-only, blank key preserves pass-through
+  head.dss_benefit_details = String((preserveOrder && h && 'dss_benefit_details' in h) ? (h.dss_benefit_details ?? '') : ((headPrev && headPrev.dss_benefit_details) ?? '')).slice(0,255);
   normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev, headCardOrigin, {
     source: (normOpts && normOpts.source) || (preserveOrder ? 'pull' : ''),
     halnagadBeneficiary: !!(normOpts && normOpts.halnagadBeneficiary),
@@ -14166,7 +13690,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // in-progress form with no NID yet (headHouseholdPrev) — so nothing
   // bleeds across families.
   const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
-  const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
+  const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
     if (h[k] !== undefined && h[k] !== null && String(h[k]).trim() !== '') head[k] = String(h[k]).trim();
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = String(headHouseholdPrev[k]).trim();
@@ -14355,26 +13879,6 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         entry.livelihood_profession_id = undefined;
       }
     }
-    {
-      const corrMembers = raw?.corrections?.members || {};
-      const corrKey = Object.keys(corrMembers).find((k) => k === String(entry.nid_or_brn || '')
-        || (typeof canonicalCorrectionIdKey === 'function'
-          && canonicalCorrectionIdKey(k, entry.dob, entry.doc_type)
-            === canonicalCorrectionIdKey(entry.nid_or_brn || '', entry.dob, entry.doc_type)));
-      const memberCorr = corrKey ? corrMembers[corrKey] : null;
-      const corrAliasPresent = !!(memberCorr
-        && Object.prototype.hasOwnProperty.call(memberCorr, 'profession_alias'));
-      const rawMemberAlias = corrAliasPresent ? memberCorr.profession_alias
-        : (m?.profession_alias ?? m?.profession ?? m?.livelihood_profession_id);
-      const resolvedMemberAlias = corrAliasPresent && !normalizeProfessionAlias(rawMemberAlias)
-        ? '' : resolveProfessionAlias(rawMemberAlias, prevM2 && prevM2.profession_alias, entry, false, {
-          preserveOrder, source: normOpts && normOpts.source,
-          rawProfessionPresent: m?.profession !== undefined && m?.profession !== null && String(m.profession).trim() !== '',
-          rawLivelihoodPresent: m?.livelihood_profession_id !== undefined && m?.livelihood_profession_id !== null && String(m.livelihood_profession_id).trim() !== ''
-        });
-      if (resolvedMemberAlias) applyProfessionAliasToRecord(entry, resolvedMemberAlias, false);
-      else delete entry.profession_alias;
-    }
     enforceRelationGenderAndProfession(entry, false);
     // Student flag (v4.9.78): the profession drives it — Student (220)
     // => Yes at any age. A value typed on the card wins; a pulled
@@ -14512,9 +14016,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // country-only recognition plus that fallback.
     const incomeOldMids = entry.is_abroad === 1
       ? [...memberIncomeOldGuessMids(entry, entry.livelihood_profession_id), prevCountryMid, storedCountryMid]
-      : [storedCountryMid, prevCountryMid, entry.relation === 'Husband' ? 60000 : 0,
-          ...(professionAliasIncomeMid(entry) && !(normOpts && normOpts.source === 'pull')
-            ? memberIncomeOldGuessMids(entry, entry.livelihood_profession_id) : [])];
+      : [storedCountryMid, prevCountryMid, entry.relation === 'Husband' ? 60000 : 0];
     if ((memIncKnown && m?.income_explicit === true)
       || (!memIncKnown && prevIncKnown && prevM2?.income_explicit === true)) {
       entry.income_explicit = true;
@@ -14543,9 +14045,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // a pulled Yes is never clobbered by a blank. The 0 is explicit,
     // never a falsy drop — the injector's payload check is
     // `=== 0 || === 1` for this reason.
-    if (entry.profession_alias) {
-      entry.is_gov_job_holder = professionAliasDef(entry.profession_alias).govJobHolder;
-    } else if (!preserveOrder && memberProfSet) {
+    if (!preserveOrder && memberProfSet) {
       entry.is_gov_job_holder = Number(entry.livelihood_profession_id) === 213 ? 1 : 0;
     } else if (m?.is_gov_job_holder === 0 || m?.is_gov_job_holder === 1 || m?.is_gov_job_holder === '0' || m?.is_gov_job_holder === '1') {
       entry.is_gov_job_holder = Number(m.is_gov_job_holder);
@@ -14589,7 +14089,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     } else {
       entry.is_dss_training_or_financial_benefit = 0;
     }
-    entry.dss_benefit_details = (() => { const cur = (preserveOrder && m && typeof m.dss_benefit_details === 'string') ? m.dss_benefit_details.trim() : ''; const prev = (prevM && typeof prevM.dss_benefit_details === 'string') ? prevM.dss_benefit_details.trim() : ''; return (cur || prev).slice(0,255); })();
+    entry.dss_benefit_details = String((preserveOrder && m && 'dss_benefit_details' in m) ? (m.dss_benefit_details ?? '') : ((prevM && prevM.dss_benefit_details) ?? '')).slice(0,255);
     normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM, memberCardOrigin, {
       source: (normOpts && normOpts.source) || (preserveOrder ? 'pull' : ''),
     });
@@ -14695,7 +14195,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         if (k === 'facilities_ids' || k === 'is_ssnp_covered'
             || k === 'is_dss_training_or_financial_benefit'
             || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
-            || k === 'ssnp_explicit' || k === 'dss_explicit' || k === 'dss_benefit_details' || k === 'profession_alias') delete row[k];
+            || k === 'ssnp_explicit' || k === 'dss_explicit') delete row[k];
       }
     };
     stripDumpBenefit(result.full_form_dump.head_data);
@@ -14787,10 +14287,6 @@ function copyValueForField(f, targetObj) {
     if (v === 1 || v === '1') return 'Yes';
     if (v === 0 || v === '0') return 'No';
     return '';
-  }
-  if ((f.key === 'profession' || f.key === 'livelihood_profession_id') && targetObj.profession_alias
-      && typeof professionAliasDef === 'function' && professionAliasDef(targetObj.profession_alias)) {
-    return professionAliasDef(targetObj.profession_alias).label;
   }
   if (f.key === 'abroad_country') {
     const opt = ABROAD_COUNTRY_OPTIONS.find((o) => o.value === normalizeAbroadCountry(targetObj.abroad_country));
@@ -15094,7 +14590,7 @@ const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
   'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_occupation_defaulted_no_labour', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
-  'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
+  'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
 
 // Head corrections (v4.9.33): when the user changes the head's
@@ -15115,7 +14611,7 @@ const HEAD_ONLY_KEYS = [
 // again. The corrections are cleared on a successful fill (see the
 // FC_AUTOFILL_RESPONSE handler), so a later hand-change on the form
 // is never overwritten by a stale one.
-const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'profession_alias', 'livelihood_profession_id', 'estimate_annual_income', 'is_gov_job_holder', 'marital_status', 'is_currently_student'];
+const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'marital_status', 'is_currently_student'];
 const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
 // Mobile (v4.9.171): same text-correction path — halnagad locks the
 // head mobile, so a hand-edited number never landed without one.
@@ -15130,16 +14626,7 @@ function recordHeadCorrection(key, value, fromPicker) {
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.head = d.corrections.head || {};
-  if (key === 'profession_alias') {
-    // '' is an explicit clear, not a missing correction: it stops a
-    // previous teacher alias resurrecting over generic Service.
-    const alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(value) : '';
-    d.corrections.head[key] = alias;
-    d.form_defaults = d.form_defaults || {};
-    d.form_defaults.head_options = d.form_defaults.head_options || {};
-    if (alias) d.form_defaults.head_options.profession_alias = alias;
-    else delete d.form_defaults.head_options.profession_alias;
-  } else if (Array.isArray(value)) {
+  if (Array.isArray(value)) {
     d.corrections.head[key] = value.map((v) => (v && typeof v === 'object') ? { ...v } : v);
   } else if (isText || typeof value === 'string') {
     const text = (value === null || value === undefined) ? '' : String(value).trim();
@@ -15203,7 +14690,7 @@ function recordHeadCorrection(key, value, fromPicker) {
 // the correction. The corrections are cleared on a successful fill (see
 // the FC_AUTOFILL_RESPONSE handler), so a later hand-change on the form
 // is never overwritten by a stale one.
-const MEMBER_CORRECTION_KEYS = ['education_status_id', 'livelihood_profession_id', 'profession_alias', 'estimate_annual_income', 'is_gov_job_holder', 'maritial_status_id', 'literacy_id', 'health_condition_id', 'disability_type_id', 'is_currently_student'];
+const MEMBER_CORRECTION_KEYS = ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'literacy_id', 'health_condition_id', 'disability_type_id', 'is_currently_student'];
 const MEMBER_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn'];
 function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   if (!memberRecord) return;
@@ -15223,11 +14710,7 @@ function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   const d = state.lastExtracted;
   d.corrections = d.corrections || {};
   d.corrections.members = d.corrections.members || {};
-  if (normKey === 'profession_alias') {
-    d.corrections.members[idKey] = d.corrections.members[idKey] || {};
-    d.corrections.members[idKey][normKey] = typeof normalizeProfessionAlias === 'function'
-      ? normalizeProfessionAlias(value) : '';
-  } else if (Array.isArray(value)) {
+  if (Array.isArray(value)) {
     d.corrections.members[idKey] = d.corrections.members[idKey] || {};
     d.corrections.members[idKey][normKey] = value.slice();
   } else if (isName || typeof value === 'string') {
@@ -15361,8 +14844,6 @@ function makeMemberHead(memberIdx) {
   // drops hers, the old head starts as a member at No.
   delete headRec.is_abroad;
   delete headRec.abroad_country;
-  oldHeadRec.is_gov_job_holder = typeof govtJobFlagForRecord === 'function'
-    ? govtJobFlagForRecord(oldHeadRec) : (Number(oldHeadRec.livelihood_profession_id) === 213 ? 1 : 0);
   oldHeadRec.is_abroad = 0;
   delete oldHeadRec.abroad_country;
   const members = data.family_members.map((m, i) => {
@@ -15404,18 +14885,11 @@ function makeMemberHead(memberIdx) {
     const edu = oldHeadCorr && oldHeadCorr.education_status_id !== undefined ? oldHeadCorr.education_status_id : (oldHeadOpts && oldHeadOpts.education_status);
     if (edu !== undefined && edu !== null && String(edu).trim() !== '') mc.education_status_id = Number(edu);
     const prof = oldHeadCorr && oldHeadCorr.profession !== undefined ? oldHeadCorr.profession : (oldHeadOpts && oldHeadOpts.profession);
-    const oldAlias = oldHeadCorr && Object.prototype.hasOwnProperty.call(oldHeadCorr, 'profession_alias')
-      ? oldHeadCorr.profession_alias : (oldHeadOpts && oldHeadOpts.profession_alias);
-    if (oldAlias !== undefined) mc.profession_alias = typeof normalizeProfessionAlias === 'function' ? normalizeProfessionAlias(oldAlias) : '';
     if (prof !== undefined && prof !== null && String(prof).trim() !== '') {
-      const aliasDef = typeof professionAliasDef === 'function' ? professionAliasDef(oldAlias || oldHead.profession_alias) : null;
-      const conv = aliasDef ? aliasDef.memberProfessionId
-        : ((Number(prof) === 109 && Number(oldHead.livelihood_profession_id) === 219)
-          ? 219 : livelihoodForHeadProfession(prof));
+      const conv = (Number(prof) === 109 && Number(oldHead.livelihood_profession_id) === 219)
+        ? 219 : livelihoodForHeadProfession(prof);
       if (conv !== undefined) mc.livelihood_profession_id = conv;
     }
-    if (oldHeadCorr && oldHeadCorr.estimate_annual_income !== undefined) mc.estimate_annual_income = oldHeadCorr.estimate_annual_income;
-    if (oldHeadCorr && oldHeadCorr.is_gov_job_holder !== undefined) mc.is_gov_job_holder = oldHeadCorr.is_gov_job_holder;
     const mar = oldHeadCorr && oldHeadCorr.marital_status !== undefined ? oldHeadCorr.marital_status : (oldHeadOpts && oldHeadOpts.marital_status);
     if (mar !== undefined && mar !== null && String(mar).trim() !== '') mc.maritial_status_id = Number(mar);
     // Student flag (v4.9.78): follows the PERSON, not the seat — the
@@ -15438,20 +14912,10 @@ function makeMemberHead(memberIdx) {
   if (newHeadMemberCorr) {
     const hc = {};
     if (newHeadMemberCorr.education_status_id !== undefined && newHeadMemberCorr.education_status_id !== null) hc.education_status_id = Number(newHeadMemberCorr.education_status_id);
-    if (Object.prototype.hasOwnProperty.call(newHeadMemberCorr, 'profession_alias')) {
-      hc.profession_alias = typeof normalizeProfessionAlias === 'function'
-        ? normalizeProfessionAlias(newHeadMemberCorr.profession_alias) : '';
-    }
     if (newHeadMemberCorr.livelihood_profession_id !== undefined && newHeadMemberCorr.livelihood_profession_id !== null) {
-      const aliasDef = typeof professionAliasDef === 'function'
-        ? professionAliasDef(newHeadMemberCorr.profession_alias || newHead.profession_alias) : null;
-      const conv = aliasDef ? aliasDef.headProfessionId
-        : headProfessionForLivelihood(newHeadMemberCorr.livelihood_profession_id);
+      const conv = headProfessionForLivelihood(newHeadMemberCorr.livelihood_profession_id);
       if (conv !== undefined) hc.profession = conv;
-      hc.livelihood_profession_id = Number(newHeadMemberCorr.livelihood_profession_id);
     }
-    if (newHeadMemberCorr.estimate_annual_income !== undefined) hc.estimate_annual_income = newHeadMemberCorr.estimate_annual_income;
-    if (newHeadMemberCorr.is_gov_job_holder !== undefined) hc.is_gov_job_holder = newHeadMemberCorr.is_gov_job_holder;
     const newMar = newHeadMemberCorr.maritial_status_id !== undefined ? newHeadMemberCorr.maritial_status_id : newHeadMemberCorr.marital_status;
     if (newMar !== undefined && newMar !== null) hc.marital_status = Number(newMar);
     // Student flag (v4.9.78): follows the PERSON — the new head's
@@ -15480,7 +14944,6 @@ function makeMemberHead(memberIdx) {
       data.form_defaults.head_options = {
         ...(nextHead.education_status_id !== undefined ? { education_status: nextHead.education_status_id } : {}),
         ...(nextHead.profession !== undefined ? { profession: nextHead.profession } : {}),
-        ...(nextHead.profession_alias ? { profession_alias: nextHead.profession_alias } : {}),
         ...(nextHead.marital_status !== undefined ? { marital_status: nextHead.marital_status } : {}),
       };
     } else {
@@ -17347,287 +16810,22 @@ const EDUCATION_OPTIONS = [
   { id: 93, label: 'স্নাতকোত্তর / কামিল / Post Graduate' }
 ];
 
-// (v4.9.258) One-press halnagad auto-start: the user's normal
-// Auto-Fill press arms an identity-bound token; after auto-Yes +
-// halnagad hydration the injector asks once and the panel
-// dispatches the sequential Auto-Fill itself — no second press.
-let halnagadAutoStartToken = null; // {id, at, used, fingerprint, pendingClaim, ackNonce, dialogKey}
-function halnagadHeadIdOf(record) {
-  const h = (record && record.head) || {};
-  const raw = (typeof identityRecordId === 'function')
-    ? identityRecordId(h, true)
-    : (h.nid || h.nid_or_brn || h.brn_id || '');
-  if (typeof checkIdNumber === 'function') {
-    const chk = checkIdNumber(raw, h.dob, h.doc_type);
-    if (chk && chk.ok && chk.value) return String(chk.value).replace(/\D+/g, '');
-  }
-  return String(raw || '').replace(/\D+/g, '');
-}
-
-function verificationIdentityForHead(record) {
-  const head = (record && record.head) || {};
-  const corr = (record && record.corrections && record.corrections.head) || {};
-  const id = halnagadHeadIdOf(record);
-  const docRaw = corr.doc_type || corr.verification_type || head.doc_type
-    || head.verification_type || '';
-  const docType = (String(docRaw).toUpperCase().trim() === 'BRN'
-    || Number(docRaw) === 2) ? 'BRN' : 'NID';
-  const pick = (...vals) => {
-    for (const v of vals) {
-      if (v !== undefined && v !== null && String(v).trim() !== '') return v;
-    }
-    return '';
-  };
-  return {
-    // Verification-only subset: never send the full record on the
-    // known-benefit path, so no personal/address/bank/PMT/member/
-    // cash/photo/consent data can be pushed before Verify.
-    verification_type: docType === 'BRN' ? 2 : 1,
-    doc_type: docType,
-    verification_number: id,
-    name_bn: String(pick(corr.name_bn, head.name_bn) || '').trim(),
-    name_en: String(pick(corr.name_en, head.name_en) || '').trim(),
-    dob: pick(corr.dob, corr.date_of_birth, head.dob, head.date_of_birth),
-    corrections: {
-      ...(corr.name_bn ? { name_bn: corr.name_bn } : {}),
-      ...(corr.name_en ? { name_en: corr.name_en } : {}),
-      ...(corr.dob || corr.date_of_birth
-        ? { dob: corr.dob || corr.date_of_birth } : {}),
-      ...(corr.doc_type || corr.verification_type
-        ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
-    },
-  };
-}
-
-function benefitCheckKeyForHead(record) {
-  try {
-    const head = record && record.head;
-    if (!head || typeof checkIdNumber !== 'function') return '';
-    const chk = checkIdNumber(identityRecordId(head, true), head.dob, head.doc_type);
-    const dob = chk.ok && chk.value ? parseNidDob(head.dob) : null;
-    if (!chk.ok || !chk.value || !dob) return '';
-    const type = String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
-    return type + '|' + chk.value + '|' + normalizeVerdictDob(dob);
-  } catch (_) { return ''; }
-}
-function halnagadIdsMatch(a, b) {
-  const x = String(a || '').replace(/\D+/g, '');
-  const y = String(b || '').replace(/\D+/g, '');
-  if (!x || !y) return false;
-  if (x === y) return true;
-  const pair = x.length < y.length ? [x, y] : [y, x];
-  return pair[0].length === 13 && pair[1].length === 17
-    && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
-}
-function halnagadAutoStartDeadline(tok, detail) {
-  const at = Number(tok && tok.at) || 0;
-  const now = Date.now();
-  const stamp = (v) => {
-    const n = Number(v);
-    return (Number.isFinite(n) && n >= at - 5000 && n <= now + 5000) ? n : 0;
-  };
-  const dialogAt = stamp(detail && detail.dialogAt) || stamp(tok && tok.dialogAt);
-  const leaveRouteAt = stamp(detail && detail.leaveRouteAt) || stamp(tok && tok.leaveRouteAt);
-  // Short expiry after dialog Yes / leaving the normal route;
-  // before that, the user may take time to Verify (30 minutes).
-  if (leaveRouteAt) return leaveRouteAt + 300000;
-  if (dialogAt) return dialogAt + 300000;
-  return at + 1800000;
-}
-function normalizeFingerprintValue(value, key) {
-  const k = String(key || '');
-  if (value === undefined || value === null || value === '') return undefined;
-  if (Array.isArray(value)) {
-    if (k === 'images') {
-      const bySlot = new Map();
-      for (const im of value) {
-        if (!im || typeof im !== 'object') continue;
-        let slot = String(im.slot || '').trim().toLowerCase();
-        if (slot === 'applicant' || slot === 'photo') slot = 'image';
-        if (slot === 'sign') slot = 'signature';
-        if (slot === 'house') slot = 'house_image';
-        const data = String(im.dataUrl || im.base64 || im.url || '').trim();
-        if (!slot || !data) continue;
-        let hash = 0;
-        for (let i = 0; i < data.length; i++) {
-          hash = ((hash << 5) - hash + data.charCodeAt(i)) | 0;
-        }
-        bySlot.set(slot, { slot, dataHash: hash + ':' + data.length,
-          replace: !!(im.replace || im.captured
-            || im.source === 'camera' || im.source === 'upload') });
-      }
-      const out = [...bySlot.values()].sort((a, b) => a.slot.localeCompare(b.slot));
-      return out.length ? out : undefined;
-    }
-    let out = value.map((v) => normalizeFingerprintValue(v, k))
-      .filter((v) => v !== undefined);
-    if (k === 'facilities_ids' || k === 'facilities') {
-      out = [...new Set(out.map(Number).filter((n) => Number.isFinite(n) && n > 0))]
-        .sort((a, b) => a - b);
-    } else if (k === 'cash_usages') {
-      out.sort((a, b) => Number((a && (a.lookup_id ?? a.id)) || 0)
-        - Number((b && (b.lookup_id ?? b.id)) || 0));
-    }
-    return out.length ? out : undefined;
-  }
-  if (typeof value === 'object') {
-    const src = { ...value };
-    // Automatic aliases: estimate income mirrors income; head
-    // profession mirrors livelihood. Canonicalize so send-time
-    // sanitization/sync does not self-cancel one-press, while a
-    // genuinely different pair still changes the fingerprint.
-    if (src.estimate_annual_income !== undefined) {
-      if (src.income === undefined
-          || Number(src.income) === Number(src.estimate_annual_income)) {
-        if (src.income === undefined) src.income = src.estimate_annual_income;
-        delete src.estimate_annual_income;
-      }
-    }
-    if (src.profession === undefined && src.profession_id !== undefined) {
-      src.profession = src.profession_id;
-    }
-    delete src.profession_id;
-    const headToLiv = { 151: 210, 149: 211, 107: 212, 150: 214, 109: 214,
-      106: 220, 108: 222, 110: 226, 181: 225 };
-    const livToHead = { 210: 151, 211: 149, 212: 107, 213: 107, 214: 150,
-      215: 109, 216: 109, 217: 109, 218: 109, 219: 109, 220: 106,
-      221: 109, 222: 108, 223: 110, 224: 110, 225: 181, 275: 110, 226: 110 };
-    if (src.profession === undefined && src.livelihood_profession_id !== undefined
-        && livToHead[Number(src.livelihood_profession_id)] !== undefined) {
-      src.profession = livToHead[Number(src.livelihood_profession_id)];
-      delete src.livelihood_profession_id;
-    } else if (src.profession !== undefined
-        && src.livelihood_profession_id !== undefined
-        && (headToLiv[Number(src.profession)] === Number(src.livelihood_profession_id)
-          || (Number(src.profession) === 109
-            && Number(src.livelihood_profession_id) === 219))) {
-      delete src.livelihood_profession_id;
-    }
-    const out = {};
-    for (const key2 of Object.keys(src).sort()) {
-      if (key2.startsWith('_') || key2 === 'originalDataUrl'
-          || key2 === 'facilities_card_sources'
-          || key2 === 'facilities_card_proof'
-          || key2 === 'benefit_ssnp_auto' || key2 === 'benefit_dss_auto') continue;
-      const v = normalizeFingerprintValue(src[key2], key2);
-      if (v !== undefined) out[key2] = v;
-    }
-    return Object.keys(out).length ? out : undefined;
-  }
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (!t) return undefined;
-    const numericKey = /(^|_)(id|ids)$/.test(k)
-      || /^(income|estimate_annual_income|amount|age|score|house_size|total_members|male_count|female_count|other_gender_count|children_under_18|profession|marital_status|education_status|account_type|account_owner|location_type|sub_location_type)$/.test(k)
-      || /^is_/.test(k) || k === 'same_as_permanent';
-    const identityKey = /^(nid|nid_or_brn|brn_id|verification_number|mobile|mobile_number|mfs_number|account_number|post_code|permanent_post_code|ward_no|permanent_ward_no)$/.test(k);
-    if (numericKey && !identityKey && /^-?\d+(\.\d+)?$/.test(t)) return Number(t);
-    return t;
-  }
-  return value;
-}
-function halnagadPayloadFingerprint(record) {
-  try {
-    if (!record || typeof record !== 'object') return '';
-    const clone = { ...record };
-    delete clone._fcHalnagadAutoStart;
-    // Effective photos: state.pulledImages is what send attaches;
-    // record.images only rides through when pulledImages is empty.
-    const pulled = (typeof state !== 'undefined' && state
-      && Array.isArray(state.pulledImages)) ? state.pulledImages : [];
-    const pulledNorm = normalizeFingerprintValue(pulled, 'images');
-    if (pulledNorm) clone.images = pulled;
-    const normalized = normalizeFingerprintValue(clone, '') || {};
-    const str = JSON.stringify(normalized);
-    let hash = 0, hash2 = 5381;
-    for (let i = 0; i < str.length; i++) {
-      hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
-      hash2 = ((hash2 << 5) + hash2 + str.charCodeAt(i)) | 0;
-    }
-    return hash + ':' + hash2 + ':' + str.length;
-  } catch (_) { return ''; }
-}
-function refreshHalnagadAutoStartFingerprint(beforeFp) {
-  try {
-    const tok = halnagadAutoStartToken;
-    if (!tok || tok.used || tok.pendingClaim || tok.terminalAck) return false;
-    if (!beforeFp || tok.fingerprint !== beforeFp) return false;
-    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))) return false;
-    tok.fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-    return true;
-  } catch (_) { return false; }
-}
-function sendAutofillPayload(opts) {
+function sendAutofillPayload() {
+  // (v4.9.61) The pulled draft photos ride along (from a Pull or an
+  // imported JSON export) so Auto-Fill can upload them to the form —
+  // before this they only ever displayed in the panel. A shallow copy
+  // keeps base64 OUT of lastExtracted (and the Raw JSON view), the way
+  // the pull keeps it out; with no pulled photos the key is absent
+  // and the fill is unchanged.
   if (injectorVersionBlocked()) {
     setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
-    return false;
+    return;
   }
-  const fpBeforeAutoSettle = (typeof halnagadAutoStartToken !== 'undefined'
-    && halnagadAutoStartToken && !(opts && opts.armAutoStart)
-    && typeof halnagadPayloadFingerprint === 'function')
-    ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   sanitizeBenefitCardsInData(state.lastExtracted);
   if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
-  if (fpBeforeAutoSettle && typeof refreshHalnagadAutoStartFingerprint === 'function') {
-    refreshHalnagadAutoStartFingerprint(fpBeforeAutoSettle);
-  }
-  // Known migratable head benefit: do NOT push the normal form,
-  // consent or photos before Verify. Arm one-press only; after
-  // Verify + auto-Yes the sequential halnagad fill pushes data.
-  if (opts && opts.armAutoStart && !opts._benefitSettled
-      && typeof benefitCheckInFlight !== 'undefined' && benefitCheckInFlight) {
-    const bkey = (typeof benefitCheckKeyForHead === 'function')
-      ? benefitCheckKeyForHead(state.lastExtracted) : '';
-    const entry = bkey ? benefitCheckInFlight.get(bkey) : null;
-    if (entry && entry.promise) {
-      setStatus('Checking head benefit before Auto-Fill…', 'idle');
-      entry.promise.then(() => {
-        try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-      }).catch(() => {
-        try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-      });
-      return true;
-    }
-    const storedB = bkey && typeof benefitVerdicts !== 'undefined'
-      ? benefitVerdicts.get(bkey) : null;
-    const checkerOn = typeof nidCheckEnabled !== 'undefined' && !!nidCheckEnabled;
-    if (checkerOn && storedB && storedB.at && Date.now() - storedB.at > 1800000
-        && typeof checkSingleBenefit === 'function') {
-      setStatus('Rechecking head benefit before Auto-Fill…', 'idle');
-      checkSingleBenefit(state.lastExtracted.head, null,
-        { isHead: true, forceFresh: true }).then(() => {
-          try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-        }).catch(() => {
-          try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-        });
-      return true;
-    }
-  }
-  if (opts && opts.armAutoStart
-      && typeof knownHalnagadBenefitForHead === 'function') {
-    const known = knownHalnagadBenefitForHead(state.lastExtracted);
-    if (known) {
-      const id = halnagadHeadIdOf(state.lastExtracted);
-      const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-      halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
-        fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
-        knownBenefit: true, verdict: known.verdict, program: known.program } : null;
-      const verification = (typeof verificationIdentityForHead === 'function')
-        ? verificationIdentityForHead(state.lastExtracted) : null;
-      const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
-        id, verdict: known.verdict, program: known.program || '',
-        armOnly: true, verification, autoStart: { id, fingerprint } }) === true;
-      if (posted) {
-        setStatus('Benefit known — filling verification only…', 'idle');
-        return true;
-      }
-      halnagadAutoStartToken = null;
-      setStatus('Benefit known, but Auto-Fill could not arm halnagad — tap the bookmarklet again.', 'err');
-      return false;
-    }
-  }
   const payload = { ...state.lastExtracted };
+  // (v4.9.239) The dump in the payload never seeds benefit or
+  // panel-owned fields (deep-copied so panel state is untouched).
   if (payload.full_form_dump && typeof payload.full_form_dump === 'object') {
     try {
       const dump = JSON.parse(JSON.stringify(payload.full_form_dump));
@@ -17637,7 +16835,7 @@ function sendAutofillPayload(opts) {
           if (k === 'facilities_ids' || k === 'is_ssnp_covered'
               || k === 'is_dss_training_or_financial_benefit'
               || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
-              || k === 'ssnp_explicit' || k === 'dss_explicit' || k === 'dss_benefit_details' || k === 'profession_alias') delete row[k];
+              || k === 'ssnp_explicit' || k === 'dss_explicit') delete row[k];
         }
       };
       stripDump(dump.head_data);
@@ -17646,6 +16844,10 @@ function sendAutofillPayload(opts) {
     } catch (_) { delete payload.full_form_dump; }
   }
   if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
+  // (v4.9.166) Normalize photos at send: valid slots only, duplicate
+  // slot last-wins, a captured/camera/upload entry always carries
+  // replace:true (flag loss on restore/import used to make the
+  // injector skip an occupied normal slot), no originalDataUrl bloat.
   if (Array.isArray(state.pulledImages) && state.pulledImages.length) {
     const bySlot = new Map();
     for (const im of state.pulledImages) {
@@ -17661,37 +16863,8 @@ function sendAutofillPayload(opts) {
     }
     if (bySlot.size) payload.images = [...bySlot.values()];
   }
-  if (opts && opts.armAutoStart) {
-    const id = halnagadHeadIdOf(state.lastExtracted);
-    const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-    halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
-      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '' } : null;
-    if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
-  }
-  if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
-  // Unified pre-Verify partial: every panel Auto-Fill carries the
-  // verification subset + benefit verdict. Injector writes only
-  // verification on an unverified normal form, then continues full
-  // after Verify (or halnagad sequence if the live dialog appears).
-  try {
-    const storedPre = (typeof storedBenefitVerdictFor === 'function'
-      && state.lastExtracted.head)
-      ? storedBenefitVerdictFor(state.lastExtracted.head) : null;
-    payload._fcPreVerify = {
-      verdict: String((storedPre && storedPre.verdict) || ''),
-      checkerOn: typeof nidCheckEnabled !== 'undefined' && !!nidCheckEnabled,
-      verification: (typeof verificationIdentityForHead === 'function')
-        ? verificationIdentityForHead(state.lastExtracted) : null,
-    };
-  } catch (_) {}
-  const posted = postToParent({ action: 'FILL_VUE_FORM', payload }) === true;
-  if (!posted) {
-    if (opts && opts.armAutoStart) halnagadAutoStartToken = null;
-    setStatus('Auto-Fill could not reach the form — tap the bookmarklet again.', 'err');
-    return false;
-  }
+  postToParent({ action: 'FILL_VUE_FORM', payload });
   setStatus('Filling form — please wait…', 'idle');
-  return true;
 }
 
 async function triggerFormAutofill() {
@@ -17718,7 +16891,7 @@ async function triggerFormAutofill() {
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
-  sendAutofillPayload({ armAutoStart: true });
+  sendAutofillPayload();
 }
 
 // EXPORT_FILENAME_START
@@ -17855,7 +17028,6 @@ function importExtractedJson(e) {
 
       state.lastExtracted = normalized;
       renderExtractedCards(normalized);
-      publishHalnagadGateIdentity(normalized);
       runMobileBatchCheck(normalized);
       $('autofillBtn').disabled = false;
       let restoredPhotos = 0;
