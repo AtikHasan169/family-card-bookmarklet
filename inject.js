@@ -110,7 +110,13 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
-  const FC_INJECT_VERSION = 'v123';
+  // v125: benefit status differentiation — only Active beneficiary
+  // counts; Inactive/Waiting/Deleted/application clear auto SSNP/DSS.
+  // v124: halnagad watcher actually heals live — arm data handed
+  // over across injector replacement/rerun, stale cached VM
+  // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
+  // halnagad detection/signals, 30-minute watcher window.
+  const FC_INJECT_VERSION = 'v125';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -672,7 +678,17 @@
   }
   function getCachedVueNodes() {
     const c = vueNodesCache.result;
-    if (c && (vueOwnerLive(c.vmHead) || vueOwnerLive(c.vmMembers))) return c;
+    if (c && (vueOwnerLive(c.vmHead) || vueOwnerLive(c.vmMembers))) {
+      // (v124) A load()/SPA remount can replace the halnagad
+      // component while the root VM stays connected: the cached
+      // allVms then holds a disconnected stale VM and watchers
+      // healed that dead object forever, never the live form.
+      // Any disconnected cached VM, or a cache older than 20s,
+      // forces one fresh scan.
+      const stale = (c.allVms || []).some((v) => v && v.$el && v.$el.isConnected === false);
+      if (!stale && Date.now() - vueNodesCache.at < 20000) return c;
+      return getVueNodes();
+    }
     if (c && !c.vmHead && !c.vmMembers && Date.now() - vueNodesCache.at < 5000) return c;
     return getVueNodes();
   }
@@ -701,8 +717,14 @@
     const now = Date.now();
     const registry = (typeof watcherBudgetRegistry !== 'undefined') ? watcherBudgetRegistry : null;
     const old = registry ? registry[category] : null;
-    if (old && now - (old.lastAttemptAt || 0) <= 60000) return old;
+    // (v124) Every watcher arm comes from an explicit Auto-Fill
+    // click, so it gets a fresh budget: inheriting a stopped/
+    // exhausted budget from the previous click made the new
+    // watcher silently never heal. Loop protection inside one
+    // arm (attempt cap/backoff/stable-stop) is unchanged.
+    if (old && old.__fcArmAt && now - old.__fcArmAt < 1000) return old;
     const fresh = createSignalBudget(maxAttempts, baseDelayMs, maxDelayMs, 30000, totalCap, category);
+    fresh.__fcArmAt = now;
     if (registry) registry[category] = fresh;
     return fresh;
   }
@@ -721,6 +743,8 @@
     if (st.epochGrants.length >= 3) return false;
     st.epochGrants.push(now);
     st.stoppedFps = {};
+    st.attemptsByFp = {};
+    st.totalAttempts = Math.min(st.totalAttempts, Math.max(0, st.totalCap - 2));
     st.nextAt = Math.min(st.nextAt || 0, now);
     return true;
   }
@@ -753,7 +777,10 @@
   }
   const watcherAttemptLedger = [];
   function signalBudgetAfter(st, fp, cleared, now) {
-    st.totalAttempts++;
+    // (v124) Only uncleared attempts count toward the total cap:
+    // counting successful heals exhausted the watcher after ~12
+    // good saves, exactly when later wipes still needed it.
+    if (!cleared) st.totalAttempts++;
     st.lastAttemptAt = now;
     if (typeof watcherAttemptLedger !== 'undefined') watcherAttemptLedger.push(now);
     while (typeof watcherAttemptLedger !== 'undefined' && watcherAttemptLedger.length && now - watcherAttemptLedger[0] > 60000) watcherAttemptLedger.shift();
@@ -781,6 +808,10 @@
     const waiters = watcherHeavyGate.waiters || (watcherHeavyGate.waiters = {});
     for (const k of Object.keys(waiters)) if (now - waiters[k] > 3000) delete waiters[k];
     const deny = () => { if (!waiters[name]) waiters[name] = now; return false; };
+    if (watcherHeavyGate.owner && now - (watcherHeavyGate.since || 0) > 20000) {
+      // (v124) Hung heavy pass must not block every watcher forever.
+      watcherHeavyGate.owner = ''; watcherHeavyGate.since = 0;
+    }
     if (watcherHeavyGate.owner) return deny(); // (v106) same-category stale closures cannot run concurrently
     if (!watcherHeavyGate.owner && watcherHeavyGate.lastReleasedAt
         && now - watcherHeavyGate.lastReleasedAt < 350) return deny();
@@ -923,6 +954,19 @@
     const st = siteSavingGateState;
     const list = Array.isArray(vms) ? vms : [vms];
     const saving = list.some((v) => v && (v.saving === true || v.loading === true));
+    if (saving && st.lastSavingSeenAt && st.settleSince
+        && t - Math.min(st.settleSince, st.lastSavingSeenAt) > 20000
+        && t - st.settleSince > 20000) {
+      // (v124) A VM whose saving/loading flag never clears (stuck
+      // flag or an unrelated component) gated the watcher
+      // forever. After 20s continuous saving, stop gating and
+      // let blank-only healing run; a genuine save settles far
+      // sooner than this.
+      st.wasSaving = false; st.settlePending = false;
+      st.savingObserved = false; st.graceUntil = 0; st.validationUntil = 0;
+      stopSettleWatch();
+      return false;
+    }
     if (saving) {
       if (typeof armSettleShield === 'function') armSettleShield(t, t + 15000);
       st.wasSaving = true;
@@ -2244,13 +2288,29 @@
       clearActiveWatchTimers();
       try { photoWatchState.pending.clear(); photoWatchState.timer = null; } catch (_) {}
     });
+    // (v124) bfcache restore: pagehide killed the timers, so
+    // re-arm the halnagad watcher from handed-over arm data.
+    fcOnWindow('pageshow', (ev) => {
+      try {
+        if (!ev || !ev.persisted) return;
+        const handed = window.__FC_HALNAGAD_WATCH__;
+        if (handed && handed.payload && Date.now() - (handed.at || 0) < 1800000
+            && typeof watchHalnagadUpdate === 'function'
+            && (isHalnagadUpdatePath()
+              || (getVueNodes().allVms || []).some((v) => isHalnagadUpdateVm(v)))) {
+          watchHalnagadUpdate(handed.payload, handed.targetMemberList || [],
+            handed.defs || {}, handed.force, handed.counts, handed.forcePmt);
+        }
+      } catch (_) {}
+    });
   } catch (_) {}
 
   function isHalnagadUpdatePath() {
     try {
       const loc = (typeof location !== 'undefined' && location) || {};
       const here = String(loc.pathname || '') + String(loc.hash || '');
-      return /\/online-application-family-card\/update(?=$|[\/?#])/.test(here);
+      return /\/online-application-family-card\/update(?=$|[\/?#])/.test(here)
+        || /halnagad/i.test(here);
     } catch (_) { return false; }
   }
   function isHalnagadWatcherForm(vmHead, allVms, vmMembers) {
@@ -2272,7 +2332,7 @@
         if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
         lastTick = nowTick;
         try {
-          if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+          if (Date.now() - t0 > 1800000) { clearInterval(timer); return; }
           const { vmHead } = getVueNodes();
           const headTarget = getHeadTargetObj(vmHead);
           if (!headTarget) return;
@@ -2302,7 +2362,7 @@
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       try {
-        if (nowTick - t0 > 600000) { clearInterval(timer); return; }
+        if (nowTick - t0 > 1800000) { clearInterval(timer); return; }
         const cachedBranch = getCachedVueNodes(); if(cachedControl){const fpNow=branchValidItems(cachedControl.vInst).map(it=>String(optionItemId(cachedControl.vInst,it))).join(','); if(cachedControl._fpItems&&cachedControl._fpItems!==fpNow)nextCheckAt=0; cachedControl._fpItems=fpNow;} if (nowTick < nextCheckAt) return;
         if (siteSavingGate([cachedBranch.vmHead, cachedBranch.vmMembers], nowTick)) {
           t0 += 1000; nextCheckAt = nowTick + 1000; return;
@@ -3468,7 +3528,7 @@
   // উপবৃত্তি" is a stipend (168), not a disability allowance (162).
   const HALNAGAD_CARD_KEYWORDS = [
     [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
-    [/বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
+    [/বয়স্ক|বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
     [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
     [/রেশন|ration/i, 164],
     [/সার|fertilizer/i, 165],
@@ -3486,6 +3546,69 @@
       if (re.test(s)) return id;
     }
     return 0;
+  }
+  const BENEFICIARY_STATUS_LABELS = { 1: 'Active', 2: 'Inactive', 3: 'Waiting', 4: 'Deleted' };
+  const APPLICATION_STATUS_LABELS = { 0: 'Not Selected', 1: 'Forwarded', 2: 'Approved', 3: 'Waiting', 4: 'Rejected', 5: 'Recommendation' };
+  function benefitStatusLabel(source, code) {
+    if (code === null || code === undefined || code === '') return '';
+    const n = Number(code);
+    if (!Number.isFinite(n)) return '';
+    return (source === 'application' ? APPLICATION_STATUS_LABELS : BENEFICIARY_STATUS_LABELS)[n] || ('Status ' + n);
+  }
+  // (v125) Site VM programme may be a string (legacy) or the API
+  // object {id,name_bn,name_en,status}. Only beneficiary Active
+  // (1, or missing legacy status) is receiving.
+  function halnagadBenefitState(vm) {
+    const raw = vm ? vm.halnagadCurrentProgram : null;
+    const program = (raw && typeof raw === 'object')
+      ? String(raw.name_bn || raw.name_en || raw.name || raw.title || '').trim()
+      : String(raw || '').trim();
+    const source = String((vm && vm.halnagadMigrateSource) || '').trim().toLowerCase();
+    const rawStatus = (raw && typeof raw === 'object') ? raw.status : null;
+    const statusCode = (rawStatus === null || rawStatus === undefined || rawStatus === '')
+      ? null : Number(rawStatus);
+    const isBeneficiary = source === 'beneficiary' && !!program
+      && (statusCode === null || statusCode === 1);
+    const isNonReceiving = !!program && (source === 'application'
+      || (source === 'beneficiary' && [2, 3, 4].includes(statusCode)));
+    return {
+      program, source, statusCode,
+      statusLabel: benefitStatusLabel(source, statusCode),
+      isBeneficiary, isNonReceiving,
+      cardId: isBeneficiary ? halnagadCardId(program) : 0,
+    };
+  }
+  function clearAutoBenefitRecord(rec) {
+    if (!rec) return [];
+    const sources = (rec.facilities_card_sources && typeof rec.facilities_card_sources === 'object')
+      ? rec.facilities_card_sources : {};
+    const proof = strongBenefitCardProof(rec);
+    const hadAutoCard = Number(rec.benefit_auto_card_id || 0) > 0
+      || Object.values(sources).includes('auto');
+    const hadEvidence = hadAutoCard || !!benefitProgramTextOf(rec)
+      || !!rec.benefit_status_program
+      || Number(rec.benefit_card_id || 0) > 0;
+    const autoSsnp = rec.benefit_ssnp_auto === true
+      || (rec.benefit_ssnp_auto !== false && hadEvidence);
+    const autoDss = rec.benefit_dss_auto === true
+      || (rec.benefit_dss_auto !== false && hadEvidence
+        && (Number(rec.benefit_card_id || rec.benefit_auto_card_id || 0) === 162
+          || normalizeFacilityIds(rec.facilities_ids).includes(162)));
+    rec.benefit_program = ''; rec.benefit_card_id = 0;
+    const kept = sanitizeBenefitCards(rec, { clearAuto: true });
+    const keptHandCard = kept.some(id => proof[String(id)]
+      || sources[String(id)] === 'hand' || sources[String(id)] === 'pulled');
+    if (keptHandCard) { rec.is_ssnp_covered = 1; rec.ssnp_explicit = true; }
+    else if (autoSsnp && Number(rec.is_ssnp_covered) === 1) {
+      rec.is_ssnp_covered = 0; rec.ssnp_explicit = true;
+    }
+    rec.benefit_ssnp_auto = false;
+    if (!(keptHandCard && kept.includes(162)) && autoDss
+        && Number(rec.is_dss_training_or_financial_benefit) === 1) {
+      rec.is_dss_training_or_financial_benefit = 0; rec.dss_explicit = true;
+    }
+    rec.benefit_dss_auto = false;
+    return kept;
   }
   // The site's locked personal fields (Fi in app.js). Once the site fills
   // one of these from verification/migration, it locks it
@@ -3587,7 +3710,9 @@
       && !Array.isArray(person.facilities_card_sources))
       ? person.facilities_card_sources : {};
     const proofIn = strongBenefitCardProof(person);
-    const programText = benefitProgramTextOf(person);
+    const nonActiveBenefit = person.benefit_status_source === 'beneficiary'
+      && [2, 3, 4].includes(Number(person.benefit_status_code));
+    const programText = nonActiveBenefit ? '' : benefitProgramTextOf(person);
     const programCardId = halnagadCardId(programText);
     const evCard = programCardId === 162 ? 162
       : (Number(person.benefit_auto_card_id || person.benefit_card_id || 0) || programCardId);
@@ -3655,11 +3780,10 @@
   }
   function resolveMemberBenefits(vmMembers, targetMemberList, defs) {
     const over = (defs && defs.member_options) || {};
-    const halnagadProgram = (vmMembers && typeof vmMembers.halnagadCurrentProgram === 'string') ? vmMembers.halnagadCurrentProgram : '';
-    const halnagadSource = (vmMembers && typeof vmMembers.halnagadMigrateSource === 'string') ? vmMembers.halnagadMigrateSource : '';
-    const halnagadIsBeneficiary = halnagadSource === 'beneficiary' && !!halnagadProgram.trim();
-    const halnagadCard = halnagadIsBeneficiary ? halnagadCardId(halnagadProgram) : 0;
-    const halnagad = { program: halnagadProgram, source: halnagadSource, isBeneficiary: halnagadIsBeneficiary, cardId: halnagadCard };
+    const halnagad = halnagadBenefitState(vmMembers);
+    const halnagadProgram = halnagad.program;
+    const halnagadIsBeneficiary = halnagad.isBeneficiary;
+    const halnagadCard = halnagad.cardId;
     const headIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
     const headRowIdx = headIdx >= 0 ? headIdx : 0;
     const byIdx = targetMemberList.map((m, idx) => {
@@ -3677,7 +3801,25 @@
       const handSsnpNo = !!(m && m.ssnp_explicit === true
         && Number(m.is_ssnp_covered) === 0);
       let halnagadResolved = false;
-      if (isHead && halnagadIsBeneficiary && !handSsnpNo) {
+      if (isHead && halnagad.isNonReceiving && m) {
+        // Waiting/inactive/deleted/application: stale auto benefit
+        // must not re-promote. Hand SSNP/DSS/cards stand; otherwise
+        // SSNP No + DSS No are provided so the form is corrected.
+        halnagadResolved = true;
+        const hgRec = { ...m };
+        b.facilities = clearAutoBenefitRecord(hgRec);
+        b.facilitiesProvided = true;
+        b.ssnp = Number(hgRec.is_ssnp_covered) === 1 ? 1 : 0;
+        b.ssnpProvided = true;
+        b.dss = Number(hgRec.is_dss_training_or_financial_benefit) === 1 ? 1 : 0;
+        b.dssProvided = true;
+        // Preserve a hand SSNP Yes with no cards / hand DSS Yes
+        // that clear-auto could not distinguish from legacy auto
+        // only when explicitly marked not-auto.
+        if (m.benefit_ssnp_auto === false && Number(m.is_ssnp_covered) === 1) b.ssnp = 1;
+        if (m.benefit_dss_auto === false
+            && Number(m.is_dss_training_or_financial_benefit) === 1) b.dss = 1;
+      } else if (isHead && halnagadIsBeneficiary && !handSsnpNo) {
         // Single auto slot: halnagad contributes exactly its one
         // card, merged with strong-proof panel cards only.
         halnagadResolved = true;
@@ -3690,7 +3832,7 @@
         });
         b.facilitiesProvided = true;
       }
-      if (m) {
+      if (m && !(isHead && halnagad.isNonReceiving)) {
         const ss = (m.is_ssnp_covered === 0 || m.is_ssnp_covered === 1 || m.is_ssnp_covered === '0' || m.is_ssnp_covered === '1') ? Number(m.is_ssnp_covered) : null;
         // Only an explicit panel SSNP wins over halnagad; an
         // unknown/default No leaves the beneficiary Yes standing.
@@ -3717,9 +3859,9 @@
         const dd = (ddRaw === 0 || ddRaw === 1 || ddRaw === '0' || ddRaw === '1') ? Number(ddRaw) : null;
         if (dd !== null && benefitExplicit(m, 'dss')) { b.dss = dd; b.dssProvided = true; }
       }
-      if (!b.ssnpProvided && over.is_ssnp_covered !== undefined && over.is_ssnp_covered !== null
+      if (!(isHead && halnagad.isNonReceiving) && !b.ssnpProvided && over.is_ssnp_covered !== undefined && over.is_ssnp_covered !== null
           && benefitExplicit(over, 'ssnp')) { b.ssnp = Number(over.is_ssnp_covered); b.ssnpProvided = true; }
-      if (!b.facilitiesProvided && (over.facilities_ids !== undefined || over.facilities !== undefined
+      if (!(isHead && halnagad.isNonReceiving) && !b.facilitiesProvided && (over.facilities_ids !== undefined || over.facilities !== undefined
             || benefitProgramTextOf(over) || Number(over.benefit_card_id || over.benefit_auto_card_id || 0))
           && !(over.ssnp_explicit === true && Number(over.is_ssnp_covered) === 0)) {
         // member_options is pruned by the same invariant; an
@@ -3728,7 +3870,7 @@
         b.facilitiesProvided = true;
         if (b.facilities.length && !b.ssnpProvided) { b.ssnp = 1; b.ssnpProvided = true; }
       }
-      if (!b.dssProvided && over.is_dss_training_or_financial_benefit !== undefined && over.is_dss_training_or_financial_benefit !== null
+      if (!(isHead && halnagad.isNonReceiving) && !b.dssProvided && over.is_dss_training_or_financial_benefit !== undefined && over.is_dss_training_or_financial_benefit !== null
           && benefitExplicit(over, 'dss')) { b.dss = Number(over.is_dss_training_or_financial_benefit); b.dssProvided = true; }
       if (!b.ssnpProvided && b.facilities.length) { b.ssnp = 1; b.ssnpProvided = true; }
       // Card 162 is a DSS benefit: DSS Yes unless hand-explicit No.
@@ -3740,7 +3882,7 @@
     });
     const anyDss = byIdx.some(b => b.dss === 1);
     const providedCount = byIdx.reduce((n, b) => n + ((b.ssnpProvided || b.facilitiesProvided || b.dssProvided) ? 1 : 0), 0);
-    return { byIdx, halnagad, anyDss, providedCount };
+    return { byIdx, halnagad, anyDss, providedCount, headIdx: headRowIdx };
   }
 
   // Fill every option control the old injector skipped. `memberRows` are the
@@ -4450,6 +4592,14 @@
       if (!pmtVariables && Array.isArray(v.PMTVariables) && v.PMTVariables.length) pmtVariables = v.PMTVariables;
       if (!pmtVariables && v.data && Array.isArray(v.data.PMTVariables) && v.data.PMTVariables.length) pmtVariables = v.data.PMTVariables;
     });
+    // (v124) An empty first array must not shadow the populated
+    // rendered/submit array: primary = longest, then most filled.
+    if (pmtArrays.length > 1) {
+      const score = (a) => a.length * 1000
+        + a.filter((e) => e && !isEmptyModelVal(e.sub_variables)).length;
+      const best = [...pmtArrays].sort((a, b) => score(b) - score(a))[0];
+      if (best && best !== pmtArray) pmtArray = best;
+    }
     return { pmtArray, pmtArrays, pmtOwnerVm, pmtVariables };
   }
   // PMT multi-answer set equality (v89): an explicit Q47 override
@@ -5565,7 +5715,7 @@
         lastTick = nowTick;
         if (inFlight) return;
         try {
-          if (Date.now() - t0 > 600000) { clearInterval(timer); return; }
+          if (Date.now() - t0 > 1800000) { clearInterval(timer); return; }
           if (verifiedTicks >= 2) {
             const fresh0 = getVueNodes();
             const vh0 = fresh0.vmHead || vmHead;
@@ -5675,7 +5825,7 @@
       lastTick = nowTick;
       if (inFlight) return;
       try {
-        if (nowTick - t0 > 600000) { clearInterval(timer); return; }
+        if (nowTick - t0 > 1800000) { clearInterval(timer); return; }
         if (nowTick < nextCheckAt) return;
         const cached = getCachedVueNodes();
         // (v102) No dynamic sync concurrent with site saving/reload.
@@ -5864,7 +6014,7 @@
       lastTick = nowTick;
       if (inFlight) return;
       try {
-        if (nowTick - t0 > 600000) { clearInterval(timer); return; }
+        if (nowTick - t0 > 1800000) { clearInterval(timer); return; }
         if (nowTick < nextCheckAt) return;
         const cached = (typeof getCachedVueNodes === 'function')
           ? getCachedVueNodes() : { vmHead, vmMembers, allVms };
@@ -6153,9 +6303,11 @@
     // activeTab + cashUsageRows still exclude the create VM (it has
     // familyMembers/cashUsageRows/imageDataUrl but no activeTab).
     return !!(vm && vm.form && Array.isArray(vm.familyMembers)
-      && Array.isArray(vm.cashUsageRows) && 'activeTab' in vm
-      && ('imageDataUrl' in vm || typeof vm.goNextTab === 'function'
-        || Array.isArray(vm.visibleTabDefs)));
+      && 'activeTab' in vm
+      && (Array.isArray(vm.cashUsageRows) || 'imageDataUrl' in vm
+        || typeof vm.goNextTab === 'function'
+        || Array.isArray(vm.visibleTabDefs)
+        || (vm.beneficiary && typeof vm.beneficiary === 'object')));
   }
   function halnagadEmptyMemberRow(vm) {
     if (vm && typeof vm.createEmptyFamilyMember === 'function') {
@@ -6192,6 +6344,9 @@
       if (wantId && !lockedW.has('verification_type') && isEmptyModelVal(row.verification_type)) return true;
       if (hasTextVal(m.name_bn) && !hasTextVal(row.name_bn)
           && (!lockedW.has('name_bn') || isDigitsOnlyName(row.name_bn))) return true;
+      if (hasTextVal(m.name_en) && !hasTextVal(row.name_en)
+          && (!lockedW.has('name_en') || isDigitsOnlyName(row.name_en))) return true;
+      if (hasTextVal(m.dob) && isEmptyModelVal(row.dob) && isEmptyModelVal(row.date_of_birth) && !lockedW.has('dob')) return true;
       if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
       // Student radio (v72): lone wipe must trigger re-apply — it was
       // missing from the key list below, so '' survived when every
@@ -6216,7 +6371,7 @@
       if (benW && benW.facilitiesProvided && benW.facilities.length
           && !normalizeFacilityIds(row.facilities_ids !== undefined ? row.facilities_ids : row.facilities).length
           && Number(row.is_ssnp_covered) !== 0) return true;
-      for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit']) {
+      for (const k of ['education_status_id', 'livelihood_profession_id', 'maritial_status_id', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit', 'literacy_id', 'health_condition_id', 'disability_type_id', 'gender_id', 'religion_id', 'relationship_id', 'father_name_bn', 'mother_name_bn']) {
         if (lockedW.has(k)) continue;
         if (m[k] !== undefined && m[k] !== null && m[k] !== '' && isEmptyModelVal(row[k])) return true;
       }
@@ -6687,7 +6842,7 @@
       const bankPairs = [
         ['bank_name', head.bank_name_id], ['branch_name', head.branch_name_id],
         ['account_number', head.account_number], ['account_name', head.account_name],
-        ['mfs_number', head.mfs_number]
+        ['mfs_number', head.mfs_number], ['account_type', head.account_type]
       ];
       for (const [k, v] of bankPairs) {
         if (!(k in vm.form) || !hasTextVal(v)) continue;
@@ -6845,7 +7000,10 @@
     const signals = [];
     if (!vm) return signals;
     const h = (payload && payload.head) || {};
-    const pairs = [['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
+    const pairs = [['name_bn', h.name_bn], ['name_en', h.name_en],
+      ['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
+      ['father_name_en', h.father_name_en], ['mother_name_en', h.mother_name_en],
+      ['account_type', h.account_type],
       ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
       ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
     for (const [k, v] of pairs) {
@@ -6918,6 +7076,20 @@
     return halnagadReapplySignals(vm, allVms, payload, targetMemberList, defs, force).length > 0;
   }
   function watchHalnagadUpdate(payload, targetMemberList, defs, force, counts, forcePmt) {
+    // (v124) Hand the arm data over in-page: a bookmarklet rerun /
+    // injector replacement destroys this closure's timers, and
+    // the successor re-arms from this record (below) instead of
+    // the watcher silently dying until the next Auto-Fill click.
+    try {
+      halnagadPhotoReapplyState.attempts.clear();
+      halnagadPhotoReapplyState.stopped.clear();
+    } catch (_) {}
+    try {
+      window.__FC_HALNAGAD_WATCH__ = {
+        payload, targetMemberList, defs, force, counts, forcePmt,
+        at: Date.now()
+      };
+    } catch (_) {}
     // (v101) Halnagad watcher kept (load-wipe recovery), made
     // safer: cheap model-only signal check on cached owners every
     // ~2s while clean; a full re-apply only under the per-signal
@@ -6935,7 +7107,7 @@
       if (watcherHidden()) { t0 += nowTick - lastTick; lastTick = nowTick; return; }
       lastTick = nowTick;
       if (inFlight) return;
-      if (nowTick - t0 > 600000) { clearInterval(timer); return; }
+      if (nowTick - t0 > 1800000) { clearInterval(timer); return; }
       if (nowTick < nextCheckAt) return;
       try {
         const cached = getCachedVueNodes();
@@ -7018,6 +7190,9 @@
     };
     const timer = registerWatchTimer(setInterval(tick, 1000));
     if (typeof registerSettleWake === 'function') registerSettleWake(() => { nextCheckAt = 0; tick(); });
+    // (v124) First check now, not after 1s: a wipe that already
+    // happened before arming heals immediately.
+    try { tick(); } catch (_) {}
   }
 
   // (v97) Website toast auto-close: site popup alerts (green
@@ -8538,7 +8713,7 @@
         try { watchNormalBankProgramme(vmHead, allVms, vmMembers, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, payload.head || null); } catch (_) {}
       }
       if (isHalnagadForm) {
-        try { watchSingleBranch(payload.head && payload.head.branch_name_id, vmHead, allVms, vmMembers); } catch (_) {}
+        try { watchSingleBranch(branchDesiredFromPayload(payload.head), vmHead, allVms, vmMembers); } catch (_) {}
         try { watchDynamicSections(vmHead, allVms, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, forcePmt); } catch (_) {}
         try { watchOptionSelects(vmHead, vmMembers, finalMemberRows, targetMemberList, headTarget, payload.head || null, defs, correctionSets); } catch (_) {}
         try { watchHalnagadUpdate(payload, targetMemberList, defs, correctionSets, counts, forcePmt); } catch (_) {}
@@ -8591,10 +8766,10 @@
         : '';
       const halnagadNote = (benefits && benefits.halnagad && benefits.halnagad.program)
         ? (benefits.halnagad.isBeneficiary
-            ? ((benefits.byIdx[0] && benefits.byIdx[0].ssnpProvided && benefits.byIdx[0].ssnp === 0)
-              ? ` Other programme: ${benefits.halnagad.program} (receiving) — SSNP hand-set No kept.`
-              : ` Other programme: ${benefits.halnagad.program} (receiving) — SSNP Yes${benefits.halnagad.cardId ? `, card ${benefits.halnagad.cardId}` : ''}.`)
-            : ` Other programme: ${benefits.halnagad.program} (applied only, not receiving) — SSNP stays No.`)
+            ? ((benefits.byIdx[benefits.headIdx ?? 0] && benefits.byIdx[benefits.headIdx ?? 0].ssnpProvided && benefits.byIdx[benefits.headIdx ?? 0].ssnp === 0)
+              ? ` Other programme: ${benefits.halnagad.program} (receiving${benefits.halnagad.statusLabel ? ' — ' + benefits.halnagad.statusLabel : ''}) — SSNP hand-set No kept.`
+              : ` Other programme: ${benefits.halnagad.program} (receiving${benefits.halnagad.statusLabel ? ' — ' + benefits.halnagad.statusLabel : ''}) — SSNP Yes${benefits.halnagad.cardId ? `, card ${benefits.halnagad.cardId}` : ''}.`)
+            : ` Other programme: ${benefits.halnagad.program}${benefits.halnagad.statusLabel ? ' — ' + benefits.halnagad.statusLabel : ''} (not receiving) — SSNP No, DSS No.`)
         : '';
       const reorderNote = rowsReordered ? ' Head changed — member rows reordered to match.' : '';
       if (cashUsage.effectiveTotal === undefined) {
@@ -10879,25 +11054,25 @@
       // Halnagad / other-programme state (v26): the programme the site
       // found for the head, and whether they only applied or already
       // receive it. The panel shows it and uses it for SSNP.
-      const pullHalnagadProgram = (vmMembers && typeof vmMembers.halnagadCurrentProgram === 'string') ? vmMembers.halnagadCurrentProgram : '';
-      const pullHalnagadSource = (vmMembers && typeof vmMembers.halnagadMigrateSource === 'string') ? vmMembers.halnagadMigrateSource : '';
-      const pullHalnagad = {
-        program: pullHalnagadProgram,
-        source: pullHalnagadSource,
-        isBeneficiary: pullHalnagadSource === 'beneficiary' && !!pullHalnagadProgram.trim(),
-        cardId: (pullHalnagadSource === 'beneficiary' && pullHalnagadProgram.trim()) ? halnagadCardId(pullHalnagadProgram) : 0
-      };
+      const pullHalnagad = halnagadBenefitState(vmMembers);
       // (v116) Merge beneficiary programme/card into head benefit
       // fields in the pull payload itself: programme-only yields
       // exactly [162] for widow/disability/old-age/maternity.
+      head.benefit_status_code = pullHalnagad.statusCode ?? null;
+      head.benefit_status_label = pullHalnagad.statusLabel || '';
+      head.benefit_status_source = pullHalnagad.source || '';
+      head.benefit_status_program = pullHalnagad.program || '';
       if (pullHalnagad.isBeneficiary) {
         head.benefit_program = pullHalnagad.program;
         head.benefit_card_id = pullHalnagad.cardId;
         head.is_ssnp_covered = 1;
         head.ssnp_explicit = true;
+        head.benefit_ssnp_auto = true;
         sanitizeBenefitCards(head, {
           autoCardId: pullHalnagad.cardId, benefitEvidence: true,
         });
+      } else if (pullHalnagad.isNonReceiving) {
+        clearAutoBenefitRecord(head);
       } else if (benefitProgramTextOf(head)) {
         sanitizeBenefitCards(head);
       }
@@ -11000,5 +11175,20 @@
       } catch (_) {}
     },
   };
+
+  // (v124) Re-arm the halnagad watcher handed over by a destroyed
+  // predecessor (bookmarklet rerun / injector update on the same
+  // page). Blank-only healing, manual non-blank edits stand, and
+  // the record expires after 30 minutes. An explicit Auto-Fill
+  // clears these timers and re-arms with fresh data as before.
+  try {
+    const handed = window.__FC_HALNAGAD_WATCH__;
+    if (handed && handed.payload && Date.now() - (handed.at || 0) < 1800000
+        && (isHalnagadUpdatePath()
+          || (getVueNodes().allVms || []).some((v) => isHalnagadUpdateVm(v)))) {
+      watchHalnagadUpdate(handed.payload, handed.targetMemberList || [],
+        handed.defs || {}, handed.force, handed.counts, handed.forcePmt);
+    }
+  } catch (_) {}
 
 })();

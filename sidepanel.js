@@ -56,16 +56,16 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.248-live';
+const CURRENT_VERSION_TAG = 'v4.9.250-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
-// (v4.9.248) The panel requires injector v123. The bookmarklet
+// (v4.9.248) The panel requires injector v125. The bookmarklet
 // replaces an older injector in place (unique protocol namespace
 // + fresh load + destroy registry), so no page reload is needed
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v123';
+const EXPECTED_INJECTOR_VERSION = 'v125';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -1857,7 +1857,7 @@ function benefitAutoCardIdFromProgram(programText) {
   if (!t.trim()) return 0;
   const table = [
     [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
-    [/বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
+    [/বয়স্ক|বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
     [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
     [/রেশন|ration/i, 164],
     [/সার|fertilizer/i, 165],
@@ -1910,6 +1910,12 @@ function strongBenefitCardProof(person) {
 }
 function benefitEvidenceOf(person) {
   if (!person) return { evidence: false, cardId: 0, programCardId: 0 };
+  // (v4.9.250) A known non-active beneficiary status is not
+  // receiving evidence, even if legacy programme/card fields remain.
+  if (person.benefit_status_source === 'beneficiary'
+      && [2, 3, 4].includes(Number(person.benefit_status_code))) {
+    return { evidence: false, cardId: 0, programCardId: 0 };
+  }
   const program = benefitProgramTextOf(person);
   const programCardId = benefitAutoCardIdFromProgram(program);
   // Programme-only evidence (card id absent/0) still owns its card.
@@ -2061,7 +2067,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   person.ssnp_explicit = pick('ssnp_explicit') || Number(person.is_ssnp_covered) === 1;
   person.dss_explicit = pick('dss_explicit')
     || Number(person.is_dss_training_or_financial_benefit) === 1;
-  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','health_explicit','disabled_explicit']) {
+  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_ssnp_auto','benefit_dss_auto']) {
     const v = (src && src[k] !== undefined) ? src[k] : (prev ? prev[k] : undefined);
     if (v !== undefined) person[k] = v;
   }
@@ -2102,6 +2108,14 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   if (storedBenefit && !person.benefit_program) {
     person.benefit_program = stored.program || '';
     if (!Number(person.benefit_card_id || 0)) person.benefit_card_id = Number(stored.cardId || 0) || benefitAutoCardIdFromProgram(person.benefit_program);
+  }
+  if (stored && (stored.verdict === 'not_receiving' || stored.verdict === 'application')) {
+    person.benefit_status_code = stored.statusCode ?? null;
+    person.benefit_status_label = stored.statusLabel || '';
+    person.benefit_status_source = stored.statusSource || '';
+    person.benefit_status_program = stored.program || '';
+    person.benefit_program = ''; person.benefit_card_id = 0;
+    person.benefit_is_disability = false;
   }
   // Qualifying Pull (v4.9.239): first contact, no benefit evidence
   // in prev, no stored benefit verdict, no halnagad beneficiary in
@@ -4462,14 +4476,18 @@ function setStatus(message, mode = 'idle') {
 function halnagadNoteText(hg) {
   if (!hg || !hg.program) return '';
   const cardLabel = hg.cardId ? ` — card ${hg.cardId}` : ' — pick the card below';
+  const status = hg.statusLabel ? ` — ${hg.statusLabel}` : '';
   if (hg.isBeneficiary) {
     const head = state.lastExtracted && state.lastExtracted.head;
     if (head && head.ssnp_explicit === true && Number(head.is_ssnp_covered) === 0) {
-      return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন) — SSNP হাতে No করা আছে, তাই Yes বসানো হয়নি।`;
+      return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন${status}) — SSNP হাতে No করা আছে, তাই Yes বসানো হয়নি।`;
     }
-    return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন) — SSNP Yes${cardLabel}.`;
+    return `অন্য প্রোগ্রাম: ${hg.program} (পাচ্ছেন${status}) — SSNP Yes${cardLabel}.`;
   }
-  return `অন্য প্রোগ্রাম: ${hg.program} (শুধু আবেদন করেছেন, এখনো পাননি) — SSNP No.`;
+  if (hg.source === 'beneficiary') {
+    return `অন্য প্রোগ্রাম: ${hg.program}${status} (পাচ্ছেন না) — SSNP No, DSS No.`;
+  }
+  return `অন্য প্রোগ্রাম: ${hg.program}${status} (শুধু আবেদন করেছেন, এখনো পাননি) — SSNP No, DSS No.`;
 }
 function renderHalnagadNote() {
   const el = $('halnagadNote');
@@ -4480,38 +4498,41 @@ function renderHalnagadNote() {
 }
 function applyHalnagadBenefit(hg) {
   if (!hg || !hg.program) { state.halnagad = null; renderHalnagadNote(); return; }
-  if (!Number(hg.cardId || 0)) {
+  if (hg.isBeneficiary && !Number(hg.cardId || 0)) {
     hg = { ...hg, cardId: benefitAutoCardIdFromProgram(hg.program) };
   }
   state.halnagad = hg;
   renderHalnagadNote();
   const d = state.lastExtracted;
-  if (d && d.head && hg.isBeneficiary) {
-    const handSsnpNo = d.head.ssnp_explicit === true && Number(d.head.is_ssnp_covered) === 0;
-    if (handSsnpNo) {
-      // Hand SSNP No wins; suppress the halnagad card so flipping
-      // SSNP back to Yes (or the injector seed) cannot resurrect it.
-      d.head.benefit_program = hg.program || '';
-      d.head.benefit_card_id = hg.cardId || 0;
-      if (hg.cardId) d.head.benefit_card_hand_deselected = hg.cardId;
-      sanitizeBenefitCards(d.head, { autoCardId: Number(hg.cardId || 0), benefitEvidence: true });
+  if (d && d.head) {
+    d.head.benefit_status_code = hg.statusCode ?? null;
+    d.head.benefit_status_label = hg.statusLabel || '';
+    d.head.benefit_status_source = hg.source || '';
+    d.head.benefit_status_program = hg.program || '';
+    if (!hg.isBeneficiary) {
+      // Waiting/inactive/deleted/application: clear only auto
+      // SSNP/card/DSS; hand picks stand (clearAutoBenefitCard).
+      d.head.benefit_program = ''; d.head.benefit_card_id = 0;
+      d.head.benefit_is_disability = false;
+      if (typeof clearAutoBenefitCard === 'function') clearAutoBenefitCard(d.head);
     } else {
-      d.head.is_ssnp_covered = 1;
-      d.head.ssnp_explicit = true;
-      d.head.benefit_program = hg.program || '';
-      d.head.benefit_card_id = hg.cardId || 0;
-      // Single auto slot (v4.9.239): halnagad contributes exactly
-      // one card; only strong-proof hand/pulled cards stay beside
-      // it. Weak/unknown extras are dropped, never unioned.
-      sanitizeBenefitCards(d.head, { autoCardId: Number(hg.cardId || 0), benefitEvidence: true });
-      // Card 162 beneficiary -> DSS Yes too (v4.9.159).
-      syncDssFromGovCards(d.head);
+      const handSsnpNo = d.head.ssnp_explicit === true && Number(d.head.is_ssnp_covered) === 0;
+      if (handSsnpNo) {
+        d.head.benefit_program = hg.program || '';
+        d.head.benefit_card_id = hg.cardId || 0;
+        if (hg.cardId) d.head.benefit_card_hand_deselected = hg.cardId;
+        sanitizeBenefitCards(d.head, { autoCardId: Number(hg.cardId || 0), benefitEvidence: true });
+      } else {
+        d.head.is_ssnp_covered = 1;
+        d.head.ssnp_explicit = true;
+        d.head.benefit_ssnp_auto = true;
+        d.head.benefit_program = hg.program || '';
+        d.head.benefit_card_id = hg.cardId || 0;
+        sanitizeBenefitCards(d.head, { autoCardId: Number(hg.cardId || 0), benefitEvidence: true });
+        if (syncDssFromGovCards(d.head)) d.head.benefit_dss_auto = true;
+      }
     }
     saveSessionState();
-    // Update the HEAD card's controls in place (no full re-render).
-    // (v4.9.239) Target by data-head: the first .record-card is the
-    // household summary, and painting the head's cards there left
-    // the real head select stale for a change event to launder.
     const headCard = (typeof document !== 'undefined' && document.querySelector)
       ? document.querySelector('.record-card[data-head="1"]') : null;
     if (headCard && typeof syncBenefitCardDom === 'function') {
@@ -4519,9 +4540,7 @@ function applyHalnagadBenefit(hg) {
     }
     syncJsonOutput();
   }
-  renderHalnagadNote();
 }
-
 function toEnglishDigits(str) {
   if (!str) return '';
   return String(str).replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d));
@@ -5525,7 +5544,7 @@ const benefitBridgePending = new Map();
 let benefitBridgeSeq = 0;
 const BENEFIT_CARD_KEYWORDS = [
   [/উপবৃত্তি|শিক্ষা|scholarship|stipend|education/i, 168],
-  [/বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
+  [/বয়স্ক|বয়স্ক|বিধবা|প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|গর্ভবতী|মাতৃত্ব|old[ -]?age|widow|disabilit|disabled|elderly|pregnant|senior citizen|maternity/i, 162],
   [/ভিজিডি|ভিজিএফ|\bvgd\b|\bvgf\b/i, 163],
   [/রেশন|ration/i, 164],
   [/সার|fertilizer/i, 165],
@@ -5542,6 +5561,14 @@ function benefitCardId(programText) {
   for (const [re, id] of BENEFIT_CARD_KEYWORDS) if (re.test(s)) return id;
   return 0;
 }
+const BENEFICIARY_STATUS_LABELS = { 1: 'Active', 2: 'Inactive', 3: 'Waiting', 4: 'Deleted' };
+const APPLICATION_STATUS_LABELS = { 0: 'Not Selected', 1: 'Forwarded', 2: 'Approved', 3: 'Waiting', 4: 'Rejected', 5: 'Recommendation' };
+function benefitStatusLabel(source, code) {
+  if (code === null || code === undefined || code === '') return '';
+  const n = Number(code);
+  if (!Number.isFinite(n)) return '';
+  return (source === 'application' ? APPLICATION_STATUS_LABELS : BENEFICIARY_STATUS_LABELS)[n] || ('Status ' + n);
+}
 function classifyBenefitResult(input) {
   const inp = input || {};
   const payload = (inp.payload && typeof inp.payload === 'object' && !Array.isArray(inp.payload)) ? inp.payload : null;
@@ -5551,25 +5578,51 @@ function classifyBenefitResult(input) {
   const programEn = cp && typeof cp === 'object' ? String(cp.name_en || '') : (typeof cp === 'string' ? cp : '');
   const program = (programBn || programEn).trim();
   const mainId = Number(payload.main_program_id || (cp && typeof cp === 'object' ? cp.id : 0) || 0);
-  const isDisability = mainId === 3 || /প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|disabilit|disabled/i.test(programBn + ' ' + programEn);
-  const cardId = benefitCardId(programBn + ' ' + programEn) || (isDisability ? 162 : 0);
+  const rawStatus = cp && typeof cp === 'object' ? cp.status : null;
+  const statusCode = (rawStatus === null || rawStatus === undefined || rawStatus === '')
+    ? null : Number(rawStatus);
+  const isDisabilityProgram = mainId === 3 || /প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|disabilit|disabled/i.test(programBn + ' ' + programEn);
+  const cardId = benefitCardId(programBn + ' ' + programEn) || (isDisabilityProgram ? 162 : 0);
   if (payload.beneficiary_id || payload.migrate_source === 'beneficiary') {
-    return { verdict: 'benefit', program, programEn, cardId, isDisability, mainProgramId: mainId };
+    // (v4.9.250) Only Active (1) is receiving. Inactive/Waiting/
+    // Deleted do not count. Missing status keeps legacy benefit
+    // behaviour (older confirmed payloads carry no status).
+    if (statusCode !== null && statusCode !== 1) {
+      return { verdict: 'not_receiving', program, programEn, cardId: 0,
+        isDisability: false, mainProgramId: mainId,
+        statusCode, statusLabel: benefitStatusLabel('beneficiary', statusCode),
+        statusSource: 'beneficiary' };
+    }
+    return { verdict: 'benefit', program, programEn, cardId,
+      isDisability: isDisabilityProgram, mainProgramId: mainId,
+      statusCode, statusLabel: benefitStatusLabel('beneficiary', statusCode),
+      statusSource: 'beneficiary' };
   }
   const errCodes = Array.isArray(payload.errors) ? payload.errors.map(e => e && e.code) : [];
   if (errCodes.includes('application_missing')) {
     return { verdict: 'none', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
   }
   if (payload.application_id || payload.migrate_source === 'application' || payload.can_offer_migrate) {
-    return { verdict: 'application', program, programEn, cardId, isDisability, mainProgramId: mainId };
+    return { verdict: 'application', program, programEn, cardId: 0,
+      isDisability: false, mainProgramId: mainId,
+      statusCode, statusLabel: benefitStatusLabel('application', statusCode),
+      statusSource: 'application' };
   }
   if (Number(inp.status || 0) === 200 || Number(inp.status || 0) === 422) {
     return { verdict: 'none', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
   }
   return { verdict: 'unverifiable', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
 }
+function stampBenefitStatus(rec, result) {
+  if (!rec || !result) return;
+  rec.benefit_status_code = result.statusCode ?? null;
+  rec.benefit_status_label = result.statusLabel || '';
+  rec.benefit_status_source = result.statusSource || '';
+  rec.benefit_status_program = result.program || '';
+}
 function applyBenefitToRecord(rec, result) {
   if (!rec || !result || result.verdict !== 'benefit') return false;
+  stampBenefitStatus(rec, result);
   rec.benefit_program = result.program || '';
   rec.benefit_card_id = Number(result.cardId || 0)
     || benefitAutoCardIdFromProgram(rec.benefit_program)
@@ -5579,29 +5632,69 @@ function applyBenefitToRecord(rec, result) {
   if (!handSsnpNo) {
     rec.is_ssnp_covered = 1;
     rec.ssnp_explicit = true;
+    rec.benefit_ssnp_auto = true;
   } else if (rec.benefit_card_id) {
-    // Hand SSNP No: no card is added, and the programme card stays
-    // suppressed so a stored verdict cannot resurrect it later.
     rec.benefit_card_hand_deselected = Number(rec.benefit_card_id);
   }
-  // Single auto slot (v4.9.239): exactly the programme card, plus
-  // strong-proof hand/pulled cards only. Weak legacy extras beside
-  // it are dropped here and on every other path (sanitize gate).
   sanitizeBenefitCards(rec, { autoCardId: Number(rec.benefit_card_id || 0), benefitEvidence: true });
-  if (!handSsnpNo && typeof syncDssFromGovCards === 'function') syncDssFromGovCards(rec);
+  if (!handSsnpNo && typeof syncDssFromGovCards === 'function'
+      && syncDssFromGovCards(rec)) rec.benefit_dss_auto = true;
   if (result.isDisability) {
     if (!(rec.disabled_explicit === true && Number(rec.is_disabled) === 0)) rec.is_disabled = 1;
     if (!(rec.health_explicit === true && Number(rec.health_condition_id) !== 206)) rec.health_condition_id = 206;
-    // disability_type_id stays blank for hand pick (warning shows).
   }
   return true;
 }
-// Verdict none/application (v4.9.237): the previous auto card is
-// stale and goes; hand/pulled cards stay. Suppression clears with
-// the programme, so a future benefit can apply its card again.
+// Definitive non-receiving verdict: clear only auto SSNP/card/DSS.
+// Strong-proof/hand/pulled cards, hand SSNP Yes and hand DSS Yes
+// stand. Legacy auto is inferred from auto card/source/evidence.
 function clearAutoBenefitCard(rec) {
   if (!rec) return;
+  const sources = (rec.facilities_card_sources && typeof rec.facilities_card_sources === 'object')
+    ? rec.facilities_card_sources : {};
+  const proof = (typeof strongBenefitCardProof === 'function') ? strongBenefitCardProof(rec) : {};
+  const hadAutoCard = Number(rec.benefit_auto_card_id || 0) > 0
+    || Object.values(sources).includes('auto');
+  const hadEvidence = hadAutoCard || !!rec.benefit_program
+    || !!rec.benefit_status_program
+    || Number(rec.benefit_card_id || 0) > 0;
+  const autoSsnp = rec.benefit_ssnp_auto === true
+    || (rec.benefit_ssnp_auto !== false && hadEvidence);
+  const autoDss = rec.benefit_dss_auto === true
+    || (rec.benefit_dss_auto !== false && hadEvidence
+      && (Number(rec.benefit_card_id || rec.benefit_auto_card_id || 0) === 162
+        || (Array.isArray(rec.facilities_ids) && rec.facilities_ids.map(Number).includes(162))));
   sanitizeBenefitCards(rec, { clearAuto: true });
+  const kept = Array.isArray(rec.facilities_ids) ? rec.facilities_ids.map(Number) : [];
+  const keptHandCard = kept.some(id => proof[String(id)]
+    || sources[String(id)] === 'hand' || sources[String(id)] === 'pulled');
+  if (keptHandCard) {
+    rec.is_ssnp_covered = 1; rec.ssnp_explicit = true;
+  } else if (autoSsnp && Number(rec.is_ssnp_covered) === 1) {
+    rec.is_ssnp_covered = 0; rec.ssnp_explicit = true;
+  }
+  rec.benefit_ssnp_auto = false;
+  if (!(keptHandCard && kept.includes(162)) && autoDss
+      && Number(rec.is_dss_training_or_financial_benefit) === 1) {
+    rec.is_dss_training_or_financial_benefit = 0;
+    rec.dss_explicit = true;
+  }
+  rec.benefit_dss_auto = false;
+}
+function settleBenefitRecord(record, out) {
+  if (!record || !out) return out;
+  if (out.verdict === 'none' || out.verdict === 'application'
+      || out.verdict === 'not_receiving') {
+    record.benefit_program = ''; record.benefit_card_id = 0;
+    record.benefit_is_disability = false;
+    if (out.verdict === 'none') {
+      record.benefit_status_code = null; record.benefit_status_label = '';
+      record.benefit_status_source = ''; record.benefit_status_program = '';
+    } else stampBenefitStatus(record, out);
+    clearAutoBenefitCard(record);
+  }
+  applyBenefitToRecord(record, out);
+  return out;
 }
 
 // (v4.9.244) Selected Govt Cards must be unmistakable in both
@@ -5670,7 +5763,35 @@ function paintBenefitNote(cardEl, rec, result, opts) {
   let el = cardEl.querySelector ? cardEl.querySelector('[data-benefit-note]') : null;
   const manual = !!(opts && opts.manual);
   const verdict = result && result.verdict;
+  const statusProgram = (result && result.program)
+    || (rec && rec.benefit_status_program) || '';
+  const statusLabel = (result && result.statusLabel)
+    || (rec && rec.benefit_status_label) || '';
+  const statusSource = (result && result.statusSource)
+    || (rec && rec.benefit_status_source) || '';
+  const statusVerdict = verdict
+    || (statusSource === 'beneficiary'
+      && [2, 3, 4].includes(Number(rec && rec.benefit_status_code))
+      ? 'not_receiving'
+      : (statusSource === 'application' ? 'application' : ''));
   const program = (result && result.program) || (rec && rec.benefit_program) || '';
+  if (statusVerdict === 'not_receiving' || statusVerdict === 'application') {
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.benefitNote = '1';
+      el.style.cssText = 'font-size:11px; font-weight:600; color:var(--accent); padding:4px 8px;';
+      cardEl.appendChild(el);
+    }
+    const labelPart = statusLabel ? ' — ' + statusLabel : '';
+    el.textContent = statusVerdict === 'application'
+      ? 'অন্য প্রোগ্রাম: ' + (statusProgram || program) + labelPart
+        + ' (শুধু আবেদন, পাচ্ছেন না) — SSNP No, DSS No'
+      : 'অন্য প্রোগ্রাম: ' + (statusProgram || program) + labelPart
+        + ' (পাচ্ছেন না) — SSNP No, DSS No';
+    el.style.display = '';
+    syncBenefitCardDom(cardEl, rec);
+    return;
+  }
   if (verdict === 'checking' || (manual && (verdict === 'none' || verdict === 'application' || verdict === 'unverifiable'))) {
     if (!el) {
       el = document.createElement('div');
@@ -5695,7 +5816,7 @@ function paintBenefitNote(cardEl, rec, result, opts) {
     el.style.cssText = 'font-size:11px; font-weight:600; color:var(--accent); padding:4px 8px;';
     cardEl.appendChild(el);
   }
-  let txt = program ? 'অন্য প্রোগ্রাম: ' + program + ' (পাচ্ছেন) — SSNP Yes' : 'Benefit: ache — SSNP Yes';
+  let txt = program ? 'অন্য প্রোগ্রাম: ' + program + ' (পাচ্ছেন' + (statusLabel ? ' — ' + statusLabel : '') + ') — SSNP Yes' : 'Benefit: ache — SSNP Yes';
   if (rec && Number(rec.is_disabled) === 1 && !(rec.disability_type_id !== undefined && rec.disability_type_id !== null && String(rec.disability_type_id).trim() !== '')) {
     txt += ' — Disability Type select করুন';
   }
@@ -5751,11 +5872,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
   // Auto batch reuses the stored verdict; a manual Check NID/BRN tap
   // always fresh-checks the benefit and shows its state on the card.
   const settle = (out, showManual) => {
-    if (out && (out.verdict === 'none' || out.verdict === 'application')) {
-      record.benefit_program = ''; record.benefit_card_id = 0; record.benefit_is_disability = false;
-      clearAutoBenefitCard(record);
-    }
-    applyBenefitToRecord(record, out);
+    settleBenefitRecord(record, out);
     paintBenefitNote(cardEl, record, out, { manual: showManual });
     return out;
   };
@@ -5812,12 +5929,7 @@ async function runBenefitBatchCheck(data, findCard) {
       : (typeof findNidCardForRecord === 'function' ? findNidCardForRecord(p.record, p.isHead, p.idx) : null);
     const out = await checkSingleBenefit(first.record, cardOf(first), { isHead: first.isHead });
     for (const dup of group.slice(1)) {
-      if (out && (out.verdict === 'none' || out.verdict === 'application')) {
-        dup.record.benefit_program = ''; dup.record.benefit_card_id = 0;
-        dup.record.benefit_is_disability = false;
-        clearAutoBenefitCard(dup.record);
-      }
-      applyBenefitToRecord(dup.record, out);
+      settleBenefitRecord(dup.record, out);
       paintBenefitNote(cardOf(dup), dup.record, out, { manual: false });
     }
     return out;
@@ -8958,8 +9070,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (v === '') { delete targetObj[f.key]; }
       else { targetObj[f.key] = Number(v); }
       // Hand pick provenance (v4.9.177): blank = unknown again.
-      if (f.key === 'is_ssnp_covered') targetObj.ssnp_explicit = v !== '';
-      if (f.key === 'is_dss_training_or_financial_benefit') targetObj.dss_explicit = v !== '';
+      if (f.key === 'is_ssnp_covered') { targetObj.ssnp_explicit = v !== ''; targetObj.benefit_ssnp_auto = false; }
+      if (f.key === 'is_dss_training_or_financial_benefit') { targetObj.dss_explicit = v !== ''; targetObj.benefit_dss_auto = false; }
       if (f.key === 'is_disabled') targetObj.disabled_explicit = v !== '';
       if (f.key === 'is_abroad') {
         if (Number(v) === 1) targetObj.abroad_country = normalizeAbroadCountry(targetObj.abroad_country);
@@ -14111,21 +14223,32 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // carrying halnagad alone still yield exactly [162] for a
   // widow/disability/old-age/maternity programme. Hand SSNP No wins.
   const hgRaw = raw && raw.halnagad;
-  if (hgRaw && hgRaw.isBeneficiary && hgRaw.program && result.head) {
-    const hgCard = Number(hgRaw.cardId || 0)
-      || benefitAutoCardIdFromProgram(hgRaw.program);
-    const handNo = result.head.ssnp_explicit === true
-      && Number(result.head.is_ssnp_covered) === 0;
-    result.head.benefit_program = hgRaw.program;
-    result.head.benefit_card_id = hgCard;
-    if (handNo) {
-      if (hgCard) result.head.benefit_card_hand_deselected = hgCard;
-      sanitizeBenefitCards(result.head, { autoCardId: hgCard, benefitEvidence: true });
+  if (hgRaw && hgRaw.program && result.head) {
+    result.head.benefit_status_code = hgRaw.statusCode ?? null;
+    result.head.benefit_status_label = hgRaw.statusLabel || '';
+    result.head.benefit_status_source = hgRaw.source || '';
+    result.head.benefit_status_program = hgRaw.program || '';
+    if (!hgRaw.isBeneficiary) {
+      result.head.benefit_program = ''; result.head.benefit_card_id = 0;
+      result.head.benefit_is_disability = false;
+      if (typeof clearAutoBenefitCard === 'function') clearAutoBenefitCard(result.head);
     } else {
-      result.head.is_ssnp_covered = 1;
-      result.head.ssnp_explicit = true;
-      sanitizeBenefitCards(result.head, { autoCardId: hgCard, benefitEvidence: true });
-      syncDssFromGovCards(result.head);
+      const hgCard = Number(hgRaw.cardId || 0)
+        || benefitAutoCardIdFromProgram(hgRaw.program);
+      const handNo = result.head.ssnp_explicit === true
+        && Number(result.head.is_ssnp_covered) === 0;
+      result.head.benefit_program = hgRaw.program;
+      result.head.benefit_card_id = hgCard;
+      if (handNo) {
+        if (hgCard) result.head.benefit_card_hand_deselected = hgCard;
+        sanitizeBenefitCards(result.head, { autoCardId: hgCard, benefitEvidence: true });
+      } else {
+        result.head.is_ssnp_covered = 1;
+        result.head.ssnp_explicit = true;
+        result.head.benefit_ssnp_auto = true;
+        sanitizeBenefitCards(result.head, { autoCardId: hgCard, benefitEvidence: true });
+        if (syncDssFromGovCards(result.head)) result.head.benefit_dss_auto = true;
+      }
     }
   }
   sanitizeBenefitCardsInData(result);

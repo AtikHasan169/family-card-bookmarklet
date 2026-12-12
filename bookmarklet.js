@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.248';
+  const FC_PANEL_VERSION = '4.9.250';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -124,35 +124,48 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v123';
-  const FC_PROTOCOL = 'FC_PRO_' + FC_PANEL_VERSION.replace(/\./g, '_')
-    + '_' + Date.now().toString(36)
-    + Math.random().toString(36).slice(2, 8);
+  const FC_EXPECTED_INJECTOR_VERSION = 'v125';
+  // (v4.9.249) Same-version injector already loaded: reuse it and
+  // its protocol. Minting a fresh protocol + reloading on every
+  // rerun destroyed the armed halnagad/normal watchers, so the
+  // watcher silently died whenever the bookmarklet was tapped
+  // again. Replacement still happens on a version mismatch.
+  const existingInjector = window.__FC_INJECTOR_STATE__;
+  const reuseInjector = !!(existingInjector
+    && existingInjector.version === FC_EXPECTED_INJECTOR_VERSION
+    && typeof existingInjector.protocol === 'string'
+    && /^[A-Za-z0-9_]+$/.test(existingInjector.protocol));
+  const FC_PROTOCOL = reuseInjector ? existingInjector.protocol
+    : 'FC_PRO_' + FC_PANEL_VERSION.replace(/\./g, '_')
+      + '_' + Date.now().toString(36)
+      + Math.random().toString(36).slice(2, 8);
   window.__FC_INJECTOR_PROTOCOL__ = FC_PROTOCOL;
   const fcEvent = (name) => FC_PROTOCOL + '_' + name;
-  let injectorReady = false;
+  let injectorReady = reuseInjector;
   let injectorLoadFailed = false;
   // Predecessor is destroyed by the new injector itself on
   // execution — never before load, so a failed load cannot
   // leave the page with no injector at all.
-  const injectScript = document.createElement('script');
-  // Cache-bust per run so a stale cached inject.js can never be
-  // the copy that executes after an update.
-  injectScript.src = injectUrl + '&cb=' + encodeURIComponent(FC_PROTOCOL);
-  injectScript.setAttribute('data-fc-inject', FC_EXPECTED_INJECTOR_VERSION);
-  injectScript.onload = () => {
-    injectorReady = window.FC_INJECT_VERSION === FC_EXPECTED_INJECTOR_VERSION
-      && !!window.__FC_INJECTOR_STATE__
-      && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL;
-    injectorLoadFailed = !injectorReady;
-    try { sendStatusReply(); } catch (e) {}
-  };
-  injectScript.onerror = () => {
-    injectorReady = false;
-    injectorLoadFailed = true;
-    try { sendStatusReply(); } catch (e) {}
-  };
-  (document.head || document.documentElement).appendChild(injectScript);
+  if (!reuseInjector) {
+    const injectScript = document.createElement('script');
+    // Cache-bust per run so a stale cached inject.js can never be
+    // the copy that executes after an update.
+    injectScript.src = injectUrl + '&cb=' + encodeURIComponent(FC_PROTOCOL);
+    injectScript.setAttribute('data-fc-inject', FC_EXPECTED_INJECTOR_VERSION);
+    injectScript.onload = () => {
+      injectorReady = window.FC_INJECT_VERSION === FC_EXPECTED_INJECTOR_VERSION
+        && !!window.__FC_INJECTOR_STATE__
+        && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL;
+      injectorLoadFailed = !injectorReady;
+      try { sendStatusReply(); } catch (e) {}
+    };
+    injectScript.onerror = () => {
+      injectorReady = false;
+      injectorLoadFailed = true;
+      try { sendStatusReply(); } catch (e) {}
+    };
+    (document.head || document.documentElement).appendChild(injectScript);
+  }
   function injectorVersionBlocked() {
     return !injectorReady;
   }
