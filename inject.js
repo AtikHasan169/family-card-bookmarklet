@@ -110,6 +110,8 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v134: teacher profession aliases (MPO/Government/Private
+  // Non-MPO) — valid site ids, equal head/member income, gov flag.
   // v133: audit blockers — sequential resume/Stop/settle/validate,
   // route-fill abort, ACK nonce/claim, fingerprint photos, token
   // expiry, watcher/photo identity, address both-fill/tick heal.
@@ -138,7 +140,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v133';
+  const FC_INJECT_ACTUAL_VERSION = 'v134';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -157,7 +159,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 258 && expected >= 115 && expected < 133) {
+        if (panelN >= 240 && panelN < 259 && expected >= 115 && expected < 134) {
           return 'v' + expected;
         }
       }
@@ -188,6 +190,38 @@
   // (v58) Roll step is 5000 now (was 1000), so guesses read 55000/60000/65000.
   const INCOME_RANGE_PCT = 0.07;
   const INCOME_ROLL_STEP = 5000;
+
+  // Teacher profession aliases (v134): panel-only choices; website
+  // receives only mapped valid ids. Income midpoints equal head/member.
+  const PROFESSION_ALIASES = {
+    mpo_teacher: { value: 'mpo_teacher', label: 'এমপিওভুক্ত শিক্ষক / MPO Teacher', memberProfessionId: 212, headProfessionId: 107, govJobHolder: 0, income: 260000 },
+    government_teacher: { value: 'government_teacher', label: 'সরকারি শিক্ষক / Government Teacher', memberProfessionId: 213, headProfessionId: 107, govJobHolder: 1, income: 320000 },
+    private_non_mpo_teacher: { value: 'private_non_mpo_teacher', label: 'বেসরকারি (নন-এমপিও) শিক্ষক / Private (Non-MPO) Teacher', memberProfessionId: 212, headProfessionId: 107, govJobHolder: 0, income: 180000 }
+  };
+  function normalizeProfessionAlias(value) {
+    const raw = value && typeof value === 'object' ? (value.value ?? value.id ?? value.label ?? value.name ?? '') : value;
+    const text = String(raw ?? '').normalize('NFC').trim();
+    if (!text) return '';
+    const key = text.toLowerCase().replace(/[\s-]+/g, '_');
+    if (PROFESSION_ALIASES[key]) return key;
+    for (const def of Object.values(PROFESSION_ALIASES)) {
+      if (text === def.label || text === def.label.split('/')[0].trim()
+          || text.toLowerCase() === def.label.split('/')[1].trim().toLowerCase()) return def.value;
+    }
+    if (/non[-\s]?mpo|নন[-\s]?এমপিও|বেসরকারি.*শিক্ষক|private.*teacher|teacher.*private/i.test(text)) return 'private_non_mpo_teacher';
+    if (/এমপিওভুক্ত|এমপিও.*শিক্ষক|\bmpo\b.*teacher|teacher.*\bmpo\b/i.test(text)) return 'mpo_teacher';
+    if (/সরকারি.*শিক্ষক|government.*teacher|govt\.?.*teacher|teacher.*government/i.test(text)) return 'government_teacher';
+    return '';
+  }
+  function professionAliasDef(value) {
+    const alias = normalizeProfessionAlias(value);
+    return alias ? PROFESSION_ALIASES[alias] : null;
+  }
+  function professionAliasIncomeMid(rec) {
+    const def = rec ? professionAliasDef(rec.profession_alias) : null;
+    return def ? def.income : 0;
+  }
+
   const PROFESSION_INCOME = {
     210: 75000,  // Agriculture
     211: 90000,  // Business
@@ -213,12 +247,11 @@
     return v === undefined ? 0 : v;
   }
   function incomeRollStepFor(mid) {
-    // Country income (v4.9.173): bigger roll step — midpoints are
-    // >= 360000, far above every profession/head midpoint (<= 200000),
-    // so magnitude alone picks the tier and normal guesses keep 5000.
+    // Country midpoints >=360000 use bigger step; Government
+    // Teacher 320000 keeps approved nearest-5000 roll.
     const m = Number(mid) || 0;
     if (m >= 1000000) return 50000;
-    if (m >= 300000) return 20000;
+    if (m >= 340000) return 20000;
     return INCOME_ROLL_STEP;
   }
   function incomeRangeFor(mid) {
@@ -245,7 +278,7 @@
     if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
     // Country guess values land on the tiered step (v4.9.173) — a
     // hand income inside the range but off-step is not a guess.
-    if (Number(mid) >= 300000) return Number(value) % incomeRollStepFor(mid) === 0;
+    if (Number(mid) >= 340000) return Number(value) % incomeRollStepFor(mid) === 0;
     return true;
   }
   // Head profession income (type-34 ids, v52): the head card never
@@ -276,6 +309,13 @@
   // Head গৃহকর্মী (v4.9.168): less than member Domestic Worker.
   const HEAD_DOMESTIC_INCOME = 55000;
   function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME); }
+  function incomeMidForHeadRecord(rec) {
+    const aliasMid = professionAliasIncomeMid(rec);
+    if (aliasMid) return aliasMid;
+    if (rec && Number(rec.livelihood_profession_id) === 219) return HEAD_DOMESTIC_INCOME;
+    return incomeForHeadProfession(rec && rec.profession);
+  }
+  function incomeGuessForHeadRecord(rec) { return rollIncome(incomeMidForHeadRecord(rec)); }
   // The income guess for an earning adult member: the profession
   // table when the panel resolved a livelihood, else the old rule
   // (Husband 60000, everyone else 0) — both rolled since v52. A
@@ -307,6 +347,8 @@
   function incomeGuessForMember(member, relName) {
     const countryMid = abroadCountryIncomeMid(member);
     if (countryMid) return rollIncome(countryMid);
+    const aliasMid = professionAliasIncomeMid(member);
+    if (aliasMid) return rollIncome(aliasMid);
     const raw = member && member.livelihood_profession_id;
     const profId = (raw !== undefined && raw !== null && String(raw).trim() !== '') ? Number(raw) : undefined;
     if (profId !== undefined) return incomeGuessForProfession(profId);
@@ -547,6 +589,19 @@
       if (canonicalRel) p.relation = canonicalRel;
       if (RELATION_ID_MAP[canonicalRel]) { p.relationship_id = RELATION_ID_MAP[canonicalRel]; p.relation_id = RELATION_ID_MAP[canonicalRel]; }
       convertLegacyPersonFields(p);
+      const aliasDef = professionAliasDef(p.profession_alias);
+      if (aliasDef) {
+        p.profession_alias = aliasDef.value;
+        p.livelihood_profession_id = aliasDef.memberProfessionId;
+        p.is_gov_job_holder = aliasDef.govJobHolder;
+        if (canonicalRel === 'Head/Self' || canonicalRel === 'Self') {
+          p.profession = aliasDef.headProfessionId;
+        } else if (p.profession !== undefined) {
+          p.profession = aliasDef.memberProfessionId;
+        }
+      } else if (p.profession_alias !== undefined) {
+        delete p.profession_alias;
+      }
       // (v65) Relation gender + adult NA profession fix.
       const gid = resolveGenderId(p);
       p.gender_id = gid;
@@ -3148,6 +3203,7 @@
         }
         const pp = window.__FC_PENDING_PHOTOS__;
         if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000 && !isHalnagadUpdatePath()) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms, { at: pp.at }); }
+        if (typeof fcTickPreVerifyContinuation === 'function') fcTickPreVerifyContinuation();
       } catch (_) {}
     });
   } catch (_) {}
@@ -3474,6 +3530,9 @@
   }
   function resolveHeadProfession(head, defs) {
     const h = head || {};
+    const aliasDef = professionAliasDef(h.profession_alias
+      || (defs && defs.head_options && defs.head_options.profession_alias));
+    if (aliasDef) return { profession: aliasDef.headProfessionId, livelihood_profession_id: aliasDef.memberProfessionId };
     const optProf = defs && defs.head_options ? defs.head_options.profession : undefined;
     let prof = validHeadProfessionId(optProf) ? Number(optProf)
       : (validHeadProfessionId(h.profession) ? Number(h.profession)
@@ -3850,6 +3909,8 @@
   // the check is `=== 0 || === 1`, so a panel No lands as 0.
   function govtJobFlagForMember(m) {
     if (!m) return 0;
+    const aliasDef = professionAliasDef(m.profession_alias);
+    if (aliasDef) return aliasDef.govJobHolder;
     if (m.is_gov_job_holder !== undefined && m.is_gov_job_holder !== null && String(m.is_gov_job_holder).trim() !== '') {
       return Number(m.is_gov_job_holder) ? 1 : 0;
     }
@@ -4016,6 +4077,9 @@
     // education also re-derives the head row's literacy_id.
     education_status_id: { head: ['education_status'], row: ['education_status_id', 'literacy_id'], pmt: [14] },
     profession: { head: ['profession'], row: ['livelihood_profession_id'], pmt: [] },
+    livelihood_profession_id: { head: [], row: ['livelihood_profession_id'], pmt: [] },
+    estimate_annual_income: { head: [], row: ['estimate_annual_income'], pmt: [] },
+    is_gov_job_holder: { head: [], row: ['is_gov_job_holder'], pmt: [] },
     marital_status: { head: ['marital_status'], row: ['maritial_status_id'], pmt: [] },
     // Student flag (v54): the head form has no such field (the
     // question lives on the member row only), so head: [] — but the
@@ -4034,6 +4098,16 @@
     let count = 0;
     if (correctionsHead && typeof correctionsHead === 'object') {
       for (const key of Object.keys(correctionsHead)) {
+        if (key === 'profession_alias') {
+          // Panel-only alias: force mapped website fields, never
+          // write profession_alias itself into a website model.
+          count++;
+          headKeys.add('profession');
+          rowKeys.add('livelihood_profession_id');
+          rowKeys.add('estimate_annual_income');
+          rowKeys.add('is_gov_job_holder');
+          continue;
+        }
         const map = HEAD_CORRECTION_MAP[key];
         if (map) {
           count++;
@@ -4086,6 +4160,8 @@
     // Student flag (v54): a hand-picked flag is a member correction —
     // it forces the row radio on a re-fill (and skips the fast path).
     is_currently_student: ['is_currently_student'],
+    estimate_annual_income: ['estimate_annual_income'],
+    is_gov_job_holder: ['is_gov_job_holder'],
   };
   // Canonical correction key (v89): English digits, no spaces, a
   // 13-digit NID converted with the DOB year — matches the panel.
@@ -4152,6 +4228,31 @@
           // (the card's key); the member row's key is the site's typo
           // 'maritial_status_id'.
           const key = rawKey === 'marital_status' ? 'maritial_status_id' : rawKey;
+          if (key === 'profession_alias') {
+            count++;
+            keys.add('livelihood_profession_id');
+            keys.add('estimate_annual_income');
+            keys.add('is_gov_job_holder');
+            const aliasDef = professionAliasDef(corr[rawKey]);
+            const want = new Map();
+            if (aliasDef) {
+              want.set('livelihood_profession_id', aliasDef.memberProfessionId);
+              want.set('is_gov_job_holder', aliasDef.govJobHolder);
+              const inc = Number(m.estimate_annual_income ?? m.income);
+              if (Number.isFinite(inc)) want.set('estimate_annual_income', inc);
+            } else {
+              // Explicit clear lands when mapped generic fields in
+              // the same correction/record are on the row.
+              if (validLivelihoodId(m.livelihood_profession_id)) {
+                want.set('livelihood_profession_id', Number(m.livelihood_profession_id));
+              }
+              want.set('is_gov_job_holder', govtJobFlagForMember(m));
+              const inc = Number(m.estimate_annual_income ?? m.income);
+              if (Number.isFinite(inc)) want.set('estimate_annual_income', inc);
+            }
+            detail.set(key, want);
+            continue;
+          }
           const mapped = MEMBER_CORRECTION_MAP[key];
           if (!mapped && MEMBER_NAME_CORRECTION_KEYS.includes(key)) {
             // A name correction is TEXT (v62): the corrected spelling
@@ -4245,6 +4346,29 @@
       for (const key of Object.keys(correctionsHead)) {
         const map = HEAD_CORRECTION_MAP[key];
         const val = correctionsHead[key];
+        if (key === 'profession_alias') {
+          const headEntry = headRowIdx >= 0 ? targetMemberList[headRowIdx] : null;
+          const aliasDef = professionAliasDef(val);
+          let ok = !!headRow;
+          if (aliasDef) {
+            ok = ok && numEq(headTarget && headTarget.profession, aliasDef.headProfessionId)
+              && numEq(headRow.livelihood_profession_id, aliasDef.memberProfessionId)
+              && numEq(headRow.is_gov_job_holder, aliasDef.govJobHolder);
+            const wantInc = correctionsHead.estimate_annual_income
+              ?? (headEntry && (headEntry.estimate_annual_income ?? headEntry.income));
+            if (wantInc !== undefined && wantInc !== null && String(wantInc).trim() !== '') {
+              ok = ok && numEq(headRow.estimate_annual_income, wantInc);
+            }
+          } else {
+            ok = ok && !(headEntry && professionAliasDef(headEntry.profession_alias));
+            if (headEntry && validLivelihoodId(headEntry.livelihood_profession_id)) {
+              ok = ok && numEq(headRow.livelihood_profession_id,
+                headEntry.livelihood_profession_id);
+            }
+          }
+          (ok ? landed : pending).push('head:' + key);
+          continue;
+        }
         if (!map && !HEAD_TEXT_CORRECTION_KEYS.includes(key)) { stale.push('head:' + key); continue; }
         if (val === undefined || val === null || String(val).trim() === '') { stale.push('head:' + key); continue; }
         if (!map) {
@@ -8108,11 +8232,34 @@
     if (quiet()) { done.aborted = 'quiet'; return done; }
     const wipedPhotoEntries = (hasSignal('photo') ? halnagadPhotoWipedSlots(vm, payload) : [])
       .filter((entry) => halnagadPhotoBudgetEligible(entry, Date.now()));
-    if (wipedPhotoEntries.length) {
+    if (wipedPhotoEntries.length
+        && (typeof halnagadTabInfo !== 'function'
+          || halnagadTabInfo(vm).key !== 'image')) {
+      // Preview-only staging on a non-image tab would be wiped by
+      // that tab's save+/show and must not be called uploaded.
+      // Honest status once per slot; image-tab save is the fix.
+      const stopped = [];
+      for (const entry of wipedPhotoEntries) {
+        if (!halnagadPhotoReapplyState.stopped.has(entry.key)) {
+          const reason = entry.slot + ' photo preview was wiped outside the image tab'
+            + ' — not re-staged; open the image tab and press Auto-Fill/save there';
+          halnagadPhotoReapplyState.stopped.set(entry.key, reason);
+          stopped.push({ slot: entry.slot, reason });
+        }
+      }
+      if (stopped.length) {
+        done.photoStopped = stopped;
+        try {
+          window.dispatchEvent(new CustomEvent(fcEvent('PHOTO_STOPPED'), {
+            detail: { version: FC_INJECT_VERSION, stopped }
+          }));
+        } catch (_) {}
+      }
+    } else if (wipedPhotoEntries.length) {
       halnagadPhotoAttemptBegin(wipedPhotoEntries);
       try {
         const r = await uploadPulledPhotos(payload, vm, allVms && allVms.length ? allVms : [vm]);
-        done.photos = !!(r && (r.uploaded > 0 || r.linked > 0));
+        done.photos = !!(r && (r.staged > 0 || r.uploaded > 0 || r.linked > 0));
       } catch (_) {}
       try {
         const stopped = halnagadPhotoAttemptEnd(vm, payload, wipedPhotoEntries);
@@ -9135,7 +9282,8 @@
         const dumpBenefitKey = (k) => k === 'facilities_ids' || k === 'is_ssnp_covered'
           || k === 'is_dss_training_or_financial_benefit' || k === 'dss_benefit_details' || k==='is_declaration_consented' || k==='isDeclarationConsented'
           || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
-          || k === 'ssnp_explicit' || k === 'dss_explicit';
+          || k === 'ssnp_explicit' || k === 'dss_explicit'
+          || k === 'profession_alias';
         if (dump.head_data && headTarget) {
           Object.entries(dump.head_data).forEach(([k, v]) => {
             // (v115) Dump never seeds benefit/panel-owned fields.
@@ -9380,6 +9528,7 @@
         const resolvedHeadProf = resolveHeadProfession(payload.head, defs);
         payload.head.profession = resolvedHeadProf.profession;
         payload.head.livelihood_profession_id = resolvedHeadProf.livelihood_profession_id;
+        payload.head.is_gov_job_holder = govtJobFlagForMember(payload.head);
       }
 
       // (v42) Pulled PMT answers: the panel's Pull brings the draft's
@@ -9747,8 +9896,8 @@
           // at 0, so without this the guess would never land except
           // for a husband.
           if (isHeadRow) {
-            if (isEmptyModelVal(row.estimate_annual_income) || (Number(row.estimate_annual_income) === 0 && incomeForHeadProfession(m.profession) !== 0)) {
-              setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForHeadProfession(m.profession));
+            if (isEmptyModelVal(row.estimate_annual_income) || (Number(row.estimate_annual_income) === 0 && incomeMidForHeadRecord(m) !== 0)) {
+              setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForHeadRecord(m));
             }
           } else if (isStudentRow && !abroadAdult) {
             setReactive(vmMembers, row, 'estimate_annual_income', 0);
@@ -10024,6 +10173,14 @@
       if (!seqOpts.inner && fcOnHalnagadForm(allVms)) {
         photoResults = { attempted: 0, uploaded: 0, skipped: 0, failed: [], slots: [], deferred: true,
           note: 'Form changed to halnagad — photos wait for halnagad Auto-Fill.' };
+      } else if (seqOpts.inner && fcHalForm
+          && fcNormalizeHalnagadTabKey(seqOpts.tabKey) !== 'image') {
+        // Halnagad photo writes ONLY on the image tab. Staging a
+        // preview on another tab is wiped by that tab's save+/show
+        // (payload excludes photos) and falsely looked uploaded.
+        photoResults = { attempted: 0, uploaded: 0, staged: 0, skipped: 0,
+          failed: [], slots: [], deferred: true,
+          note: 'Photos wait for the halnagad image tab.' };
       } else {
         try { photoResults = await uploadPulledPhotos(payload, vmHead, allVms); } catch (_) { photoResults = null; }
       }
@@ -10238,6 +10395,11 @@
         btn.textContent = 'Stop';
         btn.style.cssText = 'background:#dc2626;color:#fff;border:0;border-radius:8px;padding:4px 10px;font-weight:700';
         btn.addEventListener('click', () => {
+          if (!halnagadSeqActive && typeof fcPreVerifyRecord === 'function'
+              && fcPreVerifyRecord()) {
+            fcCancelPreVerify('stopped by user', { dispatch: true });
+            return;
+          }
           halnagadSeqStop = true;
           seqStopExplicit = true;
           suppressFallbackRefill = true;
@@ -10288,7 +10450,85 @@
     };
     const pat = tabPatterns[key];
     if (pat) all.filter((x) => pat.test(String(x))).forEach(add);
+    if (key === 'image') {
+      const photos = (detail && detail.photos) || {};
+      for (const f of (photos.failed || [])) {
+        add('Photo failed: ' + (f.slot || 'photo')
+          + (f.message ? ' (' + f.message + ')' : ''));
+      }
+      for (const slot of (photos.requiredMissing || [])) {
+        add('Required photo missing: ' + slot);
+      }
+      for (const sl of (photos.slots || [])) {
+        if (['failed', 'deferred', 'pending-verification'].includes(sl.status)) {
+          add('Photo not staged: ' + sl.slot + ' (' + sl.status + ')');
+        }
+      }
+      if (photos.deferred) add('Photos deferred — image tab staging did not run');
+      const payloadSlots = new Set(((payload && payload.images) || [])
+        .map((im) => im && im.slot).filter(Boolean));
+      for (const slot of ['image', 'signature', 'house_image']) {
+        if (payloadSlots.has(slot)) continue;
+        const hk = (typeof HALNAGAD_PHOTO_KEYS !== 'undefined')
+          ? HALNAGAD_PHOTO_KEYS[slot] : null;
+        const cur = hk && vm ? (vm[hk.preview] || vm[hk.dataUrl]) : null;
+        let stored = null;
+        try { stored = (typeof storedMediaPath === 'function') ? storedMediaPath(vm, slot) : null; } catch (_) {}
+        if (isPlaceholderPhotoValue(cur) && !stored) {
+          add('Required photo missing: ' + slot);
+        }
+      }
+    }
     return out;
+  }
+  function fcHalPhotoState(vm, payload) {
+    const out = {};
+    const slots = new Set(['image', 'signature', 'house_image']);
+    for (const im of ((payload && payload.images) || [])) {
+      if (im && im.slot) slots.add(im.slot);
+    }
+    for (const slot of slots) {
+      const hk = (typeof HALNAGAD_PHOTO_KEYS !== 'undefined')
+        ? HALNAGAD_PHOTO_KEYS[slot] : null;
+      let path = null;
+      try { path = (typeof storedMediaPath === 'function') ? storedMediaPath(vm, slot) : null; } catch (_) {}
+      out[slot] = {
+        preview: hk && vm ? (vm[hk.preview] || null) : null,
+        dataUrl: hk && vm ? (vm[hk.dataUrl] || null) : null,
+        file: !!(hk && vm && vm[hk.file]),
+        path: path || null,
+      };
+    }
+    return out;
+  }
+  function fcHalPhotoProof(vm, payload, oldState, stagedState, detail) {
+    const cur = fcHalPhotoState(vm, payload);
+    const expected = (detail && detail.photos && detail.photos.expected) || {};
+    const entries = {};
+    for (const im of ((payload && payload.images) || [])) {
+      if (im && im.slot) entries[im.slot] = im;
+    }
+    const failed = [];
+    for (const slot of Object.keys(cur)) {
+      const c = cur[slot];
+      const old = (oldState && oldState[slot]) || {};
+      const staged = (stagedState && stagedState[slot]) || {};
+      const curVal = !isPlaceholderPhotoValue(c.preview) ? c.preview
+        : (!isPlaceholderPhotoValue(c.dataUrl) ? c.dataUrl : null);
+      if (!curVal && !c.path) { failed.push(slot); continue; }
+      const exp = expected[slot] || staged.dataUrl || staged.preview || null;
+      if (exp && (c.preview === exp || c.dataUrl === exp)) continue;
+      const oldVal = !isPlaceholderPhotoValue(old.preview) ? old.preview
+        : (!isPlaceholderPhotoValue(old.dataUrl) ? old.dataUrl : null);
+      const changed = (curVal && curVal !== oldVal) || (c.path && c.path !== old.path);
+      if (changed) continue;
+      // Existing website photo kept (no panel entry, or no-replace
+      // entry skipped over it) is proof enough. A deliberate
+      // replace that read back as the old photo is not saved.
+      if (!entries[slot] || !entries[slot].replace) continue;
+      failed.push(slot);
+    }
+    return { ok: failed.length === 0, failed, current: cur };
   }
   async function halnagadRecoverSkippedTabs(vm, info, expectedId) {
     const skippedTabs = info.keys.slice(0, info.idx);
@@ -10338,6 +10578,75 @@
     const doneTabs = [];
     let lastDetail = null, stopTab = '', stopReason = '';
     let skippedTabs = [], skippedVerified = true;
+    const halImageProofRetry = async (info, oldPhotoState) => {
+      // One bounded refill/resave after /show read-back proof fails.
+      let vmR = halnagadVmNow();
+      if (!vmR) return { ok: false, reason: 'halnagad form not found on image retry' };
+      let infoR = halnagadTabInfo(vmR);
+      if (infoR.key !== 'image') {
+        if (typeof vmR.goToTab !== 'function') {
+          return { ok: false, reason: 'image photo proof failed and goToTab unavailable for retry' };
+        }
+        seqStatusPill('Halnagad: photo proof failed — returning to image tab once…');
+        try { await vmR.goToTab(info.idx); }
+        catch (e) { return { ok: false, reason: 'could not return to image tab: ' + ((e && e.message) || e) }; }
+        const settledBack = await waitHalnagadSettle(infoR.key, 30000,
+          { expectedId, beforeKeys: info.keys });
+        if (!settledBack.ok) return { ok: false, reason: settledBack.reason };
+        vmR = halnagadVmNow() || vmR;
+        infoR = halnagadTabInfo(vmR);
+        if (infoR.key !== 'image') return { ok: false, reason: 'image tab did not load for photo retry' };
+      }
+      const detailR = await runAutofill(payload, {
+        inner: true, finalTab: info.isLast, armWatchers: info.isLast,
+        tabKey: 'image', skippedTabs, skippedVerified });
+      lastDetail = detailR;
+      if (!detailR || detailR.success === false) {
+        return { ok: false, detail: detailR,
+          reason: (detailR && detailR.message) || 'image refill failed' };
+      }
+      const vmR2 = halnagadVmNow() || vmR;
+      const stagedR = fcHalPhotoState(vmR2, payload);
+      const missingR = perTabMissingFields(detailR, info, vmR2, payload);
+      if (missingR.length) {
+        return { ok: false, detail: detailR,
+          reason: 'incomplete on image retry: ' + missingR.join('; ') };
+      }
+      if (typeof vmR2.validateTab !== 'function') {
+        return { ok: false, detail: detailR, reason: 'validateTab method missing on image retry' };
+      }
+      let validR = true, validateErrR = '';
+      try { validR = await vmR2.validateTab(info.idx); }
+      catch (e) { validR = false; validateErrR = String((e && e.message) || e); }
+      if (validR === false) {
+        return { ok: false, detail: detailR,
+          reason: 'incomplete on image retry: ' + (validateErrR || 'required fields missing') };
+      }
+      if (seqStopExplicit || halnagadSeqStop) return { ok: false, detail: detailR, reason: 'stopped by user' };
+      seqStatusPill('Halnagad: re-saving image…');
+      try {
+        if (info.isLast) {
+          if (typeof vmR2.saveCurrentTab !== 'function') throw new Error('saveCurrentTab missing');
+          await vmR2.saveCurrentTab();
+        } else if (typeof vmR2.goNextTab === 'function') await vmR2.goNextTab();
+        else if (typeof vmR2.saveCurrentTab === 'function') await vmR2.saveCurrentTab();
+        else throw new Error('goNextTab/saveCurrentTab missing');
+      } catch (e) {
+        return { ok: false, detail: detailR,
+          reason: 'image re-save failed: ' + ((e && e.message) || e) };
+      }
+      const settledR = await waitHalnagadSettle('image', 60000,
+        { expectedId, beforeKeys: info.keys, allowSameTab: !!info.isLast });
+      if (!settledR.ok) return { ok: false, detail: detailR, reason: settledR.reason };
+      const proofR = fcHalPhotoProof(halnagadVmNow() || vmR2, payload,
+        oldPhotoState, stagedR, detailR);
+      if (!proofR.ok) {
+        return { ok: false, detail: detailR, proof: proofR,
+          reason: 'image photo proof failed after retry: ' + proofR.failed.join(', ')
+            + ' read back old/placeholder after /show' };
+      }
+      return { ok: true, detail: detailR, proof: proofR };
+    };
     try {
       const vmS = halnagadVmNow();
       if (!vmS) stopReason = 'halnagad form not found';
@@ -10365,6 +10674,8 @@
         if (!info.keys.length) { stopReason = 'halnagad tab definitions missing (visibleTabDefs empty)'; break; }
         stopTab = info.key;
         seqStatusPill('Halnagad: filling ' + info.key + '…');
+        const oldPhotoState = info.key === 'image'
+          ? fcHalPhotoState(vm0, payload) : null;
         const detail = await runAutofill(payload, {
           inner: true, finalTab: info.isLast, armWatchers: info.isLast,
           tabKey: info.key, skippedTabs, skippedVerified });
@@ -10384,6 +10695,8 @@
         }
         if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
         const vm = halnagadVmNow() || vm0;
+        const stagedPhotoState = info.key === 'image'
+          ? fcHalPhotoState(vm, payload) : null;
         const missing = perTabMissingFields(detail, info, vm, payload);
         if (missing.length) {
           stopReason = 'incomplete on ' + info.key + ': ' + missing.join('; ');
@@ -10423,6 +10736,19 @@
               // identity still matches.
               const liveFinal = fcLiveIdentityState(getVueNodes().allVms, expectedId);
               if (!liveFinal.matched) { stopReason = settledFinal.reason; break; }
+            }
+          }
+          if (info.key === 'image') {
+            const proofF = fcHalPhotoProof(halnagadVmNow() || vm, payload,
+              oldPhotoState, stagedPhotoState, detail);
+            if (!proofF.ok) {
+              const retryF = await halImageProofRetry(info, oldPhotoState);
+              if (!retryF.ok) {
+                suppressFallbackRefill = true;
+                stopReason = retryF.reason
+                  || ('image photo proof failed: ' + proofF.failed.join(', '));
+                break;
+              }
             }
           }
           if (lastDetail) lastDetail.finalSaveReload = finalSaveReload;
@@ -10469,6 +10795,19 @@
         const settled = await waitHalnagadSettle(info.key, 60000,
           { expectedId, beforeKeys: info.keys });
         if (!settled.ok) { stopReason = settled.reason; break; }
+        if (info.key === 'image') {
+          const proof = fcHalPhotoProof(halnagadVmNow() || vm, payload,
+            oldPhotoState, stagedPhotoState, detail);
+          if (!proof.ok) {
+            const retry = await halImageProofRetry(info, oldPhotoState);
+            if (!retry.ok) {
+              suppressFallbackRefill = true;
+              stopReason = retry.reason
+                || ('image photo proof failed: ' + proof.failed.join(', '));
+              break;
+            }
+          }
+        }
         doneTabs.push(info.key);
         halnagadVerifiedSavedTabs.add(info.key);
       }
@@ -10551,40 +10890,511 @@
   function fcGateExpired() {
     return !halnagadGate || Date.now() - (halnagadGate.at || 0) >= 1800000;
   }
+
+  let fcArmOnlyGeneration = 0;
+  let fcArmOnlyInFlightKey = '';
+  function fcVerificationVm() {
+    try {
+      const nodes = getVueNodes();
+      const candidates = [];
+      const seen = new Set();
+      for (const vm of [nodes.vmHead, ...(nodes.allVms || [])]) {
+        if (!vm || seen.has(vm)) continue;
+        seen.add(vm);
+        if (vm.$el && vm.$el.isConnected === false) continue;
+        const d = vm.data;
+        if (!d || typeof d !== 'object') continue;
+        const hasVerification = 'verification_number' in d
+          || 'verification_type' in d || 'date_of_birth' in d;
+        if (!hasVerification) continue;
+        let score = 0;
+        if (typeof vm.verifyCard === 'function') score += 8;
+        if ('nidCaptchaValue' in vm || 'nidCaptchaToken' in vm) score += 6;
+        if ('halnagadDialog' in vm) score += 4;
+        if ('program_id' in d) score += 3;
+        if ('name_bn' in d && 'name_en' in d) score += 2;
+        if (vm === nodes.vmHead) score += 1;
+        candidates.push({ vm, score });
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      return candidates.length ? candidates[0].vm : null;
+    } catch (_) { return null; }
+  }
+  async function fcFillVerificationOnly(verification, expectedId) {
+    const v = verification && typeof verification === 'object' ? verification : {};
+    const person = {
+      relation: 'Head/Self',
+      doc_type: v.doc_type || (Number(v.verification_type) === 2 ? 'BRN' : 'NID'),
+      nid: String(v.verification_number || expectedId || ''),
+      verification_number: String(v.verification_number || expectedId || ''),
+      name_bn: v.name_bn || '', name_en: v.name_en || '',
+      dob: v.dob || v.date_of_birth || '',
+    };
+    normalizePayloadScripts({ head: person, family_members: [] });
+    const panelId = String(person.verification_number || person.nid || expectedId || '')
+      .replace(/\D+/g, '');
+    const panelType = Number(v.verification_type) === 2
+      || String(person.doc_type || '').toUpperCase() === 'BRN' ? 2 : 1;
+    const dobParts = parseDobParts(person.dob);
+    const panelDob = dobParts ? dobParts.iso : '';
+    const corr = (v.corrections && typeof v.corrections === 'object') ? v.corrections : {};
+    const vm = fcVerificationVm();
+    if (!vm || !vm.data || typeof vm.data !== 'object') {
+      return { ok: false, formFound: false, missing: ['verification form'],
+        captchaNeeded: false, changed: [] };
+    }
+    const data = vm.data;
+    const currentId = String(data.verification_number || data.nid || data.brn_id || '')
+      .replace(/\D+/g, '');
+    const identityMatch = !!(currentId && panelId && fcIdsMatch(currentId, panelId));
+    const identityMismatch = !!(currentId && panelId && !identityMatch);
+    const verified = vm.nidVerified === true || Number(vm.status_code) === 200
+      || data.nidVerified === true || Number(data.status_code) === 200;
+    if (verified && identityMismatch) {
+      return { ok: false, formFound: true, verifiedMismatch: true,
+        missing: [], captchaNeeded: false, changed: [] };
+    }
+    if (verified && identityMatch) {
+      return { ok: true, formFound: true, alreadyVerified: true,
+        missing: [], captchaNeeded: false, changed: [] };
+    }
+    if (verified && !currentId) {
+      return { ok: false, formFound: true, verifiedBlank: true,
+        missing: ['verification identity'], captchaNeeded: false, changed: [] };
+    }
+    const changed = [];
+    const write = (key, value) => {
+      if (value === undefined || value === null || String(value).trim() === '') return;
+      if (setReactive(vm, data, key, value)) changed.push(key);
+    };
+    const blank = (value) => value === undefined || value === null
+      || String(value).trim() === '';
+    const nameBlank = (value) => blank(value) || isDigitsOnlyName(value);
+
+    // Identity tuple: a different current ID is replaced as one
+    // verification identity. Same ID: fill blanks only and preserve
+    // manual non-blank edits, except recorded panel corrections.
+    if (blank(data.verification_type) || identityMismatch || !currentId
+        || corr.verification_type
+        || Number(data.verification_type) !== panelType) {
+      write('verification_type', panelType);
+    }
+    if (nameBlank(data.name_bn) || identityMismatch || corr.name_bn) {
+      write('name_bn', person.name_bn);
+    }
+    if (nameBlank(data.name_en) || identityMismatch || corr.name_en) {
+      write('name_en', person.name_en);
+    }
+    if (!currentId || identityMismatch) write('verification_number', panelId);
+    const currentDobParts = parseDobParts(data.date_of_birth || data.dob);
+    if (blank(data.date_of_birth) || identityMismatch || corr.dob) {
+      write('date_of_birth', panelDob);
+    }
+    // Captcha is preserved exactly as shown/typed. There is no
+    // existing website-captcha OCR path to reuse; never refresh it
+    // here, because that would discard a manual answer.
+    const missing = [];
+    if (blank(data.program_id)) missing.push('programme');
+    if (Array.isArray(vm.sub_programs) && vm.sub_programs.length
+        && blank(data.sub_program_id)) missing.push('sub-programme');
+    if (blank(data.verification_type)) missing.push('verification type');
+    if (nameBlank(data.name_bn)) missing.push('name (Bangla)');
+    if (nameBlank(data.name_en)) missing.push('name (English)');
+    if (blank(data.verification_number)) missing.push(panelType === 2 ? 'BRN' : 'NID');
+    if (blank(data.date_of_birth) && !currentDobParts) missing.push('date of birth');
+    const captchaNeeded = panelType === 1
+      && blank(vm.nidCaptchaValue);
+    return { ok: missing.length === 0, formFound: true, missing,
+      captchaNeeded, changed, identityMatch, identityMismatch };
+  }
+
+  // (v134) Unified pre-Verify partial + continuation. Normal
+  // unverified Auto-Fill writes ONLY verification type/name BN/
+  // name EN/NID-BRN/DOB (captcha preserved, gender untouched),
+  // stores the full payload identity-bound in window (survives
+  // injector replacement/pageshow), and after Verify success
+  // claims exactly once and runs full normal Auto-Fill. A live
+  // halnagad dialog suspends normal continuation; halnagad route
+  // cancels it (sequence takes over). User No/close after dialog
+  // resumes normal continuation. Stop/route/person/expiry cancel.
+  function fcPreVerifyRecord() {
+    try {
+      const rec = window.__FC_PREVERIFY_CONTINUATION__;
+      return (rec && rec.id && rec.payload) ? rec : null;
+    } catch (_) { return null; }
+  }
+  function fcSetPreVerifyRecord(rec) {
+    try { window.__FC_PREVERIFY_CONTINUATION__ = rec || null; } catch (_) {}
+  }
+  function fcRouteKey() {
+    try {
+      const loc = (typeof location !== 'undefined' && location) || {};
+      return String(loc.pathname || '') + String(loc.hash || '');
+    } catch (_) { return ''; }
+  }
+  function fcVerificationFromPayload(payload) {
+    const meta = (payload && payload._fcPreVerify) || {};
+    if (meta.verification && typeof meta.verification === 'object') return meta.verification;
+    const head = (payload && payload.head) || {};
+    const corr = (payload && payload.corrections && payload.corrections.head) || {};
+    const docRaw = corr.doc_type || corr.verification_type || head.doc_type
+      || head.verification_type || '';
+    const docType = (String(docRaw).toUpperCase().trim() === 'BRN'
+      || Number(docRaw) === 2) ? 'BRN' : 'NID';
+    return {
+      verification_type: docType === 'BRN' ? 2 : 1,
+      doc_type: docType,
+      verification_number: fcPayloadHeadId(payload),
+      name_bn: corr.name_bn || head.name_bn || '',
+      name_en: corr.name_en || head.name_en || '',
+      dob: corr.dob || corr.date_of_birth || head.dob || head.date_of_birth || '',
+      corrections: {
+        ...(corr.name_bn ? { name_bn: corr.name_bn } : {}),
+        ...(corr.name_en ? { name_en: corr.name_en } : {}),
+        ...(corr.dob || corr.date_of_birth ? { dob: corr.dob || corr.date_of_birth } : {}),
+        ...(corr.doc_type || corr.verification_type
+          ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
+      },
+    };
+  }
+  function fcVerificationState(expectedId) {
+    const vm = fcVerificationVm();
+    const dialogVm = (typeof halnagadDialogVm === 'function') ? halnagadDialogVm() : null;
+    const dvm = dialogVm || vm;
+    const data = (vm && vm.data) || {};
+    const formId = String(data.verification_number || data.nid || data.brn_id || '')
+      .replace(/\D+/g, '');
+    let verified = !!(vm && (vm.nidVerified === true || Number(vm.status_code) === 200
+      || data.nidVerified === true || Number(data.status_code) === 200));
+    if (!verified && vm) {
+      try {
+        verified = (getVueNodes().allVms || []).some((v) => {
+          if (!v || v === vm) return false;
+          const vd = v.data || {};
+          const vid = String(vd.verification_number || vd.nid || vd.brn_id || '')
+            .replace(/\D+/g, '');
+          if (vid && expectedId && !fcIdsMatch(vid, expectedId)) return false;
+          return v.nidVerified === true || Number(v.status_code) === 200
+            || vd.nidVerified === true || Number(vd.status_code) === 200;
+        });
+      } catch (_) {}
+    }
+    const gateCode = String((dvm && (dvm.halnagadGateCode || dvm.gateCode
+      || dvm.eligibilityErrorCode)) || '');
+    const dialogExpected = !!(dvm && (dvm.canOfferMigrate === true
+      || dvm.can_offer_migrate === true
+      || ['already_family_card', 'application_already_family_card'].includes(gateCode)));
+    const dialogId = dvm && dvm.data
+      ? String(dvm.data.verification_number || dvm.data.nid || dvm.data.brn_id || '')
+        .replace(/\D+/g, '') : '';
+    return { vm, data, formId, verified,
+      identityMatch: !!(formId && expectedId && fcIdsMatch(formId, expectedId)),
+      identityMismatch: !!(formId && expectedId && !fcIdsMatch(formId, expectedId)),
+      dialogOpen: !!(dialogVm && dialogVm.halnagadDialog),
+      dialogId,
+      dialogKey: dialogVm ? String(dialogVm.halnagadDialogAnimKey || '') + '|' + dialogId : '',
+      dialogLoading: !!(dvm && dvm.halnagadLoading),
+      gateCode, dialogExpected };
+  }
+  function fcCancelPreVerify(reason, opts) {
+    const o = opts || {};
+    const rec = fcPreVerifyRecord();
+    if (!rec && !o.force) return false;
+    fcSetPreVerifyRecord(null);
+    if (!halnagadSeqActive) { try { seqStatusPill(''); } catch (_) {} }
+    if (o.clearAutoStart) fcClearAutoStart();
+    if (o.dispatch) {
+      try {
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+          detail: { version: FC_INJECT_VERSION, success: false,
+            verificationOnly: true, preVerify: true,
+            continuationCancelled: true,
+            message: 'Verification continuation cancelled (' + (reason || 'cancelled')
+              + ') — press Auto-Fill again when ready.' }
+        }));
+      } catch (_) {}
+    }
+    return true;
+  }
+  function fcArmPreVerifyContinuation(payload, fill) {
+    let stored = payload;
+    try { stored = JSON.parse(JSON.stringify(payload)); } catch (_) {}
+    const meta = (payload && payload._fcPreVerify) || {};
+    const flag = (payload && payload._fcHalnagadAutoStart) || {};
+    const rec = {
+      id: fcPayloadHeadId(payload),
+      fingerprint: String(flag.fingerprint || fcPayloadFingerprint(payload)),
+      verdict: String(meta.verdict || ''),
+      checkerOn: !!meta.checkerOn,
+      payload: stored,
+      route: fcRouteKey(),
+      at: Date.now(),
+      expiresAt: Date.now() + 1800000,
+      claimed: false,
+      verifiedSince: 0,
+      dialogSeenAt: 0,
+      dialogKey: '',
+      yesAt: 0,
+      noVmSince: 0,
+      gateExpectedSince: 0,
+      fillMissing: (fill && fill.missing) || [],
+    };
+    fcSetPreVerifyRecord(rec);
+    try {
+      seqStatusPill('Verification filled — press Verify. Full Auto-Fill will continue automatically.');
+    } catch (_) {}
+    return rec;
+  }
+  async function fcRunPreVerifyContinuation(rec) {
+    if (!rec || rec.claimed || autofillInFlight || halnagadSeqActive) return false;
+    rec.claimed = true;
+    rec.claimedAt = Date.now();
+    fcSetPreVerifyRecord(rec); // claimed record blocks duplicate on replacement/pageshow
+    try { seqStatusPill(''); } catch (_) {}
+    fcClearAutoStart();
+    fcWatcherEpoch++;
+    fcClearHalnagadCarry();
+    try { consentContext = null; } catch (_) {}
+    try {
+      for (const [pk, r] of [...photoWatchState.pending]) {
+        if (r && !r.normal) photoWatchState.pending.delete(pk);
+      }
+    } catch (_) {}
+    const payload = rec.payload;
+    try { delete payload._fcPreVerify; delete payload._fcHalnagadAutoStart; } catch (_) {}
+    await runAutofill(payload);
+    return true;
+  }
+  function fcTickPreVerifyContinuation() {
+    const rec = fcPreVerifyRecord();
+    if (!rec || rec.claimed) return;
+    const now = Date.now();
+    if (now > (rec.expiresAt || 0)) {
+      fcCancelPreVerify('expired', { dispatch: true, clearAutoStart: true });
+      return;
+    }
+    if (isHalnagadUpdatePath() || halnagadVmNow()) {
+      fcCancelPreVerify('halnagad form opened', { dispatch: false });
+      return;
+    }
+    if (rec.route && fcRouteKey() && fcRouteKey() !== rec.route) {
+      fcCancelPreVerify('route changed', { dispatch: true, clearAutoStart: true });
+      return;
+    }
+    const st = fcVerificationState(rec.id);
+    if (!st.vm) {
+      if (!rec.noVmSince) rec.noVmSince = now;
+      else if (now - rec.noVmSince > 10000) {
+        fcCancelPreVerify('verification form left', { dispatch: true, clearAutoStart: true });
+      }
+      fcSetPreVerifyRecord(rec);
+      return;
+    }
+    rec.noVmSince = 0;
+    if (st.dialogOpen && st.dialogId && !fcIdsMatch(rec.id, st.dialogId)) {
+      fcCancelPreVerify('person changed', { dispatch: true, clearAutoStart: true });
+      return;
+    }
+    if (st.identityMismatch) {
+      fcCancelPreVerify('person changed', { dispatch: true, clearAutoStart: true });
+      return;
+    }
+    if (st.dialogOpen) {
+      // Live popup decides: suspend normal full fill. Auto-Yes /
+      // manual Yes -> halnagad route cancels above. User No/close
+      // -> dialog closes and normal continuation resumes below.
+      rec.dialogSeenAt = rec.dialogSeenAt || now;
+      rec.dialogKey = st.dialogKey;
+      rec.verifiedSince = 0;
+      fcSetPreVerifyRecord(rec);
+      try { seqStatusPill('Halnagad offer open — normal fill is paused.'); } catch (_) {}
+      return;
+    }
+    if (halnagadUserSaidNo && rec.dialogKey
+        && halnagadUserSaidNo === rec.dialogKey && !rec.dialogSeenAt) {
+      rec.dialogSeenAt = now;
+    }
+    const yesClicked = !!(rec.yesAt
+      || (rec.dialogKey && halnagadYesClicked.has(rec.dialogKey)));
+    if (yesClicked) {
+      // Yes was clicked: wait for halnagad route/vm (cancels above);
+      // never race a normal full fill in between.
+      if (now - (rec.yesAt || rec.dialogSeenAt || now) > 15000) {
+        fcCancelPreVerify('halnagad form did not open after Yes',
+          { dispatch: true, clearAutoStart: true });
+      } else fcSetPreVerifyRecord(rec);
+      return;
+    }
+    if (!st.verified) {
+      // Verify not done / captcha or identity failed: remain
+      // partial, no full push, retry stays possible.
+      rec.verifiedSince = 0;
+      rec.gateExpectedSince = 0;
+      fcSetPreVerifyRecord(rec);
+      return;
+    }
+    if (!st.formId) {
+      if (!rec.noVmSince) rec.noVmSince = now;
+      else if (now - rec.noVmSince > 30000) {
+        fcCancelPreVerify('verified identity did not appear',
+          { dispatch: true, clearAutoStart: true });
+        return;
+      }
+      fcSetPreVerifyRecord(rec);
+      return;
+    }
+    if (!st.identityMatch) return; // mismatch handled above
+    if (st.dialogLoading || st.dialogExpected) {
+      if (!rec.gateExpectedSince) rec.gateExpectedSince = now;
+      rec.verifiedSince = 0;
+      if (now - rec.gateExpectedSince > 15000 && !st.dialogLoading) {
+        fcCancelPreVerify('halnagad offer expected but did not open',
+          { dispatch: true, clearAutoStart: true });
+        return;
+      }
+      fcSetPreVerifyRecord(rec);
+      return;
+    }
+    rec.gateExpectedSince = 0;
+    if (!rec.verifiedSince) {
+      rec.verifiedSince = now;
+      fcSetPreVerifyRecord(rec);
+      return;
+    }
+    // Grace lets eligibility/dialog appear after Verify. Benefit
+    // none is known, so shorter; checker-off/no verdict waits for
+    // the live popup decision. Dialog-seen (No/close) also waits
+    // for a possible Yes route change.
+    const isBrn = Number(((rec.payload && rec.payload._fcPreVerify
+      && rec.payload._fcPreVerify.verification
+      && rec.payload._fcPreVerify.verification.verification_type)) || 0) === 2;
+    const grace = rec.dialogSeenAt ? 3000
+      : ((rec.verdict === 'none' || isBrn) ? 1000 : 3000);
+    if (now - rec.verifiedSince < grace) { fcSetPreVerifyRecord(rec); return; }
+    void fcRunPreVerifyContinuation(rec);
+  }
+
   fcOnWindow(fcEvent('HALNAGAD_GATE'), (event) => {
     const d = event && event.detail;
     if (!d) return;
     if (d.clear) {
+      fcArmOnlyGeneration++;
+      fcArmOnlyInFlightKey = '';
+      fcCancelPreVerify('cleared', { dispatch: false });
       halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
       try { fcClearPendingPhotosForFamily(); } catch (_) {}
       return;
     }
     halnagadGate = { id: String(d.id || '').replace(/\D+/g, ''),
       verdict: String(d.verdict || ''), program: String(d.program || ''), at: Date.now() };
-    if (d.armOnly && d.autoStart) {
-      // Known-benefit arm-only: panel did NOT push normal form.
-      const tok = fcArmAutoStart({ head: { nid: halnagadGate.id } },
-        { flag: d.autoStart, armOnly: true });
-      if (tok) {
-        const dialogVm = halnagadDialogVm();
-        if (dialogVm && dialogVm.halnagadDialog) {
-          const fid = dialogVm.data && (dialogVm.data.verification_number
-            || dialogVm.data.nid || dialogVm.data.brn_id);
-          if (fcIdsMatch(tok.id, fid)) {
-            tok.dialogKey = String(dialogVm.halnagadDialogAnimKey || '') + '|' + String(fid || '');
-            tok.dialogAt = Date.now();
-          }
-        }
-        if (isHalnagadUpdatePath() || halnagadVmNow()) {
-          // Already halnagad: dispatch sequence directly via ask,
-          // do not tell user to press Verify.
-          tok.dialogKey = tok.dialogKey || ('arm-only|' + tok.id);
-          tok.dialogAt = tok.dialogAt || Date.now();
-          tok.leaveRouteAt = Date.now();
-          tok.seenHalnagad = true;
-        }
-        try { window.__FC_HALNAGAD_AUTOSTART__ = tok; } catch (_) {}
+    {
+      const cont = fcPreVerifyRecord();
+      if (cont && halnagadGate.id && !fcIdsMatch(cont.id, halnagadGate.id)) {
+        fcCancelPreVerify('person changed', { dispatch: true, clearAutoStart: true });
+      } else if (cont && d.armOnly) {
+        // Known-benefit halnagad path takes over; no normal full.
+        fcCancelPreVerify('benefit-known halnagad armed', { dispatch: false });
       }
+    }
+    if (d.armOnly && d.autoStart) {
+      const armKey = halnagadGate.id + '|' + String(d.autoStart.fingerprint || '');
+      if (fcArmOnlyInFlightKey === armKey) return;
+      fcArmOnlyInFlightKey = armKey;
+      const generation = ++fcArmOnlyGeneration;
+      void (async () => {
+        let fill = null;
+        try {
+          const alreadyHalnagad = isHalnagadUpdatePath() || !!halnagadVmNow();
+          const dialogVm0 = halnagadDialogVm();
+          const dialogId0 = dialogVm0 && dialogVm0.data
+            && (dialogVm0.data.verification_number || dialogVm0.data.nid
+              || dialogVm0.data.brn_id);
+          const dialogOpenMatch = !!(dialogVm0 && dialogVm0.halnagadDialog
+            && fcIdsMatch(halnagadGate.id, dialogId0));
+          if (!alreadyHalnagad && !dialogOpenMatch) {
+            // Known benefit: fill ONLY verification identity, then
+            // arm. No normal-form/personal/address/bank/PMT/
+            // programme-info/member/cash/photo/consent push and
+            // no draft creation on this path.
+            fill = await fcFillVerificationOnly(d.verification, halnagadGate.id);
+          }
+          if (generation !== fcArmOnlyGeneration) return;
+          if (fill && fill.verifiedMismatch) {
+            halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
+            window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+              detail: { version: FC_INJECT_VERSION, success: false,
+                verificationOnly: true, armOnlyFailed: true,
+                message: 'Benefit known, but the form is already verified for a different person — halnagad was not armed. Open a fresh form and press Auto-Fill.' }
+            }));
+            return;
+          }
+          const tok = fcArmAutoStart({ head: { nid: halnagadGate.id } },
+            { flag: d.autoStart, armOnly: true });
+          if (!tok) {
+            window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+              detail: { version: FC_INJECT_VERSION, success: false,
+                verificationOnly: true, armOnlyFailed: true,
+                message: 'Benefit known, but halnagad could not be armed — tap the bookmarklet again.' }
+            }));
+            return;
+          }
+          const dialogVm = halnagadDialogVm();
+          if (dialogVm && dialogVm.halnagadDialog) {
+            const fid = dialogVm.data && (dialogVm.data.verification_number
+              || dialogVm.data.nid || dialogVm.data.brn_id);
+            if (fcIdsMatch(tok.id, fid)) {
+              tok.dialogKey = String(dialogVm.halnagadDialogAnimKey || '') + '|' + String(fid || '');
+              tok.dialogAt = Date.now();
+            }
+          }
+          const nowHalnagad = isHalnagadUpdatePath() || !!halnagadVmNow();
+          if (nowHalnagad) {
+            // Already halnagad: dispatch sequence directly via ask,
+            // do not tell user to press Verify.
+            tok.dialogKey = tok.dialogKey || ('arm-only|' + tok.id);
+            tok.dialogAt = tok.dialogAt || Date.now();
+            tok.leaveRouteAt = Date.now();
+            tok.seenHalnagad = true;
+          }
+          try { window.__FC_HALNAGAD_AUTOSTART__ = tok; } catch (_) {}
+          let message;
+          let success = true;
+          if (nowHalnagad) {
+            message = 'Benefit known — halnagad already open; auto-starting fill.';
+          } else if (dialogOpenMatch || (fill && fill.alreadyVerified)) {
+            message = 'Benefit known — verification already done; halnagad will auto-start.';
+          } else if (!fill || !fill.formFound) {
+            success = false;
+            message = 'Benefit known and halnagad is armed, but the verification form was not found — open it and press Auto-Fill again.';
+          } else if (!fill.ok) {
+            success = false;
+            message = 'Benefit known — verification partly filled; missing '
+              + fill.missing.join(', ')
+              + '. Fill it manually, then press Verify. Halnagad is armed.';
+          } else if (fill.captchaNeeded) {
+            message = 'Benefit known — verification filled; enter captcha, then press Verify. Halnagad will auto-start.';
+          } else {
+            message = 'Benefit known — verification filled; press Verify, halnagad will auto-start.';
+          }
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+            detail: { version: FC_INJECT_VERSION, success,
+              verificationOnly: true, armOnly: true,
+              verificationChanged: fill ? fill.changed : [],
+              verificationMissing: fill ? fill.missing : [],
+              captchaNeeded: !!(fill && fill.captchaNeeded), message }
+          }));
+        } catch (err) {
+          if (generation === fcArmOnlyGeneration) {
+            window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+              detail: { version: FC_INJECT_VERSION, success: false,
+                verificationOnly: true,
+                message: 'Benefit known, but verification fill failed — press Auto-Fill again.' }
+            }));
+          }
+        } finally {
+          if (fcArmOnlyInFlightKey === armKey) fcArmOnlyInFlightKey = '';
+        }
+      })();
     }
   });
   function gateIdMatches(gateId, formId) {
@@ -10620,6 +11430,16 @@
                 t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
               } else if (t0) fcClearAutoStart();
             } catch (_) {}
+            try {
+              const cont = fcPreVerifyRecord();
+              const fidY = vmY.data && (vmY.data.verification_number || vmY.data.nid || vmY.data.brn_id);
+              if (cont && fcIdsMatch(cont.id, fidY)) {
+                cont.yesAt = Date.now();
+                cont.dialogSeenAt = cont.dialogSeenAt || Date.now();
+                cont.dialogKey = String(vmY.halnagadDialogAnimKey || '') + '|' + String(fidY || '');
+                fcSetPreVerifyRecord(cont);
+              }
+            } catch (_) {}
             fcWatcherEpoch++;
             clearActiveWatchTimers();
             try {
@@ -10633,11 +11453,21 @@
           return;
         }
         if (/^(না|no\b)/i.test(txt)) {
-          fcClearAutoStart(); // user No wins: no auto-start later
+          fcClearAutoStart(); // user No wins: no halnagad auto-start later
           const vm = halnagadDialogVm();
           if (vm && vm.halnagadDialog) {
             halnagadUserSaidNo = String(vm.halnagadDialogAnimKey || '')
               + '|' + String((vm.data && vm.data.verification_number) || '');
+            try {
+              const cont = fcPreVerifyRecord();
+              const fidN = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
+              if (cont && fcIdsMatch(cont.id, fidN)) {
+                cont.dialogSeenAt = cont.dialogSeenAt || Date.now();
+                cont.dialogKey = halnagadUserSaidNo;
+                cont.verifiedSince = 0;
+                fcSetPreVerifyRecord(cont);
+              }
+            } catch (_) {}
           }
         }
       };
@@ -10647,6 +11477,7 @@
     const tick = () => {
       try {
         if (!fcInjectorAlive() || halnagadSeqActive || autofillInFlight) return;
+        try { fcTickPreVerifyContinuation(); } catch (_) {}
         if (halnagadGate && fcGateExpired()) halnagadGate = null;
         const tokRoute = fcAutoStartToken();
         if (tokRoute && tokRoute.seenHalnagad && !isHalnagadUpdatePath()
@@ -10878,22 +11709,130 @@
         try { window.dispatchEvent(new CustomEvent(
           fcEvent('HALNAGAD_AUTO_START_ACCEPTED'), { detail: { ...acc } })); } catch (_) {}
       }
+      fcCancelPreVerify('halnagad Auto-Fill', { dispatch: false });
       fcClearAutoStart(); await runHalnagadSequential(payload);
     }
     else {
+      const fullNormal = async () => {
+        fcCancelPreVerify('full fill starting', { dispatch: false });
+        fcArmAutoStart(payload);
+        // (v132) Normal dispatch invalidates any halnagad carry:
+        // handed record, explicit arm, halnagad photo records and
+        // consent context from a previous form kind are dropped.
+        fcWatcherEpoch++;
+        fcClearHalnagadCarry();
+        try { consentContext = null; } catch (_) {}
+        try {
+          for (const [pk, rec] of [...photoWatchState.pending]) {
+            if (rec && !rec.normal) photoWatchState.pending.delete(pk);
+          }
+        } catch (_) {}
+        await runAutofill(payload);
+      };
+      const preMeta = payload._fcPreVerify;
+      const panelAutoFill = !!(preMeta || payload._fcHalnagadAutoStart);
+      if (!panelAutoFill) { await fullNormal(); return; }
+      // Unified pre-Verify partial (normal + checker-off + benefit
+      // none): unverified form gets ONLY verification identity;
+      // full payload stays identity-bound for continuation after
+      // Verify. Already verified / draft-edit form full-fills now.
+      const verification = fcVerificationFromPayload(payload);
+      const expectedId = fcPayloadHeadId(payload)
+        || String(verification.verification_number || '').replace(/\D+/g, '');
+      const fill = await fcFillVerificationOnly(verification, expectedId);
+      if (!fill.formFound) { await fullNormal(); return; }
+      if (fill.verifiedMismatch) {
+        fcCancelPreVerify('already verified for a different person',
+          { dispatch: false, clearAutoStart: true });
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+          detail: { version: FC_INJECT_VERSION, success: false,
+            verificationOnly: true, preVerify: true, armOnlyFailed: true,
+            message: 'Form is already verified for a different person — nothing was filled. Open a fresh form and press Auto-Fill.' }
+        }));
+        return;
+      }
+      const nodesNow = getVueNodes();
+      const draftContext = (nodesNow.allVms || []).some((v) => {
+        try {
+          return !!(v && (v.editingDraftId || v.draftApplicationId
+            || (typeof v.getActiveDraftId === 'function' && v.getActiveDraftId())));
+        } catch (_) { return false; }
+      }) || /[?&]draft_id=/.test(String((typeof location !== 'undefined'
+        && location && location.search) || ''));
+      const stNow = fcVerificationState(expectedId);
+      const unlocked = !!(stNow.vm && Number(stNow.vm.activeTab) > 0
+        && stNow.identityMatch);
+      if ((draftContext && fill.identityMismatch)
+          || (stNow.dialogOpen && stNow.dialogId
+            && !fcIdsMatch(expectedId, stNow.dialogId))) {
+        fcCancelPreVerify('form identity mismatch',
+          { dispatch: false, clearAutoStart: true });
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+          detail: { version: FC_INJECT_VERSION, success: false,
+            verificationOnly: true, preVerify: true, armOnlyFailed: true,
+            message: 'Form identity does not match the panel person — nothing else was filled. Open the correct form and press Auto-Fill.' }
+        }));
+        return;
+      }
+      if (fill.alreadyVerified || draftContext || unlocked) {
+        if (stNow.dialogOpen && stNow.dialogId
+            && fcIdsMatch(expectedId, stNow.dialogId)) {
+          // Migration offer already open: pause normal full fill;
+          // dialog decision (auto-Yes/No) drives continuation.
+          fcArmAutoStart(payload);
+          fcWatcherEpoch++; clearActiveWatchTimers();
+          try { consentContext = null; } catch (_) {}
+          try { fcClearPendingPhotosForFamily(); } catch (_) {}
+          const recD = fcArmPreVerifyContinuation(payload, fill);
+          recD.dialogSeenAt = Date.now();
+          recD.dialogKey = stNow.dialogKey;
+          fcSetPreVerifyRecord(recD);
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+            detail: { version: FC_INJECT_VERSION, success: true,
+              verificationOnly: true, preVerify: true,
+              message: 'Verification already done — halnagad offer is open; normal fill is paused.' }
+          }));
+          return;
+        }
+        await fullNormal();
+        return;
+      }
+      // Partial only: stop every background pusher from a prior
+      // fill, clear pending photos/consent, arm identity-bound
+      // continuation + halnagad token (checker-off dialog path).
       fcArmAutoStart(payload);
-      // (v132) Normal dispatch invalidates any halnagad carry:
-      // handed record, explicit arm, halnagad photo records and
-      // consent context from a previous form kind are dropped.
       fcWatcherEpoch++;
+      clearActiveWatchTimers();
       fcClearHalnagadCarry();
       try { consentContext = null; } catch (_) {}
+      try { fcClearPendingPhotosForFamily(); } catch (_) {}
       try {
         for (const [pk, rec] of [...photoWatchState.pending]) {
-          if (rec && !rec.normal) photoWatchState.pending.delete(pk);
+          if (rec && rec.normal) photoWatchState.pending.delete(pk);
         }
       } catch (_) {}
-      await runAutofill(payload);
+      fcArmPreVerifyContinuation(payload, fill);
+      let message;
+      let success = true;
+      if (fill.verifiedBlank) {
+        success = false;
+        message = 'Verification identity is still loading — full Auto-Fill will continue automatically when it appears.';
+      } else if (!fill.ok) {
+        success = false;
+        message = 'Verification partly filled; missing ' + fill.missing.join(', ')
+          + '. Fill it manually, then press Verify. Full Auto-Fill will continue automatically.';
+      } else if (fill.captchaNeeded) {
+        message = 'Verification filled — enter captcha, then press Verify. Full Auto-Fill will continue automatically.';
+      } else {
+        message = 'Verification filled — press Verify. Full Auto-Fill will continue automatically.';
+      }
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success,
+          verificationOnly: true, preVerify: true,
+          verificationChanged: fill.changed || [],
+          verificationMissing: fill.missing || [],
+          captchaNeeded: !!fill.captchaNeeded, message }
+      }));
     }
   });
 
@@ -11391,11 +12330,14 @@
   // already fitted, but pulled/imported applicant PNG/WebP or a
   // >200KB JPEG reached uploadMediaField unchanged and could be
   // rejected while signature/house landed.
-  async function normalizePhotoFile(blob, field) {
-    const limit = field === 'house_image' ? 524288 : 204800;
+  async function normalizePhotoFile(blob, field, opts) {
+    const limit = 204800; // halnagad image save: 200KB every slot
     const name = field + '.jpg';
     if (!blob || !blob.size) throw new Error('Empty photo');
-    if (blob.size <= limit && /^image\/(jpeg|jpg|png|webp)$/i.test(blob.type || '')) {
+    const forceJpeg = !!(opts && opts.forceJpeg);
+    if (blob.size <= limit && (forceJpeg
+      ? /^image\/(jpeg|jpg)$/i.test(blob.type || '')
+      : /^image\/(jpeg|jpg|png|webp)$/i.test(blob.type || ''))) {
       return new File([blob], name, { type: blob.type });
     }
     let bitmap = null;
@@ -11435,13 +12377,29 @@
     }
   }
 
-  async function pulledPhotoToFile(mediaVm, dataUrl, field) {
+  async function photoFileToDataUrl(file) {
+    if (file && typeof file.arrayBuffer === 'function') {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 32768) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      }
+      return 'data:' + (file.type || 'image/jpeg') + ';base64,' + btoa(bin);
+    }
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+  async function pulledPhotoToFile(mediaVm, dataUrl, field, opts) {
     const name = field + '.jpg';
     if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
       const res = await fetch(dataUrl);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const blob = await res.blob();
-      return normalizePhotoFile(blob, field);
+      return normalizePhotoFile(blob, field, opts);
     }
     // An https preview URL (a pulled photo whose bytes the pull could
     // not fetch): the bytes must come from the page, and there are
@@ -11487,7 +12445,7 @@
     if (trustedPhoto && mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
       try {
         const f = await withTimeout(() => mediaVm.fetchStorageFile(dataUrl, name));
-        if (f) return normalizePhotoFile(f, field);
+        if (f) return normalizePhotoFile(f, field, opts);
       } catch (_) {}
     }
     if (trustedPhoto && mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
@@ -11496,7 +12454,7 @@
           responseType: 'blob', ...(signal ? { signal } : {})
         }));
         const f = toFile(r && r.data);
-        if (f) return normalizePhotoFile(f, field);
+        if (f) return normalizePhotoFile(f, field, opts);
       } catch (_) {}
     }
     try {
@@ -11507,7 +12465,7 @@
         });
         return res.ok ? toFile(await res.blob()) : null;
       });
-      if (f) return normalizePhotoFile(f, field);
+      if (f) return normalizePhotoFile(f, field, opts);
     } catch (_) {}
     throw new Error('Could not fetch photo bytes');
   }
@@ -11963,6 +12921,20 @@
           } else { st.pending.delete(rec.pendingKey); continue; }
           if (thirdPhoto) { st.pending.delete(rec.pendingKey); continue; }
           if (!reverted) continue;
+          if (!rec.normal && typeof halnagadTabInfo === 'function'
+              && halnagadTabInfo(vm).key !== 'image') {
+            // Halnagad preview staging only on image tab; elsewhere
+            // it would wipe on save+/show. Honest status, no refill.
+            st.pending.delete(rec.pendingKey);
+            try {
+              window.dispatchEvent(new CustomEvent(fcEvent('PHOTO_STOPPED'), {
+                detail: { version: FC_INJECT_VERSION, stopped: [{ slot: rec.field,
+                  reason: rec.field + ' photo preview was wiped outside the image tab'
+                    + ' — not re-staged; open the image tab and press Auto-Fill/save there' }] }
+              }));
+            } catch (_) {}
+            continue;
+          }
           if (rec.reuploads >= 2) { st.pending.delete(rec.pendingKey); continue; }
           if (typeof siteSavingGate === 'function' && siteSavingGate([vm, cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers], Date.now())) continue;
           if (typeof tryWatcherHeavy === 'function' && !tryWatcherHeavy('photo')) continue;
@@ -12026,8 +12998,8 @@
               rec.reuploads = Math.max(0, rec.reuploads - 1);
             }
             if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
-            if (r && r.status === 'uploaded') {
-              if (rec.normal) {
+            if (r && (r.status === 'uploaded' || r.status === 'staged')) {
+              if (rec.normal && r.status === 'uploaded') {
                 try { fcConsentReevaluateAfterHeal('photo-watcher',
                   { uploaded: 1, failed: [], slots: [{ slot: rec.field, status: 'uploaded' }] }); } catch (_) {}
               }
@@ -12240,7 +13212,7 @@
     return r&&r.id?{mediaVm,error:''}:{mediaVm,error:(r&&r.error)||'Draft could not be created for photo upload'};
   }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms) {
-    const summary = { attempted: 0, uploaded: 0, linked: 0, skipped: 0, replaced: 0, failed: [], slots: [] };
+    const summary = { attempted: 0, uploaded: 0, staged: 0, linked: 0, skipped: 0, replaced: 0, failed: [], slots: [], expected: {} };
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
     if (!images.length) return summary;
     let mediaVm = findUploadMediaVm(vmHead, allVms);
@@ -12502,27 +13474,24 @@
           } catch (_) {}
         }
         try {
-          const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field);
+          const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
+            { forceJpeg: isHalnagadMediaVm(mediaVm) });
           // (v64) Halnagad update: set file + dataUrl + preview
           // directly — ensureMediaReadyForSave/resolveImagePayloadValue
           // read exactly these keys on save.
           if (isHalnagadMediaVm(mediaVm)) {
             const hk = HALNAGAD_PHOTO_KEYS[field];
             if (!hk) throw new Error('Photo slot not available on this form');
-            const dataUrl = String(im.dataUrl).startsWith('data:') ? im.dataUrl
-              : await new Promise((resolve, reject) => {
-                  const r = new FileReader();
-                  r.onload = () => resolve(r.result);
-                  r.onerror = reject;
-                  r.readAsDataURL(file);
-                });
+            // Normalized JPEG from the file (<=200KB), never the
+            // original panel dataURL (house could be 512KB/PNG).
+            const dataUrl = await photoFileToDataUrl(file);
             mediaSetKey(mediaVm, hk.file, file);
             mediaSetKey(mediaVm, hk.dataUrl, dataUrl);
             mediaSetKey(mediaVm, hk.preview, dataUrl);
             const specH = MEDIA_SLOT_KEYS[field];
             if (specH && specH.missing && specH.missing in mediaVm) mediaSetKey(mediaVm, specH.missing, false);
             if (mediaVm[hk.dataUrl] !== dataUrl && mediaVm[hk.preview] !== dataUrl) throw new Error('Upload did not land on the form');
-            return { status: 'uploaded', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || oldPreview0) : oldPreview0 };
+            return { status: 'staged', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || oldPreview0) : oldPreview0 };
           }
           // (v98) A hung site upload must not block the serialized
           // photo queue forever.
@@ -12706,7 +13675,17 @@
         continue;
       }
       summary.attempted++;
-      if (r.status === 'uploaded') {
+      if (r.status === 'staged') {
+        // Halnagad preview staging only: NOT uploaded/saved until
+        // image-tab save + /show read-back proof in the sequence.
+        summary.staged++;
+        if (r.replaced) summary.replaced++;
+        summary.slots.push({ slot: field, status: 'staged', replaced: !!r.replaced });
+        summary.expected[field] = r.newPreview || null;
+        uploadedSlots.push({ im, field, key: photoKeyOf(im, field), newPath: null,
+          oldPath: r.oldPath, newPreview: r.newPreview, oldPreview: r.oldPreview,
+          replaced: r.replaced, counted: true, staged: true });
+      } else if (r.status === 'uploaded') {
         summary.uploaded++;
         if (r.replaced) summary.replaced++;
         summary.slots.push({ slot: field, status: 'uploaded', replaced: !!r.replaced });
@@ -12745,6 +13724,9 @@
     const recheck = uploadedSlots.filter((rec) => rec.failedReplace
       || rec.newPath || rec.newPreview);
     const doPhotoRecheck = async (recheckPass) => {
+      if ((isHalnagadMediaVm(mediaVm) || isHalnagadUpdatePath())
+          && typeof halnagadTabInfo === 'function'
+          && halnagadTabInfo(mediaVm).key !== 'image') return;
       // Fresh media VM: the component may have remounted during fill.
       try {
         if (typeof getVueNodes === 'function') {
@@ -12793,20 +13775,22 @@
         const r2 = await uploadOne(rec.im, rec.field, mediaVm, false,
           { maxAttempts: rec.counted ? 2 : 1 });
         const wasCounted = !!rec.counted;
-        if (!rec.counted && (r2.status === 'uploaded' || r2.status === 'linked')) {
+        if (!rec.counted && (r2.status === 'uploaded' || r2.status === 'staged' || r2.status === 'linked')) {
           const fi = summary.failed.findIndex((x) => x.slot === rec.field);
           if (fi >= 0) summary.failed.splice(fi, 1);
           const sl0 = summary.slots.find((x) => x.slot === rec.field && (x.status === 'failed' || x.status === 'skipped'));
           if (sl0) { sl0.status = r2.status; delete sl0.message; }
           if (r2.status === 'uploaded') summary.uploaded++;
+          if (r2.status === 'staged') summary.staged++;
           if (r2.status === 'linked') summary.linked++;
           if (rec.skippedReplace && summary.skipped > 0) summary.skipped--;
           rec.failedReplace = false;
           rec.counted = true;
         }
-        if (r2.status === 'uploaded') {
+        if (r2.status === 'uploaded' || r2.status === 'staged') {
           if (r2.newPath) rec.newPath = r2.newPath;
           if (r2.newPreview) rec.newPreview = r2.newPreview;
+          if (r2.status === 'staged') summary.expected[rec.field] = r2.newPreview || null;
           rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
         } else if (r2.status === 'linked') {
           rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
@@ -12817,7 +13801,7 @@
           const sl = summary.slots.find((x) => x.slot === rec.field);
           if (sl) sl.status = 'linked';
         } else if (wasCounted) {
-          summary.uploaded--;
+          if (rec.staged) summary.staged--; else summary.uploaded--;
           if (rec.replaced) summary.replaced--;
           rec.counted = false;
           rec.failedReplace = true;
@@ -12934,6 +13918,7 @@
       : '';
     if (photos.pendingVerification) return ' Photos: pending NID verification — will upload automatically after verification.';
     if (photos.deferred) return ' Photos: deferred — not uploaded yet.';
+    if (photos.staged > 0 && !photos.uploaded && linked === 0 && !failed.length) return ` Photos: ${photos.staged} staged for image-tab save${slotDetail}.`;
     if (photos.uploaded > 0 && linked === 0 && !failed.length) return ` Photos: ${photos.uploaded} uploaded${replaced ? ` (${replaced} replaced)` : ''}${slotDetail}.`;
     if (linked > 0 && photos.uploaded === 0 && !failed.length) return ` Photos: ${linked} linked${slotDetail}.`;
     if (photos.uploaded > 0 || linked > 0 || failed.length) {
