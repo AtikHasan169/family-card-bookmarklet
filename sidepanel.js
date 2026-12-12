@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.246-live';
+const CURRENT_VERSION_TAG = 'v4.9.247-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.242) The panel requires injector v118 (one-click in-click
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.246-live';
 // cannot replace its closures) shows a persistent banner and
 // Auto-Fill/Pull stay blocked until the page is reloaded — the
 // old injector's wholesale card fill must never run again.
-const EXPECTED_INJECTOR_VERSION = 'v121';
+const EXPECTED_INJECTOR_VERSION = 'v122';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {

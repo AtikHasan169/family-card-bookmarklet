@@ -76,6 +76,7 @@
   // until programme/PMT/options verify; photo upload retries failed
   // slots in-click with fresh VM/token/draft-id rescan + landing
   // poll, both-marker media VM no longer misread as draft.
+  // v122: fix row-is-not-defined in benefitDiffers DSS-details check (r, not row).
   // v121: user asked to keep watchers for photo, bank and Programme
   // info in the normal form. Bounded scoped watchers ONLY those
   // three (photo guard re-armed with saving/heavy gates; one
@@ -84,7 +85,7 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
-  const FC_INJECT_VERSION = 'v121';
+  const FC_INJECT_VERSION = 'v122';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -8103,7 +8104,7 @@
           if (!r) return;
           const cur = (k) => { const x = Number(r[k]); return Number.isNaN(x) ? null : x; };
           if (ben.ssnpProvided && cur('is_ssnp_covered') !== ben.ssnp) benefitDiffers = true;
-          if (ben.dssProvided && cur('is_dss_training_or_financial_benefit') !== ben.dss) benefitDiffers = true; if(ben.dssDetailsProvided&&String(row.dss_benefit_details||'').trim()!==String(ben.dssDetails||'').trim())benefitDiffers=true;
+          if (ben.dssProvided && cur('is_dss_training_or_financial_benefit') !== ben.dss) benefitDiffers = true; if(ben.dssDetailsProvided&&String(r.dss_benefit_details||'').trim()!==String(ben.dssDetails||'').trim())benefitDiffers=true;
           if (ben.facilitiesProvided && JSON.stringify(normalizeFacilityIds(r.facilities_ids !== undefined ? r.facilities_ids : r.facilities)) !== JSON.stringify(ben.facilities.map(Number))) benefitDiffers = true;
         });
 
