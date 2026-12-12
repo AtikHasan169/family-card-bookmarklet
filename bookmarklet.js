@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.244';
+  const FC_PANEL_VERSION = '4.9.246';
   const FC_HELPER_VERSION = 'helper-v38';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -120,7 +120,7 @@
   // injector closures; rerunning the bookmarklet cannot replace
   // them safely (double listeners), so name the required reload
   // instead of silently running new panel + old photo code.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v119';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v121';
   if (window.__FC_INJECTOR_LOADED__ && window.FC_INJECT_VERSION !== FC_EXPECTED_INJECTOR_VERSION) {
     try { alert('Family Card Pro updated. Please reload this page, then tap the bookmarklet again.'); } catch (e) {}
   }

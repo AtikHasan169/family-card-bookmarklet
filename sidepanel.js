@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.244-live';
+const CURRENT_VERSION_TAG = 'v4.9.246-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.242) The panel requires injector v118 (one-click in-click
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.244-live';
 // cannot replace its closures) shows a persistent banner and
 // Auto-Fill/Pull stay blocked until the page is reloaded — the
 // old injector's wholesale card fill must never run again.
-const EXPECTED_INJECTOR_VERSION = 'v119';
+const EXPECTED_INJECTOR_VERSION = 'v121';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -1322,15 +1322,15 @@ function homeComboWarningText(head) {
 // string; Other counts as hijra. A member with no known gender still
 // makes Q29 Yes but lands in no bucket.
 function abroadCountsFromMembers(members) {
-  const counts = { male: 0, female: 0, hijra: 0, any: false, total: 0 };
+  const counts = { male: 0, female: 0, hijra: 0, any: false, total: 0, unknown: 0 };
   (Array.isArray(members) ? members : []).forEach((m) => {
     if (!m || Number(m.is_abroad) !== 1) return;
     counts.any = true;
     counts.total += 1;
-    const g = (typeof RELATION_GENDER_MAP !== 'undefined' && RELATION_GENDER_MAP[typeof canonicalRelationName !== 'undefined' ? canonicalRelationName(m.relation) : m.relation]) || m.gender || '';
+    const gid = Number(m.gender_id ?? m.genderId ?? 0); const g = m.gender || (gid===23?'Male':gid===24?'Female':gid===95?'Other':'') || (typeof RELATION_GENDER_MAP !== 'undefined' && RELATION_GENDER_MAP[typeof canonicalRelationName !== 'undefined' ? canonicalRelationName(m.relation) : m.relation]) || '';
     if (g === 'Male') counts.male += 1;
     else if (g === 'Female') counts.female += 1;
-    else if (g === 'Other') counts.hijra += 1;
+    else if (g === 'Other') counts.hijra += 1; else counts.unknown += 1;
   });
   return counts;
 }
@@ -1353,7 +1353,7 @@ function applyAbroadDerivation(data) {
   head.program_abroad_male = Math.min(6, counts.male);
   head.program_abroad_female = Math.min(6, counts.female);
   head.program_abroad_hijra = Math.min(6, counts.hijra);
-  return { active: true, total: counts.total };
+  head.abroad_count_overflow = Math.max(0,counts.male-6)+Math.max(0,counts.female-6)+Math.max(0,counts.hijra-6); head.abroad_unknown_gender = counts.unknown; return { active: true, total: counts.total, unknown: counts.unknown, overflow: head.abroad_count_overflow };
 }
 // Q22 occupation (v4.9.172 agriculture, v4.9.218 no-labour default):
 // any member কৃষিকাজ (livelihood 210) or head Farmer (profession
@@ -1611,6 +1611,7 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
+  { key: 'dss_benefit_details', label: 'DSS benefit details (বিবরণ)' },
 ];
 
 // Household / other info (v4.9.78): everything that is NOT one person's
@@ -1777,7 +1778,8 @@ const MEMBER_FIELDS = [
   // detection fills them in automatically for the head.
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
-  { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' }
+  { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
+  { key: 'dss_benefit_details', label: 'DSS benefit details (বিবরণ)' }
 ];
 // Government Card types (lookup type 42). 185 (NO Card) is not offered
 // — it means "no card", which is SSNP No.
@@ -5637,6 +5639,7 @@ function syncBenefitCardDom(cardEl, rec) {
   }
 }
 function paintBenefitNote(cardEl, rec, result, opts) {
+  if (rec && Number(rec.is_dss_training_or_financial_benefit)===1 && !String(rec.dss_benefit_details||'').trim()) { const w=cardEl&&cardEl.querySelector('[data-field="dss_benefit_details"]'); if(w){w.classList.add('field-warning'); w.title='DSS Yes হলে বিবরণ লিখুন';} }
   if (!cardEl || typeof document === 'undefined' || !document.createElement) return;
   // (v4.9.239) Sanitize + DOM sync on EVERY paint path, before any
   // return: a restored/open card can never show a grown list, and
@@ -8213,7 +8216,7 @@ function recalculateHouseholdSummary(data) {
     total_members: effTotal,
     male_count: effMale,
     female_count: effFemale,
-    other_gender_count: 0,
+    other_gender_count: otherGenderCount,
     bidesh_count: abroad.total,
     children_under_18: effChildren,
     religion: finalReligion,
@@ -13498,6 +13501,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   } else {
     head.is_dss_training_or_financial_benefit = 0;
   }
+  head.dss_benefit_details = String((preserveOrder && h && 'dss_benefit_details' in h) ? (h.dss_benefit_details ?? '') : ((headPrev && headPrev.dss_benefit_details) ?? '')).slice(0,255);
   normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev, headCardOrigin, {
     source: (normOpts && normOpts.source) || (preserveOrder ? 'pull' : ''),
     halnagadBeneficiary: !!(normOpts && normOpts.halnagadBeneficiary),
@@ -13951,6 +13955,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     } else {
       entry.is_dss_training_or_financial_benefit = 0;
     }
+    entry.dss_benefit_details = String((preserveOrder && m && 'dss_benefit_details' in m) ? (m.dss_benefit_details ?? '') : ((prevM && prevM.dss_benefit_details) ?? '')).slice(0,255);
     normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM, memberCardOrigin, {
       source: (normOpts && normOpts.source) || (preserveOrder ? 'pull' : ''),
     });
@@ -14036,7 +14041,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null }))
       .filter((u) => u.lookup_id > 0 && u.amount > 0);
   } else if (prev && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
-    result.cash_usages = prev.cash_usages;
+    result.cash_usages = canonicalCashUsages(prev.cash_usages);
   }
   if (raw && Number(raw.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(raw.cash_usage_cap);
   else if (prev && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
@@ -14840,6 +14845,7 @@ function blankFormData() {
       is_currently_student: 0,
       is_ssnp_covered: 0, ssnp_explicit: false, facilities_ids: [],
       is_dss_training_or_financial_benefit: 0, dss_explicit: false,
+      dss_benefit_details: '',
       pmt_kitchen: 297, pmt_dining: 292, pmt_land: 405, pmt_diesel: 596, pmt_lpg: 590, pmt_ownership: 572, pmt_remittance: 276, pmt_water: 399, pmt_latrine: 386, pmt_electricity: 568, pmt_fuel: 550,
       // Q22 no-labour default (v4.9.218): a blank form's Housewife
       // head + no members has no labour-like profession.
@@ -14903,6 +14909,7 @@ function addManualMember() {
     // Benefit defaults are No (0) — the user asked for No as the default.
     is_ssnp_covered: 0, ssnp_explicit: false, facilities_ids: [],
     is_dss_training_or_financial_benefit: 0, dss_explicit: false,
+      dss_benefit_details: '',
     is_abroad: 0,
     source_images: []
   });
@@ -14956,6 +14963,8 @@ function cashUsageTotal(data) {
   const usages = data && Array.isArray(data.cash_usages) ? data.cash_usages : [];
   return usages.reduce((s, u) => s + (Number(u && u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
 }
+function cashCapOf(data){ const c=Number(data&&data.cash_usage_cap||0); return c>0?c:2500; }
+function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?list:[]).forEach(u=>{ if(!u)return; const id=Number(u.lookup_id??u.id); if(!(id>=266&&id<=274))return; const amt=Math.max(0,Math.round(Number(u.amount||0)||0)); const prev=by.get(id); by.set(id,{lookup_id:id,amount:prev?Math.max(prev.amount,amt):amt,other_detail:String(u.other_detail||(prev&&prev.other_detail)||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0}); }); return [...by.values()].filter(u=>u.amount>0||u.other_detail||u.explicit_zero); }
 function cashAutofillWarning(cashInfo, data) {
   if (!cashInfo) return '';
   if (cashInfo.cashVerified && Number(cashInfo.effectiveTotal) !== CASH_USAGE_CAP) {
