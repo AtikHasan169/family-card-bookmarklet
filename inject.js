@@ -110,6 +110,11 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v133: audit blockers — sequential resume/Stop/settle/validate,
+  // route-fill abort, ACK nonce/claim, fingerprint photos, token
+  // expiry, watcher/photo identity, address both-fill/tick heal.
+  // Halnagad consent is manual only: never auto-tick/untick/evaluate.
+  // Normal consent remains, incl. pending-photo boolean blocking.
   // v132: route/form-kind watcher gate — normal-form watchers,
   // pending photos and consent context self-disarm on SPA
   // navigation to halnagad; halnagad watcher arms only after an
@@ -125,7 +130,7 @@
   // unverifiable overridden with announcement; ID mismatch blocks.
   // v128: halnagad popup Yes auto-click (guarded, once) +
   // sequential halnagad tab machine fill->Next/save->wait
-  // save+show->verify->next; consent only on final tab;
+  // save+show->verify->next; consent manual only on halnagad;
   // never auto-submit. Normal form unchanged otherwise.
   // v125: benefit status differentiation — only Active beneficiary
   // counts; Inactive/Waiting/Deleted/application clear auto SSNP/DSS.
@@ -133,7 +138,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v132';
+  const FC_INJECT_ACTUAL_VERSION = 'v133';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -152,7 +157,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 256 && expected >= 115 && expected < 131) {
+        if (panelN >= 240 && panelN < 258 && expected >= 115 && expected < 133) {
           return 'v' + expected;
         }
       }
@@ -1647,6 +1652,8 @@
     } = counts;
 
     const d = getHeadTargetObj(vmHead);
+    const fcHalPersonalMobileOnly = (typeof isHalnagadUpdatePath==='function'&&isHalnagadUpdatePath())
+      || (typeof isHalnagadUpdateVm==='function'&&isHalnagadUpdateVm(vmHead));
     const rowsMatchHouse = Number(targetLength) > 0
       && !!(vmMembers && Array.isArray(vmMembers.familyMembers))
       && vmMembers.familyMembers.length === Number(targetLength);
@@ -1673,8 +1680,10 @@
         applyHouseSizeScalar(vmHead, [vmHead, vmMembers], d, totalMembers);
       }
       setReactive(vmHead, d, 'children_count', Number(childrenUnder18));
-      setReactive(vmHead, d, 'religion', normalizeReligionId(religionId));
-      setReactive(vmHead, d, 'religion_id', normalizeReligionId(religionId));
+      if(!fcHalPersonalMobileOnly){
+        setReactive(vmHead, d, 'religion', normalizeReligionId(religionId));
+        setReactive(vmHead, d, 'religion_id', normalizeReligionId(religionId));
+      }
       setReactive(vmHead, d, 'other_gender_count', Number(otherGenderCount));
       setReactive(vmHead, d, 'bidesh_count', Number(bideshCount));
 
@@ -1749,11 +1758,11 @@
       // addressForm (address/post_code/ward_id_*), not the head
       // model — empty-only so a pulled address is never clobbered.
       try {
-        // Permanent-first order (real site copy direction):
-        // panel same -> fill permanent side only, tick copies to
-        // collection. Different -> both sides, no tick.
+        // Both-fill even checkbox absent: fill both address
+        // sides first in every path; syncSameAsPermanent clicks
+        // the tick afterwards only when panel says same.
         halnagadApplyAddress(vmHead, getVueNodes().allVms, null,
-          { village: villageVal, ward_no: wardVal, post_code: postVal }, fcPanelAddressSame);
+          { village: villageVal, ward_no: wardVal, post_code: postVal }, false);
       } catch (_) {}
       if (wardVal) {
         setReactive(vmHead, d, 'ward_no', wardVal);
@@ -1826,7 +1835,7 @@
       };
 
       // A. Religion (ধর্ম *)
-      if (/ধর্ম|religion/i.test(labelTxt)) {
+      if (/ধর্ম|religion/i.test(labelTxt) && !fcHalPersonalMobileOnly) {
         const religionChanged = selectVuetifyItem(vInst, it => {
           if (typeof it === 'object' && it !== null) {
             return Number(it.id ?? it.value) === Number(religionId) || religionPattern.test(itemToStr(it));
@@ -2244,6 +2253,10 @@
   let sameAsPermanentClickedThisRun = false;
   let sameClickedForAf = null;
   let fcPanelAddressSame = false;
+  let fcAddressManualUntickAf = null;
+  let fcAddressManualUntickAt = 0;
+  let fcAddressManualUntickKey = '';
+  let fcAddressOwnClickUntil = 0;
   // The site's addressSidesMatch() pairs, in its order.
   const ADDRESS_SIDE_PAIRS = [
     ['permanent_division_id', 'division_id'],
@@ -2334,90 +2347,328 @@
     // is validation only). No address evidence = no tick.
     return present || permanent || defEvidence;
   }
+  function panelAddressExplicitSameFlag(payload) {
+    const h = (payload && payload.head) || {};
+    const defs = (payload && payload.form_defaults) || {};
+    const raw = h.same_as_permanent ?? h.sameAsPermanent ?? h.is_same_address
+      ?? h.address_same ?? defs.same_as_permanent ?? defs.sameAsPermanent;
+    const flag = (typeof raw === 'string') ? raw.trim().toLowerCase() : raw;
+    if (flag === false || flag === 0 || flag === '0' || flag === 'false' || flag === 'no') return false;
+    if (flag === true || flag === 1 || flag === '1' || flag === 'true' || flag === 'yes') return true;
+    return null;
+  }
+  function fcFillBothAddressSides(owner, af, allowCross) {
+    if (allowCross === false) return false; // differing/explicit0: no cross-fill
+    let healed = false;
+    for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
+      if (isEmptyModelVal(af[coll]) && !isEmptyModelVal(af[perm])) {
+        setReactive(owner, af, coll, af[perm]); healed = true;
+      }
+      if (isEmptyModelVal(af[perm]) && !isEmptyModelVal(af[coll])) {
+        setReactive(owner, af, perm, af[coll]); healed = true;
+      }
+    }
+    return healed;
+  }
+  function fcAddressLiveOwner(allVms, boxWrap) {
+    const cands = (allVms || []).filter((v) => v && v.addressForm
+      && (!v.$el || v.$el.isConnected !== false));
+    if (!cands.length) return null;
+    if (boxWrap) {
+      // Checkbox owner same live form: when containment is
+      // provable, only the owner containing this checkbox counts.
+      const containing = cands.filter((v) => v.$el
+        && typeof v.$el.contains === 'function' && v.$el.contains(boxWrap));
+      if (containing.length) {
+        return containing.find((v) => 'sameAsPermanent' in v) || containing[0];
+      }
+      const provable = cands.some((v) => v.$el
+        && typeof v.$el.contains === 'function');
+      if (provable && boxWrap.isConnected !== false) return null;
+    }
+    return cands.find((v) => 'sameAsPermanent' in v) || cands[0] || null;
+  }
+  function fcAddressTickChecked(owner, boxWrap) {
+    // No stale OR: the real input is authoritative when present;
+    // a stale VM/owner true cannot mask an unchecked input.
+    const truthy = (v) => v === true || v === 1 || v === '1';
+    if (!boxWrap) return !!(owner && truthy(owner.sameAsPermanent));
+    const inp = boxWrap.querySelector
+      ? boxWrap.querySelector('input[type="checkbox"]') : null;
+    if (inp) return inp.checked === true;
+    const vInst = getActiveVm(boxWrap);
+    if (vInst && vInst.internalValue !== undefined) return truthy(vInst.internalValue);
+    if (vInst && vInst.lazyValue !== undefined) return truthy(vInst.lazyValue);
+    return !!(owner && truthy(owner.sameAsPermanent));
+  }
+  function fcAddressManualUntickActive(payload, af) {
+    if (Date.now() - fcAddressManualUntickAt >= 1800000) return false;
+    if (fcAddressManualUntickAf && af && fcAddressManualUntickAf === af) return true;
+    const id = payload ? fcPayloadHeadId(payload) : '';
+    const key = id ? (id + '|' + (isHalnagadUpdatePath() ? 'halnagad' : 'normal')) : '';
+    return !!(key && fcAddressManualUntickKey && key === fcAddressManualUntickKey);
+  }
+  function fcApplyPanelAddressBothSides(owner, af, payload) {
+    // Panel-same authoritative stale side (explicit fill only):
+    // panel values overwrite a stale differing live side on BOTH.
+    const h = (payload && payload.head) || {};
+    const defs = (payload && payload.form_defaults) || {};
+    const map = [
+      ['division_id', h.address_division_id ?? h.permanent_address_division_id],
+      ['district_id', h.address_district_id ?? h.permanent_address_district_id],
+      ['thana_id', h.address_thana_id ?? h.permanent_address_thana_id],
+      ['union_id', h.address_union_id ?? h.permanent_address_union_id],
+      ['pouro_id', h.address_pouro_id ?? h.permanent_address_pouro_id],
+      ['city_id', h.address_city_id ?? h.permanent_address_city_id],
+      ['city_thana_id', h.address_city_thana_id ?? h.permanent_address_city_thana_id],
+      ['district_pouro_id', h.address_district_pouro_id ?? h.permanent_address_district_pouro_id],
+      ['location_type', h.address_location_type_id ?? h.permanent_address_location_type_id],
+      ['sub_location_type', h.address_sub_location_type_id ?? h.permanent_address_sub_location_type_id],
+      ['post_code', h.address_post_code ?? h.permanent_address_post_code ?? defs.post_code],
+      ['address', h.address_text ?? h.permanent_address_text ?? defs.village],
+      ['mobile', h.mobile_number ?? h.mobile],
+    ];
+    const wardKey = h.address_ward_key || h.permanent_address_ward_key || '';
+    const wardId = h.address_ward_id ?? h.permanent_address_ward_id;
+    if (wardKey && wardId !== undefined && wardId !== null && wardId !== '') {
+      map.push([String(wardKey).replace(/^permanent_/, ''), wardId]);
+    }
+    let changed = false;
+    for (const [k, v] of map) {
+      if (v === undefined || v === null || String(v).trim() === '') continue;
+      for (const key of [k, 'permanent_' + k]) {
+        if (key in af && String(af[key] ?? '') !== String(v)) {
+          setReactive(owner, af, key, v); changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+  function fcFindSameAddressBox() {
+    let boxWrap = null;
+    try {
+      document.querySelectorAll('.v-input').forEach(wrap => {
+        if (boxWrap || (wrap.closest && wrap.closest('#fc-floating-root'))) return;
+        if (wrap.isConnected === false) return;
+        if (/তথ্য সংগ্রহের ঠিকানা একই|information collection address is the same/i.test(wrap.textContent || '')) boxWrap = wrap;
+      });
+    } catch (_) {}
+    return boxWrap;
+  }
+  async function fcWaitAddressCascadeSettle(allVms, payload) {
+    // post-click cascade settle verify: website copy/cascade
+    // reloads are async; sequential save must wait until the
+    // address model + tick are stable and both sides match.
+    const panelSame = payload ? panelAddressSame(payload) : fcPanelAddressSame;
+    if (!panelSame) return true;
+    let lastSig = '', stable = 0, seenOwner = false;
+    for (let i = 0; i < 24; i++) {
+      if (!fcInjectorAlive()) return false;
+      let vms = allVms;
+      try {
+        const fresh = getVueNodes();
+        if (fresh.allVms && fresh.allVms.length) vms = fresh.allVms;
+      } catch (_) {}
+      const owner = fcAddressLiveOwner(vms, null);
+      if (!owner) return !seenOwner; // no address form mounted: nothing to verify
+      seenOwner = true;
+      const af = owner.addressForm;
+      const busy = !!(owner.saving || owner.loading || owner.isSaving
+        || owner.isLoading || owner.addressLoading || owner.locationLoading
+        || owner.contactLocationLoading || owner.permanentLocationLoading);
+      if (!busy) {
+        fcFillBothAddressSides(owner, af, true);
+        const boxPre = fcFindSameAddressBox();
+        if (!fcAddressManualUntickActive(payload, af)
+            && (owner.sameAsPermanent !== true
+              || (boxPre && !fcAddressTickChecked(owner, boxPre)))) {
+          // Reverify/re-click tick after /show incomplete
+          // hydration unchecks it (stale owner flag is not proof).
+          try { syncSameAsPermanent(vms, payload); } catch (_) {}
+        }
+      }
+      const sig = ADDRESS_SIDE_PAIRS.map(([a, b]) =>
+        String(af[a] ?? '') + '=' + String(af[b] ?? '')).join('|')
+        + '|' + (owner.sameAsPermanent === true ? '1' : '0')
+        + '|' + (busy ? 'busy' : 'quiet');
+      const boxNow = fcFindSameAddressBox();
+      const tickOk = !boxNow
+        || (owner.sameAsPermanent === true && fcAddressTickChecked(owner, boxNow));
+      if (!busy && tickOk && addressSidesMatch(af) && sig === lastSig) {
+        stable++;
+        if (stable >= 2) return true;
+      } else stable = 0;
+      lastSig = sig;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  }
   function syncSameAsPermanent(allVms, payload, syncOpts) {
     const explicit = !!(syncOpts && syncOpts.explicit);
-    const liveOwner = (vms) => {
-      const cands = (vms || []).filter((v) => v && v.addressForm);
-      const connected = cands.filter((v) => !v.$el || v.$el.isConnected !== false);
-      const pool = connected.length ? connected : [];
-      return pool.find((v) => 'sameAsPermanent' in v) || pool[0] || null;
+    const panelSame = payload ? panelAddressSame(payload) : fcPanelAddressSame;
+    const explicitFlag = payload ? panelAddressExplicitSameFlag(payload) : null;
+    if (explicit) {
+      sameAsPermanentClickedThisRun = false;
+      sameClickedForAf = null;
+      fcAddressManualUntickAf = null;
+      fcAddressManualUntickAt = 0;
+      fcAddressManualUntickKey = '';
+    }
+    syncSameAsPermanent.needsRetry = false;
+    syncSameAsPermanent.checkedVerified = false;
+    const boxWrap = fcFindSameAddressBox();
+    const owner = fcAddressLiveOwner(allVms, boxWrap);
+    const af = owner ? owner.addressForm : null;
+    if (!af) { syncSameAsPermanent.needsRetry = panelSame; return false; }
+    const clearTickFlag = () => {
+      let changed = false;
+      if (owner.sameAsPermanent === true) {
+        try { owner.sameAsPermanent = false; } catch (_) {} changed = true;
+      }
+      if (boxWrap) {
+        const vi = getActiveVm(boxWrap);
+        if (vi) { try { vi.internalValue = false; vi.lazyValue = false; } catch (_) {} }
+        const ii = boxWrap.querySelector
+          ? boxWrap.querySelector('input[type="checkbox"]') : null;
+        if (ii && ii.checked) { try { ii.checked = false; } catch (_) {} changed = true; }
+      }
+      return changed;
     };
-    if (sameAsPermanentClickedThisRun && sameClickedForAf && !explicit) {
-      const owner0 = liveOwner(allVms);
-      if (owner0 && owner0.addressForm === sameClickedForAf) return false;
-      sameAsPermanentClickedThisRun = false; // remounted /show form = new transaction
+    if (explicit && panelSame && explicitFlag === true) fcApplyPanelAddressBothSides(owner, af, payload);
+    // Both-fill even checkbox absent: checkbox may mount late,
+    // but both address sides must already hold the values.
+    // Absent/late/disabled is retryable, never verified.
+    if (!boxWrap) {
+      if (explicitFlag === false || !panelSame) return clearTickFlag();
+      syncSameAsPermanent.needsRetry = true;
+      return fcFillBothAddressSides(owner, af, true);
+    }
+    const vInst = getActiveVm(boxWrap);
+    const inp = boxWrap.querySelector
+      ? boxWrap.querySelector('input[type="checkbox"]') : null;
+    if (!vInst || vInst.disabled || vInst.readonly || (inp && inp.disabled)) {
+      if (explicitFlag === false || !panelSame) return clearTickFlag();
+      syncSameAsPermanent.needsRetry = true;
+      return fcFillBothAddressSides(owner, af, true);
+    }
+    const checked = fcAddressTickChecked(owner, boxWrap);
+    // Tick reset on the same addressForm object (/show reuse):
+    // lone same-tick signal must heal, click-once must not block.
+    if (sameAsPermanentClickedThisRun && sameClickedForAf === af && !explicit) {
+      if (checked) return false;
+      sameAsPermanentClickedThisRun = false;
       sameClickedForAf = null;
     }
-    if (explicit) { sameAsPermanentClickedThisRun = false; sameClickedForAf = null; }
-    let boxWrap = null;
-    document.querySelectorAll('.v-input').forEach(wrap => {
-      if (boxWrap || wrap.closest('#fc-floating-root')) return;
-      if (wrap.isConnected === false) return;
-      if (/তথ্য সংগ্রহের ঠিকানা একই|information collection address is the same/i.test(wrap.textContent || '')) boxWrap = wrap;
-    });
-    if (!boxWrap) return false;
-    const owner = liveOwner(allVms);
-    const af = owner ? owner.addressForm : null;
-    if (!af) return false;
-    const vInst = getActiveVm(boxWrap);
-    if (!vInst || vInst.disabled || vInst.readonly) return false;
-    const inp = boxWrap.querySelector('input[type="checkbox"]');
-    const truthyTick = (v) => v === true || v === 1 || v === '1';
-    const signals = [truthyTick(vInst.internalValue), truthyTick(vInst.lazyValue),
-      truthyTick(vInst.inputValue), !!(inp && inp.checked === true)];
-    // Owner flag alone is stale (manual untick / load wipe reset
-    // DOM+VM); DOM or checkbox VM checked is the real signal.
-    if (signals.some(Boolean)) {
-      // Reconcile DOM/model/flag without a click (a click would
-      // untick), and heal empty second-side fields from first.
+    // explicit same=0 absolute: fill both, never tick merely
+    // because values match; clear a stale checked flag without
+    // clicking (a click would run the copy cascade).
+    if (explicitFlag === false || !panelSame) {
+      // Differing/explicit0: no cross-fill contamination.
+      return clearTickFlag();
+    }
+    // Manual untick stale VM: a stale checked VM/DOM signal must
+    // not reverse the user's untick in background healing.
+    if (!explicit && fcAddressManualUntickActive(payload, af)) {
+      return false;
+    }
+    const sidesConflict0 = ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+      !isEmptyModelVal(af[perm]) && !isEmptyModelVal(af[coll])
+      && String(af[perm]).trim() !== String(af[coll]).trim());
+    if (checked && sidesConflict0 && !explicit) {
+      // Checked conflict before force: background never forces
+      // tick/values over a differing manual side.
+      syncSameAsPermanent.needsRetry = true;
+      return false;
+    }
+    if (checked) {
+      // Checked healing only panel-same (above): reconcile
+      // DOM/model/flag without a click and fill both sides.
       try { owner.sameAsPermanent = true; } catch (_) {}
       try { vInst.internalValue = true; vInst.lazyValue = true; } catch (_) {}
       if (inp) { try { inp.checked = true; } catch (_) {} }
-      let healed = false;
-      for (const [p, c] of ADDRESS_SIDE_PAIRS) {
-        if (isEmptyModelVal(af[c]) && !isEmptyModelVal(af[p])) { setReactive(owner, af, c, af[p]); healed = true; }
-        if (isEmptyModelVal(af[p]) && !isEmptyModelVal(af[c])) { setReactive(owner, af, p, af[c]); healed = true; }
+      const healed = fcFillBothAddressSides(owner, af, true);
+      syncSameAsPermanent.checkedVerified = true;
+      sameAsPermanentClickedThisRun = true;
+      sameClickedForAf = af;
+      return healed || owner.sameAsPermanent !== true;
+    }
+    const sidesConflict = ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+      !isEmptyModelVal(af[perm]) && !isEmptyModelVal(af[coll])
+      && String(af[perm]).trim() !== String(af[coll]).trim());
+    // Fill BOTH sides first, then click tick even if same.
+    const healed = fcFillBothAddressSides(owner, af, true);
+    if (sidesConflict && !explicit) {
+      syncSameAsPermanent.needsRetry = true;
+      return healed;
+    }
+    if (sidesConflict && explicit) {
+      // Panel-same authoritative: stale side already overwritten
+      // from panel above; remaining conflict is a real differing
+      // pair with no panel value — do not tick over it.
+      if (ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+        !isEmptyModelVal(af[perm]) && !isEmptyModelVal(af[coll])
+        && String(af[perm]).trim() !== String(af[coll]).trim())) {
+        syncSameAsPermanent.needsRetry = true;
+        return healed;
       }
-      sameAsPermanentClickedThisRun = true; sameClickedForAf = af;
-      return healed || signals.some((x) => !x);
     }
-    const sidesConflict = ADDRESS_SIDE_PAIRS.some(([p, c]) =>
-      !isEmptyModelVal(af[p]) && !isEmptyModelVal(af[c])
-      && String(af[p]).trim() !== String(af[c]).trim());
-    if (sidesConflict) return false; // differing: fill both, no tick
-    const firstFilled = ADDRESS_SIDE_PAIRS.some(([p]) => !isEmptyModelVal(af[p]));
-    const secondFilled = ADDRESS_SIDE_PAIRS.some(([, c]) => !isEmptyModelVal(af[c]));
-    const bothCompleteAndMatch = addressSideIsComplete(af, 'permanent_')
-      && addressSideIsComplete(af, '') && addressSidesMatch(af);
-    const panelSame = payload ? panelAddressSame(payload) : fcPanelAddressSame;
-    // Legacy: first (collection, permanent_*) filled, second empty
-    // or subset-equal (smart-default post_code already landed).
-    if (!bothCompleteAndMatch && !(panelSame && (firstFilled || secondFilled))) return false;
-    if (!firstFilled && !secondFilled) return false;
-    // Fill BOTH sides first (union, empty-only) so the website
-    // copy permanent_* -> unprefixed is a no-op and cannot wipe
-    // blank ward/village parts. Then click tick even if same.
-    for (const [p, c] of ADDRESS_SIDE_PAIRS) {
-      if (isEmptyModelVal(af[c]) && !isEmptyModelVal(af[p])) setReactive(owner, af, c, af[p]);
-      if (isEmptyModelVal(af[p]) && !isEmptyModelVal(af[c])) setReactive(owner, af, p, af[c]);
-    }
+    const anyFilled = ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+      !isEmptyModelVal(af[perm]) || !isEmptyModelVal(af[coll]));
+    if (!anyFilled) return healed;
     if (inp && !inp.disabled) {
       sameAsPermanentClickedThisRun = true;
       sameClickedForAf = af;
+      fcAddressOwnClickUntil = Date.now() + 1000;
       inp.click();
-      for (const [p, c] of ADDRESS_SIDE_PAIRS) {
-        if (isEmptyModelVal(af[c]) && !isEmptyModelVal(af[p])) setReactive(owner, af, c, af[p]);
-        if (isEmptyModelVal(af[p]) && !isEmptyModelVal(af[c])) setReactive(owner, af, p, af[c]);
-      }
-      if (addressSidesMatch(af)) {
+      fcFillBothAddressSides(owner, af, true);
+      if (fcAddressTickChecked(owner, boxWrap) || addressSidesMatch(af)) {
+        syncSameAsPermanent.checkedVerified = true;
         try { owner.sameAsPermanent = true; } catch (_) {}
         try { vInst.internalValue = true; vInst.lazyValue = true; } catch (_) {}
         if (inp) { try { inp.checked = true; } catch (_) {} }
       }
       return true;
     }
-    return false;
+    syncSameAsPermanent.needsRetry = true;
+    return healed;
   }
+  function installAddressManualUntickGuard() {
+    if (typeof document === 'undefined' || !document.addEventListener) return;
+    const handler = (event) => {
+      if (!fcInjectorAlive() || Date.now() < fcAddressOwnClickUntil) return;
+      const t = event && event.target;
+      if (!t || (t.closest && t.closest('#fc-floating-root,#fc-helper-root'))) return;
+      const wrap = t.closest ? t.closest('.v-input') : null;
+      if (!wrap || !/তথ্য সংগ্রহের ঠিকানা একই|information collection address is the same/i.test(wrap.textContent || '')) return;
+      setTimeout(() => {
+        if (!fcInjectorAlive()) return;
+        try {
+          const nodes = getVueNodes();
+          const owner = fcAddressLiveOwner(nodes.allVms, wrap);
+          if (!owner) return;
+          if (fcAddressTickChecked(owner, wrap)) {
+            fcAddressManualUntickAf = null;
+            fcAddressManualUntickAt = 0;
+            fcAddressManualUntickKey = '';
+          } else {
+            fcAddressManualUntickAf = owner.addressForm;
+            fcAddressManualUntickAt = Date.now();
+            try {
+              const liveIds = fcLiveIdentityState(nodes.allVms, '').ids || [];
+              const lid = liveIds[0] || '';
+              fcAddressManualUntickKey = lid
+                ? (lid + '|' + (isHalnagadUpdatePath() ? 'halnagad' : 'normal')) : '';
+            } catch (_) { fcAddressManualUntickKey = ''; }
+            sameAsPermanentClickedThisRun = false;
+            sameClickedForAf = null;
+          }
+        } catch (_) {}
+      }, 50);
+    };
+    document.addEventListener('click', handler, true);
+    fcInjectorListeners.push(['__document_click__', handler, true]);
+  }
+  installAddressManualUntickGuard();
   // Watcher timers from the current run. A second click must cancel
   // the previous run's watchers first — otherwise each click adds
   // another watcher set and an already-filled form keeps refilling.
@@ -2448,9 +2699,98 @@
   // a handed record alone never re-arms it.
   let fcWatcherEpoch = 0;
   let fcHalnagadExplicitArm = null; // {id, at, source}
+  let fcActiveWatcherBinding = null;
   function fcPayloadHeadId(payload) {
     const h = (payload && payload.head) || {};
     return String(h.nid || h.nid_or_brn || h.brn_id || h.verification_number || '').replace(/\D+/g, '');
+  }
+  const FC_HALNAGAD_PERSONAL_KEYS = new Set([
+    'name_bn','name_en','father_name_bn','father_name_en',
+    'mother_name_bn','mother_name_en','marital_status','maritial_status_id',
+    'religion','religion_id','nationality','date_of_birth','dob',
+    'gender','gender_id','sex','spouse_name_bn','spouse_name_en',
+    'identification_mark','email','verification_type','verification_number',
+    'nid','brn_id','nid_or_brn','mobile_operator','mobile_operator_id'
+  ]);
+  function fcIsHalnagadPersonalKey(k){return FC_HALNAGAD_PERSONAL_KEYS.has(String(k||''));}
+  function fcHalnagadHusband(payload){
+    const members=(payload&&Array.isArray(payload.family_members))?payload.family_members:[];
+    return members.find(m=>m&&(m.relation==='Husband'||m.relationship==='Husband'
+      ||Number(m.relationship_id||m.relation_id)===159))||null;
+  }
+  function fcFilterHalnagadHeadCorrections(correctionsHead,payload){
+    if(!correctionsHead||typeof correctionsHead!=='object')return correctionsHead;
+    const husband=fcHalnagadHusband(payload);
+    const out={};
+    for(const [k,v] of Object.entries(correctionsHead)){
+      // Halnagad Personal Info absolute: mobile, plus spouse name
+      // only if husband exists. Other personal corrections held.
+      if(fcIsHalnagadPersonalKey(k)
+        &&!(husband&&(k==='spouse_name_bn'||k==='spouse_name_en')))continue;
+      out[k]=v;
+    }
+    return out;
+  }
+  function fcPanelMobile(payload){
+    const h=(payload&&payload.head)||{};
+    const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
+    return toEnDigits(String(corr.mobile_number||h.mobile_number||h.mobile||'')).replace(/\D+/g,'');
+  }
+  function fcIsMarriedSelected(vm, allVms){
+    for(const v of [vm,...(allVms||[])]){
+      if(!v||(v.$el&&v.$el.isConnected===false))continue;
+      if('isMarriedSelected' in v){
+        try{return typeof v.isMarriedSelected==='function'
+          ? !!v.isMarriedSelected() : !!v.isMarriedSelected;}catch(_){return false;}
+      }
+    }
+    const form=(vm&&vm.form)||{};
+    return Number(form.marital_status)===101;
+  }
+  function fcApplyHalnagadMobileOnly(payload, vm, allVms, opts){
+    const mob=fcPanelMobile(payload);
+    const explicit=!!(opts&&opts.explicit);
+    let changed=false;
+    const targets=[];
+    const seen=new Set();
+    for(const v of [vm,...(allVms||[])]){
+      if(!v||seen.has(v))continue;seen.add(v);
+      if(v.$el&&v.$el.isConnected===false)continue;
+      // Personal writes only live form.mobile/spouse_name_bn/en:
+      // never data.* or member row (website save reads form only).
+      if(v.form&&typeof v.form==='object')targets.push([v,v.form,'mobile']);
+    }
+    if(mob){
+      for(const [owner,obj,key] of targets){
+        const cur=toEnDigits(String(obj[key]||'')).replace(/\D+/g,'');
+        if(explicit||!cur){
+          if(cur!==mob){setReactive(owner,obj,key,mob);changed=true;}
+        }
+      }
+    }
+    let spouseChanged=false;
+    const husband=fcHalnagadHusband(payload);
+    const marriedSelected=fcIsMarriedSelected(vm,allVms);
+    const spouseBlocked=!!(husband&&!marriedSelected);
+    if(husband&&marriedSelected){
+      const head=(payload&&payload.head)||{};
+      const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
+      const spousePairs=[
+        ['spouse_name_bn',corr.spouse_name_bn||head.spouse_name_bn||husband.name_bn],
+        ['spouse_name_en',corr.spouse_name_en||head.spouse_name_en||husband.name_en]
+      ];
+      for(const [owner,obj] of targets.map(t=>[t[0],t[1]])){
+        for(const [key,val] of spousePairs){
+          if(!(key in obj)||!hasTextVal(val))continue;
+          const cur=String(obj[key]||'').trim();
+          if((explicit||!cur)&&cur!==String(val).trim()){
+            setReactive(owner,obj,key,String(val).trim());
+            spouseChanged=true;changed=true;
+          }
+        }
+      }
+    }
+    return {changed,mobile:mob,spouseChanged,hasHusband:!!husband,marriedSelected,spouseBlocked,personalMobileOnly:true};
   }
   function fcIdsMatch(a, b) {
     const x = String(a || '').replace(/\D+/g, '');
@@ -2463,6 +2803,99 @@
     return pair[0].length === 13 && pair[1].length === 17
       && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
   }
+  function fcLiveIdentityState(vms, expectedId) {
+    // scan all VMs for identity mismatch: do not stop at the
+    // first matching ID if another live VM is a different person.
+    // blank live identity fails closed when an identity is expected.
+    const expected = String(expectedId || '').replace(/\D+/g, '');
+    const ids = [];
+    for (const v of (vms || [])) {
+      if (!v || (v.$el && v.$el.isConnected === false)) continue;
+      const row0 = Array.isArray(v.familyMembers) ? v.familyMembers[0] : null;
+      const candidates = [
+        v.form && (v.form.verification_number || v.form.nid || v.form.brn_id || v.form.nid_or_brn),
+        v.data && (v.data.verification_number || v.data.nid || v.data.brn_id || v.data.nid_or_brn),
+        v.beneficiary && (v.beneficiary.verification_number || v.beneficiary.nid
+          || v.beneficiary.brn_id || v.beneficiary.nid_or_brn),
+        row0 && (row0.verification_number || row0.nid || row0.brn_id || row0.nid_or_brn),
+        v.verification_number || v.nid || v.brn_id || v.nid_or_brn,
+      ];
+      for (const c of candidates) {
+        const id = String(c || '').replace(/\D+/g, '');
+        if (id.length >= 10 && !ids.includes(id)) ids.push(id);
+      }
+    }
+    if (!expected) return { status: ids.length ? 'present' : 'blank', ids, matched: false };
+    if (ids.some((id) => !fcIdsMatch(expected, id))) {
+      return { status: 'mismatch', ids, matched: false };
+    }
+    if (ids.some((id) => fcIdsMatch(expected, id))) {
+      return { status: 'match', ids, matched: true };
+    }
+    return { status: 'blank', ids, matched: false };
+  }
+  function fcHashString(str) {
+    let hash = 0, hash2 = 5381;
+    const text = String(str || '');
+    for (let i = 0; i < text.length; i++) {
+      hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+      hash2 = ((hash2 << 5) + hash2 + text.charCodeAt(i)) | 0;
+    }
+    return hash + ':' + hash2 + ':' + text.length;
+  }
+  function fcRouteDraftToken() {
+    let draftId = '', tokenHash = '';
+    try {
+      const q = new URLSearchParams(String((typeof location !== 'undefined'
+        && location.search) || ''));
+      draftId = String(q.get('draft_id') || '');
+      const token = String(q.get('token') || '');
+      if (token) tokenHash = fcHashString(token);
+    } catch (_) {}
+    return { draftId, tokenHash };
+  }
+  function fcFormBinding(payload, kind, vms) {
+    const route = fcRouteDraftToken();
+    let draftId = route.draftId;
+    for (const v of (vms || [])) {
+      if (!v || (v.$el && v.$el.isConnected === false)) continue;
+      let id = '';
+      try { id = (typeof mediaDraftIdValue === 'function' && mediaDraftIdValue(v)) || ''; } catch (_) {}
+      id = id || v.editingDraftId || v.draftApplicationBusinessId || '';
+      if (id) { draftId = String(id); break; }
+    }
+    return {
+      id: fcPayloadHeadId(payload),
+      kind: kind || (fcOnHalnagadForm(vms) ? 'halnagad' : 'normal'),
+      epoch: fcWatcherEpoch,
+      route: String((typeof location !== 'undefined' && location.pathname) || ''),
+      draftId: draftId || '',
+      tokenHash: route.tokenHash || '',
+      at: Date.now(),
+    };
+  }
+  function fcBindingStillValid(binding, vms, opts) {
+    if (!binding) return true;
+    if (!fcInjectorAlive()) return false;
+    const o = opts || {};
+    if (!o.ignoreEpoch && binding.epoch !== undefined
+        && binding.epoch !== fcWatcherEpoch) return false;
+    const hal = fcOnHalnagadForm(vms);
+    if (binding.kind === 'halnagad' && !hal) return false;
+    if (binding.kind === 'normal' && hal) return false;
+    if (binding.id && Array.isArray(vms)) {
+      const live = fcLiveIdentityState(vms, binding.id);
+      if (!live.matched) return false; // blank/mismatch fail closed
+    }
+    const route = fcRouteDraftToken();
+    if (binding.tokenHash && route.tokenHash
+        && binding.tokenHash !== route.tokenHash) return false;
+    if (binding.draftId && Array.isArray(vms)) {
+      const now = fcFormBinding({ head: { nid: binding.id } }, binding.kind, vms);
+      if (now.draftId && String(now.draftId) !== String(binding.draftId)) return false;
+    }
+    return true;
+  }
   function fcOnHalnagadForm(vms) {
     if (isHalnagadUpdatePath()) return true;
     try {
@@ -2471,40 +2904,42 @@
     } catch (_) {}
     return (vms || []).some((v) => typeof isHalnagadUpdateVm === 'function' && isHalnagadUpdateVm(v));
   }
-  function fcArmHalnagadExplicit(payload, source) {
+  function fcArmHalnagadExplicit(payload, source, vms) {
     const armId = fcPayloadHeadId(payload);
     if (!armId) { fcHalnagadExplicitArm = null; return null; }
-    fcHalnagadExplicitArm = { id: armId, at: Date.now(), source: source || 'autofill' };
+    fcHalnagadExplicitArm = { id: armId, at: Date.now(), source: source || 'autofill',
+      binding: fcFormBinding(payload, 'halnagad', vms || []) };
     try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = fcHalnagadExplicitArm; } catch (_) {}
     return fcHalnagadExplicitArm;
   }
   function fcHalnagadArmRecord() {
-    if (fcHalnagadExplicitArm) return fcHalnagadExplicitArm;
+    if (fcHalnagadExplicitArm) {
+      if (Date.now() - (fcHalnagadExplicitArm.at || 0) < 1800000) {
+        return fcHalnagadExplicitArm;
+      }
+      fcHalnagadExplicitArm = null;
+      try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = null; } catch (_) {}
+      return null;
+    }
     try {
       const rec = window.__FC_HALNAGAD_EXPLICIT_ARM__;
       if (rec && Date.now() - (rec.at || 0) < 1800000) { fcHalnagadExplicitArm = rec; return rec; }
+      if (rec) window.__FC_HALNAGAD_EXPLICIT_ARM__ = null;
     } catch (_) {}
     return null;
   }
-  function fcHalnagadWatcherAllowed(payload, vms) {
+  function fcHalnagadWatcherAllowed(payload, vms, binding) {
     const arm = fcHalnagadArmRecord();
-    if (!arm || Date.now() - (arm.at || 0) >= 1800000) return false;
+    if (!arm || !arm.id) return false;
     if (!fcOnHalnagadForm(vms)) return false;
-    if (!arm.id) return false;
     const pid = fcPayloadHeadId(payload);
     if (pid && !fcIdsMatch(arm.id, pid)) return false;
-    // Live form identity (branch/dynamic/option/photo pass null
-    // payload): another person's halnagad form never heals.
-    for (const v of (vms || [])) {
-      if (!v || (v.$el && v.$el.isConnected === false)) continue;
-      const row0 = Array.isArray(v.familyMembers) ? v.familyMembers[0] : null;
-      const liveId = (v.form && (v.form.verification_number || v.form.nid || v.form.brn_id))
-        || (v.beneficiary && (v.beneficiary.verification_number || v.beneficiary.nid || v.beneficiary.brn_id))
-        || (row0 && (row0.verification_number || row0.nid || row0.brn_id)) || '';
-      if (String(liveId).replace(/\D+/g, '').length >= 10) {
-        if (!fcIdsMatch(arm.id, liveId)) return false;
-        break;
-      }
+    const bind = binding || arm.binding || null;
+    if (bind && bind.id && !fcIdsMatch(bind.id, arm.id)) return false;
+    if (Array.isArray(vms)) {
+      const live = fcLiveIdentityState(vms, arm.id);
+      if (!live.matched) return false;
+      if (bind && !fcBindingStillValid(bind, vms, { ignoreEpoch: true })) return false;
     }
     return true;
   }
@@ -2513,51 +2948,183 @@
     try { window.__FC_HALNAGAD_WATCH__ = null; } catch (_) {}
     try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = null; } catch (_) {}
   }
-  // (v132) One-press halnagad auto-start token: armed ONLY by the
-  // user's normal-form Auto-Fill press (payload flag, identity =
-  // head NID/BRN). After auto-Yes/manual Yes + /show hydration the
-  // injector asks the panel ONCE to dispatch the sequential
-  // Auto-Fill. No token / identity mismatch / user No = no start;
-  // manual halnagad Auto-Fill remains available. This token is
-  // the only route-crossing trigger; watchers still never carry.
-  let fcHalnagadAutoStart = null; // {id, at, used}
+  // (v133) One-press token: identity + fingerprint + dialog nonce
+  // bound; short expiry after dialog Yes / leaving normal route;
+  // leaving the halnagad update route after seeing it invalidates.
+  let fcHalnagadAutoStart = null;
+  function normalizeFingerprintValue(value, key) {
+    const k = String(key || '');
+    if (value === undefined || value === null || value === '') return undefined;
+    if (Array.isArray(value)) {
+      if (k === 'images') {
+        const bySlot = new Map();
+        for (const im of value) {
+          if (!im || typeof im !== 'object') continue;
+          let slot = String(im.slot || '').trim().toLowerCase();
+          if (slot === 'applicant' || slot === 'photo') slot = 'image';
+          if (slot === 'sign') slot = 'signature';
+          if (slot === 'house') slot = 'house_image';
+          const data = String(im.dataUrl || im.base64 || im.url || '').trim();
+          if (!slot || !data) continue;
+          bySlot.set(slot, { slot, dataHash: fcHashString(data),
+            replace: !!(im.replace || im.captured
+              || im.source === 'camera' || im.source === 'upload') });
+        }
+        const out = [...bySlot.values()].sort((a, b) => a.slot.localeCompare(b.slot));
+        return out.length ? out : undefined;
+      }
+      let out = value.map((v) => normalizeFingerprintValue(v, k))
+        .filter((v) => v !== undefined);
+      if (k === 'facilities_ids' || k === 'facilities') {
+        out = [...new Set(out.map(Number).filter((n) => Number.isFinite(n) && n > 0))]
+          .sort((a, b) => a - b);
+      } else if (k === 'cash_usages') {
+        out.sort((a, b) => Number((a && (a.lookup_id ?? a.id)) || 0)
+          - Number((b && (b.lookup_id ?? b.id)) || 0));
+      }
+      return out.length ? out : undefined;
+    }
+    if (typeof value === 'object') {
+      const src = { ...value };
+      if (src.estimate_annual_income !== undefined) {
+        if (src.income === undefined
+            || Number(src.income) === Number(src.estimate_annual_income)) {
+          if (src.income === undefined) src.income = src.estimate_annual_income;
+          delete src.estimate_annual_income;
+        }
+      }
+      if (src.profession === undefined && src.profession_id !== undefined) {
+        src.profession = src.profession_id;
+      }
+      delete src.profession_id;
+      const headToLiv = { 151: 210, 149: 211, 107: 212, 150: 214, 109: 214,
+        106: 220, 108: 222, 110: 226, 181: 225 };
+      const livToHead = { 210: 151, 211: 149, 212: 107, 213: 107, 214: 150,
+        215: 109, 216: 109, 217: 109, 218: 109, 219: 109, 220: 106,
+        221: 109, 222: 108, 223: 110, 224: 110, 225: 181, 275: 110, 226: 110 };
+      if (src.profession === undefined && src.livelihood_profession_id !== undefined
+          && livToHead[Number(src.livelihood_profession_id)] !== undefined) {
+        src.profession = livToHead[Number(src.livelihood_profession_id)];
+        delete src.livelihood_profession_id;
+      } else if (src.profession !== undefined
+          && src.livelihood_profession_id !== undefined
+          && (headToLiv[Number(src.profession)] === Number(src.livelihood_profession_id)
+            || (Number(src.profession) === 109
+              && Number(src.livelihood_profession_id) === 219))) {
+        delete src.livelihood_profession_id;
+      }
+      const out = {};
+      for (const key2 of Object.keys(src).sort()) {
+        if (key2.startsWith('_') || key2 === 'originalDataUrl'
+            || key2 === 'facilities_card_sources'
+            || key2 === 'facilities_card_proof'
+            || key2 === 'benefit_ssnp_auto' || key2 === 'benefit_dss_auto') continue;
+        const v = normalizeFingerprintValue(src[key2], key2);
+        if (v !== undefined) out[key2] = v;
+      }
+      return Object.keys(out).length ? out : undefined;
+    }
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    if (typeof value === 'string') {
+      const t = value.trim();
+      if (!t) return undefined;
+      const numericKey = /(^|_)(id|ids)$/.test(k)
+        || /^(income|estimate_annual_income|amount|age|score|house_size|total_members|male_count|female_count|other_gender_count|children_under_18|profession|marital_status|education_status|account_type|account_owner|location_type|sub_location_type)$/.test(k)
+        || /^is_/.test(k) || k === 'same_as_permanent';
+      const identityKey = /^(nid|nid_or_brn|brn_id|verification_number|mobile|mobile_number|mfs_number|account_number|post_code|permanent_post_code|ward_no|permanent_ward_no)$/.test(k);
+      if (numericKey && !identityKey && /^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+      return t;
+    }
+    return value;
+  }
   function fcPayloadFingerprint(payload) {
     try {
-      const h = (payload && payload.head) || {};
-      const clone = { ...(payload || {}) };
-      delete clone.images; delete clone._fcHalnagadAutoStart;
-      const str = JSON.stringify(clone);
-      let hash = 0;
-      for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
-      return String(hash);
+      if (!payload || typeof payload !== 'object') return '';
+      const clone = { ...payload };
+      delete clone._fcHalnagadAutoStart;
+      const normalized = normalizeFingerprintValue(clone, '') || {};
+      return fcHashString(JSON.stringify(normalized));
     } catch (_) { return ''; }
   }
-  function fcArmAutoStart(payload) {
-    const flag = payload && payload._fcHalnagadAutoStart;
+  function fcAutoStartDeadline(tok) {
+    if (!tok) return 0;
+    if (tok.leaveRouteAt) return tok.leaveRouteAt + 300000;
+    if (tok.dialogAt) return tok.dialogAt + 300000;
+    return (tok.at || 0) + 1800000;
+  }
+  function fcArmAutoStart(payload, armOpts) {
+    const flag = (armOpts && armOpts.flag) || (payload && payload._fcHalnagadAutoStart);
     const flagId = String((flag && flag.id) || '').replace(/\D+/g, '');
-    const headId = fcPayloadHeadId(payload);
-    if (!flagId || !headId || !fcIdsMatch(flagId, headId)) { fcHalnagadAutoStart = null; return; }
+    const headId = fcPayloadHeadId(payload) || flagId;
+    if (!flagId || !headId || !fcIdsMatch(flagId, headId)) {
+      fcHalnagadAutoStart = null;
+      try { window.__FC_HALNAGAD_AUTOSTART__ = null; } catch (_) {}
+      return null;
+    }
     fcHalnagadAutoStart = { id: headId, at: Date.now(), used: false,
       fingerprint: String((flag && flag.fingerprint) || fcPayloadFingerprint(payload)),
-      dialogKey: '', stable: 0, ackTries: 0, lastAskAt: 0 };
+      dialogKey: '', dialogAt: 0, leaveRouteAt: 0, seenHalnagad: false,
+      stable: 0, stableSig: '', ackTries: 0, lastAskAt: 0, ackNonce: '',
+      armOnly: !!(armOpts && armOpts.armOnly) };
     try { window.__FC_HALNAGAD_AUTOSTART__ = fcHalnagadAutoStart; } catch (_) {}
+    return fcHalnagadAutoStart;
   }
   function fcAutoStartToken() {
-    if (fcHalnagadAutoStart) return fcHalnagadAutoStart;
-    try {
-      const rec = window.__FC_HALNAGAD_AUTOSTART__;
-      if (rec && rec.id && !rec.used && Date.now() - (rec.at || 0) < 1800000) {
-        fcHalnagadAutoStart = rec; return rec;
-      }
-    } catch (_) {}
-    return null;
+    let tok = fcHalnagadAutoStart;
+    if (!tok) {
+      try {
+        const rec = window.__FC_HALNAGAD_AUTOSTART__;
+        if (rec && rec.id && !rec.used) tok = rec;
+      } catch (_) {}
+    }
+    if (!tok || !tok.id || tok.used) return null;
+    if (Date.now() > fcAutoStartDeadline(tok)) {
+      fcClearAutoStart();
+      return null;
+    }
+    fcHalnagadAutoStart = tok;
+    return tok;
   }
   function fcClearAutoStart() {
     fcHalnagadAutoStart = null;
     try { window.__FC_HALNAGAD_AUTOSTART__ = null; } catch (_) {}
   }
-  function fcNormalWatcherAllowed(epoch, vms) {
-    return epoch === fcWatcherEpoch && !fcOnHalnagadForm(vms);
+  function fcHydrationSignature(vm, liveId) {
+    if (!vm) return '';
+    const info = (typeof halnagadTabInfo === 'function')
+      ? halnagadTabInfo(vm) : { keys: [], idx: -1, key: '' };
+    const filled = (obj) => obj && typeof obj === 'object'
+      ? Object.values(obj).filter((x) => x !== null && x !== undefined && x !== '').length : 0;
+    const prog = vm.halnagadCurrentProgram || vm.currentProgram || null;
+    return [
+      liveId || '',
+      (info.keys || []).join(','),
+      info.idx,
+      info.key,
+      filled(vm.form),
+      filled(vm.beneficiary),
+      Array.isArray(vm.familyMembers) ? vm.familyMembers.length : 0,
+      Array.isArray(vm.familyMembers) && vm.familyMembers[0]
+        ? String(vm.familyMembers[0].verification_number
+          || vm.familyMembers[0].nid || vm.familyMembers[0].brn_id || '') : '',
+      filled(vm.addressForm),
+      prog ? String(prog.id || prog.name_en || prog.name_bn || prog.name || '') : '',
+      String(vm.halnagadMigrateSource || vm.migrateSource || ''),
+      String(vm.draftTabs || vm.draft_tabs || ''),
+      String(vm.hasDraft ?? vm.has_draft ?? ''),
+      String(vm.lastSavedTab || vm.last_saved_tab || ''),
+      Array.isArray(vm.cashUsageRows)
+        ? vm.cashUsageRows.map((r) => Number(r && r.amount || 0)).join(',') : '',
+      (typeof halnagadBusy === 'function' && halnagadBusy(vm)) ? 'busy' : 'quiet',
+    ].join('|');
+  }
+  function fcNormalWatcherAllowed(epoch, vms, binding) {
+    if (epoch !== fcWatcherEpoch || fcOnHalnagadForm(vms)) return false;
+    const bind = binding || fcActiveWatcherBinding;
+    if (bind && bind.kind === 'normal' && Array.isArray(vms)) {
+      return fcBindingStillValid(bind, vms);
+    }
+    return true;
   }
   // (v121) Cleanup: pagehide stops every watcher (bank/programme/
   // photo/halnagad timers + photo pending records).
@@ -2580,7 +3147,7 @@
             handed.defs || {}, handed.force, handed.counts, handed.forcePmt);
         }
         const pp = window.__FC_PENDING_PHOTOS__;
-        if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000 && !isHalnagadUpdatePath()) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms); }
+        if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000 && !isHalnagadUpdatePath()) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms, { at: pp.at }); }
       } catch (_) {}
     });
   } catch (_) {}
@@ -2785,15 +3352,18 @@
       return false;
     };
 
+    const fcHalPersonalMobileOnly = (typeof isHalnagadUpdatePath==='function'&&isHalnagadUpdatePath());
     if (genderSelectVms.length > 0) {
       let startIdx = 0;
-      if (!row0IsHead && genderSelectVms.length > memberList.length) {
+      if (!fcHalPersonalMobileOnly && !row0IsHead && genderSelectVms.length > memberList.length) {
         const headEntry = genderSelectVms[0];
         if (!headEntry.wrap.closest('.bg-gray-cursor-not-allowed')) {
           if (selectVuetifyItem(headEntry.vInst, matchGenderItem(headGenderId),
             { modelValue: headTarget ? (headTarget.gender_id ?? headTarget.gender) : undefined })) triggerVeeValidate(headEntry.wrap);
         }
         startIdx = 1;
+      } else if (fcHalPersonalMobileOnly && !row0IsHead && genderSelectVms.length > memberList.length) {
+        startIdx = 1; // skip head personal gender select entirely
       }
       memberList.forEach((m, idx) => {
         const targetEntry = genderSelectVms[startIdx + idx];
@@ -2823,6 +3393,7 @@
 
     if (religionSelectVms.length > 0) {
       religionSelectVms.forEach((entry, entryIdx) => {
+        if(fcHalPersonalMobileOnly&&entryIdx===0)return; // head personal religion untouched
         const rowModel = memberRows && memberRows[entryIdx]
           ? (memberRows[entryIdx].religion_id ?? memberRows[entryIdx].religion) : undefined;
         const modelValue = entryIdx === 0 && headTarget
@@ -3759,9 +4330,11 @@
   // blank correction never reaches here (the panel never sends one).
   function applyNameCorrections(headName, memberNameByIdx, vmHead, vmMembers, headTarget, targetMemberList, syncOpts) {
     const background = !!(syncOpts && syncOpts.background);
+    const halPersonalMobileOnly = !!(syncOpts && syncOpts.halnagadPersonalMobileOnly);
     let changed = false;
     if (headName && headName.size && headTarget) {
       for (const [k, v] of headName) {
+        if(halPersonalMobileOnly&&k!=='mobile_number')continue;
         if (k === 'mobile_number') {
           // Mobile correction (v84): form key is data.mobile, row key
           // mobile_number. An account_number that was following the
@@ -3782,6 +4355,7 @@
       const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
       const headRow = (headRowIdx >= 0 && vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers[headRowIdx] : null;
       if (headRow) for (const [k, v] of headName) {
+        if(halPersonalMobileOnly&&k!=='mobile_number')continue;
         if (background && !isEmptyModelVal(headRow[k]) && !isDigitsOnlyName(headRow[k])) continue;
         changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v) || changed;
       }
@@ -4497,10 +5071,13 @@
       const headPats = memberOptionPatterns(
         { ...headMember, relation: 'Head/Self' }, headAge, headGenderId, hasSpouseInHousehold, spousePresence
       );
+      const fcHalPersonalMobileOnly = (typeof isHalnagadUpdatePath==='function'&&isHalnagadUpdatePath())
+        || (typeof isHalnagadUpdateVm==='function'&&(isHalnagadUpdateVm(vmHead)||isHalnagadUpdateVm(vmMembers)));
       const headFields = [
         { keys: ['education_status'], patternsOf: (p) => p.education, excludesOf: () => [], idsOf: (p) => p.educationIds },
         { keys: ['profession'], patternsOf: (p) => p.profession, excludesOf: () => [], idsOf: (p) => p.professionIds },
-        { keys: ['marital_status'], patternsOf: (p) => p.marital, excludesOf: (p) => p.maritalExcludes, idsOf: (p) => p.maritalIds }
+        // Halnagad Personal Info: marital is personal, mobile only.
+        ...(fcHalPersonalMobileOnly?[]:[{ keys: ['marital_status'], patternsOf: (p) => p.marital, excludesOf: (p) => p.maritalExcludes, idsOf: (p) => p.maritalIds }])
       ];
       for (const field of headFields) {
         for (const scope of ['data', 'form']) {
@@ -4957,24 +5534,58 @@
     if(isMfs){ if(/^\+88(01[3-9]\d{8})$/.test(x))x=x.slice(3); else if(/^88(01[3-9]\d{8})$/.test(x))x=x.slice(2); }
     return x;
   }
-  function consentCheckboxEl(){
+  function consentCheckboxEl(allVms){
     try{
       const els=[...document.querySelectorAll('input[type="checkbox"]')];
-      return els.find(e=>{
+      const matches=els.filter(e=>{
+        if(e.isConnected===false)return false;
         if(e.closest && e.closest('#fc-floating-root,#fc-helper-root'))return false;
         const wrap=e.closest?e.closest('.v-input'):null;
         const txt=((wrap&&wrap.textContent)||'')+' '+(e.name||'')+' '+(e.id||'');
         return /সম্মতি|ঘোষণা|consent|declaration/i.test(txt);
-      })||null;
+      });
+      if(!matches.length)return null;
+      const owners=(allVms||[]).filter(v=>v&&(!v.$el||v.$el.isConnected!==false));
+      const contained=matches.find(e=>{
+        const wrap=e.closest?e.closest('.v-input'):e;
+        return owners.some(v=>v.$el&&typeof v.$el.contains==='function'
+          &&(v.$el.contains(wrap)||v.$el.contains(e)));
+      });
+      if(contained)return contained;
+      const provable=owners.some(v=>v.$el&&typeof v.$el.contains==='function');
+      // Checkbox owner same live form: if containment is provable
+      // and none matches, do not touch a stale/other-form box.
+      if(provable&&owners.length)return null;
+      return matches[0];
     }catch(_){return null;}
   }
   function consentStatus(vmHead,allVms,headTarget){
-    for(const v of [vmHead,...(allVms||[])]){if(v&&'isDeclarationConsented' in v)return Number(v.isDeclarationConsented)===1?'checked':'unchecked';}
-    const el=consentCheckboxEl(); if(el)return el.checked?'checked':'unchecked';
+    for(const v of [vmHead,...(allVms||[])]){if(v&&(!v.$el||v.$el.isConnected!==false)&&'isDeclarationConsented' in v)return Number(v.isDeclarationConsented)===1?'checked':'unchecked';}
+    const el=consentCheckboxEl(allVms); if(el)return el.checked?'checked':'unchecked';
     if(headTarget&&headTarget.is_declaration_consented!==undefined)return Number(headTarget.is_declaration_consented)===1?'checked':'unchecked';
     return 'not-found';
   }
   let consentContext=null; let consentManualUntick=false;
+  function fcPhotoResultList(value, photoResults, statuses){
+    const slots=Array.isArray(photoResults&&photoResults.slots)
+      ? photoResults.slots.filter(x=>x&&(!statuses||statuses.includes(x.status)))
+          .map(x=>String(x.slot||x.field||'photo'))
+      : [];
+    if(Array.isArray(value)){
+      const out=value.map(x=>{
+        if(typeof x==='string')return x;
+        if(x&&typeof x==='object')return String(x.slot||x.field||x.message||'photo');
+        return String(x||'photo');
+      }).filter(Boolean);
+      return out.length?out:slots;
+    }
+    if(value===true)return slots.length?slots:['photo'];
+    if(typeof value==='string'&&value.trim())return [value.trim()];
+    if(value&&typeof value==='object'){
+      return [String(value.slot||value.field||value.message||'photo')];
+    }
+    return [];
+  }
   function consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,extras){
     const missing=[]; const add=x=>{if(x&&!missing.includes(x))missing.push(x);};
     const ht=headTarget||getHeadTargetObj(vmHead)||{};
@@ -4995,22 +5606,60 @@
       if(!full)add('Member/PMT/Programme fields');
     }
     const ex=extras||{};
-    (ex.optionUnfilled||[]).forEach(x=>add(String(x)));
-    (ex.landingPending||[]).forEach(x=>add('Correction not landed: '+x));
+    (Array.isArray(ex.optionUnfilled)?ex.optionUnfilled:[]).forEach(x=>add(String(x)));
+    (Array.isArray(ex.landingPending)?ex.landingPending:[])
+      .forEach(x=>add('Correction not landed: '+x));
     if(ex.photoResults){
       const pr=ex.photoResults;
-      if(pr.failed&&pr.failed.length)add('Photo upload failed: '+pr.failed.join(', '));
-      if(pr.pendingVerification&&pr.pendingVerification.length)add('Photo pending NID verification: '+pr.pendingVerification.join(', '));
-      if(pr.deferred&&pr.deferred.length)add('Photo pending: '+pr.deferred.join(', '));
-      if(pr.requiredMissing&&pr.requiredMissing.length)add('Required photo missing: '+pr.requiredMissing.join(', '));
+      const failed=fcPhotoResultList(pr.failed,pr,['failed']);
+      if(failed.length)add('Photo upload failed: '+failed.join(', '));
+      // Boolean pendingVerification/deferred shapes normalize:
+      // consent must not tick until verification + upload land.
+      const pending=fcPhotoResultList(pr.pendingVerification,pr,
+        ['pending-verification','pending']);
+      if(pending.length)add('Photo pending NID verification: '+pending.join(', '));
+      else {
+        const deferred=fcPhotoResultList(pr.deferred,pr,
+          ['pending-verification','pending','deferred']);
+        if(deferred.length)add('Photo pending: '+deferred.join(', '));
+      }
+      const required=fcPhotoResultList(pr.requiredMissing,pr,['missing','required-missing']);
+      if(required.length)add('Required photo missing: '+required.join(', '));
     }
+    // Existing pending-verification record blocks even when the
+    // website already shows stored photos from another upload.
+    try{
+      const pp=(typeof photoWatchState!=='undefined'&&photoWatchState)
+        ? photoWatchState.pendingVerification : null;
+      if(pp&&Date.now()<=(pp.expiresAt||0)){
+        const ppId=pp.headId||pp.headNid||fcPayloadHeadId(pp.payload);
+        const live=fcLiveIdentityState(allVms,ppId);
+        if(!ppId||live.matched){
+          const slots=(pp.payload&&Array.isArray(pp.payload.images))
+            ? pp.payload.images.map(im=>im&&im.slot).filter(Boolean) : [];
+          add('Photo pending NID verification: '+(slots.length?slots.join(', '):'photo'));
+        }
+      }
+    }catch(_){}
+    try{
+      const st=(typeof photoWatchState!=='undefined')?photoWatchState:null;
+      if(st&&st.pendingClaim)add('Photo upload in flight');
+      else if(typeof photoUploadInFlight!=='undefined'&&photoUploadInFlight
+          &&ex.photoResults&&(ex.photoResults.pendingVerification||ex.photoResults.deferred)){
+        add('Photo upload in flight');
+      }
+    }catch(_){}
     if(ex.cashUsage&&Array.isArray(ex.cashUsage.warnings))ex.cashUsage.warnings.forEach(x=>add(String(x)));
     return missing;
   }
   function applyConsentValue(vmHead,allVms,headTarget,want){
+    // Normal form only. Halnagad consent is manual only and this
+    // helper must never be called for it.
+    if(fcOnHalnagadForm(allVms))return false;
     const val=want?1:0; let touched=false; const seen=new Set();
     for(const v of [vmHead,...(allVms||[])]){
       if(!v||seen.has(v))continue; seen.add(v);
+      if(v.$el&&v.$el.isConnected===false)continue;
       const isFormVm=('isDeclarationConsented' in v)||typeof v.markDraftModuleDirty==='function'||Array.isArray(v.familyMembers);
       if(!isFormVm)continue;
       if(!('isDeclarationConsented' in v)&&v!==vmHead)continue;
@@ -5020,12 +5669,67 @@
       try{if(typeof v.$forceUpdate==='function')v.$forceUpdate();}catch(_){}
     }
     if(headTarget&&'is_declaration_consented' in headTarget)setReactive(vmHead,headTarget,'is_declaration_consented',val);
-    const el=consentCheckboxEl();
+    const el=consentCheckboxEl(allVms);
     if(el){el.checked=!!want; try{el.setAttribute&&el.setAttribute('aria-checked',want?'true':'false');}catch(_){}
       const wrap=el.closest?el.closest('.v-input'):null;
       if(wrap&&wrap.__vue__){const cv=wrap.__vue__; try{cv.internalValue=val;cv.lazyValue=val;if('isActive' in cv)cv.isActive=!!want;cv.$forceUpdate&&cv.$forceUpdate();}catch(_){}}
     }
     return touched||!!el;
+  }
+  function fcConsentFreshExtras(nodes, photoResults){
+    const freshExtras={optionUnfilled:[],landingPending:[],
+      photoResults:photoResults||null,cashUsage:null};
+    try{
+      const mv=findUploadMediaVm(nodes.vmHead,nodes.allVms);
+      if(mv){
+        const req=[];
+        for(const f of ['image','signature','house_image']){
+          if(!storedMediaPath(mv,f)&&!(mv.data&&mv.data[f])&&!(mv.form&&mv.form[f]))req.push(f);
+        }
+        if(req.length){
+          freshExtras.photoResults={...(freshExtras.photoResults||{}),
+            requiredMissing:req};
+        }
+      }
+    }catch(_){}
+    return freshExtras;
+  }
+  function fcConsentReevaluateAfterHeal(reason, photoResults){
+    // Normal-form watcher heal re-evaluation only. Halnagad:
+    // never auto-tick, auto-untick or evaluate consent.
+    try{
+      if(!fcInjectorAlive())return false;
+      const ctx=consentContext;
+      if(!ctx)return false;
+      // consent expiry checked first
+      const expiresAt=ctx.expiresAt||((ctx.at||0)+600000);
+      if(Date.now()>expiresAt){consentContext=null;return false;}
+      if(ctx.kind!=='normal')return false;
+      const nodes=getVueNodes();
+      if(fcOnHalnagadForm(nodes.allVms))return false;
+      if(ctx.binding&&!fcBindingStillValid(ctx.binding,nodes.allVms))return false;
+      if(!ctx.headId)return false; // blank identity fail closed
+      {
+        const live=fcLiveIdentityState(nodes.allVms,ctx.headId);
+        if(!live.matched)return false; // blank/mismatch fail closed
+      }
+      if(ctx.skippedTabs&&ctx.skippedTabs.length)return false;
+      const ht=getHeadTargetObj(nodes.vmHead);
+      const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,
+        nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,
+        fcConsentFreshExtras(nodes,photoResults));
+      if(missing.length){
+        applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
+        consentManualUntick=false;
+        try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
+          {detail:{kind:'warning',
+            text:'Consent tick removed — missing: '+missing.join('; ')}}));}catch(_){}
+        return false;
+      }
+      if(consentManualUntick)return false;
+      applyConsentValue(nodes.vmHead,nodes.allVms,ht,true);
+      return true;
+    }catch(_){return false;}
   }
   function installConsentGuard(){
     if(typeof document==='undefined'||!document.addEventListener)return;
@@ -5038,41 +5742,25 @@
       setTimeout(()=>{
         if(!fcInjectorAlive())return;
         let nodes; try{nodes=getVueNodes();}catch(_){return;}
-        const ht=getHeadTargetObj(nodes.vmHead); const ctx=consentContext;
-        // (v132) Consent context is route-tagged: a normal-form
-        // context must never evaluate/remove/status-overwrite on
-        // halnagad (and vice versa). No context for this form kind
-        // means the website's own tick stands untouched. Halnagad
-        // evaluation exists only after the explicit sequence's
-        // final tab sets a halnagad-final context.
-        const ctxKind = ctx && ctx.kind;
-        const nowKind = fcOnHalnagadForm(nodes.allVms) ? 'halnagad' : 'normal';
-        if (!ctx || ctxKind !== nowKind) return;
-        if (ctx.headId) {
-          const liveId = (ht && (ht.verification_number || ht.nid || ht.brn_id)) || '';
-          if (String(liveId).replace(/\D+/g, '').length >= 10 && !fcIdsMatch(ctx.headId, liveId)) return;
+        // Halnagad consent manual only: never evaluate/remove/tick.
+        if(fcOnHalnagadForm(nodes.allVms))return;
+        const ctx=consentContext;
+        if(!ctx||ctx.kind!=='normal')return;
+        // consent expiry checked first, before identity/skipped/tick work
+        const expiresAt=ctx.expiresAt||((ctx.at||0)+600000);
+        if(Date.now()>expiresAt){consentContext=null;return;}
+        if(ctx.binding&&!fcBindingStillValid(ctx.binding,nodes.allVms))return;
+        if(ctx.headId){
+          const live=fcLiveIdentityState(nodes.allVms,ctx.headId);
+          if(!live.matched)return; // blank live identity fails closed
         }
-        if (nowKind === 'halnagad' && !ctx.halnagadFinal) {
-          // Stopped sequence: manual arrival on final tab still guarded.
-          const hv = (nodes.allVms || []).find((v) => v && Array.isArray(v.visibleTabDefs) && v.visibleTabDefs.length);
-          const info = hv ? halnagadTabInfo(hv) : null;
-          if (!info || !info.isLast || !fcHalnagadWatcherAllowed(null, nodes.allVms)) return;
-          ctx.halnagadFinal = true;
-        }
-        if (ctx.skippedTabs && ctx.skippedTabs.length) {
-          applyConsentValue(nodes.vmHead, nodes.allVms, ht, false);
+        const ht=getHeadTargetObj(nodes.vmHead);
+        if(ctx.skippedTabs&&ctx.skippedTabs.length){
+          applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
           try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),{detail:{kind:'warning',text:'Consent tick removed — earlier tabs skipped: '+ctx.skippedTabs.join(', ')}}));}catch(_){}
           return;
         }
-        if (ctx.at && Date.now() - ctx.at > 600000) { consentContext = null; return; }
-        // Recompute fresh: stale option/photo/cash extras from the
-        // fill must not block a manual correction made since.
-        const freshExtras={optionUnfilled:[],landingPending:[],photoResults:null,cashUsage:null};
-        try{const mv=findUploadMediaVm(nodes.vmHead,nodes.allVms);
-          if(mv){const req=[];for(const f of ['image','signature','house_image']){
-            if(!storedMediaPath(mv,f)&&!(mv.data&&mv.data[f])&&!(mv.form&&mv.form[f]))req.push(f);}
-            if(req.length)freshExtras.photoResults={requiredMissing:req};}}catch(_){}
-        const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,freshExtras);
+        const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,fcConsentFreshExtras(nodes,null));
         const cv=wrap.__vue__;
         const wantNow=cv&&cv.internalValue!==undefined?Number(cv.internalValue)===1:!!input.checked;
         if(missing.length){
@@ -6308,18 +6996,8 @@
           }
           const after = missingSignals(vh, fresh.allVms || allVms, ht, (fresh.vmMembers && Array.isArray(fresh.vmMembers.familyMembers)) ? fresh.vmMembers.familyMembers : liveRows0);
           signalBudgetAfter(budget, fp, after.length === 0, Date.now());
-          try {
-            const ctx = consentContext;
-            if (ctx && ctx.kind === 'halnagad' && ctx.halnagadFinal
-                && !(ctx.at && Date.now() - ctx.at > 600000)
-                && fcHalnagadWatcherAllowed(null, fresh.allVms)) {
-              const htW = getHeadTargetObj(vh);
-              const missW = consentMissingFields(vh, vh, fresh.allVms, htW,
-                ctx.targetMemberList, ctx.counts, ctx.defs,
-                { optionUnfilled: [], landingPending: [], photoResults: null, cashUsage: null });
-              applyConsentValue(vh, fresh.allVms, htW, missW.length === 0);
-            }
-          } catch (_) {}
+          // Halnagad consent manual only: watcher never evaluates,
+          // auto-ticks or auto-unticks consent.
           dynamicCharged = true;
           nextCheckAt = Date.now() + 250;
         } finally {
@@ -7113,6 +7791,15 @@
     if (w.post && 'post_code' in af && isEmptyModelVal(af.post_code)) return true;
     if (w.permPost && 'permanent_post_code' in af && isEmptyModelVal(af.permanent_post_code)) return true;
     if (panelSameWipe && !isEmptyModelVal(af.permanent_address) && isEmptyModelVal(af.address)) return true;
+    // Lone same-tick signal: values landed but /show reset the
+    // tick (same addressForm object reused) — watcher must heal.
+    if (panelSameWipe && owner.sameAsPermanent !== true
+        && !fcAddressManualUntickActive(payload, af)
+        && ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+          !isEmptyModelVal(af[perm]) || !isEmptyModelVal(af[coll]))) return true;
+    if (panelSameWipe && ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+      (!isEmptyModelVal(af[perm]) && isEmptyModelVal(af[coll]))
+      || (!isEmptyModelVal(af[coll]) && isEmptyModelVal(af[perm])))) return true;
     const wardEmpty = (prefix) => HALNAGAD_WARD_LISTS.every(([, k]) => isEmptyModelVal(af[prefix + k]));
     const wardWritable = (prefix, id, key) => {
       if (id && key && (prefix + key) in af) return true;
@@ -7135,20 +7822,35 @@
       if (k in af && (isEmptyModelVal(af[k]) || (overwrite && String(af[k] || '').trim() !== String(v).trim()))) { setReactive(owner, af, k, v); done = true; }
     };
     const panelSameAddr = payload ? panelAddressSame(payload) : fcPanelAddressSame;
-    if (!permanentOnly) put('address', w.village, w.villageCustom && !(syncOpts && syncOpts.background));
+    // Both-fill even checkbox absent / permanentOnly legacy arg:
+    // both sides first, tick later only when panel says same.
+    void permanentOnly;
+    put('address', w.village, w.villageCustom && !(syncOpts && syncOpts.background));
     put('permanent_address', w.permVillage, w.villageCustom && !(syncOpts && syncOpts.background));
-    if (!permanentOnly) put('post_code', w.post);
+    put('post_code', w.post);
     put('permanent_post_code', w.permPost);
+    // Address permanent_mobile sync head mobile, no stale value.
+    const headMobile = fcPanelMobile(payload);
+    if (headMobile) {
+      for (const k of ['mobile', 'permanent_mobile']) {
+        if (k in af && String(af[k] || '') !== headMobile) {
+          setReactive(owner, af, k, headMobile); done = true;
+        }
+      }
+    }
     const wardSide = (prefix, id, key) => {
-      if (permanentOnly && !prefix) return;
       const anyFilled = HALNAGAD_WARD_LISTS.some(([, k]) => !isEmptyModelVal(af[prefix + k]));
       if (anyFilled) return;
       if (id && key) { put(prefix + key, id); return; }
       const resolved = halnagadResolveWard(owner, prefix, w.wardNo);
       if (resolved) put(resolved.key, resolved.id);
     };
-    wardSide('', w.wardId || w.permWardId, w.wardKey || w.permWardKey);
-    wardSide('permanent_', w.permWardId || w.wardId, w.permWardKey || w.wardKey);
+    // Differing addresses must not contaminate each other:
+    // cross-side ward fallback only when panel says same.
+    wardSide('', w.wardId || (panelSameAddr ? w.permWardId : null),
+      w.wardKey || (panelSameAddr ? w.permWardKey : ''));
+    wardSide('permanent_', w.permWardId || (panelSameAddr ? w.wardId : null),
+      w.permWardKey || (panelSameAddr ? w.wardKey : ''));
     return done;
   }
 
@@ -7262,21 +7964,15 @@
     const quiet = () => !!(opts && typeof opts.quietCheck === 'function' && opts.quietCheck());
     if (quiet()) { done.aborted = 'quiet'; return done; }
     const head = (payload && payload.head) || null;
-    // Head form (personal_info tab model): empty-only.
-    if (head && vm.form && hasSignal('head', 'digits-head', 'correction')) {
-      const pairs = [
-        ['name_bn', head.name_bn], ['name_en', head.name_en],
-        ['father_name_bn', head.father_name_bn], ['father_name_en', head.father_name_en],
-        ['mother_name_bn', head.mother_name_bn], ['mother_name_en', head.mother_name_en],
-        ['mobile', head.mobile_number]
-      ];
-      for (const [k, v] of pairs) {
-        if (hasTextVal(v) && (isEmptyModelVal(vm.form[k])
-          || (k !== 'mobile' && isDigitsOnlyName(vm.form[k]) && !isDigitsOnlyName(v)))) {
-          setReactive(vm, vm.form, k, k === 'mobile' ? String(v).replace(/\D+/g, '') : v);
-          done.head = true;
-        }
-      }
+    const tabInfoNow = (typeof halnagadTabInfo==='function') ? halnagadTabInfo(vm) : {key:''};
+    const personalTabOnly = tabInfoNow.key === 'personal_info';
+    // Halnagad Personal Info absolute: only phone/mobile may
+    // change. Names/father/mother/marital/religion/nationality/
+    // DOB/gender/spouse etc are never watcher-healed, even from
+    // panel corrections. Bank fields below are another tab.
+    if (head && vm.form && hasSignal('head', 'correction')) {
+      const mobileRes = fcApplyHalnagadMobileOnly(payload, vm, allVms, {explicit:false});
+      if (mobileRes.changed) done.head = true;
       // (v101) Bank/account/MFS: needs checked these empty vs the
       // payload but re-apply never wrote them — an uncleared
       // signal looping the full fill. Write empty-only (bank/
@@ -7379,7 +8075,7 @@
     try {
       if (hasSignal('correction', 'correction-member')
           && force && ((force.name && force.name.size) || (force.memberNameByIdx && force.memberNameByIdx.size))) {
-        done.head = applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList, { background: true }) || done.head;
+        done.head = applyNameCorrections(force.name, force.memberNameByIdx, vm, vm, vm.form, targetMemberList, { background: true, halnagadPersonalMobileOnly: true }) || done.head;
       }
     } catch (_) {}
     if (quiet()) { done.aborted = 'quiet'; return done; }
@@ -7444,12 +8140,20 @@
     const signals = [];
     if (!vm) return signals;
     const h = (payload && payload.head) || {};
-    const pairs = [['name_bn', h.name_bn], ['name_en', h.name_en],
-      ['father_name_bn', h.father_name_bn], ['mother_name_bn', h.mother_name_bn],
-      ['father_name_en', h.father_name_en], ['mother_name_en', h.mother_name_en],
-      ['account_type', h.account_type],
-      ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
-      ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
+    const tabInfoNow = (typeof halnagadTabInfo==='function') ? halnagadTabInfo(vm) : {key:''};
+    const personalTabOnly = tabInfoNow.key === 'personal_info';
+    // Personal Info mobile only: no name/father/mother signals.
+    const husbandSig = fcHalnagadHusband(payload);
+    const pairs = personalTabOnly
+      ? [['mobile', h.mobile_number],
+         ...(husbandSig ? [['spouse_name_bn', h.spouse_name_bn || husbandSig.name_bn],
+           ['spouse_name_en', h.spouse_name_en || husbandSig.name_en]] : []),
+         ['account_type', h.account_type], ['bank_name', h.bank_name_id],
+         ['branch_name', h.branch_name_id], ['account_number', h.account_number],
+         ['account_name', h.account_name], ['mfs_number', h.mfs_number]]
+      : [['account_type', h.account_type],
+        ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
+        ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
     for (const [k, v] of pairs) {
       if (v === undefined || v === null || String(v).trim() === '') continue;
       if (!vm.form || !(k in vm.form)) continue;
@@ -7461,11 +8165,6 @@
     }
     // Digits-only name reasserted by load() (v84) needs re-apply.
     try {
-      for (const k of ['name_bn', 'father_name_bn', 'mother_name_bn']) {
-        if (vm.form && isDigitsOnlyName(vm.form[k]) && hasTextVal(h[k]) && !isDigitsOnlyName(h[k])) {
-          signals.push('digits-head:' + k);
-        }
-      }
       if (Array.isArray(vm.familyMembers)) {
         for (let i = 0; i < targetMemberList.length; i++) {
           const r = vm.familyMembers[i], m = targetMemberList[i];
@@ -7489,7 +8188,8 @@
             if (want && (!got || (row0 && !gotRow))) signals.push('correction:mobile');
             continue;
           }
-          if (isEmptyModelVal(vm.form[k]) || isDigitsOnlyName(vm.form[k])) signals.push('correction:' + k);
+          // Held on halnagad: personal corrections except mobile.
+          continue;
         }
       }
       if (force && force.memberNameByIdx && force.memberNameByIdx.size && Array.isArray(vm.familyMembers)) {
@@ -8009,6 +8709,7 @@
         const afF = afOwnerF.addressForm;
         const anyAddr = ADDRESS_SIDE_PAIRS.some(([a, b]) => !isEmptyModelVal(afF[a]) || !isEmptyModelVal(afF[b]));
         if (!anyAddr || !addressSidesMatch(afF)) return false;
+        if ('sameAsPermanent' in afOwnerF && afOwnerF.sameAsPermanent !== true) return false;
       }
     } catch (_) { return false; }
     for (const k of ['education_status', 'profession', 'marital_status']) {
@@ -8314,13 +9015,15 @@
     }
 
     autofillInFlight = true;
+    const fillEpoch = fcWatcherEpoch;
+    const fillExpectHalnagad = !!seqOpts.inner;
     fcPanelAddressSame = panelAddressSame(payload);
     if (!seqOpts.inner) sameAsPermanentClickedThisRun = false;
     // A new click cancels the previous run's watchers: without
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
-    try { const pp = photoWatchState.pendingVerification; if (pp) { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms); } } catch (_) {}
+    try { const pp = photoWatchState.pendingVerification; if (pp) { if (!fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload))) fcClearPendingPhotosForFamily(); else { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms, { at: pp.at }); } } } catch (_) {}
     if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
@@ -8341,6 +9044,50 @@
       if (fresh.allVms && fresh.allVms.length) allVms = fresh.allVms;
       if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      const fcHalForm = fcOnHalnagadForm(allVms);
+      if (!seqOpts.inner && fcHalForm) {
+        const detail = { version: FC_INJECT_VERSION, success: false,
+          routeAborted: true, consent: 'manual', consentMissing: [],
+          message: 'Form changed to halnagad during fill — normal fill aborted.' };
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+        return detail;
+      }
+      fcActiveWatcherBinding = fcFormBinding(payload,
+        fcHalForm ? 'halnagad' : 'normal', allVms);
+      const fcRouteAbort = () => {
+        if (seqOpts.inner) return null;
+        const nodesNow = getVueNodes();
+        if (fillEpoch !== fcWatcherEpoch || fcOnHalnagadForm(nodesNow.allVms)) {
+          return { version: FC_INJECT_VERSION, success: false,
+            routeAborted: true, consent: 'manual', consentMissing: [],
+            message: 'Form changed to halnagad during fill — normal fill aborted.' };
+        }
+        return null;
+      };
+      const fcHalVm = fcHalForm ? ((allVms||[]).find(isHalnagadUpdateVm)||vmHead||vmMembers) : null;
+      const fcHalTabKey = fcHalVm && typeof halnagadTabInfo==='function'
+        ? halnagadTabInfo(fcHalVm).key : (seqOpts.tabKey||'');
+      if (fcHalForm && (seqOpts.tabKey==='personal_info' || fcHalTabKey==='personal_info')) {
+        // Halnagad Personal Info: only phone/mobile, then the
+        // sequence saves/Next. No other field, photo, watcher or
+        // consent handling in this tab run.
+        const mobileRes = fcApplyHalnagadMobileOnly(payload, fcHalVm, allVms, {explicit:true});
+        const detail = { version: FC_INJECT_VERSION, success: true,
+          personalMobileOnly: true, mobileChanged: mobileRes.changed,
+          spouseChanged: mobileRes.spouseChanged, hasHusband: mobileRes.hasHusband,
+          consent: 'manual', consentMissing: [],
+          spouseBlocked: !!mobileRes.spouseBlocked,
+          marriedSelected: !!mobileRes.marriedSelected,
+          correctionsLanded: mobileRes.mobile ? ['head:mobile_number'] : [],
+          correctionsPending: [], correctionsStale: [],
+          message: mobileRes.spouseBlocked
+            ? 'Halnagad Personal Info: mobile updated; spouse name not saved by website unless marital status is Married (not changed).'
+            : (mobileRes.hasHusband
+              ? 'Halnagad Personal Info: mobile number and spouse name only updated.'
+              : 'Halnagad Personal Info: mobile number only updated.') };
+        if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+        return detail;
+      }
 
       // (v53) Refill detection, hoisted before the head fill: the head
       // text fills below overwrite on a re-fill (the panel is the
@@ -8393,7 +9140,9 @@
           Object.entries(dump.head_data).forEach(([k, v]) => {
             // (v115) Dump never seeds benefit/panel-owned fields.
             if (dumpBenefitKey(k)) return;
-            if (fcPanelAddressSame && /^(address_|present_)/.test(k)) return;
+            if (fcHalForm && (fcIsHalnagadPersonalKey(k)||k==='mobile'||k==='mobile_number')) return;
+            // Dump seeding both-fill: never skip one address side
+            // merely because panel says same; tick comes later.
             if (dumpNameKeys.includes(k) && (isDigitsOnlyName(v) || dumpHeadLocked.has(k)
               || panelDiffers(payload.head, k, v))) return;
             if ((k === 'mobile' || k === 'mobile_number') && payload.head && hasTextVal(payload.head.mobile_number)
@@ -8437,6 +9186,7 @@
             if (!targetRow) return;
             Object.entries(rawRow).forEach(([k, v]) => {
               if (dumpBenefitKey(k)) return;
+              if (fcHalForm && isSelfRaw(rawRow) && fcIsHalnagadPersonalKey(k)) return;
               if (dumpNameKeys.includes(k)) {
                 if (isDigitsOnlyName(v)) return;
                 if (lockedFieldSet(targetRow).has(k) || panelDiffers(panelRec, k, v)) return;
@@ -8475,7 +9225,7 @@
             ? (vmMembers.familyMembers.find(r => r && r.is_self) || vmMembers.familyMembers[0] || null)
             : null;
           const headLocked = lockedFieldSet(headRowForLock);
-          if (!headLocked.has('verification_type')) setReactive(vmHead, headTarget, 'verification_type', headIsNID ? 1 : 2);
+          if (!fcHalForm && !headLocked.has('verification_type')) setReactive(vmHead, headTarget, 'verification_type', headIsNID ? 1 : 2);
           // (v47) Never write a blank ID / DOB / name over a filled
           // one: the panel sends '' when it has no value for a
           // person, and that '' used to wipe a name the site (NID
@@ -8483,23 +9233,23 @@
           // the form — the draft then saved empty. A non-blank panel
           // value still overwrites, as before: the panel is the
           // source of truth and a name fixed there must still land.
-          if (!headLocked.has('nid') && !headLocked.has('brn_id') && hasTextVal(cleanHeadId)) {
+          if (!fcHalForm && !headLocked.has('nid') && !headLocked.has('brn_id') && hasTextVal(cleanHeadId)) {
             setReactive(vmHead, headTarget, 'verification_number', cleanHeadId);
             setReactive(vmHead, headTarget, 'nid', headIsNID ? cleanHeadId : '');
             setReactive(vmHead, headTarget, 'brn_id', !headIsNID ? cleanHeadId : '');
           }
-          if (!headLocked.has('dob') && hasTextVal(headModelDob)) {
+          if (!fcHalForm && !headLocked.has('dob') && hasTextVal(headModelDob)) {
             setReactive(vmHead, headTarget, 'date_of_birth', headModelDob);
             setReactive(vmHead, headTarget, 'dob', headModelDob);
           }
 
-          if ((!headLocked.has('name_bn') || isDigitsOnlyName(headTarget.name_bn)) && hasTextVal(h.name_bn)) setReactive(vmHead, headTarget, 'name_bn', h.name_bn);
-          if ((!headLocked.has('name_en') || isDigitsOnlyName(headTarget.name_en)) && hasTextVal(h.name_en)) setReactive(vmHead, headTarget, 'name_en', h.name_en);
-          if (!headLocked.has('father_name_bn') || isDigitsOnlyName(headTarget.father_name_bn)) {
+          if (!fcHalForm && (!headLocked.has('name_bn') || isDigitsOnlyName(headTarget.name_bn)) && hasTextVal(h.name_bn)) setReactive(vmHead, headTarget, 'name_bn', h.name_bn);
+          if (!fcHalForm && (!headLocked.has('name_en') || isDigitsOnlyName(headTarget.name_en)) && hasTextVal(h.name_en)) setReactive(vmHead, headTarget, 'name_en', h.name_en);
+          if (!fcHalForm && (!headLocked.has('father_name_bn') || isDigitsOnlyName(headTarget.father_name_bn))) {
             if (hasTextVal(h.father_name_bn)) setReactive(vmHead, headTarget, 'father_name_bn', h.father_name_bn);
             if (hasTextVal(h.father_name_en)) setReactive(vmHead, headTarget, 'father_name_en', h.father_name_en);
           }
-          if (!headLocked.has('mother_name_bn') || isDigitsOnlyName(headTarget.mother_name_bn)) {
+          if (!fcHalForm && (!headLocked.has('mother_name_bn') || isDigitsOnlyName(headTarget.mother_name_bn))) {
             if (hasTextVal(h.mother_name_bn)) setReactive(vmHead, headTarget, 'mother_name_bn', h.mother_name_bn);
             if (hasTextVal(h.mother_name_en)) setReactive(vmHead, headTarget, 'mother_name_en', h.mother_name_en);
           }
@@ -8512,9 +9262,9 @@
           // the site's number on a re-fill — the panel is the source
           // of truth. First fill stays empty-only, and a blank panel
           // value never overwrites (v47).
-          if (!headLocked.has('mobile_number') && h.mobile_number) {
-            const mob = toEnDigits(String(h.mobile_number)).replace(/\D+/g, '');
-            if (mob && (isEmptyModelVal(headTarget.mobile) || (isRefill && String(headTarget.mobile || '') !== mob))) {
+          if ((fcHalForm || !headLocked.has('mobile_number')) && (h.mobile_number || fcPanelMobile(payload))) {
+            const mob = fcPanelMobile(payload) || toEnDigits(String(h.mobile_number)).replace(/\D+/g, '');
+            if (mob && (fcHalForm || isEmptyModelVal(headTarget.mobile) || (isRefill && String(headTarget.mobile || '') !== mob))) {
               setReactive(vmHead, headTarget, 'mobile', mob);
             }
           }
@@ -8530,6 +9280,7 @@
             ['email', h.email], ['account_name', h.account_name], ['account_number', h.account_number]
           ];
           for (const [key, val] of headTextFields) {
+            if (fcHalForm && fcIsHalnagadPersonalKey(key)) continue; // personal only form.mobile/spouse on personal tab
             if (val === undefined || val === null || String(val).trim() === '' || !(key in headTarget)) continue;
             const v = String(val).trim();
             // (v53) Refill correction: a panel value corrected after
@@ -8556,7 +9307,7 @@
           // fill it from the form's own list when present, else the
           // payload's value when it is a real id, else 105.
           // Empty-only: never overwrites a value already on the form.
-          if ('nationality' in headTarget && isEmptyModelVal(headTarget.nationality)) {
+          if (!fcHalForm && 'nationality' in headTarget && isEmptyModelVal(headTarget.nationality)) {
             const natList = (vmHead && Array.isArray(vmHead.nationality)) ? vmHead.nationality : null;
             let natId = null;
             if (natList && natList[0] && natList[0].id !== undefined && natList[0].id !== null && String(natList[0].id).trim() !== '') natId = natList[0].id;
@@ -8581,7 +9332,7 @@
             if (afW && key in afW && (isEmptyModelVal(afW[key]) || (isRefill && String(afW[key] ?? '') !== v))) setReactive(afOwnerW, afW, key, v);
           }
 
-          if (!isVerificationPage) {
+          if (!fcHalForm && !isVerificationPage) {
             if (!headLocked.has('gender_id')) {
               setReactive(vmHead, headTarget, 'gender', headGenderId);
               setReactive(vmHead, headTarget, 'gender_id', headGenderId);
@@ -8601,7 +9352,7 @@
           }
         }
 
-        await selectDateViaVuetifyCalendar(h.dob, 0);
+        if (!fcHalForm) await selectDateViaVuetifyCalendar(h.dob, 0);
       }
 
       const allPeopleForCount = [];
@@ -9029,7 +9780,8 @@
       // corrected values are also merged into head_options so the
       // head block reads them as overrides even if the panel's copy
       // is stale. Everything else stays empty-only.
-      const correctionsHead = (payload.corrections && payload.corrections.head) || null;
+      const correctionsHeadRaw = (payload.corrections && payload.corrections.head) || null;
+      const correctionsHead = fcHalForm ? fcFilterHalnagadHeadCorrections(correctionsHeadRaw,payload) : correctionsHeadRaw;
       const correctionSets = headCorrectionSets(correctionsHead);
       // (v53) Member corrections: the panel records the member option
       // fields the user changed on the cards, keyed by NID/BRN. They
@@ -9066,7 +9818,8 @@
       // so without this a corrected name never lands. Runs on every
       // fill that carries one, fast path or not (the count already
       // skips the fast path, so the passes below run too).
-      applyNameCorrections(correctionSets.name, memberSets.nameByIdx, vmHead, vmMembers, headTarget, targetMemberList);
+      applyNameCorrections(correctionSets.name, memberSets.nameByIdx, vmHead, vmMembers, headTarget, targetMemberList,
+        { halnagadPersonalMobileOnly: fcHalForm });
       // Fast path: if the form already holds this payload
       // completely, skip the passes and their waits — a re-click
       // returns in under a second instead of re-driving every
@@ -9095,13 +9848,23 @@
       const alreadyFilled = isRefill && allRowsMatched && isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) && correctionSets.count === 0 && !benefitDiffers && !mfsDiffers && !payloadDiffers;
       let optionUnfilled = [];
       const gridCheckNotes = [];
-      if (alreadyFilled) { try { syncSameAsPermanent(allVms, payload, { explicit: true }); } catch (_) {} }
+      const routeAbort1 = fcRouteAbort();
+      if (routeAbort1) {
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: routeAbort1 }));
+        return routeAbort1;
+      }
+      if (alreadyFilled) { try {
+        syncSameAsPermanent(allVms, payload, { explicit: true });
+        if (panelAddressSame(payload)) await fcWaitAddressCascadeSettle(getVueNodes().allVms, payload);
+      } catch (_) {} }
       if (!alreadyFilled) try {
         await new Promise(r => setTimeout(r, isRefill ? 50 : 250));
         const memberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
         optionUnfilled = await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, isRefill, correctionSets);
+        { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
         await new Promise(r => setTimeout(r, isRefill ? 150 : 900));
         const lateUnfilled = await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: true });
+        { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
         // PMT + program additional fields (counts, location, age/education
         // bands). Runs after the option sync so head/spouse education ids
@@ -9118,6 +9881,7 @@
         // Unchanged missing fingerprint three passes running stops
         // early (e.g. Q22 ambiguous manual pick) with honest notes.
         let dynRes = await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt);
+        { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
         let dynUnfilledAll = [...(dynRes.unfilled || [])];
         gridCheckNotes.push(...(dynRes.gridNotes || []));
         {
@@ -9144,6 +9908,7 @@
               if (vmM2 && Array.isArray(vmM2.familyMembers) && vmM2.familyMembers.length) rows2 = vmM2.familyMembers;
             } catch (_) {}
             dynRes = await syncDynamicSections(vh2, vms2, ht2, rows2, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400 });
+            { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
             dynUnfilledAll.push(...(dynRes.unfilled || []));
             gridCheckNotes.push(...(dynRes.gridNotes || []));
             try { syncSingleBranch(vh2, ht2, branchDesiredFromPayload(payload.head)); } catch (_) {}
@@ -9166,6 +9931,7 @@
         // site's payment-processors reload has had a chance to null it.
         try {
           const branchRes = await ensureBranchInClick(vmHead, allVms, headTarget, payload.head);
+          { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
           if (branchRes.needed && !branchRes.filled) {
             optionUnfilled.push('Bank branch (no unique branch matched panel/address data)');
           }
@@ -9173,10 +9939,16 @@
         // Same-address checkbox: copy the permanent address into the
         // collection address once the permanent fields are filled.
         try {
-          if (!syncSameAsPermanent(allVms, payload, { explicit: true }) && panelAddressSame(payload)) {
-            await new Promise(r => setTimeout(r, 600));
-            const freshSame = getVueNodes();
-            syncSameAsPermanent(freshSame.allVms && freshSame.allVms.length ? freshSame.allVms : allVms, payload, { explicit: true });
+          syncSameAsPermanent(allVms, payload, { explicit: true });
+          if (panelAddressSame(payload)) {
+            let cascadeOk = await fcWaitAddressCascadeSettle(getVueNodes().allVms, payload);
+            if (!cascadeOk || syncSameAsPermanent.needsRetry) {
+              await new Promise(r => setTimeout(r, 600));
+              const freshSame = getVueNodes();
+              syncSameAsPermanent(freshSame.allVms && freshSame.allVms.length ? freshSame.allVms : allVms, payload, { explicit: true });
+              cascadeOk = await fcWaitAddressCascadeSettle(getVueNodes().allVms, payload);
+            }
+            if (!cascadeOk) optionUnfilled.push('Same-address tick could not be verified');
           }
         } catch (_) {}
       } catch (e) {
@@ -9189,6 +9961,11 @@
       // values stand; no other normal background watcher.
       // Halnagad: Next/Save reloads from the server and wipes
       // unsaved tabs, so its safer blank-only watcher remains.
+      const routeAbort2 = fcRouteAbort();
+      if (routeAbort2) {
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: routeAbort2 }));
+        return routeAbort2;
+      }
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
       const isHalnagadForm = isHalnagadUpdatePath()
         || (allVms || []).some((v) => isHalnagadUpdateVm(v));
@@ -9208,9 +9985,12 @@
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
       try {
-        const spouse = (payload.family_members || []).find(mm => mm.relation === 'Husband' || mm.relation === 'Wife');
+        const spouse = fcHalForm ? fcHalnagadHusband(payload)
+          : (payload.family_members || []).find(mm => mm.relation === 'Husband' || mm.relation === 'Wife');
         const maritalVal = headTarget ? (headTarget.marital_status ?? headTarget.maritalStatus) : undefined;
-        if (spouse && headTarget && maritalVal !== undefined && maritalVal !== null && maritalVal !== '') {
+        if (spouse && headTarget && maritalVal !== undefined && maritalVal !== null && maritalVal !== ''
+            && (!fcHalForm || (fcIsMarriedSelected(vmHead, allVms)
+              && vmHead && headTarget === vmHead.form))) {
           if ('spouse_name_bn' in headTarget || 'spouse_name_en' in headTarget) {
             // (v47) Same blank guard: a blank spouse name must not
             // wipe the one on the form.
@@ -9275,19 +10055,24 @@
       // until the explicit sequence's final tab; inner non-final
       // tabs do not touch consent at all.
       const routeFlipped = !seqOpts.inner && fcOnHalnagadForm(allVms);
-      const consentEvaluate = (!seqOpts.inner || seqOpts.finalTab) && !routeFlipped;
-      const consentMissing = consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras);
-      const consentWant = consentEvaluate && consentMissing.length === 0 && !(seqOpts.skippedTabs && seqOpts.skippedTabs.length);
+      // Halnagad consent manual only: never evaluate/tick/untick.
+      const consentEvaluate = !seqOpts.inner && !fcHalForm && !routeFlipped;
+      const consentMissing = consentEvaluate
+        ? consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras) : [];
+      const consentWant = consentEvaluate && consentMissing.length === 0;
       if (consentEvaluate) {
+        const pendingPhoto = !!(photoResults && (photoResults.pendingVerification || photoResults.deferred));
         consentContext = { targetMemberList, counts, defs, extras: consentExtras, at: Date.now(),
+          expiresAt: Date.now() + (pendingPhoto ? 1800000 : 600000),
           headId: fcPayloadHeadId(payload),
-          skippedTabs: seqOpts.skippedTabs || [],
-          kind: seqOpts.inner ? 'halnagad' : 'normal',
-          halnagadFinal: !!(seqOpts.inner && seqOpts.finalTab) };
+          binding: fcFormBinding(payload,'normal',allVms),
+          skippedTabs: [],
+          kind: 'normal' };
+        fcActiveWatcherBinding = consentContext.binding;
         applyConsentValue(vmHead,allVms,headTarget,consentWant);
         if (consentWant) consentManualUntick = false;
       }
-      const consentNote=!consentEvaluate?' Consent tick: pending final tab.':(consentWant?' Consent tick: auto-ticked (form complete).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const consentNote=(fcHalForm||seqOpts.inner)?' Consent: manual only on halnagad.':(consentWant?' Consent tick: auto-ticked (form complete).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
@@ -9305,10 +10090,11 @@
           correctionsPending: landing.pending,
           correctionsStale: landing.stale,
           halnagad: benefits ? benefits.halnagad : null,
+          optionUnfilled,
           rowsReordered,
           cashUsage,
           photos: photoResults,
-          consent: !consentEvaluate?'pending':(consentWant?'ticked':'blocked'),
+          consent: (fcHalForm||seqOpts.inner)?'manual':(consentWant?'ticked':'blocked'),
           consentMissing,
           message: alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
@@ -9334,6 +10120,9 @@
   // visible tab movement; never auto-submit.
   let halnagadSeqActive = false;
   let halnagadSeqStop = false;
+  let seqStopExplicit = false;
+  let suppressFallbackRefill = false;
+  const halnagadVerifiedSavedTabs = new Set();
   function halnagadVmNow() {
     try {
       const n = getVueNodes();
@@ -9342,41 +10131,80 @@
         || (isHalnagadUpdateVm(n.vmHead) ? n.vmHead : null);
     } catch (_) { return null; }
   }
+  function fcNormalizeHalnagadTabKey(key) {
+    const k = String(key || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (['personal_info','personal','personal_information','personal_details'].includes(k)) return 'personal_info';
+    if (['family_card_info','family_card','program','programme','allowance'].includes(k)) return 'family_card_info';
+    if (['bank_mfs_info','bank','bank_mfs','payment'].includes(k)) return 'bank_mfs_info';
+    if (['family_members','members','family'].includes(k)) return 'family_members';
+    if (['cash_usage','cash'].includes(k)) return 'cash_usage';
+    if (['eligibility','pmt'].includes(k)) return 'eligibility';
+    return k;
+  }
+  function fcMirrorPmtSubVariableIds(vm) {
+    try {
+      const arrays = [vm && vm.form && vm.form.application_pmt,
+        vm && vm.applicationPmt, vm && vm.data && vm.data.application_pmt];
+      for (const arr of arrays) if (Array.isArray(arr)) for (const e of arr) {
+        if (!e || !('sub_variable_ids' in e)) continue;
+        const v = e.sub_variables;
+        e.sub_variable_ids = Array.isArray(v) ? v.slice()
+          : (v == null || v === '' ? [] : [v]);
+      }
+    } catch (_) {}
+  }
   function halnagadTabInfo(vm) {
     const defs = (vm && Array.isArray(vm.visibleTabDefs)) ? vm.visibleTabDefs : [];
-    const keys = defs.map((d) => (d && (d.key || d.id || d.name)) != null ? String(d.key || d.id || d.name) : '').filter(Boolean);
+    const rawKeys = defs.map((d) => (d && (d.key || d.id || d.name)) != null ? String(d.key || d.id || d.name) : '').filter(Boolean);
+    const keys = rawKeys.map(fcNormalizeHalnagadTabKey);
     let idx = -1;
     const at = vm ? vm.activeTab : null;
-    if (typeof at === 'number' && keys[at] !== undefined && String(at) !== keys[at]) idx = at;
-    if (idx < 0 && at != null) idx = keys.indexOf(String(at));
+    if (typeof at === 'number' && keys[at] !== undefined && String(at) !== rawKeys[at]) idx = at;
+    if (idx < 0 && at != null) idx = keys.indexOf(fcNormalizeHalnagadTabKey(at));
+    if (idx < 0 && at != null) idx = rawKeys.indexOf(String(at));
     if (idx < 0 && vm && typeof vm.activeTabId === 'number') idx = vm.activeTabId;
     if (idx < 0) idx = 0;
-    return { keys, idx, key: keys[idx] || ('tab ' + (idx + 1)),
+    return { keys, rawKeys, idx, key: keys[idx] || ('tab ' + (idx + 1)),
       isLast: keys.length ? idx >= keys.length - 1 : /consent/i.test(String(at || '')) };
   }
   function halnagadBusy(vm) {
     return !!(vm && (vm.saving || vm.loading || vm.processing || vm.isSaving || vm.isLoading
       || vm.imageProcessing || vm.signProcessing || vm.houseProcessing));
   }
-  async function waitHalnagadSettle(beforeKey, timeoutMs) {
+  function halnagadSettleSignature(vm, expectedId) {
+    const live = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+    return fcHydrationSignature(vm, live.ids.join(',')) + '|' + live.status;
+  }
+  async function waitHalnagadSettle(beforeKey, timeoutMs, opts) {
+    const o = opts || {};
     const t0 = Date.now();
-    let stable = 0, sawBusy = false, quietSince = 0;
+    let stable = 0, sawBusy = false, quietSince = 0, missingSince = 0, lastSig = '';
     while (Date.now() - t0 < (timeoutMs || 60000)) {
-      if (halnagadSeqStop) return { ok: false, reason: 'stopped by user' };
+      if (seqStopExplicit || halnagadSeqStop) return { ok: false, reason: 'stopped by user' };
       if (!fcInjectorAlive()) return { ok: false, reason: 'injector replaced' };
+      if (!isHalnagadUpdatePath() && !halnagadVmNow()) {
+        if (!missingSince) missingSince = Date.now();
+        if (Date.now() - missingSince > 3000) return { ok: false, reason: 'left halnagad form during save' };
+      }
       const vm = halnagadVmNow();
       if (vm) {
-        if (halnagadBusy(vm)) { sawBusy = true; stable = 0; quietSince = 0; }
+        missingSince = 0;
+        if (halnagadBusy(vm)) { sawBusy = true; stable = 0; quietSince = 0; lastSig = ''; }
         else {
           const info = halnagadTabInfo(vm);
-          if (info.key !== beforeKey) {
-            stable++;
-            if (stable >= 2) return { ok: true, vm, info };
-          } else {
-            stable = 0;
+          const sig = halnagadSettleSignature(vm, o.expectedId);
+          const identityOk = !o.expectedId
+            || fcLiveIdentityState(getVueNodes().allVms, o.expectedId).matched;
+          const tabOk = o.allowSameTab ? true : info.key !== beforeKey;
+          const keysOk = !o.beforeKeys || info.keys.filter(k=>k!=='nominee').join(',') === o.beforeKeys.filter(k=>k!=='nominee').join(',');
+          if (identityOk && tabOk && keysOk && sig === lastSig) stable++;
+          else stable = (identityOk && tabOk && keysOk) ? 1 : 0;
+          lastSig = sig;
+          if (stable >= 2 && (o.allowSameTab ? (sawBusy || Date.now() - t0 > 1200) : true)) {
+            return { ok: true, vm, info, signature: sig };
+          }
+          if (!tabOk) {
             if (!quietSince) quietSince = Date.now();
-            // Save+show finished but tab did not move: validation or
-            // server error. Give slow hydration a grace window first.
             if (sawBusy && Date.now() - quietSince > 2500) {
               const err = window.__FC_LAST_WEBSITE_ERROR__;
               return { ok: false, reason: (err && err.at > t0 - 1000 && err.text)
@@ -9409,13 +10237,77 @@
         const btn = document.createElement('button');
         btn.textContent = 'Stop';
         btn.style.cssText = 'background:#dc2626;color:#fff;border:0;border-radius:8px;padding:4px 10px;font-weight:700';
-        btn.addEventListener('click', () => { halnagadSeqStop = true; });
+        btn.addEventListener('click', () => {
+          halnagadSeqStop = true;
+          seqStopExplicit = true;
+          suppressFallbackRefill = true;
+          const sp = document.getElementById('fc-seq-status-text');
+          if (sp) sp.textContent = 'Halnagad: stopping — current save will finish, then sequence stops…';
+        });
         el.appendChild(span); el.appendChild(btn);
         document.body.appendChild(el);
       }
       const span = el.querySelector('#fc-seq-status-text');
       if (span) span.textContent = text;
     } catch (_) {}
+  }
+  function perTabMissingFields(detail, info, vm, payload) {
+    const out = [];
+    const add = (x) => { if (x && !out.includes(x)) out.push(x); };
+    const key = fcNormalizeHalnagadTabKey(info && info.key);
+    if (key === 'personal_info') {
+      const mob = fcPanelMobile(payload);
+      const liveMob = toEnDigits(String((vm && vm.form && vm.form.mobile) || '')).replace(/\D+/g, '');
+      if (!/^01\d{9}$/.test(mob)) add('Mobile number');
+      else if (liveMob !== mob) add('Mobile number not landed');
+      const husband=fcHalnagadHusband(payload);
+      if(husband&&!fcIsMarriedSelected(vm,[vm])
+        &&String(((payload.head||{}).spouse_name_bn)||husband.name_bn||'').trim())
+        add('Spouse name cannot save: website marital status is not Married (not changed) — set Married on website or clear spouse name, then resume');
+      if(husband&&fcIsMarriedSelected(vm,[vm])){
+        const head=(payload&&payload.head)||{};
+        const wantBn=String(head.spouse_name_bn||husband.name_bn||'').trim();
+        const wantEn=String(head.spouse_name_en||husband.name_en||'').trim();
+        const form=(vm&&vm.form)||{};
+        if(wantBn&&'spouse_name_bn' in form&&String(form.spouse_name_bn||'').trim()!==wantBn)add('Spouse name not landed');
+        if(wantEn&&'spouse_name_en' in form&&String(form.spouse_name_en||'').trim()!==wantEn)add('Spouse name not landed');
+      }
+      return out;
+    }
+    const all = [...((detail && detail.optionUnfilled) || []),
+      ...((detail && detail.correctionsPending) || [])];
+    const tabPatterns = {
+      address: /address|division|district|upazila|union|ward|village|post/i,
+      bank_mfs_info: /bank|branch|account|mfs|mobile banking/i,
+      family_card_info: /programme|program|allowance|mfs/i,
+      eligibility: /pmt|eligibility|house|room|asset/i,
+      family_members: /member|education|profession|marital|health|ssnp|dss|facility/i,
+      cash_usage: /cash/i,
+      image: /photo|image|signature|house/i,
+      nominee: /nominee/i,
+    };
+    const pat = tabPatterns[key];
+    if (pat) all.filter((x) => pat.test(String(x))).forEach(add);
+    return out;
+  }
+  async function halnagadRecoverSkippedTabs(vm, info, expectedId) {
+    const skippedTabs = info.keys.slice(0, info.idx);
+    if (!skippedTabs.length) return { ok: true, skippedTabs, skippedVerified: true };
+    if (!vm || typeof vm.goToTab !== 'function') {
+      return { ok: false, skippedTabs, skippedVerified: false,
+        reason: 'earlier tabs not verified saved and goToTab(0) unavailable' };
+    }
+    try { await vm.goToTab(0); } catch (e) {
+      return { ok: false, skippedTabs, skippedVerified: false,
+        reason: 'could not return to first tab: ' + ((e && e.message) || e) };
+    }
+    const settled = await waitHalnagadSettle(info.key, 15000,
+      { expectedId, beforeKeys: info.keys });
+    if (!settled.ok || settled.info.idx !== 0) {
+      return { ok: false, skippedTabs, skippedVerified: false,
+        reason: settled.reason || 'first tab did not load' };
+    }
+    return { ok: true, skippedTabs, skippedVerified: false, recovered: true };
   }
   async function runHalnagadSequential(payload) {
     if (autofillInFlight) {
@@ -9427,12 +10319,14 @@
     autofillInFlight = true;
     halnagadSeqActive = true;
     halnagadSeqStop = false;
-    // (v132) Explicit halnagad Auto-Fill: this is the only entry
-    // that arms halnagad background healing. Normal-form carry
-    // (watch timers, normal photo records, consent context) dies.
+    seqStopExplicit = false;
+    suppressFallbackRefill = false;
+    halnagadVerifiedSavedTabs.clear();
     fcWatcherEpoch++;
     sameAsPermanentClickedThisRun = false;
-    fcArmHalnagadExplicit(payload, 'autofill');
+    const nodes0 = getVueNodes();
+    fcArmHalnagadExplicit(payload, 'autofill', nodes0.allVms);
+    fcActiveWatcherBinding = fcFormBinding(payload, 'halnagad', nodes0.allVms);
     clearActiveWatchTimers();
     try {
       for (const [pk, rec] of [...photoWatchState.pending]) {
@@ -9440,40 +10334,121 @@
       }
     } catch (_) {}
     try { consentContext = null; } catch (_) {}
+    const expectedId = fcPayloadHeadId(payload);
     const doneTabs = [];
     let lastDetail = null, stopTab = '', stopReason = '';
-    let skippedTabs = [];
-    try { const vmS = halnagadVmNow(); if (vmS) { const infoS = halnagadTabInfo(vmS);
-      skippedTabs = infoS.keys.slice(0, infoS.idx); } } catch (_) {}
+    let skippedTabs = [], skippedVerified = true;
     try {
-      for (let guard = 0; guard < 16; guard++) {
-        if (halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+      const vmS = halnagadVmNow();
+      if (!vmS) stopReason = 'halnagad form not found';
+      else {
+        const live0 = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+        if (!live0.matched) stopReason = 'halnagad live identity mismatch/blank';
+        else {
+          const infoS = halnagadTabInfo(vmS);
+          if (infoS.idx > 0) {
+            seqStatusPill('Halnagad: returning to first tab to verify earlier tabs…');
+            const rec = await halnagadRecoverSkippedTabs(vmS, infoS, expectedId);
+            skippedTabs = rec.skippedTabs;
+            skippedVerified = !!rec.skippedVerified;
+            if (!rec.ok) stopReason = rec.reason;
+          }
+        }
+      }
+      for (let guard = 0; !stopReason && guard < 16; guard++) {
+        if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
         const vm0 = halnagadVmNow();
         if (!vm0) { stopReason = 'halnagad form not found'; break; }
+        const live = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+        if (!live.matched) { stopReason = 'halnagad live identity mismatch/blank'; break; }
         const info = halnagadTabInfo(vm0);
+        if (!info.keys.length) { stopReason = 'halnagad tab definitions missing (visibleTabDefs empty)'; break; }
         stopTab = info.key;
         seqStatusPill('Halnagad: filling ' + info.key + '…');
         const detail = await runAutofill(payload, {
-          inner: true, finalTab: info.isLast, armWatchers: info.isLast, skippedTabs });
+          inner: true, finalTab: info.isLast, armWatchers: info.isLast,
+          tabKey: info.key, skippedTabs, skippedVerified });
         lastDetail = detail;
+        fcMirrorPmtSubVariableIds(halnagadVmNow());
+        if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
         if (!detail || detail.success === false) {
           stopReason = (detail && detail.message) || 'fill failed';
           break;
         }
-        if (info.isLast) { doneTabs.push(info.key); stopReason = ''; break; }
-        if (halnagadSeqStop) { stopReason = 'stopped by user'; break; }
-        const vm = halnagadVmNow() || vm0;
-        // Validate current tab before saving it.
-        if (typeof vm.validateTab === 'function') {
-          let valid = true, validateErr = '';
-          try { valid = await vm.validateTab(info.idx); }
-          catch (e) { valid = false; validateErr = String((e && e.message) || e || 'validation error'); }
-          if (valid === false) {
-            const perTab = (detail.consentMissing || []).filter((x) => !/consent|photo/i.test(x));
-            stopReason = 'incomplete on ' + info.key + ': ' + (validateErr
-              || perTab.join('; ') || 'required fields missing on this tab');
+        if (info.key === 'address' || panelAddressSame(payload)) {
+          const cascadeOk = await fcWaitAddressCascadeSettle(getVueNodes().allVms, payload);
+          if (!cascadeOk && info.key === 'address') {
+            stopReason = 'incomplete on address: address cascade did not settle';
             break;
           }
+        }
+        if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+        const vm = halnagadVmNow() || vm0;
+        const missing = perTabMissingFields(detail, info, vm, payload);
+        if (missing.length) {
+          stopReason = 'incomplete on ' + info.key + ': ' + missing.join('; ');
+          break;
+        }
+        if (info.isLast) {
+          // Final tab: verify settle/reload state without consent
+          // handling. Consent tab is never saved/ticked by us;
+          // another final tab may save+reload once.
+          let finalSaveReload = 'verified';
+          if (info.key !== 'consent' && typeof vm.saveCurrentTab === 'function') {
+            if (typeof vm.validateTab !== 'function') {
+              stopReason = 'validateTab method missing on ' + info.key;
+              break;
+            }
+            let valid = true, validateErr = '';
+            try { valid = await vm.validateTab(info.idx); }
+            catch (e) { valid = false; validateErr = String((e && e.message) || e); }
+            if (valid === false) {
+              stopReason = 'incomplete on ' + info.key + ': '
+                + (validateErr || 'required fields missing on this tab');
+              break;
+            }
+            if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+            try { await vm.saveCurrentTab(); }
+            catch (e) { stopReason = 'save failed: ' + ((e && e.message) || e); break; }
+            const settledFinal = await waitHalnagadSettle(info.key, 60000,
+              { expectedId, beforeKeys: info.keys, allowSameTab: true });
+            if (!settledFinal.ok) { stopReason = settledFinal.reason; break; }
+            finalSaveReload = 'saved-reloaded';
+          } else {
+            const settledFinal = await waitHalnagadSettle(info.key, 8000,
+              { expectedId, beforeKeys: info.keys, allowSameTab: true });
+            if (!settledFinal.ok && !seqStopExplicit) {
+              // Consent tab manual: a settle timeout does not make
+              // us touch consent; report sequence complete only if
+              // identity still matches.
+              const liveFinal = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+              if (!liveFinal.matched) { stopReason = settledFinal.reason; break; }
+            }
+          }
+          if (lastDetail) lastDetail.finalSaveReload = finalSaveReload;
+          doneTabs.push(info.key);
+          halnagadVerifiedSavedTabs.add(info.key);
+          if (skippedTabs.length && skippedTabs.every((k) => halnagadVerifiedSavedTabs.has(k))) {
+            skippedVerified = true;
+          }
+          stopReason = '';
+          break;
+        }
+        if (typeof vm.goNextTab !== 'function' && typeof vm.saveCurrentTab !== 'function') {
+          stopReason = 'goNextTab/saveCurrentTab method missing on ' + info.key; break;
+        }
+        if (typeof vm.validateTab !== 'function') {
+          stopReason = 'validateTab method missing on ' + info.key;
+          break;
+        }
+        let valid = true, validateErr = '';
+        try { valid = await vm.validateTab(info.idx); }
+        catch (e) { valid = false; validateErr = String((e && e.message) || e || 'validation error'); }
+        if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+        if (valid === false) {
+          stopReason = 'incomplete on ' + info.key + ': ' + (validateErr
+            || missing.join('; ') || 'required fields missing on this tab');
+          break;
         }
         seqStatusPill('Halnagad: saving ' + info.key + '…');
         try {
@@ -9487,39 +10462,76 @@
             btn.click();
           }
         } catch (e) {
-          stopReason = 'save failed: ' + (e && e.message || e);
+          stopReason = 'save/next failed after our validation passed (website re-validation): ' + ((e && e.message) || e);
           break;
         }
-        const settled = await waitHalnagadSettle(info.key);
+        if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
+        const settled = await waitHalnagadSettle(info.key, 60000,
+          { expectedId, beforeKeys: info.keys });
         if (!settled.ok) { stopReason = settled.reason; break; }
         doneTabs.push(info.key);
+        halnagadVerifiedSavedTabs.add(info.key);
       }
     } finally {
       halnagadSeqActive = false;
       seqStatusPill('');
       autofillInFlight = false;
     }
-    // Stopped before final tab: one last inner fill arms the
-    // blank-only halnagad watcher (paused during sequence) and
-    // leaves consent unticked. Resume = Auto-Fill again from here.
-    if (stopReason && lastDetail && lastDetail.success !== false) {
+    if (stopReason && !suppressFallbackRefill && !seqStopExplicit
+        && lastDetail && lastDetail.success !== false
+        && fcLiveIdentityState(getVueNodes().allVms, expectedId).matched) {
       try {
         autofillInFlight = true;
-        lastDetail = await runAutofill(payload, { inner: true, finalTab: false, armWatchers: true }) || lastDetail;
+        const vmNow = halnagadVmNow();
+        const infoNow = vmNow ? halnagadTabInfo(vmNow) : { key: stopTab };
+        lastDetail = await runAutofill(payload, { inner: true, finalTab: false,
+          armWatchers: true, tabKey: infoNow.key }) || lastDetail;
+        if (lastDetail && lastDetail.personalMobileOnly) {
+          const targetList = [{ ...(payload.head || {}), relation: 'Head/Self', relationship_id: 260 },
+            ...(payload.family_members || [])];
+          const defsFb = payload.form_defaults || {};
+          const forceFb = headCorrectionSets(fcFilterHalnagadHeadCorrections(
+            (payload.corrections && payload.corrections.head) || null, payload));
+          const countsFb = {
+            totalMembers: targetList.length,
+            maleCount: Number(defsFb.male_count || 0),
+            femaleCount: Number(defsFb.female_count || 0),
+            otherGenderCount: Number(defsFb.other_gender_count || 0),
+            bideshCount: Number(defsFb.bidesh_count || 0),
+            childrenUnder18: Number(defsFb.children_under_18 || 0),
+            religionId: defsFb.religion_id !== undefined ? normalizeReligionId(defsFb.religion_id) : 96,
+            isEthnic: Number(defsFb.is_ethnic || 0),
+            areaTypeId: Number(defsFb.area_type_id || 1),
+          };
+          const forcePmtFb = { qids: new Set([96, 138]), headEduId: null };
+          const nodesFb = getVueNodes();
+          const vmFb = halnagadVmNow() || nodesFb.vmHead;
+          try { watchSingleBranch(branchDesiredFromPayload(payload.head), vmFb, nodesFb.allVms, vmFb); } catch (_) {}
+          try { watchDynamicSections(vmFb, nodesFb.allVms, getHeadTargetObj(vmFb),
+            vmFb && Array.isArray(vmFb.familyMembers) ? vmFb.familyMembers : [],
+            targetList, payload.head || null, countsFb, defsFb, forcePmtFb); } catch (_) {}
+          try { watchOptionSelects(vmFb, vmFb,
+            vmFb && Array.isArray(vmFb.familyMembers) ? vmFb.familyMembers : [],
+            targetList, getHeadTargetObj(vmFb), payload.head || null, defsFb, forceFb); } catch (_) {}
+          watchHalnagadUpdate(payload, targetList, defsFb, forceFb, countsFb, forcePmtFb);
+        }
       } catch (_) {} finally { autofillInFlight = false; }
     }
     const base = lastDetail || { version: FC_INJECT_VERSION, success: false };
     const seqNote = stopReason
       ? ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
         + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
-        + '. Fix and press Auto-Fill to resume from this tab.'
+        + '. Fix and press Auto-Fill to resume. Consent and Submit are manual.'
       : ' Halnagad sequence complete: ' + doneTabs.join(' → ')
-        + (skippedTabs.length ? ' (resumed mid-form; earlier tabs assumed saved: ' + skippedTabs.join(', ') + ')' : '')
-        + '. Submit is yours to press.';
+        + (skippedTabs.length ? ' (earlier tabs recovered and verified: ' + skippedTabs.join(', ') + ')' : '')
+        + '. Consent and Submit are manual.';
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { ...base, version: FC_INJECT_VERSION,
         success: stopReason ? false : base.success !== false,
-        halnagadSequence: { doneTabs, skippedTabs, stoppedAt: stopReason ? stopTab : null, reason: stopReason || null },
+        consent: 'manual', consentMissing: [],
+        halnagadSequence: { doneTabs, skippedTabs, skippedVerified,
+          verifiedSavedTabs: [...halnagadVerifiedSavedTabs],
+          stoppedAt: stopReason ? stopTab : null, reason: stopReason || null },
         message: String(base.message || '') + seqNote }
     }));
   }
@@ -9536,12 +10548,44 @@
   let halnagadGate = null; // {id, verdict, program, at}
   const halnagadYesClicked = new Set();
   let halnagadUserSaidNo = '';
+  function fcGateExpired() {
+    return !halnagadGate || Date.now() - (halnagadGate.at || 0) >= 1800000;
+  }
   fcOnWindow(fcEvent('HALNAGAD_GATE'), (event) => {
     const d = event && event.detail;
     if (!d) return;
-    if (d.clear) { halnagadGate = null; fcClearAutoStart(); return; }
+    if (d.clear) {
+      halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
+      try { fcClearPendingPhotosForFamily(); } catch (_) {}
+      return;
+    }
     halnagadGate = { id: String(d.id || '').replace(/\D+/g, ''),
       verdict: String(d.verdict || ''), program: String(d.program || ''), at: Date.now() };
+    if (d.armOnly && d.autoStart) {
+      // Known-benefit arm-only: panel did NOT push normal form.
+      const tok = fcArmAutoStart({ head: { nid: halnagadGate.id } },
+        { flag: d.autoStart, armOnly: true });
+      if (tok) {
+        const dialogVm = halnagadDialogVm();
+        if (dialogVm && dialogVm.halnagadDialog) {
+          const fid = dialogVm.data && (dialogVm.data.verification_number
+            || dialogVm.data.nid || dialogVm.data.brn_id);
+          if (fcIdsMatch(tok.id, fid)) {
+            tok.dialogKey = String(dialogVm.halnagadDialogAnimKey || '') + '|' + String(fid || '');
+            tok.dialogAt = Date.now();
+          }
+        }
+        if (isHalnagadUpdatePath() || halnagadVmNow()) {
+          // Already halnagad: dispatch sequence directly via ask,
+          // do not tell user to press Verify.
+          tok.dialogKey = tok.dialogKey || ('arm-only|' + tok.id);
+          tok.dialogAt = tok.dialogAt || Date.now();
+          tok.leaveRouteAt = Date.now();
+          tok.seenHalnagad = true;
+        }
+        try { window.__FC_HALNAGAD_AUTOSTART__ = tok; } catch (_) {}
+      }
+    }
   });
   function gateIdMatches(gateId, formId) {
     const a = String(gateId || '').replace(/\D+/g, '');
@@ -9571,8 +10615,10 @@
           if (vmY && vmY.halnagadDialog) {
             try { const t0 = fcAutoStartToken();
               const fid = vmY.data && (vmY.data.verification_number || vmY.data.nid || vmY.data.brn_id);
-              if (t0 && fcIdsMatch(t0.id, fid)) t0.dialogKey = String(vmY.halnagadDialogAnimKey || '') + '|' + String(fid || '');
-              else if (t0) fcClearAutoStart();
+              if (t0 && fcIdsMatch(t0.id, fid)) {
+                t0.dialogKey = String(vmY.halnagadDialogAnimKey || '') + '|' + String(fid || '');
+                t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
+              } else if (t0) fcClearAutoStart();
             } catch (_) {}
             fcWatcherEpoch++;
             clearActiveWatchTimers();
@@ -9601,26 +10647,25 @@
     const tick = () => {
       try {
         if (!fcInjectorAlive() || halnagadSeqActive || autofillInFlight) return;
+        if (halnagadGate && fcGateExpired()) halnagadGate = null;
+        const tokRoute = fcAutoStartToken();
+        if (tokRoute && tokRoute.seenHalnagad && !isHalnagadUpdatePath()
+            && !halnagadVmNow()) { fcClearAutoStart(); return; }
         if (isHalnagadUpdatePath()) {
           // One-press: token + hydrated halnagad form + identity
           // match -> ask panel once to dispatch sequential fill.
           const tok = fcAutoStartToken();
           if (!tok || tok.used) return;
-          if (Date.now() - (tok.at || 0) >= 1800000) { fcClearAutoStart(); return; }
+          tok.seenHalnagad = true;
           if (!tok.dialogKey) return; // manual navigation: no auto-start
           const vm = halnagadVmNow();
           if (!vm || halnagadBusy(vm)) { tok.stable = 0; return; }
           if (!Array.isArray(vm.visibleTabDefs) || !vm.visibleTabDefs.length) return;
           if (!vm.form && !vm.beneficiary) return;
-          const row0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
-          const liveId = (vm.form && (vm.form.verification_number || vm.form.nid || vm.form.brn_id))
-            || (row0 && (row0.verification_number || row0.nid || row0.brn_id)) || '';
-          if (!liveId) return; // hydration not finished
-          if (!fcIdsMatch(tok.id, liveId)) { fcClearAutoStart(); return; }
-          const sig = [liveId, (vm.visibleTabDefs || []).map((d) => d && (d.key || d.id)).join(','),
-            vm.form ? Object.keys(vm.form).length : 0,
-            Array.isArray(vm.familyMembers) ? vm.familyMembers.length : 0,
-            vm.addressForm ? Object.values(vm.addressForm).filter((x) => x !== null && x !== '').length : 0].join('|');
+          const liveState = fcLiveIdentityState(getVueNodes().allVms, tok.id);
+          if (liveState.status === 'blank') return; // hydration not finished
+          if (!liveState.matched) { fcClearAutoStart(); return; }
+          const sig = fcHydrationSignature(vm, liveState.ids.join(','));
           tok.stable = (tok.stableSig === sig) ? (tok.stable || 0) + 1 : 1;
           tok.stableSig = sig;
           if (tok.stable < 2) return; // hydration signature stable two ticks
@@ -9629,6 +10674,10 @@
             seqStatusPill('Halnagad: auto-start not acknowledged — press Auto-Fill.');
             setTimeout(() => seqStatusPill(''), 6000);
             fcClearAutoStart(); return;
+          }
+          if (!tok.ackNonce) {
+            tok.ackNonce = 'ack-' + Date.now().toString(36) + '-'
+              + Math.random().toString(36).slice(2, 10);
           }
           tok.ackTries = (tok.ackTries || 0) + 1;
           tok.lastAskAt = Date.now();
@@ -9639,11 +10688,34 @@
             window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'), {
               detail: { kind: 'warning', text: 'Halnagad: auto-starting sequential fill (one-press)' } }));
             window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_AUTO_START'), {
-              detail: { id: tok.id, fingerprint: tok.fingerprint, dialogKey: tok.dialogKey } }));
+              detail: { id: tok.id, fingerprint: tok.fingerprint,
+                dialogKey: tok.dialogKey, ackNonce: tok.ackNonce,
+                dialogAt: tok.dialogAt || 0, leaveRouteAt: tok.leaveRouteAt || 0 } }));
           } catch (_) {}
           return;
         }
         const vm = halnagadDialogVm();
+        // Benefit arm-only fallback: Verify succeeded (or BRN local
+        // verify), no dialog/gate path appeared within grace ->
+        // panel clears token and normal-fills honestly. Gate codes
+        // that still expect a dialog retain the token.
+        const tokArm = fcAutoStartToken();
+        if (tokArm && tokArm.armOnly && !tokArm.dialogKey && vm && !vm.halnagadDialog) {
+          const verified = vm.nidVerified === true || Number(vm.status_code) === 200
+            || (vm.data && (vm.data.nidVerified === true || Number(vm.data.status_code) === 200));
+          const gateCode = String(vm.halnagadGateCode || vm.gateCode || vm.eligibilityErrorCode || '');
+          const dialogExpected = vm.canOfferMigrate === true || vm.can_offer_migrate === true
+            || ['already_family_card','application_already_family_card'].includes(gateCode);
+          const formIdA = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
+          if (verified && !dialogExpected && formIdA && fcIdsMatch(tokArm.id, formIdA)) {
+            if (!tokArm.verifiedSince) tokArm.verifiedSince = Date.now();
+            else if (Date.now() - tokArm.verifiedSince > 3000 && !tokArm.fallbackSent) {
+              tokArm.fallbackSent = true;
+              window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_ARM_ONLY_FALLBACK'), {
+                detail: { id: tokArm.id, fingerprint: tokArm.fingerprint } }));
+            }
+          }
+        }
         if (!vm || !vm.halnagadDialog || vm.halnagadLoading) return;
         const formId = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
         if (String(formId || '').replace(/\D+/g, '').length < 10) return;
@@ -9651,11 +10723,15 @@
         // already returned can_offer_migrate; require programme
         // + a beneficiary/application source (site defaults a
         // missing source to beneficiary) before trusting it.
-        const prog = vm.halnagadCurrentProgram || null;
-        const progName = prog && (prog.name_en || prog.name_bn || prog.name || '');
-        const source = String(vm.halnagadMigrateSource || 'beneficiary').trim().toLowerCase();
-        const liveDialog = !!(prog && (progName || prog.id)
-          && (source === 'beneficiary' || source === 'application'));
+        const progRaw = vm.halnagadCurrentProgram || vm.current_program
+          || vm.currentProgram || null;
+        const prog = (typeof progRaw === 'string') ? { name_en: progRaw } : progRaw;
+        const progName = prog && (prog.name_en || prog.name_bn || prog.name
+          || prog.program_name || prog.programName || prog.title || '');
+        const sourceRaw = vm.halnagadMigrateSource || vm.migrate_source
+          || vm.migrateSource || (prog && (prog.source || prog.migrate_source)) || (progName ? 'beneficiary' : '');
+        const source = String(sourceRaw).trim().toLowerCase();
+        const liveDialog = (source === 'beneficiary' || source === 'application'); // programme optional: open dialog+identity+source
         let reason = '';
         if (halnagadGate && halnagadGate.id) {
           if (!gateIdMatches(halnagadGate.id, formId)) return; // different person
@@ -9676,7 +10752,11 @@
         if (halnagadYesClicked.has(key) || halnagadUserSaidNo === key) return;
         if (typeof vm.confirmHalnagadYes !== 'function') return;
         halnagadYesClicked.add(key);
-        try { const t0 = fcAutoStartToken(); if (t0 && fcIdsMatch(t0.id, formId)) t0.dialogKey = key; } catch (_) {}
+        try { const t0 = fcAutoStartToken();
+          if (t0 && fcIdsMatch(t0.id, formId)) {
+            t0.dialogKey = key; t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
+          } else if (t0) fcClearAutoStart();
+        } catch (_) {}
         // (v132) Route boundary: normal-form watchers/photos/
         // consent context must not carry into halnagad. Pending
         // verification photos stay pending (gated on halnagad
@@ -9715,14 +10795,24 @@
     const d = event && event.detail;
     const tok = fcAutoStartToken();
     if (!tok || !d) return;
-    if (d.ok) { tok.used = true; }
-    else {
-      seqStatusPill('Halnagad: auto-start cancelled (' + (d.reason || 'panel data changed') + ') — press Auto-Fill.');
-      setTimeout(() => seqStatusPill(''), 6000);
-      fcClearAutoStart();
+    // ACK bound to ask nonce/dialog/fingerprint: stale ACK cannot
+    // consume or clear the current token.
+    if (!d.ackNonce || !tok.ackNonce || d.ackNonce !== tok.ackNonce) return;
+    if (!d.dialogKey || !tok.dialogKey || d.dialogKey !== tok.dialogKey) return;
+    if (!d.fingerprint || !tok.fingerprint || d.fingerprint !== tok.fingerprint) return;
+    if (!d.id || !fcIdsMatch(tok.id, d.id)) return;
+    if (d.ok) { tok.used = true; return; }
+    if (d.retryable) {
+      tok.lastAskAt = 0;
+      tok.ackTries = Math.max(0, (tok.ackTries || 1) - 1);
+      seqStatusPill('Halnagad: auto-start retrying (' + (d.reason || 'temporary') + ')…');
+      setTimeout(() => seqStatusPill(''), 4000);
+      return;
     }
+    seqStatusPill('Halnagad: auto-start cancelled (' + (d.reason || 'panel data changed') + ') — press Auto-Fill.');
+    setTimeout(() => seqStatusPill(''), 6000);
+    fcClearAutoStart();
   });
-
   // (v132) Manual halnagad Next/Save: if a handed payload record
   // exists (e.g. from a predecessor injector) and its head
   // identity matches the live halnagad form, the user's own save
@@ -9734,7 +10824,6 @@
         try {
           if (!fcInjectorAlive() || halnagadSeqActive) return;
           if (!isHalnagadUpdatePath()) return;
-          if (fcHalnagadArmRecord()) { fcHalnagadExplicitArm.at = Date.now(); return; } // refresh expiry on manual save
           const t = event && event.target;
           const btn = t && t.closest ? t.closest('button') : null;
           if (!btn || btn.disabled || btn.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')) return;
@@ -9742,15 +10831,17 @@
           const cls = String(btn.className || '');
           if (!/পরবর্তী|সংরক্ষণ|next|save/i.test(label) && !/family-card-form-footer__btn--(next|save)/.test(cls)) return;
           const handed = window.__FC_HALNAGAD_WATCH__;
-          if (!handed || !handed.payload || Date.now() - (handed.at || 0) >= 1800000) return;
+          const arm = fcHalnagadArmRecord();
           const vm = halnagadVmNow();
           if (!vm) return;
-          const row0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
-          const liveId = (vm.form && (vm.form.verification_number || vm.form.nid || vm.form.brn_id))
-            || (row0 && (row0.verification_number || row0.nid || row0.brn_id)) || '';
-          const handedId = handed.headId || fcPayloadHeadId(handed.payload);
-          if (!handedId || !liveId || !fcIdsMatch(handedId, liveId)) return;
-          fcArmHalnagadExplicit(handed.payload, 'manual-save');
+          const expectedId = (arm && arm.id)
+            || (handed && (handed.headId || fcPayloadHeadId(handed.payload))) || '';
+          const live = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+          const verifiedManualSave = !!(expectedId && live.matched);
+          if (!verifiedManualSave) return;
+          if (arm) { arm.at = Date.now(); return; }
+          if (!handed || !handed.payload || Date.now() - (handed.at || 0) >= 1800000) return;
+          fcArmHalnagadExplicit(handed.payload, 'manual-save', getVueNodes().allVms);
           watchHalnagadUpdate(handed.payload, handed.targetMemberList || [],
             handed.defs || {}, handed.force, handed.counts, handed.forcePmt);
         } catch (_) {}
@@ -9765,12 +10856,30 @@
     if (!fcInjectorAlive()) return;
     const payload = event.detail;
     if (!payload) return;
+    if (autofillInFlight) {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success: true,
+          message: 'Autofill is already running — please wait, one click is enough.' }
+      }));
+      return;
+    }
     let hal = false;
     try {
       hal = isHalnagadUpdatePath()
         || (getVueNodes().allVms || []).some((v) => isHalnagadUpdateVm(v));
     } catch (_) {}
-    if (hal) { fcClearAutoStart(); await runHalnagadSequential(payload); }
+    if (hal) {
+      const acc = payload._fcAutoStartAck;
+      const tokAcc = fcAutoStartToken();
+      if (acc && tokAcc && acc.ackNonce && acc.ackNonce === tokAcc.ackNonce
+          && acc.dialogKey === tokAcc.dialogKey
+          && acc.fingerprint === tokAcc.fingerprint
+          && fcIdsMatch(tokAcc.id, acc.id)) {
+        try { window.dispatchEvent(new CustomEvent(
+          fcEvent('HALNAGAD_AUTO_START_ACCEPTED'), { detail: { ...acc } })); } catch (_) {}
+      }
+      fcClearAutoStart(); await runHalnagadSequential(payload);
+    }
     else {
       fcArmAutoStart(payload);
       // (v132) Normal dispatch invalidates any halnagad carry:
@@ -10651,7 +11760,31 @@
   // identical record (same slot + photo key) keeps its original
   // deadline/re-upload budget instead of stacking a new watcher;
   // a different photo for the slot replaces the record.
-  function watchUploadedPhotos(records, mediaVm, reupload) {
+  function fcPhotoIdentityKey(payload, vms, mediaVm) {
+    const binding = fcFormBinding(payload,
+      fcOnHalnagadForm(vms) ? 'halnagad' : 'normal', vms || []);
+    let vmId = '';
+    if (mediaVm && (typeof mediaVm === 'object' || typeof mediaVm === 'function')) {
+      let id = photoWatchState.vmIds.get(mediaVm);
+      if (!id) { id = photoWatchState.nextVmId++; photoWatchState.vmIds.set(mediaVm, id); }
+      vmId = String(id);
+    }
+    // Remount must not defeat coalesce when identity present;
+    // blank identity must not coalesce across forms (vmId only then).
+    return [binding.id, binding.kind, binding.draftId, binding.tokenHash,
+      binding.id ? '' : vmId].join('|');
+  }
+  function fcClearPendingPhotosForFamily() {
+    try {
+      photoWatchState.pendingVerification = null;
+      if (photoWatchState.pendingVerificationTimer) {
+        clearInterval(photoWatchState.pendingVerificationTimer);
+        photoWatchState.pendingVerificationTimer = null;
+      }
+      window.__FC_PENDING_PHOTOS__ = null;
+    } catch (_) {}
+  }
+  function watchUploadedPhotos(records, mediaVm, reupload, binding) {
     records = Array.isArray(records) ? records : [];
     // (v110) Even with no new records, pending records must re-arm
     // after a later Auto-Fill cleared the singleton timer.
@@ -10684,6 +11817,8 @@
         existing.im = r.im;
         existing.normal = normalPhotoWatcher;
         existing.epoch = fcWatcherEpoch;
+        existing.binding = binding || existing.binding || fcActiveWatcherBinding;
+        existing.identityKey = r.identityKey || existing.identityKey || '';
         if (normalPhotoWatcher) {
           // v96 armed a fresh 45s watcher on every upload/click.
           existing.expiresAt = Date.now() + 45000;
@@ -10693,7 +11828,9 @@
         continue;
       }
       st.pending.set(pendingKey, {
-        ...r, key, pendingKey, mediaVm, reupload, normal: normalPhotoWatcher, epoch: fcWatcherEpoch, reuploads: 0, expiresAt: Date.now() + 45000
+        ...r, key, pendingKey, mediaVm, reupload, normal: normalPhotoWatcher,
+        epoch: fcWatcherEpoch, binding: binding || fcActiveWatcherBinding,
+        identityKey: r.identityKey || '', reuploads: 0, expiresAt: Date.now() + 45000
       });
     }
     if (!st.pending.size) return;
@@ -10752,8 +11889,14 @@
           // (v132) Form-kind gate: a normal photo record dies on
           // halnagad navigation; a halnagad record needs the
           // explicit halnagad arm. Never rebind across forms.
-          if (rec.normal ? !fcNormalWatcherAllowed(rec.epoch, [vm])
-              : !fcHalnagadWatcherAllowed(null, [vm])) {
+          const gateNodes = (typeof getCachedVueNodes === 'function')
+            ? getCachedVueNodes() : { allVms: [vm] };
+          const gateVms = gateNodes.allVms && gateNodes.allVms.length ? gateNodes.allVms : [vm];
+          if (!fcInjectorAlive() || !vm || (vm.$el && vm.$el.isConnected === false)
+              || (rec.binding && !fcBindingStillValid(rec.binding, gateVms,
+                { ignoreEpoch: !rec.normal }))
+              || (rec.normal ? !fcNormalWatcherAllowed(rec.epoch, gateVms, rec.binding)
+              : !fcHalnagadWatcherAllowed(null, gateVms, rec.binding))) {
             st.pending.delete(rec.pendingKey); continue;
           }
           let curPath = null;
@@ -10823,8 +11966,11 @@
           if (rec.reuploads >= 2) { st.pending.delete(rec.pendingKey); continue; }
           if (typeof siteSavingGate === 'function' && siteSavingGate([vm, cachedOwners && cachedOwners.vmHead, cachedOwners && cachedOwners.vmMembers], Date.now())) continue;
           if (typeof tryWatcherHeavy === 'function' && !tryWatcherHeavy('photo')) continue;
-          if (rec.normal ? !fcNormalWatcherAllowed(rec.epoch, [vm])
-              : !fcHalnagadWatcherAllowed(null, [vm])) {
+          if (!fcInjectorAlive() || st.pending.get(rec.pendingKey) !== rec
+              || (rec.binding && !fcBindingStillValid(rec.binding, gateVms,
+                { ignoreEpoch: !rec.normal }))
+              || (rec.normal ? !fcNormalWatcherAllowed(rec.epoch, gateVms, rec.binding)
+              : !fcHalnagadWatcherAllowed(null, gateVms, rec.binding))) {
             st.pending.delete(rec.pendingKey); continue;
           }
           rec.reuploads++;
@@ -10832,6 +11978,19 @@
           // a watcher re-upload can never race a queued photo run.
           const reuploadFn = rec.reupload;
           const run = async () => {
+            // queued photo re-gate + injector destroyed check
+            if (!fcInjectorAlive() || st.pending.get(rec.pendingKey) !== rec
+                || !vm || (vm.$el && vm.$el.isConnected === false)) {
+              return { status: 'manual' };
+            }
+            const qNodes = (typeof getVueNodes === 'function') ? getVueNodes() : { allVms: [vm] };
+            const qVms = qNodes.allVms && qNodes.allVms.length ? qNodes.allVms : [vm];
+            if ((rec.binding && !fcBindingStillValid(rec.binding, qVms,
+                  { ignoreEpoch: !rec.normal }))
+                || (rec.normal ? !fcNormalWatcherAllowed(rec.epoch, qVms, rec.binding)
+                : !fcHalnagadWatcherAllowed(null, qVms, rec.binding))) {
+              return { status: 'manual' };
+            }
             if (typeof siteSavingGate === 'function' && siteSavingGate([vm], Date.now())) {
               rec.reuploads = Math.max(0, rec.reuploads - 1);
               return { status: 'quiet' };
@@ -10868,6 +12027,10 @@
             }
             if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
             if (r && r.status === 'uploaded') {
+              if (rec.normal) {
+                try { fcConsentReevaluateAfterHeal('photo-watcher',
+                  { uploaded: 1, failed: [], slots: [{ slot: rec.field, status: 'uploaded' }] }); } catch (_) {}
+              }
               if (r.newPath) rec.newPath = r.newPath;
               if (r.newPreview) rec.newPreview = r.newPreview;
               // Keep the landed record in step with the re-upload.
@@ -10906,11 +12069,31 @@
     // (v98) Key is the photo set only: fresh VM identities from
     // each watcher scan defeated coalescing, and fingerprints are
     // memoized per image object instead of re-hashing dataUrls.
-    const key = (payload && payload._fcAllowDraftCreate ? 'allow|' : '') + images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0')
+    const mediaVm0 = findUploadMediaVm(vmHead, allVms);
+    const identityKey = fcPhotoIdentityKey(payload, allVms, mediaVm0);
+    const claimPhotoKey = images.map((im) => (im && im.slot) + ':' + photoFingerprint(im)).join('|');
+    if (st.pendingClaim && st.pendingClaim.promise
+        && fcIdsMatch(st.pendingClaim.headId, fcPayloadHeadId(payload))
+        && st.pendingClaim.photoKey === claimPhotoKey) {
+      return st.pendingClaim.promise; // pending+sequence race: exactly one
+    }
+    // pending+sequence exactly one: pending + explicit sequence exactly once: same coalesce key
+    // (no allow-draft distinction) and pending record superseded.
+    try {
+      const pp = st.pendingVerification;
+      if (pp && fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload))
+          && fcOnHalnagadForm(allVms)) fcClearPendingPhotosForFamily();
+    } catch (_) {}
+    const key = identityKey + '|' + images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0')
       + ':' + photoFingerprint(im)).join('|');
     const existing = st.coalesced.get(key);
     if (existing) return existing;
     const run = async () => {
+      if (!fcInjectorAlive()) {
+        return { attempted: 0, uploaded: 0, skipped: 0,
+          failed: images.map((im) => ({ slot: im && im.slot, message: 'Injector replaced' })),
+          slots: images.map((im) => ({ slot: im && im.slot, status: 'failed', message: 'Injector replaced' })) };
+      }
       photoUploadInFlight = true;
       try { return await uploadPulledPhotosOnce(payload, vmHead, allVms); }
       finally { photoUploadInFlight = false; }
@@ -10932,39 +12115,95 @@
   function applicantVerifiedForPhotos(vms) {
     return (vms || []).some((v) => v && (Number(v.status_code) === 200 || v.nidVerified === true));
   }
-  function armPendingVerificationPhotos(payload, vmHead, allVms) {
+  function armPendingVerificationPhotos(payload, vmHead, allVms, opts) {
     const st = photoWatchState;
-    st.pendingVerification = { payload, vmHead, allVms, epoch: fcWatcherEpoch, expiresAt: Date.now() + 1800000, headNid: String((payload && payload.head && (payload.head.nid || payload.head.verification_number)) || '').replace(/\D/g, '') };
-    try { window.__FC_PENDING_PHOTOS__ = { payload, at: Date.now(), headNid: st.pendingVerification.headNid }; } catch (_) {}
+    const headId = fcPayloadHeadId(payload);
+    const photoKey = (payload && Array.isArray(payload.images) ? payload.images : [])
+      .map((im) => (im && im.slot) + ':' + photoFingerprint(im)).join('|');
+    const existing = st.pendingVerification;
+    const handed = (typeof window !== 'undefined' && window.__FC_PENDING_PHOTOS__) || null;
+    const sameExisting = existing && fcIdsMatch(existing.headId || existing.headNid, headId)
+      && existing.photoKey === photoKey;
+    const at = sameExisting ? existing.at
+      : ((opts && opts.at) || (handed && fcIdsMatch(handed.headId || handed.headNid, headId)
+        ? handed.at : Date.now()));
+    if (Date.now() - at >= 1800000) { // expired: never rearm
+      if (existing) fcClearPendingPhotosForFamily();
+      try { window.__FC_PENDING_PHOTOS__ = null; } catch (_) {}
+      return;
+    }
+    const expiresAt = sameExisting ? existing.expiresAt : (at + 1800000);
+    if (existing && !sameExisting) fcClearPendingPhotosForFamily();
+    st.pendingVerification = { payload, vmHead, allVms, epoch: fcWatcherEpoch,
+      at, expiresAt, headId, headNid: headId, photoKey,
+      binding: fcFormBinding(payload, fcOnHalnagadForm(allVms) ? 'halnagad' : 'normal', allVms) };
+    try { window.__FC_PENDING_PHOTOS__ = { payload, at, headId, headNid: headId }; } catch (_) {}
     if (st.pendingVerificationTimer && typeof activeWatchTimers !== 'undefined' && !activeWatchTimers.has(st.pendingVerificationTimer)) st.pendingVerificationTimer = null;
     if (st.pendingVerificationTimer) return;
     const timer = setInterval(async () => {
       const rec = st.pendingVerification;
-      if (!rec || Date.now() > rec.expiresAt) { clearInterval(timer); if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null; st.pendingVerification = null; return; }
-      if (photoUploadInFlight) return;
+      if (!rec || Date.now() > rec.expiresAt) {
+        clearInterval(timer);
+        if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null;
+        if (st.pendingVerification === rec) fcClearPendingPhotosForFamily();
+        return;
+      }
+      if (!fcInjectorAlive() || photoUploadInFlight) return;
       let fresh = null;
       try { fresh = typeof getCachedVueNodes === 'function' ? getCachedVueNodes() : (typeof getVueNodes === 'function' ? getVueNodes() : null); } catch (_) {}
       const head = (fresh && fresh.vmHead) || rec.vmHead;
       const vms = (fresh && fresh.allVms) || rec.allVms || [];
-      // (v132) On halnagad, pending normal-form photos stay
-      // pending until the explicit halnagad Auto-Fill sequence;
-      // they never upload (or create a draft) by themselves.
       if (fcOnHalnagadForm(vms) && !fcHalnagadWatcherAllowed(rec.payload, vms)) return;
       if (!fcOnHalnagadForm(vms) && rec.epoch !== undefined && rec.epoch !== fcWatcherEpoch
           && !fcHalnagadWatcherAllowed(rec.payload, vms)) {
-        // New Auto-Fill press superseded this pending record.
-        if (st.pendingVerification === rec) { st.pendingVerification = null; clearInterval(timer); }
+        if (st.pendingVerification === rec) fcClearPendingPhotosForFamily();
+        return;
+      }
+      const live = fcLiveIdentityState(vms, rec.headId || rec.headNid);
+      if (live.status === 'blank') return; // blank identity waits, never passes
+      if (!live.matched) {
+        if (st.pendingVerification === rec) fcClearPendingPhotosForFamily();
         return;
       }
       const mediaVm = findUploadMediaVm(head, vms);
-      if (!mediaVm) return;
-      if (!mediaDraftIdValue(mediaVm) && !applicantVerifiedForPhotos([mediaVm, head, ...vms])) return;
-      const curNid = String((head && head.data && (head.data.verification_number || head.data.nid)) || (mediaVm.data && (mediaVm.data.verification_number || mediaVm.data.nid)) || '').replace(/\D/g, '');
-      if (rec.headNid && curNid && !fcIdsMatch(rec.headNid, curNid)) { st.pendingVerification = null; try { window.__FC_PENDING_PHOTOS__ = null; } catch (_) {} clearInterval(timer); if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null; return; }
-      st.pendingVerification = null; try { window.__FC_PENDING_PHOTOS__ = null; } catch (_) {}
-      clearInterval(timer); if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null;
-      const p = uploadPulledPhotos({ ...rec.payload, _fcAllowDraftCreate: true }, head, vms); // coalesced, no duplicate
-      try { await p; } catch (_) {}
+      if (!mediaVm || (mediaVm.$el && mediaVm.$el.isConnected === false)) return;
+      const verifiedVms = [mediaVm, head, ...vms].filter((v) => v
+        && (Number(v.status_code) === 200 || v.nidVerified === true));
+      const verifiedIdentityOk = verifiedVms.some((v) => {
+        const stt = fcLiveIdentityState([v], rec.headId || rec.headNid);
+        return stt.matched || stt.status === 'blank';
+      }) && live.matched;
+      if (!mediaDraftIdValue(mediaVm) && !verifiedIdentityOk) return;
+      if (st.pendingVerification !== rec) return;
+      st.pendingVerification = null;
+      st.pendingClaim = { headId: rec.headId || rec.headNid,
+        photoKey: rec.photoKey, promise: null,
+        payload: rec.payload, at: rec.at };
+      try { window.__FC_PENDING_PHOTOS__ = null; } catch (_) {}
+      clearInterval(timer);
+      if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null;
+      let summary = null;
+      try {
+        const claimPromise = uploadPulledPhotos(
+          { ...rec.payload, _fcAllowDraftCreate: true }, head, vms);
+        if (st.pendingClaim) st.pendingClaim.promise = claimPromise;
+        summary = await claimPromise;
+      } catch (e) {
+        summary = { attempted: 0, uploaded: 0, skipped: 0,
+          failed: (rec.payload.images || []).map((im) => ({
+            slot: im && im.slot, message: String((e && e.message) || e || 'Photo upload failed') })),
+          slots: (rec.payload.images || []).map((im) => ({
+            slot: im && im.slot, status: 'failed',
+            message: String((e && e.message) || e || 'Photo upload failed') })) };
+      }
+      // Consent re-tick after pending upload success; failure stays
+      // blocked/removed. Normal form only.
+      if (st.pendingClaim && st.pendingClaim.photoKey === rec.photoKey) {
+        st.pendingClaim = null;
+      }
+      if (!fcOnHalnagadForm(vms)) {
+        try { fcConsentReevaluateAfterHeal('pending-photo-upload', summary); } catch (_) {}
+      }
     }, 1000);
     st.pendingVerificationTimer = timer;
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
@@ -11033,6 +12272,17 @@
       summary.note = 'Photos pending NID verification — they will upload automatically after verification.';
       images.forEach((im) => { if (im && im.slot) summary.slots.push({ slot: im.slot, status: 'pending-verification', message: summary.note }); });
       return summary;
+    }
+    const photoHeadId = fcPayloadHeadId(payload);
+    if (photoHeadId) {
+      const livePhoto = fcLiveIdentityState(allVms, photoHeadId);
+      if (!livePhoto.matched) {
+        summary.deferred = true;
+        summary.note = livePhoto.status === 'blank'
+          ? 'Photo upload waiting for live identity.' : 'Photo upload blocked: live identity mismatch.';
+        images.forEach((im) => { if (im && im.slot) summary.slots.push({ slot: im.slot, status: 'deferred', message: summary.note }); });
+        return summary;
+      }
     }
     // Draft creation deferred until a slot actually uploads.
     // (v59) One slot's upload, with a single retry inside the run:
@@ -11230,6 +12480,7 @@
       let uploadCalled = false;
       let lastFailMessage = 'Upload failed';
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (!fcInjectorAlive()) return { status: 'failed', message: 'Injector replaced' };
         uploadCalled = false;
         if (attempt > 0) {
           await new Promise((r) => setTimeout(r, attempt === 1 ? 700 : 1800));
@@ -11412,6 +12663,20 @@
       deduped.unshift(im);
     }
     for (const im of deduped) {
+      if (!fcInjectorAlive()) {
+        summary.failed.push({ slot: (im && im.slot) || 'photo', message: 'Injector replaced' });
+        summary.slots.push({ slot: (im && im.slot) || 'photo', status: 'failed', message: 'Injector replaced' });
+        continue;
+      }
+      if (photoHeadId) {
+        const liveMid = fcLiveIdentityState(getVueNodes().allVms, photoHeadId);
+        if (!liveMid.matched) {
+          summary.deferred = true;
+          summary.failed.push({ slot: (im && im.slot) || 'photo', message: 'Photo upload stopped: form/identity changed' });
+          summary.slots.push({ slot: (im && im.slot) || 'photo', status: 'deferred', message: 'Form/identity changed' });
+          continue;
+        }
+      }
       const field = im && im.slot;
       if (!field || !AUTOFILL_PHOTO_FIELDS.includes(field)) {
         const slotName = field || 'unknown';
@@ -11591,6 +12856,10 @@
           if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) return;
           deferredDone = true;
           const run = async () => {
+            if (!fcInjectorAlive()) return;
+            const freshD = getVueNodes();
+            if (photoHeadId && !fcLiveIdentityState(freshD.allVms, photoHeadId).matched) return;
+            if (mediaVm.$el && mediaVm.$el.isConnected === false) return;
             photoUploadInFlight = true;
             try { await doPhotoRecheck(1); } finally { photoUploadInFlight = false; }
           };
@@ -11605,15 +12874,23 @@
           if (deferredDone || deferTries >= 40) clearInterval(deferTimer);
         }, 500);
         try { if (deferTimer && typeof deferTimer.unref === 'function') deferTimer.unref(); } catch (_) {}
+        try { registerWatchTimer(deferTimer); } catch (_) {}
       } else {
         await new Promise((r) => setTimeout(r, 1500));
         if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
           let deferredDone = false;
           const runDeferred = () => {
             if (deferredDone) return;
+            if (!fcInjectorAlive()) { deferredDone = true; return; }
             if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) return;
             deferredDone = true;
             const run = async () => {
+              if (!fcInjectorAlive()) return;
+              const freshD = getVueNodes();
+              if (photoHeadId && !fcLiveIdentityState(freshD.allVms, photoHeadId).matched) return;
+              const candD = findUploadMediaVm(freshD.vmHead, freshD.allVms);
+              if (!candD || (candD.$el && candD.$el.isConnected === false)) return;
+              mediaVm = candD;
               photoUploadInFlight = true;
               try { await doPhotoRecheck(1); } finally { photoUploadInFlight = false; }
             };
@@ -11621,6 +12898,13 @@
             photoUploadQueue = p.then(() => {}, () => {});
           };
           if (typeof registerSettleWake === 'function') registerSettleWake(runDeferred);
+          let deferTries2 = 0;
+          const deferTimer2 = setInterval(() => {
+            deferTries2++; runDeferred();
+            if (deferredDone || deferTries2 >= 40) clearInterval(deferTimer2);
+          }, 500);
+          try { if (deferTimer2 && typeof deferTimer2.unref === 'function') deferTimer2.unref(); } catch (_) {}
+          try { registerWatchTimer(deferTimer2); } catch (_) {}
         } else {
           await doPhotoRecheck(1);
         }
@@ -11630,7 +12914,7 @@
     // a draft load landing later than the recheck above must not
     // leave the old photo on the form until a second click.
     if(mediaVmKind(mediaVm)==='draft'){summary.requiredMissing=['image','signature','house_image'].filter(f=>draftMediaMissing(mediaVm,f)&&!storedMediaPath(mediaVm,f)); if(summary.requiredMissing.length)summary.note='Required photo missing: '+summary.requiredMissing.join(', ');}
-    try { watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne); } catch (_) {}
+    try { uploadedSlots.forEach((r) => { r.identityKey = fcPhotoIdentityKey(payload, allVms, mediaVm); }); watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne, fcFormBinding(payload, fcOnHalnagadForm(allVms) ? 'halnagad' : 'normal', allVms)); } catch (_) {}
     return summary;
   }
 
@@ -12193,8 +13477,23 @@
       try { clearActiveWatchTimers(); } catch (_) {}
       try {
         if (photoWatchState.timer) { clearInterval(photoWatchState.timer); photoWatchState.timer = null; }
+        if (photoWatchState.pendingVerificationTimer) {
+          clearInterval(photoWatchState.pendingVerificationTimer);
+          photoWatchState.pendingVerificationTimer = null;
+        }
+        // Pending-verification record handed to successor via
+        // window.__FC_PENDING_PHOTOS__ with original expiry.
+        if (photoWatchState.pendingClaim && photoWatchState.pendingClaim.payload) {
+          try { window.__FC_PENDING_PHOTOS__ = {
+            payload: photoWatchState.pendingClaim.payload,
+            at: photoWatchState.pendingClaim.at || Date.now(),
+            headId: photoWatchState.pendingClaim.headId,
+            headNid: photoWatchState.pendingClaim.headId }; } catch (_) {}
+        }
+        photoWatchState.pendingClaim = null;
         photoWatchState.pending.clear();
         photoWatchState.coalesced.clear();
+        fcWatcherEpoch++;
       } catch (_) {}
       try { stopSettleWatch(); } catch (_) {}
       try {
@@ -12240,7 +13539,7 @@
   } catch (_) {}
   try {
     const pp = window.__FC_PENDING_PHOTOS__;
-    if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000 && !isHalnagadUpdatePath()) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms); }
+    if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000 && !isHalnagadUpdatePath()) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms, { at: pp.at }); }
   } catch (_) {}
 
 })();

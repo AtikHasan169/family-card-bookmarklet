@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.257-live';
+const CURRENT_VERSION_TAG = 'v4.9.258-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.257-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v132';
+const EXPECTED_INJECTOR_VERSION = 'v133';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2061,12 +2061,63 @@ function storedBenefitVerdictFor(person) {
     if (!person || typeof benefitVerdicts === 'undefined' || !benefitVerdicts) return null;
     if (typeof checkIdNumber !== 'function' || typeof parseNidDob !== 'function'
         || typeof normalizeVerdictDob !== 'function') return null;
-    const rawId = person.nid || person.nid_or_brn || person.brn_id || '';
+    const rawId = (typeof identityRecordId === 'function')
+      ? identityRecordId(person, true)
+      : (person.nid || person.nid_or_brn || person.brn_id || '');
     const chk = checkIdNumber(rawId, person.dob, person.doc_type);
     const dob = chk.ok && chk.value ? parseNidDob(person.dob) : null;
     if (!chk.ok || !chk.value || !dob) return null;
     const type = String(person.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
     return benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob)) || null;
+  } catch (_) { return null; }
+}
+function knownHalnagadBenefitForHead(record) {
+  try {
+    const head = record && record.head;
+    if (!head) return null;
+    const id = (typeof halnagadHeadIdOf === 'function')
+      ? halnagadHeadIdOf(record)
+      : String(head.nid || head.nid_or_brn || head.brn_id || '').replace(/\D+/g, '');
+    if (!id) return null;
+    const migratable = ['benefit', 'not_receiving', 'application'];
+    const stored = (typeof storedBenefitVerdictFor === 'function')
+      ? storedBenefitVerdictFor(head) : null;
+    if (stored && stored.verdict && migratable.includes(stored.verdict)) {
+      return { verdict: stored.verdict,
+        program: stored.program || stored.statusSource || '', source: 'stored' };
+    }
+    // Stored none/unverifiable vs strong record evidence below:
+    // evidence wins (stale none must not push normal form).
+    const program = String(head.benefit_status_program || head.benefit_program
+      || (typeof benefitProgramTextOf === 'function' ? benefitProgramTextOf(head) : '') || '').trim();
+    const source = String(head.benefit_status_source || '').trim().toLowerCase();
+    const codeRaw = head.benefit_status_code;
+    const code = (codeRaw === undefined || codeRaw === null || codeRaw === '')
+      ? null : Number(codeRaw);
+    if (source === 'beneficiary' && (program || code !== null)) {
+      return { verdict: (code === null || code === 1) ? 'benefit' : 'not_receiving',
+        program, source: 'record' };
+    }
+    if (source === 'application' && (program || code !== null)) {
+      return { verdict: 'application', program, source: 'record' };
+    }
+    // Hand-picked SSNP/card alone is not known benefit evidence.
+    if (program && head.benefit_ssnp_auto === true) {
+      return { verdict: 'benefit', program, source: 'record' };
+    }
+    const hg = (typeof state !== 'undefined' && state) ? state.halnagad : null;
+    const hgId = hg && String(hg.headId || hg.id || hg.verification_number || '').replace(/\D+/g, '');
+    const hgIdentityOk = !hgId || (typeof halnagadIdsMatch === 'function'
+      ? halnagadIdsMatch(id, hgId) : id === hgId);
+    if (hg && hgIdentityOk && hg.program && program
+        && String(hg.program).trim().toLowerCase() === program.toLowerCase()) {
+      const hgSource = String(hg.source || '').trim().toLowerCase();
+      if (hg.isBeneficiary) return { verdict: 'benefit', program: hg.program, source: 'halnagad' };
+      if (hgSource === 'application') return { verdict: 'application', program: hg.program, source: 'halnagad' };
+      if (hgSource === 'beneficiary') return { verdict: 'not_receiving', program: hg.program, source: 'halnagad' };
+      return null; // blank source: not known
+    }
+    return null;
   } catch (_) { return null; }
 }
 function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
@@ -4334,33 +4385,170 @@ function handleIncomingMessages(e) {
   }
 
   if (e.data.action === 'FC_HALNAGAD_AUTO_START') {
+    const detail = e.data.detail || {};
     const tok = halnagadAutoStartToken;
-    const askId = e.data.detail && e.data.detail.id;
-    const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
-    if (tok && !tok.used && Date.now() - tok.at < 1800000
-        && halnagadIdsMatch(tok.id, askId)
-        && halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
-        && tok.fingerprint === fpNow
-        && (!e.data.detail.fingerprint || e.data.detail.fingerprint === fpNow)) {
-      ensureInjectorVersionOk().then((versionOk) => {
+    const ack = (ok, reason, retry) => {
+      try {
+        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
+          detail: { ok: !!ok, reason: reason || '', retry: !!retry,
+            retryable: !!retry, id: detail.id || '',
+            ackNonce: detail.ackNonce || '', dialogKey: detail.dialogKey || '',
+            fingerprint: detail.fingerprint || '' } });
+      } catch (_) {}
+    };
+    if (!tok) { ack(false, 'no auto-start token', false); return; }
+    // Duplicate ask after a lost ACK: re-ACK, never redispatch.
+    if (tok.used) {
+      if (detail.ackNonce && tok.ackNonce && detail.ackNonce === tok.ackNonce
+          && detail.dialogKey && tok.dialogKey && detail.dialogKey === tok.dialogKey
+          && detail.fingerprint && detail.fingerprint === tok.fingerprint
+          && halnagadIdsMatch(tok.id, detail.id)) {
+        ack(true, 'already dispatched', false);
+      } else ack(false, 'stale auto-start ask', false);
+      return;
+    }
+    if (tok.terminalAck) {
+      if (detail.ackNonce && detail.ackNonce === tok.terminalAck.ackNonce) {
+        ack(tok.terminalAck.ok, tok.terminalAck.reason, tok.terminalAck.retry);
+      } else ack(false, 'stale auto-start ask', false);
+      return;
+    }
+    if (tok.pendingClaim) { ack(false, 'auto-start dispatch pending', true); return; }
+    // Fail-closed: nonce/dialog/fingerprint/id all required exact.
+    if (!detail.ackNonce || !detail.dialogKey || !detail.fingerprint
+        || !detail.id || !halnagadIdsMatch(tok.id, detail.id)
+        || (tok.ackNonce && detail.ackNonce !== tok.ackNonce)
+        || (tok.dialogKey && detail.dialogKey !== tok.dialogKey)
+        || detail.fingerprint !== tok.fingerprint) {
+      ack(false, 'stale auto-start ask', false); return;
+    }
+    const deadline = halnagadAutoStartDeadline(tok, detail);
+    if (Date.now() > deadline) {
+      tok.terminalAck = { ok: false, reason: 'auto-start expired', retry: false,
+        ackNonce: detail.ackNonce || '' };
+      ack(false, 'auto-start expired', false);
+      setStatus('Halnagad: auto-start expired — press Auto-Fill.', 'err');
+      return;
+    }
+    const fpNow0 = halnagadPayloadFingerprint(state.lastExtracted);
+    if (!halnagadIdsMatch(tok.id, detail.id)
+        || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
+        || tok.fingerprint !== fpNow0
+        || detail.fingerprint !== fpNow0) {
+      tok.terminalAck = { ok: false,
+        reason: 'panel data changed or identity mismatch', retry: false,
+        ackNonce: detail.ackNonce || '' };
+      ack(false, 'panel data changed or identity mismatch', false);
+      setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
+      return;
+    }
+    // Synchronous pending claim before any await: duplicate asks
+    // cannot dispatch twice while the injector-version check waits.
+    tok.pendingClaim = true;
+    tok.ackNonce = detail.ackNonce || tok.ackNonce || '';
+    tok.dialogKey = detail.dialogKey || tok.dialogKey || '';
+    ensureInjectorVersionOk().then((versionOk) => {
+      try {
+        if (halnagadAutoStartToken !== tok || tok.used || tok.terminalAck) return;
         if (!versionOk) {
-          postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
-            detail: { ok: false, reason: 'injector updating' } });
+          ack(false, 'injector updating', true);
           setStatus('Halnagad: auto-start blocked — injector updating. Press Auto-Fill.', 'err');
           return;
         }
-        tok.used = true;
+        if (Date.now() > halnagadAutoStartDeadline(tok, detail)) {
+          tok.terminalAck = { ok: false, reason: 'auto-start expired', retry: false,
+            ackNonce: detail.ackNonce || '' };
+          ack(false, 'auto-start expired', false);
+          setStatus('Halnagad: auto-start expired — press Auto-Fill.', 'err');
+          return;
+        }
+        const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
+        if (!halnagadIdsMatch(tok.id, detail.id)
+            || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
+            || tok.fingerprint !== fpNow
+            || detail.fingerprint !== fpNow) {
+          tok.terminalAck = { ok: false,
+            reason: 'panel data changed or identity mismatch', retry: false,
+            ackNonce: detail.ackNonce || '' };
+          ack(false, 'panel data changed or identity mismatch', false);
+          setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
+          return;
+        }
         setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
-        sendAutofillPayload();
-        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK', detail: { ok: true } });
-      });
-    } else if (tok && !tok.used) {
-      postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
-        detail: { ok: false, reason: 'panel data changed or identity mismatch' } });
-      setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
+        try {
+          const dispatched = sendAutofillPayload({ autoStartAck: {
+            id: detail.id, ackNonce: detail.ackNonce,
+            dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
+          if (dispatched !== true) {
+            ack(false, 'auto-start dispatch failed', true);
+            setStatus('Halnagad: auto-start dispatch failed — press Auto-Fill.', 'err');
+            return;
+          }
+          // ACK ok only after injector sequence acceptance.
+          tok.awaitingAcceptance = { ackNonce: detail.ackNonce,
+            dialogKey: detail.dialogKey, fingerprint: detail.fingerprint,
+            id: detail.id, at: Date.now() };
+          setTimeout(() => {
+            if (halnagadAutoStartToken === tok && !tok.used
+                && tok.awaitingAcceptance
+                && tok.awaitingAcceptance.ackNonce === detail.ackNonce) {
+              tok.awaitingAcceptance = null; tok.pendingClaim = false;
+              ack(false, 'auto-start not accepted by injector', true);
+            }
+          }, 4000);
+        } catch (_) {
+          ack(false, 'auto-start dispatch failed', true);
+          setStatus('Halnagad: auto-start dispatch failed — press Auto-Fill.', 'err');
+        }
+      } finally {
+        if (!tok.awaitingAcceptance) tok.pendingClaim = false;
+      }
+    }).catch(() => {
+      tok.pendingClaim = false;
+      ack(false, 'auto-start dispatch failed', true);
+    });
+  }
+  if (e.data.action === 'FC_HALNAGAD_AUTO_START_ACCEPTED'
+      || e.data.action === 'FC_AUTOFILL_DISPATCH_FAILED') {
+    const d = e.data.detail || {};
+    const tokA = halnagadAutoStartToken;
+    if (tokA && tokA.awaitingAcceptance
+        && d.ackNonce === tokA.awaitingAcceptance.ackNonce
+        && d.dialogKey === tokA.awaitingAcceptance.dialogKey
+        && d.fingerprint === tokA.awaitingAcceptance.fingerprint
+        && halnagadIdsMatch(tokA.id, d.id)) {
+      const acc = tokA.awaitingAcceptance;
+      tokA.awaitingAcceptance = null; tokA.pendingClaim = false;
+      if (e.data.action === 'FC_HALNAGAD_AUTO_START_ACCEPTED') {
+        tokA.used = true;
+        tokA.ackNonce = acc.ackNonce; tokA.dialogKey = acc.dialogKey;
+        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
+          detail: { ok: true, reason: '', retry: false, retryable: false,
+            id: acc.id, ackNonce: acc.ackNonce, dialogKey: acc.dialogKey,
+            fingerprint: acc.fingerprint } });
+      } else {
+        postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
+          detail: { ok: false, reason: d.reason || 'dispatch blocked',
+            retry: true, retryable: true, id: acc.id,
+            ackNonce: acc.ackNonce, dialogKey: acc.dialogKey,
+            fingerprint: acc.fingerprint } });
+        setStatus('Halnagad: auto-start dispatch blocked — press Auto-Fill.', 'err');
+      }
     }
   }
-
+  if (e.data.action === 'FC_HALNAGAD_ARM_ONLY_FALLBACK') {
+    const d = e.data.detail || {};
+    const tokF = halnagadAutoStartToken;
+    if (tokF && tokF.knownBenefit && !tokF.used && !tokF.pendingClaim
+        && halnagadIdsMatch(tokF.id, d.id)
+        && d.fingerprint === tokF.fingerprint) {
+      halnagadAutoStartToken = null;
+      postToParent({ action: 'FC_HALNAGAD_GATE',
+        detail: { clear: true } });
+      setStatus('Verify succeeded but no halnagad offer appeared — filling normal form.', 'err');
+      sendAutofillPayload({});
+    }
+  }
   if (e.data.action === 'FC_WEBSITE_TOAST') {
     const toastText = e.data.detail && e.data.detail.text ? String(e.data.detail.text).slice(0, 300) : '';
     if (toastText) setStatus('Website: ' + toastText, 'err');
@@ -4416,6 +4604,9 @@ function handleIncomingMessages(e) {
     const applied = e.data.detail && e.data.detail.correctionsApplied;
     const landed = e.data.detail && e.data.detail.correctionsLanded;
     const stale = e.data.detail && e.data.detail.correctionsStale;
+    const fpBeforeCorrectionClear = (typeof halnagadAutoStartToken !== 'undefined'
+      && halnagadAutoStartToken && typeof halnagadPayloadFingerprint === 'function')
+      ? halnagadPayloadFingerprint(state.lastExtracted) : '';
     if (e.data.detail.success && state.lastExtracted && state.lastExtracted.corrections) {
       if (Array.isArray(landed)) {
         const clearKeys = landed.concat(Array.isArray(stale) ? stale : []);
@@ -4454,6 +4645,10 @@ function handleIncomingMessages(e) {
         // Older injector (no correctionsLanded): clear all, as before.
         delete state.lastExtracted.corrections;
         saveSessionState();
+      }
+      if (fpBeforeCorrectionClear
+          && typeof refreshHalnagadAutoStartFingerprint === 'function') {
+        refreshHalnagadAutoStartFingerprint(fpBeforeCorrectionClear);
       }
     }
   }
@@ -4550,6 +4745,9 @@ function renderHalnagadNote() {
   el.textContent = txt;
 }
 function applyHalnagadBenefit(hg) {
+  const fpBeforeMirror = (typeof halnagadAutoStartToken !== 'undefined'
+    && halnagadAutoStartToken && typeof halnagadPayloadFingerprint === 'function')
+    ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   if (!hg || !hg.program) { state.halnagad = null; renderHalnagadNote(); return; }
   if (hg.isBeneficiary && !Number(hg.cardId || 0)) {
     hg = { ...hg, cardId: benefitAutoCardIdFromProgram(hg.program) };
@@ -4592,6 +4790,9 @@ function applyHalnagadBenefit(hg) {
       syncBenefitCardDom(headCard, d.head);
     }
     syncJsonOutput();
+    if (fpBeforeMirror && typeof refreshHalnagadAutoStartFingerprint === 'function') {
+      refreshHalnagadAutoStartFingerprint(fpBeforeMirror);
+    }
   }
 }
 function toEnglishDigits(str) {
@@ -4882,7 +5083,9 @@ function inferDocType(idStr, explicitType) {
 // Returns the raw filled value (checkIdNumber normalises digits).
 function identityRecordId(record, isHead) {
   if (!record) return '';
-  const keys = isHead ? ['nid', 'nid_or_brn', 'brn_id'] : ['nid_or_brn', 'nid', 'brn_id'];
+  const isBrn = String(record.doc_type || '').toUpperCase().trim() === 'BRN';
+  const keys = isBrn ? ['brn_id', 'nid_or_brn', 'nid']
+    : (isHead ? ['nid', 'nid_or_brn', 'brn_id'] : ['nid_or_brn', 'nid', 'brn_id']);
   for (const k of keys) {
     const v = record[k];
     if (v !== undefined && v !== null && String(v).trim() !== '') return v;
@@ -5800,10 +6003,19 @@ function paintBenefitNote(cardEl, rec, result, opts) {
   // return: a restored/open card can never show a grown list, and
   // the select always mirrors the record (no stale DOM extras for
   // a later change event to launder into hand cards).
+  const fpBeforePaintSanitize = (rec && typeof state !== 'undefined' && state
+      && state.lastExtracted && rec === state.lastExtracted.head
+      && typeof halnagadAutoStartToken !== 'undefined' && halnagadAutoStartToken
+      && typeof halnagadPayloadFingerprint === 'function')
+    ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   if (rec && typeof sanitizeBenefitCards === 'function'
       && sanitizeBenefitCards(rec)
       && typeof saveSessionState === 'function') {
     try { saveSessionState(); } catch (_) {}
+  }
+  if (fpBeforePaintSanitize
+      && typeof refreshHalnagadAutoStartFingerprint === 'function') {
+    refreshHalnagadAutoStartFingerprint(fpBeforePaintSanitize);
   }
   syncBenefitCardDom(cardEl, rec);
   // (v4.9.237) Benefit flips Disabled Yes AFTER the card rendered
@@ -5938,7 +6150,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
     return out;
   };
   const stored = benefitVerdicts.get(key);
-  if (!manual && stored && stored.verdict && stored.verdict !== 'unverifiable') {
+  if (!manual && !opts.forceFresh && stored && stored.verdict && stored.verdict !== 'unverifiable') {
     settle(stored, false);
     if (typeof saveSessionState === 'function') saveSessionState();
     if (typeof syncJsonOutput === 'function') syncJsonOutput();
@@ -5953,6 +6165,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
   }
   const task = (async () => {
     const out = await benefitCheckFetch(chk.value, dob, verificationType);
+    out.at = Date.now();
     if (out.verdict !== 'unverifiable') benefitVerdicts.set(key, out);
     return out;
   })();
@@ -6014,6 +6227,10 @@ function publishHalnagadGateIdentity(data) {
       const type = String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
       const stored = benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob));
       if (stored && stored.verdict) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
+    }
+    if (!verdict && typeof knownHalnagadBenefitForHead === 'function') {
+      const known = knownHalnagadBenefitForHead(data);
+      if (known) { verdict = known.verdict; program = known.program || program; }
     }
     postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program });
   } catch (_) {}
@@ -13762,7 +13979,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // in-progress form with no NID yet (headHouseholdPrev) — so nothing
   // bleeds across families.
   const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
-  const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
+  const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
     if (h[k] !== undefined && h[k] !== null && String(h[k]).trim() !== '') head[k] = String(h[k]).trim();
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = String(headHouseholdPrev[k]).trim();
@@ -14662,7 +14879,7 @@ const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id', 'mfs_number',
   'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_occupation_defaulted_no_labour', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
   'spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name',
-  'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
+  'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
 
 // Head corrections (v4.9.33): when the user changes the head's
@@ -16882,14 +17099,32 @@ const EDUCATION_OPTIONS = [
   { id: 93, label: 'স্নাতকোত্তর / কামিল / Post Graduate' }
 ];
 
-// (v4.9.257) One-press halnagad auto-start: the user's normal
+// (v4.9.258) One-press halnagad auto-start: the user's normal
 // Auto-Fill press arms an identity-bound token; after auto-Yes +
 // halnagad hydration the injector asks once and the panel
 // dispatches the sequential Auto-Fill itself — no second press.
-let halnagadAutoStartToken = null; // {id, at, used}
+let halnagadAutoStartToken = null; // {id, at, used, fingerprint, pendingClaim, ackNonce, dialogKey}
 function halnagadHeadIdOf(record) {
   const h = (record && record.head) || {};
-  return String(h.nid || h.nid_or_brn || h.brn_id || '').replace(/\D+/g, '');
+  const raw = (typeof identityRecordId === 'function')
+    ? identityRecordId(h, true)
+    : (h.nid || h.nid_or_brn || h.brn_id || '');
+  if (typeof checkIdNumber === 'function') {
+    const chk = checkIdNumber(raw, h.dob, h.doc_type);
+    if (chk && chk.ok && chk.value) return String(chk.value).replace(/\D+/g, '');
+  }
+  return String(raw || '').replace(/\D+/g, '');
+}
+function benefitCheckKeyForHead(record) {
+  try {
+    const head = record && record.head;
+    if (!head || typeof checkIdNumber !== 'function') return '';
+    const chk = checkIdNumber(identityRecordId(head, true), head.dob, head.doc_type);
+    const dob = chk.ok && chk.value ? parseNidDob(head.dob) : null;
+    if (!chk.ok || !chk.value || !dob) return '';
+    const type = String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
+    return type + '|' + chk.value + '|' + normalizeVerdictDob(dob);
+  } catch (_) { return ''; }
 }
 function halnagadIdsMatch(a, b) {
   const x = String(a || '').replace(/\D+/g, '');
@@ -16900,32 +17135,213 @@ function halnagadIdsMatch(a, b) {
   return pair[0].length === 13 && pair[1].length === 17
     && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
 }
+function halnagadAutoStartDeadline(tok, detail) {
+  const at = Number(tok && tok.at) || 0;
+  const now = Date.now();
+  const stamp = (v) => {
+    const n = Number(v);
+    return (Number.isFinite(n) && n >= at - 5000 && n <= now + 5000) ? n : 0;
+  };
+  const dialogAt = stamp(detail && detail.dialogAt) || stamp(tok && tok.dialogAt);
+  const leaveRouteAt = stamp(detail && detail.leaveRouteAt) || stamp(tok && tok.leaveRouteAt);
+  // Short expiry after dialog Yes / leaving the normal route;
+  // before that, the user may take time to Verify (30 minutes).
+  if (leaveRouteAt) return leaveRouteAt + 300000;
+  if (dialogAt) return dialogAt + 300000;
+  return at + 1800000;
+}
+function normalizeFingerprintValue(value, key) {
+  const k = String(key || '');
+  if (value === undefined || value === null || value === '') return undefined;
+  if (Array.isArray(value)) {
+    if (k === 'images') {
+      const bySlot = new Map();
+      for (const im of value) {
+        if (!im || typeof im !== 'object') continue;
+        let slot = String(im.slot || '').trim().toLowerCase();
+        if (slot === 'applicant' || slot === 'photo') slot = 'image';
+        if (slot === 'sign') slot = 'signature';
+        if (slot === 'house') slot = 'house_image';
+        const data = String(im.dataUrl || im.base64 || im.url || '').trim();
+        if (!slot || !data) continue;
+        let hash = 0;
+        for (let i = 0; i < data.length; i++) {
+          hash = ((hash << 5) - hash + data.charCodeAt(i)) | 0;
+        }
+        bySlot.set(slot, { slot, dataHash: hash + ':' + data.length,
+          replace: !!(im.replace || im.captured
+            || im.source === 'camera' || im.source === 'upload') });
+      }
+      const out = [...bySlot.values()].sort((a, b) => a.slot.localeCompare(b.slot));
+      return out.length ? out : undefined;
+    }
+    let out = value.map((v) => normalizeFingerprintValue(v, k))
+      .filter((v) => v !== undefined);
+    if (k === 'facilities_ids' || k === 'facilities') {
+      out = [...new Set(out.map(Number).filter((n) => Number.isFinite(n) && n > 0))]
+        .sort((a, b) => a - b);
+    } else if (k === 'cash_usages') {
+      out.sort((a, b) => Number((a && (a.lookup_id ?? a.id)) || 0)
+        - Number((b && (b.lookup_id ?? b.id)) || 0));
+    }
+    return out.length ? out : undefined;
+  }
+  if (typeof value === 'object') {
+    const src = { ...value };
+    // Automatic aliases: estimate income mirrors income; head
+    // profession mirrors livelihood. Canonicalize so send-time
+    // sanitization/sync does not self-cancel one-press, while a
+    // genuinely different pair still changes the fingerprint.
+    if (src.estimate_annual_income !== undefined) {
+      if (src.income === undefined
+          || Number(src.income) === Number(src.estimate_annual_income)) {
+        if (src.income === undefined) src.income = src.estimate_annual_income;
+        delete src.estimate_annual_income;
+      }
+    }
+    if (src.profession === undefined && src.profession_id !== undefined) {
+      src.profession = src.profession_id;
+    }
+    delete src.profession_id;
+    const headToLiv = { 151: 210, 149: 211, 107: 212, 150: 214, 109: 214,
+      106: 220, 108: 222, 110: 226, 181: 225 };
+    const livToHead = { 210: 151, 211: 149, 212: 107, 213: 107, 214: 150,
+      215: 109, 216: 109, 217: 109, 218: 109, 219: 109, 220: 106,
+      221: 109, 222: 108, 223: 110, 224: 110, 225: 181, 275: 110, 226: 110 };
+    if (src.profession === undefined && src.livelihood_profession_id !== undefined
+        && livToHead[Number(src.livelihood_profession_id)] !== undefined) {
+      src.profession = livToHead[Number(src.livelihood_profession_id)];
+      delete src.livelihood_profession_id;
+    } else if (src.profession !== undefined
+        && src.livelihood_profession_id !== undefined
+        && (headToLiv[Number(src.profession)] === Number(src.livelihood_profession_id)
+          || (Number(src.profession) === 109
+            && Number(src.livelihood_profession_id) === 219))) {
+      delete src.livelihood_profession_id;
+    }
+    const out = {};
+    for (const key2 of Object.keys(src).sort()) {
+      if (key2.startsWith('_') || key2 === 'originalDataUrl'
+          || key2 === 'facilities_card_sources'
+          || key2 === 'facilities_card_proof'
+          || key2 === 'benefit_ssnp_auto' || key2 === 'benefit_dss_auto') continue;
+      const v = normalizeFingerprintValue(src[key2], key2);
+      if (v !== undefined) out[key2] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'string') {
+    const t = value.trim();
+    if (!t) return undefined;
+    const numericKey = /(^|_)(id|ids)$/.test(k)
+      || /^(income|estimate_annual_income|amount|age|score|house_size|total_members|male_count|female_count|other_gender_count|children_under_18|profession|marital_status|education_status|account_type|account_owner|location_type|sub_location_type)$/.test(k)
+      || /^is_/.test(k) || k === 'same_as_permanent';
+    const identityKey = /^(nid|nid_or_brn|brn_id|verification_number|mobile|mobile_number|mfs_number|account_number|post_code|permanent_post_code|ward_no|permanent_ward_no)$/.test(k);
+    if (numericKey && !identityKey && /^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+    return t;
+  }
+  return value;
+}
 function halnagadPayloadFingerprint(record) {
   try {
-    const clone = { ...(record || {}) };
-    delete clone.images; delete clone._fcHalnagadAutoStart;
-    const str = JSON.stringify(clone);
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
-    return String(hash);
+    if (!record || typeof record !== 'object') return '';
+    const clone = { ...record };
+    delete clone._fcHalnagadAutoStart;
+    // Effective photos: state.pulledImages is what send attaches;
+    // record.images only rides through when pulledImages is empty.
+    const pulled = (typeof state !== 'undefined' && state
+      && Array.isArray(state.pulledImages)) ? state.pulledImages : [];
+    const pulledNorm = normalizeFingerprintValue(pulled, 'images');
+    if (pulledNorm) clone.images = pulled;
+    const normalized = normalizeFingerprintValue(clone, '') || {};
+    const str = JSON.stringify(normalized);
+    let hash = 0, hash2 = 5381;
+    for (let i = 0; i < str.length; i++) {
+      hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+      hash2 = ((hash2 << 5) + hash2 + str.charCodeAt(i)) | 0;
+    }
+    return hash + ':' + hash2 + ':' + str.length;
   } catch (_) { return ''; }
 }
+function refreshHalnagadAutoStartFingerprint(beforeFp) {
+  try {
+    const tok = halnagadAutoStartToken;
+    if (!tok || tok.used || tok.pendingClaim || tok.terminalAck) return false;
+    if (!beforeFp || tok.fingerprint !== beforeFp) return false;
+    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))) return false;
+    tok.fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
+    return true;
+  } catch (_) { return false; }
+}
 function sendAutofillPayload(opts) {
-  // (v4.9.61) The pulled draft photos ride along (from a Pull or an
-  // imported JSON export) so Auto-Fill can upload them to the form —
-  // before this they only ever displayed in the panel. A shallow copy
-  // keeps base64 OUT of lastExtracted (and the Raw JSON view), the way
-  // the pull keeps it out; with no pulled photos the key is absent
-  // and the fill is unchanged.
   if (injectorVersionBlocked()) {
     setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
-    return;
+    return false;
   }
+  const fpBeforeAutoSettle = (typeof halnagadAutoStartToken !== 'undefined'
+    && halnagadAutoStartToken && !(opts && opts.armAutoStart)
+    && typeof halnagadPayloadFingerprint === 'function')
+    ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   sanitizeBenefitCardsInData(state.lastExtracted);
   if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
+  if (fpBeforeAutoSettle && typeof refreshHalnagadAutoStartFingerprint === 'function') {
+    refreshHalnagadAutoStartFingerprint(fpBeforeAutoSettle);
+  }
+  // Known migratable head benefit: do NOT push the normal form,
+  // consent or photos before Verify. Arm one-press only; after
+  // Verify + auto-Yes the sequential halnagad fill pushes data.
+  if (opts && opts.armAutoStart && !opts._benefitSettled
+      && typeof benefitCheckInFlight !== 'undefined' && benefitCheckInFlight) {
+    const bkey = (typeof benefitCheckKeyForHead === 'function')
+      ? benefitCheckKeyForHead(state.lastExtracted) : '';
+    const entry = bkey ? benefitCheckInFlight.get(bkey) : null;
+    if (entry && entry.promise) {
+      setStatus('Checking head benefit before Auto-Fill…', 'idle');
+      entry.promise.then(() => {
+        try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
+      }).catch(() => {
+        try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
+      });
+      return true;
+    }
+    const storedB = bkey && typeof benefitVerdicts !== 'undefined'
+      ? benefitVerdicts.get(bkey) : null;
+    const checkerOn = typeof nidCheckEnabled !== 'undefined' && !!nidCheckEnabled;
+    if (checkerOn && storedB && storedB.at && Date.now() - storedB.at > 1800000
+        && typeof checkSingleBenefit === 'function') {
+      setStatus('Rechecking head benefit before Auto-Fill…', 'idle');
+      checkSingleBenefit(state.lastExtracted.head, null,
+        { isHead: true, forceFresh: true }).then(() => {
+          try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
+        }).catch(() => {
+          try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
+        });
+      return true;
+    }
+  }
+  if (opts && opts.armAutoStart
+      && typeof knownHalnagadBenefitForHead === 'function') {
+    const known = knownHalnagadBenefitForHead(state.lastExtracted);
+    if (known) {
+      const id = halnagadHeadIdOf(state.lastExtracted);
+      const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
+      halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
+        fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
+        knownBenefit: true, verdict: known.verdict, program: known.program } : null;
+      const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
+        id, verdict: known.verdict, program: known.program || '',
+        armOnly: true, autoStart: { id, fingerprint } }) === true;
+      if (posted) {
+        setStatus('Benefit known — press Verify, halnagad will auto-start', 'idle');
+        return true;
+      }
+      halnagadAutoStartToken = null;
+      setStatus('Benefit known, but Auto-Fill could not arm halnagad — tap the bookmarklet again.', 'err');
+      return false;
+    }
+  }
   const payload = { ...state.lastExtracted };
-  // (v4.9.239) The dump in the payload never seeds benefit or
-  // panel-owned fields (deep-copied so panel state is untouched).
   if (payload.full_form_dump && typeof payload.full_form_dump === 'object') {
     try {
       const dump = JSON.parse(JSON.stringify(payload.full_form_dump));
@@ -16944,10 +17360,6 @@ function sendAutofillPayload(opts) {
     } catch (_) { delete payload.full_form_dump; }
   }
   if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
-  // (v4.9.166) Normalize photos at send: valid slots only, duplicate
-  // slot last-wins, a captured/camera/upload entry always carries
-  // replace:true (flag loss on restore/import used to make the
-  // injector skip an occupied normal slot), no originalDataUrl bloat.
   if (Array.isArray(state.pulledImages) && state.pulledImages.length) {
     const bySlot = new Map();
     for (const im of state.pulledImages) {
@@ -16966,11 +17378,19 @@ function sendAutofillPayload(opts) {
   if (opts && opts.armAutoStart) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-    halnagadAutoStartToken = id ? { id, at: Date.now(), used: false, fingerprint } : null;
+    halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '' } : null;
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
-  postToParent({ action: 'FILL_VUE_FORM', payload });
+  if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
+  const posted = postToParent({ action: 'FILL_VUE_FORM', payload }) === true;
+  if (!posted) {
+    if (opts && opts.armAutoStart) halnagadAutoStartToken = null;
+    setStatus('Auto-Fill could not reach the form — tap the bookmarklet again.', 'err');
+    return false;
+  }
   setStatus('Filling form — please wait…', 'idle');
+  return true;
 }
 
 async function triggerFormAutofill() {
