@@ -56,7 +56,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.250-live';
+const CURRENT_VERSION_TAG = 'v4.9.251-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -65,7 +65,7 @@ const CURRENT_VERSION_TAG = 'v4.9.250-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v125';
+const EXPECTED_INJECTOR_VERSION = 'v126';
 let injectorVersionKnown = '';
 let injectorVersionWaiters = [];
 function injectorVersionBlocked() {
@@ -4311,6 +4311,11 @@ function handleIncomingMessages(e) {
       setStatus('⚠ ' + stopped.map((x) => x.reason || (x.slot + ' photo could not be restored')).join('; ')
         + '. Please upload it on the website.', 'err');
     }
+  }
+
+  if (e.data.action === 'FC_WEBSITE_TOAST') {
+    const toastText = e.data.detail && e.data.detail.text ? String(e.data.detail.text).slice(0, 300) : '';
+    if (toastText) setStatus('Website: ' + toastText, 'err');
   }
 
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {

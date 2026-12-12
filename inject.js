@@ -116,7 +116,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_VERSION = 'v125';
+  const FC_INJECT_VERSION = 'v126';
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
 
   // --- Profession income table (v52) ---
@@ -2301,6 +2301,8 @@
           watchHalnagadUpdate(handed.payload, handed.targetMemberList || [],
             handed.defs || {}, handed.force, handed.counts, handed.forcePmt);
         }
+        const pp = window.__FC_PENDING_PHOTOS__;
+        if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms); }
       } catch (_) {}
     });
   } catch (_) {}
@@ -7264,11 +7266,17 @@
     const text = String(el.textContent || '').trim();
     const cls = String(el.className || '');
     const isError = /--error|error|danger|red/i.test(cls);
-    const isSuccess = /--success|success|green/i.test(cls)
-      || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(text);
+    const isWarning = /--warning|warning|amber|yellow/i.test(cls);
+    const isSuccess = !isError && (/--success|success|green/i.test(cls)
+      || /^(Draft updated\.|Bank information draft updated\.|খসড়া আপডেট হয়েছে।|ব্যাংক তথ্য খসড়া আপডেট হয়েছে।)$/.test(text));
+    if ((isError || isWarning) && text) {
+      const clean = text.replace(/\s+/g, ' ').replace(/\s*×\s*$/, '').slice(0, 300);
+      try { window.__FC_LAST_WEBSITE_ERROR__ = { text: clean, at: Date.now() }; } catch (_) {}
+      try { window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'), { detail: { kind: isError ? 'error' : 'warning', text: clean } })); } catch (_) {}
+    }
     const delay = Number(delayOverride) > 0 ? Number(delayOverride)
       : (Number(st.delayMs) > 0 ? Number(st.delayMs)
-        : (isSuccess ? 700 : (isError ? 1800 : 1200)));
+        : (isError ? 4000 : (isWarning ? 3000 : (isSuccess ? 700 : 1200))));
     const timer = setTimeout(() => dismissWebsiteToast(el), delay);
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     return true;
@@ -7846,6 +7854,7 @@
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
+    try { const pp = photoWatchState.pendingVerification; if (pp) { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms); } } catch (_) {}
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
     }));
@@ -9920,7 +9929,7 @@
     // (v98) Key is the photo set only: fresh VM identities from
     // each watcher scan defeated coalescing, and fingerprints are
     // memoized per image object instead of re-hashing dataUrls.
-    const key = images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0')
+    const key = (payload && payload._fcAllowDraftCreate ? 'allow|' : '') + images.map((im) => (im && im.slot) + ':' + (im && im.replace ? '1' : '0')
       + ':' + photoFingerprint(im)).join('|');
     const existing = st.coalesced.get(key);
     if (existing) return existing;
@@ -9943,8 +9952,44 @@
   // BEFORE uploading, instead of failing every slot. Returns the
   // (possibly rescanned) media VM and an honest error when saving
   // cannot produce a draft id.
+  function applicantVerifiedForPhotos(vms) {
+    return (vms || []).some((v) => v && (Number(v.status_code) === 200 || v.nidVerified === true));
+  }
+  function armPendingVerificationPhotos(payload, vmHead, allVms) {
+    const st = photoWatchState;
+    st.pendingVerification = { payload, vmHead, allVms, expiresAt: Date.now() + 1800000, headNid: String((payload && payload.head && (payload.head.nid || payload.head.verification_number)) || '').replace(/\D/g, '') };
+    try { window.__FC_PENDING_PHOTOS__ = { payload, at: Date.now(), headNid: st.pendingVerification.headNid }; } catch (_) {}
+    if (st.pendingVerificationTimer && typeof activeWatchTimers !== 'undefined' && !activeWatchTimers.has(st.pendingVerificationTimer)) st.pendingVerificationTimer = null;
+    if (st.pendingVerificationTimer) return;
+    const timer = setInterval(async () => {
+      const rec = st.pendingVerification;
+      if (!rec || Date.now() > rec.expiresAt) { clearInterval(timer); if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null; st.pendingVerification = null; return; }
+      if (photoUploadInFlight) return;
+      let fresh = null;
+      try { fresh = typeof getCachedVueNodes === 'function' ? getCachedVueNodes() : (typeof getVueNodes === 'function' ? getVueNodes() : null); } catch (_) {}
+      const head = (fresh && fresh.vmHead) || rec.vmHead;
+      const vms = (fresh && fresh.allVms) || rec.allVms || [];
+      const mediaVm = findUploadMediaVm(head, vms);
+      if (!mediaVm) return;
+      if (!mediaDraftIdValue(mediaVm) && !applicantVerifiedForPhotos([mediaVm, head, ...vms])) return;
+      const curNid = String((head && head.data && (head.data.verification_number || head.data.nid)) || (mediaVm.data && (mediaVm.data.verification_number || mediaVm.data.nid)) || '').replace(/\D/g, '');
+      if (rec.headNid && curNid && rec.headNid !== curNid) { st.pendingVerification = null; try { window.__FC_PENDING_PHOTOS__ = null; } catch (_) {} clearInterval(timer); if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null; return; }
+      st.pendingVerification = null; try { window.__FC_PENDING_PHOTOS__ = null; } catch (_) {}
+      clearInterval(timer); if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null;
+      const run = async () => { photoUploadInFlight = true; try { return await uploadPulledPhotosOnce({ ...rec.payload, _fcAllowDraftCreate: true }, head, vms); } finally { photoUploadInFlight = false; } };
+      const p = photoUploadQueue.then(run, run); photoUploadQueue = p.then(() => {}, () => {});
+      try { await p; } catch (_) {}
+    }, 1000);
+    st.pendingVerificationTimer = timer;
+    try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
+    try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
+  }
   async function ensureDraftForPhotos(mediaVm, vmHead, allVms) {
     if (!mediaVm || mediaVmKind(mediaVm) !== 'draft') return { mediaVm, error: '' };
+    if (!mediaDraftIdValue(mediaVm) && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
+        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])) {
+      return { mediaVm, error: 'Photos pending NID verification' };
+    }
     if (mediaDraftIdValue(mediaVm)) return { mediaVm, error: '' };
     if (photoWatchState.draftCreatePromise) {
       const r=await photoWatchState.draftCreatePromise;
@@ -9966,6 +10011,7 @@
       }catch(e){const msg=(e&&e.response&&e.response.data&&e.response.data.message)||(e&&e.message)||'Draft save failed';return{error:'Draft could not be created for photo upload: '+msg};}
     })();
     const r=await photoWatchState.draftCreatePromise;
+    photoWatchState.draftCreatePromise=null;
     return r&&r.id?{mediaVm,error:''}:{mediaVm,error:(r&&r.error)||'Draft could not be created for photo upload'};
   }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms) {
@@ -9986,6 +10032,20 @@
     }
     if (!mediaVm) {
       images.forEach((im) => { if (im && im.slot) { summary.failed.push({ slot: im.slot, message: 'Photo upload not available on this form' }); summary.slots.push({ slot: im.slot, status: 'failed', message: 'Photo upload not available on this form' }); } });
+      return summary;
+    }
+    // (v126) Never create a draft before NID verification: our own
+    // draft makes Verify report "already in Family Card". Existing
+    // draft / verified / halnagad flows are unchanged. Pending
+    // photos upload automatically once verification/draft exists.
+    if (!payload._fcAllowDraftCreate && mediaVmKind(mediaVm) === 'draft'
+        && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
+        && !mediaDraftIdValue(mediaVm)
+        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])) {
+      armPendingVerificationPhotos(payload, vmHead, allVms);
+      summary.deferred = true; summary.pendingVerification = true;
+      summary.note = 'Photos pending NID verification — they will upload automatically after verification.';
+      images.forEach((im) => { if (im && im.slot) summary.slots.push({ slot: im.slot, status: 'pending-verification', message: summary.note }); });
       return summary;
     }
     // Draft creation deferred until a slot actually uploads.
@@ -10602,6 +10662,7 @@
     const slotDetail = Array.isArray(photos.slots) && photos.slots.length
       ? ' [' + photos.slots.map((x) => `${x.slot}: ${x.status === 'skipped' ? 'already on form' : x.status}`).join(', ') + ']'
       : '';
+    if (photos.pendingVerification) return ' Photos: pending NID verification — will upload automatically after verification.';
     if (photos.deferred) return ' Photos: deferred — not uploaded yet.';
     if (photos.uploaded > 0 && linked === 0 && !failed.length) return ` Photos: ${photos.uploaded} uploaded${replaced ? ` (${replaced} replaced)` : ''}${slotDetail}.`;
     if (linked > 0 && photos.uploaded === 0 && !failed.length) return ` Photos: ${linked} linked${slotDetail}.`;
@@ -11189,6 +11250,10 @@
       watchHalnagadUpdate(handed.payload, handed.targetMemberList || [],
         handed.defs || {}, handed.force, handed.counts, handed.forcePmt);
     }
+  } catch (_) {}
+  try {
+    const pp = window.__FC_PENDING_PHOTOS__;
+    if (pp && pp.payload && Date.now() - (pp.at || 0) < 1800000) { const n = getVueNodes(); armPendingVerificationPhotos(pp.payload, n.vmHead, n.allVms); }
   } catch (_) {}
 
 })();
