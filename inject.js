@@ -110,6 +110,10 @@
   // blank/stale branch and blank/shifted Programme heal; manual
   // non-blank different values stand. No other normal watcher
   // (no PMT/option/member/cash/consent background sync).
+  // v142: uploaded-photo label shows actual normalized file
+  // name+size (not 0 B) while data[field] stays the stored path;
+  // label metadata persists and the photo watcher reapplies it
+  // after reload/remount. No File left in data[field].
   // v141: fixing v264 (NOT v251 flow): normal partial
   // Verification only pre-Verify kept; photo bytes manual
   // dataURL decode (no fetch(data:)), panel blob conversion,
@@ -173,7 +177,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v141';
+  const FC_INJECT_ACTUAL_VERSION = 'v142';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -192,7 +196,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 264 && expected >= 115 && expected < 139) {
+        if (panelN >= 240 && panelN < 267 && expected >= 115 && expected < 142) {
           return 'v' + expected;
         }
       }
@@ -14264,6 +14268,7 @@
     if (linkChanged) {
       try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
     }
+    try { fcApplyPhotoLabel(mediaVm, field, key, dataUrl, null); } catch (_) {}
     try {
       if (mediaVm.mediaUploadState) {
         const st = { status: 'success', progress: 100, error: null, file: null };
@@ -14309,6 +14314,186 @@
       return true;
     } catch (_) { return false; }
   }
+
+  // (v142) Uploaded-photo label: the website template is
+  // v-file-input show-size bound to data[field] (normal) /
+  // imageFile|signatureFile|houseFile (halnagad). After a
+  // successful upload data[field] becomes the stored path string
+  // (live JS) and mediaUploadState[field].file is nulled, so
+  // Vuetify renders "Upload (0 B)". Leaving the File in
+  // data[field] would make ensureMediaUploadsBeforeNext treat
+  // the slot as un-uploaded and re-upload on Next/submit, so the
+  // stored path stays and only the display label is patched with
+  // the actual normalized file name+size. Metadata (never bytes)
+  // persists in localStorage keyed by slot+stored path, and the
+  // photo watcher reapplies the label after reload/remount when
+  // the stored proof still matches.
+  const fcPhotoLabelMeta = new Map();
+  const fcPhotoLabelPending = new Map();
+  function fcPhotoLabelFormatSize(size) {
+    const n = Number(size);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1024) return Math.round(n) + ' B';
+    const kb = n / 1024;
+    return (kb >= 100 ? Math.round(kb) : Math.round(kb * 10) / 10) + ' KB';
+  }
+  function fcPhotoLabelStorage() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+    } catch (_) {}
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+    } catch (_) {}
+    return null;
+  }
+  function fcPhotoLabelLoad() {
+    try {
+      const raw = fcPhotoLabelStorage()
+        && fcPhotoLabelStorage().getItem('fc_photo_labels_v1');
+      const obj = raw ? JSON.parse(raw) : null;
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          if (v && v.field && Number(v.size) > 0) fcPhotoLabelMeta.set(k, v);
+        }
+      }
+    } catch (_) {}
+  }
+  function fcPhotoLabelSave() {
+    try {
+      const store = fcPhotoLabelStorage();
+      if (!store) return;
+      const obj = {};
+      for (const [k, v] of fcPhotoLabelMeta) obj[k] = v;
+      store.setItem('fc_photo_labels_v1', JSON.stringify(obj));
+    } catch (_) {}
+  }
+  fcPhotoLabelLoad();
+  function fcPhotoLabelRecord(field, file, path, preview) {
+    if (!field || !file || !(Number(file.size) > 0)) return null;
+    const meta = { field, name: String(file.name || (field + '.jpg')),
+      size: Number(file.size), type: String(file.type || 'image/jpeg'),
+      path: path || null, preview: preview || null, at: Date.now() };
+    fcPhotoLabelPending.set(field, meta);
+    if (path) {
+      fcPhotoLabelMeta.set(field + '|' + path, meta);
+      fcPhotoLabelSave();
+    }
+    return meta;
+  }
+  function fcPhotoLabelFor(field, path, preview) {
+    if (path && fcPhotoLabelMeta.has(field + '|' + path)) {
+      return fcPhotoLabelMeta.get(field + '|' + path);
+    }
+    for (const meta of fcPhotoLabelMeta.values()) {
+      if (meta.field === field && preview && meta.preview === preview) return meta;
+    }
+    const pending = fcPhotoLabelPending.get(field);
+    if (pending && (!path || !pending.path || pending.path === path)) return pending;
+    return null;
+  }
+  function fcPhotoLabelRoots() {
+    try {
+      if (typeof document === 'undefined' || !document.querySelectorAll) return [];
+      return [...document.querySelectorAll('.v-file-input')];
+    } catch (_) { return []; }
+  }
+  function fcPhotoLabelRootFor(field) {
+    const roots = fcPhotoLabelRoots();
+    if (!roots.length) return null;
+    const inputId = (root) => {
+      try {
+        const input = root.querySelector && root.querySelector('input[type="file"]');
+        return (input && input.id) || root.id || '';
+      } catch (_) { return root.id || ''; }
+    };
+    const byId = roots.find((r) => inputId(r) === field);
+    if (byId) return byId;
+    const textOf = (r) => String((r && r.textContent) || '');
+    if (field === 'signature' || field === 'nominee_signature') {
+      const hit = roots.find((r) => /signature|স্বাক্ষর/i.test(textOf(r)));
+      if (hit) return hit;
+    }
+    if (field === 'house_image') {
+      const hit = roots.find((r) => /house|বাড়ির/i.test(textOf(r)));
+      if (hit) return hit;
+    }
+    if (field === 'image') {
+      const hit = roots.find((r) => !/signature|স্বাক্ষর|house|বাড়ির/i.test(textOf(r))
+        && /upload|আপলোড|choose|নির্বাচন/i.test(textOf(r)));
+      if (hit) return hit;
+    }
+    const order = ['image', 'signature', 'house_image'];
+    const idx = order.indexOf(field);
+    return idx >= 0 && roots.length === 3 ? roots[idx] : null;
+  }
+  function fcPhotoLabelPatchDom(field, meta) {
+    if (!meta || !(Number(meta.size) > 0)) return false;
+    const root = fcPhotoLabelRootFor(field);
+    if (!root) return false;
+    const label = meta.name + ' (' + fcPhotoLabelFormatSize(meta.size) + ')';
+    const walk = (el, out) => {
+      if (!el) return out;
+      out.push(el);
+      const kids = el.children ? [...el.children] : [];
+      kids.forEach((k) => walk(k, out));
+      return out;
+    };
+    const els = walk(root, []);
+    const hasCls = (el, c) => !!(el.classList
+      && typeof el.classList.contains === 'function' && el.classList.contains(c));
+    let target = els.find((el) => hasCls(el, 'v-file-input__text'))
+      || els.find((el) => hasCls(el, 'v-select__selection'))
+      || els.find((el) => /\(\s*0\s*B\s*\)/.test(String(el.textContent || ''))
+        && !(el.children && el.children.length))
+      || null;
+    if (!target) {
+      try {
+        target = root.querySelector
+          && root.querySelector('.v-file-input__text');
+      } catch (_) {}
+    }
+    if (!target) return false;
+    try {
+      target.textContent = label;
+      if (target.dataset) target.dataset.fcPhotoLabel = field;
+      if (root.dataset) root.dataset.fcPhotoLabel = field;
+      return true;
+    } catch (_) { return false; }
+  }
+  // Apply label only when stored proof matches (path/preview/
+  // success state); data[field] is never touched here.
+  function fcApplyPhotoLabel(mediaVm, field, path, preview, file) {
+    try {
+      let meta = null;
+      if (file && Number(file.size) > 0) {
+        meta = fcPhotoLabelRecord(field, file, path, preview);
+      } else {
+        meta = fcPhotoLabelFor(field, path, preview);
+        if (meta && path && !meta.path) {
+          meta = { ...meta, path, preview: preview || meta.preview };
+          fcPhotoLabelMeta.set(field + '|' + path, meta);
+          fcPhotoLabelSave();
+        }
+      }
+      if (!meta) return false;
+      if (mediaVm && mediaVm.mediaUploadState) {
+        const st0 = mediaVm.mediaUploadState[field] || {};
+        const st = { ...st0, status: 'success', progress: 100, error: null,
+          file: null, fileName: meta.name, fileSize: meta.size,
+          fileType: meta.type };
+        if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, st);
+        else mediaVm.mediaUploadState[field] = st;
+      }
+      // Metadata-only keys (never a File): templates that read a
+      // display name/size get the truth; submit paths read
+      // data[field]/draftStored*, which stay the stored path.
+      if (mediaVm) {
+        try { mediaVm[field + 'FileName'] = meta.name; } catch (_) {}
+        try { mediaVm[field + 'FileSize'] = meta.size; } catch (_) {}
+      }
+      return fcPhotoLabelPatchDom(field, meta);
+    } catch (_) { return false; }
+  }
   // (v79) Land a successful upload's path/preview ourselves when
   // the site method reported success but left the stored key or
   // preview unset (or set only the other component's key set).
@@ -14326,6 +14511,14 @@
         || (res.data.data && res.data.data.url))))) || null;
     const kind = mediaVmKind(mediaVm);
     const isDraft = kind === 'draft';
+    // (v142) Capture actual file meta before success nulls it.
+    const labelFile = (res && res.file && Number(res.file.size) > 0) ? res.file
+      : (mediaVm.mediaUploadState && mediaVm.mediaUploadState[field]
+          && mediaVm.mediaUploadState[field].file)
+      || (mediaVm.data && mediaVm.data[field] instanceof File
+          ? mediaVm.data[field] : null)
+      || (mediaVm.form && mediaVm.form[field] instanceof File
+          ? mediaVm.form[field] : null);
     const draftKey = spec.stored.find((k) => k.startsWith('draftStored')) || null;
     const onlineKey = spec.stored.find((k) => /^stored[A-Z]/.test(k)) || null;
     let landed = null;
@@ -14388,6 +14581,8 @@
     } } catch (_) {}
     if (typeof mediaSetState === 'function') mediaSetState(mediaVm, field, { status: 'success', progress: 100, error: null, file: null }); else if (mediaVm.mediaUploadState) mediaVm.mediaUploadState[field] = { status: 'success', progress: 100, error: null, file: null };
     if (isDraft && spec.missing && spec.missing in mediaVm) mediaSetKey(mediaVm, spec.missing, false);
+    // (v142) Actual name+size label; data[field] stays landed path.
+    try { fcApplyPhotoLabel(mediaVm, field, landed, preview, labelFile); } catch (_) {}
     return landed;
   }
   // Snapshot one slot's photo state, so a failed replacement can put
@@ -14531,6 +14726,7 @@
       }
       st.pending.set(pendingKey, {
         ...r, key, pendingKey, mediaVm, reupload, normal: normalPhotoWatcher,
+        labelMeta: fcPhotoLabelFor(r.field, r.newPath, r.newPreview),
         epoch: fcWatcherEpoch, binding: binding || fcActiveWatcherBinding,
         identityKey: r.identityKey || '', reuploads: 0, expiresAt: Date.now() + 45000
       });
@@ -14620,6 +14816,17 @@
               || (uploadState && uploadState.status === 'uploading'))) {
             st.pending.delete(rec.pendingKey); continue;
           }
+          // (v142) Reload/remount label reapply: stored proof
+          // matches the record, so restore actual name+size
+          // instead of Vuetify's 0 B. Never touches data[field].
+          try {
+            if ((rec.newPath && curPath === rec.newPath)
+                || (rec.newPreview && (curPreview === rec.newPreview
+                  || curDataUrl === rec.newPreview))) {
+              fcApplyPhotoLabel(vm, rec.field, curPath || rec.newPath,
+                curPreview || curDataUrl || rec.newPreview, null);
+            }
+          } catch (_) {}
           let reverted = false;
           let thirdPhoto = false;
           // (v106) Placeholder / draft-missing overrides a stale
@@ -15596,7 +15803,13 @@
               curPath: storedMediaPath(mediaVm, field), curPreview: curPreview0 || curData0 || null };
           }
         } catch (_) {}
-        if (!im.replace && !forceWatch && !visuallyMissing0) return { status: 'skipped' };
+        if (!im.replace && !forceWatch && !visuallyMissing0) {
+          // (v142) Reload/remount: already-landed photo keeps its
+          // actual name+size label from persisted metadata.
+          try { fcApplyPhotoLabel(mediaVm, field,
+            storedMediaPath(mediaVm, field), curPreview0 || curData0, null); } catch (_) {}
+          return { status: 'skipped' };
+        }
         // A replace:true entry is the user deliberately replacing the
         // photo already on the form — clear the slot first (the
         // empty-only guard would otherwise skip it), remembering the
@@ -15634,6 +15847,7 @@
               mediaSetKey(mediaVm, specM.missing, false);
             }
           }
+          try { fcApplyPhotoLabel(mediaVm, field, landedPath, landedPreview, null); } catch (_) {}
           return { status: 'uploaded', replaced: !!oldSlot, newPath: landedPath, oldPath, newPreview: landedPreview, oldPreview: oldPreview0 };
         }
         return null;
@@ -15685,6 +15899,8 @@
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
             { ...photoOpOpts(), forceJpeg: true });
+          // (v142) Actual normalized name+size for the label.
+          try { fcPhotoLabelRecord(field, file, null, null); } catch (_) {}
           // (v64) Halnagad update: set file + dataUrl + preview
           // directly — ensureMediaReadyForSave/resolveImagePayloadValue
           // read exactly these keys on save.
@@ -15702,6 +15918,7 @@
             const specH = MEDIA_SLOT_KEYS[field];
             if (specH && specH.missing && specH.missing in mediaVm) mediaSetKey(mediaVm, specH.missing, false);
             if (mediaVm[hk.dataUrl] !== dataUrl && mediaVm[hk.preview] !== dataUrl) throw new Error('Upload did not land on the form');
+            try { fcApplyPhotoLabel(mediaVm, field, null, dataUrl, file); } catch (_) {}
             return { status: 'staged', replaced: !!oldSlot, newPath: null, oldPath, newPreview: dataUrl, oldPreview: oldSlot ? (oldSlot.keys[hk.preview] || oldSlot.keys[hk.dataUrl] || oldPreview0) : oldPreview0 };
           }
           // (v98) A hung site upload must not block the serialized
@@ -16278,6 +16495,11 @@
       }
     }
     if(mediaVmKind(mediaVm)==='draft'){summary.requiredMissing=['image','signature','house_image'].filter(f=>draftMediaMissing(mediaVm,f)&&!storedMediaPath(mediaVm,f)); if(summary.requiredMissing.length)summary.note='Required photo missing: '+summary.requiredMissing.join(', ');}
+    // (v142) Final label pass after draft-link save/rerender.
+    try { uploadedSlots.forEach((r) => {
+      if (r.counted || r.newPath) fcApplyPhotoLabel(mediaVm, r.field,
+        r.newPath || storedMediaPath(mediaVm, r.field), r.newPreview, null);
+    }); } catch (_) {}
     try { uploadedSlots.forEach((r) => { r.identityKey = fcPhotoIdentityKey(payload, allVms, mediaVm); }); watchUploadedPhotos(uploadedSlots, mediaVm, uploadOne, fcFormBinding(payload, fcOnHalnagadForm(allVms) ? 'halnagad' : 'normal', allVms)); } catch (_) {}
     return summary;
   }
