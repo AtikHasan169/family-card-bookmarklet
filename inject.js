@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v187';
+  const FC_INJECT_ACTUAL_VERSION = 'v188';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -681,16 +681,28 @@
   // Accept legacy 1/2/3 gender and 1..5 religion ids (old drafts / payloads)
   // and normalise them to the real lookup ids.
   function normalizeGenderId(v) {
-    const n = Number(v);
+    const raw = v && typeof v === 'object' ? (v.id ?? v.value ?? v.label ?? v.name ?? '') : v;
+    const name = canonicalGenderName(raw);
+    if (name) return name === 'Female' ? GENDER_FEMALE : (name === 'Other' ? GENDER_OTHER : GENDER_MALE);
+    const n = Number(raw);
     if (n === 1 || n === 23) return GENDER_MALE;
     if (n === 2 || n === 24) return GENDER_FEMALE;
     if (n === 3 || n === 95) return GENDER_OTHER;
-    return n || GENDER_MALE;
+    return GENDER_MALE;
   }
   function normalizeReligionId(v) {
-    const n = Number(v);
-    if (n >= 1 && n <= 5) return 95 + n; // 1..5 -> 96..100
-    return n || 96;
+    const raw = v && typeof v === 'object'
+      ? (v.id ?? v.value ?? v.value_en ?? v.value_bn ?? v.label ?? v.name ?? '') : v;
+    const text = String(raw ?? '').trim();
+    if (/ইসলাম|islam|muslim/i.test(text)) return 96;
+    if (/হিন্দু|hindu|সনাতন/i.test(text)) return 97;
+    if (/বৌদ্ধ|buddh/i.test(text)) return 98;
+    if (/খ্রিস্টান|christ/i.test(text)) return 99;
+    if (/অন্যান্য|other/i.test(text)) return 100;
+    const n = Number(text);
+    if (n >= 1 && n <= 5) return 95 + n; // legacy panel 1..5 -> website 96..100
+    if (n >= 96 && n <= 100) return n;
+    return 96;
   }
   const isFemaleGenderId = (gid) => Number(gid) === GENDER_FEMALE || Number(gid) === 2;
   // (v64) Marital widow/widower is gendered in Bangla: female বিধবা
@@ -4079,9 +4091,9 @@
       religionSelectVms.forEach((entry, entryIdx) => {
         if(fcHalPersonalMobileOnly&&entryIdx===0)return; // head personal religion untouched
         const rowModel = memberRows && memberRows[entryIdx]
-          ? (memberRows[entryIdx].religion_id ?? memberRows[entryIdx].religion) : undefined;
+          ? normalizeReligionId(memberRows[entryIdx].religion_id ?? memberRows[entryIdx].religion) : undefined;
         const modelValue = entryIdx === 0 && headTarget
-          ? (headTarget.religion_id ?? headTarget.religion) : rowModel;
+          ? normalizeReligionId(headTarget.religion_id ?? headTarget.religion) : rowModel;
         if (selectVuetifyItem(entry.vInst, matchReligionItem(familyReligionId),
           { modelValue })) triggerVeeValidate(entry.wrap);
       });
@@ -9663,8 +9675,8 @@
       relationship_id: finalRelId,
       gender: genderStr,
       gender_id: relName === 'Daughter-in-law' ? GENDER_FEMALE : (normG || (genderStr === 'Female' ? GENDER_FEMALE : GENDER_MALE)),
-      religion: 'Islam',
-      religion_id: 96,
+      religion: ({96:'Islam',97:'Hinduism',98:'Buddhism',99:'Christianity',100:'Other'})[resolveReligionId(m,96)],
+      religion_id: resolveReligionId(m,96),
       doc_type: isBRN ? 'BRN' : 'NID',
       nid_or_brn: idVal,
       dob: m.date_of_birth || m.dob || '',
@@ -17780,8 +17792,13 @@
         || old.dob || old.date_of_birth) || row.date_of_birth || '';
       row.dob = row.date_of_birth;
       if (!row.relationship_id && m.relation_id) row.relationship_id = m.relation_id;
+      const relName = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relationship_name);
+      if (RELATION_ID_MAP[relName]) row.relationship_id = RELATION_ID_MAP[relName];
+      else if (!Object.values(RELATION_ID_MAP).includes(Number(row.relationship_id))
+        && Number(row.relationship_id) !== 260) row.relationship_id = '';
       if (isHead) { row.relationship_id = 260; row.is_self = true; }
-      const type = Number(m.verification_type || (String(m.doc_type || '').toUpperCase() === 'BRN' ? 2 : 1));
+      const typeRaw = String(m.verification_type || m.doc_type || '').toUpperCase();
+      const type = (typeRaw === '2' || typeRaw === 'BRN') ? 2 : 1;
       row.verification_type = type;
       if (type === 2) { row.brn_id = id; row.nid = ''; }
       else { row.nid = id; }
@@ -17813,14 +17830,15 @@
         } else if (isHead || isWife || /mother|daughter|sister|মা|কন্যা|বোন/.test(relText)) row.gender_id = 24;
         else if (isHusband || /father|son|brother|বাবা|পুত্র|ভাই/.test(relText)) row.gender_id = 23;
       }
-      if (!blank(row.gender_id)) row.gender_id = Number(row.gender_id);
+      if (!blank(row.gender_id) || m.gender) row.gender_id = normalizeGenderId(row.gender_id || m.gender);
       delete row.gender;
       // (v161) Marital normalize: panel rows use
       // maritial_status_id, head uses marital_status — copying
       // only marital_status_id dropped real values (v285 stop:
       // marital missing member1/3/4). Corrections already merged
       // into m; old row is the fallback.
-      if (blank(row.marital_status_id)) {
+      if (!blank(m.maritial_status_id ?? m.marital_status ?? m.marital_status_id)
+          || blank(row.marital_status_id)) {
         row.marital_status_id = m.maritial_status_id
           ?? m.marital_status ?? m.marital_status_id
           ?? old.maritial_status_id ?? old.marital_status
@@ -17851,13 +17869,15 @@
             && hasSil && daughters === 1) row.marital_status_id = 101;
       }
       if (!blank(row.marital_status_id)) {
-        row.marital_status_id = Number(row.marital_status_id);
+        const maritalId = legacyOptionId(row.marital_status_id, 'marital');
+        row.marital_status_id = [101,102,103,104,244,245,276].includes(maritalId)
+          ? maritalIdForGender(maritalId, row.gender_id) : '';
         row.maritial_status_id = row.marital_status_id;
       }
-      if (blank(row.religion_id)) {
-        row.religion_id = head.religion_id || head.religion
-          || (beneficiary && beneficiary.religion) || row.religion_id;
-      }
+      row.religion_id = resolveReligionId(
+        { religion_id: row.religion_id || m.religion_id,
+          religion: row.religion || m.religion },
+        resolveReligionId(head, resolveReligionId(beneficiary, 96)));
       const benefitText = String(m.benefit_program || m.program
         || m.current_program || m.benefit_card_name || '').toLowerCase();
       const explicitDisabled = (row.is_member_disabled !== undefined
@@ -19417,10 +19437,18 @@
       Number(b && (b.id ?? b.value)) === Number(branch)) || null;
     const parentBank = fcReqBranchParentBank(branchObj, user,
       Array.isArray(ctx.banks) ? ctx.banks : []);
+    const ownerRaw = first(head.account_owner_id, head.account_owner,
+      form.account_owner, ben.account_owner);
+    const ownerText = String(ownerRaw && typeof ownerRaw === 'object'
+      ? (ownerRaw.id ?? ownerRaw.value_en ?? ownerRaw.value_bn ?? '') : (ownerRaw ?? '')).trim();
+    const ownerId = [142,143,144,148].includes(Number(ownerText)) ? Number(ownerText)
+      : /নিজ|myself|self/i.test(ownerText) ? 142
+      : /পরিবারের সদস্য|family member/i.test(ownerText) ? 143
+      : /নিকট আত্ম|close relative/i.test(ownerText) ? 144
+      : /অন্যান্য|other/i.test(ownerText) ? 148 : defaultOwner;
     const payload = {
       account_type: 1,
-      account_owner: numOr(first(head.account_owner_id, head.account_owner,
-        form.account_owner, ben.account_owner)) ?? defaultOwner,
+      account_owner: ownerId,
       bank_name: enumerator ? Number(user.bank_id)
         : (numOr(first(head.bank_name_id, head.bank_name,
             form.bank_name, ben.bank_name))
@@ -19641,8 +19669,8 @@
           marital_status: personalWant.maritalStatus,
           spouse_name_bn: married ? (spouseNames.bn || null) : null,
           spouse_name_en: married ? (spouseNames.en || null) : null,
-          religion: head.religion_id || head.religion || ben.religion || null,
-          nationality: head.nationality || ben.nationality || 105 });
+          religion: resolveReligionId(head, resolveReligionId(ben, 96)),
+          nationality: [105].includes(Number(head.nationality && typeof head.nationality === 'object' ? head.nationality.id : head.nationality)) ? 105 : 105 });
       } else if (tab === 'address') Object.assign(a, addressPayload);
       else if (tab === 'family_card_info') Object.assign(a, {
         name_en: ben.name_en || head.name_en || '', name_bn: ben.name_bn || head.name_bn || '',
@@ -19658,7 +19686,7 @@
             nominee_date_of_birth: fcNormalizeDobIso(head.nominee_date_of_birth || ben.nominee_date_of_birth) || null,
             nominee_address: head.nominee_address || ben.nominee_address || null,
             nominee_relation_with_beneficiary: head.nominee_relation_with_beneficiary || ben.nominee_relation_with_beneficiary || null,
-            nominee_nationality: head.nominee_nationality || ben.nominee_nationality || 105 });
+            nominee_nationality: 105 });
         } else Object.assign(a, { is_nominnee_optional: 0, nominee_en: null, nominee_bn: null,
           nominee_verification_number: null, nominee_verification_type: null,
           nominee_date_of_birth: null, nominee_address: null,
@@ -23191,7 +23219,7 @@
       need(d.spouse_name_bn, 'personal: spouse name (Bangla)');
       need(d.spouse_name_en, 'personal: spouse name (English)');
     }
-    need(d.religion, 'personal: religion');
+    if (![96,97,98,99,100].includes(Number(d.religion))) out.push('personal: religion');
     need(d.gender_id, 'personal: gender');
     if (blank(d.nationality)) d.nationality = 105;
     need(d.division_id, 'address: division');
@@ -28153,8 +28181,8 @@
         doc_type: headVerType === 2 ? 'BRN' : 'NID',
         gender: headGenVal === GENDER_MALE ? 'Male' : (headGenVal === GENDER_OTHER ? 'Other' : 'Female'),
         gender_id: headGenVal,
-        religion: 'Islam',
-        religion_id: normalizeReligionId(hSource.religion_id || hSource.religion || 96),
+        religion: ({96:'Islam',97:'Hinduism',98:'Buddhism',99:'Christianity',100:'Other'})[resolveReligionId(hSource,96)],
+        religion_id: resolveReligionId(hSource,96),
         nid: String(d.verification_number || d.nid || (headRowFound ? headRowId : '') || '').trim(),
         dob: d.date_of_birth || d.dob || (headRowFound ? (headRowPull.date_of_birth || headRowPull.dob) : '') || '',
         name_bn: cleanPulledName(d.name_bn) || (headRowFound ? cleanPulledName(headRowPull.name_bn) : ''),

@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v52';
+    var HELPER_VERSION = 'helper-v53';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 14;
+    var AUDIT_SCHEMA_VERSION = 15;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1784,6 +1784,12 @@
           if (!unavailable.father && !pick(m, ['father_name_bn', 'father_name', 'father_name_en'])) add('medium', label + ': বাবার নাম নেই');
           if (!unavailable.mother && !pick(m, ['mother_name_bn', 'mother_name', 'mother_name_en'])) add('medium', label + ': মায়ের নাম নেই');
         }
+        var religionRaw = pick(m, ['religion_id', 'religion']);
+        var religionId = Number(religionRaw && typeof religionRaw === 'object'
+          ? (religionRaw.id ?? religionRaw.value) : religionRaw);
+        if (religionId && [96,97,98,99,100].indexOf(religionId) < 0) {
+          add('high', label + ': ধর্মের ID ঠিক নয় (' + religionId + '), ওয়েবসাইটের ধর্ম ID 96–100 হবে');
+        }
         var relationGender = { 157: 23, 158: 24, 159: 23, 160: 23, 161: 24,
           173: 23, 174: 24, 175: 23, 176: 24, 177: 23, 178: 24,
           179: 23, 180: 24, 187: 23, 182: 24, 183: 23, 184: 24,
@@ -1861,6 +1867,17 @@
         }
         if (age !== null && age < 18 && idDigits.length === 10) add('medium', label + ': বয়স ১৮ বছরের কম, কিন্তু ১০ অঙ্কের NID দেওয়া আছে');
       });
+      (function auditHeadReligion() {
+        var represented = members.some(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id']) || 0) === 260;
+        });
+        if (represented) return;
+        var raw = pick(head, ['religion_id', 'religion']);
+        var id = Number(raw && typeof raw === 'object' ? (raw.id ?? raw.value) : raw);
+        if (id && [96,97,98,99,100].indexOf(id) < 0) {
+          add('high', 'প্রধানের ধর্মের ID ঠিক নয় (' + id + '), ওয়েবসাইটের ধর্ম ID 96–100 হবে');
+        }
+      })();
       (function auditHeadIdYear() {
         var headId = pick(head, ['nid_or_brn', 'nid', 'brn', 'brn_id',
           'verification_number', 'identity_number']);

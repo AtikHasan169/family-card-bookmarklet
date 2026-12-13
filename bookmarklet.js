@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.319';
-  const FC_HELPER_VERSION = 'helper-v52';
+  const FC_PANEL_VERSION = '4.9.321';
+  const FC_HELPER_VERSION = 'helper-v53';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -349,7 +349,7 @@
   iframe.id = 'fc-drawer-iframe';
   iframe.title = 'Family Card Pro';
   iframe.src = panelUrl;
-  iframe.setAttribute('allow', 'camera; clipboard-read; clipboard-write; geolocation');
+  iframe.setAttribute('allow', 'camera; microphone; autoplay; clipboard-read; clipboard-write; geolocation');
 
   root.append(trigger, iframe);
   (document.body || document.documentElement).appendChild(root);

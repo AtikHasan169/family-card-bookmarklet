@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.319-live';
+const CURRENT_VERSION_TAG = 'v4.9.321-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1101,7 +1101,7 @@ function enforceRelationGenderAndProfession(rec, isHead) {
   }
   return rec;
 }
-const RELIGION_ID_MAP = { Islam: 1, Hinduism: 2, Buddhism: 3, Christianity: 4, Other: 5 };
+const RELIGION_ID_MAP = { Islam: 96, Hinduism: 97, Buddhism: 98, Christianity: 99, Other: 100 };
 
 // Previous JSON label-as-value validity (v4.9.201): old/short/full
 // option labels in ID fields map back to the same numeric id on
@@ -1167,7 +1167,7 @@ function canonicalGenderName(value) {
   return '';
 }
 function canonicalReligionName(value) {
-  const raw = String(value && typeof value === 'object' ? (value.value || value.label || value.name || '') : (value ?? '')).normalize('NFC').trim();
+  const raw = String(value && typeof value === 'object' ? (value.id ?? value.value_en ?? value.value_bn ?? value.value ?? value.label ?? value.name ?? '') : (value ?? '')).normalize('NFC').trim();
   if (RELIGION_ID_MAP[raw]) return raw;
   if (/ইসলাম|islam|muslim/i.test(raw)) return 'Islam';
   if (/হিন্দু|hindu|সনাতন/i.test(raw)) return 'Hinduism';
@@ -3507,6 +3507,7 @@ function deviceSaveVerified(device) {
   deviceStorageSet(DEVICE_STATUS_KEY, JSON.stringify({ device: device || null, verifiedAt: now }));
 }
 function deviceMarkBlocked(code, message) {
+  if (typeof groupVoiceOnDeviceBlocked === 'function') groupVoiceOnDeviceBlocked();
   deviceState.allowed = false;
   deviceState.offlineGrace = false;
   deviceState.blockedCode = code || '';
@@ -4125,6 +4126,7 @@ function deviceSocketHandleMessage(socketToken, raw) {
     deviceSocketAuthed = true;
     deviceSocketBackoffMs = 1000;
     deviceLocationSendSocket();
+    if (typeof groupVoiceOnSocketAuthed === 'function') groupVoiceOnSocketAuthed();
     if (message.device && !devicePayloadBlockCode(message.device)) {
       deviceSaveVerified(message.device);
       hideDeviceActivation();
@@ -4156,6 +4158,9 @@ function deviceSocketHandleMessage(socketToken, raw) {
       }
       deviceMarkBlocked(code);
     }
+  }
+  if (typeof groupVoiceHandleSocketMessage === 'function') {
+    groupVoiceHandleSocketMessage(message);
   }
 }
 function deviceSocketConnect() {
@@ -4217,6 +4222,2863 @@ function deviceSocketDisconnect() {
   deviceSocketToken = '';
 }
 // --- end device activation (v4.9.136) ---
+
+
+// Device groups + group voice (v4.9.320): Admin-created device
+// groups, live group voice call (WebRTC mesh) and stored voice
+// messages, panel side only. Device auth only: every HTTP call
+// carries the existing x-device-token header and call signaling
+// rides the existing authenticated device socket
+// (/api/device/socket, auth first message) — no new credential,
+// token never in a URL. UI is built here (nav pill + sheet modal,
+// panel CSS variables) so sidepanel.html/design stay untouched;
+// the bookmarklet iframe gains microphone/autoplay permission.
+//
+// Exact contract (geminiweb commit 892a0bf). Canonical sends
+// match it exactly; the only legacy receive tolerated is the
+// group voice_message_created/deleted pair, deduped by message
+// id against chat_message_created/deleted:
+//   GET  {base}/api/device/groups
+//     -> {ok, groups:[{id, type:'group', name, memberDeviceIds,
+//          members:[{id,name,status,online}], memberCount,
+//          unreadCount, call}], iceServers, limits}
+//   GET  {base}/api/device/dm
+//     -> {ok, conversations:[{type:'dm', id:'dm:...',
+//          conversationId, name, peer:{kind,deviceId,name,status,
+//          online}, unreadCount, lastMessage, lastMessageAt,
+//          call}], iceServers, limits}
+//          (every peer incl. no-history: Admin + other devices;
+//          peer.online is null for Admin)
+//   GET  {base}/api/device/public -> {ok, room, public,
+//          iceServers, limits}; room {type:'public', id:'public',
+//          name, peer:null, memberDeviceIds, members,
+//          memberCount, unreadCount, call}
+//   GET  {base}/api/device/chat/unread
+//     -> {ok, total, groups:{groupId:n}, public:n, dm:{peer:n}}
+//   Unified messages, same sub-shape for group/public/dm with
+//   base /api/device/groups/{groupId}, /api/device/public,
+//   /api/device/dm/{peer} (peer = 'admin' | deviceId):
+//     GET    {base}/messages?limit=50
+//       -> {ok, conversation, messages, hasMore, unreadCount,
+//           iceServers, limits}
+//     POST   {base}/messages {kind:'text', text, replyToId?} |
+//            {kind:'voice', mimeType, durationMs, audioBase64,
+//             replyToId?} -> {ok, message}
+//     POST   {base}/messages/read {upToId}
+//     GET    {base}/messages/{id}/audio -> binary audio
+//     POST   {base}/messages/{id}/played {}
+//     DELETE {base}/messages/{id} (sender only, panel side)
+//   Message: {id, kind:'text'|'voice', conversationType,
+//     conversationId, groupId, senderKind, senderDeviceId,
+//     senderName, replyToId, text, mimeType, durationMs,
+//     sizeBytes, readBy, playedBy, mine, read, played,
+//     createdAt, expiresAt} (readBy/playedBy actor keys:
+//     'admin' | 'device:<id>'; list is metadata only for voice)
+//   Group legacy voice-messages still works server-side; the
+//   unified messages shape above is used for every send/read.
+//   Socket send: call_join {conversationType:'group'|'public'|
+//       'dm', conversationId, peer? (dm), muted} (legacy
+//       {groupId} also accepted server-side, not sent),
+//     call_leave / call_mute {muted} / call_speaking {speaking}
+//       / call_signal {to, signal:{kind:'offer'|'answer',sdp} |
+//       {kind:'ice',candidate}} — all carrying the same
+//       conversationType/conversationId (+peer for dm, +groupId
+//       for group) room fields.
+//   Socket recv: call_joined / call_invite / call_state /
+//     call_ended / call_participant_joined /
+//     call_participant_left / call_participant_state /
+//     call_signal / call_error — all carrying roomType, roomId,
+//     conversationType, conversationId, groupId, name,
+//     groupName, peer, sessionId, startedBy, startedAt,
+//     autoAccept (+ caller/participants on invite, selfId /
+//     iceServers / limits on joined, from+signal on signal);
+//     chat_message_created / chat_message_deleted /
+//     chat_messages_read {conversation, conversationType,
+//     conversationId, groupId, message / messageId / reader
+//     {kind,deviceId,name} + messageIds + playedMessageId};
+//     group_updated, group_removed, group_deleted; legacy
+//     voice_message_created/deleted (group voice only).
+// Participant ids are device:<id> / admin:<socketId>. Mesh rule:
+// the joiner offers to every existing participant (from
+// call_joined, which also lists self); existing participants
+// only answer — a later call_participant_joined never triggers
+// an offer from us. Server iceServers (any list / messages /
+// call_joined) are used for every RTCPeerConnection; public
+// STUN is only a fallback when the server sends none.
+// Auto-accept: on call_invite/call_state (group, public or DM)
+// the panel auto-joins when online (device token + socket
+// authed) and mic permission is already granted
+// (navigator.permissions microphone === 'granted'); otherwise a
+// one-tap "Enable mic & join" banner shows. Already in another
+// call: banner only. Manual leave/decline suppresses that
+// sessionId only; a new session auto-accepts again.
+// Block ends at the end marker below (tests extract by marker).
+const GROUP_VOICE_MAX_RECORD_MS = 120000;
+// Fallback only, when the server sends no iceServers.
+const GROUP_VOICE_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+const groupVoiceState = {
+  els: null, groups: [], conversations: [],
+  publicRoom: null, openKind: '', openGroupId: '',
+  openConversationId: '', openPeer: '', messages: [], textDrafts: {},
+  loadingGroups: false, loadingMessages: false, error: '',
+  conversationsError: '',
+  unread: 0, serverUnread: null, unreadLoadedAt: 0,
+  seenMessageIds: {}, activeCalls: {}, replyTo: null, playingId: '',
+  loadingId: '', audioUrls: {}, iceServers: null, limits: null,
+  recording: null, recordPreview: null, pollTimer: null,
+  bannerTarget: null, bannerMode: 'join',
+  suppressedSessions: {}, leftRooms: {},
+  autoJoiningKey: '', pendingAutoCall: null,
+  call: {
+    kind: '', roomId: '', peer: '', sessionId: '', startedAtRaw: null,
+    groupName: '', joined: false, joining: false,
+    muted: false, speaking: false, selfId: '', localStream: null,
+    peers: {}, startedAt: 0, joinAcked: false, joinAttempts: 0,
+    iceServers: null, limits: null,
+    joinTimer: null, analyserTimer: null, audioCtx: null,
+  },
+};
+function groupVoiceOwnParticipantId() {
+  const call = groupVoiceState.call;
+  if (call.selfId) return String(call.selfId);
+  const device = (typeof deviceState !== 'undefined' && deviceState.device) || null;
+  return device && device.id !== undefined && device.id !== null && String(device.id) !== ''
+    ? 'device:' + String(device.id) : '';
+}
+function groupVoiceOwnDeviceId() {
+  return groupVoiceOwnParticipantId().replace(/^(device|admin):/, '');
+}
+function groupVoiceIsSelfId(id) {
+  const value = String(id === undefined || id === null ? '' : id);
+  if (!value) return false;
+  const own = groupVoiceOwnParticipantId();
+  const raw = groupVoiceOwnDeviceId();
+  return value === own || (!!raw && (value === raw || value === 'device:' + raw));
+}
+function groupVoiceCleanText(v, max) {
+  const t = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
+  return t ? t.slice(0, max || 120) : '';
+}
+function groupVoiceExtractList(payload, keys) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return [];
+  for (const key of keys) {
+    if (Array.isArray(payload[key])) return payload[key];
+  }
+  if (payload.data && typeof payload.data === 'object') {
+    return groupVoiceExtractList(payload.data, keys);
+  }
+  return [];
+}
+function groupVoiceNormalizeIceServers(raw) {
+  if (!Array.isArray(raw)) return null;
+  const servers = raw.filter((entry) => entry && typeof entry === 'object'
+    && (typeof entry.urls === 'string' || Array.isArray(entry.urls)
+      || typeof entry.url === 'string'))
+    .map((entry) => Object.assign({}, entry));
+  return servers.length ? servers : null;
+}
+function groupVoiceNormalizeLimits(raw) {
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.assign({}, raw) : null;
+}
+function groupVoiceIceServersForCall() {
+  const call = groupVoiceState.call;
+  const source = call.kind === 'group'
+    ? groupVoiceState.groups.find((g) => g.id === call.roomId)
+    : (call.kind === 'public' ? groupVoiceState.publicRoom
+      : groupVoiceState.conversations.find((c) => c.id === call.roomId));
+  return call.iceServers || (source && source.iceServers)
+    || groupVoiceState.iceServers || GROUP_VOICE_ICE_SERVERS;
+}
+function groupVoiceRecordCapMs() {
+  const group = groupVoiceState.groups.find(
+    (g) => g.id === groupVoiceState.openGroupId) || null;
+  const limits = groupVoiceState.call.limits || (group && group.limits)
+    || groupVoiceState.limits || {};
+  const msKeys = ['voiceMaxDurationMs', 'maxVoiceMessageMs',
+    'maxVoiceDurationMs', 'voiceMessageMaxMs', 'maxRecordMs',
+    'maxDurationMs', 'maxVoiceMs'];
+  for (const key of msKeys) {
+    const value = Number(limits[key]);
+    if (Number.isFinite(value) && value > 0) {
+      return Math.min(600000, Math.max(5000, value));
+    }
+  }
+  const secKeys = ['maxVoiceMessageSeconds', 'maxVoiceDurationSeconds',
+    'maxVoiceSeconds', 'maxDurationSeconds', 'voiceMessageMaxSeconds'];
+  for (const key of secKeys) {
+    const value = Number(limits[key]);
+    if (Number.isFinite(value) && value > 0) {
+      return Math.min(600000, Math.max(5000, value * 1000));
+    }
+  }
+  return GROUP_VOICE_MAX_RECORD_MS;
+}
+function groupVoiceNormalizePeer(raw) {
+  // Call participant {id:'device:<id>'|'admin:<socketId>', kind,
+  // deviceId, name, muted, speaking, joinedAt}; group/public
+  // member {id:<deviceId>, name, status, online} also lands here.
+  if (!raw || typeof raw !== 'object') return null;
+  const nested = (raw.participant && typeof raw.participant === 'object')
+    ? raw.participant : null;
+  const src = nested || raw;
+  const id = src.id !== undefined ? src.id
+    : (src.participantId !== undefined ? src.participantId : src.deviceId);
+  if (id === undefined || id === null || String(id) === '') return null;
+  const participantId = String(id);
+  const role = groupVoiceCleanText(src.kind || src.role, 30)
+    || (participantId.startsWith('admin') ? 'admin' : 'device');
+  return {
+    id: participantId,
+    deviceId: src.deviceId === undefined || src.deviceId === null
+      ? participantId.replace(/^(device|admin):/, '') : String(src.deviceId),
+    participantId,
+    name: groupVoiceCleanText(src.name || src.senderName)
+      || (role === 'admin' ? 'Admin'
+        : 'Device ' + participantId.replace(/^(device|admin):/, '').slice(0, 8)),
+    role,
+    kind: role,
+    status: groupVoiceCleanText(src.status, 30),
+    online: src.online === undefined ? undefined : src.online,
+    muted: src.muted === true,
+    speaking: src.speaking === true,
+  };
+}
+function groupVoiceNormalizeCall(raw) {
+  const callRaw = (raw && typeof raw === 'object') ? raw : null;
+  if (!callRaw) {
+    return { active: false, participants: [], sessionId: '', startedBy: null, startedAt: null };
+  }
+  const participants = (Array.isArray(callRaw.participants)
+    ? callRaw.participants : [])
+    .map(groupVoiceNormalizePeer).filter(Boolean);
+  return {
+    active: callRaw.active === true,
+    participants,
+    sessionId: callRaw.sessionId ? String(callRaw.sessionId) : '',
+    startedBy: callRaw.startedBy || null,
+    startedAt: callRaw.startedAt || null,
+    roomType: callRaw.roomType || callRaw.conversationType || '',
+    roomId: callRaw.roomId || callRaw.conversationId || '',
+    peer: callRaw.peer || null,
+    autoAccept: callRaw.autoAccept === true,
+  };
+}
+function groupVoiceNormalizeGroup(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = raw.id !== undefined ? raw.id : raw.groupId;
+  if (id === undefined || id === null || String(id) === '') return null;
+  const members = Array.isArray(raw.members) ? raw.members : null;
+  const call = groupVoiceNormalizeCall(raw.call);
+  return {
+    id: String(id),
+    kind: 'group',
+    type: 'group',
+    name: groupVoiceCleanText(raw.name) || 'Group',
+    memberDeviceIds: Array.isArray(raw.memberDeviceIds)
+      ? raw.memberDeviceIds.map(String) : [],
+    memberCount: Number.isFinite(Number(raw.memberCount)) && raw.memberCount !== undefined
+      ? Number(raw.memberCount) : (members ? members.length : null),
+    members: members ? members.map(groupVoiceNormalizePeer).filter(Boolean) : [],
+    call,
+    callActive: call.active,
+    callParticipants: call.participants,
+    iceServers: groupVoiceNormalizeIceServers(raw.iceServers),
+    limits: groupVoiceNormalizeLimits(raw.limits),
+    unreadCount: Number(raw.unreadCount || 0) || 0,
+    lastMessage: raw.lastMessage
+      ? groupVoiceNormalizeMessage(raw.lastMessage) : null,
+    lastMessageAt: raw.lastMessageAt || null,
+  };
+}
+function groupVoiceStripDataUrl(value) {
+  const text = String(value || '');
+  const comma = text.indexOf(',');
+  if (/^data:[^;,]+;base64,/i.test(text) && comma >= 0) return text.slice(comma + 1);
+  return text;
+}
+function groupVoiceNormalizeMessage(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = raw.id !== undefined ? raw.id : raw.messageId;
+  const text = typeof raw.text === 'string' ? raw.text : '';
+  const kind = String(raw.kind || '').toLowerCase() === 'text' ? 'text' : 'voice';
+  if (id === undefined || id === null || String(id) === '') return null;
+  const senderKind = String(raw.senderKind || '').toLowerCase() === 'admin'
+    ? 'admin' : 'device';
+  const senderDeviceId = raw.senderDeviceId === undefined
+    || raw.senderDeviceId === null ? '' : String(raw.senderDeviceId);
+  const senderId = senderKind === 'admin' ? 'admin'
+    : (senderDeviceId ? 'device:' + senderDeviceId : '');
+  const createdRaw = raw.createdAt || null;
+  const createdAt = typeof createdRaw === 'number' ? createdRaw
+    : (createdRaw ? Date.parse(createdRaw) : NaN);
+  const idList = (value) => (Array.isArray(value)
+    ? value.map((entry) => String(entry)).filter(Boolean) : []);
+  return {
+    id: String(id),
+    kind,
+    text,
+    conversationType: String(raw.conversationType || ''),
+    conversationId: raw.conversationId === undefined
+      || raw.conversationId === null ? '' : String(raw.conversationId),
+    groupId: raw.groupId === undefined || raw.groupId === null
+      ? '' : String(raw.groupId),
+    senderKind,
+    senderId,
+    senderDeviceId,
+    senderName: groupVoiceCleanText(raw.senderName)
+      || (senderKind === 'admin' ? 'Admin' : 'Device'),
+    mimeType: groupVoiceCleanText(raw.mimeType, 80) || 'audio/webm',
+    durationMs: Number(raw.durationMs) > 0 ? Number(raw.durationMs) : 0,
+    sizeBytes: Number(raw.sizeBytes || 0) || 0,
+    createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+    replyToId: raw.replyToId ? String(raw.replyToId) : '',
+    readBy: idList(raw.readBy),
+    playedBy: idList(raw.playedBy),
+    mine: raw.mine === true,
+    read: raw.read === true,
+    played: raw.played === true,
+  };
+}
+function groupVoiceNormalizeDevice(raw) {
+  // DM peer {kind:'admin'|'device', deviceId, name, status,
+  // online} (online null for Admin) or member {id, name, status,
+  // online}. peerId is the exact DM path param: 'admin' or the
+  // raw deviceId. participantId is the actor key.
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = String(raw.kind || raw.role || '').toLowerCase();
+  const rawId = raw.deviceId !== undefined && raw.deviceId !== null
+    ? raw.deviceId : raw.id;
+  const isAdmin = kind === 'admin' || String(rawId) === 'admin'
+    || String(rawId).startsWith('admin:');
+  if (!isAdmin && (rawId === undefined || rawId === null
+    || String(rawId) === '')) return null;
+  const deviceId = isAdmin ? '' : String(rawId).replace(/^device:/, '');
+  const peerId = isAdmin ? 'admin' : deviceId;
+  return {
+    id: peerId,
+    deviceId,
+    peerId,
+    participantId: isAdmin ? 'admin' : 'device:' + deviceId,
+    name: groupVoiceCleanText(raw.name)
+      || (isAdmin ? 'Admin' : 'Device ' + deviceId.slice(0, 8)),
+    role: isAdmin ? 'admin' : 'device',
+    kind: isAdmin ? 'admin' : 'device',
+    status: groupVoiceCleanText(raw.status, 30) || 'active',
+    online: raw.online === undefined ? null : raw.online,
+    isSelf: !isAdmin && groupVoiceIsSelfId('device:' + deviceId),
+  };
+}
+function groupVoiceDmPeerParam(conversation) {
+  if (!conversation) return '';
+  if (conversation.peerId) return conversation.peerId;
+  const peer = conversation.peer;
+  return peer ? (peer.peerId || '') : '';
+}
+function groupVoicePeerFromDmId(conversationId) {
+  // 'dm:admin|device:<id>' / 'dm:device:<a>|device:<b>' -> the
+  // other party's DM path param, from our own device id.
+  const parts = String(conversationId || '').replace(/^dm:/, '').split('|');
+  if (parts.length !== 2) return '';
+  const own = 'device:' + groupVoiceOwnDeviceId();
+  const other = parts.find((p) => p !== own) || '';
+  if (other === 'admin') return 'admin';
+  return other.replace(/^device:/, '');
+}
+function groupVoiceDmConversationId(peerParam) {
+  const own = groupVoiceOwnDeviceId();
+  if (!own || !peerParam) return '';
+  const other = peerParam === 'admin' ? 'admin' : 'device:' + peerParam;
+  return 'dm:' + ['device:' + own, other].sort().join('|');
+}
+function groupVoiceNormalizeConversation(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const idRaw = raw.id !== undefined ? raw.id : raw.conversationId;
+  if (idRaw === undefined || idRaw === null || String(idRaw) === '') return null;
+  let kind = String(raw.type || raw.kind || '').toLowerCase();
+  if (!kind) kind = String(idRaw) === 'public' ? 'public' : 'dm';
+  const peer = raw.peer ? groupVoiceNormalizeDevice(raw.peer) : null;
+  const members = Array.isArray(raw.members) ? raw.members : null;
+  const call = groupVoiceNormalizeCall(raw.call);
+  const lastMessage = raw.lastMessage
+    ? groupVoiceNormalizeMessage(raw.lastMessage) : null;
+  const lastRaw = raw.lastMessageAt
+    || (lastMessage && lastMessage.createdAt) || null;
+  return {
+    id: String(idRaw),
+    kind,
+    type: kind,
+    name: groupVoiceCleanText(raw.name)
+      || (peer && peer.name) || (kind === 'public' ? 'Public' : 'Direct message'),
+    peer,
+    peerId: peer ? peer.peerId : (kind === 'dm'
+      ? groupVoicePeerFromDmId(String(idRaw)) : ''),
+    memberDeviceIds: Array.isArray(raw.memberDeviceIds)
+      ? raw.memberDeviceIds.map(String) : [],
+    members: members ? members.map(groupVoiceNormalizePeer).filter(Boolean) : [],
+    memberCount: Number.isFinite(Number(raw.memberCount)) && raw.memberCount !== undefined
+      ? Number(raw.memberCount) : (members ? members.length : null),
+    call,
+    callActive: call.active,
+    callParticipants: call.participants,
+    iceServers: groupVoiceNormalizeIceServers(raw.iceServers),
+    limits: groupVoiceNormalizeLimits(raw.limits),
+    unreadCount: Number(raw.unreadCount || 0) || 0,
+    lastMessage,
+    lastMessageAt: typeof lastRaw === 'number' ? lastRaw
+      : (lastRaw ? Date.parse(lastRaw) : 0),
+  };
+}
+function groupVoiceMessagePreview(message) {
+  if (!message) return '';
+  if (message.kind === 'text') {
+    return groupVoiceCleanText(message.text, 80);
+  }
+  return '🎙 Voice' + (message.durationMs
+    ? ' ' + groupVoiceFormatDuration(message.durationMs) : '');
+}
+function groupVoiceIdInList(list) {
+  if (!Array.isArray(list)) return false;
+  return list.some((entry) => groupVoiceIsSelfId(entry)
+    || String(entry) === groupVoiceOwnParticipantId());
+}
+function groupVoiceOthersInList(list) {
+  if (!Array.isArray(list)) return false;
+  return list.some((entry) => !groupVoiceIsSelfId(entry));
+}
+function groupVoiceContext() {
+  const state = groupVoiceState;
+  if (state.openKind === 'dm' && (state.openConversationId || state.openPeer)) {
+    const conversation = state.conversations
+      .find((c) => c.id === state.openConversationId
+        || (state.openPeer && c.peerId === state.openPeer)) || null;
+    const peer = state.openPeer
+      || (conversation && conversation.peerId) || '';
+    return {
+      kind: 'dm',
+      id: state.openConversationId || (conversation && conversation.id)
+        || groupVoiceDmConversationId(peer),
+      peer,
+      name: (conversation && conversation.name) || 'Direct message',
+      conversation, group: null,
+    };
+  }
+  if (state.openKind === 'public') {
+    return {
+      kind: 'public', id: 'public', peer: '',
+      name: (state.publicRoom && state.publicRoom.name) || 'Public',
+      conversation: state.publicRoom, group: null,
+    };
+  }
+  if (state.openGroupId) {
+    const group = state.groups.find((g) => g.id === state.openGroupId) || null;
+    return {
+      kind: 'group', id: state.openGroupId, peer: '',
+      name: (group && group.name) || 'Group', conversation: null, group,
+    };
+  }
+  return null;
+}
+function groupVoiceContextKey(context) {
+  return context ? context.kind + ':' + context.id : '';
+}
+// Unified messages base per conversation kind (exact contract).
+function groupVoiceMessagesBase(context) {
+  if (!context) return '';
+  if (context.kind === 'public') return '/api/device/public';
+  if (context.kind === 'dm') {
+    const peer = context.peer
+      || groupVoicePeerFromDmId(context.id);
+    return peer ? '/api/device/dm/' + encodeURIComponent(peer) : '';
+  }
+  return '/api/device/groups/' + encodeURIComponent(context.id);
+}
+function groupVoiceMessagesPath(context) {
+  const base = groupVoiceMessagesBase(context);
+  return base ? base + '/messages' : '';
+}
+function groupVoiceReadPath(context) {
+  const path = groupVoiceMessagesPath(context);
+  return path ? path + '/read' : '';
+}
+function groupVoicePlayedPath(context, messageId) {
+  const path = groupVoiceMessagesPath(context);
+  return path && messageId
+    ? path + '/' + encodeURIComponent(messageId) + '/played' : '';
+}
+function groupVoiceDeletePath(context, messageId) {
+  const path = groupVoiceMessagesPath(context);
+  return path && messageId
+    ? path + '/' + encodeURIComponent(messageId) : '';
+}
+function groupVoiceContextForMessage(message) {
+  if (!message) return groupVoiceContext();
+  const kind = message.conversationType
+    || (message.groupId ? 'group'
+      : (message.conversationId === 'public' ? 'public' : 'dm'));
+  if (kind === 'group') {
+    return { kind, id: message.groupId || message.conversationId, peer: '' };
+  }
+  if (kind === 'public') return { kind, id: 'public', peer: '' };
+  return {
+    kind: 'dm', id: message.conversationId,
+    peer: groupVoicePeerFromDmId(message.conversationId),
+  };
+}
+function groupVoiceAudioPath(message) {
+  if (!message || !message.id) return '';
+  const context = groupVoiceContextForMessage(message);
+  const path = groupVoiceMessagesPath(context);
+  return path ? path + '/' + encodeURIComponent(message.id) + '/audio' : '';
+}
+function groupVoiceFormatDuration(ms) {
+  const totalSec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return min + ':' + String(sec).padStart(2, '0');
+}
+function groupVoiceFormatTime(ts) {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    const today = new Date();
+    const sameDay = d.getFullYear() === today.getFullYear()
+      && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return sameDay ? time
+      : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
+  } catch (_) { return ''; }
+}
+// Mesh rule: the joiner offers to existing participants;
+// existing participants only answer. peer.shouldOffer is set
+// from how the peer was discovered (call_joined roster = we
+// just joined, so offer; call_participant_joined / incoming
+// offer = they joined, so never offer).
+function groupVoiceShouldOffer(peer) {
+  return !!(peer && peer.shouldOffer);
+}
+function groupVoiceSocketKind(type) {
+  // Exact server event names only, plus the legacy group-voice
+  // pair (deduped by message id against the chat events).
+  const map = {
+    call_joined: 'joined',
+    call_participant_joined: 'peer_joined',
+    call_participant_left: 'peer_left',
+    call_participant_state: 'participant_state',
+    call_signal: 'signal',
+    call_invite: 'call_invite',
+    call_state: 'call_state',
+    call_ended: 'call_ended',
+    chat_message_created: 'message',
+    voice_message_created: 'message',
+    chat_message_deleted: 'message_deleted',
+    voice_message_deleted: 'message_deleted',
+    chat_messages_read: 'messages_read',
+    group_updated: 'groups_updated',
+    group_created: 'groups_updated',
+    group_removed: 'group_removed',
+    group_deleted: 'group_removed',
+    call_error: 'call_error',
+  };
+  return map[String(type || '')] || '';
+}
+async function groupVoiceFetch(path, opts) {
+  opts = opts || {};
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  // Voice payloads are larger than deviceFetch's 10s budget allows.
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 60000) : null;
+  try {
+    const res = await fetch(deviceBase() + path, {
+      method: opts.method || 'GET',
+      headers: Object.assign(
+        opts.body === undefined ? {} : { 'Content-Type': 'application/json' },
+        deviceAuthHeaders()),
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: ctrl ? ctrl.signal : undefined,
+      cache: 'no-store',
+    });
+    const payload = await res.json().catch(() => null);
+    return { httpOk: !!res.ok, status: res.status, payload, networkError: false };
+  } catch (_) {
+    return { httpOk: false, status: 0, payload: null, networkError: true };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function groupVoiceSocketSend(obj) {
+  try {
+    if (!deviceSocket || deviceSocket.readyState !== 1 || !deviceSocketAuthed) {
+      if (typeof deviceSocketConnect === 'function') deviceSocketConnect();
+      return false;
+    }
+    deviceSocket.send(JSON.stringify(obj));
+    return true;
+  } catch (_) { return false; }
+}
+function groupVoiceEl(tag, css, text) {
+  const el = document.createElement(tag);
+  if (css) el.style.cssText = css;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+const GROUP_VOICE_BTN = 'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
+  + 'color:var(--text-main,#111);border-radius:10px;padding:9px 12px;font-size:13px;'
+  + 'font-weight:700;cursor:pointer;min-height:40px;';
+const GROUP_VOICE_BTN_PRIMARY = 'border:1px solid #2563eb;background:#2563eb;color:#fff;'
+  + 'border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;';
+const GROUP_VOICE_BTN_DANGER = 'border:1px solid #dc2626;background:#dc2626;color:#fff;'
+  + 'border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;';
+function groupVoiceEnsureUi() {
+  if (groupVoiceState.els) return groupVoiceState.els;
+  if (typeof document === 'undefined' || !document.createElement || !document.body) return null;
+  const existing = document.getElementById && document.getElementById('groupVoiceModal');
+  if (existing && existing._groupVoiceEls) {
+    groupVoiceState.els = existing._groupVoiceEls;
+    return groupVoiceState.els;
+  }
+  // Nav pill (same look as the other nav pills), hidden until a
+  // device token exists — groups are device-auth only.
+  const navBtn = groupVoiceEl('button', 'position:relative;', '💬 Messages');
+  navBtn.type = 'button';
+  navBtn.id = 'groupVoiceNavBtn';
+  navBtn.className = 'btn btn-xs nav-pill';
+  navBtn.title = 'Messages — groups, direct messages, public channel, voice calls';
+  navBtn.style.display = 'none';
+  const badge = groupVoiceEl('span',
+    'display:none;position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;'
+    + 'border-radius:999px;background:#dc2626;color:#fff;font-size:10px;font-weight:800;'
+    + 'line-height:16px;text-align:center;padding:0 4px;');
+  navBtn.appendChild(badge);
+  navBtn.addEventListener('click', () => { void groupVoiceOpen(); });
+  const navHost = document.querySelector('.nav-controls')
+    || document.querySelector('.nav-right') || document.querySelector('.navbar');
+  if (navHost) navHost.appendChild(navBtn);
+  else {
+    navBtn.style.cssText += 'position:fixed;right:12px;bottom:92px;z-index:9998;'
+      + 'padding:10px 14px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,.25);';
+    document.body.appendChild(navBtn);
+  }
+  // Incoming-call banner.
+  const banner = groupVoiceEl('div',
+    'position:fixed;left:10px;right:10px;top:10px;z-index:10001;display:none;'
+    + 'align-items:center;gap:8px;background:#14532d;color:#fff;border-radius:12px;'
+    + 'padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:13px;');
+  banner.id = 'groupVoiceBanner';
+  const bannerText = groupVoiceEl('div', 'flex:1;font-weight:700;line-height:1.35;');
+  const bannerJoin = groupVoiceEl('button',
+    'border:0;background:#22c55e;color:#fff;border-radius:9px;padding:9px 14px;'
+    + 'font-size:13px;font-weight:800;cursor:pointer;min-height:40px;', 'Join');
+  bannerJoin.type = 'button';
+  const bannerDismiss = groupVoiceEl('button',
+    'border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;'
+    + 'border-radius:9px;padding:9px 10px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;',
+    'Dismiss');
+  bannerDismiss.type = 'button';
+  bannerJoin.addEventListener('click', () => {
+    const target = groupVoiceState.bannerTarget;
+    const mode = groupVoiceState.bannerMode;
+    groupVoiceHideBanner();
+    if (!target) return;
+    void groupVoiceOpen(target, mode !== 'in-call');
+  });
+  bannerDismiss.addEventListener('click', () => groupVoiceHideBanner(true));
+  banner.append(bannerText, bannerJoin, bannerDismiss);
+  document.body.appendChild(banner);
+  // Sheet modal: full-screen on mobile, centred card otherwise.
+  const modal = groupVoiceEl('div',
+    'position:fixed;inset:0;z-index:10000;display:none;align-items:stretch;'
+    + 'justify-content:center;background:rgba(9,9,11,0.72);box-sizing:border-box;');
+  modal.id = 'groupVoiceModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'Messages');
+  const card = groupVoiceEl('div',
+    'width:min(540px,100%);height:100%;max-height:100dvh;display:flex;flex-direction:column;'
+    + 'background:var(--surface,#fff);color:var(--text-main,#111);box-sizing:border-box;'
+    + 'box-shadow:0 18px 50px rgba(0,0,0,.35);');
+  const head = groupVoiceEl('div',
+    'display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid var(--border,#ddd);');
+  const backBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'display:none;padding:7px 10px;min-height:36px;', '‹ Messages');
+  backBtn.type = 'button';
+  const title = groupVoiceEl('div', 'flex:1;font-size:16px;font-weight:800;min-width:0;'
+    + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', '💬 Messages');
+  const refreshBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:7px 10px;min-height:36px;', '↻');
+  refreshBtn.type = 'button';
+  refreshBtn.title = 'Refresh';
+  const closeBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:7px 12px;min-height:36px;', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Close messages');
+  head.append(backBtn, title, refreshBtn, closeBtn);
+  const callBar = groupVoiceEl('div',
+    'display:none;padding:10px 12px;border-bottom:1px solid var(--border,#ddd);'
+    + 'background:var(--surface-muted,#f1f5f9);');
+  const body = groupVoiceEl('div',
+    'flex:1;overflow-y:auto;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch;');
+  const composer = groupVoiceEl('div',
+    'display:none;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));'
+    + 'border-top:1px solid var(--border,#ddd);background:var(--surface,#fff);');
+  card.append(head, callBar, body, composer);
+  modal.appendChild(card);
+  document.body.appendChild(modal);
+  const audioHost = groupVoiceEl('div', 'display:none;');
+  audioHost.id = 'groupVoiceAudioHost';
+  document.body.appendChild(audioHost);
+  backBtn.addEventListener('click', () => {
+    groupVoiceState.openKind = '';
+    groupVoiceState.openGroupId = '';
+    groupVoiceState.openConversationId = '';
+    groupVoiceState.openPeer = '';
+    groupVoiceState.messages = [];
+    groupVoiceState.replyTo = null;
+    void groupVoiceLoadAllLists(true).then(() => groupVoiceRender());
+    groupVoiceRender();
+  });
+  closeBtn.addEventListener('click', () => groupVoiceClose());
+  refreshBtn.addEventListener('click', () => { void groupVoiceRefresh(); });
+  modal.addEventListener('click', (e) => { if (e.target === modal) groupVoiceClose(); });
+  groupVoiceState.els = {
+    navBtn, badge, banner, bannerText, bannerJoin, bannerDismiss,
+    modal, card, backBtn, title,
+    refreshBtn, closeBtn, callBar, body, composer, audioHost,
+  };
+  modal._groupVoiceEls = groupVoiceState.els;
+  return groupVoiceState.els;
+}
+function groupVoiceRefreshButton() {
+  const els = groupVoiceEnsureUi();
+  if (!els) return;
+  const hasAuth = (typeof deviceToken === 'function' && !!deviceToken())
+    || (typeof deviceIsLocalBypass === 'function' && deviceIsLocalBypass());
+  const inCall = groupVoiceState.call.joined;
+  els.navBtn.style.display = hasAuth ? '' : 'none';
+  const rowUnread = groupVoiceState.groups
+    .reduce((sum, g) => sum + (g.unreadCount || 0), 0)
+    + groupVoiceState.conversations
+      .reduce((sum, c) => sum + (c.unreadCount || 0), 0)
+    + (groupVoiceState.publicRoom
+      ? (groupVoiceState.publicRoom.unreadCount || 0) : 0);
+  // /api/device/chat/unread total is authoritative when loaded;
+  // row sums are the local fallback.
+  const unread = groupVoiceState.serverUnread !== null
+    ? groupVoiceState.serverUnread
+    : groupVoiceState.unread + rowUnread;
+  const count = unread
+    + Object.keys(groupVoiceState.activeCalls).filter(
+      (key) => !(inCall && groupVoiceState.call.roomId === key)).length;
+  els.badge.style.display = count > 0 ? 'block' : 'none';
+  els.badge.textContent = count > 9 ? '9+' : String(count);
+  els.navBtn.firstChild.textContent = inCall ? '🎙 In call' : '💬 Messages';
+}
+// A call target: {kind:'group'|'public'|'dm', id, peer, name,
+// sessionId, startedAt, fromName, iceServers, limits}. id is the
+// room key: groupId, 'public', or the dm conversation id.
+function groupVoiceTargetKey(target) {
+  return target ? target.kind + ':' + target.id : '';
+}
+function groupVoiceStartedByName(startedBy) {
+  if (!startedBy) return '';
+  if (typeof startedBy === 'string') return groupVoiceCleanText(startedBy);
+  return groupVoiceCleanText(startedBy.name);
+}
+function groupVoiceShowBanner(target, mode) {
+  const els = groupVoiceEnsureUi();
+  if (!els || !target || !target.id) return;
+  const bannerMode = mode || 'join';
+  const call = groupVoiceState.call;
+  if (bannerMode !== 'in-call' && call.joined
+    && call.roomId === target.id && call.kind === target.kind) return;
+  groupVoiceState.bannerTarget = target;
+  groupVoiceState.bannerMode = bannerMode;
+  const where = target.kind === 'dm'
+    ? (target.name || 'a direct message')
+    : (target.name || (target.kind === 'public' ? 'Public' : 'a group'));
+  if (bannerMode === 'in-call') {
+    els.bannerText.textContent = '🎙 You are in the call in ' + where;
+    if (els.bannerJoin) els.bannerJoin.textContent = 'Open';
+  } else {
+    els.bannerText.textContent = '🎙 Voice call in ' + where
+      + (target.fromName ? ' — ' + target.fromName : '');
+    if (els.bannerJoin) {
+      els.bannerJoin.textContent = bannerMode === 'enable-mic'
+        ? 'Enable mic & join' : 'Join';
+    }
+  }
+  els.banner.style.display = 'flex';
+  try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch (_) {}
+}
+function groupVoiceHideBanner(dismissed) {
+  const els = groupVoiceState.els;
+  if (els) els.banner.style.display = 'none';
+  if (dismissed && groupVoiceState.bannerTarget
+    && groupVoiceState.bannerMode !== 'in-call') {
+    // Decline suppresses this session only.
+    groupVoiceSuppressSession(groupVoiceState.bannerTarget);
+  }
+  groupVoiceState.bannerTarget = null;
+  groupVoiceState.bannerMode = 'join';
+}
+function groupVoiceSuppressSession(target) {
+  if (!target) return;
+  if (target.sessionId) {
+    groupVoiceState.suppressedSessions[String(target.sessionId)] = target.id;
+  }
+  groupVoiceState.leftRooms[target.kind + ':' + target.id] = {
+    at: Date.now(),
+    startedAt: target.startedAt || null,
+    sessionId: target.sessionId || '',
+  };
+}
+function groupVoiceCallSuppressed(target) {
+  if (!target) return false;
+  if (target.sessionId
+    && groupVoiceState.suppressedSessions[String(target.sessionId)]) {
+    return true;
+  }
+  const left = groupVoiceState.leftRooms[target.kind + ':' + target.id];
+  if (!left) return false;
+  // Same session we left/declined (started before we left, or
+  // the exact session): stay out. A session started after the
+  // leave is a new call and auto-accepts again.
+  if (target.sessionId && left.sessionId
+    && String(target.sessionId) === String(left.sessionId)) return true;
+  const startedMs = target.startedAt ? Date.parse(target.startedAt) : NaN;
+  if (Number.isFinite(startedMs) && startedMs <= left.at) return true;
+  if (!target.sessionId && !Number.isFinite(startedMs)) return true;
+  return false;
+}
+function groupVoiceClearRoomSuppression(kind, id) {
+  delete groupVoiceState.leftRooms[kind + ':' + id];
+  for (const sessionId of Object.keys(groupVoiceState.suppressedSessions)) {
+    if (groupVoiceState.suppressedSessions[sessionId] === id) {
+      delete groupVoiceState.suppressedSessions[sessionId];
+    }
+  }
+}
+async function groupVoiceMicPermission() {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.permissions
+      || !navigator.permissions.query) return 'unknown';
+    const status = await navigator.permissions.query({ name: 'microphone' });
+    return String((status && status.state) || 'unknown');
+  } catch (_) {
+    return 'unknown';
+  }
+}
+function groupVoiceCallTarget(target) {
+  // Fill a partial target from loaded lists (name/ice/limits).
+  const t = Object.assign({}, target);
+  const source = t.kind === 'group'
+    ? groupVoiceState.groups.find((g) => g.id === t.id)
+    : (t.kind === 'public' ? groupVoiceState.publicRoom
+      : groupVoiceState.conversations.find(
+        (c) => c.id === t.id || (t.peer && c.peerId === t.peer)));
+  if (source) {
+    if (!t.name) t.name = source.name;
+    if (!t.peer && source.peerId) t.peer = source.peerId;
+    if (!t.iceServers && source.iceServers) t.iceServers = source.iceServers;
+    if (!t.limits && source.limits) t.limits = source.limits;
+    if (source.call) {
+      if (!t.sessionId) t.sessionId = source.call.sessionId;
+      if (!t.startedAt) t.startedAt = source.call.startedAt;
+      if (!t.fromName) t.fromName = groupVoiceStartedByName(source.call.startedBy);
+    }
+  }
+  if (!t.name) {
+    t.name = t.kind === 'public' ? 'Public'
+      : (t.kind === 'dm' ? 'Direct message' : 'Group');
+  }
+  if (t.kind === 'dm' && !t.peer) t.peer = groupVoicePeerFromDmId(t.id);
+  return t;
+}
+function groupVoiceTargetFromCallFields(message, fallbackKind) {
+  const kind = String(message.conversationType || message.roomType
+    || fallbackKind || '').toLowerCase();
+  if (kind !== 'group' && kind !== 'public' && kind !== 'dm') return null;
+  const id = kind === 'public' ? 'public'
+    : String(message.conversationId || message.roomId
+      || (kind === 'group' ? message.groupId : '') || '');
+  if (!id) return null;
+  const peerRaw = message.peer && typeof message.peer === 'object'
+    ? groupVoiceNormalizeDevice(message.peer) : null;
+  return groupVoiceCallTarget({
+    kind,
+    id,
+    peer: kind === 'dm'
+      ? ((peerRaw && peerRaw.peerId) || groupVoicePeerFromDmId(id)) : '',
+    name: groupVoiceCleanText(message.name || message.groupName),
+    sessionId: message.sessionId ? String(message.sessionId) : '',
+    startedAt: message.startedAt || null,
+    fromName: groupVoiceStartedByName(message.caller || message.startedBy),
+  });
+}
+function groupVoiceNoteActiveCall(target, active) {
+  if (!target) return;
+  const key = target.id;
+  if (active) {
+    groupVoiceState.activeCalls[key] = target;
+  } else {
+    delete groupVoiceState.activeCalls[key];
+    groupVoiceClearRoomSuppression(target.kind, target.id);
+    if (groupVoiceState.bannerTarget
+      && groupVoiceState.bannerTarget.id === target.id
+      && groupVoiceState.bannerMode !== 'in-call') {
+      groupVoiceHideBanner();
+    }
+  }
+  groupVoiceRefreshButton();
+}
+async function groupVoiceMaybeAutoJoinCall(target) {
+  if (!target || !target.id) return false;
+  const t = groupVoiceCallTarget(target);
+  const call = groupVoiceState.call;
+  if (call.joined && call.kind === t.kind && call.roomId === t.id) return true;
+  if (call.joining || groupVoiceState.autoJoiningKey) return false;
+  if (groupVoiceCallSuppressed(t)) return false;
+  if (call.joined) {
+    // Already in another call: banner only, never auto-join.
+    groupVoiceShowBanner(t, 'join');
+    return false;
+  }
+  groupVoiceState.autoJoiningKey = groupVoiceTargetKey(t);
+  const hasToken = typeof deviceToken === 'function' && !!deviceToken();
+  const localBypass = typeof deviceIsLocalBypass === 'function'
+    && deviceIsLocalBypass();
+  const online = typeof navigator === 'undefined'
+    || navigator.onLine !== false;
+  if (!hasToken || localBypass || !online || !deviceSocketAuthed) {
+    groupVoiceState.pendingAutoCall = t;
+    groupVoiceState.autoJoiningKey = '';
+    groupVoiceShowBanner(t, 'enable-mic');
+    return false;
+  }
+  const permission = await groupVoiceMicPermission();
+  if (call.joined || call.joining || groupVoiceCallSuppressed(t)) {
+    groupVoiceState.autoJoiningKey = '';
+    if (call.joined && !(call.kind === t.kind && call.roomId === t.id)) {
+      groupVoiceShowBanner(t, 'join');
+    }
+    return false;
+  }
+  if (permission !== 'granted') {
+    groupVoiceState.autoJoiningKey = '';
+    groupVoiceShowBanner(t, 'enable-mic');
+    return false;
+  }
+  try {
+    const joined = await groupVoiceJoinCall(t);
+    if (joined) {
+      groupVoiceState.pendingAutoCall = null;
+      const modalOpen = !!(groupVoiceState.els
+        && groupVoiceState.els.modal.style.display !== 'none');
+      if (!modalOpen) groupVoiceShowBanner(t, 'in-call');
+      else groupVoiceHideBanner();
+      groupVoiceRefreshButton();
+      return true;
+    }
+    groupVoiceShowBanner(t, 'enable-mic');
+    return false;
+  } finally {
+    groupVoiceState.autoJoiningKey = '';
+  }
+}
+async function groupVoiceOpenContext(kind, id, joinCall, peer) {
+  const state = groupVoiceState;
+  state.openKind = kind;
+  state.openGroupId = kind === 'group' ? String(id) : '';
+  state.openConversationId = kind === 'group' ? '' : String(id || '');
+  state.openPeer = kind === 'dm' ? String(peer || '') : '';
+  state.messages = [];
+  state.replyTo = null;
+  const context = groupVoiceContext();
+  if (context && context.group) context.group.unreadCount = 0;
+  if (context && context.conversation) context.conversation.unreadCount = 0;
+  groupVoiceRender();
+  await groupVoiceLoadContextMessages();
+  groupVoiceRender();
+  void groupVoiceMarkRead();
+  if (joinCall && context) {
+    await groupVoiceJoinCall(groupVoiceCallTarget({
+      kind: context.kind, id: context.id, peer: context.peer,
+      name: context.name,
+    }));
+    groupVoiceRender();
+  }
+}
+async function groupVoiceOpen(target, joinCall) {
+  const els = groupVoiceEnsureUi();
+  if (!els) return;
+  if (typeof deviceIsLocalBypass === 'function' && deviceIsLocalBypass()) {
+    groupVoiceState.error = 'Messages need an activated device — not available in local/dummy bypass.';
+    els.modal.style.display = 'flex';
+    groupVoiceRender();
+    return;
+  }
+  if (!deviceToken()) {
+    if (typeof showDeviceActivation === 'function') {
+      showDeviceActivation('Enter your activation key to activate this device.');
+    }
+    return;
+  }
+  els.modal.style.display = 'flex';
+  groupVoiceRefreshButton();
+  groupVoiceRender();
+  await groupVoiceLoadAllLists();
+  groupVoiceStartPoll();
+  // target: a call target object, or a legacy group id / 'public'.
+  const t = target && typeof target === 'object' ? target
+    : (target ? {
+      kind: String(target) === 'public' ? 'public' : 'group',
+      id: String(target),
+    } : null);
+  if (t) {
+    await groupVoiceOpenContext(t.kind, t.id, joinCall, t.peer);
+    return;
+  }
+  const call = groupVoiceState.call;
+  if (call.joined && call.roomId && !groupVoiceContext()) {
+    await groupVoiceOpenContext(call.kind, call.roomId, false, call.peer);
+    return;
+  }
+  if (groupVoiceContext()) {
+    await groupVoiceLoadContextMessages();
+    void groupVoiceMarkRead();
+  }
+  groupVoiceRender();
+}
+function groupVoiceClose() {
+  const els = groupVoiceState.els;
+  if (els) els.modal.style.display = 'none';
+  groupVoiceStopPoll();
+  // Closing the sheet never ends a live call; the nav pill shows
+  // "In call" and reopens straight to the call controls.
+}
+function groupVoiceStartPoll() {
+  groupVoiceStopPoll();
+  // Socket push is primary; this slow poll refreshes lists,
+  // presence and unread while the sheet is open.
+  groupVoiceState.pollTimer = setInterval(() => { void groupVoiceRefresh(true); }, 15000);
+}
+function groupVoiceStopPoll() {
+  if (groupVoiceState.pollTimer) clearInterval(groupVoiceState.pollTimer);
+  groupVoiceState.pollTimer = null;
+}
+async function groupVoiceRefresh(quiet) {
+  if (!groupVoiceState.els || groupVoiceState.els.modal.style.display === 'none') return;
+  await groupVoiceLoadAllLists(quiet);
+  if (groupVoiceContext()) await groupVoiceLoadContextMessages(quiet);
+  groupVoiceRender();
+}
+async function groupVoiceLoadAllLists(quiet) {
+  await Promise.all([
+    groupVoiceLoadGroups(quiet),
+    groupVoiceLoadConversations(),
+    groupVoiceLoadPublic(),
+    groupVoiceLoadUnread(),
+  ]);
+}
+function groupVoiceApplyTopMeta(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const ice = groupVoiceNormalizeIceServers(payload.iceServers);
+  if (ice) groupVoiceState.iceServers = ice;
+  const limits = groupVoiceNormalizeLimits(payload.limits);
+  if (limits) groupVoiceState.limits = limits;
+}
+function groupVoiceNoteListCall(kind, id, peer, name, call) {
+  const target = {
+    kind, id, peer: peer || '', name,
+    sessionId: call ? call.sessionId : '',
+    startedAt: call ? call.startedAt : null,
+    fromName: call ? groupVoiceStartedByName(call.startedBy) : '',
+  };
+  if (call && call.active) {
+    groupVoiceNoteActiveCall(target, true);
+    void groupVoiceMaybeAutoJoinCall(target);
+  } else if (!groupVoiceState.call.joined
+    || groupVoiceState.call.roomId !== id) {
+    groupVoiceNoteActiveCall(target, false);
+  }
+}
+async function groupVoiceLoadGroups(quiet) {
+  if (groupVoiceState.loadingGroups) return;
+  groupVoiceState.loadingGroups = true;
+  try {
+    const r = await groupVoiceFetch('/api/device/groups');
+    if (!r.networkError && r.payload && r.payload.ok !== false && r.httpOk) {
+      groupVoiceApplyTopMeta(r.payload);
+      groupVoiceState.groups = groupVoiceExtractList(r.payload, ['groups'])
+        .map(groupVoiceNormalizeGroup).filter(Boolean);
+      for (const group of groupVoiceState.groups) {
+        groupVoiceNoteListCall('group', group.id, '', group.name, group.call);
+      }
+      if (!quiet) groupVoiceState.error = '';
+    } else if (!quiet) {
+      groupVoiceState.error = r.networkError
+        ? 'Could not reach the server — check the connection and tap ↻.'
+        : (r.status === 404
+          ? 'Groups are not available on the server yet.'
+          : 'Could not load groups (HTTP ' + r.status + ').');
+    }
+  } finally {
+    groupVoiceState.loadingGroups = false;
+    groupVoiceRefreshButton();
+  }
+}
+async function groupVoiceLoadConversations() {
+  // GET /api/device/dm: Admin + every other device, including
+  // peers with no history yet. This list is also the directory.
+  try {
+    const r = await groupVoiceFetch('/api/device/dm');
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      groupVoiceApplyTopMeta(r.payload);
+      groupVoiceState.conversations = groupVoiceExtractList(
+        r.payload, ['conversations'])
+        .map(groupVoiceNormalizeConversation)
+        .filter((c) => c && c.kind === 'dm');
+      for (const conversation of groupVoiceState.conversations) {
+        groupVoiceNoteListCall('dm', conversation.id,
+          conversation.peerId, conversation.name, conversation.call);
+      }
+      groupVoiceState.conversationsError = '';
+    } else {
+      groupVoiceState.conversationsError = r.networkError
+        ? 'Could not load direct messages.'
+        : 'Direct messages are not available on the server yet.';
+    }
+  } catch (_) {
+    groupVoiceState.conversationsError = 'Could not load direct messages.';
+  } finally {
+    groupVoiceRefreshButton();
+  }
+}
+async function groupVoiceLoadPublic() {
+  try {
+    const r = await groupVoiceFetch('/api/device/public');
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      groupVoiceApplyTopMeta(r.payload);
+      const raw = r.payload.room || r.payload.public || null;
+      const room = raw ? groupVoiceNormalizeConversation(
+        Object.assign({ id: 'public', type: 'public', name: 'Public' }, raw))
+        : null;
+      if (room) {
+        room.id = 'public';
+        room.kind = 'public';
+        // Preserve a locally-known preview; the room view itself
+        // carries no lastMessage.
+        const previous = groupVoiceState.publicRoom;
+        if (previous && previous.lastMessage && !room.lastMessage) {
+          room.lastMessage = previous.lastMessage;
+          room.lastMessageAt = previous.lastMessageAt;
+        }
+        groupVoiceState.publicRoom = room;
+        groupVoiceNoteListCall('public', 'public', '', room.name, room.call);
+      }
+    }
+  } catch (_) {}
+  groupVoiceRefreshButton();
+}
+async function groupVoiceLoadUnread() {
+  try {
+    if (typeof deviceToken !== 'function' || !deviceToken()) return false;
+    const r = await groupVoiceFetch('/api/device/chat/unread');
+    if (r.networkError || !r.httpOk || !r.payload
+      || r.payload.ok === false) return false;
+    groupVoiceApplyTopMeta(r.payload);
+    groupVoiceState.serverUnread = Number(r.payload.total || 0) || 0;
+    groupVoiceState.unreadLoadedAt = Date.now();
+    const groups = r.payload.groups || {};
+    for (const group of groupVoiceState.groups) {
+      if (groups[group.id] !== undefined) {
+        group.unreadCount = Number(groups[group.id]) || 0;
+      }
+    }
+    if (groupVoiceState.publicRoom
+      && r.payload.public !== undefined) {
+      groupVoiceState.publicRoom.unreadCount = Number(r.payload.public) || 0;
+    }
+    const dm = r.payload.dm || {};
+    for (const conversation of groupVoiceState.conversations) {
+      if (dm[conversation.peerId] !== undefined) {
+        conversation.unreadCount = Number(dm[conversation.peerId]) || 0;
+      }
+    }
+    groupVoiceRefreshButton();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+function groupVoiceMarkSeen(messageId) {
+  if (!messageId) return false;
+  const seen = groupVoiceState.seenMessageIds;
+  if (seen[messageId]) return true;
+  seen[messageId] = true;
+  const keys = Object.keys(seen);
+  if (keys.length > 1000) {
+    for (const key of keys.slice(0, keys.length - 1000)) delete seen[key];
+  }
+  return false;
+}
+function groupVoiceApplyLoadedMessages(context, payload) {
+  groupVoiceApplyTopMeta(payload);
+  // The list payload carries the conversation view (peer,
+  // members, unread, call): merge it into the loaded lists.
+  const view = payload && payload.conversation
+    ? groupVoiceNormalizeConversation(payload.conversation) : null;
+  if (view) {
+    if (context.kind === 'public') {
+      view.id = 'public';
+      const previous = groupVoiceState.publicRoom;
+      if (previous && previous.lastMessage && !view.lastMessage) {
+        view.lastMessage = previous.lastMessage;
+        view.lastMessageAt = previous.lastMessageAt;
+      }
+      groupVoiceState.publicRoom = view;
+    } else if (context.kind === 'dm') {
+      const index = groupVoiceState.conversations
+        .findIndex((c) => c.id === view.id || c.peerId === context.peer);
+      if (index >= 0) {
+        const previous = groupVoiceState.conversations[index];
+        view.lastMessage = previous.lastMessage;
+        view.lastMessageAt = previous.lastMessageAt;
+        groupVoiceState.conversations[index] = view;
+      } else {
+        groupVoiceState.conversations.unshift(view);
+      }
+      if (view.peerId) groupVoiceState.openPeer = view.peerId;
+      if (view.id) groupVoiceState.openConversationId = view.id;
+    }
+  }
+  groupVoiceState.messages = groupVoiceExtractList(payload, ['messages'])
+    .map(groupVoiceNormalizeMessage).filter(Boolean)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  for (const message of groupVoiceState.messages) {
+    groupVoiceMarkSeen(message.id);
+  }
+}
+async function groupVoiceLoadContextMessages(quiet) {
+  const context = groupVoiceContext();
+  if (!context || groupVoiceState.loadingMessages) return;
+  const path = groupVoiceMessagesPath(context);
+  if (!path) return;
+  groupVoiceState.loadingMessages = true;
+  const key = groupVoiceContextKey(context);
+  try {
+    const r = await groupVoiceFetch(path + '?limit=50');
+    if (groupVoiceContextKey(groupVoiceContext()) !== key) return;
+    if (!r.networkError && r.payload && r.payload.ok !== false && r.httpOk) {
+      groupVoiceApplyLoadedMessages(context, r.payload);
+      if (!quiet) groupVoiceState.error = '';
+    } else if (!quiet) {
+      groupVoiceState.error = r.networkError
+        ? 'Could not load messages — check the connection.'
+        : 'Could not load messages (HTTP ' + r.status + ').';
+    }
+  } finally {
+    groupVoiceState.loadingMessages = false;
+  }
+}
+async function groupVoiceLoadMessages(groupId, quiet) {
+  if (groupVoiceState.openKind !== 'group'
+    || groupVoiceState.openGroupId !== String(groupId)) {
+    groupVoiceState.openKind = 'group';
+    groupVoiceState.openGroupId = String(groupId);
+    groupVoiceState.openConversationId = '';
+    groupVoiceState.openPeer = '';
+  }
+  return groupVoiceLoadContextMessages(quiet);
+}
+function groupVoiceCurrentGroup() {
+  return groupVoiceState.groups.find((g) => g.id === groupVoiceState.openGroupId) || null;
+}
+function groupVoiceUpdatePreview(context, message) {
+  if (!context || !message) return;
+  const at = message.createdAt || Date.now();
+  if (context.kind === 'group') {
+    const group = groupVoiceState.groups.find((g) => g.id === context.id);
+    if (group) {
+      group.lastMessage = message;
+      group.lastMessageAt = new Date(at).toISOString();
+    }
+  } else if (context.kind === 'public') {
+    if (!groupVoiceState.publicRoom) {
+      groupVoiceState.publicRoom = groupVoiceNormalizeConversation(
+        { id: 'public', type: 'public', name: 'Public' });
+    }
+    groupVoiceState.publicRoom.lastMessage = message;
+    groupVoiceState.publicRoom.lastMessageAt = at;
+  } else {
+    let conversation = groupVoiceState.conversations
+      .find((c) => c.id === context.id
+        || (context.peer && c.peerId === context.peer));
+    if (!conversation && context.peer) {
+      conversation = groupVoiceNormalizeConversation({
+        type: 'dm',
+        id: context.id || groupVoiceDmConversationId(context.peer),
+        name: context.name || message.senderName,
+        peer: context.peer === 'admin'
+          ? { kind: 'admin', deviceId: null, name: 'Admin', status: 'active', online: null }
+          : { kind: 'device', deviceId: context.peer, name: context.name || message.senderName, status: 'active', online: true },
+        unreadCount: 0,
+      });
+      if (conversation) groupVoiceState.conversations.unshift(conversation);
+    }
+    if (conversation) {
+      conversation.lastMessage = message;
+      conversation.lastMessageAt = at;
+    }
+  }
+}
+function groupVoiceAppendMessage(context, message) {
+  if (!message) return;
+  groupVoiceMarkSeen(message.id);
+  const existing = message.id
+    ? groupVoiceState.messages.findIndex((x) => x.id === message.id) : -1;
+  if (existing >= 0) groupVoiceState.messages[existing] = message;
+  else {
+    groupVoiceState.messages.push(message);
+    groupVoiceState.messages.sort((a, b) => a.createdAt - b.createdAt);
+  }
+  groupVoiceUpdatePreview(context, message);
+}
+async function groupVoiceMarkRead() {
+  const context = groupVoiceContext();
+  if (!context) return;
+  const incoming = groupVoiceState.messages
+    .filter((m) => !groupVoiceIsSelfId(m.senderId));
+  const last = incoming[incoming.length - 1];
+  if (context.group) context.group.unreadCount = 0;
+  if (context.conversation) context.conversation.unreadCount = 0;
+  for (const message of incoming) {
+    const own = groupVoiceOwnParticipantId();
+    if (own && !message.readBy.includes(own)) message.readBy.push(own);
+  }
+  groupVoiceRefreshButton();
+  if (!last || !last.id) return;
+  try {
+    await groupVoiceFetch(groupVoiceReadPath(context), {
+      method: 'POST', body: { upToId: last.id },
+    });
+    void groupVoiceLoadUnread();
+  } catch (_) {}
+}
+async function groupVoiceMarkPlayed(message) {
+  const context = groupVoiceContext();
+  if (!context || !message || !message.id) return;
+  if (groupVoiceIsSelfId(message.senderId)) return;
+  if (groupVoiceIdInList(message.playedBy)) return;
+  const own = groupVoiceOwnParticipantId();
+  if (own) message.playedBy.push(own);
+  try {
+    await groupVoiceFetch(groupVoicePlayedPath(context, message.id), {
+      method: 'POST', body: {},
+    });
+  } catch (_) {}
+}
+async function groupVoiceSendText(textValue) {
+  const context = groupVoiceContext();
+  if (!context) return false;
+  const key = groupVoiceContextKey(context);
+  const text = String(textValue !== undefined
+    ? textValue : (groupVoiceState.textDrafts[key] || '')).trim();
+  if (!text) return false;
+  const body = { kind: 'text', text };
+  if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
+    body.replyToId = groupVoiceState.replyTo.id;
+  }
+  try {
+    const r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
+      method: 'POST', body,
+    });
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      groupVoiceState.textDrafts[key] = '';
+      groupVoiceState.replyTo = null;
+      groupVoiceState.error = '';
+      const sent = groupVoiceNormalizeMessage(
+        (r.payload && (r.payload.message || r.payload.data)) || null);
+      if (sent && groupVoiceContextKey(groupVoiceContext()) === key) {
+        groupVoiceAppendMessage(context, sent);
+      } else if (groupVoiceContextKey(groupVoiceContext()) === key) {
+        await groupVoiceLoadContextMessages(true);
+      }
+      groupVoiceRender();
+      return true;
+    }
+    groupVoiceState.error = r.networkError
+      ? 'Could not send — check the connection. Your text is kept.'
+      : 'Send failed (HTTP ' + r.status + '). Your text is kept.';
+    groupVoiceRender();
+    return false;
+  } catch (_) {
+    groupVoiceState.error = 'Could not send. Your text is kept.';
+    groupVoiceRender();
+    return false;
+  }
+}
+async function groupVoiceStartDm(peer) {
+  // No create call in the exact contract: the DM exists by
+  // addressing /api/device/dm/{peer}; history (possibly empty)
+  // loads from its messages endpoint.
+  if (!peer || !peer.peerId) return false;
+  let conversation = groupVoiceState.conversations
+    .find((c) => c.peerId === peer.peerId);
+  if (!conversation) {
+    conversation = groupVoiceNormalizeConversation({
+      type: 'dm',
+      id: groupVoiceDmConversationId(peer.peerId),
+      name: peer.name,
+      peer: {
+        kind: peer.kind, deviceId: peer.deviceId || null,
+        name: peer.name, status: peer.status, online: peer.online,
+      },
+      unreadCount: 0,
+    });
+    if (conversation) groupVoiceState.conversations.unshift(conversation);
+  }
+  await groupVoiceOpenContext('dm',
+    conversation ? conversation.id : groupVoiceDmConversationId(peer.peerId),
+    false, peer.peerId);
+  return true;
+}
+async function groupVoiceDeleteMessage(message) {
+  const context = groupVoiceContext();
+  if (!context || !message || !message.id) return false;
+  try {
+    const r = await groupVoiceFetch(
+      groupVoiceDeletePath(context, message.id), { method: 'DELETE' });
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      groupVoiceState.messages = groupVoiceState.messages
+        .filter((x) => x.id !== message.id);
+      if (groupVoiceState.audioUrls[message.id]) {
+        try { URL.revokeObjectURL(groupVoiceState.audioUrls[message.id]); } catch (_) {}
+        delete groupVoiceState.audioUrls[message.id];
+      }
+      groupVoiceState.error = '';
+      groupVoiceRender();
+      return true;
+    }
+    groupVoiceState.error = r.networkError
+      ? 'Could not delete — check the connection.'
+      : 'Delete failed (HTTP ' + r.status + ').';
+    groupVoiceRender();
+    return false;
+  } catch (_) {
+    groupVoiceState.error = 'Could not delete this message.';
+    groupVoiceRender();
+    return false;
+  }
+}
+function groupVoiceRender() {
+  const els = groupVoiceEnsureUi();
+  if (!els || els.modal.style.display === 'none') { groupVoiceRenderCallBar(); return; }
+  const context = groupVoiceContext();
+  els.backBtn.style.display = context ? '' : 'none';
+  els.title.textContent = context
+    ? ((context.kind === 'public' ? '🌐 ' : (context.kind === 'dm' ? '💬 ' : '🎙 '))
+      + context.name)
+    : '💬 Messages';
+  els.body.textContent = '';
+  if (groupVoiceState.error) {
+    els.body.appendChild(groupVoiceEl('div',
+      'background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:10px;'
+      + 'padding:10px 12px;font-size:13px;line-height:1.45;margin-bottom:10px;',
+      groupVoiceState.error));
+  }
+  if (!context) groupVoiceRenderGroupList(els);
+  else groupVoiceRenderGroupDetail(els, context);
+  groupVoiceRenderCallBar();
+  groupVoiceRenderComposer();
+}
+function groupVoiceRenderGroupList(els) {
+  const heading = (text) => els.body.appendChild(groupVoiceEl('div',
+    'font-size:12px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;'
+    + 'color:var(--text-sub,#52525b);margin:14px 2px 8px;', text));
+  const note = (text) => els.body.appendChild(groupVoiceEl('div',
+    'font-size:13px;color:var(--text-sub,#52525b);line-height:1.55;'
+    + 'padding:4px 2px 8px;', text));
+  const row = (title, sub, badges, onClick) => {
+    const button = groupVoiceEl('button',
+      'display:flex;align-items:center;gap:10px;width:100%;text-align:left;'
+      + 'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
+      + 'color:var(--text-main,#111);border-radius:12px;padding:12px;margin-bottom:8px;'
+      + 'cursor:pointer;box-sizing:border-box;min-height:56px;');
+    button.type = 'button';
+    const main = groupVoiceEl('div', 'flex:1;min-width:0;');
+    main.appendChild(groupVoiceEl('div',
+      'font-size:14px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+      title));
+    main.appendChild(groupVoiceEl('div',
+      'font-size:12px;color:var(--text-sub,#52525b);margin-top:2px;'
+      + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+      sub || ''));
+    button.appendChild(main);
+    for (const badge of badges || []) button.appendChild(badge);
+    button.addEventListener('click', onClick);
+    els.body.appendChild(button);
+    return button;
+  };
+  const liveBadge = () => groupVoiceEl('span',
+    'background:#dcfce7;color:#166534;border-radius:999px;padding:4px 9px;'
+    + 'font-size:11px;font-weight:800;white-space:nowrap;', '● Live call');
+  const unreadBadge = (count) => groupVoiceEl('span',
+    'background:#dc2626;color:#fff;border-radius:999px;min-width:20px;height:20px;'
+    + 'font-size:11px;font-weight:800;line-height:20px;text-align:center;padding:0 6px;',
+    String(count));
+  const previewSub = (parts, lastMessage, lastAt) => {
+    const out = parts.filter(Boolean);
+    const preview = groupVoiceMessagePreview(lastMessage);
+    if (preview) out.push(preview);
+    if (lastAt) out.push(groupVoiceFormatTime(lastAt));
+    return out.join(' · ');
+  };
+  // Public channel: every active device + Admin.
+  heading('Public');
+  const room = groupVoiceState.publicRoom;
+  const publicLive = !!(groupVoiceState.activeCalls.public
+    || (room && room.callActive));
+  row('🌐 ' + ((room && room.name) || 'Public'),
+    previewSub([
+      room && room.memberCount !== null && room.memberCount !== undefined
+        ? room.memberCount + ' members' : 'All devices + Admin',
+      publicLive && room && room.callParticipants.length
+        ? room.callParticipants.length + ' in call' : '',
+    ], room && room.lastMessage, room && room.lastMessageAt)
+      || 'Text, voice messages and live call',
+    [
+      ...(publicLive ? [liveBadge()] : []),
+      ...(room && room.unreadCount > 0 ? [unreadBadge(room.unreadCount)] : []),
+    ],
+    () => { void groupVoiceOpenContext('public', 'public', false); });
+  // Groups.
+  heading('Groups');
+  if (groupVoiceState.loadingGroups && !groupVoiceState.groups.length) {
+    note('Loading groups…');
+  } else if (!groupVoiceState.groups.length) {
+    note('No groups yet. The admin adds this device to a group, then it appears here.');
+  }
+  for (const group of groupVoiceState.groups) {
+    const lastAt = group.lastMessageAt
+      ? (Date.parse(group.lastMessageAt) || 0) : 0;
+    row(group.name,
+      previewSub([
+        group.memberCount !== null ? group.memberCount + ' members' : '',
+        group.callActive && group.callParticipants.length
+          ? group.callParticipants.length + ' in call' : '',
+      ], group.lastMessage, lastAt) || 'Text and voice messages',
+      [
+        ...((groupVoiceState.activeCalls[group.id] || group.callActive)
+          ? [liveBadge()] : []),
+        ...(group.unreadCount > 0 ? [unreadBadge(group.unreadCount)] : []),
+      ],
+      () => { void groupVoiceOpenContext('group', group.id, false); });
+  }
+  // Direct messages: Admin + every other device (no-history
+  // peers included by GET /api/device/dm). History stays here
+  // even when the other device is offline.
+  heading('Direct messages');
+  note('History stays here even when the other device is offline.');
+  if (groupVoiceState.conversationsError
+    && !groupVoiceState.conversations.length) {
+    note(groupVoiceState.conversationsError);
+  } else if (!groupVoiceState.conversations.length) {
+    note('No direct messages yet.');
+  }
+  const conversations = [...groupVoiceState.conversations]
+    .sort((x, y) => (y.lastMessageAt || 0) - (x.lastMessageAt || 0));
+  for (const conversation of conversations) {
+    const peer = conversation.peer;
+    const onlineMark = peer && peer.online === true ? '🟢 '
+      : (peer && peer.online === false ? '⚪ ' : '💬 ');
+    const presence = !peer ? ''
+      : (peer.online === true ? 'Online'
+        : (peer.online === false
+          ? ('Offline' + (peer.status && peer.status !== 'active'
+            ? ' · ' + peer.status : ''))
+          : (peer.kind === 'admin' ? 'Admin' : '')));
+    const live = !!(groupVoiceState.activeCalls[conversation.id]
+      || conversation.callActive);
+    row(onlineMark + conversation.name
+      + (peer && peer.kind === 'admin' ? ' (admin)' : ''),
+      previewSub([
+        presence,
+        live && conversation.callParticipants.length
+          ? conversation.callParticipants.length + ' in call' : '',
+      ], conversation.lastMessage, conversation.lastMessageAt)
+        || 'Text, voice messages and live call',
+      [
+        ...(live ? [liveBadge()] : []),
+        ...(conversation.unreadCount > 0
+          ? [unreadBadge(conversation.unreadCount)] : []),
+      ],
+      () => {
+        void groupVoiceOpenContext('dm', conversation.id, false,
+          conversation.peerId);
+      });
+  }
+}
+let groupVoicePlayer = null;
+let groupVoicePlaySeq = 0;
+async function groupVoiceFetchMessageAudio(message) {
+  const path = groupVoiceAudioPath(message);
+  if (!path) return '';
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 60000) : null;
+  try {
+    const res = await fetch(deviceBase() + path, {
+      method: 'GET',
+      headers: deviceAuthHeaders(),
+      signal: ctrl ? ctrl.signal : undefined,
+      cache: 'no-store',
+    });
+    if (!res || !res.ok) return '';
+    const blob = await res.blob();
+    if (!blob || !blob.size) return '';
+    const url = URL.createObjectURL(blob);
+    groupVoiceState.audioUrls[message.id] = url;
+    return url;
+  } catch (_) {
+    return '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function groupVoiceTogglePlay(message) {
+  try {
+    if (!groupVoicePlayer) {
+      groupVoicePlayer = new Audio();
+      groupVoicePlayer.addEventListener('ended', () => {
+        groupVoiceState.playingId = '';
+        groupVoiceRender();
+      });
+      groupVoicePlayer.addEventListener('pause', () => {
+        if (groupVoicePlayer.ended) return;
+        groupVoiceState.playingId = '';
+        groupVoiceRender();
+      });
+    }
+    const key = message.id || (message.senderDeviceId + '|' + message.createdAt);
+    if (groupVoiceState.loadingId === key) {
+      groupVoicePlaySeq++;
+      groupVoiceState.loadingId = '';
+      groupVoiceRender();
+      return;
+    }
+    if (groupVoiceState.playingId === key && !groupVoicePlayer.paused) {
+      groupVoicePlayer.pause();
+      return;
+    }
+    const seq = ++groupVoicePlaySeq;
+    // List is metadata only; audio is fetched binary from
+    // .../messages/{id}/audio. Cached blob plays directly.
+    let src = (message.id && groupVoiceState.audioUrls[message.id]) || '';
+    if (!src) {
+      groupVoiceState.loadingId = key;
+      groupVoiceRender();
+      src = await groupVoiceFetchMessageAudio(message);
+      if (seq !== groupVoicePlaySeq) return;
+      groupVoiceState.loadingId = '';
+      if (!src) {
+        groupVoiceState.error = 'Could not load this voice message.';
+        groupVoiceRender();
+        return;
+      }
+    }
+    groupVoicePlayer.src = src;
+    groupVoiceState.playingId = key;
+    void groupVoiceMarkPlayed(message);
+    const played = groupVoicePlayer.play();
+    if (played && played.catch) {
+      played.catch(() => {
+        groupVoiceState.playingId = '';
+        groupVoiceState.error = 'Could not play this voice message.';
+        groupVoiceRender();
+      });
+    }
+    groupVoiceRender();
+  } catch (_) {
+    groupVoiceState.loadingId = '';
+    groupVoiceState.error = 'Could not play this voice message.';
+    groupVoiceRender();
+  }
+}
+function groupVoiceRenderGroupDetail(els, context) {
+  const call = groupVoiceState.call;
+  const callId = context.id;
+  const inThisCall = call.joined && call.kind === context.kind
+    && call.roomId === callId;
+  const live = !!(groupVoiceState.activeCalls[callId]
+    || (context.group && context.group.callActive)
+    || (context.conversation && context.conversation.callActive));
+  if (!inThisCall) {
+    const actions = groupVoiceEl('div',
+      'display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;');
+    const joinBtn = groupVoiceEl('button',
+      (live ? GROUP_VOICE_BTN_PRIMARY : GROUP_VOICE_BTN) + 'flex:1;',
+      live ? '📞 Join live call' : '📞 Start / join voice call');
+    joinBtn.type = 'button';
+    joinBtn.disabled = call.joining;
+    joinBtn.addEventListener('click', () => {
+      void groupVoiceJoinCall(groupVoiceCallTarget({
+        kind: context.kind, id: context.id, peer: context.peer,
+        name: context.name,
+      }));
+    });
+    actions.appendChild(joinBtn);
+    els.body.appendChild(actions);
+  }
+  const members = (context.group && context.group.members)
+    || (context.conversation && context.conversation.members) || [];
+  if (members.length) {
+    els.body.appendChild(groupVoiceEl('div',
+      'font-size:12px;color:var(--text-sub,#52525b);margin-bottom:12px;line-height:1.5;',
+      'Members: ' + members.map((m) => m.name).join(', ')));
+  } else if (context.kind === 'dm' && context.conversation
+    && context.conversation.peer) {
+    const peer = context.conversation.peer;
+    els.body.appendChild(groupVoiceEl('div',
+      'font-size:12px;color:var(--text-sub,#52525b);margin-bottom:12px;',
+      peer.online === true ? '🟢 Online'
+        : (peer.online === false
+          ? '⚪ Offline — messages are kept in history'
+          : '💬 Admin — messages are kept in history')));
+  } else if (context.kind === 'public') {
+    els.body.appendChild(groupVoiceEl('div',
+      'font-size:12px;color:var(--text-sub,#52525b);margin-bottom:12px;',
+      'All active devices + Admin'));
+  }
+  if (groupVoiceState.loadingMessages && !groupVoiceState.messages.length) {
+    els.body.appendChild(groupVoiceEl('div',
+      'font-size:13px;color:var(--text-sub,#52525b);padding:12px 4px;',
+      'Loading messages…'));
+    return;
+  }
+  if (!groupVoiceState.messages.length) {
+    els.body.appendChild(groupVoiceEl('div',
+      'font-size:13px;color:var(--text-sub,#52525b);line-height:1.55;padding:12px 4px;',
+      'No messages yet. Send a text or voice message below, '
+        + 'or join the live call.'));
+    return;
+  }
+  for (const message of groupVoiceState.messages) {
+    const mine = message.mine || groupVoiceIsSelfId(message.senderId)
+      || (!!groupVoiceOwnDeviceId()
+        && message.senderDeviceId === groupVoiceOwnDeviceId());
+    const wrap = groupVoiceEl('div',
+      'display:flex;' + (mine ? 'justify-content:flex-end;' : 'justify-content:flex-start;')
+      + 'margin-bottom:8px;');
+    const bubble = groupVoiceEl('div',
+      'max-width:88%;border:1px solid var(--border,#ddd);border-radius:14px;padding:9px 11px;'
+      + (mine ? 'background:#eff6ff;' : 'background:var(--surface-muted,#f1f5f9);')
+      + 'color:var(--text-main,#111);box-sizing:border-box;');
+    const ticks = mine
+      ? (message.kind === 'voice' && groupVoiceOthersInList(message.playedBy)
+        ? ' · ✓✓ played'
+        : (groupVoiceOthersInList(message.readBy) ? ' · ✓✓' : ' · ✓'))
+      : '';
+    bubble.appendChild(groupVoiceEl('div', 'font-size:12px;font-weight:800;',
+      (mine ? 'You' : message.senderName)
+      + (message.createdAt ? ' · ' + groupVoiceFormatTime(message.createdAt) : '')
+      + ticks));
+    if (message.replyToId) {
+      bubble.appendChild(groupVoiceEl('div',
+        'font-size:11px;color:var(--text-sub,#52525b);margin-top:1px;', '↩ reply'));
+    }
+    if (message.kind === 'text') {
+      bubble.appendChild(groupVoiceEl('div',
+        'font-size:14px;line-height:1.45;margin-top:4px;white-space:pre-wrap;'
+        + 'word-break:break-word;', message.text));
+    } else {
+      const row = groupVoiceEl('div',
+        'display:flex;align-items:center;gap:8px;margin-top:6px;');
+      const key = message.id || (message.senderDeviceId + '|' + message.createdAt);
+      const playing = groupVoiceState.playingId === key;
+      const unplayed = !mine && !groupVoiceIdInList(message.playedBy);
+      const playBtn = groupVoiceEl('button',
+        'border:0;background:#2563eb;color:#fff;border-radius:999px;width:42px;height:42px;'
+        + 'font-size:16px;cursor:pointer;flex:none;'
+        + (unplayed ? 'box-shadow:0 0 0 3px #93c5fd;' : ''),
+        playing ? '⏸' : (groupVoiceState.loadingId === key ? '…' : '▶'));
+      playBtn.type = 'button';
+      playBtn.setAttribute('aria-label',
+        playing ? 'Pause voice message' : 'Play voice message');
+      playBtn.addEventListener('click', () => { void groupVoiceTogglePlay(message); });
+      row.appendChild(playBtn);
+      row.appendChild(groupVoiceEl('span',
+        'font-size:13px;font-weight:700;min-width:34px;',
+        message.durationMs ? groupVoiceFormatDuration(message.durationMs) : '🎙'));
+      if (unplayed) {
+        row.appendChild(groupVoiceEl('span',
+          'font-size:11px;font-weight:800;color:#2563eb;', '● new'));
+      }
+      bubble.appendChild(row);
+    }
+    const replyRow = groupVoiceEl('div', 'margin-top:6px;');
+    const replyBtn = groupVoiceEl('button',
+      'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
+      + 'color:var(--text-main,#111);border-radius:999px;padding:7px 11px;font-size:12px;'
+      + 'font-weight:700;cursor:pointer;min-height:34px;', '↩ Reply');
+    replyBtn.type = 'button';
+    replyBtn.addEventListener('click', () => {
+      groupVoiceState.replyTo = { id: message.id, senderName: message.senderName };
+      groupVoiceRenderComposer();
+    });
+    replyRow.appendChild(replyBtn);
+    if (mine && message.id) {
+      const deleteBtn = groupVoiceEl('button',
+        'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
+        + 'color:#b91c1c;border-radius:999px;padding:7px 11px;font-size:12px;'
+        + 'font-weight:700;cursor:pointer;min-height:34px;margin-left:6px;',
+        '🗑 Delete');
+      deleteBtn.type = 'button';
+      deleteBtn.addEventListener('click', () => {
+        void groupVoiceDeleteMessage(message);
+      });
+      replyRow.appendChild(deleteBtn);
+    }
+    bubble.appendChild(replyRow);
+    wrap.appendChild(bubble);
+    els.body.appendChild(wrap);
+  }
+  els.body.scrollTop = els.body.scrollHeight;
+}
+function groupVoiceRenderComposer() {
+  const els = groupVoiceState.els;
+  if (!els) return;
+  const context = groupVoiceContext();
+  const show = !!context && els.modal.style.display !== 'none';
+  els.composer.style.display = show ? '' : 'none';
+  if (!show) {
+    els.composer.textContent = '';
+    return;
+  }
+  // Do not rebuild under the user's fingers while typing.
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (active && active.id === 'groupVoiceTextInput'
+    && !groupVoiceState.recording && !groupVoiceState.recordPreview) {
+    return;
+  }
+  els.composer.textContent = '';
+  if (groupVoiceState.replyTo) {
+    const chip = groupVoiceEl('div',
+      'display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;'
+      + 'background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;'
+      + 'padding:6px 9px;margin-bottom:8px;color:#1e3a8a;');
+    chip.appendChild(groupVoiceEl('span', 'flex:1;',
+      '↩ Replying to ' + groupVoiceState.replyTo.senderName));
+    const clear = groupVoiceEl('button',
+      'border:0;background:transparent;font-size:15px;font-weight:800;cursor:pointer;'
+      + 'color:#1e3a8a;padding:2px 6px;', '×');
+    clear.type = 'button';
+    clear.addEventListener('click', () => {
+      groupVoiceState.replyTo = null;
+      groupVoiceRenderComposer();
+    });
+    chip.appendChild(clear);
+    els.composer.appendChild(chip);
+  }
+  const rec = groupVoiceState.recording;
+  const preview = groupVoiceState.recordPreview;
+  const row = groupVoiceEl('div', 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;');
+  if (rec) {
+    row.appendChild(groupVoiceEl('span',
+      'font-size:13px;font-weight:800;color:#dc2626;',
+      '● Recording ' + groupVoiceFormatDuration(Date.now() - rec.startedAt)));
+    const stopBtn = groupVoiceEl('button', GROUP_VOICE_BTN_DANGER + 'flex:1;', '⏹ Stop');
+    stopBtn.type = 'button';
+    stopBtn.addEventListener('click', () => groupVoiceStopRecording());
+    row.appendChild(stopBtn);
+  } else if (preview) {
+    const audio = document.createElement('audio');
+    audio.controls = true;
+    audio.src = preview.url;
+    audio.style.cssText = 'flex:1;min-width:150px;height:40px;';
+    row.appendChild(audio);
+    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY,
+      preview.sending ? 'Sending…' : 'Send');
+    sendBtn.type = 'button';
+    sendBtn.disabled = !!preview.sending;
+    sendBtn.addEventListener('click', () => { void groupVoiceSendRecording(); });
+    const discardBtn = groupVoiceEl('button', GROUP_VOICE_BTN, 'Discard');
+    discardBtn.type = 'button';
+    discardBtn.disabled = !!preview.sending;
+    discardBtn.addEventListener('click', () => {
+      try { URL.revokeObjectURL(preview.url); } catch (_) {}
+      groupVoiceState.recordPreview = null;
+      groupVoiceRenderComposer();
+    });
+    row.append(sendBtn, discardBtn);
+  } else {
+    const key = groupVoiceContextKey(context);
+    const input = groupVoiceEl('input',
+      'flex:1;min-width:0;border:1px solid var(--border,#ddd);border-radius:10px;'
+      + 'padding:10px 12px;font-size:14px;min-height:40px;box-sizing:border-box;'
+      + 'background:var(--surface,#fff);color:var(--text-main,#111);');
+    input.id = 'groupVoiceTextInput';
+    input.type = 'text';
+    input.placeholder = groupVoiceState.replyTo ? 'Reply…' : 'Message…';
+    input.maxLength = Number(groupVoiceState.limits
+      && groupVoiceState.limits.textMaxChars) > 0
+      ? Number(groupVoiceState.limits.textMaxChars) : 2000;
+    input.value = groupVoiceState.textDrafts[key] || '';
+    input.addEventListener('input', () => {
+      groupVoiceState.textDrafts[key] = input.value;
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void groupVoiceSendText(input.value);
+      }
+    });
+    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY, 'Send');
+    sendBtn.type = 'button';
+    sendBtn.addEventListener('click', () => {
+      void groupVoiceSendText(input.value);
+    });
+    const recordBtn = groupVoiceEl('button', GROUP_VOICE_BTN,
+      groupVoiceState.replyTo ? '🎙 Reply' : '🎙 Voice');
+    recordBtn.type = 'button';
+    recordBtn.addEventListener('click', () => { void groupVoiceStartRecording(); });
+    row.append(input, sendBtn, recordBtn);
+  }
+  els.composer.appendChild(row);
+}
+function groupVoicePickMimeType() {
+  try {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+    for (const candidate of candidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(candidate)) {
+        return candidate;
+      }
+    }
+  } catch (_) {}
+  return '';
+}
+async function groupVoiceGetMicStream() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error('Microphone is not available in this browser.');
+  }
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false,
+  });
+}
+function groupVoiceMicErrorMessage(err) {
+  const name = String((err && err.name) || '');
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return 'Microphone permission was denied. Allow microphone for this site, then try again.';
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    return 'No microphone was found on this device.';
+  }
+  return (err && err.message) || 'Could not start the microphone.';
+}
+async function groupVoiceStartRecording() {
+  if (groupVoiceState.recording) return;
+  if (typeof MediaRecorder === 'undefined') {
+    groupVoiceState.error = 'Voice recording is not supported in this browser.';
+    groupVoiceRender();
+    return;
+  }
+  try {
+    // Reuse the live-call mic when already in a call so recording
+    // a reply does not fight the call for the device.
+    const callStream = groupVoiceState.call.joined
+      ? groupVoiceState.call.localStream : null;
+    const stream = callStream || await groupVoiceGetMicStream();
+    const mimeType = groupVoicePickMimeType();
+    const recorder = new MediaRecorder(stream, Object.assign(
+      mimeType ? { mimeType } : {}, { audioBitsPerSecond: 32000 }));
+    const rec = {
+      recorder, stream, ownStream: !callStream, chunks: [],
+      startedAt: Date.now(), timer: null, tick: null,
+    };
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) rec.chunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      if (rec.timer) clearTimeout(rec.timer);
+      if (rec.tick) clearInterval(rec.tick);
+      if (rec.ownStream) rec.stream.getTracks().forEach((t) => t.stop());
+      const durationMs = Date.now() - rec.startedAt;
+      const type = recorder.mimeType || mimeType || 'audio/webm';
+      const blob = new Blob(rec.chunks, { type });
+      groupVoiceState.recording = null;
+      if (blob.size && durationMs >= 400) {
+        groupVoiceState.recordPreview = {
+          blob, mimeType: type, durationMs,
+          url: URL.createObjectURL(blob), sending: false,
+        };
+      } else {
+        groupVoiceState.error = 'Recording was too short — try again.';
+      }
+      groupVoiceRender();
+    };
+    groupVoiceState.recording = rec;
+    groupVoiceState.recordPreview = null;
+    groupVoiceState.error = '';
+    recorder.start(250);
+    rec.tick = setInterval(() => groupVoiceRenderComposer(), 500);
+    rec.timer = setTimeout(() => groupVoiceStopRecording(), groupVoiceRecordCapMs());
+    groupVoiceRender();
+  } catch (err) {
+    groupVoiceState.error = groupVoiceMicErrorMessage(err);
+    groupVoiceRender();
+  }
+}
+function groupVoiceStopRecording() {
+  const rec = groupVoiceState.recording;
+  if (!rec) return;
+  try { if (rec.recorder.state !== 'inactive') rec.recorder.stop(); } catch (_) {}
+}
+function groupVoiceBlobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(groupVoiceStripDataUrl(String(reader.result || '')));
+    reader.onerror = () => reject(new Error('Could not read the recording.'));
+    reader.readAsDataURL(blob);
+  });
+}
+async function groupVoiceSendRecording() {
+  const preview = groupVoiceState.recordPreview;
+  const context = groupVoiceContext();
+  if (!preview || !context || preview.sending) return;
+  const contextKey = groupVoiceContextKey(context);
+  preview.sending = true;
+  groupVoiceRenderComposer();
+  try {
+    const audioBase64 = await groupVoiceBlobToBase64(preview.blob);
+    // Unified voice send for group/public/dm alike.
+    const body = {
+      kind: 'voice', mimeType: preview.mimeType,
+      durationMs: preview.durationMs, audioBase64,
+    };
+    if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
+      body.replyToId = groupVoiceState.replyTo.id;
+    }
+    const path = groupVoiceMessagesPath(context);
+    const r = await groupVoiceFetch(path, { method: 'POST', body });
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      groupVoiceState.recordPreview = null;
+      groupVoiceState.replyTo = null;
+      groupVoiceState.error = '';
+      const sent = groupVoiceNormalizeMessage(
+        (r.payload && r.payload.message) || null);
+      if (sent && sent.id) {
+        // Keep the local recording playable without a refetch.
+        groupVoiceState.audioUrls[sent.id] = preview.url;
+      } else {
+        try { URL.revokeObjectURL(preview.url); } catch (_) {}
+      }
+      if (sent && groupVoiceContextKey(groupVoiceContext()) === contextKey) {
+        if (!sent.kind) sent.kind = 'voice';
+        groupVoiceAppendMessage(context, sent);
+      } else if (groupVoiceContextKey(groupVoiceContext()) === contextKey) {
+        await groupVoiceLoadContextMessages(true);
+      }
+      groupVoiceRender();
+      return;
+    }
+    preview.sending = false;
+    groupVoiceState.error = r.networkError
+      ? 'Could not send — check the connection and tap Send again.'
+      : 'Send failed (HTTP ' + r.status + ')'
+        + (r.payload && r.payload.error ? ': ' + groupVoiceCleanText(
+          typeof r.payload.error === 'string' ? r.payload.error : r.payload.error.message, 160) : '')
+        + '. Your recording is kept — tap Send again.';
+    groupVoiceRender();
+  } catch (err) {
+    preview.sending = false;
+    groupVoiceState.error = (err && err.message) || 'Could not send the voice message.';
+    groupVoiceRender();
+  }
+}
+// --- Live group voice call (WebRTC mesh) ---
+function groupVoiceRenderCallBar() {
+  const els = groupVoiceState.els;
+  if (!els) return;
+  const call = groupVoiceState.call;
+  if (!call.joined && !call.joining) {
+    els.callBar.style.display = 'none';
+    els.callBar.textContent = '';
+    return;
+  }
+  els.callBar.style.display = '';
+  els.callBar.textContent = '';
+  const head = groupVoiceEl('div',
+    'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');
+  head.appendChild(groupVoiceEl('span',
+    'flex:1;font-size:13px;font-weight:800;min-width:120px;',
+    (call.joining ? '📞 Joining ' : '📞 Live · ') + (call.groupName || 'Group')
+    + (call.startedAt ? ' · ' + groupVoiceFormatDuration(Date.now() - call.startedAt) : '')));
+  const muteBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:8px 12px;',
+    call.muted ? '🔇 Unmute' : '🎙 Mute');
+  muteBtn.type = 'button';
+  muteBtn.setAttribute('aria-pressed', call.muted ? 'true' : 'false');
+  muteBtn.addEventListener('click', () => groupVoiceToggleMute());
+  const leaveBtn = groupVoiceEl('button', GROUP_VOICE_BTN_DANGER + 'padding:8px 12px;', 'Leave');
+  leaveBtn.type = 'button';
+  leaveBtn.addEventListener('click', () => groupVoiceLeaveCall(true));
+  head.append(muteBtn, leaveBtn);
+  els.callBar.appendChild(head);
+  const chips = groupVoiceEl('div',
+    'display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;');
+  const chip = (label, speaking, muted) => groupVoiceEl('span',
+    'border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700;'
+    + (speaking
+      ? 'background:#dcfce7;color:#166534;box-shadow:0 0 0 2px #22c55e;'
+      : 'background:var(--surface,#fff);color:var(--text-main,#111);'
+        + 'border:1px solid var(--border,#ddd);'),
+    label + (muted ? ' 🔇' : ''));
+  chips.appendChild(chip('You', call.speaking && !call.muted, call.muted));
+  const peers = Object.values(call.peers);
+  if (!peers.length) {
+    chips.appendChild(groupVoiceEl('span',
+      'font-size:12px;color:var(--text-sub,#52525b);padding:4px 2px;',
+      call.joinAcked ? 'Waiting for others to join…' : 'Connecting…'));
+  }
+  for (const peer of peers) {
+    chips.appendChild(chip(
+      peer.name + (peer.role === 'admin' ? ' (admin)' : ''),
+      peer.speaking && !peer.muted, peer.muted));
+  }
+  els.callBar.appendChild(chips);
+}
+function groupVoiceCallRoomFields() {
+  const call = groupVoiceState.call;
+  const fields = {
+    conversationType: call.kind,
+    conversationId: call.roomId,
+  };
+  if (call.kind === 'dm' && call.peer) fields.peer = call.peer;
+  if (call.kind === 'group') fields.groupId = call.roomId;
+  return fields;
+}
+async function groupVoiceJoinCall(target) {
+  const call = groupVoiceState.call;
+  if (!target || !target.id) return false;
+  // A loaded group/conversation object is also a valid target.
+  const t = groupVoiceCallTarget({
+    kind: target.kind || target.type || 'group',
+    id: String(target.id),
+    peer: target.peerId || (typeof target.peer === 'string' ? target.peer : ''),
+    name: target.name,
+    sessionId: target.sessionId
+      || (target.call && target.call.sessionId) || '',
+    startedAt: target.startedAt
+      || (target.call && target.call.startedAt) || null,
+    iceServers: target.iceServers,
+    limits: target.limits,
+  });
+  if (call.joined && call.kind === t.kind && call.roomId === t.id) return true;
+  if (call.joined) groupVoiceLeaveCall(true);
+  if (typeof RTCPeerConnection === 'undefined') {
+    groupVoiceState.error = 'Voice calls are not supported in this browser.';
+    groupVoiceRender();
+    return false;
+  }
+  call.joining = true;
+  call.kind = t.kind;
+  call.roomId = t.id;
+  call.peer = t.peer || '';
+  call.sessionId = t.sessionId || '';
+  call.startedAtRaw = t.startedAt || null;
+  call.groupName = t.name;
+  groupVoiceState.error = '';
+  groupVoiceRender();
+  try {
+    call.localStream = await groupVoiceGetMicStream();
+  } catch (err) {
+    call.joining = false;
+    call.kind = '';
+    call.roomId = '';
+    call.peer = '';
+    groupVoiceState.error = groupVoiceMicErrorMessage(err);
+    groupVoiceRender();
+    return false;
+  }
+  call.joined = true;
+  call.joining = false;
+  call.muted = false;
+  call.speaking = false;
+  call.startedAt = Date.now();
+  call.joinAcked = false;
+  call.joinAttempts = 0;
+  call.iceServers = t.iceServers || groupVoiceState.iceServers || null;
+  call.limits = t.limits || groupVoiceState.limits || null;
+  groupVoiceState.activeCalls[call.roomId] = t;
+  groupVoiceHideBanner();
+  groupVoiceStartSpeakingWatch();
+  groupVoiceSendJoin();
+  groupVoiceRefreshButton();
+  groupVoiceRender();
+  return true;
+}
+function groupVoiceSendJoin() {
+  const call = groupVoiceState.call;
+  if (!call.joined) return;
+  call.joinAttempts = (call.joinAttempts || 0) + 1;
+  const sent = groupVoiceSocketSend(Object.assign(
+    { type: 'call_join' }, groupVoiceCallRoomFields(),
+    { muted: !!call.muted }));
+  if (call.joinTimer) clearTimeout(call.joinTimer);
+  if (!call.joinAcked) {
+    // No ack in 4s: resend the same call_join (the socket may
+    // still be connecting/authenticating).
+    call.joinTimer = setTimeout(() => {
+      if (!call.joined || call.joinAcked) return;
+      if (call.joinAttempts < 5) {
+        groupVoiceSendJoin();
+      } else if (!sent) {
+        groupVoiceState.error = 'Call signaling is not connected yet — '
+          + 'keep this open, it retries when the connection returns.';
+        groupVoiceRender();
+      }
+    }, 4000);
+  }
+}
+function groupVoiceToggleMute() {
+  const call = groupVoiceState.call;
+  if (!call.joined) return;
+  call.muted = !call.muted;
+  if (call.localStream) {
+    call.localStream.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+  }
+  if (call.muted) call.speaking = false;
+  groupVoiceSocketSend(Object.assign(
+    { type: 'call_mute' }, groupVoiceCallRoomFields(),
+    { muted: call.muted }));
+  groupVoiceRenderCallBar();
+}
+function groupVoiceLeaveCall(notifyServer) {
+  const call = groupVoiceState.call;
+  if (!call.joined && !call.joining) return;
+  const target = {
+    kind: call.kind, id: call.roomId, peer: call.peer,
+    name: call.groupName, sessionId: call.sessionId,
+    startedAt: call.startedAtRaw,
+  };
+  if (notifyServer && call.roomId) {
+    groupVoiceSocketSend(Object.assign(
+      { type: 'call_leave' }, groupVoiceCallRoomFields()));
+    // Manual leave suppresses auto-rejoin for this session only.
+    groupVoiceSuppressSession(target);
+    if (groupVoiceState.pendingAutoCall
+      && groupVoiceState.pendingAutoCall.id === call.roomId) {
+      groupVoiceState.pendingAutoCall = null;
+    }
+  }
+  if (call.joinTimer) clearTimeout(call.joinTimer);
+  if (call.analyserTimer) clearInterval(call.analyserTimer);
+  call.joinTimer = null;
+  call.analyserTimer = null;
+  for (const peerId of Object.keys(call.peers)) groupVoiceClosePeer(peerId);
+  call.peers = {};
+  if (call.localStream) {
+    // A recording borrowing the call mic keeps its own reference;
+    // stopping tracks here ends that recording's audio too, which
+    // is the honest outcome of leaving mid-record.
+    call.localStream.getTracks().forEach((t) => t.stop());
+    call.localStream = null;
+  }
+  if (call.audioCtx) {
+    try { void call.audioCtx.close(); } catch (_) {}
+    call.audioCtx = null;
+  }
+  call.joined = false;
+  call.joining = false;
+  call.kind = '';
+  call.roomId = '';
+  call.peer = '';
+  call.sessionId = '';
+  call.startedAtRaw = null;
+  call.groupName = '';
+  call.selfId = '';
+  call.muted = false;
+  call.speaking = false;
+  call.startedAt = 0;
+  call.joinAcked = false;
+  call.joinAttempts = 0;
+  call.iceServers = null;
+  call.limits = null;
+  groupVoiceRefreshButton();
+  groupVoiceRender();
+}
+function groupVoiceClosePeer(peerId) {
+  const call = groupVoiceState.call;
+  const peer = call.peers[peerId];
+  if (!peer) return;
+  if (peer.pc) { try { peer.pc.close(); } catch (_) {} }
+  if (peer.audioEl) { try { peer.audioEl.remove(); } catch (_) {} }
+  delete call.peers[peerId];
+}
+function groupVoiceEnsurePeer(peerInfo, shouldOffer) {
+  const call = groupVoiceState.call;
+  const peerId = String(peerInfo.participantId || peerInfo.id || peerInfo.deviceId);
+  if (!peerId || groupVoiceIsSelfId(peerId)) return null;
+  let peer = call.peers[peerId];
+  if (peer) {
+    if (peerInfo.name) peer.name = peerInfo.name;
+    if (peerInfo.role) peer.role = peerInfo.role;
+    if (typeof peerInfo.muted === 'boolean') peer.muted = peerInfo.muted;
+    if (typeof peerInfo.speaking === 'boolean') peer.speaking = peerInfo.speaking;
+    if (typeof shouldOffer === 'boolean') peer.shouldOffer = shouldOffer;
+    return peer;
+  }
+  const pc = new RTCPeerConnection({ iceServers: groupVoiceIceServersForCall() });
+  peer = {
+    id: peerId, deviceId: peerId, participantId: peerId,
+    name: peerInfo.name
+      || ('Device ' + peerId.replace(/^(device|admin):/, '').slice(0, 8)),
+    role: peerInfo.role
+      || (peerId.startsWith('admin:') ? 'admin' : ''),
+    muted: !!peerInfo.muted,
+    speaking: !!peerInfo.speaking, pc, audioEl: null,
+    shouldOffer: !!shouldOffer,
+    pendingIce: [], makingOffer: false, ignoreOffer: false,
+    analyser: null, levelSpeaking: false,
+  };
+  call.peers[peerId] = peer;
+  if (call.localStream) {
+    call.localStream.getTracks().forEach((track) => pc.addTrack(track, call.localStream));
+  }
+  pc.onicecandidate = (event) => {
+    if (!event.candidate) return;
+    groupVoiceSocketSend(Object.assign(
+      { type: 'call_signal' }, groupVoiceCallRoomFields(), {
+      to: peerId,
+      signal: {
+        kind: 'ice',
+        candidate: event.candidate.toJSON
+          ? event.candidate.toJSON() : event.candidate,
+      },
+    }));
+  };
+  pc.ontrack = (event) => {
+    const stream = (event.streams && event.streams[0]) || null;
+    if (!stream) return;
+    const els = groupVoiceEnsureUi();
+    if (!peer.audioEl && els) {
+      peer.audioEl = document.createElement('audio');
+      peer.audioEl.autoplay = true;
+      peer.audioEl.playsInline = true;
+      els.audioHost.appendChild(peer.audioEl);
+    }
+    if (peer.audioEl && peer.audioEl.srcObject !== stream) {
+      peer.audioEl.srcObject = stream;
+      const played = peer.audioEl.play();
+      if (played && played.catch) played.catch(() => {});
+    }
+    groupVoiceWatchRemoteLevel(peer, stream);
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed') {
+      // One ICE restart attempt from the offerer (joiner) side.
+      if (groupVoiceShouldOffer(peer)) {
+        void groupVoiceMakeOffer(peer, true);
+      }
+    }
+  };
+  pc.onnegotiationneeded = () => {
+    if (groupVoiceShouldOffer(peer)) {
+      void groupVoiceMakeOffer(peer, false);
+    }
+  };
+  return peer;
+}
+async function groupVoiceMakeOffer(peer, iceRestart) {
+  const call = groupVoiceState.call;
+  if (!peer || !peer.pc || peer.makingOffer) return;
+  // Existing participants only answer — never offer.
+  if (!groupVoiceShouldOffer(peer)) return;
+  try {
+    peer.makingOffer = true;
+    const offer = await peer.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+    if (peer.pc.signalingState !== 'stable') return;
+    await peer.pc.setLocalDescription(offer);
+    groupVoiceSocketSend(Object.assign(
+      { type: 'call_signal' }, groupVoiceCallRoomFields(), {
+      to: peer.participantId,
+      signal: {
+        kind: 'offer',
+        sdp: peer.pc.localDescription ? peer.pc.localDescription.sdp : offer.sdp,
+      },
+    }));
+  } catch (_) {
+  } finally {
+    peer.makingOffer = false;
+  }
+}
+async function groupVoiceHandleOffer(fromId, sdp, fromName) {
+  const call = groupVoiceState.call;
+  if (!call.joined || !sdp) return;
+  const peer = groupVoiceEnsurePeer(
+    { id: fromId, name: fromName || '' }, false);
+  if (!peer) return;
+  const polite = !groupVoiceShouldOffer(peer);
+  const collision = peer.makingOffer || peer.pc.signalingState !== 'stable';
+  peer.ignoreOffer = !polite && collision;
+  if (peer.ignoreOffer) return;
+  try {
+    if (collision) await peer.pc.setLocalDescription({ type: 'rollback' });
+    await peer.pc.setRemoteDescription(sdp);
+    await groupVoiceFlushIce(peer);
+    const answer = await peer.pc.createAnswer();
+    await peer.pc.setLocalDescription(answer);
+    groupVoiceSocketSend(Object.assign(
+      { type: 'call_signal' }, groupVoiceCallRoomFields(), {
+      to: peer.participantId,
+      signal: {
+        kind: 'answer',
+        sdp: peer.pc.localDescription ? peer.pc.localDescription.sdp : answer.sdp,
+      },
+    }));
+    groupVoiceRenderCallBar();
+  } catch (_) {}
+}
+async function groupVoiceHandleAnswer(fromId, sdp) {
+  const peer = groupVoiceState.call.peers[String(fromId)];
+  if (!peer || !sdp) return;
+  try {
+    await peer.pc.setRemoteDescription(sdp);
+    await groupVoiceFlushIce(peer);
+  } catch (_) {}
+}
+async function groupVoiceFlushIce(peer) {
+  const queued = peer.pendingIce.splice(0, peer.pendingIce.length);
+  for (const candidate of queued) {
+    try { await peer.pc.addIceCandidate(candidate); } catch (_) {}
+  }
+}
+async function groupVoiceHandleIce(fromId, candidate) {
+  if (!candidate) return;
+  const peer = groupVoiceState.call.peers[String(fromId)]
+    || groupVoiceEnsurePeer({ id: fromId, name: '' }, false);
+  if (!peer) return;
+  if (!peer.pc.remoteDescription) {
+    peer.pendingIce.push(candidate);
+    return;
+  }
+  try { await peer.pc.addIceCandidate(candidate); } catch (_) {}
+}
+function groupVoiceAnalyserFor(stream) {
+  const call = groupVoiceState.call;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!call.audioCtx) call.audioCtx = new Ctx();
+    if (call.audioCtx.state === 'suspended') void call.audioCtx.resume();
+    const source = call.audioCtx.createMediaStreamSource(stream);
+    const analyser = call.audioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    return analyser;
+  } catch (_) { return null; }
+}
+function groupVoiceLevelSpeaking(analyser) {
+  if (!analyser) return false;
+  try {
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) {
+      const v = (data[i] - 128) / 128;
+      sum += v * v;
+    }
+    return Math.sqrt(sum / data.length) > 0.035;
+  } catch (_) { return false; }
+}
+function groupVoiceWatchRemoteLevel(peer, stream) {
+  if (!peer.analyser) peer.analyser = groupVoiceAnalyserFor(stream);
+}
+let groupVoiceSpeakingSentAt = 0;
+function groupVoiceStartSpeakingWatch() {
+  const call = groupVoiceState.call;
+  if (call.analyserTimer) clearInterval(call.analyserTimer);
+  const localAnalyser = call.localStream
+    ? groupVoiceAnalyserFor(call.localStream) : null;
+  call.analyserTimer = setInterval(() => {
+    if (!call.joined) return;
+    let changed = false;
+    const speaking = !call.muted && groupVoiceLevelSpeaking(localAnalyser);
+    if (speaking !== call.speaking) {
+      call.speaking = speaking;
+      changed = true;
+      const now = Date.now();
+      if (now - groupVoiceSpeakingSentAt > 300) {
+        groupVoiceSpeakingSentAt = now;
+        groupVoiceSocketSend(Object.assign(
+          { type: 'call_speaking' }, groupVoiceCallRoomFields(),
+          { speaking }));
+      }
+    }
+    for (const peer of Object.values(call.peers)) {
+      const level = !peer.muted && groupVoiceLevelSpeaking(peer.analyser);
+      // Remote level is local truth; server speaking events only
+      // fill in before audio arrives.
+      if (peer.analyser && level !== peer.speaking) {
+        peer.speaking = level;
+        changed = true;
+      }
+    }
+    if (changed) groupVoiceRenderCallBar();
+    else if (call.startedAt && Math.floor(Date.now() / 1000) !== call._lastBarSec
+      && groupVoiceState.els && groupVoiceState.els.modal.style.display !== 'none') {
+      call._lastBarSec = Math.floor(Date.now() / 1000);
+      groupVoiceRenderCallBar();
+    }
+  }, 250);
+}
+function groupVoiceHandleSocketMessage(message) {
+  try {
+    if (!message || typeof message !== 'object') return;
+    const kind = groupVoiceSocketKind(message.type);
+    if (!kind) return;
+    const call = groupVoiceState.call;
+    const modalOpen = !!(groupVoiceState.els
+      && groupVoiceState.els.modal.style.display !== 'none');
+    const target = groupVoiceTargetFromCallFields(message);
+    const inTargetRoom = !!(target && call.joined
+      && call.kind === target.kind && call.roomId === target.id);
+    if (kind === 'joined') {
+      if (!call.joined || !inTargetRoom) return;
+      call.joinAcked = true;
+      if (call.joinTimer) clearTimeout(call.joinTimer);
+      if (message.selfId) call.selfId = String(message.selfId);
+      if (message.sessionId) call.sessionId = String(message.sessionId);
+      if (message.startedAt) call.startedAtRaw = message.startedAt;
+      if (message.name || message.groupName) {
+        call.groupName = groupVoiceCleanText(message.name || message.groupName);
+      }
+      const ice = groupVoiceNormalizeIceServers(message.iceServers);
+      if (ice) call.iceServers = ice;
+      const limits = groupVoiceNormalizeLimits(message.limits);
+      if (limits) call.limits = limits;
+      groupVoiceNoteActiveCall(target, true);
+      // We are the joiner: offer to every existing participant
+      // (the roster also lists self; EnsurePeer skips it).
+      const participants = (Array.isArray(message.participants)
+        ? message.participants : [])
+        .map(groupVoiceNormalizePeer).filter(Boolean);
+      for (const peerInfo of participants) {
+        const peer = groupVoiceEnsurePeer(peerInfo, true);
+        if (peer) void groupVoiceMakeOffer(peer, false);
+      }
+      groupVoiceRender();
+      return;
+    }
+    if (kind === 'peer_joined') {
+      const peerInfo = groupVoiceNormalizePeer(message.participant);
+      if (!peerInfo || !target) return;
+      groupVoiceNoteActiveCall(target, true);
+      if (inTargetRoom) {
+        // They are the joiner — they offer, we only answer.
+        groupVoiceEnsurePeer(peerInfo, false);
+        groupVoiceRenderCallBar();
+      } else if (!groupVoiceIsSelfId(peerInfo.participantId)) {
+        target.fromName = peerInfo.name;
+        void groupVoiceMaybeAutoJoinCall(target);
+      }
+      groupVoiceRefreshButton();
+      return;
+    }
+    if (kind === 'peer_left') {
+      const leftId = String(message.participantId || '');
+      if (call.joined && leftId && call.peers[leftId]) {
+        groupVoiceClosePeer(leftId);
+        groupVoiceRenderCallBar();
+      }
+      return;
+    }
+    if (kind === 'participant_state') {
+      const peer = message.participantId
+        ? call.peers[String(message.participantId)] : null;
+      if (peer) {
+        if (typeof message.muted === 'boolean') peer.muted = message.muted;
+        if (typeof message.speaking === 'boolean' && !peer.analyser) {
+          peer.speaking = message.speaking;
+        }
+        groupVoiceRenderCallBar();
+      }
+      return;
+    }
+    if (kind === 'signal') {
+      if (!call.joined || (target && !inTargetRoom)) return;
+      const signal = (message.signal && typeof message.signal === 'object')
+        ? message.signal : null;
+      if (!signal) return;
+      const fromId = String(message.from || '');
+      if (signal.kind === 'offer') {
+        void groupVoiceHandleOffer(fromId,
+          { type: 'offer', sdp: signal.sdp }, '');
+      } else if (signal.kind === 'answer') {
+        void groupVoiceHandleAnswer(fromId,
+          { type: 'answer', sdp: signal.sdp });
+      } else if (signal.kind === 'ice') {
+        void groupVoiceHandleIce(fromId, signal.candidate);
+      }
+      return;
+    }
+    if (kind === 'call_invite' || kind === 'call_state') {
+      if (!target) return;
+      const active = kind === 'call_invite' ? true : message.active === true;
+      if (active) {
+        groupVoiceNoteActiveCall(target, true);
+        if (inTargetRoom) {
+          if (message.sessionId) call.sessionId = String(message.sessionId);
+          if (message.startedAt) call.startedAtRaw = message.startedAt;
+          const participants = (Array.isArray(message.participants)
+            ? message.participants : [])
+            .map(groupVoiceNormalizePeer).filter(Boolean);
+          for (const peerInfo of participants) {
+            groupVoiceEnsurePeer(peerInfo, false);
+          }
+          groupVoiceRenderCallBar();
+        } else {
+          // Auto-accept (mic granted) or one-tap banner; already
+          // in another call shows the banner only.
+          void groupVoiceMaybeAutoJoinCall(target);
+        }
+      } else {
+        const wasInRoom = inTargetRoom && call.joinAcked;
+        groupVoiceNoteActiveCall(target, false);
+        if (wasInRoom) {
+          groupVoiceLeaveCall(false);
+          groupVoiceState.error = 'The call ended.';
+          groupVoiceRender();
+        }
+      }
+      groupVoiceRefreshButton();
+      if (modalOpen) groupVoiceRender();
+      return;
+    }
+    if (kind === 'call_ended') {
+      if (target) groupVoiceNoteActiveCall(target, false);
+      if (call.joined && (!target || inTargetRoom)) {
+        groupVoiceLeaveCall(false);
+        groupVoiceState.error = 'The call ended.';
+      }
+      groupVoiceRefreshButton();
+      groupVoiceRender();
+      return;
+    }
+    if (kind === 'message') {
+      const incoming = groupVoiceNormalizeMessage(message.message);
+      if (!incoming) return;
+      // Legacy voice_message_created duplicates the chat event
+      // for group voice: dedupe by message id.
+      if (groupVoiceState.seenMessageIds[incoming.id]) return;
+      const convType = String(message.conversationType
+        || incoming.conversationType || '').toLowerCase();
+      const convId = String(message.conversationId
+        || incoming.conversationId || '');
+      let context = null;
+      if (convType === 'public' || convId === 'public') {
+        context = { kind: 'public', id: 'public', peer: '' };
+      } else if (convType === 'dm') {
+        const peerRaw = message.conversation && message.conversation.peer
+          ? groupVoiceNormalizeDevice(message.conversation.peer) : null;
+        context = {
+          kind: 'dm', id: convId,
+          peer: (peerRaw && peerRaw.peerId)
+            || groupVoicePeerFromDmId(convId),
+          name: groupVoiceCleanText(
+            message.conversation && message.conversation.name),
+        };
+      } else if (convType === 'group' || message.groupId || incoming.groupId) {
+        context = {
+          kind: 'group',
+          id: String(message.groupId || incoming.groupId || convId),
+          peer: '',
+        };
+      }
+      if (!context || !context.id) return;
+      const current = groupVoiceContext();
+      const isCurrent = current
+        && groupVoiceContextKey(context) === groupVoiceContextKey(current);
+      if (isCurrent && modalOpen) {
+        groupVoiceAppendMessage(context, incoming);
+        groupVoiceRender();
+        void groupVoiceMarkRead();
+      } else if (!groupVoiceIsSelfId(incoming.senderId) && !incoming.mine) {
+        groupVoiceMarkSeen(incoming.id);
+        groupVoiceUpdatePreview(context, incoming);
+        let counted = false;
+        if (context.kind === 'group') {
+          const group = groupVoiceState.groups.find((g) => g.id === context.id);
+          if (group) { group.unreadCount++; counted = true; }
+        } else if (context.kind === 'public') {
+          if (groupVoiceState.publicRoom) {
+            groupVoiceState.publicRoom.unreadCount++;
+            counted = true;
+          }
+        } else {
+          const conversation = groupVoiceState.conversations
+            .find((c) => c.id === context.id || c.peerId === context.peer);
+          if (conversation) { conversation.unreadCount++; counted = true; }
+        }
+        if (!counted) groupVoiceState.unread++;
+        if (groupVoiceState.serverUnread !== null) {
+          groupVoiceState.serverUnread++;
+        }
+        groupVoiceRefreshButton();
+        void groupVoiceLoadUnread();
+        if (modalOpen && !current) groupVoiceRender();
+      } else {
+        groupVoiceMarkSeen(incoming.id);
+        groupVoiceUpdatePreview(context, incoming);
+      }
+      return;
+    }
+    if (kind === 'message_deleted') {
+      const deletedId = String(message.messageId || '');
+      if (!deletedId) return;
+      groupVoiceState.messages = groupVoiceState.messages
+        .filter((x) => x.id !== deletedId);
+      if (groupVoiceState.audioUrls[deletedId]) {
+        try { URL.revokeObjectURL(groupVoiceState.audioUrls[deletedId]); } catch (_) {}
+        delete groupVoiceState.audioUrls[deletedId];
+      }
+      if (groupVoiceState.playingId === deletedId && groupVoicePlayer) {
+        try { groupVoicePlayer.pause(); } catch (_) {}
+        groupVoiceState.playingId = '';
+      }
+      if (modalOpen) groupVoiceRender();
+      return;
+    }
+    if (kind === 'messages_read') {
+      const reader = message.reader || {};
+      const readerId = reader.kind === 'admin' ? 'admin'
+        : (reader.deviceId ? 'device:' + reader.deviceId : '');
+      if (!readerId) return;
+      const ids = Array.isArray(message.messageIds)
+        ? message.messageIds.map(String) : [];
+      const playedId = message.playedMessageId
+        ? String(message.playedMessageId) : '';
+      for (const item of groupVoiceState.messages) {
+        if (ids.includes(item.id) && !item.readBy.includes(readerId)) {
+          item.readBy.push(readerId);
+        }
+        if (playedId && item.id === playedId) {
+          if (!item.playedBy.includes(readerId)) item.playedBy.push(readerId);
+          if (!item.readBy.includes(readerId)) item.readBy.push(readerId);
+        }
+      }
+      if (modalOpen) groupVoiceRender();
+      return;
+    }
+    if (kind === 'groups_updated') {
+      const updated = message.group
+        ? groupVoiceNormalizeGroup(message.group) : null;
+      if (updated) {
+        const index = groupVoiceState.groups
+          .findIndex((g) => g.id === updated.id);
+        if (index >= 0) {
+          // The socket group view carries no call/unread
+          // decoration: preserve the loaded values.
+          const previous = groupVoiceState.groups[index];
+          updated.call = previous.call;
+          updated.callActive = previous.callActive;
+          updated.callParticipants = previous.callParticipants;
+          updated.unreadCount = previous.unreadCount;
+          updated.lastMessage = previous.lastMessage;
+          updated.lastMessageAt = previous.lastMessageAt;
+          groupVoiceState.groups[index] = updated;
+        } else {
+          groupVoiceState.groups.push(updated);
+        }
+        groupVoiceRefreshButton();
+        if (modalOpen) groupVoiceRender();
+      } else if (modalOpen) {
+        void groupVoiceRefresh(true);
+      }
+      return;
+    }
+    if (kind === 'group_removed') {
+      const groupId = String(message.groupId || '');
+      if (!groupId) return;
+      groupVoiceState.groups = groupVoiceState.groups
+        .filter((g) => g.id !== groupId);
+      groupVoiceNoteActiveCall({ kind: 'group', id: groupId }, false);
+      if (call.joined && call.kind === 'group' && call.roomId === groupId) {
+        groupVoiceLeaveCall(false);
+        groupVoiceState.error = 'You were removed from this group.';
+      }
+      if (groupVoiceState.openGroupId === groupId) {
+        groupVoiceState.openKind = '';
+        groupVoiceState.openGroupId = '';
+        groupVoiceState.messages = [];
+        groupVoiceState.replyTo = null;
+      }
+      groupVoiceRefreshButton();
+      groupVoiceRender();
+      return;
+    }
+    if (kind === 'call_error') {
+      const errorText = groupVoiceCleanText(
+        typeof message.error === 'string' ? message.error : '', 200);
+      if ((call.joined || call.joining) && (!target || inTargetRoom
+        || (call.kind === (message.conversationType || message.roomType)
+          && call.roomId === (message.conversationId || message.roomId
+            || message.groupId)))) {
+        groupVoiceState.error = errorText || 'The call could not be joined.';
+        groupVoiceLeaveCall(false);
+        groupVoiceRender();
+      } else if (errorText && modalOpen) {
+        groupVoiceState.error = errorText;
+        groupVoiceRender();
+      }
+    }
+  } catch (_) {}
+}
+function groupVoiceOnSocketAuthed() {
+  // Signaling reconnect: re-join the live call so peers/server
+  // see us again; existing peer connections keep their media.
+  const call = groupVoiceState.call;
+  if (call.joined) {
+    call.joinAcked = false;
+    call.joinAttempts = 0;
+    groupVoiceSendJoin();
+  } else if (groupVoiceState.pendingAutoCall) {
+    const pending = groupVoiceState.pendingAutoCall;
+    groupVoiceState.pendingAutoCall = null;
+    void groupVoiceMaybeAutoJoinCall(pending);
+  }
+  void groupVoiceLoadUnread();
+  groupVoiceRefreshButton();
+}
+function groupVoiceOnDeviceBlocked() {
+  try {
+    if (groupVoiceState.call.joined) groupVoiceLeaveCall(true);
+    groupVoiceHideBanner();
+    groupVoiceClose();
+    groupVoiceRefreshButton();
+  } catch (_) {}
+}
+function groupVoiceInit() {
+  try {
+    groupVoiceEnsureUi();
+    groupVoiceRefreshButton();
+    void groupVoiceLoadUnread();
+    // Token appears/disappears with activation; keep the pill in
+    // sync without touching the activation flow. Unread total
+    // refreshes at most once a minute from here (socket events
+    // and opening the sheet refresh it immediately).
+    setInterval(() => {
+      groupVoiceRefreshButton();
+      if (Date.now() - groupVoiceState.unreadLoadedAt > 60000) {
+        void groupVoiceLoadUnread();
+      }
+    }, 5000);
+    window.addEventListener('pagehide', () => {
+      if (groupVoiceState.call.joined) groupVoiceLeaveCall(true);
+    });
+  } catch (_) {}
+}
+// --- end device groups voice (v4.9.320) ---
 
 function getItemRefs(item) {
   if (!item) return [];
@@ -5064,6 +7926,7 @@ function initApp() {
   // (v4.9.136) Device activation check on open (modal when no
   // token, status check when one is stored; localhost bypass).
   if (typeof deviceInitOnOpen === 'function') void deviceInitOnOpen();
+  if (typeof groupVoiceInit === 'function') groupVoiceInit();
   postToParent({ action: 'FC_CHECK_STATUS' });
   postToParent({ action: 'FC_GET_API_KEY' });
   // (v4.9.255) bfcache-restored panel: init does not re-run, so a
@@ -10924,11 +13787,9 @@ function recalculateHouseholdSummary(data) {
 
   // Propagate detected family religion (e.g., Islam) to every family member if not manually overridden
   const detectedReligion = inferHouseholdReligion(allPeople);
-  const detectedReligionId = RELIGION_ID_MAP[detectedReligion] || 1;
+  const detectedReligionId = RELIGION_ID_MAP[detectedReligion] || 96;
   allPeople.forEach(p => {
-    if (!p.religion || !RELIGION_ID_MAP[p.religion]) {
-      p.religion = detectedReligion;
-    }
+    p.religion = canonicalReligionName(p.religion || p.religion_id) || detectedReligion;
     p.religion_id = RELIGION_ID_MAP[p.religion] || detectedReligionId;
   });
 
@@ -10946,8 +13807,8 @@ function recalculateHouseholdSummary(data) {
     return a !== null && a >= 0 && a < 18;
   }).length;
 
-  const finalReligion = data.head?.religion || detectedReligion || 'Islam';
-  const finalReligionId = RELIGION_ID_MAP[finalReligion] || 1;
+  const finalReligion = canonicalReligionName(data.head?.religion || data.head?.religion_id) || detectedReligion || 'Islam';
+  const finalReligionId = RELIGION_ID_MAP[finalReligion] || 96;
 
   // Rebuilding form_defaults from scratch used to wipe user choices
   // that live there (an explicit head_options education pick, PMT /
@@ -11699,7 +14560,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.value = targetObj.religion || 'Islam';
     inputEl.addEventListener('change', (e) => {
       targetObj.religion = e.target.value;
-      targetObj.religion_id = RELIGION_ID_MAP[e.target.value] || 1;
+      targetObj.religion_id = RELIGION_ID_MAP[e.target.value] || 96;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -16678,7 +19539,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     gender: headGender,
     gender_id: GENDER_ID_MAP[headGender] || 2,
     religion: (typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion)) || 'Islam',
-    religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion))] || 1,
+    religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion))] || 96,
     name_bn: isDigitsOnlyName(h.name_bn) ? '' : stripLatinLetters(s(h.name_bn)),
     name_en: stripNonEnglishName(formatEnglishName(h.name_en)),
     father_name_bn: isDigitsOnlyName(h.father_name_bn) ? '' : stripLatinLetters(s(h.father_name_bn)),
@@ -17127,7 +19988,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       gender: memGender,
       gender_id: GENDER_ID_MAP[memGender] || 1,
       religion: (typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion)) || 'Islam',
-      religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion))] || 1,
+      religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion))] || 96,
       // A 13-digit number is always an old NID (a BRN is 17 digits).
       doc_type: (rawMemId.length === 13
         && String(m?.doc_type || '').toUpperCase().trim() !== 'BRN') ? 'NID' : inferDocType(cleanMemId, m?.doc_type),
@@ -17527,7 +20388,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // Set unified family Religion (if any member has মোঃ/মোছাঃ/খাতুন/হোসেন, everyone becomes Islam)
   const allPeople = [head, ...deduped];
   const familyReligion = inferHouseholdReligion(allPeople);
-  const familyReligionId = RELIGION_ID_MAP[familyReligion] || 1;
+  const familyReligionId = RELIGION_ID_MAP[familyReligion] || 96;
   allPeople.forEach(p => {
     p.religion = familyReligion;
     p.religion_id = familyReligionId;
@@ -18005,7 +20866,7 @@ function renderHouseholdSummaryCard(data) {
   relSel.value = defs.religion || 'Islam';
   relSel.addEventListener('change', (e) => {
     const newRel = e.target.value;
-    const newRelId = RELIGION_ID_MAP[newRel] || 1;
+    const newRelId = RELIGION_ID_MAP[newRel] || 96;
     defs.religion = newRel;
     defs.religion_id = newRelId;
     defs.religion_label = RELIGION_OPTIONS.find(r => r.value === newRel)?.label || newRel;
@@ -18516,7 +21377,7 @@ function blankFormData() {
   return {
     head: {
       gender: 'Female', gender_id: 2,
-      religion: 'Islam', religion_id: 1,
+      religion: 'Islam', religion_id: 96,
       doc_type: 'NID',
       name_bn: '', name_en: '',
       father_name_bn: '', father_name_en: '',
