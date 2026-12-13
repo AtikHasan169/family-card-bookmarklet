@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.284-live';
+const CURRENT_VERSION_TAG = 'v4.9.285-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.284-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v159';
+const EXPECTED_INJECTOR_VERSION = 'v160';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -4948,7 +4948,9 @@ function handleIncomingMessages(e) {
           || (rr.status === 'stopped'
             && !['captcha-fetch-failed', 'captcha-wait-timeout',
                  'image-not-found', 'input-not-found', 'fill-failed',
-                 'verify-button-unavailable', 'answer-rejected'].includes(cstage))) {
+                 'verify-button-unavailable', 'answer-rejected',
+                 'answer-rejected-retry',
+                 'answer-rejected-manual'].includes(cstage))) {
         removeRequestCaptchaBox();
       }
     }
@@ -6733,7 +6735,26 @@ function publishHalnagadGateIdentity(data) {
     }
     if (!verdict && typeof knownHalnagadBenefitForHead === 'function') {
       const known = knownHalnagadBenefitForHead(data);
-      if (known) { verdict = known.verdict; program = known.program || program; }
+      if (resumeSeed && resumeSeed.failedStep) {
+    const fs2 = steps.find((x) => x.key === resumeSeed.failedStep);
+    if (fs2 && fs2.status !== 'done') {
+      fs2.status = 'failed';
+      fs2.detail = 'failed last run — Resume restarts here';
+    }
+  }
+  if (resumeSeed && !known) {
+    for (const m of ['personal','photos','address','program','bank',
+        'nominee','pmt','family','cash_usage','external','consent']) {
+      steps.push({ key: m, label: requestProgressLabel(m),
+        status: resumeDone.has(m) ? 'done'
+          : (resumeSeed.failedStep === m ? 'failed' : 'pending'),
+        detail: resumeDone.has(m)
+          ? 'resumed — read-back verified, skipped'
+          : (resumeSeed.failedStep === m
+            ? 'failed last run — Resume restarts here' : '') });
+    }
+  }
+  if (known) { verdict = known.verdict; program = known.program || program; }
     }
     postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program });
   } catch (_) {}
@@ -17092,7 +17113,27 @@ async function readStreamedText(res, onProgress) {
 // socket and rejects AbortError. A dummy/localhost http base maps
 // to ws://; a dummy without the socket endpoint fails
 // pre-accepted and the HTTP fallback covers it.
+let socketGenTail = Promise.resolve();
+let socketGenActive = 0;
 async function socketGenerateText(opts) {
+  // (v4.9.285) Serialize generations: the reused socket has one
+  // handler, so concurrent extraction + captcha OCR overwrote
+  // each other and the server rejected the second with
+  // "Another generation already active". Queue instead; a
+  // stale queued/active call aborts via its signal (cancel
+  // sent upstream), then the next generation runs.
+  if (!(opts && opts.warmOnly) && !(opts && opts._queued)) {
+    if (socketGenActive > 0 && opts
+        && typeof opts.onQueue === 'function') {
+      try { opts.onQueue(); } catch (_) {}
+    }
+    socketGenActive++;
+    const run = () => socketGenerateText({ ...(opts || {}), _queued: true });
+    const result = socketGenTail.then(run, run);
+    socketGenTail = result.catch(() => {});
+    try { return await result; }
+    finally { socketGenActive--; }
+  }
   const baseUrl = String((opts && opts.baseUrl) || '').replace(/\/+$/, '');
   let wsUrl = '';
   if (/^https:\/\//i.test(baseUrl)) wsUrl = 'wss://' + baseUrl.slice(8) + '/api/ai/socket';
@@ -18197,7 +18238,7 @@ function cleanCaptchaAnswer(raw) {
   if (!out || out.length > 24) return '';
   return out;
 }
-async function ocrCaptchaImage(imageInput) {
+async function ocrCaptchaImage(imageInput, ocrOpts) {
   const prompt = 'Read this captcha image. If it is a maths question, give only the numeric answer. If it is text/letters, give only the exact characters. Reply with the answer only, no explanation.';
   const norm = await normalizeCaptchaImageInput(imageInput);
   if (!norm.ok) return norm;
@@ -18216,10 +18257,20 @@ async function ocrCaptchaImage(imageInput) {
         try {
           text = await socketGenerateText({ baseUrl, customBearer: bearer,
             fast: provider === 'custom_fast', model, prompt,
-            thinkingMode, jsonMode: false, images: [norm.dataUrl] });
+            thinkingMode, jsonMode: false, images: [norm.dataUrl],
+            signal: (ocrOpts && ocrOpts.signal) || null,
+            onQueue: (ocrOpts && ocrOpts.onQueue) || null });
           route = 'socket';
         } catch (socketErr) {
-          if (!socketErr || !socketErr.socketFallback) {
+          if (socketErr && socketErr.name === 'AbortError') {
+            return captchaStageError('ocr-cancelled',
+              'captcha OCR cancelled (stale generation)');
+          }
+          // Generation-active is not a dead end: HTTP fallback
+          // reads the captcha while the other generation runs.
+          const genActive = /another generation|generation.*(already )?active|already generating/i
+            .test(String((socketErr && socketErr.message) || socketErr || ''));
+          if (!socketErr || (!socketErr.socketFallback && !genActive)) {
             return captchaStageError('route-failed',
               'captcha OCR socket route failed: ' + ((socketErr && socketErr.message) || socketErr));
           }
@@ -18243,12 +18294,12 @@ async function ocrCaptchaImage(imageInput) {
             const headers = {};
             if (bearer) headers.Authorization = 'Bearer ' + bearer;
             Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
-            res = await fetch(baseUrl + '/api/generate/fast', { method: 'POST', headers, body: fd });
+            res = await fetch(baseUrl + '/api/generate/fast', { method: 'POST', headers, body: fd, signal: (ocrOpts && ocrOpts.signal) || undefined });
           } else {
             const headers = { 'Content-Type': 'application/json' };
             if (bearer) headers.Authorization = 'Bearer ' + bearer;
             Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
-            res = await fetch(baseUrl + '/api/generate', { method: 'POST', headers,
+            res = await fetch(baseUrl + '/api/generate', { method: 'POST', headers, signal: (ocrOpts && ocrOpts.signal) || undefined,
               body: JSON.stringify({ model, thinking: thinkingMode !== 'off',
                 thinking_mode: thinkingMode, json_mode: false, temporary: true,
                 stream, prompt, images: [norm.dataUrl] }) });
@@ -18280,6 +18331,7 @@ async function ocrCaptchaImage(imageInput) {
     if (!apiKey) return captchaStageError('config-missing', 'Google API key not set in Settings');
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'
       + encodeURIComponent(model) + ':generateContent', { method: 'POST',
+      signal: (ocrOpts && ocrOpts.signal) || undefined,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({ contents: [{ role: 'user', parts: [
         { text: prompt }, { inlineData: { mimeType: norm.mime, data: norm.base64 } }] }],
@@ -18360,9 +18412,9 @@ function armRequestCaptchaWatchdog(box, attempt) {
     setStatus('Captcha wait timeout — manual answer is open in the progress popup.', 'err');
     if (typeof mergeRequestResultCaptcha === 'function') {
       mergeRequestResultCaptcha({ method: 'manual', stage: 'captcha-wait-timeout',
-        error: 'captcha image not loaded within 25s', attempt });
+        error: 'captcha image not loaded within 120s', attempt });
     }
-  }, 25000);
+  }, 120000);
 }
 function ensureRequestCaptchaBox(detail) {
   detail = detail || {};
@@ -18427,7 +18479,14 @@ function ensureRequestCaptchaBox(detail) {
     box._fcCaptchaResetSubmitted = () => { submitted = false; delete box.dataset.submitted; };
     box._fcCaptchaSubmit = (answer, source) => {
       const a = String(answer || '').trim();
-      if (!a || submitted) return false;
+      if (!a) return false;
+      if (submitted || box._fcCaptchaRefreshing) {
+        // Answer during refresh/verify is queued, never dropped;
+        // it sends on the fresh captcha arm.
+        box._fcQueuedAnswer = a;
+        hint.textContent = 'Manual captcha answer saved — will send on the fresh captcha…';
+        return true;
+      }
       const attempt = Number(box.dataset.attempt || -1);
       if (!box._fcCaptchaArmed || attempt < 0) {
         // Typed before injector/API ready: queue, send on arm.
@@ -18468,10 +18527,15 @@ function ensureRequestCaptchaBox(detail) {
       ? 'Refreshing…' : 'Refresh / Ask Again';
   }
   if (detail.captchaElapsedMs !== undefined && hint && !detail.captchaImage) {
+    const remainS = detail.captchaRemainingMs !== undefined
+      ? Math.max(0, Math.round(Number(detail.captchaRemainingMs || 0) / 1000))
+      : null;
     hint.textContent = 'Fetching captcha… '
       + Math.max(0, Math.round(Number(detail.captchaElapsedMs || 0) / 1000))
-      + 's (' + (detail.captchaStage || 'fetching-captcha')
-      + ') — manual answer stays open.';
+      + 's elapsed'
+      + (remainS !== null ? ' · ' + remainS + 's remaining' : '')
+      + ' (' + (detail.captchaStage || 'fetching-captcha')
+      + ') — manual answer stays open; Stop cancels.';
   } else if (detail.captchaStatus && hint) hint.textContent = detail.captchaStatus;
   else if (detail.captchaStage === 'image-not-found' && hint) {
     hint.textContent = 'Captcha image not found yet — manual answer is open; image will appear when loaded.';
@@ -18489,7 +18553,24 @@ function ensureRequestCaptchaBox(detail) {
     if (ph) ph.style.display = 'none';
     if (box._fcCaptchaWatch) clearTimeout(box._fcCaptchaWatch);
   }
+  // (v4.9.285) Rejection retry: rejected answer cleared, stale
+  // OCR invalidated, manual input open + focused on fresh image.
+  if (detail.captchaClearAnswer) {
+    const inputC = box.querySelector('[data-captcha-input="1"]');
+    if (inputC) inputC.value = '';
+    box._fcQueuedAnswer = '';
+    box.dataset.seq = String(++requestCaptchaBoxSeq);
+    if (box._fcCaptchaResetSubmitted) box._fcCaptchaResetSubmitted();
+    if (detail.captchaManualOnly && hint) {
+      hint.textContent = 'OCR stopped after repeated rejections — type the fresh captcha answer and tap Verify.';
+    }
+    if (detail.captchaFocus && inputC
+        && typeof inputC.focus === 'function') {
+      try { inputC.focus(); } catch (_) {}
+    }
+  }
   // Captcha slot is fixed inside the popup; no panel scroll needed.
+  if (detail.captchaImage) box._fcCaptchaRefreshing = false;
   if (box._fcCaptchaArmed && box._fcQueuedAnswer
       && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     const queued = box._fcQueuedAnswer; box._fcQueuedAnswer = '';
@@ -18507,9 +18588,11 @@ function requestCaptchaRefresh(box) {
   // result stale; input + queued/submitted answer are cleared.
   box.dataset.seq = String(++requestCaptchaBoxSeq);
   const seq = Number(box.dataset.seq || 0);
+  if (box._fcOcrAbort) { try { box._fcOcrAbort.abort(); } catch (_) {} }
   const input = box.querySelector('[data-captcha-input="1"]');
   if (input) input.value = '';
   box._fcQueuedAnswer = '';
+  box._fcCaptchaRefreshing = true;
   if (box._fcCaptchaResetSubmitted) box._fcCaptchaResetSubmitted();
   if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = 'Refreshing…'; }
   const hint = box.querySelector('[data-captcha-hint="1"]');
@@ -18541,9 +18624,9 @@ function requestCaptchaRefresh(box) {
     if (hintNow) hintNow.textContent = 'Captcha refresh timed out (captcha-refresh-timeout) — manual answer stays open; tap Refresh again.';
     if (typeof mergeRequestResultCaptcha === 'function') {
       mergeRequestResultCaptcha({ method: 'manual', stage: 'captcha-refresh-timeout',
-        error: 'fresh captcha not received within 20s', attempt: Number(box.dataset.attempt || 0) });
+        error: 'fresh captcha not received within 120s', attempt: Number(box.dataset.attempt || 0) });
     }
-  }, 20000);
+  }, 120000);
   return true;
 }
 function showRequestCaptchaImmediately() {
@@ -18573,6 +18656,11 @@ function showRequestCaptchaImmediately() {
 }
 async function runRequestCaptchaOcr(detail) {
   if (!isActiveRequestEvent(detail)) return;
+  if (detail.captchaManualOnly) {
+    // OCR bounded out after rejections: fresh image + manual only.
+    updateRequestCaptchaBox(detail);
+    return;
+  }
   const attempt = Number(detail.captchaAttempt || 0);
   const box = ensureRequestCaptchaBox(detail);
   if (!box) return;
@@ -18599,7 +18687,26 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
   if (hint && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
   }
-  const result = await ocrCaptchaImage(image);
+  if (box._fcOcrAbort) { try { box._fcOcrAbort.abort(); } catch (_) {} }
+  const ocrAbort = (typeof AbortController !== 'undefined')
+    ? new AbortController() : null;
+  box._fcOcrAbort = ocrAbort;
+  const result = await Promise.race([
+    ocrCaptchaImage(image, {
+    signal: ocrAbort ? ocrAbort.signal : null,
+    onQueue: () => {
+      if (hint && box.isConnected
+          && Number(box.dataset.seq || 0) === seq) {
+        hint.textContent = 'Captcha OCR queued — another generation '
+          + 'is active; waiting its turn (manual answer stays open).';
+      }
+    } }),
+    new Promise((resolve) => setTimeout(() => {
+      try { if (box._fcOcrAbort) box._fcOcrAbort.abort(); } catch (_) {}
+      resolve({ ok: false, stage: 'ocr-timeout',
+        error: 'captcha OCR timed out (90s) — manual answer stays open' });
+    }, 90000)),
+  ]);
   // Stale box / newer attempt / manual submit: OCR never overwrites.
   if (!box.isConnected || Number(box.dataset.seq || 0) !== seq
       || Number(box.dataset.attempt || 0) !== attempt
@@ -18648,7 +18755,8 @@ function updateRequestCaptchaBox(detail) {
   }
   if (['image-not-found', 'captcha-fetch-failed', 'captcha-refresh-failed',
        'website-captcha-not-mounted', 'website-captcha-refresh-failed',
-       'answer-rejected'].includes(stage)
+       'answer-rejected', 'answer-rejected-retry',
+       'answer-rejected-manual'].includes(stage)
       && typeof openRequestProgressPopup === 'function') {
     openRequestProgressPopup();
   }
@@ -18659,12 +18767,20 @@ function updateRequestCaptchaBox(detail) {
   if (!box) return;
   const attempt = Number(detail.captchaAttempt || 0);
   if (['input-not-found', 'fill-failed', 'verify-button-unavailable',
-       'answer-rejected', 'captcha-fetch-failed'].includes(stage)
+       'answer-rejected', 'answer-rejected-retry',
+       'answer-rejected-manual', 'captcha-fetch-failed'].includes(stage)
       && box._fcCaptchaResetSubmitted) {
     // Injector could not use the answer: manual box stays usable.
     box._fcCaptchaResetSubmitted();
   }
-  if (detail.captchaImage && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+  if (detail.captchaImage && detail.captchaManualOnly) {
+    // Fresh image shown, rejected answer cleared/focused in
+    // ensureRequestCaptchaBox; OCR does not auto-submit again.
+    const inputM = box.querySelector('[data-captcha-input="1"]');
+    if (inputM && typeof inputM.focus === 'function') {
+      try { inputM.focus(); } catch (_) {}
+    }
+  } else if (detail.captchaImage && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     void runRequestCaptchaOcrOnBox(box, detail.captchaImage, attempt, Number(box.dataset.seq || 0));
   } else if (!detail.captchaImage) {
     armRequestCaptchaWatchdog(box, attempt);
@@ -19134,7 +19250,15 @@ function mergeRequestProgressSteps(prevSteps, nextSteps) {
     if (!step || !step.key) return;
     const key = step.key === 'media' ? 'photos' : step.key;
     if (!byKey.has(key)) { byKey.set(key, { ...step, key }); order.push(key); }
-    else if (incoming) byKey.set(key, { ...byKey.get(key), ...step, key });
+    else if (incoming) {
+      const prevStep = byKey.get(key);
+      // (v4.9.285) A pending seed must never downgrade a done
+      // step — that erased Resume completed tabs (fill from
+      // start) and lost them from persisted resume metadata.
+      if (step.status === 'pending'
+          && ['done', 'failed', 'skipped'].includes(prevStep.status)) return;
+      byKey.set(key, { ...prevStep, ...step, key });
+    }
   };
   (prevSteps || []).forEach((step) => add(step, false));
   (nextSteps || []).forEach((step) => add(step, true));
@@ -19346,11 +19470,16 @@ function startRequestProgressPopup(resumeSeed) {
     for (const tab of ['personal_info','address','image','family_card_info',
         'bank_mfs_info','nominee','eligibility','family_members','cash_usage']) {
       steps.push({ key: tab, label: requestProgressLabel(tab),
-        status: 'pending', detail: 'direct save_tab + /show read-back' });
+        status: resumeDone.has(tab) ? 'done' : 'pending',
+        detail: resumeDone.has(tab)
+          ? 'resumed — completed, /show read-back verify & skip'
+          : 'direct save_tab + /show read-back' });
     }
     for (const f of ['image','signature','house_image']) {
       steps.push({ key: 'photo-' + f, label: requestProgressLabel('photo-' + f),
-        status: 'pending', detail: 'halnagad image tab' });
+        status: resumeDone.has('photo-' + f) ? 'done' : 'pending',
+        detail: resumeDone.has('photo-' + f)
+          ? 'resumed — read-back verified, skipped' : 'halnagad image tab' });
     }
     steps.push({ key: 'readback', label: 'Read-back', status: 'pending',
       detail: 'halnagad /show after every tab' });
