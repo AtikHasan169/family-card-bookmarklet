@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.316-live';
+const CURRENT_VERSION_TAG = 'v4.9.317-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -8835,6 +8835,9 @@ function spousePresenceFlags(members) {
 function fcFuzzyNameKey(v) {
   return String(v || '').normalize('NFC').toLowerCase()
     .replace(/মোঃ|মোছাঃ|মোছা|শ্রী|শ্রীমতী|হাজী|md\.?|mst\.?|mr\.?|mrs\.?|haji/g, '')
+    // (v4.9.317) Female suffix variants are interchangeable:
+    // ফিরোজা খাতুন = ফিরোজা বেগম, FIROZA KHATUN = FIROZA BEGUM.
+    .replace(/(.+?)[\s.\-]*(খাতুনি|খাতুন|বেগম|বিবি|khatuni|khatun|begum|bibi)\s*$/, '$1')
     .replace(/ী/g, 'ি').replace(/ূ/g, 'ু').replace(/ণ/g, 'ন')
     .replace(/[শষ]/g, 'স').replace(/য/g, 'জ').replace(/ড়/g, 'র')
     .replace(/ঢ়/g, 'র').replace(/ং/g, 'ঙ').replace(/ঃ/g, '')
@@ -8990,7 +8993,8 @@ function applyMemberMaritalEvidence(data) {
   const corrMembers = (data.corrections && data.corrections.members) || {};
   members.forEach((m, idx) => {
     const evidence = fcWidowBenefitEvidence(m);
-    if (!evidence || m.marital_hand_pick) return;
+    if (!evidence || m.marital_hand_pick
+        || m.marital_source === 'ai_accepted') return;
     const corr = corrMembers[String(m.nid_or_brn || '')];
     if (corr && (corr.marital_status !== undefined
         || corr.maritial_status_id !== undefined)) return;
@@ -9027,7 +9031,8 @@ function applyMemberMaritalEvidence(data) {
   const byRel = (rel) => members.find((m) =>
     canonicalRelationName(m.relation) === rel);
   const setMarital = (m, want, source) => {
-    if (!m || m.marital_hand_pick) return;
+    if (!m || m.marital_hand_pick
+        || m.marital_source === 'ai_accepted') return;
     const corr = corrMembers[String(m.nid_or_brn || '')];
     if (corr && (corr.marital_status !== undefined
         || corr.maritial_status_id !== undefined)) return;
@@ -9167,6 +9172,356 @@ function fcAssignGrandparents(data) {
   }
   return assigned;
 }
+// (v4.9.317) Hybrid architecture: AI proposes relation +
+// marital for every person with evidence/confidence using
+// all cards (ages, father/mother names, spouse/children).
+// Code validates the proposals against the age/name graph
+// and accepts them unless there is a hard conflict or a
+// manual/hand pick. A known AI relation is never discarded
+// to Other Relative merely because it was not printed.
+function fcAiConfidence(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.min(1, n > 1 ? n / 100 : n);
+}
+function fcMaritalProposalId(person) {
+  const ev = String((person && person.marital_evidence) || '')
+    .trim().toLowerCase();
+  const id = ({ married: 101, বিবাহিত: 101, unmarried: 102,
+    অবিবাহিত: 102, widow: 103, বিধবা: 103, widower: 276,
+    বিপত্নীক: 276, divorced: 244, তালাকপ্রাপ্ত: 244,
+    separated: 104, আলাদা: 104 })[ev];
+  if (!id) return 0;
+  if (typeof maritalIdForGender === 'function') {
+    return maritalIdForGender(id, person.gender);
+  }
+  if (id === 103 && person.gender === 'Male') return 276;
+  if (id === 276 && person.gender !== 'Male') return 103;
+  return id;
+}
+function fcHasAiProposal(person) {
+  return !!(person && (person.ai_relation
+    || person.relation_evidence
+    || fcAiConfidence(person.relation_confidence) !== null
+    || person.marital_evidence_text
+    || fcAiConfidence(person.marital_confidence) !== null));
+}
+function fcValidateAiProposals(data) {
+  const result = { accepted: [], rejected: [] };
+  if (!data || !data.head || !Array.isArray(data.family_members)) {
+    return result;
+  }
+  const head = data.head;
+  const members = data.family_members.filter(Boolean);
+  const namesOf = (p) => [p && p.name_bn, p && p.name_en].filter(Boolean);
+  const headAge = calculateAgeFractional(head.dob);
+  const unknown = new Set(['', 'Auto', 'Other Relative',
+    'Non-Relative', 'Other']);
+  const proposalOf = (m) => canonicalRelationName(
+    m.ai_relation || (fcHasAiProposal(m) ? m.relation : ''));
+  const occupied = new Map();
+  members.forEach((m, i) => {
+    const rel = canonicalRelationName(m.relation);
+    if (m.relation_hand_pick && rel && !unknown.has(rel)) {
+      occupied.set(rel, i);
+    }
+  });
+  const unique = new Set(['Husband', 'Wife', 'Father', 'Mother',
+    'Father-in-law', 'Mother-in-law', 'Grandfather', 'Grandmother']);
+  const proposalGroups = new Map();
+  members.forEach((m, i) => {
+    const rel = proposalOf(m);
+    if (!unique.has(rel) || m.relation_hand_pick) return;
+    if (!proposalGroups.has(rel)) proposalGroups.set(rel, []);
+    proposalGroups.get(rel).push(i);
+  });
+  const duplicateLosers = new Map();
+  proposalGroups.forEach((idxs, rel) => {
+    if (occupied.has(rel)) {
+      idxs.forEach((i) => duplicateLosers.set(i,
+        'duplicate ' + rel + ' proposal; manual relation present'));
+      return;
+    }
+    if (idxs.length < 2) return;
+    const ranked = idxs.slice().sort((a, b) =>
+      (fcAiConfidence(members[b].relation_confidence) || 0)
+      - (fcAiConfidence(members[a].relation_confidence) || 0)
+      || a - b);
+    ranked.slice(1).forEach((i) => duplicateLosers.set(i,
+      'duplicate ' + rel + ' proposal; higher-confidence '
+      + 'proposal kept'));
+  });
+  const proposedSpouse = members.find((m) =>
+    ['Husband', 'Wife'].includes(proposalOf(m))
+    || ['Husband', 'Wife'].includes(canonicalRelationName(m.relation)));
+  const son = members.find((m) =>
+    proposalOf(m) === 'Son'
+    || canonicalRelationName(m.relation) === 'Son');
+  const daughter = members.find((m) =>
+    proposalOf(m) === 'Daughter'
+    || canonicalRelationName(m.relation) === 'Daughter');
+  members.forEach((m, i) => {
+    const rel = proposalOf(m);
+    if (!rel || unknown.has(rel) || m.relation_hand_pick) return;
+    if (!RELATION_ID_MAP[rel]) {
+      m.relation = 'Other Relative';
+      m.relationship_id = RELATION_ID_MAP['Other Relative'] || 263;
+      m.relation_source = 'ai_rejected';
+      m.relation_ai_rejected = 'unknown AI relation: ' + rel;
+      result.rejected.push({ index: i, relation: rel,
+        reason: m.relation_ai_rejected });
+      return;
+    }
+    const current = canonicalRelationName(m.relation);
+    // A code/manual assignment after an earlier rejection
+    // stands; do not oscillate back to the AI proposal.
+    if (m.relation_source === 'ai_rejected'
+        && current && !unknown.has(current) && current !== rel) return;
+    const age = calculateAgeFractional(m.dob);
+    const diff = headAge !== null && age !== null ? age - headAge : null;
+    let hard = duplicateLosers.get(i) || '';
+    const warnings = [];
+    const conf = fcAiConfidence(m.relation_confidence);
+    if (conf !== null && conf < 0.5) {
+      warnings.push('AI relation confidence low (' + conf + ')');
+    }
+    const sibFather = fcNameMatch(m.father_name_bn, head.father_name_bn);
+    const sibMother = fcNameMatch(m.mother_name_bn, head.mother_name_bn);
+    const siblingPair = (sibFather.exact && sibMother.near)
+      || (sibMother.exact && sibFather.near);
+    if (!hard && (rel === 'Husband' || rel === 'Wife')) {
+      const band = fcSpouseAgeBand(head.gender !== 'Male', diff);
+      if (band === 'out') hard = rel + ' age gap outside spouse band';
+      else if (band === 'uncertain') {
+        warnings.push(rel + ' age gap in uncertain band');
+      }
+      if (!hard && siblingPair) {
+        hard = rel + ' proposal has head father+mother pair (sibling)';
+      }
+      if (!hard && (fcBestNameMatch(namesOf(m),
+          [head.father_name_bn, head.father_name_en]).exact
+        || fcBestNameMatch(namesOf(m),
+          [head.mother_name_bn, head.mother_name_en]).exact)) {
+        hard = rel + ' proposal name matches head parent';
+      }
+    } else if (!hard && (rel === 'Father' || rel === 'Mother')) {
+      if (diff !== null && diff < 10) {
+        hard = rel + ' age gap under 10 years';
+      } else if (diff !== null && diff < 15) {
+        warnings.push(rel + ' age gap under 15 years');
+      }
+      const headParent = fcBestNameMatch(namesOf(m), rel === 'Father'
+        ? [head.father_name_bn, head.father_name_en]
+        : [head.mother_name_bn, head.mother_name_en]);
+      const spouseParent = proposedSpouse
+        ? fcBestNameMatch(namesOf(m), rel === 'Father'
+          ? [proposedSpouse.father_name_bn]
+          : [proposedSpouse.mother_name_bn])
+        : { exact: false, near: false };
+      if (!hard && spouseParent.exact && !headParent.near) {
+        hard = rel + ' proposal name matches spouse parent '
+          + '(in-law side)';
+      } else if (!hard && !headParent.near
+          && (head.father_name_bn || head.mother_name_bn)) {
+        warnings.push(rel + ' name does not match head parent name');
+      }
+    } else if (!hard
+        && (rel === 'Father-in-law' || rel === 'Mother-in-law')) {
+      if (diff !== null && diff < 5) {
+        hard = rel + ' age gap under 5 years';
+      } else if (diff !== null && diff < 15) {
+        warnings.push(rel + ' age gap under 15 years');
+      }
+      const headParent = fcBestNameMatch(namesOf(m),
+        rel === 'Father-in-law'
+          ? [head.father_name_bn, head.father_name_en]
+          : [head.mother_name_bn, head.mother_name_en]);
+      const spouseParent = proposedSpouse
+        ? fcBestNameMatch(namesOf(m), rel === 'Father-in-law'
+          ? [proposedSpouse.father_name_bn]
+          : [proposedSpouse.mother_name_bn])
+        : { exact: false, near: false };
+      if (!hard && headParent.exact && !spouseParent.near) {
+        hard = rel + ' proposal name matches head parent';
+      } else if (!hard && proposedSpouse && !spouseParent.near) {
+        warnings.push(rel + ' name does not match spouse parent name');
+      }
+    } else if (!hard && (rel === 'Son' || rel === 'Daughter')) {
+      if (diff !== null && diff > -10) {
+        hard = rel + ' age gap under 10 years';
+      } else if (diff !== null && diff > -15) {
+        warnings.push(rel + ' age gap under 15 years');
+      }
+      const motherOther = members.some((o) => o !== m
+        && o.gender !== 'Male'
+        && fcBestNameMatch(namesOf(o),
+          [m.mother_name_bn, m.mother_name_en]).exact)
+        && !fcBestNameMatch(namesOf(head),
+          [m.mother_name_bn, m.mother_name_en]).near;
+      const fatherOther = members.some((o) => o !== m
+        && o !== proposedSpouse && o.gender !== 'Female'
+        && fcBestNameMatch(namesOf(o),
+          [m.father_name_bn, m.father_name_en]).exact)
+        && !(proposedSpouse && fcBestNameMatch(
+          namesOf(proposedSpouse),
+          [m.father_name_bn, m.father_name_en]).near);
+      if (!hard && motherOther && fatherOther) {
+        hard = rel + ' parent names match another couple';
+      }
+    } else if (!hard
+        && (rel === 'Grandfather' || rel === 'Grandmother')) {
+      if (diff !== null && diff < 25) {
+        hard = rel + ' age gap under 25 years';
+      } else if (diff !== null && diff < 35) {
+        warnings.push(rel + ' age gap under 35 years');
+      }
+    } else if (!hard
+        && (rel === 'Grandson' || rel === 'Granddaughter')) {
+      if (diff !== null && diff > -25) {
+        hard = rel + ' age gap under 25 years';
+      } else if (diff !== null && diff > -35) {
+        warnings.push(rel + ' age gap under 35 years');
+      }
+    } else if (!hard && ['Brother', 'Sister',
+        'Brother-in-law', 'Sister-in-law',
+        'Brother/Sister-in-law'].includes(rel)) {
+      if (diff !== null && Math.abs(diff) > 35) {
+        hard = rel + ' age gap over 35 years';
+      } else if (diff !== null && Math.abs(diff) > 25) {
+        warnings.push(rel + ' age gap over 25 years');
+      }
+    } else if (!hard
+        && (rel === 'Son-in-law' || rel === 'Daughter-in-law')) {
+      if (diff !== null && diff > -5) {
+        hard = rel + ' not younger generation than head';
+      }
+      const anchor = rel === 'Daughter-in-law' ? son : daughter;
+      const anchorAge = anchor
+        ? calculateAgeFractional(anchor.dob) : null;
+      if (!hard && anchorAge !== null && age !== null
+          && fcSpouseAgeBand(rel === 'Son-in-law',
+            age - anchorAge) === 'out') {
+        hard = rel + ' age gap outside spouse band with '
+          + (rel === 'Daughter-in-law' ? 'Son' : 'Daughter');
+      }
+    }
+    if (hard) {
+      m.relation = 'Other Relative';
+      m.relationship_id = RELATION_ID_MAP['Other Relative'] || 263;
+      m.relation_source = 'ai_rejected';
+      m.relation_ai_rejected = hard;
+      delete m.relation_ai_warning;
+      result.rejected.push({ index: i, relation: rel, reason: hard });
+      return;
+    }
+    m.relation = rel;
+    m.relationship_id = RELATION_ID_MAP[rel];
+    m.relation_source = 'ai_accepted';
+    delete m.relation_ai_rejected;
+    if (warnings.length) m.relation_ai_warning = warnings.join(' | ');
+    else delete m.relation_ai_warning;
+    if (typeof RELATION_GENDER_MAP !== 'undefined'
+        && RELATION_GENDER_MAP[rel]) {
+      m.gender = RELATION_GENDER_MAP[rel];
+      if (typeof GENDER_ID_MAP !== 'undefined') {
+        m.gender_id = GENDER_ID_MAP[m.gender] || m.gender_id;
+      }
+    }
+    result.accepted.push({ index: i, relation: rel });
+  });
+  // Marital proposals: accept unless hard conflict/manual.
+  const relOf = (m) => canonicalRelationName(m && m.relation);
+  const hasRel = (rel) => members.some((m) => relOf(m) === rel);
+  const spousePresent = hasRel('Husband') || hasRel('Wife');
+  const validateMarital = (person, isHead) => {
+    if (!person || person.marital_hand_pick) return;
+    if (!fcHasAiProposal(person)
+        && !person.marital_evidence_text
+        && fcAiConfidence(person.marital_confidence) === null) return;
+    const proposal = fcMaritalProposalId(person);
+    if (!proposal) return;
+    if (isHead && head.marital_inference === 'explicit'
+        && Number(head.marital_status || 0)
+        && Number(head.marital_status) !== proposal
+        && !fcHasAiProposal(head)) return;
+    const rel = isHead ? 'Head/Self' : relOf(person);
+    const age = calculateAgeFractional(person.dob);
+    let hard = '';
+    if (['Husband', 'Wife', 'Daughter-in-law',
+        'Son-in-law'].includes(rel) && proposal !== 101) {
+      hard = 'marital proposal conflicts with married relation '
+        + rel;
+    } else if (isHead && proposal !== 101 && spousePresent) {
+      hard = 'head marital proposal conflicts with spouse present';
+    } else if (!isHead && [103, 276].includes(proposal)
+        && ((rel === 'Father' && hasRel('Mother'))
+          || (rel === 'Mother' && hasRel('Father'))
+          || (rel === 'Father-in-law' && hasRel('Mother-in-law'))
+          || (rel === 'Mother-in-law' && hasRel('Father-in-law'))
+          || (rel === 'Grandfather' && hasRel('Grandmother'))
+          || (rel === 'Grandmother' && hasRel('Grandfather'))
+          || (rel === 'Son' && hasRel('Daughter-in-law'))
+          || (rel === 'Daughter' && hasRel('Son-in-law')))) {
+      hard = 'widow/widower proposal conflicts with spouse pair present';
+    } else if (proposal === 101 && age !== null && age < 12) {
+      hard = 'married proposal under age 12';
+    } else if (!isHead && proposal === 101
+        && typeof fcWidowBenefitEvidence === 'function'
+        && fcWidowBenefitEvidence(person)
+        && !((rel === 'Father-in-law' && hasRel('Mother-in-law'))
+          || (rel === 'Mother-in-law' && hasRel('Father-in-law'))
+          || (rel === 'Father' && hasRel('Mother'))
+          || (rel === 'Mother' && hasRel('Father')))) {
+      hard = 'married proposal conflicts with widow benefit evidence';
+    }
+    if (hard) {
+      person.marital_ai_rejected = hard;
+      if (['Husband', 'Wife', 'Daughter-in-law',
+          'Son-in-law'].includes(rel)
+          || (isHead && spousePresent)
+          || hard.includes('spouse pair')) {
+        person.marital_status = 101;
+        person.maritial_status_id = 101;
+        person.marital_source = 'relation_graph';
+        if (isHead) {
+          head.marital_inference = 'explicit';
+          head.marital_inference_reason = hard;
+        }
+      } else if (Number(person.maritial_status_id
+          || person.marital_status || 0) === proposal
+          && person.marital_source === 'ai_accepted') {
+        person.marital_status = undefined;
+        person.maritial_status_id = undefined;
+        delete person.marital_source;
+        if (isHead) {
+          head.marital_inference = 'uncertain';
+          head.marital_inference_reason = hard;
+        }
+      }
+      result.rejected.push({ index: isHead ? -1
+        : members.indexOf(person), marital: proposal, reason: hard });
+      return;
+    }
+    person.marital_status = proposal;
+    person.maritial_status_id = proposal;
+    person.marital_source = 'ai_accepted';
+    delete person.marital_ai_rejected;
+    if (isHead) {
+      head.marital_inference = 'ai_accepted';
+      head.marital_inference_reason = 'AI marital proposal accepted'
+        + (person.marital_evidence_text
+          ? ': ' + person.marital_evidence_text : '')
+        + (fcAiConfidence(person.marital_confidence) !== null
+          ? ' (confidence '
+            + fcAiConfidence(person.marital_confidence) + ')' : '');
+    }
+    result.accepted.push({ index: isHead ? -1
+      : members.indexOf(person), marital: proposal });
+  };
+  validateMarital(head, true);
+  members.forEach((m) => validateMarital(m, false));
+  return result;
+}
 function inferHeadMaritalFromEvidence(data, explicitId) {
   const head = (data && data.head) || {};
   const members = Array.isArray(data && data.family_members)
@@ -9206,6 +9561,16 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
       : [m.father_name_bn, m.father_name_en]);
     return headParent.exact || headParent.near;
   });
+  // (v4.9.317) Sole unknown spouse-age candidate count for
+  // the narrow parent-pair rule below. A second unknown
+  // person in spouse age makes the assignment ambiguous.
+  const spouseAgeCandidateCount = members.filter((m) => {
+    if (!unknownRelations.has(canonicalRelationName(m.relation))) return false;
+    if (m.gender && m.gender !== spouseGender) return false;
+    const mAge = calculateAgeFractional(m.dob);
+    return headAge !== null && mAge !== null
+      && fcSpouseAgeBand(headFemale, mAge - headAge) === 'normal';
+  }).length;
   let best = null, ageCandidate = -1;
   members.forEach((m, i) => {
     const rel = canonicalRelationName(m.relation);
@@ -9271,37 +9636,83 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
     // family (exact/near name, parent-age gap >= 15) —
     // that person is the mother/father-in-law.
     let motherInLawIndex = -1, fatherInLawIndex = -1, chainScore = 0;
+    let motherChain = null, fatherChain = null;
     members.forEach((o, oi) => {
-      if (oi === i || !unknownRelations.has(canonicalRelationName(o.relation))) return;
+      const oRel = canonicalRelationName(o.relation);
+      // Unknown parents, plus AI/code-assigned in-laws, both
+      // count as the candidate's parent present (v4.9.317).
+      if (oi === i || !(unknownRelations.has(oRel)
+          || oRel === 'Mother-in-law' || oRel === 'Father-in-law')) return;
       const oAge = calculateAgeFractional(o.dob);
       // (v4.9.316) Exact parent-name chain tolerates a
       // 12+ gap: real mother-in-law/husband DOBs gave
       // 14.6 years, under the old hard 15 cutoff.
       if (age === null || oAge === null || oAge - age < 12) return;
-      if (o.gender !== 'Male'
+      if (o.gender !== 'Male' && oRel !== 'Father-in-law'
           && !fcBestNameMatch(namesOf(o),
             [head.mother_name_bn, head.mother_name_en]).exact) {
         const mm = fcBestNameMatch(namesOf(o),
           [m.mother_name_bn, m.mother_name_en]);
         if (mm.exact || (mm.near && oAge - age >= 15)) {
-          motherInLawIndex = oi;
-          chainScore = Math.max(chainScore, mm.exact ? 35 : 25);
+          const chain = { index: oi, age: oAge, gap: oAge - age,
+            exact: mm.exact, score: mm.exact ? 35 : 25 };
+          if (!motherChain || chain.score > motherChain.score
+              || (chain.score === motherChain.score
+                && chain.gap > motherChain.gap)) motherChain = chain;
         }
       }
-      if (o.gender !== 'Female'
+      if (o.gender !== 'Female' && oRel !== 'Mother-in-law'
           && !fcBestNameMatch(namesOf(o),
             [head.father_name_bn, head.father_name_en]).exact) {
         const fm = fcBestNameMatch(namesOf(o),
           [m.father_name_bn, m.father_name_en]);
         if (fm.exact || (fm.near && oAge - age >= 15)) {
-          fatherInLawIndex = oi;
-          chainScore = Math.max(chainScore, fm.exact ? 35 : 25);
+          const chain = { index: oi, age: oAge, gap: oAge - age,
+            exact: fm.exact, score: fm.exact ? 35 : 25 };
+          if (!fatherChain || chain.score > fatherChain.score
+              || (chain.score === fatherChain.score
+                && chain.gap > fatherChain.gap)) fatherChain = chain;
         }
       }
     });
+    if (motherChain) {
+      motherInLawIndex = motherChain.index;
+      chainScore = Math.max(chainScore, motherChain.score);
+    }
+    if (fatherChain) {
+      fatherInLawIndex = fatherChain.index;
+      chainScore = Math.max(chainScore, fatherChain.score);
+    }
     if (chainScore) {
       score += chainScore;
       reasons.push('candidate parent present (in-law chain)');
+    }
+    // (v4.9.317) Narrow parent-pair rule: explicit Married,
+    // no children, exactly one unknown spouse-age candidate,
+    // and both candidate parents present as an older
+    // generation pair => that candidate is the spouse and
+    // the pair are the in-laws. Any ambiguity stays manual.
+    const parentPairBand = motherChain && fatherChain
+      ? fcSpouseAgeBand(true, fatherChain.age - motherChain.age)
+      : null;
+    if (explicit === 101 && children.length === 0
+        && spouseAgeCandidateCount === 1
+        && ageBand === 'normal' && !explicitSpouse
+        && !m.relation_hand_pick && !m.marital_hand_pick
+        && motherChain && fatherChain
+        && motherChain.index !== fatherChain.index
+        && motherChain.gap >= 15 && fatherChain.gap >= 15
+        && (parentPairBand === 'normal'
+          || parentPairBand === 'uncertain')
+        && !members[motherChain.index].relation_hand_pick
+        && !members[fatherChain.index].relation_hand_pick
+        && !fcBestNameMatch(namesOf(members[motherChain.index]),
+          [head.mother_name_bn, head.mother_name_en]).near
+        && !fcBestNameMatch(namesOf(members[fatherChain.index]),
+          [head.father_name_bn, head.father_name_en]).near) {
+      score += 25;
+      reasons.push('sole spouse-age candidate with parent pair '
+        + 'present (older generation); explicit Married, no children');
     }
     if (ageBand === 'normal') { score += 10; reasons.push('spouse age normal'); }
     else if (ageBand === 'uncertain') reasons.push('spouse age uncertain band');
@@ -9420,10 +9831,16 @@ function fcRunFamilyGraphPass(data, opts) {
   }
   const o = opts || {};
   const head = data.head;
-  const explicit = o.explicitMarital !== undefined
-    ? o.explicitMarital
-    : (head.marital_hand_pick
+  // Hybrid: validate AI relation/marital proposals first;
+  // accepted proposals then drive spouse/in-law assignment,
+  // rejected/unknown relations fall through to code graph.
+  if (typeof fcValidateAiProposals === 'function') {
+    fcValidateAiProposals(data);
+  }
+  const explicit = o.explicitMarital
+    || (head.marital_hand_pick
       || head.marital_inference === 'explicit'
+      || head.marital_inference === 'ai_accepted'
       ? (head.marital_status ?? head.maritial_status_id) : 0);
   const inferred = inferHeadMaritalFromEvidence(data, explicit || 0);
   const unknownRel = (p) => ['', 'Auto', 'Other Relative',
@@ -15690,14 +16107,18 @@ MULTI-CARD / MULTI-PERSON SINGLE IMAGE RULE:
 - A single uploaded photo may contain TWO OR MORE NID/BRN cards side-by-side or stacked (for example, Husband and Wife in one photo, or multiple children in one photo, or Front + Back of an NID card).
 - Extract EVERY person visible in each image as a separate record, and assign the same image tag (e.g., "S1_1") to the "source_images" array of EACH person found in that image!
 
-RELATION / MARITAL EVIDENCE RULE:
+RELATION / MARITAL PROPOSAL RULE (HYBRID):
 - Do NOT return any gender field. Gender is derived by the panel from relation.
-- Extract facts/evidence only. Do NOT infer Husband/Wife, father-in-law/mother-in-law, sibling, or marital status from age, children, names, or presence/absence; panel code builds the family graph and decides.
-- Set "relation": "Husband"/"Wife"/"Father-in-law"/"Mother-in-law"/"Brother"/"Sister" only when explicitly proved. Otherwise use the explicit relation printed, or "Other Relative".
-- Set "marital_evidence" (head and each member) only when explicitly printed/proved: "married", "widow", "widower", "divorced", "unmarried", or "separated"; otherwise "".
+- First extract every person from all cards, then compare ALL persons together before deciding: DOB/age gaps, father_name/mother_name pairs, spouse names, children's father/mother names, name similarity (including খাতুন/বেগম and spelling variants), section/specified relation, and who is present or absent.
+- Propose the best "relation" to the head for EVERY family member from exactly this list: ${allowedRelations}. Do NOT discard a plausible relation to "Other Relative" merely because it is not printed; use "Other Relative" only when no listed relation is plausible. A specified relation in the image mapping is strong evidence; follow it unless the cards make it impossible.
+- For every member set "relation_evidence" to a short factual reason (ages/age gap, parent-name match, spouse/children evidence) and "relation_confidence" to a calibrated number from 0 to 1. If ambiguous, still give the best relation with lower confidence and say what is ambiguous in the evidence.
+- Propose marital status for the head and EVERY member: "marital_evidence" is one of "married", "widow", "widower", "divorced", "unmarried", "separated", or "" only when truly uncertain. Set "marital_evidence_text" to a short factual reason and "marital_confidence" from 0 to 1.
+- Married: spouse present or clearly inferred. Widow (female) / widower (male): adult with family/children or widow-benefit evidence and no spouse-age spouse present. Unmarried: young or no spouse evidence. Divorced/separated only with explicit evidence. Husband/Wife/Daughter-in-law/Son-in-law are married.
+- Head "relation" is "Head/Self" with relation_evidence/confidence; still propose head marital_evidence/text/confidence.
+- Panel code validates every proposal against the age/name graph and accepts it unless there is a hard conflict or a manual pick, so give your best judgement with honest confidence.
 - Copy printed spouse and in-law names into spouse_name_bn/en, father_in_law_name_bn/en, mother_in_law_name_bn/en when present; otherwise "".
 - Copy every person's father_name_bn/mother_name_bn exactly as printed; these parent-pair facts are evidence.
-- For children in Section 2 where Specified Relation is "Auto", set "relation": "Son" for boys (মোঃ, MD.) or "relation": "Daughter" for girls (মোছাঃ, MST., খাতুন, বেগম).
+- For children in Section 2 where Specified Relation is "Auto", propose "relation": "Son" for boys (মোঃ, MD.) or "relation": "Daughter" for girls (মোছাঃ, MST., খাতুন, বেগম), with evidence/confidence.
 
 INTELLIGENT DOCUMENT DETECTION ('doc_type'):
 - Birth Certificates ("জন্ম নিবন্ধন সনদ", "Birth Registration Certificate", 17 digits) -> "doc_type": "BRN". Extract ONLY Date of Birth (জন্ম তারিখ), ignore Registration/Issuance dates.
@@ -15707,18 +16128,18 @@ STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 1. NEVER READ FROM SIGNATURE: Extract 'name_bn' and 'name_en' ONLY from the printed "নাম:" and "Name:" text fields.
 2. EXACT NAME COPY: Copy every name character-for-character exactly as printed on the card, including every space, dot and punctuation mark. This applies to 'name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn' and 'mother_name_en' for the head and every family member. Do not add or remove a space after MD./MST./Mst. or between name parts: if the card prints "MD.APTAB" with no space, return "MD.APTAB", never "MD. APTAB"; if the card prints a space, keep that space. Do not normalize, correct or respell any name, even if the printed spelling looks wrong.
 3. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
-4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. A proved Husband is the FIRST item in 'family_members' ("relation": "Husband"); never invent a husband from age alone.
+4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. A proposed Husband is the FIRST item in 'family_members' ("relation": "Husband"), with evidence/confidence from all cards together.
 5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 6. PROFESSION ALIAS: Only when a document explicitly proves it, set "profession_alias" to "mpo_teacher" for এমপিওভুক্ত/MPO Teacher, "government_teacher" for সরকারি/Government Teacher, or "private_non_mpo_teacher" for বেসরকারি (নন-এমপিও)/Private (Non-MPO) Teacher. Ambiguous "Teacher" or "শিক্ষক" alone MUST stay blank; never guess MPO/Government/Private.
 
 JSON SCHEMA:
 {
   "head": {
-    "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "source_images": ["S1_1"]
+    "relation": "Head/Self", "relation_evidence": "", "relation_confidence": 0, "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "marital_evidence_text": "", "marital_confidence": 0, "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "source_images": ["S1_1"]
   },
   "family_members": [
     {
-      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "spouse_name_bn": "", "spouse_name_en": "", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
+      "relation": "", "relation_evidence": "", "relation_confidence": 0, "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "marital_evidence_text": "", "marital_confidence": 0, "spouse_name_bn": "", "spouse_name_en": "", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
     }
   ]
 }`;
@@ -15824,7 +16245,10 @@ const FC_PRESERVE_KEYS = [
   'father_name_bn', 'father_name_en', 'mother_name_bn',
   'mother_name_en', 'father_in_law_name_bn',
   'father_in_law_name_en', 'mother_in_law_name_bn',
-  'mother_in_law_name_en', 'source_images'
+  'mother_in_law_name_en', 'source_images',
+  'ai_relation', 'relation_evidence', 'relation_confidence',
+  'relation_source', 'marital_evidence',
+  'marital_evidence_text', 'marital_confidence', 'marital_source'
 ];
 function fcPreservePersonValues(result, raw, prev, preserveOrder) {
   const rekeys = [];
@@ -15984,7 +16408,16 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder) {
           && old[k].length === 0 && k === 'facilities_ids'
           && !rawHas(k) && !preserveOrder)) continue;
       if (hasCorr(k)) continue;
-      if (k === 'profession' || k === 'livelihood_profession_id'
+      if (['ai_relation', 'relation_evidence',
+          'relation_confidence', 'relation_source',
+          'marital_evidence', 'marital_evidence_text',
+          'marital_confidence', 'marital_source'].includes(k)
+          && (rawHas(k) || rawHas('relation_evidence')
+            || rawHas('relation_confidence')
+            || rawHas('marital_evidence_text')
+            || rawHas('marital_confidence'))) {
+        continue; // new AI proposal wins over preserved proposal
+      } else if (k === 'profession' || k === 'livelihood_profession_id'
           || k === 'profession_alias') {
         // An explicit new alias/profession is a correction.
         if (rawHas('profession_alias') || hasCorr('profession')
@@ -16232,6 +16665,18 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   head.father_in_law_name_en = stripNonEnglishName(formatEnglishName(h.father_in_law_name_en));
   head.mother_in_law_name_bn = s(h.mother_in_law_name_bn);
   head.mother_in_law_name_en = stripNonEnglishName(formatEnglishName(h.mother_in_law_name_en));
+  // Hybrid AI proposals (v4.9.317): keep evidence/confidence
+  // on the record; graph validation accepts/rejects them.
+  head.relation_evidence = s(h.relation_evidence);
+  head.relation_confidence = fcAiConfidence(h.relation_confidence);
+  head.marital_evidence = s(h.marital_evidence);
+  head.marital_evidence_text = s(h.marital_evidence_text);
+  head.marital_confidence = fcAiConfidence(h.marital_confidence);
+  head.marital_hand_pick = h.marital_hand_pick === true;
+  const headAiMaritalProposal = !!(head.marital_evidence_text
+    || head.marital_confidence !== null
+    || head.relation_evidence
+    || head.relation_confidence !== null);
   const maritalEvidenceId = ({ married: 101, বিবাহিত: 101,
     unmarried: 102, অবিবাহিত: 102, widow: 103, widower: 276,
     বিধবা: 103, বিপত্নীক: 276, divorced: 244, তালাকপ্রাপ্ত: 244,
@@ -16247,13 +16692,26 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
   } else if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
     head.marital_status = maritalIdForGender(legacyId(h.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), head.gender || h.gender);
-    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
+    head.maritial_status_id = head.marital_status;
+    head.marital_inference = head.marital_hand_pick ? 'explicit'
+      : (['ai_proposed', 'ai_accepted'].includes(h.marital_inference)
+        ? h.marital_inference
+        : (headAiMaritalProposal && maritalEvidenceId
+          ? 'ai_proposed' : 'explicit'));
+    if (head.marital_inference === 'ai_accepted') {
+      head.marital_source = 'ai_accepted';
+    }
   } else if (maritalEvidenceId) {
     head.marital_status = maritalIdForGender(maritalEvidenceId, head.gender);
-    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
+    head.maritial_status_id = head.marital_status;
+    head.marital_inference = headAiMaritalProposal
+      ? 'ai_proposed' : 'explicit';
   } else if (h.maritial_status_id !== undefined && h.maritial_status_id !== null && String(h.maritial_status_id).trim() !== '') {
     head.marital_status = legacyId(h.maritial_status_id, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
-    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
+    head.maritial_status_id = head.marital_status;
+    head.marital_inference = head.marital_hand_pick ? 'explicit'
+      : (['ai_proposed', 'ai_accepted'].includes(h.marital_inference)
+        ? h.marital_inference : 'explicit');
   } else if (prevMaritalUsable) {
     head.marital_status = legacyId(prev.head.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
     head.maritial_status_id = head.marital_status;
@@ -16545,14 +17003,23 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // Infer gender BEFORE defaulting relation so female children (মোছাঃ/খাতুন) become Daughter, not Son!
     const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? (m?.gender || m?.gender_id) : null, rawNameEn, rawNameBn);
 
+    // Hybrid AI proposal (v4.9.317): preserve the proposed
+    // relation + evidence/confidence; known relations are
+    // kept for graph validation, never discarded to Other.
+    const aiProposalPresent = !!(s(m?.relation_evidence)
+      || fcAiConfidence(m?.relation_confidence) !== null
+      || s(m?.marital_evidence_text)
+      || fcAiConfidence(m?.marital_confidence) !== null
+      || s(m?.ai_relation));
+    let aiRel = canonicalRelationName(m?.ai_relation || rel);
     if (!rel || rel === 'Auto' || !RELATION_ID_MAP[rel]) {
       const relAge = calculateAgeYears(memDobEarly);
       rel = relAge !== null && relAge >= 18 ? 'Other Relative'
         : (memGender === 'Female' ? 'Daughter' : 'Son');
     } else if (rel === 'Son' && memGender === 'Female') {
-      rel = 'Daughter';
+      rel = 'Daughter'; aiRel = rel;
     } else if (rel === 'Daughter' && memGender === 'Male') {
-      rel = 'Son';
+      rel = 'Son'; aiRel = rel;
     }
 
     const memDob = memDobEarly;
@@ -16575,8 +17042,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       father_name_bn: isDigitsOnlyName(m?.father_name_bn) ? '' : stripLatinLetters(s(m?.father_name_bn)),
       mother_name_bn: isDigitsOnlyName(m?.mother_name_bn) ? '' : stripLatinLetters(s(m?.mother_name_bn)),
       marital_evidence: s(m?.marital_evidence),
+      marital_evidence_text: s(m?.marital_evidence_text),
+      marital_confidence: fcAiConfidence(m?.marital_confidence),
+      marital_source: s(m?.marital_source),
       marital_hand_pick: m?.marital_hand_pick === true,
       relation_hand_pick: m?.relation_hand_pick === true,
+      ai_relation: aiProposalPresent ? aiRel : s(m?.ai_relation),
+      relation_evidence: s(m?.relation_evidence),
+      relation_confidence: fcAiConfidence(m?.relation_confidence),
+      relation_source: s(m?.relation_source)
+        || (aiProposalPresent && RELATION_ID_MAP[rel] ? 'ai' : ''),
       spouse_name_bn: s(m?.spouse_name_bn || m?.husband_name_bn),
       spouse_name_en: stripNonEnglishName(formatEnglishName(m?.spouse_name_en || m?.husband_name_en)),
       nid_or_brn: cleanMemId,
@@ -16687,6 +17162,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     } else if (m?.marital_status !== undefined && m?.marital_status !== null && String(m.marital_status).trim() !== '') {
       entry.marital_status = maritalIdForGender(legacyId(m.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), entry.gender || m.gender);
       entry.maritial_status_id = entry.marital_status;
+    } else if (fcMaritalProposalId(entry)) {
+      // Hybrid AI marital proposal; graph validation
+      // accepts it unless hard conflict/manual.
+      entry.marital_status = fcMaritalProposalId(entry);
+      entry.maritial_status_id = entry.marital_status;
+      if (!entry.marital_source) entry.marital_source = 'ai_proposed';
     } else if (prevM2 && prevM2.maritial_status_id !== undefined && prevM2.maritial_status_id !== null && String(prevM2.maritial_status_id).trim() !== '') {
       entry.maritial_status_id = legacyId(prevM2.maritial_status_id, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
       entry.marital_status = entry.maritial_status_id;
