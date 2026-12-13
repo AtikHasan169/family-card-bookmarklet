@@ -2354,7 +2354,7 @@
         margin:0 !important; padding:12px 14px 14px !important; border:none !important;
       }
     }
-    /* Request progress popup (v4.9.274): centered inside the panel;
+    /* Request progress popup (v4.9.274; result lifecycle v4.9.275): centered inside the panel;
        captcha stays fixed above the internally scrolling steps. */
     #requestProgressModal { z-index:120; align-items:center; justify-content:center;
       background:rgba(15,23,42,.58); padding:10px; }
@@ -2644,6 +2644,7 @@
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
         <button type="button" class="btn btn-xs" id="requestResultOpenBtn" style="display:none">Open Draft</button>
         <button type="button" class="btn btn-xs" id="requestResultCopyBtn">Copy result</button>
+        <button type="button" class="btn btn-xs" id="requestResultClearBtn">Clear result</button>
       </div>
     </section>
 
@@ -2712,6 +2713,7 @@
         <button type="button" class="btn btn-danger" id="requestProgressStopBtn">Stop</button>
         <button type="button" class="btn" id="requestProgressOpenBtn" style="display:none">Open Draft</button>
         <button type="button" class="btn" id="requestProgressCopyBtn" style="display:none">Copy Result</button>
+        <button type="button" class="btn" id="requestProgressClearBtn" style="display:none">Clear Result</button>
         <button type="button" class="btn btn-accent" id="requestProgressDoneBtn" style="display:none">Close</button>
       </div>
     </div>

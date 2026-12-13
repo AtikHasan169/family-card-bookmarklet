@@ -194,11 +194,12 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v150: panel Request Result lifecycle is head-bound (v4.9.275);
   // v149: request progress popup stream (one-by-one steps), parallel
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v149';
+  const FC_INJECT_ACTUAL_VERSION = 'v150';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -1544,6 +1545,15 @@
         return null;
       }
     }
+    const y = Number(yyyy), m = Number(mm), d = Number(dd);
+    if (m < 1 || m > 12 || d < 1 || y < 1900 || y > 2099) return null;
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+    if (d > days) return null;
+    const today = new Date();
+    if (y > today.getFullYear() || (y === today.getFullYear()
+        && (m > today.getMonth() + 1
+          || (m === today.getMonth() + 1 && d > today.getDate())))) return null;
     return {
       dd, mm, yyyy,
       iso: `${yyyy}-${mm}-${dd}`,
@@ -12465,7 +12475,7 @@
         fcReqStep('consent', 'Consent / final', 'skipped', 'skipped — Request Test draft only, not submitted');
         fcReqResultPatch({ mode: 'halnagad', status: 'draft-ready',
           verification: 'verified', finalizeResponse: null, openKind: 'draft',
-          familyId: famBen.familyId || fcReqResult.familyId || '',
+          familyId: '', familyIdSource: '',
           headName: famBen.headName || fcReqResult.headName || '',
           readback: { status: 'match', detail: 'halnagad /show after every tab' } });
       } else if (requestFinalDone) {
@@ -12683,26 +12693,45 @@
       return String(loc.pathname || '') + String(loc.hash || '');
     } catch (_) { return ''; }
   }
+  function fcNormalizeDobIso(rawDob) {
+    const parts = parseDobParts(rawDob);
+    return parts ? parts.iso : '';
+  }
   function fcVerificationFromPayload(payload) {
     const meta = (payload && payload._fcPreVerify) || {};
-    if (meta.verification && typeof meta.verification === 'object') return meta.verification;
+    if (meta.verification && typeof meta.verification === 'object') {
+      const rawMetaDob = meta.verification.dob
+        || meta.verification.date_of_birth || '';
+      const isoMetaDob = fcNormalizeDobIso(rawMetaDob);
+      return { ...meta.verification, dob: isoMetaDob,
+        dob_raw_present: !!String(rawMetaDob || '').trim()
+          || !!meta.verification.dob_raw_present,
+        dob_valid: !!isoMetaDob,
+        corrections: { ...(meta.verification.corrections || {}),
+          ...(isoMetaDob ? { dob: isoMetaDob } : {}) } };
+    }
     const head = (payload && payload.head) || {};
     const corr = (payload && payload.corrections && payload.corrections.head) || {};
     const docRaw = corr.doc_type || corr.verification_type || head.doc_type
       || head.verification_type || '';
     const docType = (String(docRaw).toUpperCase().trim() === 'BRN'
       || Number(docRaw) === 2) ? 'BRN' : 'NID';
+    const rawDob = corr.dob || corr.date_of_birth || head.dob
+      || head.date_of_birth || '';
+    const isoDob = fcNormalizeDobIso(rawDob);
     return {
       verification_type: docType === 'BRN' ? 2 : 1,
       doc_type: docType,
       verification_number: fcPayloadHeadId(payload),
       name_bn: corr.name_bn || head.name_bn || '',
       name_en: corr.name_en || head.name_en || '',
-      dob: corr.dob || corr.date_of_birth || head.dob || head.date_of_birth || '',
+      dob: isoDob,
+      dob_raw_present: !!String(rawDob || '').trim(),
+      dob_valid: !!isoDob,
       corrections: {
         ...(corr.name_bn ? { name_bn: corr.name_bn } : {}),
         ...(corr.name_en ? { name_en: corr.name_en } : {}),
-        ...(corr.dob || corr.date_of_birth ? { dob: corr.dob || corr.date_of_birth } : {}),
+        ...(isoDob ? { dob: isoDob } : {}),
         ...(corr.doc_type || corr.verification_type
           ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
       },
@@ -13895,7 +13924,7 @@
       mode: mode || (prev && prev.mode) || 'normal',
       test: !!(payload && payload._fcRequestTest),
       visual: !!(payload && payload._fcTabVisual),
-      familyId: (prev && prev.familyId) || '',
+      familyId: '', familyIdSource: '',
       headName: String(head.name_en || head.name_bn
         || (prev && prev.headName) || '').slice(0, 120),
       maskedId,
@@ -13940,7 +13969,7 @@
     }
     step.label = fcReqStepLabel(stepKey, label || step.label);
     if (status) step.status = status;
-    if (detail !== undefined) step.detail = String(detail || '').slice(0, 240);
+    if (detail !== undefined) step.detail = String(detail || '').slice(0, 1200);
     fcReqResult.updatedAt = new Date().toISOString();
     if (!(opts && opts.silent) && fcReqResult.status === 'running') {
       try {
@@ -14248,7 +14277,8 @@
         'health_condition_id','disability_type_id','is_ssnp_covered','is_dss_training_or_financial_benefit',
         'facilities_ids','is_abroad','abroad_country_id','verification_type'];
       for (const f of fields) if (m[f] !== undefined && m[f] !== null && m[f] !== '') row[f] = m[f];
-      if (!row.date_of_birth && m.dob) row.date_of_birth = m.dob;
+      row.date_of_birth = fcNormalizeDobIso(row.date_of_birth || m.dob)
+        || row.date_of_birth || '';
       if (!row.relationship_id && m.relation_id) row.relationship_id = m.relation_id;
       if (isHead) { row.relationship_id = 260; row.is_self = true; }
       const type = Number(m.verification_type || (String(m.doc_type || '').toUpperCase() === 'BRN' ? 2 : 1));
@@ -14288,9 +14318,9 @@
     const access = confirm.access_token; // internal only, never emitted/stored
     if (access) fcReqVisualState.token = access;
     if (!confirm.eligible || !access) {
-      const code = Array.isArray(confirm.errors) && confirm.errors[0] && confirm.errors[0].code;
       throw fcReqError('halnagad eligibility', new Error(
-        confirm.message || code || 'not eligible to migrate to Family Card'));
+        fcReqServerErrorText(confirm)
+        || 'not eligible to migrate to Family Card'));
     }
     fcReqStep('halnagad-eligibility', 'Halnagad eligibility', 'done',
       confirm.migrate_source || 'eligible');
@@ -14309,7 +14339,7 @@
     const ben = shown.beneficiary || {};
     const fam0 = fcReqFamilyFrom(shown);
     if (fam0.familyId || fam0.headName) {
-      fcReqResultPatch({ familyId: fam0.familyId || fcReqResult.familyId,
+      fcReqResultPatch({ familyId: '', familyIdSource: '',
         headName: fam0.headName || fcReqResult.headName });
     }
     const head = payload.head || {}; const defs = payload.form_defaults || {};
@@ -14412,7 +14442,7 @@
             nominee_bn: head.nominee_bn || ben.nominee_bn || null,
             nominee_verification_number: head.nominee_verification_number || ben.nominee_verification_number || null,
             nominee_verification_type: head.nominee_verification_type || ben.nominee_verification_type || null,
-            nominee_date_of_birth: head.nominee_date_of_birth || ben.nominee_date_of_birth || null,
+            nominee_date_of_birth: fcNormalizeDobIso(head.nominee_date_of_birth || ben.nominee_date_of_birth) || null,
             nominee_address: head.nominee_address || ben.nominee_address || null,
             nominee_relation_with_beneficiary: head.nominee_relation_with_beneficiary || ben.nominee_relation_with_beneficiary || null,
             nominee_nationality: head.nominee_nationality || ben.nominee_nationality || 105 });
@@ -14519,9 +14549,8 @@
     fcReqStep('readback', 'Read-back', 'done', 'halnagad /show after every tab');
     const famResolved = await fcReqResolveFamily(vm, [shown, ben]);
     fcReqResultPatch({ readback: { status: 'match', detail: 'halnagad /show after every tab' },
-      familyId: famResolved.familyId || fcReqResult.familyId || '',
+      familyId: '', familyIdSource: '',
       headName: famResolved.headName || fcReqResult.headName || '',
-      familyIdSource: famResolved.source || '',
       draftId: famResolved.ids && famResolved.ids.draftId
         ? String(famResolved.ids.draftId) : fcReqResult.draftId,
       draftIdMasked: famResolved.ids && famResolved.ids.draftId
@@ -14684,14 +14713,98 @@
       detail: { version: FC_INJECT_VERSION, success: true, requestMode: true,
         requestResult: fcReqResultClone(), ...detail } }));
   }
+  function fcReqServerErrorText(errOrBody) {
+    const body = (errOrBody && errOrBody.response && errOrBody.response.data)
+      || errOrBody || {};
+    const messages = [];
+    const add = (value) => {
+      const text = String(value || '').trim()
+        .replace(/\s*\(and \d+ more errors?\)\s*$/i, '').trim();
+      if (text && !messages.includes(text)) messages.push(text);
+    };
+    const collect = (errors) => {
+      if (!errors) return;
+      if (Array.isArray(errors)) {
+        for (const item of errors) {
+          if (typeof item === 'string') add(item);
+          else if (item && typeof item === 'object') {
+            add(item.message || item.error || item.detail
+              || (item.code ? String(item.code) : ''));
+          }
+        }
+      } else if (typeof errors === 'object') {
+        for (const value of Object.values(errors)) {
+          if (Array.isArray(value)) value.forEach(add);
+          else if (value && typeof value === 'object') collect(value);
+          else add(value);
+        }
+      } else add(errors);
+    };
+    if (body && typeof body === 'object') {
+      collect(body.errors);
+      if (!messages.length) add(body.message || body.error || body.detail);
+      else if (body.message) {
+        const first = String(body.message)
+          .replace(/\s*\(and \d+ more errors?\)\s*$/i, '').trim();
+        if (first && !messages.includes(first)) messages.unshift(first);
+      }
+    }
+    if (!messages.length && errOrBody && errOrBody.message) add(errOrBody.message);
+    return messages.join('; ');
+  }
+  function fcReqValidationFieldErrors(body) {
+    const errors = body && body.errors;
+    if (!errors || typeof errors !== 'object' || Array.isArray(errors)) return {};
+    return errors;
+  }
   function fcCaptchaProgramId(payload, vm) {
+    if (payload && Number(payload._fcRequestProgramId) > 0) {
+      return Number(payload._fcRequestProgramId);
+    }
     const head = (payload && payload.head) || {};
     const dumpHead = (payload && payload.full_form_dump
       && payload.full_form_dump.head_data) || {};
     const data = (vm && vm.data) || {};
-    return head.sub_program_id || dumpHead.sub_program_id
-      || data.sub_program_id || head.program_id || dumpHead.program_id
-      || data.program_id || 24;
+    // program_id is the main programme, never sub_program_id.
+    return Number(head.program_id || head.main_program_id
+      || dumpHead.program_id || dumpHead.main_program_id
+      || data.program_id || data.main_program_id || 24);
+  }
+  function fcReqPreflightErrors(payload, vm) {
+    const verification = fcVerificationFromPayload(payload);
+    const errors = [];
+    if (!verification.verification_number) {
+      errors.push('Head ' + (verification.verification_type === 2 ? 'BRN' : 'NID') + ' missing');
+    }
+    if (!verification.name_bn) errors.push('Head name (Bangla) missing');
+    if (!verification.name_en) errors.push('Head name (English) missing');
+    if (!verification.dob) {
+      errors.push(verification.dob_raw_present
+        ? 'Head date of birth invalid — use a real date (DD/MM/YYYY)'
+        : 'Head date of birth missing');
+    }
+    const programId = fcCaptchaProgramId(payload, vm);
+    if (!Number.isFinite(programId) || programId <= 0) {
+      errors.push('Programme missing — select a programme before verification');
+    }
+    return errors;
+  }
+  function fcReqProgramPreflight(payload, vm, pageData) {
+    const root = (pageData && (pageData.data || pageData)) || {};
+    const programs = Array.isArray(root.programs) ? root.programs : null;
+    if (!programs || !programs.length) {
+      return { ok: false, error: 'Programme unavailable — website returned no programme (online enumeration may be closed); captcha not fetched' };
+    }
+    const ids = programs.map((program) => Number(program && program.id))
+      .filter((id) => id > 0);
+    const candidate = fcCaptchaProgramId(payload, vm);
+    if (ids.includes(candidate)) return { ok: true, programId: candidate };
+    if (candidate === 24) {
+      return { ok: false, error: 'Family Card programme unavailable — website programme list has no programme 24 (online enumeration may be closed); captcha not fetched' };
+    }
+    return { ok: false, error: 'Selected programme ' + candidate
+      + ' unavailable — website returned programme(s) ' + ids.join(', ')
+      + '; captcha not fetched' };
   }
   async function fcCaptchaFetchDirect(payload) {
     const ctx = fcApiContext();
@@ -14735,14 +14848,21 @@
           return { verified: true, body: (res && res.data) || {}, source, vm };
         } catch (e) {
           const body = (e && e.response && e.response.data) || {};
-          const captchaErr = body.errors && body.errors.captcha_value;
-          const msg = String(body.message || (e && e.message) || '');
-          if (captchaErr || /captcha/i.test(msg)) {
+          const fieldErrors = fcReqValidationFieldErrors(body);
+          const errorFields = Object.keys(fieldErrors);
+          const captchaErr = fieldErrors.captcha_value;
+          const msg = fcReqServerErrorText(e);
+          if (captchaErr && errorFields.length === 1) {
             return { captchaRejected: true,
-              error: Array.isArray(captchaErr) ? captchaErr[0]
-                : (captchaErr || msg || 'captcha answer rejected') };
+              error: Array.isArray(captchaErr) ? captchaErr.join('; ')
+                : String(captchaErr || 'captcha answer rejected') };
           }
-          if (/already.*(beneficiary|applied|application)|উপকারভোগী|আবেদন করেছেন/i.test(msg)) {
+          if (!errorFields.length && /captcha/i.test(msg)
+              && !/date of birth|program|programme|name|verification_number/i.test(msg)) {
+            return { captchaRejected: true, error: msg || 'captcha answer rejected' };
+          }
+          if (/already.*(beneficiary|applied|application)|উপকারভোগী|আবেদন করেছেন/i.test(msg)
+              && !errorFields.length) {
             return { verified: true, alreadyBeneficiary: true, body, source, vm };
           }
           return { verified: false, error: fcReqError('verification', e), source, vm };
@@ -15028,14 +15148,27 @@
           'API context unavailable on current page — request stays here, no navigation'));
       }
       const vm = ctx.vm;
-      fcReqStep('preparing', 'Preparing', 'done',
-        'current page API context · no navigation', { silent: true });
+      const preflightErrors = fcReqPreflightErrors(payload, vm);
+      if (preflightErrors.length) {
+        const detail = preflightErrors.join('; ');
+        fcReqStep('preparing', 'Preparing', 'failed', detail, { silent: true });
+        fcReqStep('captcha-image', 'Captcha image', 'skipped',
+          'not fetched — fix preflight first', { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
+          'not fetched — fix preflight first', { silent: true });
+        fcReqStep('verification', 'Verification', 'skipped',
+          'not started — preflight failed', { silent: true });
+        fcReqResultPatch({ verification: 'not started — preflight failed',
+          captcha: { method: 'none', stage: 'preflight-failed',
+            attempt: 0, error: detail } });
+        throw fcReqError('preflight', new Error(
+          'Preflight failed before captcha: ' + detail));
+      }
+      fcReqStep('preparing', 'Preparing', 'running',
+        'checking programme before captcha', { silent: true });
       fcReqStatus(payload._fcRequestTest
         ? 'Request Draft started on current page…'
         : 'Request Submit started on current page…');
-      // Page-data starts in parallel with direct captcha; it never
-      // blocks captcha/OCR/manual and is only awaited for normal
-      // synthetic modules after benefit decision.
       const pageDataPromise = vm.$axios.get(
         fcReqApiUrl(vm, 'global/getApplicationPageData'), { timeout: 60000 })
         .then((res) => ({ ok: true, data: (res && res.data) || {} }))
@@ -15043,6 +15176,43 @@
       let alreadyBeneficiary = false;
       const alreadyVerified = verification.verification_type !== 2
         && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms);
+      if (verification.verification_type !== 2 && !alreadyVerified) {
+        // Programme/enumeration preflight BEFORE captcha fetch/OCR:
+        // a closed enumeration must not waste a captcha.
+        const pageDataEarly = await pageDataPromise;
+        fcReqThrowIfCancelled('programme preflight');
+        if (!pageDataEarly.ok) {
+          const detail = 'Programme unavailable — application page-data failed: '
+            + (fcReqServerErrorText(pageDataEarly.error) || 'request failed')
+            + '; captcha not fetched';
+          fcReqStep('preparing', 'Preparing', 'failed', detail, { silent: true });
+          fcReqStep('captcha-image', 'Captcha image', 'skipped',
+            'not fetched — programme unavailable', { silent: true });
+          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
+            'not fetched — programme unavailable', { silent: true });
+          fcReqResultPatch({ verification: 'not started — programme unavailable',
+            captcha: { method: 'none', stage: 'preflight-failed',
+              attempt: 0, error: detail } });
+          throw fcReqError('programme preflight', new Error(detail));
+        }
+        const programCheck = fcReqProgramPreflight(payload, vm, pageDataEarly.data);
+        if (!programCheck.ok) {
+          fcReqStep('preparing', 'Preparing', 'failed', programCheck.error,
+            { silent: true });
+          fcReqStep('captcha-image', 'Captcha image', 'skipped',
+            'not fetched — programme unavailable', { silent: true });
+          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
+            'not fetched — programme unavailable', { silent: true });
+          fcReqResultPatch({ verification: 'not started — programme unavailable',
+            captcha: { method: 'none', stage: 'preflight-failed',
+              attempt: 0, error: programCheck.error } });
+          throw fcReqError('programme preflight', new Error(programCheck.error));
+        }
+        payload._fcRequestProgramId = programCheck.programId;
+      }
+      fcReqStep('preparing', 'Preparing', 'done',
+        'panel data + programme checked · current page · no navigation',
+        { silent: true });
       if (verification.verification_type === 2) {
         fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — no captcha', { silent: true });
         fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — no captcha', { silent: true });
@@ -15091,11 +15261,17 @@
         preview = (res && res.data) || {};
       } catch (e) {
         preview = (e && e.response && e.response.data) || {};
+        if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
+          throw fcReqError('benefit-decision', e);
+        }
         if (!preview || (preview.can_offer_migrate === undefined
             && !preview.beneficiary && !preview.current_program && !preview.errors)) {
           if (alreadyBeneficiary) throw fcReqError('benefit-decision', e);
           preview = {};
         }
+      }
+      if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
+        throw fcReqError('benefit-decision', new Error(fcReqServerErrorText(preview)));
       }
       fcReqThrowIfCancelled('benefit-decision');
       const gateCode = Array.isArray(preview.errors) && preview.errors[0]
@@ -15161,15 +15337,10 @@
   }
   function fcReqError(moduleName, err) {
     let msg = '';
-    try {
-      msg = (err && err.response && err.response.data
-        && (err.response.data.message
-          || (err.response.data.errors
-            && Object.values(err.response.data.errors).flat().join(' '))))
-        || (err && err.message) || String(err || 'request failed');
-    } catch (_) { msg = 'request failed'; }
+    try { msg = fcReqServerErrorText(err) || String(err || 'request failed'); }
+    catch (_) { msg = 'request failed'; }
     return new Error('Request mode stopped at ' + moduleName + ': '
-      + String(msg).slice(0, 300)
+      + String(msg).slice(0, 1200)
       + ' — nothing was finalized. Press Request Draft/Submit to retry.');
   }
   async function fcReqSaveModule(owner, moduleName, draftId) {
@@ -15369,9 +15540,8 @@
       const famRead = await fcReqResolveFamily(owner,
         [readback, { draft_id: draftId }]);
       fcReqResultPatch({ readback: { status: 'match', detail: 'draft read-back matched' },
-        familyId: famRead.familyId || fcReqResult.familyId || '',
+        familyId: '', familyIdSource: '',
         headName: famRead.headName || fcReqResult.headName || '',
-        familyIdSource: famRead.source || '',
         score: fcReqScoreFrom(readback) ?? famRead.score ?? fcReqResult.score,
         draftId: String(draftId), draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
       // Completeness gate before consent/finalize: any unfilled
@@ -19194,10 +19364,18 @@
     const d = (event && event.detail) || {};
     const reply = (detail) => window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_RESULT'), { detail: { requestId: d.requestId, ...detail } }));
     try {
+      const isoDob = fcNormalizeDobIso(d.dob || d.date_of_birth);
+      if (!isoDob) {
+        reply({ status: 0, payload: null,
+          error: String(d.dob || d.date_of_birth || '').trim()
+            ? 'Head date of birth invalid — use a real date (DD/MM/YYYY)'
+            : 'Head date of birth missing' });
+        return;
+      }
       const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ verification_number: String(d.nid || ''), verification_type: Number(d.verification_type) === 2 ? 2 : 1, date_of_birth: String(d.dob || ''), preview: true }),
+        body: JSON.stringify({ verification_number: String(d.nid || ''), verification_type: Number(d.verification_type) === 2 ? 2 : 1, date_of_birth: isoDob, preview: true }),
       });
       const payload = await res.json().catch(() => null);
       reply({ status: res.status, payload });
