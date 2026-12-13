@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v160';
+  const FC_INJECT_ACTUAL_VERSION = 'v161';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -9675,7 +9675,12 @@
       return noForm;
     }
 
-    autofillInFlight = true;
+    // (v161) Guard ownership: only the outer run claims
+    // autofillInFlight. Inner runs (halnagad tabs, Request
+    // requestModelOnly) must not claim it — finally clears only
+    // for outer, so an inner claim leaked true forever and every
+    // later Auto-Fill said "already running".
+    if (!seqOpts.inner) autofillInFlight = true;
     const fillGeneration = seqOpts.inner ? autofillGeneration : ++autofillGeneration;
     const fillEpoch = fcWatcherEpoch;
     const fillExpectHalnagad = !!seqOpts.inner;
@@ -16315,8 +16320,44 @@
         if (isHead || isWife || /mother|daughter|sister|মা|কন্যা|বোন/.test(relText)) row.gender_id = 24;
         else if (isHusband || /father|son|brother|বাবা|পুত্র|ভাই/.test(relText)) row.gender_id = 23;
       }
-      if (blank(row.marital_status_id) && (isHusband || isWife)) {
-        row.marital_status_id = 101;
+      // (v161) Marital normalize: panel rows use
+      // maritial_status_id, head uses marital_status — copying
+      // only marital_status_id dropped real values (v285 stop:
+      // marital missing member1/3/4). Corrections already merged
+      // into m; old row is the fallback.
+      if (blank(row.marital_status_id)) {
+        row.marital_status_id = m.maritial_status_id
+          ?? m.marital_status ?? m.marital_status_id
+          ?? old.maritial_status_id ?? old.marital_status
+          ?? (isHead ? (head.maritial_status_id ?? head.marital_status
+            ?? head.marital_status_id) : undefined);
+      }
+      if (blank(row.marital_status_id)) {
+        const membersAll = (payload && payload.family_members) || [];
+        const rels = membersAll.map((x) => String(x.relation
+          || x.relationship || x.relation_name || '').toLowerCase());
+        const sons = rels.filter((r) => r === 'son' || r === 'পুত্র').length;
+        const daughters = rels.filter((r) =>
+          r === 'daughter' || r === 'কন্যা').length;
+        const hasDil = rels.some((r) => /daughter-in-law|পুত্রবধূ/.test(r));
+        const hasSil = rels.some((r) => /son-in-law|জামাতা/.test(r));
+        const dobT = Date.parse(row.date_of_birth || '');
+        const age = Number.isFinite(dobT)
+          ? (Date.now() - dobT) / 31557600000 : null;
+        if (isHusband || isWife) row.marital_status_id = 101;
+        else if (isHead && (head.spouse_name_bn || head.spouse_name_en
+            || head.husband_name_bn || head.husband_name_en
+            || rels.some((r) => /husband|spouse|স্বামী/.test(r)))) {
+          row.marital_status_id = 101;
+        } else if (age !== null && age < 18) row.marital_status_id = 102;
+        else if ((relText === 'son' || relText === 'পুত্র')
+            && hasDil && sons === 1) row.marital_status_id = 101;
+        else if ((relText === 'daughter' || relText === 'কন্যা')
+            && hasSil && daughters === 1) row.marital_status_id = 101;
+      }
+      if (!blank(row.marital_status_id)) {
+        row.marital_status_id = Number(row.marital_status_id);
+        row.maritial_status_id = row.marital_status_id;
       }
       if (blank(row.religion_id)) {
         row.religion_id = head.religion_id || head.religion
@@ -21078,18 +21119,6 @@
             + 'media not saved, nothing finalized'));
         }
       }
-      {
-        const normalMemberMissing =
-          fcReqMemberMissing(fcReqMemberRows(payload, null));
-        if (normalMemberMissing.length) {
-          fcReqStep('family', 'family', 'failed',
-            'missing required member fields: '
-            + normalMemberMissing.join(', '));
-          throw fcReqError('family', new Error(
-            'missing required member fields before save: '
-            + normalMemberMissing.join(', ')));
-        }
-      }
       if (skipModule('personal')) {
         fcReqStep('personal', 'personal', 'done',
           'resumed — read-back verified, skipped');
@@ -21283,6 +21312,28 @@
       if (owner.external_user_info) modules.push('external');
       else fcReqStep('external', 'External module', 'skipped', 'no external data');
       for (const m of modules) {
+        if (m === 'family' && !skipModule(m)) {
+          // Member preflight at Family only: personal/photos/
+          // address/program/bank/PMT already carried visibly.
+          // Tab View opens/fills Family Members first so the
+          // exact missing field is seen before stopping.
+          const normalMemberMissing =
+            fcReqMemberMissing(fcReqMemberRows(payload, null));
+          if (normalMemberMissing.length) {
+            if (fcReqVisualEnabled()) {
+              try {
+                await fcReqVisualFillNormal('family', owner,
+                  { expectedId: headId, payload });
+              } catch (_) {}
+            }
+            fcReqStep('family', 'family', 'failed',
+              'missing required member fields: '
+              + normalMemberMissing.join(', '));
+            throw fcReqError('family', new Error(
+              'missing required member fields before save: '
+              + normalMemberMissing.join(', ')));
+          }
+        }
         if (skipModule(m)) {
           fcReqStep(m, m, 'done', m === 'pmt'
             ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
