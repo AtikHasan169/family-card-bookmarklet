@@ -525,13 +525,13 @@
       backdrop-filter: blur(16px) saturate(165%);
       box-shadow: inset 0 1px 0 rgba(255,255,255,.92), 0 -12px 32px -16px rgba(37,99,235,.5);
     }
-    #extractBtn, #autofillBtn {
+    #extractBtn, #autofillBtn, #requestBtn {
       position: relative; isolation: isolate; overflow: hidden; border-radius: 10px;
       border-color: rgba(255,255,255,.58); color: #fff;
       transition: transform .3s cubic-bezier(.2,1.6,.3,1), box-shadow .22s ease, filter .18s ease;
       --shine-x: 50%; --shine-y: 0%;
     }
-    #extractBtn::before, #autofillBtn::before {
+    #extractBtn::before, #autofillBtn::before, #requestBtn::before {
       content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
       background: radial-gradient(130px 54px at var(--shine-x) var(--shine-y), rgba(255,255,255,.58), rgba(255,255,255,0) 70%);
     }
@@ -543,8 +543,12 @@
       background: linear-gradient(180deg, rgba(52,211,153,.94), rgba(5,150,105,.92));
       box-shadow: inset 0 1px 0 rgba(255,255,255,.58), inset 0 -1px 0 rgba(6,95,70,.32), 0 8px 20px -9px rgba(5,150,105,.85);
     }
-    #extractBtn:hover:not(:disabled), #autofillBtn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.04); }
-    #extractBtn:active:not(:disabled), #autofillBtn:active:not(:disabled) { transform: scale(.975,.94); }
+    #requestBtn {
+      background: linear-gradient(180deg, rgba(71,85,105,.96), rgba(30,41,59,.94));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.58), inset 0 -1px 0 rgba(15,23,42,.32), 0 8px 20px -9px rgba(51,65,85,.85);
+    }
+    #extractBtn:hover:not(:disabled), #autofillBtn:hover:not(:disabled), #requestBtn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.04); }
+    #extractBtn:active:not(:disabled), #autofillBtn:active:not(:disabled), #requestBtn:active:not(:disabled) { transform: scale(.975,.94); }
     @keyframes fc-liquid-jelly {
       0% { transform: scale(.975,.94); }
       45% { transform: scale(1.025,1.045); }
@@ -2376,6 +2380,8 @@
       <button type="button" class="btn btn-xs nav-pill btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates">Update</button>
       <button type="button" class="btn btn-xs nav-pill" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing">Banglish: On</button>
       <button type="button" class="btn btn-xs nav-pill" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first">NID/BRN যাচাই: Off</button>
+      <button type="button" class="btn btn-xs nav-pill" id="requestToggleBtn" aria-pressed="true" title="Request mode on/off — when on, Request Draft/Submit shows beside Auto-Fill; when off, it and captcha/progress visuals are hidden and Auto-Fill is unchanged">Request: On</button>
+      <button type="button" class="btn btn-xs nav-pill" id="requestTestToggleBtn" aria-pressed="true" title="Request Test on/off — when on, Request Draft saves and reads back the draft but does not consent or finalize; when off, Request Submit sends the final submit">Request Test: On</button>
       </div>
       <div class="nav-status">
       <button type="button" class="btn btn-xs nav-pill" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="display:none;">সব যাচাই</button>
@@ -2603,6 +2609,7 @@
     <button type="button" class="btn btn-accent" id="extractBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>1. Extract with AI</button>
     <button type="button" class="btn btn-danger" id="stopExtractBtn" style="display:none;"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>Stop Extraction</button>
     <button type="button" class="btn btn-emerald" id="autofillBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>2. Auto-Fill Form</button>
+    <button type="button" class="btn" id="requestBtn" disabled title="Request Test: save/read back draft only, no consent or final submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="M22 2 15 22l-4-9-9-4Z"></path></svg>Request Draft</button>
     <div class="credit-line">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div>
   </footer>
 

@@ -194,7 +194,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v144';
+  const FC_INJECT_ACTUAL_VERSION = 'v146';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -10573,6 +10573,9 @@
         photoResults = { attempted: 0, uploaded: 0, staged: 0, skipped: 0,
           failed: [], slots: [], deferred: true,
           note: 'Photos wait for the halnagad image tab.' };
+      } else if (seqOpts.requestModelOnly) {
+        photoResults = { attempted: 0, uploaded: 0, skipped: 0, failed: [], slots: [], deferred: true,
+          note: 'Request mode: photos upload by request after module save starts.' };
       } else {
         try { photoResults = await uploadPulledPhotos(payload, vmHead, allVms); } catch (_) { photoResults = null; }
       }
@@ -12077,7 +12080,48 @@
           // handling. Consent tab is never saved/ticked by us;
           // another final tab may save+reload once.
           let finalSaveReload = 'verified';
-          if (info.key !== 'consent' && typeof vm.saveCurrentTab === 'function') {
+          if (info.key === 'consent' && payload && payload._fcRequestMode
+              && payload._fcRequestTest) {
+            // Request Test: previous tabs already saved finalize=false
+            // and read back via /show. Stop before consent/finalize=true;
+            // one last /show read-back proves the draft state.
+            seqStatusPill('Request Test: reading back halnagad draft…');
+            if (typeof vm.load === 'function') {
+              const settledTest = await halnagadSaveAndSettle({
+                info, expectedId, allowSameTab: true, proveOnResolve: true,
+                actionLabel: 'halnagad draft read-back',
+                action: () => vm.load({ keepTab: true, silent: true }),
+              });
+              if (!settledTest.ok) {
+                stopTab = info.key; stopReason = settledTest.reason; break;
+              }
+            }
+            finalSaveReload = 'request-test-draft';
+          } else if (info.key === 'consent' && payload && payload._fcRequestMode
+              && typeof vm.postTabSave === 'function') {
+            // All previous tabs saved+read back by sequence:
+            // consent=1 only now, then finalize=true once.
+            try { vm.isDeclarationConsented = 1; } catch (_) {}
+            seqStatusPill('Request: submitting halnagad (finalize=true)…');
+            const settledFin = await halnagadSaveAndSettle({
+              info, expectedId, allowSameTab: true, proveOnResolve: true,
+              actionLabel: 'halnagad finalize',
+              action: async () => {
+                try { await vm.postTabSave('consent', true); }
+                catch (e) {
+                  // Uncertain: read back /show, never blind-retry.
+                  if (typeof vm.load === 'function') {
+                    await vm.load({ keepTab: true, silent: true });
+                  }
+                  throw e;
+                }
+              },
+            });
+            if (!settledFin.ok) {
+              stopTab = info.key; stopReason = settledFin.reason; break;
+            }
+            finalSaveReload = 'finalized';
+          } else if (info.key !== 'consent' && typeof vm.saveCurrentTab === 'function') {
             if (typeof vm.validateTab !== 'function') {
               stopReason = 'validateTab method missing on ' + info.key;
               break;
@@ -12093,7 +12137,13 @@
             seqStatusPill('Halnagad: saving ' + info.key + '…');
             const settledFinal = await halnagadSaveAndSettle({
               info, expectedId, allowSameTab: true, proveOnResolve: true,
-              actionLabel: 'save', action: () => vm.saveCurrentTab(),
+              actionLabel: 'save', action: () => (payload && payload._fcRequestMode
+                && typeof vm.postTabSave === 'function' && typeof vm.load === 'function')
+                ? (async () => { seqStatusPill('Request: saving ' + info.key + ' (finalize=false)…');
+                    await vm.postTabSave(info.key, false);
+                    seqStatusPill('Request: reading back ' + info.key + '…');
+                    await vm.load({ keepTab: true, silent: true }); })()
+                : vm.saveCurrentTab(),
             });
             if (!settledFinal.ok) {
               if (settledFinal.savedProven && !doneTabs.includes(info.key)) {
@@ -12179,6 +12229,19 @@
           allowSameTab: useSaveCurrent, proveOnResolve: useSaveCurrent,
           actionLabel: 'save/next after our validation passed (website re-validation)',
           action: () => {
+            if (payload && payload._fcRequestMode
+                && typeof vm.postTabSave === 'function'
+                && typeof vm.load === 'function') {
+              seqStatusPill('Request: saving ' + info.key + ' (finalize=false)…');
+              return (async () => {
+                await vm.postTabSave(info.key, false);
+                if (typeof vm.setActiveTabSilently === 'function') {
+                  vm.setActiveTabSilently(Math.min(info.idx + 1, info.keys.length - 1));
+                } else if ('activeTab' in vm) vm.activeTab = Math.min(info.idx + 1, info.keys.length - 1);
+                seqStatusPill('Request: reading back ' + info.key + '…');
+                await vm.load({ keepTab: true, silent: true });
+              })();
+            }
             if (typeof vm.goNextTab === 'function') return vm.goNextTab();
             if (useSaveCurrent) return vm.saveCurrentTab();
             nextBtn.click(); return null;
@@ -12270,17 +12333,29 @@
       } catch (_) {} finally { autofillInFlight = false; }
     }
     const base = lastDetail || { version: FC_INJECT_VERSION, success: false };
+    const requestTestDone = !stopReason && payload && payload._fcRequestMode
+      && payload._fcRequestTest;
+    const requestFinalDone = !stopReason && payload && payload._fcRequestMode
+      && !payload._fcRequestTest
+      && lastDetail && lastDetail.finalSaveReload === 'finalized';
     const seqNote = stopReason
       ? ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
         + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
         + '. Fix and press Auto-Fill to resume. Consent and Submit are manual.'
-      : ' Halnagad sequence complete: ' + doneTabs.join(' → ')
-        + (skippedTabs.length ? ' (earlier tabs recovered and verified: ' + skippedTabs.join(', ') + ')' : '')
-        + '. Consent and Submit are manual.';
+      : requestTestDone
+        ? ' Request Test complete: halnagad draft saved and read back — not submitted.'
+        : requestFinalDone
+          ? ' Request Submit complete: halnagad finalized.'
+          : ' Halnagad sequence complete: ' + doneTabs.join(' → ')
+            + (skippedTabs.length ? ' (earlier tabs recovered and verified: ' + skippedTabs.join(', ') + ')' : '')
+            + '. Consent and Submit are manual.';
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { ...base, version: FC_INJECT_VERSION,
         success: stopReason ? false : base.success !== false,
-        consent: 'manual', consentMissing: [],
+        consent: requestFinalDone ? 'ticked' : 'manual', consentMissing: [],
+        requestMode: !!(payload && payload._fcRequestMode),
+        requestTest: !!requestTestDone, finalized: !!requestFinalDone,
+        draftReady: !!requestTestDone,
         halnagadSequence: { doneTabs, skippedTabs, skippedVerified,
           verifiedSavedTabs: [...halnagadVerifiedSavedTabs],
           stoppedAt: stopReason ? stopTab : null, reason: stopReason || null },
@@ -12673,7 +12748,7 @@
     // not on the media/head VMs the photo path scans.
     payload._fcAllowDraftCreate = true;
     await fcWaitContinuationPhotoReadiness(payload, rec.id);
-    const detail = await runAutofill(payload);
+    const detail = payload._fcRequestMode ? await fcRunRequestMode(payload) : await runAutofill(payload);
     try {
       const photos = detail && detail.photos;
       if (photos && fcPhotoCommonFailure(photos, payload.images)
@@ -12905,6 +12980,9 @@
               verificationMissing: fill ? fill.missing : [],
               captchaNeeded: !!(fill && fill.captchaNeeded), message }
           }));
+          if (d.requestMode && fill && fill.captchaNeeded) {
+            try { fcCaptchaOcrArm({ head: { nid: halnagadGate.id } }, 0); } catch (_) {}
+          }
         } catch (err) {
           if (generation === fcArmOnlyGeneration) {
             window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
@@ -13249,7 +13327,7 @@
             if (rec && !rec.normal) photoWatchState.pending.delete(pk);
           }
         } catch (_) {}
-        await runAutofill(payload);
+        if (payload._fcRequestMode) await fcRunRequestMode(payload); else await runAutofill(payload);
       };
       // (v138) Partial invariant, every unverified normal entry
       // path: benefit none/known/checker-off/imported JSON/
@@ -13388,6 +13466,357 @@
           verificationMissing: fill.missing || [],
           captchaNeeded: !!fill.captchaNeeded, message }
       }));
+      if (payload._fcRequestMode && fill.captchaNeeded) {
+        try { fcCaptchaOcrArm(payload, 0); } catch (_) {}
+      }
+    }
+  });
+
+  // (v146) Request-based mode (like Helper): direct API requests
+  // through the site's own $axios (auth interceptor attaches the
+  // session; token is never read/logged/stored here) and the
+  // website's own buildDraftFormData payload builder. Request
+  // Test stops after draft save/read-back; Test Off finalizes.
+  function fcReqApiUrl(vm, path) {
+    const clean = String(path || '').replace(/^\/+/, '');
+    try {
+      const base = vm && vm.$axios && vm.$axios.defaults
+        && vm.$axios.defaults.baseURL;
+      const host = String((typeof location !== 'undefined'
+        && location && location.hostname) || '');
+      if (/(^|\.)bhata\.gov\.bd$/i.test(host)
+          && !(typeof base === 'string' && /^https?:\/\//i.test(base))) {
+        return 'https://familycard-api.bhata.gov.bd/api/v1/' + clean;
+      }
+    } catch (_) {}
+    return clean;
+  }
+  function fcReqStatus(message, extra) {
+    try { seqStatusPill(message); } catch (_) {}
+    try {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success: true,
+          requestMode: true, requestProgress: true, message, ...(extra || {}) }
+      }));
+    } catch (_) {}
+  }
+  function fcReqError(moduleName, err) {
+    let msg = '';
+    try {
+      msg = (err && err.response && err.response.data
+        && (err.response.data.message
+          || (err.response.data.errors
+            && Object.values(err.response.data.errors).flat().join(' '))))
+        || (err && err.message) || String(err || 'request failed');
+    } catch (_) { msg = 'request failed'; }
+    return new Error('Request mode stopped at ' + moduleName + ': '
+      + String(msg).slice(0, 300)
+      + ' — nothing was finalized. Press Auto-Fill to use the normal fill instead.');
+  }
+  async function fcReqSaveModule(owner, moduleName, draftId) {
+    fcReqStatus('Request: saving ' + moduleName + '…');
+    let fd;
+    try { fd = owner.buildDraftFormData(moduleName); }
+    catch (e) { throw fcReqError(moduleName, e); }
+    if (!fd || typeof fd.set !== 'function') {
+      throw fcReqError(moduleName, new Error('website payload builder unavailable'));
+    }
+    try { fd.set('module', moduleName); } catch (_) {}
+    if (draftId) { try { fd.set('draft_id', String(draftId)); } catch (_) {} }
+    let res;
+    try {
+      res = await owner.$axios.post(
+        fcReqApiUrl(owner, 'family-card/applications/save-draft'), fd,
+        { timeout: 120000 });
+    } catch (e) { throw fcReqError(moduleName, e); }
+    const body = (res && res.data) || {};
+    if (body.success === false) throw fcReqError(moduleName, new Error(body.message || 'save rejected'));
+    const id = body.draft_id || (body.data && body.data.draft_id) || draftId || null;
+    if (id) { try { owner.editingDraftId = id; } catch (_) {} }
+    try {
+      if (body.sync_hashes) owner.draftSyncHashes = { ...(owner.draftSyncHashes || {}), ...body.sync_hashes };
+      if (typeof owner.applyDraftSyncHashesFromResponse === 'function') owner.applyDraftSyncHashesFromResponse(body);
+    } catch (_) {}
+    return id;
+  }
+  function fcReqReadbackCheck(readback, payload, owner, mediaVm) {
+    const text = JSON.stringify(readback || {});
+    const digits = text.replace(/\D+/g, ' ');
+    const headId = fcPayloadHeadId(payload);
+    const checks = [];
+    if (headId) checks.push(['identity', digits.includes(headId)]);
+    const photoPaths = ['image', 'signature', 'house_image']
+      .map((f) => { try { return storedMediaPath(mediaVm || owner, f); } catch (_) { return ''; } })
+      .filter(Boolean);
+    if (photoPaths.length) {
+      checks.push(['photos', photoPaths.every((pp) =>
+        text.includes(String(pp).split('/').pop()))]);
+    }
+    const memberCount = Array.isArray(payload.family_members)
+      ? payload.family_members.length : 0;
+    if (memberCount) {
+      const rows = readback && (readback.family_members
+        || (readback.data && readback.data.family_members)
+        || (readback.application && readback.application.family_members));
+      checks.push(['family', Array.isArray(rows) ? rows.length >= memberCount
+        : /family_members/.test(text)]);
+    }
+    checks.push(['pmt', /application_pmt|pmt_answers|sub_variable/.test(text)]);
+    checks.push(['programme', /allowance|programme|program/.test(text)]);
+    checks.push(['bank', /bank|mfs|account/.test(text)]);
+    checks.push(['address', /division|district|upazila|union|ward/.test(text)]);
+    checks.push(['cash_usage', /cash/.test(text)]);
+    return checks.filter((c) => !c[1]).map((c) => c[0]);
+  }
+  async function fcRunRequestMode(payload) {
+    const headId = fcPayloadHeadId(payload);
+    try {
+      let nodes = getVueNodes();
+      if (!fcStrictVerified(headId, nodes.allVms)) {
+        const detail = { version: FC_INJECT_VERSION, success: false,
+          requestMode: true, verificationOnly: true, preVerify: true,
+          message: 'Request mode: solve the captcha and press Verify first — request saves start only after verification.' };
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+        return detail;
+      }
+      fcReqStatus('Request: preparing form data…');
+      const modelDetail = await runAutofill(payload,
+        { inner: true, requestModelOnly: true });
+      if (!modelDetail || modelDetail.success === false) {
+        throw fcReqError('prepare', new Error(
+          (modelDetail && modelDetail.message) || 'form data preparation failed'));
+      }
+      nodes = getVueNodes();
+      const owner = (nodes.allVms || []).find((v) => v
+        && typeof v.buildDraftFormData === 'function'
+        && v.$axios && typeof v.$axios.post === 'function');
+      if (!owner) {
+        throw fcReqError('builder', new Error(
+          'website draft payload builder not found on this page'));
+      }
+      let draftId = null;
+      try { draftId = typeof owner.getActiveDraftId === 'function'
+        ? owner.getActiveDraftId() : (owner.editingDraftId || null); } catch (_) {}
+      draftId = await fcReqSaveModule(owner, 'personal', draftId);
+      if (!draftId) throw fcReqError('personal', new Error('draft was not created'));
+      fcReqStatus('Request: uploading photos…');
+      const mediaVm = findUploadMediaVm(nodes.vmHead, nodes.allVms) || owner;
+      const photoResults = await uploadPulledPhotos(payload, nodes.vmHead, nodes.allVms);
+      const photoFailed = ((photoResults && photoResults.failed) || [])
+        .map((f) => f && f.slot).filter(Boolean);
+      if (photoFailed.length) {
+        throw fcReqError('photos', new Error(
+          'photo upload failed: ' + photoFailed.join(', ')));
+      }
+      // Live bundle may name the media module 'media'; saved bundle
+      // proves 'photos'. Try proven name, then the live alias once.
+      try { draftId = await fcReqSaveModule(owner, 'photos', draftId); }
+      catch (e) {
+        if (/module/i.test(e.message)) draftId = await fcReqSaveModule(owner, 'media', draftId);
+        else throw e;
+      }
+      const modules = ['address', 'program', 'bank'];
+      try {
+        const d = owner.data || {};
+        if (d.nominee_name_bn || d.nominee_name_en || d.nominee_verification_number) modules.push('nominee');
+      } catch (_) {}
+      modules.push('pmt', 'family', 'cash_usage');
+      try { if (owner.external_user_info) modules.push('external'); } catch (_) {}
+      for (const m of modules) draftId = await fcReqSaveModule(owner, m, draftId);
+      fcReqStatus('Request: reading back draft…');
+      let readback;
+      try {
+        const res = await owner.$axios.get(fcReqApiUrl(owner,
+          'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
+          { params: { lang: 'bn' }, timeout: 60000 });
+        readback = (res && res.data && (res.data.data || res.data)) || {};
+      } catch (e) { throw fcReqError('readback', e); }
+      const mismatch = fcReqReadbackCheck(readback, payload, owner, mediaVm);
+      if (mismatch.length) {
+        throw fcReqError('readback', new Error(
+          'saved draft does not match: ' + mismatch.join(', ')));
+      }
+      // Completeness gate before consent/finalize: any unfilled
+      // option from model preparation stops before finalize.
+      const unfilled = (modelDetail && modelDetail.optionUnfilled) || [];
+      if (unfilled.length) {
+        throw fcReqError('completeness', new Error(
+          'missing: ' + unfilled.join('; ')));
+      }
+      if (payload._fcRequestTest) {
+        // Request Test: draft modules/photos saved + read back.
+        // Stop before consent/finalize; open the draft route if
+        // the website router allows it, without submitting.
+        try { owner.editingDraftId = draftId; } catch (_) {}
+        let draftOpened = false;
+        try {
+          const route = owner.$route || {};
+          const query = { ...(route.query || {}), draft_id: String(draftId) };
+          if (owner.$router && typeof owner.$router.replace === 'function') {
+            await owner.$router.replace({ path: route.path || location.pathname, query });
+            draftOpened = true;
+          } else if (typeof history !== 'undefined' && history.replaceState) {
+            const url = new URL(location.href);
+            url.searchParams.set('draft_id', String(draftId));
+            history.replaceState(history.state, '', url.toString());
+            draftOpened = true;
+          }
+        } catch (_) {}
+        const detail = { version: FC_INJECT_VERSION, success: true,
+          requestMode: true, requestTest: true, draftReady: true,
+          finalized: false, draftId, draftOpened,
+          consent: 'manual', consentMissing: [], photos: photoResults,
+          message: 'Request Test complete: Draft ready — not submitted.' };
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+        try { seqStatusPill(''); } catch (_) {}
+        return detail;
+      }
+      fcReqStatus('Request: saving consent…');
+      try { owner.isDeclarationConsented = 1; } catch (_) {}
+      draftId = await fcReqSaveModule(owner, 'consent', draftId);
+      fcReqStatus('Request: submitting (finalize)…');
+      const fd = new FormData();
+      fd.append('lang', owner.language || 'bn');
+      if (typeof owner.appendDraftSyncHashesToFormData === 'function') {
+        owner.appendDraftSyncHashesToFormData(fd);
+      } else if (owner.draftSyncHashes) {
+        const map = { pmt: 'pmt_sync_hash', allowance: 'allowance_sync_hash',
+          family: 'family_sync_hash', cash_usage: 'cash_usage_sync_hash' };
+        for (const k of Object.keys(map)) {
+          if (owner.draftSyncHashes[k]) fd.set(map[k], owner.draftSyncHashes[k]);
+        }
+      }
+      if (owner.isAgentRegistrationNNumberVerified === true
+          && owner.agentRegistrationNumber) {
+        fd.set('agent_registration_number', owner.agentRegistrationNumber);
+      }
+      let finBody = null;
+      try {
+        const res = await owner.$axios.post(fcReqApiUrl(owner,
+          'family-card/applications/' + encodeURIComponent(String(draftId)) + '/finalize'),
+          fd, { timeout: 120000,
+            headers: { Application: 'application/json',
+              'Content-Type': 'multipart/form-data' } });
+        finBody = (res && res.data) || {};
+        if (finBody.success === false) {
+          throw fcReqError('finalize', new Error(finBody.message || 'finalize rejected'));
+        }
+      } catch (e) {
+        if (e && /Request mode stopped at finalize/.test(e.message)) throw e;
+        // Uncertain response: verify status, never blind-retry.
+        let submitted = false;
+        try {
+          const chk = await owner.$axios.get(fcReqApiUrl(owner,
+            'family-card/applications/applied/' + encodeURIComponent(String(draftId))),
+            { params: { lang: 'bn' }, timeout: 60000 });
+          submitted = !!(chk && chk.data && (chk.data.data || chk.data));
+        } catch (_) {}
+        if (!submitted) throw fcReqError('finalize', e);
+        finBody = { success: true, verifiedAfterUncertain: true };
+      }
+      const detail = { version: FC_INJECT_VERSION, success: true,
+        requestMode: true, consent: 'ticked', consentMissing: [],
+        photos: photoResults, finalized: true,
+        message: 'Request Submit complete: saved, read back OK, consent saved and finalized.' };
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+      try { seqStatusPill(''); } catch (_) {}
+      return detail;
+    } catch (err) {
+      const detail = { version: FC_INJECT_VERSION, success: false,
+        requestMode: true, consent: 'manual', consentMissing: [],
+        message: err && err.message ? err.message : 'Request mode failed — press Auto-Fill instead.' };
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+      try { seqStatusPill(''); } catch (_) {}
+      return detail;
+    }
+  }
+
+  // (v146) Request-mode captcha OCR, like BRN check: capture the
+  // current website captcha image, panel OCRs it in parallel with
+  // the manual box, typed answer always wins, one bounded
+  // refresh/retry, then the website's own Verify button runs.
+  // Captcha token is never read, stored or logged here.
+  let fcCaptchaOcrState = null;
+  function fcCaptchaImageSrc() {
+    try {
+      const img = document.querySelector('.captcha-image img, img.captcha-image, .captcha-container img');
+      const src = img && (img.currentSrc || img.src);
+      if (src && /^data:image\//i.test(src)) return src;
+      const nodes = getVueNodes();
+      for (const v of (nodes.allVms || [])) {
+        const cands = [v && v.captchaImage, v && v.$refs && v.$refs.nidCaptchaRef && v.$refs.nidCaptchaRef.captchaImage];
+        for (const c of cands) if (c && /^data:image\//i.test(String(c))) return String(c);
+      }
+      return src || '';
+    } catch (_) { return ''; }
+  }
+  function fcCaptchaInput() {
+    try {
+      return document.querySelector('.captcha-component input, .captcha-container + .v-input input, input[placeholder*="ক্যাপচা"], input[placeholder*="উত্তর"]');
+    } catch (_) { return null; }
+  }
+  function fcCaptchaOcrArm(payload, attempt) {
+    const image = fcCaptchaImageSrc();
+    fcCaptchaOcrState = { attempt: attempt || 0, headId: fcPayloadHeadId(payload),
+      image, at: Date.now(), submitted: false };
+    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+      detail: { version: FC_INJECT_VERSION, success: true, requestMode: true,
+        captchaOcrRequest: true, captchaImage: image, captchaAttempt: attempt || 0,
+        message: 'Request: reading captcha… you can type the answer meanwhile.' }
+    }));
+  }
+  fcOnWindow(fcEvent('CAPTCHA_ANSWER'), async (event) => {
+    const d = (event && event.detail) || {};
+    const st = fcCaptchaOcrState;
+    if (!st || st.submitted) return;
+    if (Number(d.attempt || 0) !== Number(st.attempt || 0)) return;
+    const answer = String(d.answer || '').trim();
+    const input = fcCaptchaInput();
+    if (!answer || !input) {
+      try { seqStatusPill('Request: captcha unreadable — type the answer and press Verify.'); } catch (_) {}
+      return;
+    }
+    if (String(input.value || '').trim()) return; // typed wins
+    st.submitted = true;
+    try {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value');
+      if (setter && setter.set) setter.set.call(input, answer);
+      else input.value = answer;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (_) { input.value = answer; }
+    await new Promise((r) => setTimeout(r, 250));
+    if (String(input.value || '').trim() !== answer) return; // typed wins
+    const btn = document.querySelector('.verify-btn, #verify-button')
+      || [...document.querySelectorAll('button')].find((b) =>
+        !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
+        && /verify|যাচাই/i.test(b.textContent || ''));
+    if (!btn || btn.disabled) return;
+    try { seqStatusPill('Request: verifying…'); } catch (_) {}
+    btn.click();
+    // Bounded one refresh/retry if captcha rejected.
+    const t0 = Date.now();
+    while (Date.now() - t0 < 20000) {
+      await new Promise((r) => setTimeout(r, 500));
+      const nodes = getVueNodes();
+      if (fcStrictVerified(st.headId, nodes.allVms)
+          || isHalnagadUpdatePath() || halnagadVmNow()) return;
+      const errText = String(document.body && document.body.textContent || '');
+      const rejected = /captcha.*(not correct|incorrect|invalid)|ক্যাপচা.*(সঠিক নয়|ভুল)/i.test(errText);
+      const cleared = fcCaptchaInput() && !String(fcCaptchaInput().value || '').trim()
+        && Date.now() - t0 > 4000;
+      if ((rejected || cleared) && st.attempt < 1) {
+        const refresh = document.querySelector('.captcha-container button, .captcha-component button');
+        if (refresh) refresh.click();
+        await new Promise((r) => setTimeout(r, 900));
+        fcCaptchaOcrArm({ head: { nid: st.headId } }, st.attempt + 1);
+        return;
+      }
+      if (rejected || cleared) {
+        try { seqStatusPill('Request: captcha not accepted — type the answer and press Verify.'); } catch (_) {}
+        return;
+      }
     }
   });
 

@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.269-live';
+const CURRENT_VERSION_TAG = 'v4.9.271-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.269-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v144';
+const EXPECTED_INJECTOR_VERSION = 'v146';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2595,6 +2595,36 @@ try { banglishEnabled = localStorage.getItem('fc_pro_banglish') !== '0'; } catch
 // sessions. On = the Check NID button shows beside প্রধান করুন and
 // extracted NIDs are auto-checked after extraction; off = no button,
 // no auto-check, no probe of the dummy proxy at all.
+let requestModeEnabled = true;
+try { requestModeEnabled = localStorage.getItem('fc_pro_request_mode') !== '0'; } catch (_) {}
+// (v4.9.271) Request Test default ON for draft testing: save/read
+// back only, never consent/finalize. Stored '0' enables direct final.
+let requestTestEnabled = true;
+try { requestTestEnabled = localStorage.getItem('fc_pro_request_test') !== '0'; } catch (_) {}
+function paintRequestMode() {
+  const rb = $('requestBtn');
+  if (rb) {
+    rb.style.display = requestModeEnabled ? '' : 'none';
+    const label = requestTestEnabled ? 'Request Draft' : 'Request Submit';
+    const svg = rb.querySelector('svg');
+    rb.textContent = '';
+    if (svg) rb.appendChild(svg);
+    rb.appendChild(document.createTextNode(label));
+    rb.title = requestTestEnabled
+      ? 'Request Test: save/read back draft only, no consent or final submit'
+      : 'Request-based direct final submit after captcha Verify and read-back';
+  }
+  const tb = $('requestToggleBtn');
+  if (tb) { tb.textContent = requestModeEnabled ? 'Request: On' : 'Request: Off';
+    tb.setAttribute('aria-pressed', requestModeEnabled ? 'true' : 'false'); }
+  const tt = $('requestTestToggleBtn');
+  if (tt) { tt.textContent = requestTestEnabled ? 'Request Test: On' : 'Request Test: Off';
+    tt.setAttribute('aria-pressed', requestTestEnabled ? 'true' : 'false');
+    tt.style.display = requestModeEnabled ? '' : 'none'; }
+  if (!requestModeEnabled) {
+    document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => el.remove());
+  }
+}
 let nidCheckEnabled = false;
 try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catch (_) {}
 // Burst capture (v4.9.76): on by default, remembered across sessions.
@@ -3968,6 +3998,7 @@ function initApp() {
     if (extractionController) extractionController.abort();
   });
   $('autofillBtn').addEventListener('click', triggerFormAutofill);
+  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', () => { if (requestModeEnabled) triggerFormAutofill(true); }); }
 
   $('copyJsonBtn').addEventListener('click', async () => {
     if (!state.lastExtracted) return;
@@ -4270,6 +4301,23 @@ function initApp() {
   const nidCheckToggleBtn = $('nidCheckToggleBtn');
   const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN যাচাই: On' : 'NID/BRN যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); } };
   paintNidCheckBtn();
+  paintRequestMode();
+  { const rtb = $('requestToggleBtn');
+    if (rtb) rtb.addEventListener('click', () => {
+      requestModeEnabled = !requestModeEnabled;
+      try { localStorage.setItem('fc_pro_request_mode', requestModeEnabled ? '1' : '0'); } catch (_) {}
+      paintRequestMode();
+      setStatus(requestModeEnabled ? ('Request mode on — ' + (requestTestEnabled ? 'Request Draft' : 'Request Submit') + ' shows beside Auto-Fill.') : 'Request mode off — Auto-Fill only.', 'ok');
+    }); }
+  { const rtt = $('requestTestToggleBtn');
+    if (rtt) rtt.addEventListener('click', () => {
+      requestTestEnabled = !requestTestEnabled;
+      try { localStorage.setItem('fc_pro_request_test', requestTestEnabled ? '1' : '0'); } catch (_) {}
+      paintRequestMode();
+      setStatus(requestTestEnabled
+        ? 'Request Test on — Request Draft saves/read-backs only; not submitted.'
+        : 'Request Test off — Request Submit will send the final submit.', 'ok');
+    }); }
   if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
     nidCheckEnabled = !nidCheckEnabled;
     try { localStorage.setItem('fc_pro_nid_check', nidCheckEnabled ? '1' : '0'); } catch (_) {}
@@ -4509,7 +4557,7 @@ function handleIncomingMessages(e) {
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true, null, { source: 'session' });
         renderExtractedCards(state.lastExtracted);
-        $('autofillBtn').disabled = false;
+        $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
         setStatus('Restored previous session data automatically!', 'ok');
         // (v4.9.129) The editable cards rebuild from lastExtracted
         // (the raw AI JSON), so portal spellings applied before the
@@ -4661,7 +4709,7 @@ function handleIncomingMessages(e) {
         }
         setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
         try {
-          const dispatched = sendAutofillPayload({ autoStartAck: {
+          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, autoStartAck: {
             id: detail.id, ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
           if (dispatched !== true) {
@@ -4730,7 +4778,7 @@ function handleIncomingMessages(e) {
       halnagadAutoStartToken = null;
       postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
       setStatus('Verify succeeded but no halnagad offer appeared — filling normal form.', 'err');
-      sendAutofillPayload({});
+      sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest });
     }
   }
   if (e.data.action === 'FC_WEBSITE_TOAST') {
@@ -4739,6 +4787,10 @@ function handleIncomingMessages(e) {
   }
 
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
+    if (e.data.detail && e.data.detail.captchaOcrRequest && requestModeEnabled) {
+      void runRequestCaptchaOcr(e.data.detail);
+      return;
+    }
     if (e.data.detail && e.data.detail.version) noteInjectorVersion(e.data.detail.version);
     if (e.data.detail && e.data.detail.verificationOnly) {
       const vd = e.data.detail;
@@ -4885,7 +4937,7 @@ function handleIncomingMessages(e) {
       runMobileBatchCheck(state.lastExtracted);
       // Halnagad (v4.9.36): the programme the site found for the head.
       if (res.payload.halnagad) applyHalnagadBenefit(res.payload.halnagad);
-      $('autofillBtn').disabled = false;
+      $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
       // (v4.9.166) Pull must not wipe a captured replacement: keep
       // captured/replace entries over the pulled same-slot photo.
       {
@@ -8920,7 +8972,7 @@ function addImage(category, base64, name, source) {
   if (!state.lastExtracted) {
     state.lastExtracted = blankFormData();
     renderExtractedCards(state.lastExtracted);
-    $('autofillBtn').disabled = false;
+    $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
   } else {
     // (v4.9.84) A photo on an existing record re-opens the Household
     // / 2500 gate and re-checks People visibility — without this the
@@ -11155,7 +11207,7 @@ function clearAll() {
   renderPreviews('other');
   renderPulledImages();
   $('resultsWrap').classList.remove('visible');
-  $('autofillBtn').disabled = true;
+  $('autofillBtn').disabled = true; { const rb=$('requestBtn'); if(rb) rb.disabled=true; }
   setStatus('All cleared — uploads, record and draft photos (Saved Area settings kept for next family).', 'idle');
 }
 
@@ -13758,7 +13810,7 @@ function setupNativeCropper() {
     // Auto-Fill clicked in that window sends a payload without the
     // new photo. Re-enabled in the finally at the end of this
     // handler, always — including on error.
-    $('autofillBtn').disabled = true;
+    $('autofillBtn').disabled = true; { const rb=$('requestBtn'); if(rb) rb.disabled=true; }
     try {
     // (v4.9.86) A slot crop renders once from the original at the
     // site's output size — no re-encode of the display canvas, no
@@ -13859,7 +13911,7 @@ function setupNativeCropper() {
       }
     }
     } finally {
-      $('autofillBtn').disabled = false;
+      $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     }
   });
 }
@@ -15623,7 +15675,7 @@ function newBlankForm() {
   // (v4.9.83) Re-render the Form Photos card too, or the previous
   // family's thumbnails stay on screen until some other render.
   renderPulledImages();
-  $('autofillBtn').disabled = false;
+  $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
   saveSessionState();
   setStatus('Blank form — type every name by hand. Add members with + সদস্য যোগ করুন.', 'ok');
 }
@@ -17366,7 +17418,7 @@ async function runExtraction() {
     runBrnBatchCheck(normalized);
     runMobileBatchCheck(normalized);
     runBenefitBatchCheck(normalized);
-    $('autofillBtn').disabled = false;
+    $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     const defs = normalized.form_defaults;
     setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
     // (v4.9.136) One extract work event per successful landing.
@@ -17618,6 +17670,96 @@ function refreshHalnagadAutoStartFingerprint(beforeFp) {
     return true;
   } catch (_) { return false; }
 }
+// (v4.9.271) Request-mode captcha OCR like BRN check: manual box
+// shows immediately, OCR runs parallel through the existing AI
+// route, typed answer wins, OCR failure leaves manual Verify.
+async function ocrCaptchaImage(imageDataUrl) {
+  const prompt = 'Read this captcha image. If it is a maths question, give only the numeric answer. If it is text/letters, give only the exact characters. Reply with the answer only, no explanation.';
+  const provider = localStorage.getItem(STORAGE_PROVIDER) || 'google';
+  const model = (typeof getActiveModel === 'function') ? getActiveModel() : '';
+  const b64 = String(imageDataUrl || '').replace(/^data:image\/[^;]+;base64,/, '');
+  if (!b64 || b64 === imageDataUrl) return '';
+  if (provider === 'custom' || provider === 'custom_fast') {
+    const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '').replace(/\/$/, '');
+    if (!baseUrl) return '';
+    const headers = { 'Content-Type': 'application/json' };
+    const bearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
+    if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
+    Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
+    const res = await fetch(baseUrl + '/api/generate', { method: 'POST', headers,
+      body: JSON.stringify({ model, thinking: false, thinking_mode: 'off',
+        json_mode: false, temporary: true, stream: false, prompt,
+        images: [imageDataUrl] }) });
+    if (!res.ok) return '';
+    const payload = await res.json().catch(() => ({}));
+    return String(payload.text || payload.response || '').trim();
+  }
+  const apiKey = (typeof getNextApiKey === 'function') ? getNextApiKey() : '';
+  if (!apiKey || !model) return '';
+  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'
+    + encodeURIComponent(model) + ':generateContent', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [
+      { text: prompt }, { inlineData: { mimeType: 'image/png', data: b64 } }] }],
+      generationConfig: { temperature: 0 } }) });
+  if (!res.ok) return '';
+  const payload = await res.json().catch(() => ({}));
+  return String((payload.candidates && payload.candidates[0]
+    && payload.candidates[0].content && payload.candidates[0].content.parts || [])
+    .map((p) => p.text || '').join(' ')).trim();
+}
+async function runRequestCaptchaOcr(detail) {
+  const attempt = Number(detail.captchaAttempt || 0);
+  document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => el.remove());
+  const box = document.createElement('div');
+  box.dataset.requestCaptchaBox = '1';
+  box.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 10px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--surface-muted);';
+  const hint = document.createElement('div');
+  hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
+  hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
+  box.appendChild(hint);
+  if (detail.captchaImage) {
+    const img = document.createElement('img');
+    img.alt = 'Captcha'; img.src = detail.captchaImage;
+    img.style.cssText = 'height:36px;border-radius:4px;background:#fff;';
+    box.appendChild(img);
+  }
+  const input = document.createElement('input');
+  input.placeholder = 'Captcha answer';
+  input.style.cssText = 'flex:1;min-width:90px;padding:6px;border-radius:6px;';
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'btn btn-xs'; btn.textContent = 'Verify';
+  let submitted = false;
+  const submit = (answer) => {
+    const a = String(answer || '').trim();
+    if (!a || submitted) return;
+    submitted = true;
+    postToParent({ action: 'FC_CAPTCHA_ANSWER', detail: { answer: a, attempt } });
+    setStatus('Captcha sent — verifying…', 'idle');
+  };
+  btn.addEventListener('click', () => submit(input.value));
+  box.append(input, btn);
+  const dock = document.querySelector('.bottom-dock');
+  if (dock && dock.parentNode) dock.parentNode.insertBefore(box, dock);
+  else document.body.appendChild(box);
+  setStatus('Request: reading captcha — manual answer is open meanwhile.', 'idle');
+  try {
+    const raw = await ocrCaptchaImage(detail.captchaImage);
+    const answer = String(raw || '').replace(/[^0-9A-Za-z+\-*/= ]/g, '').trim();
+    const solved = (typeof solveBrnMathCaptcha === 'function')
+      ? solveBrnMathCaptcha(answer) : answer;
+    if (!solved) { hint.textContent = 'Captcha unreadable automatically — type the answer and tap Verify.'; return; }
+    if (String(input.value || '').trim()) {
+      hint.textContent = 'AI read: ' + solved + ' — your typed answer stays.';
+      return;
+    }
+    input.value = solved;
+    submit(solved);
+  } catch (_) {
+    hint.textContent = 'Captcha OCR failed — type the answer and tap Verify.';
+  }
+}
+
 function sendAutofillPayload(opts) {
   // (v4.9.266) Convert panel blob photos to dataURL bytes first.
   if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {
@@ -17680,12 +17822,12 @@ function sendAutofillPayload(opts) {
       const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
       halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
         fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
-        knownBenefit: true, verdict: known.verdict, program: known.program } : null;
+        knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest) } : null;
       const verification = (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null;
       const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
         id, verdict: known.verdict, program: known.program || '',
-        armOnly: true, verification, autoStart: { id, fingerprint } }) === true;
+        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), autoStart: { id, fingerprint } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -17733,10 +17875,11 @@ function sendAutofillPayload(opts) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
-      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '' } : null;
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest) } : null;
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
+  if (opts && opts.requestMode) { payload._fcRequestMode = true; if (opts.requestTest) payload._fcRequestTest = true; }
   // Unified pre-Verify partial: every panel Auto-Fill carries the
   // verification subset + benefit verdict. Injector writes only
   // verification on an unverified normal form, then continues full
@@ -17762,7 +17905,7 @@ function sendAutofillPayload(opts) {
   return true;
 }
 
-async function triggerFormAutofill() {
+async function triggerFormAutofill(requestMode) {
   if (!state.lastExtracted) return;
   if (!(await ensureInjectorVersionOk())) {
     setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
@@ -17786,7 +17929,7 @@ async function triggerFormAutofill() {
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
-  sendAutofillPayload({ armAutoStart: true });
+  sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode, requestTest: !!requestMode && requestTestEnabled });
 }
 
 // EXPORT_FILENAME_START
@@ -17933,7 +18076,7 @@ function importExtractedJson(e) {
       renderExtractedCards(normalized);
       publishHalnagadGateIdentity(normalized);
       runMobileBatchCheck(normalized);
-      $('autofillBtn').disabled = false;
+      $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
       let restoredPhotos = 0;
       if (incomingImages) restoredPhotos = restoreImportedImages(incomingImages);
       const strippedNote = (state._strippedPhotoSlots && state._strippedPhotoSlots.length)
