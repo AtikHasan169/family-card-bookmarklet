@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.271-live';
+const CURRENT_VERSION_TAG = 'v4.9.272-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.271-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v146';
+const EXPECTED_INJECTOR_VERSION = 'v147';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2597,7 +2597,7 @@ try { banglishEnabled = localStorage.getItem('fc_pro_banglish') !== '0'; } catch
 // no auto-check, no probe of the dummy proxy at all.
 let requestModeEnabled = true;
 try { requestModeEnabled = localStorage.getItem('fc_pro_request_mode') !== '0'; } catch (_) {}
-// (v4.9.271) Request Test default ON for draft testing: save/read
+// (v4.9.272) Request Test default ON for draft testing: save/read
 // back only, never consent/finalize. Stored '0' enables direct final.
 let requestTestEnabled = true;
 try { requestTestEnabled = localStorage.getItem('fc_pro_request_test') !== '0'; } catch (_) {}
@@ -2624,6 +2624,7 @@ function paintRequestMode() {
   if (!requestModeEnabled) {
     document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => el.remove());
   }
+  try { if (typeof renderRequestResultCard === 'function') renderRequestResultCard(); } catch (_) {}
 }
 let nidCheckEnabled = false;
 try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catch (_) {}
@@ -4301,6 +4302,7 @@ function initApp() {
   const nidCheckToggleBtn = $('nidCheckToggleBtn');
   const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN যাচাই: On' : 'NID/BRN যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); } };
   paintNidCheckBtn();
+  if (typeof wireRequestResultCard === 'function') wireRequestResultCard();
   paintRequestMode();
   { const rtb = $('requestToggleBtn');
     if (rtb) rtb.addEventListener('click', () => {
@@ -4786,10 +4788,23 @@ function handleIncomingMessages(e) {
     if (toastText) setStatus('Website: ' + toastText, 'err');
   }
 
+  if (e.data.action === 'FC_REQUEST_RESUME') {
+    if (requestModeEnabled && state.lastExtracted) {
+      setStatus('Request: form opened — resuming the same request…', 'idle');
+      void triggerFormAutofill(true);
+    }
+    return;
+  }
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
+    if (e.data.detail && e.data.detail.requestResult) saveRequestResult(e.data.detail.requestResult);
     if (e.data.detail && e.data.detail.captchaOcrRequest && requestModeEnabled) {
       void runRequestCaptchaOcr(e.data.detail);
       return;
+    }
+    if (e.data.detail && (e.data.detail.captchaImageUpdate || e.data.detail.captchaStatus)
+        && requestModeEnabled) {
+      updateRequestCaptchaBox(e.data.detail);
+      if (!e.data.detail.requestProgress) return;
     }
     if (e.data.detail && e.data.detail.version) noteInjectorVersion(e.data.detail.version);
     if (e.data.detail && e.data.detail.verificationOnly) {
@@ -16865,7 +16880,7 @@ async function socketGenerateText(opts) {
     entry.handler = handler;
     generateSent = true;
     try {
-      entry.ws.send(JSON.stringify({ type: 'generate', id: id, fast: !!(opts && opts.fast), model: opts && opts.model, prompt: opts && opts.prompt, thinking_mode: opts && opts.thinkingMode, thinking: !!(opts && opts.thinkingMode && opts.thinkingMode !== 'off'), json_mode: true, temporary: true, stream: true, images: (opts && opts.images) || [] }));
+      entry.ws.send(JSON.stringify({ type: 'generate', id: id, fast: !!(opts && opts.fast), model: opts && opts.model, prompt: opts && opts.prompt, thinking_mode: opts && opts.thinkingMode, thinking: !!(opts && opts.thinkingMode && opts.thinkingMode !== 'off'), json_mode: !(opts && opts.jsonMode === false), temporary: true, stream: true, images: (opts && opts.images) || [] }));
     } catch (err) { settleReject(fail('Socket extraction: ' + ((err && err.message) || 'generate send failed'), !accepted), true); }
   });
 }
@@ -17670,96 +17685,500 @@ function refreshHalnagadAutoStartFingerprint(beforeFp) {
     return true;
   } catch (_) { return false; }
 }
-// (v4.9.271) Request-mode captcha OCR like BRN check: manual box
-// shows immediately, OCR runs parallel through the existing AI
-// route, typed answer wins, OCR failure leaves manual Verify.
-async function ocrCaptchaImage(imageDataUrl) {
+// (v4.9.272) Request-mode captcha OCR like BRN check: manual box
+// shows immediately, OCR runs parallel through the SAME provider
+// route as extraction (socket first for custom/custom_fast, then
+// custom_fast multipart /api/generate/fast or custom JSON
+// /api/generate, SSE then plain; Google direct with the real MIME).
+// v271 sent custom_fast to the wrong JSON route and collapsed every
+// failure (non-data image, missing config, HTTP error, empty AI,
+// narrow response parsing, hardcoded PNG MIME) into a silent '' —
+// that is why the captcha stayed hand-fill. Every stage now reports
+// exactly; typed answer always wins; stale attempts are dropped.
+function captchaStageError(stage, error) {
+  return { ok: false, answer: '', stage, error: String(error || stage) };
+}
+function captchaMimeFromBase64(b64) {
+  const s = String(b64 || '');
+  if (s.startsWith('/9j/')) return 'image/jpeg';
+  if (s.startsWith('iVBOR')) return 'image/png';
+  if (s.startsWith('R0lGOD')) return 'image/gif';
+  if (s.startsWith('UklGR')) return 'image/webp';
+  if (s.startsWith('PHN2Z') || s.startsWith('PD94b')) return 'image/svg+xml';
+  return '';
+}
+async function blobToDataUrl(blob) {
+  return await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(new Error('image blob could not be read'));
+    r.readAsDataURL(blob);
+  });
+}
+async function rasterizeCaptchaDataUrl(dataUrl) {
+  // SVG (and any browser-decodable shape) -> PNG canvas data URL so
+  // every AI route receives a raster image with a true MIME.
+  return await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = Math.max(1, img.naturalWidth || img.width || 300);
+        const h = Math.max(1, img.naturalHeight || img.height || 100);
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL('image/png'));
+      } catch (e) { reject(e); }
+    };
+    img.onerror = () => reject(new Error('captcha image could not be decoded'));
+    img.src = dataUrl;
+  });
+}
+async function normalizeCaptchaImageInput(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return captchaStageError('image-not-found', 'captcha image not found');
+  let dataUrl = '';
+  const m = raw.match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/i);
+  if (m) {
+    const mime = (m[1] || 'image/png').toLowerCase();
+    if (m[2]) dataUrl = 'data:' + mime + ';base64,' + m[3].replace(/\s+/g, '');
+    else {
+      try { dataUrl = 'data:' + mime + ';base64,' + btoa(unescape(encodeURIComponent(decodeURIComponent(m[3])))); }
+      catch (_) { return captchaStageError('image-unsupported', 'captcha image encoding unsupported'); }
+    }
+  } else if (/^[A-Za-z0-9+/=\s]+$/.test(raw) && raw.replace(/\s+/g, '').length > 80) {
+    const b64 = raw.replace(/\s+/g, '');
+    const mime = captchaMimeFromBase64(b64);
+    if (!mime) return captchaStageError('image-unsupported', 'captcha image shape unsupported (bare base64, unknown type)');
+    dataUrl = 'data:' + mime + ';base64,' + b64;
+  } else if (/^(blob:|https?:\/\/|\/)/i.test(raw)) {
+    try {
+      const res = await fetch(raw, { credentials: 'include' });
+      if (!res.ok) return captchaStageError('image-fetch-failed', 'captcha image fetch failed: HTTP ' + res.status);
+      const blob = await res.blob();
+      if (!blob || !blob.size) return captchaStageError('image-not-found', 'captcha image empty');
+      dataUrl = await blobToDataUrl(blob.type ? blob : new Blob([blob], { type: 'image/png' }));
+    } catch (e) {
+      return captchaStageError('image-fetch-failed', 'captcha image fetch failed: ' + ((e && e.message) || e));
+    }
+  } else {
+    return captchaStageError('image-unsupported', 'captcha image shape unsupported');
+  }
+  const mime = (dataUrl.match(/^data:([^;]+);/) || [])[1] || '';
+  if (mime === 'image/svg+xml' || !/^image\/(png|jpeg|gif|webp)$/i.test(mime)) {
+    try { dataUrl = await rasterizeCaptchaDataUrl(dataUrl); }
+    catch (e) { return captchaStageError('image-unsupported', 'captcha image unsupported: ' + ((e && e.message) || e)); }
+  }
+  const parts = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
+  if (!parts || parts[2].length < 40) return captchaStageError('image-not-found', 'captcha image empty');
+  return { ok: true, dataUrl, mime: parts[1].toLowerCase(), base64: parts[2] };
+}
+function parseAiAnswerText(payload) {
+  if (payload === null || payload === undefined) return '';
+  if (typeof payload === 'string') {
+    const t = payload.trim();
+    if (/^[{[]/.test(t)) {
+      try { return parseAiAnswerText(JSON.parse(t)); } catch (_) {}
+    }
+    return t;
+  }
+  if (typeof payload === 'number') return String(payload);
+  if (Array.isArray(payload)) {
+    return payload.map((x) => parseAiAnswerText(x)).filter(Boolean).join(' ').trim();
+  }
+  if (typeof payload !== 'object') return '';
+  for (const k of ['answer', 'captcha', 'captcha_value', 'text', 'response', 'output', 'result', 'content']) {
+    if (payload[k] !== undefined && payload[k] !== null && payload[k] !== '') {
+      const v = parseAiAnswerText(payload[k]);
+      if (v) return v;
+    }
+  }
+  if (Array.isArray(payload.choices)) {
+    const v = payload.choices.map((c) => parseAiAnswerText(
+      (c && (c.message || c.delta || c.text)) || '')).filter(Boolean).join(' ').trim();
+    if (v) return v;
+  }
+  if (Array.isArray(payload.candidates)) {
+    const v = payload.candidates.map((c) => parseAiAnswerText(
+      c && c.content && c.content.parts)).filter(Boolean).join(' ').trim();
+    if (v) return v;
+  }
+  if (payload.delta !== undefined) {
+    const v = parseAiAnswerText(payload.delta);
+    if (v) return v;
+  }
+  if (payload.data !== undefined) return parseAiAnswerText(payload.data);
+  return '';
+}
+function cleanCaptchaAnswer(raw) {
+  let text = parseAiAnswerText(raw);
+  text = text.replace(/```[a-z]*|```/gi, ' ').trim();
+  const labelled = text.match(/(?:answer|captcha|result)\s*[:=]\s*([0-9A-Za-z+\-*/= ]{1,24})/i);
+  if (labelled) text = labelled[1];
+  text = text.replace(/[^0-9A-Za-z+\-*/= ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const solved = (typeof solveBrnMathCaptcha === 'function')
+    ? solveBrnMathCaptcha(text) : text;
+  const out = String(solved || '').replace(/[^0-9A-Za-z]/g, '').trim();
+  if (!out || out.length > 24) return '';
+  return out;
+}
+async function ocrCaptchaImage(imageInput) {
   const prompt = 'Read this captcha image. If it is a maths question, give only the numeric answer. If it is text/letters, give only the exact characters. Reply with the answer only, no explanation.';
+  const norm = await normalizeCaptchaImageInput(imageInput);
+  if (!norm.ok) return norm;
   const provider = localStorage.getItem(STORAGE_PROVIDER) || 'google';
   const model = (typeof getActiveModel === 'function') ? getActiveModel() : '';
-  const b64 = String(imageDataUrl || '').replace(/^data:image\/[^;]+;base64,/, '');
-  if (!b64 || b64 === imageDataUrl) return '';
-  if (provider === 'custom' || provider === 'custom_fast') {
-    const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '').replace(/\/$/, '');
-    if (!baseUrl) return '';
-    const headers = { 'Content-Type': 'application/json' };
-    const bearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
-    if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
-    Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
-    const res = await fetch(baseUrl + '/api/generate', { method: 'POST', headers,
-      body: JSON.stringify({ model, thinking: false, thinking_mode: 'off',
-        json_mode: false, temporary: true, stream: false, prompt,
-        images: [imageDataUrl] }) });
-    if (!res.ok) return '';
+  if (!model) return captchaStageError('config-missing', 'AI model not set in Settings');
+  try {
+    if (provider === 'custom' || provider === 'custom_fast') {
+      const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '').replace(/\/+$/, '');
+      if (!baseUrl) return captchaStageError('config-missing', 'custom gateway address not set in Settings');
+      const bearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
+      const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING) || 'off';
+      let text = null;
+      let route = '';
+      if (typeof socketGenerateText === 'function') {
+        try {
+          text = await socketGenerateText({ baseUrl, customBearer: bearer,
+            fast: provider === 'custom_fast', model, prompt,
+            thinkingMode, jsonMode: false, images: [norm.dataUrl] });
+          route = 'socket';
+        } catch (socketErr) {
+          if (!socketErr || !socketErr.socketFallback) {
+            return captchaStageError('route-failed',
+              'captcha OCR socket route failed: ' + ((socketErr && socketErr.message) || socketErr));
+          }
+        }
+      }
+      if (text === null) {
+        const send = async (stream) => {
+          let res;
+          if (provider === 'custom_fast') {
+            const fd = new FormData();
+            fd.append('model', model);
+            fd.append('thinking_mode', thinkingMode);
+            fd.append('json_mode', 'false');
+            fd.append('temporary', 'true');
+            fd.append('stream', stream ? 'true' : 'false');
+            fd.append('prompt', prompt);
+            const bin = atob(norm.base64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            fd.append('files', new Blob([bytes], { type: norm.mime }), 'captcha.' + norm.mime.split('/')[1]);
+            const headers = {};
+            if (bearer) headers.Authorization = 'Bearer ' + bearer;
+            Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
+            res = await fetch(baseUrl + '/api/generate/fast', { method: 'POST', headers, body: fd });
+          } else {
+            const headers = { 'Content-Type': 'application/json' };
+            if (bearer) headers.Authorization = 'Bearer ' + bearer;
+            Object.assign(headers, (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}));
+            res = await fetch(baseUrl + '/api/generate', { method: 'POST', headers,
+              body: JSON.stringify({ model, thinking: thinkingMode !== 'off',
+                thinking_mode: thinkingMode, json_mode: false, temporary: true,
+                stream, prompt, images: [norm.dataUrl] }) });
+          }
+          if (!res.ok) {
+            const p = await res.json().catch(() => ({}));
+            const msg = parseAiAnswerText(p && (p.error || p.detail || p.message)) || ('HTTP ' + res.status);
+            const err = new Error(msg); err.status = res.status; throw err;
+          }
+          return res;
+        };
+        route = provider === 'custom_fast' ? 'custom_fast multipart' : 'custom JSON';
+        const streamed = (typeof readStreamedText === 'function')
+          ? await readStreamedText(await send(true)) : null;
+        if (streamed !== null && streamed !== undefined) text = streamed;
+        else {
+          const plain = await send(false);
+          const ct = String((plain.headers && plain.headers.get && plain.headers.get('content-type')) || '');
+          text = /json/i.test(ct) ? parseAiAnswerText(await plain.json().catch(() => ({})))
+            : await plain.text().catch(() => '');
+        }
+      }
+      const answer = cleanCaptchaAnswer(text);
+      if (!String(text || '').trim()) return captchaStageError('ai-empty', 'AI returned empty captcha answer (' + route + ')');
+      if (!answer) return captchaStageError('answer-unparseable', 'AI captcha answer could not be parsed');
+      return { ok: true, answer, stage: 'ocr-ok', route, provider };
+    }
+    const apiKey = (typeof getNextApiKey === 'function') ? getNextApiKey() : '';
+    if (!apiKey) return captchaStageError('config-missing', 'Google API key not set in Settings');
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'
+      + encodeURIComponent(model) + ':generateContent', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [
+        { text: prompt }, { inlineData: { mimeType: norm.mime, data: norm.base64 } }] }],
+        generationConfig: { temperature: 0 } }) });
     const payload = await res.json().catch(() => ({}));
-    return String(payload.text || payload.response || '').trim();
+    if (!res.ok) {
+      return captchaStageError('route-failed', 'captcha OCR Google route failed: HTTP ' + res.status
+        + (payload && payload.error && payload.error.message ? ' — ' + payload.error.message : ''));
+    }
+    const text = parseAiAnswerText(payload);
+    if (!text) return captchaStageError('ai-empty', 'AI returned empty captcha answer (Google)');
+    const answer = cleanCaptchaAnswer(text);
+    if (!answer) return captchaStageError('answer-unparseable', 'AI captcha answer could not be parsed');
+    return { ok: true, answer, stage: 'ocr-ok', route: 'google', provider };
+  } catch (e) {
+    return captchaStageError('route-failed', 'captcha OCR route failed: ' + ((e && e.message) || e));
   }
-  const apiKey = (typeof getNextApiKey === 'function') ? getNextApiKey() : '';
-  if (!apiKey || !model) return '';
-  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'
-    + encodeURIComponent(model) + ':generateContent', { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    body: JSON.stringify({ contents: [{ role: 'user', parts: [
-      { text: prompt }, { inlineData: { mimeType: 'image/png', data: b64 } }] }],
-      generationConfig: { temperature: 0 } }) });
-  if (!res.ok) return '';
-  const payload = await res.json().catch(() => ({}));
-  return String((payload.candidates && payload.candidates[0]
-    && payload.candidates[0].content && payload.candidates[0].content.parts || [])
-    .map((p) => p.text || '').join(' ')).trim();
 }
+let requestCaptchaBoxSeq = 0;
 async function runRequestCaptchaOcr(detail) {
   const attempt = Number(detail.captchaAttempt || 0);
+  const seq = ++requestCaptchaBoxSeq;
   document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => el.remove());
   const box = document.createElement('div');
   box.dataset.requestCaptchaBox = '1';
+  box.dataset.attempt = String(attempt);
+  box.dataset.seq = String(seq);
   box.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 10px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--surface-muted);';
   const hint = document.createElement('div');
-  hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
+  hint.dataset.captchaHint = '1';
+  hint.textContent = detail.captchaStage === 'image-not-found'
+    ? 'Captcha image not found yet — manual answer is open; image will appear when loaded.'
+    : 'Captcha: reading automatically — or type the answer and tap Verify.';
   hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
   box.appendChild(hint);
-  if (detail.captchaImage) {
-    const img = document.createElement('img');
-    img.alt = 'Captcha'; img.src = detail.captchaImage;
-    img.style.cssText = 'height:36px;border-radius:4px;background:#fff;';
-    box.appendChild(img);
-  }
+  const img = document.createElement('img');
+  img.alt = 'Captcha'; img.dataset.captchaImg = '1';
+  img.style.cssText = 'height:36px;border-radius:4px;background:#fff;display:none;';
+  if (detail.captchaImage) { img.src = detail.captchaImage; img.style.display = ''; }
+  box.appendChild(img);
   const input = document.createElement('input');
-  input.placeholder = 'Captcha answer';
+  input.placeholder = 'Captcha answer'; input.dataset.captchaInput = '1';
+  input.autocomplete = 'off';
   input.style.cssText = 'flex:1;min-width:90px;padding:6px;border-radius:6px;';
   const btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'btn btn-xs'; btn.textContent = 'Verify';
   let submitted = false;
-  const submit = (answer) => {
+  box._fcCaptchaSubmit = (answer, source) => {
     const a = String(answer || '').trim();
-    if (!a || submitted) return;
-    submitted = true;
-    postToParent({ action: 'FC_CAPTCHA_ANSWER', detail: { answer: a, attempt } });
-    setStatus('Captcha sent — verifying…', 'idle');
+    if (!a || submitted) return false;
+    submitted = true; box.dataset.submitted = '1';
+    postToParent({ action: 'FC_CAPTCHA_ANSWER',
+      detail: { answer: a, attempt, source: source || 'manual' } });
+    hint.textContent = source === 'ocr'
+      ? 'Captcha OCR filled — verifying…' : 'Captcha manual answer sent — verifying…';
+    setStatus('Captcha sent (' + (source === 'ocr' ? 'OCR' : 'manual') + ') — verifying…', 'idle');
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: source === 'ocr' ? 'ocr' : 'manual',
+        stage: source === 'ocr' ? 'ocr-filled' : 'manual-filled', attempt });
+    }
+    return true;
   };
-  btn.addEventListener('click', () => submit(input.value));
+  box._fcCaptchaSubmitted = () => submitted;
+  btn.addEventListener('click', () => box._fcCaptchaSubmit(input.value, 'manual'));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') box._fcCaptchaSubmit(input.value, 'manual'); });
   box.append(input, btn);
   const dock = document.querySelector('.bottom-dock');
   if (dock && dock.parentNode) dock.parentNode.insertBefore(box, dock);
   else document.body.appendChild(box);
   setStatus('Request: reading captcha — manual answer is open meanwhile.', 'idle');
-  try {
-    const raw = await ocrCaptchaImage(detail.captchaImage);
-    const answer = String(raw || '').replace(/[^0-9A-Za-z+\-*/= ]/g, '').trim();
-    const solved = (typeof solveBrnMathCaptcha === 'function')
-      ? solveBrnMathCaptcha(answer) : answer;
-    if (!solved) { hint.textContent = 'Captcha unreadable automatically — type the answer and tap Verify.'; return; }
-    if (String(input.value || '').trim()) {
-      hint.textContent = 'AI read: ' + solved + ' — your typed answer stays.';
-      return;
+  if (!detail.captchaImage) {
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: 'pending', stage: detail.captchaStage || 'image-not-found',
+        error: detail.captchaError || 'captcha image not found', attempt });
     }
-    input.value = solved;
-    submit(solved);
-  } catch (_) {
-    hint.textContent = 'Captcha OCR failed — type the answer and tap Verify.';
+    return; // image update event re-runs OCR on this same box
+  }
+  await runRequestCaptchaOcrOnBox(box, detail.captchaImage, attempt, seq);
+}
+async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
+  const hint = box.querySelector('[data-captcha-hint="1"]');
+  const input = box.querySelector('[data-captcha-input="1"]');
+  const img = box.querySelector('[data-captcha-img="1"]');
+  if (img && image) { img.src = image; img.style.display = ''; }
+  if (hint) hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
+  const result = await ocrCaptchaImage(image);
+  // Stale box / newer attempt / manual submit: OCR never overwrites.
+  if (!box.isConnected || Number(box.dataset.seq || 0) !== seq
+      || Number(box.dataset.attempt || 0) !== attempt
+      || (box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) return;
+  if (!result.ok) {
+    if (hint) hint.textContent = 'Captcha OCR stopped (' + result.stage + '): '
+      + result.error + ' — type the answer and tap Verify.';
+    setStatus('Captcha OCR ' + result.stage + ': ' + result.error + ' — manual answer is open.', 'err');
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: 'manual', stage: result.stage,
+        error: result.error, attempt });
+    }
+    return;
+  }
+  if (String(input.value || '').trim()) {
+    if (hint) hint.textContent = 'AI read: ' + result.answer + ' — your typed answer stays.';
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: 'manual', stage: 'typed-wins', attempt });
+    }
+    return;
+  }
+  input.value = result.answer;
+  box._fcCaptchaSubmit(result.answer, 'ocr');
+}
+function updateRequestCaptchaBox(detail) {
+  const box = document.querySelector('[data-request-captcha-box="1"]');
+  if (!box) { void runRequestCaptchaOcr(detail); return; }
+  const attempt = Number(detail.captchaAttempt || 0);
+  if (Number(box.dataset.attempt || 0) !== attempt) { void runRequestCaptchaOcr(detail); return; }
+  const hint = box.querySelector('[data-captcha-hint="1"]');
+  if (detail.captchaStatus && hint) hint.textContent = detail.captchaStatus;
+  if (detail.captchaImage && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+    void runRequestCaptchaOcrOnBox(box, detail.captchaImage, attempt, Number(box.dataset.seq || 0));
   }
 }
 
+// (v4.9.272) Persistent Request Result card. Injector sends a
+// sanitized result object (no token, no full NID/BRN, no account or
+// personal payload); panel persists the last one across reload.
+const REQUEST_RESULT_KEY = 'fc_pro_request_result_v1';
+let requestResultState = null;
+try {
+  const saved = JSON.parse(localStorage.getItem(REQUEST_RESULT_KEY) || 'null');
+  if (saved && typeof saved === 'object') requestResultState = saved;
+} catch (_) {}
+function requestResultEscape(v) {
+  return String(v === undefined || v === null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function sanitizeRequestResultClient(r) {
+  if (!r || typeof r !== 'object') return null;
+  const clean = JSON.parse(JSON.stringify(r));
+  const scrub = (o) => {
+    if (!o || typeof o !== 'object') return;
+    for (const k of Object.keys(o)) {
+      if (/token|nid|brn|verification_number|mobile|account_number|password|secret|authorization/i.test(k)
+          && k !== 'maskedId') { delete o[k]; continue; }
+      if (typeof o[k] === 'string') {
+        o[k] = o[k].replace(/\b\d{13,17}\b/g, (d) => '•••' + d.slice(-4)).slice(0, 600);
+      } else scrub(o[k]);
+    }
+  };
+  scrub(clean);
+  return clean;
+}
+function saveRequestResult(r) {
+  const clean = sanitizeRequestResultClient(r);
+  if (!clean) return;
+  requestResultState = clean;
+  try { localStorage.setItem(REQUEST_RESULT_KEY, JSON.stringify(clean)); } catch (_) {}
+  renderRequestResultCard();
+}
+function mergeRequestResultCaptcha(captcha) {
+  const base = requestResultState || { mode: 'normal', status: 'running', steps: [] };
+  saveRequestResult({ ...base, captcha: { ...(base.captcha || {}), ...captcha },
+    updatedAt: new Date().toISOString() });
+}
+function requestResultCopyText(r) {
+  if (!r) return '';
+  const lines = ['Family Card Request Result'];
+  lines.push('Mode: ' + (r.mode || 'normal') + (r.test ? ' (Request Test / draft)' : ''));
+  lines.push('Family ID: ' + (r.familyId || 'unavailable'));
+  lines.push('Head Name: ' + (r.headName || 'unavailable'));
+  lines.push('Head ID: ' + (r.maskedId || '•••'));
+  lines.push('Captcha: ' + ((r.captcha && r.captcha.method) || 'pending')
+    + ((r.captcha && r.captcha.stage) ? ' (' + r.captcha.stage + ')' : '')
+    + ((r.captcha && r.captcha.error) ? ' — ' + r.captcha.error : ''));
+  lines.push('Verification: ' + (r.verification || 'pending'));
+  if (r.photos) lines.push('Photos: ' + (r.photos.done || 0) + '/' + (r.photos.total || 3));
+  for (const s of (r.steps || [])) {
+    lines.push('- ' + s.label + ': ' + s.status + (s.detail ? ' — ' + s.detail : ''));
+  }
+  lines.push('Read-back: ' + ((r.readback && r.readback.status) || 'pending')
+    + ((r.readback && r.readback.detail) ? ' — ' + r.readback.detail : ''));
+  lines.push('Status: ' + (r.status || 'running'));
+  if (r.score !== undefined && r.score !== null && r.score !== '') lines.push('Score: ' + r.score);
+  if (r.draftIdMasked) lines.push('Draft ID: ' + r.draftIdMasked);
+  if (r.applicationIdMasked) lines.push('Application ID: ' + r.applicationIdMasked);
+  if (r.error) lines.push('Stopped: ' + (r.stopStage || 'error') + ' — ' + r.error);
+  if (r.finalizeResponse) {
+    lines.push('Submitted response: ' + JSON.stringify(r.finalizeResponse));
+  } else if (r.test) {
+    lines.push('Submitted response: none — draft only, not submitted.');
+  }
+  if (r.updatedAt) lines.push('Time: ' + r.updatedAt);
+  return lines.join('\n');
+}
+function renderRequestResultCard() {
+  const card = $('requestResultCard');
+  if (!card) return;
+  const r = requestResultState;
+  if (!r || !requestModeEnabled) { card.style.display = 'none'; return; }
+  card.style.display = '';
+  const badge = $('requestResultBadge');
+  if (badge) badge.textContent = r.status || 'running';
+  const stepIcon = (s) => s === 'done' ? '✓' : s === 'failed' ? '✕'
+    : s === 'running' ? '…' : '○';
+  const rows = [];
+  rows.push('<div><b>Mode:</b> ' + requestResultEscape(r.mode || 'normal')
+    + (r.test ? ' · Request Test (draft)' : ' · Request Submit') + '</div>');
+  rows.push('<div><b>Family ID:</b> ' + requestResultEscape(r.familyId || 'unavailable') + '</div>');
+  rows.push('<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable')
+    + ' <span style="color:var(--muted)">(' + requestResultEscape(r.maskedId || '•••') + ')</span></div>');
+  rows.push('<div><b>Captcha:</b> ' + requestResultEscape((r.captcha && r.captcha.method) || 'pending')
+    + ((r.captcha && r.captcha.stage) ? ' · ' + requestResultEscape(r.captcha.stage) : '')
+    + ((r.captcha && r.captcha.error) ? ' — ' + requestResultEscape(r.captcha.error) : '') + '</div>');
+  rows.push('<div><b>Verification:</b> ' + requestResultEscape(r.verification || 'pending') + '</div>');
+  rows.push('<div><b>Photos:</b> ' + requestResultEscape((r.photos && r.photos.done) || 0)
+    + '/' + requestResultEscape((r.photos && r.photos.total) || 3) + '</div>');
+  if (Array.isArray(r.steps) && r.steps.length) {
+    rows.push('<div style="margin-top:4px">' + r.steps.map((s) =>
+      '<div>' + stepIcon(s.status) + ' ' + requestResultEscape(s.label)
+      + (s.detail ? ' <span style="color:var(--muted)">— ' + requestResultEscape(s.detail) + '</span>' : '')
+      + '</div>').join('') + '</div>');
+  }
+  rows.push('<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
+    + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>');
+  rows.push('<div><b>Status:</b> ' + requestResultEscape(r.status || 'running')
+    + (r.score !== undefined && r.score !== null && r.score !== ''
+      ? ' · <b>Score:</b> ' + requestResultEscape(r.score) : '') + '</div>');
+  if (r.draftIdMasked) rows.push('<div><b>Draft ID:</b> ' + requestResultEscape(r.draftIdMasked) + '</div>');
+  if (r.applicationIdMasked) rows.push('<div><b>Application ID:</b> ' + requestResultEscape(r.applicationIdMasked) + '</div>');
+  if (r.error) rows.push('<div style="color:var(--danger,#dc2626)"><b>Stopped at '
+    + requestResultEscape(r.stopStage || 'error') + ':</b> ' + requestResultEscape(r.error) + '</div>');
+  if (r.finalizeResponse) {
+    rows.push('<details style="margin-top:4px"><summary style="cursor:pointer"><b>Submitted response</b></summary>'
+      + '<pre style="white-space:pre-wrap;word-break:break-word;font-size:11px">'
+      + requestResultEscape(JSON.stringify(r.finalizeResponse, null, 2)) + '</pre></details>');
+  } else if (r.test) {
+    rows.push('<div><b>Submitted response:</b> none — draft only, not submitted.</div>');
+  }
+  if (r.updatedAt) rows.push('<div style="color:var(--muted)">' + requestResultEscape(r.updatedAt) + '</div>');
+  const body = $('requestResultBody');
+  if (body) body.innerHTML = rows.join('');
+  const openBtn = $('requestResultOpenBtn');
+  if (openBtn) {
+    const canOpen = !!(r.openKind && (r.draftId || r.applicationId || r.familyId));
+    openBtn.style.display = canOpen ? '' : 'none';
+    openBtn.textContent = r.openKind === 'applied' ? 'Open Applied' : 'Open Draft';
+  }
+}
+function wireRequestResultCard() {
+  const copyBtn = $('requestResultCopyBtn');
+  if (copyBtn && !copyBtn._fcWired) {
+    copyBtn._fcWired = true;
+    copyBtn.addEventListener('click', async () => {
+      const text = requestResultCopyText(requestResultState);
+      try { await navigator.clipboard.writeText(text); }
+      catch (_) { postToParent({ action: 'FC_COPY_TEXT', text }); }
+      setStatus('Request result copied.', 'ok');
+    });
+  }
+  const openBtn = $('requestResultOpenBtn');
+  if (openBtn && !openBtn._fcWired) {
+    openBtn._fcWired = true;
+    openBtn.addEventListener('click', () => {
+      const r = requestResultState || {};
+      postToParent({ action: 'FC_OPEN_REQUEST_RESULT',
+        detail: { kind: r.openKind || 'draft', draftId: r.draftId || '',
+          applicationId: r.applicationId || '', familyId: r.familyId || '' } });
+    });
+  }
+  renderRequestResultCard();
+}
 function sendAutofillPayload(opts) {
   // (v4.9.266) Convert panel blob photos to dataURL bytes first.
   if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {

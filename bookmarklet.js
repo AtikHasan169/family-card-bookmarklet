@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.271';
+  const FC_PANEL_VERSION = '4.9.272';
   const FC_HELPER_VERSION = 'helper-v39';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -124,7 +124,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v146';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v147';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -901,6 +901,16 @@
   iframe.addEventListener('load', () => {
     sendStatusReply();
     pushSavedCredentials();
+    try {
+      const resume = sessionStorage.getItem('fc_req_resume');
+      if (resume) {
+        const parsed = JSON.parse(resume);
+        sessionStorage.removeItem('fc_req_resume');
+        if (parsed && Date.now() - Number(parsed.at || 0) < 1800000) {
+          setTimeout(() => sendToPanel({ action: 'FC_REQUEST_RESUME', detail: parsed }), 1200);
+        }
+      }
+    } catch (e) {}
   });
 
   root.__fcToggle = toggleSheet;
@@ -970,6 +980,9 @@
     }
     if (data.action === 'FC_CAPTCHA_ANSWER') {
       window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'), { detail: data.detail || {} }));
+    }
+    if (data.action === 'FC_OPEN_REQUEST_RESULT') {
+      window.dispatchEvent(new CustomEvent(fcEvent('OPEN_REQUEST_RESULT'), { detail: data.detail || {} }));
     }
     if (data.action === 'FC_BENEFIT_CHECK') {
       if (injectorVersionBlocked()) {
