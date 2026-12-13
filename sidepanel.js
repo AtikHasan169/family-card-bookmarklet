@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.323-live';
+const CURRENT_VERSION_TAG = 'v4.9.329-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.323-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v187';
+const EXPECTED_INJECTOR_VERSION = 'v194';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2238,6 +2238,18 @@ function updateRoomPenaltyLabels(data) {
 }
 function updatePmtScoreLine() {
   if (typeof document === 'undefined') return;
+  // (v4.9.326) PMT is head-card only. Remove any stale bottom
+  // dock node from restored session / mode switch / old panel DOM
+  // so no complete or incomplete PMT text can remain under the
+  // Request button in any state or mode.
+  try {
+    const staleDock = document.getElementById('pmtScoreDockLine');
+    if (staleDock) {
+      staleDock.textContent = ''; staleDock.title = '';
+      if (staleDock.style) staleDock.style.display = 'none';
+      if (typeof staleDock.remove === 'function') staleDock.remove();
+    }
+  } catch (_) {}
   const data = typeof state !== 'undefined' ? state.lastExtracted : null;
   updateRoomPenaltyLabels(data);
   const calc = data ? computePmtCalculatedScore(data) : null;
@@ -2286,19 +2298,6 @@ function updatePmtScoreLine() {
         + formatPmtScoreEffect(pmtChildrenCountScore(defs.children_under_18));
     }
   }
-  const dock = document.getElementById('pmtScoreDockLine');
-  if (dock) {
-    // (v4.9.323) The bottom dock shows only a complete PMT score.
-    // Incomplete/missing details stay in the head card, not under
-    // the Request button.
-    const showDock = !!(calc && calc.complete);
-    dock.textContent = showDock
-      ? 'PMT স্কোর: ' + pmtCalculatedScoreText(calc)
-        + (band ? ' · ' + band.range + ' ' + band.label : '') : '';
-    dock.style.display = showDock ? 'block' : 'none';
-    dock.style.color = band ? band.color : '';
-    dock.title = showDock ? title : '';
-  }
 }
 // --- end PMT leftover picks ---
 
@@ -2343,9 +2342,8 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  // (v4.9.323) PMT score/incomplete list lives in the head card.
-  // The bottom dock shows only the complete score, never the
-  // incomplete/missing list under the Request button.
+  // (v4.9.326) PMT score/incomplete list lives only in the head
+  // card. There is no bottom-dock PMT line in any state/mode.
   { key: 'pmt_score_total', label: 'PMT স্কোর', type: 'pmt_score' },
   // (v4.9.257) No DSS benefit details (বিবরণ) panel field: an
   // existing website/imported value rides the record pass-through
@@ -3152,6 +3150,18 @@ try {
 let requestModeEnabled = true;
 let tabVisualEnabled = fillMode === 'tabview';
 let requestTestEnabled = fillMode !== 'submit';
+// (v4.9.325) One label per mode everywhere: button, progress
+// title, final title, pill, status line and result card must
+// never share a generic "Request" name across modes.
+function requestModeLabelFor(mode) {
+  return mode === 'tabview' ? 'Tab View Draft'
+    : mode === 'submit' ? 'Request Submit' : 'Request Draft';
+}
+function requestResultModeLabel(r) {
+  const mode = (r && r.fillMode)
+    || (r && r.visual ? 'tabview' : r && r.test ? 'draft' : 'submit');
+  return requestModeLabelFor(mode);
+}
 function paintRequestMode() {
   requestModeEnabled = true;
   tabVisualEnabled = fillMode === 'tabview';
@@ -3169,19 +3179,21 @@ function paintRequestMode() {
   const rb = $('requestBtn');
   if (rb) {
     rb.style.display = '';
-    const label = fillMode === 'tabview' ? 'Tab View Draft'
-      : fillMode === 'submit' ? 'Request Submit' : 'Request Draft';
+    const label = requestModeLabelFor(fillMode);
     const svg = rb.querySelector('svg');
     rb.textContent = '';
     if (svg) rb.appendChild(svg);
     rb.appendChild(document.createTextNode(label));
     rb.title = fillMode === 'tabview'
-      ? 'Tab View: website captcha/Verify/popup visible, then visual tabs; draft, not submitted'
+      ? 'Tab View Draft: website captcha/Verify/popup visible, then visual tabs; draft, not submitted'
       : fillMode === 'submit'
-        ? 'Submit: pure request final submit, stay on current page'
-        : 'Draft: pure request draft, stay on current page, not submitted';
+        ? 'Request Submit: pure request final submit, stay on current page'
+        : 'Request Draft: pure request draft, stay on current page, not submitted';
   }
   try { if (typeof renderRequestResultCard === 'function') renderRequestResultCard(); } catch (_) {}
+  // (v4.9.324) Mode switch/restored Tab View: repaint PMT so a
+  // stale incomplete dock line can never survive under the button.
+  try { if (typeof updatePmtScoreLine === 'function') updatePmtScoreLine(); } catch (_) {}
 }
 let nidCheckEnabled = false;
 try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catch (_) {}
@@ -9396,10 +9408,10 @@ function initApp() {
       try { localStorage.setItem('fc_pro_fill_mode', fillMode); } catch (_) {}
       paintRequestMode();
       setStatus(fillMode === 'tabview'
-        ? 'Tab View — direct request draft; website tabs open visually.'
+        ? 'Tab View Draft — direct request draft; website tabs open visually.'
         : fillMode === 'submit'
-          ? 'Submit — pure request final submit; stay on current page.'
-          : 'Draft — pure request draft; stay on current page, not submitted.', 'ok');
+          ? 'Request Submit — pure request final submit; stay on current page.'
+          : 'Request Draft — pure request draft; stay on current page, not submitted.', 'ok');
     });
   });
   if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
@@ -25391,7 +25403,7 @@ function ensureRequestCaptchaBox(detail) {
       + 'background:var(--surface-muted);box-shadow:0 10px 28px rgba(0,0,0,.28);';
     const hint = document.createElement('div');
     hint.dataset.captchaHint = '1';
-    hint.textContent = 'Fetching captcha… 0s — or type the answer and tap Verify.';
+    hint.textContent = 'Checking captcha type… Turnstile/manual or image answer will appear here.';
     hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
     box.appendChild(hint);
     const ph = document.createElement('div');
@@ -25474,7 +25486,12 @@ function ensureRequestCaptchaBox(detail) {
     const remainS = detail.captchaRemainingMs !== undefined
       ? Math.max(0, Math.round(Number(detail.captchaRemainingMs || 0) / 1000))
       : null;
-    hint.textContent = 'Fetching captcha… '
+    hint.textContent = (detail.captchaStage === 'checking-captcha-driver'
+        ? 'Checking captcha type… '
+        : detail.captchaDriver === 'turnstile'
+          || box.dataset.captchaDriver === 'turnstile'
+          ? 'Waiting for manual Turnstile completion… '
+          : 'Fetching captcha… ')
       + Math.max(0, Math.round(Number(detail.captchaElapsedMs || 0) / 1000))
       + 's elapsed'
       + (remainS !== null ? ' · ' + remainS + 's remaining' : '')
@@ -25605,16 +25622,16 @@ function showRequestCaptchaImmediately() {
   }
   const website = fillMode === 'tabview';
   const box = ensureRequestCaptchaBox({
-    captchaStage: website ? 'website-captcha-waiting' : 'fetching-captcha',
+    captchaStage: 'checking-captcha-driver',
     captchaSource: website ? 'website' : 'direct',
     _progressRun: requestProgressExplicitRun });
   if (!box) return null;
   box.dataset.seq = String(++requestCaptchaBoxSeq);
   requestProgressCaptchaStartedAt = Date.now();
   armRequestCaptchaWatchdog(box, 0);
-  setStatus(website
-    ? 'Tab View: opening website form — website captcha will mirror here; manual answer open.'
-    : 'Request: fetching captcha — manual answer is open in the progress popup.', 'idle');
+  setStatus(requestModeLabelFor(fillMode)
+    + ': checking captcha type — Turnstile/manual or '
+    + (website ? 'website ' : '') + 'image answer will show.', 'idle');
   return box;
 }
 async function runRequestCaptchaOcr(detail) {
@@ -26151,12 +26168,12 @@ function benefitDecisionText(r) {
 }
 function requestResultCopyText(r) {
   if (!r) return '';
-  const lines = ['Family Card Request Result'];
+  const lines = ['Family Card ' + requestResultModeLabel(r) + ' Result'];
   if (r._restoredPrevious) {
     lines.push('Previous result' + (requestResultLocalTime(r.updatedAt || r.startedAt)
       ? ' · ' + requestResultLocalTime(r.updatedAt || r.startedAt) : ''));
   }
-  lines.push('Mode: ' + (r.mode || 'normal') + (r.test ? ' (Request Test / draft)' : ''));
+  lines.push('Mode: ' + requestResultModeLabel(r) + ' · ' + (r.mode || 'normal'));
   lines.push('Head Name: ' + (r.headName || 'unavailable'));
   for (const [label, value] of requestResultIdLines(r)) {
     lines.push(label + ': ' + value);
@@ -26216,8 +26233,8 @@ function renderRequestResultCard() {
         ? ' · ' + requestResultEscape(requestResultLocalTime(r.updatedAt || r.startedAt)) : '')
       + '</div>');
   }
-  rows.push('<div><b>Mode:</b> ' + requestResultEscape(r.mode || 'normal')
-    + (r.test ? ' · Request Test (draft)' : ' · Request Submit') + '</div>');
+  rows.push('<div><b>Mode:</b> ' + requestResultEscape(requestResultModeLabel(r))
+    + ' · ' + requestResultEscape(r.mode || 'normal') + '</div>');
   rows.push('<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable') + '</div>');
   for (const [label, value] of requestResultIdLines(r)) {
     rows.push('<div><b>' + requestResultEscape(label) + ':</b> '
@@ -26299,7 +26316,7 @@ function wireRequestResultCard() {
       const text = requestResultCopyText(requestResultState);
       try { await navigator.clipboard.writeText(text); }
       catch (_) { postToParent({ action: 'FC_COPY_TEXT', text }); }
-      setStatus('Request result copied.', 'ok');
+      setStatus(requestResultModeLabel(requestResultState) + ' result copied.', 'ok');
     });
   }
   const openBtn = $('requestResultOpenBtn');
@@ -26332,7 +26349,7 @@ function wireRequestResultCard() {
     clearBtn._fcWired = true;
     clearBtn.addEventListener('click', () => {
       clearRequestResult('user-clear');
-      setStatus('Request result cleared.', 'ok');
+      setStatus('Result cleared.', 'ok');
     });
   }
   reconcileRequestResultWithPanel('panel-init');
@@ -26344,15 +26361,15 @@ function wireRequestResultCard() {
 // minimize with reopen pill, same popup becomes the final Result.
 const REQUEST_PROGRESS_CORE = [
   ['preparing', 'Preparing'],
-  ['captcha-image', 'Captcha image'],
-  ['captcha-ocr', 'Captcha OCR / manual'],
+  ['captcha-image', 'Captcha'],
+  ['captcha-ocr', 'Captcha manual'],
   ['verification', 'Verification'],
   ['benefit-decision', 'Benefit / halnagad decision'],
 ];
 function requestProgressLabel(key, label) {
   const labels = {
-    preparing: 'Preparing', 'captcha-image': 'Captcha image',
-    'captcha-ocr': 'Captcha OCR / manual', verification: 'Verification',
+    preparing: 'Preparing', 'captcha-image': 'Captcha',
+    'captcha-ocr': 'Captcha manual', verification: 'Verification',
     'benefit-decision': 'Benefit / halnagad decision',
     'halnagad-eligibility': 'Halnagad eligibility',
     prepare: 'Prepare form data', personal: 'Personal module',
@@ -26413,30 +26430,53 @@ function normalizeRequestProgressSteps(r) {
       byKey.set(key, step);
     }
   }
+  const captcha = (r && r.captcha) || {};
+  const stage = String(captcha.stage || '');
+  // (v4.9.324) Driver-aware captcha labels: Turnstile/manual is
+  // never shown as image/OCR; unknown driver is generic Captcha.
+  const captchaLabels = (captcha.driver === 'turnstile'
+      || /turnstile/.test(stage))
+    ? { 'captcha-image': 'Turnstile captcha',
+        'captcha-ocr': 'Complete Turnstile manually' }
+    : (captcha.driver === 'mews'
+        || ['ocr-reading','ocr-filled','manual-filled','typed-wins',
+            'answer-rejected-retry','answer-rejected-manual'].includes(stage))
+      ? { 'captcha-image': 'Captcha image',
+          'captcha-ocr': 'Captcha OCR / manual' }
+      : { 'captcha-image': 'Captcha', 'captcha-ocr': 'Captcha manual' };
   const set = (key, status, detail) => {
     const step = byKey.get(key); if (!step) return;
     if (status) step.status = status;
     if (detail !== undefined) step.detail = detail;
-    step.label = requestProgressLabel(key, step.label);
+    step.label = captchaLabels[key] || requestProgressLabel(key, step.label);
   };
-  const captcha = (r && r.captcha) || {};
-  const stage = String(captcha.stage || '');
   const final = requestProgressIsFinal(r);
   if (stage === 'brn-no-captcha') {
     set('captcha-image', 'skipped', 'BRN — no captcha');
     set('captcha-ocr', 'skipped', 'BRN — no captcha');
+  } else if (/turnstile/.test(stage)
+      && !['turnstile-script-failed'].includes(stage)) {
+    set('captcha-image', 'done', 'Turnstile widget shown on page');
+    set('captcha-ocr', 'running',
+      'waiting for manual Turnstile completion · ' + stage);
   } else if (stage === 'accepted') {
-    set('captcha-image', 'done', captcha.source || 'image received');
+    set('captcha-image', 'done', captcha.driver === 'turnstile'
+      ? 'Turnstile completed' : (captcha.source || 'image received'));
     set('captcha-ocr', 'done', (captcha.method || 'manual') + ' accepted');
   } else if (['ocr-reading', 'ocr-filled', 'manual-filled', 'typed-wins'].includes(stage)) {
     set('captcha-image', 'done', captcha.source || 'image received');
     if (byKey.get('captcha-ocr').status !== 'done') {
       set('captcha-ocr', 'running', stage);
     }
-  } else if (['fetching-captcha', 'capturing-image', 'waiting', 'waiting-image',
+  } else if (['checking-captcha-driver', 'fetching-captcha',
+      'capturing-image', 'waiting', 'waiting-image',
       'captcha-fetch-retrying', 'captcha-refreshing'].includes(stage)) {
     if (byKey.get('captcha-image').status !== 'done') {
-      set('captcha-image', 'running', stage);
+      set('captcha-image', 'running', stage === 'checking-captcha-driver'
+        ? 'checking captcha type (Turnstile / image)' : stage);
+    }
+    if (byKey.get('captcha-ocr').status !== 'done') {
+      set('captcha-ocr', 'pending', 'waiting for captcha type');
     }
   } else if (stage && !['pending'].includes(stage)) {
     if (byKey.get('captcha-image').status === 'running') {
@@ -26461,7 +26501,7 @@ function normalizeRequestProgressSteps(r) {
         step.status = step.key === 'consent' && r.status === 'draft-ready'
           ? 'skipped' : 'done';
         if (step.key === 'consent' && r.status === 'draft-ready') {
-          step.detail = 'skipped — Request Test draft only';
+          step.detail = 'skipped — ' + requestResultModeLabel(r) + ' only, not submitted';
         }
       }
     }
@@ -26496,7 +26536,10 @@ function normalizeRequestProgressSteps(r) {
       } else if (step.status === 'pending') step.status = 'skipped';
     }
   }
-  for (const step of steps) step.label = requestProgressLabel(step.key, step.label);
+  for (const step of steps) {
+    step.label = captchaLabels[step.key]
+      || requestProgressLabel(step.key, step.label);
+  }
   return steps;
 }
 function requestProgressStoppedSteps(steps) {
@@ -26619,6 +26662,7 @@ function startRequestProgressPopup(resumeSeed) {
             || key === 'verification')) ? 'done'
       : key === 'preparing' ? 'running'
       : (isBrn && (key === 'captcha-image' || key === 'captcha-ocr')) ? 'skipped'
+      : key === 'captcha-image' ? 'running'
       : (key === 'benefit-decision' && benefitDone) ? 'done' : 'pending',
     detail: resumeDone.has(key)
       ? 'resumed — already done, will read-back verify & skip'
@@ -26631,6 +26675,9 @@ function startRequestProgressPopup(resumeSeed) {
       ? 'not fetched — fix preflight first'
       : key === 'preparing' ? 'checking panel data'
       : (isBrn && key.startsWith('captcha-')) ? 'BRN — no captcha'
+      : key === 'captcha-image'
+        ? 'checking captcha type (Turnstile / image)'
+      : key === 'captcha-ocr' ? 'waiting for captcha type'
       : (key === 'benefit-decision' && known)
         ? 'halnagad · ' + (known.program || known.verdict || 'benefit known')
       : (key === 'benefit-decision' && benefitDone) ? 'normal · no benefit' : '',
@@ -26653,7 +26700,7 @@ function startRequestProgressPopup(resumeSeed) {
     steps.push({ key: 'readback', label: 'Read-back', status: 'pending',
       detail: 'halnagad /show after every tab' });
     steps.push({ key: 'consent', label: 'Consent / final', status: 'pending',
-      detail: requestTestEnabled ? 'skipped in Request Test' : 'direct finalize=true' });
+      detail: requestTestEnabled ? 'skipped in ' + requestModeLabelFor(fillMode) : 'direct finalize=true' });
   }
   saveRequestResult({
     _progressRun: requestProgressActiveRun, _headBinding: requestProgressHeadBinding,
@@ -26676,7 +26723,7 @@ function startRequestProgressPopup(resumeSeed) {
       : isBrn ? { method: 'none', stage: 'brn-no-captcha', attempt: 0,
           source: tabVisualEnabled ? 'website' : 'direct' }
       : { method: 'pending',
-          stage: tabVisualEnabled ? 'website-captcha-waiting' : 'fetching-captcha',
+          stage: 'checking-captcha-driver',
           attempt: 0, source: tabVisualEnabled ? 'website' : 'direct' },
     verification: preflightErrors.length ? 'not started — preflight failed'
       : (resumeSeed && resumeSeed.verificationDone) ? 'verified' : 'pending',
@@ -26710,8 +26757,8 @@ function startRequestProgressPopup(resumeSeed) {
   // (v4.9.322) Status line and pill must agree: a new run
   // replaces any stale stopped message from the previous run.
   if (preflightErrors.length) {
-    setStatus('Preflight failed — not submitted.', 'err');
-  } else setStatus('Request running — view progress.', 'idle');
+    setStatus(requestModeLabelFor(fillMode) + ' preflight failed — not submitted.', 'err');
+  } else setStatus(requestModeLabelFor(fillMode) + ' running — view progress.', 'idle');
   if (!isBrn && !preflightErrors.length
       && !(resumeSeed && resumeSeed.verificationDone)) {
     showRequestCaptchaImmediately();
@@ -26798,28 +26845,34 @@ function renderRequestProgressPopup() {
     || steps.find((step) => step.status === 'failed');
   const title = $('requestProgressTitle');
   if (title) title.textContent = final
-    ? (r.status === 'submitted' ? 'Request Result — Submitted'
-      : r.status === 'draft-ready' ? 'Request Result — Draft Ready'
-      : 'Request Result — Not Submitted')
-    : r.visual ? 'Tab View Draft Progress'
-    : (r.test ? 'Request Draft Progress' : 'Request Submit Progress');
+    ? (requestResultModeLabel(r) + ' Result — '
+      + (r.status === 'submitted' ? 'Submitted'
+        : r.status === 'draft-ready' ? 'Draft Ready' : 'Not Submitted'))
+    : requestResultModeLabel(r) + ' Progress';
   const sub = $('requestProgressSub');
   if (sub) {
     const captchaStage = r.captcha && r.captcha.stage;
-    const fetching = ['fetching-captcha', 'capturing-image', 'waiting',
-      'waiting-image', 'captcha-fetch-retrying', 'captcha-refreshing',
+    const fetching = ['checking-captcha-driver', 'fetching-captcha',
+      'capturing-image', 'waiting', 'waiting-image',
+      'captcha-fetch-retrying', 'captcha-refreshing',
       'website-form-opening', 'website-form-waiting',
       'website-captcha-waiting', 'website-captcha-refreshing',
       'website-captcha-not-mounted'].includes(captchaStage);
+    const turnstileWaiting = r.captcha && (r.captcha.driver === 'turnstile'
+      || /turnstile/.test(String(captchaStage || '')));
     sub.textContent = final
       ? (r.status + ' · ' + requestProgressElapsedText())
       : fetching
-        ? (String(captchaStage).startsWith('website-')
-            ? 'Website captcha… ' : 'Fetching captcha… ')
+        ? (captchaStage === 'checking-captcha-driver'
+            ? 'Checking captcha type… '
+            : String(captchaStage).startsWith('website-')
+              ? 'Website captcha… ' : 'Fetching captcha… ')
           + Math.max(0, Math.round(
             (Date.now() - (requestProgressCaptchaStartedAt || requestProgressStartedAt)) / 1000))
           + 's · ' + captchaStage + ' · total ' + requestProgressElapsedText()
-        : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
+        : turnstileWaiting && !final
+          ? 'Complete Turnstile manually · ' + requestProgressElapsedText()
+          : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
   }
   const stepsEl = $('requestProgressSteps');
   if (stepsEl) {
@@ -26851,7 +26904,7 @@ function renderRequestProgressPopup() {
             ? ' · ' + requestResultEscape(requestResultLocalTime(r.updatedAt || r.startedAt)) : '')
           + '</div>' : '')
         + '<div><b>Status:</b> ' + requestResultEscape(r.status)
-        + (r.test ? ' · Request Test (draft)' : '') + '</div>'
+        + ' · ' + requestResultEscape(requestResultModeLabel(r)) + '</div>'
         + '<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable') + '</div>'
         + requestResultIdLines(r).map(([label, value]) =>
             '<div><b>' + requestResultEscape(label) + ':</b> '
@@ -26910,7 +26963,8 @@ function renderRequestProgressPopup() {
   if (minBtn) minBtn.style.display = final ? 'none' : '';
   const closeBtn = $('requestProgressCloseBtn');
   if (closeBtn) {
-    closeBtn.title = final ? 'Close request result' : 'Minimize request progress';
+    closeBtn.title = final ? 'Close ' + requestResultModeLabel(r) + ' result'
+      : 'Minimize ' + requestResultModeLabel(r) + ' progress';
     closeBtn.setAttribute('aria-label', closeBtn.title);
   }
   const pill = $('requestProgressReopen');
@@ -26928,13 +26982,14 @@ function renderRequestProgressPopup() {
           && ['running', 'pending'].includes(step.status));
       if (pillText) pillText.textContent = final
         ? (r.status === 'stopped'
-          ? 'Request stopped — view result / Resume'
-          : 'Request finished — view result')
-        : captchaNeeded ? 'Captcha needed — view progress'
+          ? requestResultModeLabel(r) + ' stopped — view result / Resume'
+          : requestResultModeLabel(r) + ' finished — view result')
+        : captchaNeeded
+          ? requestResultModeLabel(r) + ': captcha needed — view progress'
         : r.visual && current
-          ? ('Tab View live — ' + current.label
+          ? ('Tab View Draft live — ' + current.label
             + (current.detail ? ': ' + current.detail : ''))
-          : 'Request running — view progress';
+          : requestResultModeLabel(r) + ' running — view progress';
     }
   }
 }
@@ -26950,22 +27005,26 @@ function stopRequestProgressPopup() {
   postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
   try { halnagadAutoStartToken = null; } catch (_) {}
   const r = requestResultState || { steps: [] };
+  try {
+    const captchaBox = document.querySelector('[data-request-captcha-box="1"]');
+    if (captchaBox && captchaBox._fcOcrAbort) captchaBox._fcOcrAbort.abort();
+    if (captchaBox && captchaBox._fcCaptchaWatch) {
+      clearTimeout(captchaBox._fcCaptchaWatch);
+    }
+  } catch (_) {}
   removeRequestCaptchaBox();
   saveRequestResult({ ...r, status: 'stopped', stopStage: 'user-stop',
     error: 'Stopped by user — not submitted.',
     captcha: { ...(r.captcha || {}), method: 'manual', stage: 'user-stopped',
       error: 'stopped by user' },
     steps: requestProgressStoppedSteps(normalizeRequestProgressSteps(r)) });
-  // (v4.9.322) Stop clears the running state immediately: no
-  // timer, no minimized running pill/bar left behind.
-  requestProgressMinimized = false;
-  requestProgressFinished = true;
-  if (requestProgressTimer) clearInterval(requestProgressTimer);
-  requestProgressTimer = 0;
-  const pill = $('requestProgressReopen');
-  if (pill) pill.classList.remove('show');
-  openRequestProgressPopup();
-  setStatus('Request stopped by user — not submitted.', 'err');
+  // (v4.9.325) Stop closes the progress popup immediately and
+  // clears the running state — it must not reopen as a final
+  // popup. The stopped result/Resume stay in the result card.
+  const stoppedLabel = requestResultModeLabel(r);
+  closeRequestProgressPopup(true);
+  setStatus(stoppedLabel + ' stopped by user — not submitted. '
+    + 'Resume is in the result card.', 'err');
 }
 function failRequestProgressPopup(stage, message) {
   if (!isExplicitRequestRun(requestProgressExplicitRun)) return;
@@ -27030,7 +27089,7 @@ function wireRequestProgressPopup() {
     const text = requestResultCopyText(requestResultState);
     try { await navigator.clipboard.writeText(text); }
     catch (_) { postToParent({ action: 'FC_COPY_TEXT', text }); }
-    setStatus('Request result copied.', 'ok');
+    setStatus(requestResultModeLabel(requestResultState) + ' result copied.', 'ok');
   });
   const openBtn = $('requestProgressOpenBtn');
   if (openBtn) openBtn.addEventListener('click', () => {
@@ -27255,7 +27314,7 @@ async function triggerFormAutofill(requestMode, resumeMeta) {
     // triggerFormAutofill(true) without it dispatches nothing;
     // triggerFormAutofill(false) never touches the popup.
     if (!isExplicitRequestRun(requestProgressExplicitRun)) {
-      setStatus('Press Request Draft/Submit to start request mode.', 'err');
+      setStatus('Press ' + requestModeLabelFor(fillMode) + ' to start.', 'err');
       return;
     }
     progressRun = requestProgressExplicitRun;
