@@ -194,6 +194,10 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v154: halnagad family_card_info uses the website's exact
+  // singular allowance_program_additional_field_id shape;
+  // dropdown option in values_id, value=pivot.value||''. Bank
+  // save mirrors normalizeHalnagadBankForm (v4.9.279).
   // v153: Tab View uses the WEBSITE captcha/Verify/halnagad popup
   // (partial Verification fill, displayed captcha mirrored to the
   // progress popup for OCR/manual, website Verify click, popup
@@ -210,7 +214,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v153';
+  const FC_INJECT_ACTUAL_VERSION = 'v154';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14485,9 +14489,10 @@
     if (tab === 'family_card_info') {
       const fields = ben.additional_fields || [];
       const ids = new Set(fields.filter((f) => f && f.pivot
-        && ((f.pivot.value !== '' && f.pivot.value !== null
-          && f.pivot.value !== undefined)
-          || f.pivot.allow_addi_field_values_id)).map((f) => Number(f.id)));
+        && f.pivot.allow_addi_field_values_id !== '' 
+        && f.pivot.allow_addi_field_values_id !== null
+        && f.pivot.allow_addi_field_values_id !== undefined)
+        .map((f) => Number(f.id)));
       return [75, 77, 142, 96, 138, 139, 140, 141]
         .every((id) => ids.has(id));
     }
@@ -14505,7 +14510,7 @@
       || ((payload && payload.cash_usages) || []).length === 0);
     return false;
   }
-  // (v153) Canonical programme additional-field values for direct
+  // (v154) Canonical programme additional-field values for direct
   // halnagad family_card_info. Derived from member rows/panel:
   // 75 male 716+count, 77 female 726+count (1 => 727), 142 hijra
   // 709+count, 96 DSS 650/651 any member, 138 MFS provider,
@@ -14552,96 +14557,131 @@
     if (mfsPick !== undefined && mfsPick !== null && mfsPick !== '') {
       derived[138] = Number(mfsPick);
     }
-    const fields = [...(((shown && shown.main_program)
+    // Website displayAdditionalFields: main + programme fields
+    // deduped by id (later definition wins), sorted display_order.
+    const fieldMap = new Map();
+    for (const f of [...(((shown && shown.main_program)
         && shown.main_program.additional_field) || []),
-      ...(((shown && shown.program) && shown.program.additional_field) || [])];
-    let ids = [...new Set(fields.map((f) => Number(f && f.id))
-      .filter((id) => Number.isFinite(id) && id > 0))];
-    if (!ids.length) ids = [75, 77, 142, 96, 138, 139, 140, 141];
+      ...(((shown && shown.program) && shown.program.additional_field) || [])]) {
+      const id = Number(f && f.id);
+      if (Number.isFinite(id) && id > 0) fieldMap.set(id, { ...f, id, required: true });
+    }
+    let defsList = [...fieldMap.values()].sort((a, b) =>
+      (Number(a.display_order ?? 10000) - Number(b.display_order ?? 10000))
+      || (a.id - b.id));
+    if (!defsList.length) {
+      defsList = [75, 77, 142, 96, 138, 139, 140, 141]
+        .map((id) => ({ id, type: 'dropdown' }));
+    }
     const existing = new Map(((ben && ben.additional_fields) || [])
       .map((f) => [Number(f && f.id), f]));
-    const values = ids.map((id) => {
+    const blank = (v) => v === undefined || v === null || v === '';
+    const values = defsList.map((def) => {
+      const id = def.id;
+      const type = String(def.type || (derived[id] !== undefined
+        || [75, 77, 142, 96, 138, 139, 140, 141].includes(id)
+        ? 'dropdown' : 'text')).toLowerCase();
       const pick = picked[String(id)] ?? picked[id];
       const old = existing.get(id);
       const oldValue = old && old.pivot ? old.pivot.value : undefined;
       const oldValuesId = old && old.pivot
         ? old.pivot.allow_addi_field_values_id : undefined;
       let value; let valuesId;
-      if (pick !== undefined && pick !== null && pick !== '') {
-        value = pick; valuesId = Number(pick) || null;
-      } else if (derived[id] !== undefined) {
-        value = derived[id]; valuesId = derived[id];
-      } else if ((oldValue !== undefined && oldValue !== null && oldValue !== '')
-          || (oldValuesId !== undefined && oldValuesId !== null && oldValuesId !== '')) {
-        value = (oldValue !== undefined && oldValue !== null && oldValue !== '')
-          ? oldValue : oldValuesId;
-        valuesId = Number(oldValuesId ?? oldValue) || null;
-      } else { value = ''; valuesId = null; }
-      return { allowance_program_additional_fields_id: id,
+      if (type === 'dropdown' || type === 'checkbox') {
+        // DynamicAdditionalFields binds dropdown/checkbox only to
+        // values_id; value stays exactly pivot.value || ''.
+        value = oldValue ?? '';
+        if (!blank(pick)) valuesId = Array.isArray(pick) ? pick : Number(pick) || null;
+        else if (derived[id] !== undefined) valuesId = derived[id];
+        else valuesId = blank(oldValuesId) ? null
+          : (Array.isArray(oldValuesId) ? oldValuesId : Number(oldValuesId) || oldValuesId);
+      } else {
+        // text/number/date/file/disabled bind value only.
+        value = !blank(pick) ? pick : (oldValue ?? '');
+        valuesId = blank(oldValuesId) ? null : oldValuesId;
+      }
+      return { allowance_program_additional_field_id: id,
         value,
-        allowance_program_additional_field_values_id: valuesId };
+        allowance_program_additional_field_values_id: valuesId,
+        _fcType: type };
     });
     const names = { 75: 'No. of Male (75)', 77: 'No. of Female (77)',
       142: 'Hijra member (142)', 96: 'DSS training/benefit (96)',
       138: 'MFS Account (138)', 139: 'Male member in abroad (139)',
       140: 'Female member in abroad (140)',
       141: 'Hijra member in abroad (141)' };
-    const missing = values.filter((v) => v.value === '' || v.value === null
-        || v.value === undefined
-        || !v.allowance_program_additional_field_values_id)
-      .map((v) => names[v.allowance_program_additional_fields_id]
-        || ('programme field ' + v.allowance_program_additional_fields_id));
+    const missing = values.filter((v) => {
+      if (v._fcType === 'disabled' || v._fcType === '99') return false;
+      if (v._fcType === 'dropdown' || v._fcType === 'checkbox') {
+        const x = v.allowance_program_additional_field_values_id;
+        return blank(x) || (Array.isArray(x) && !x.length);
+      }
+      return blank(v.value) || String(v.value).trim() === '';
+    }).map((v) => names[v.allowance_program_additional_field_id]
+        || ('programme field ' + v.allowance_program_additional_field_id));
+    for (const v of values) delete v._fcType;
     return { values, missing, counts };
   }
-  // (v153) Direct halnagad bank_mfs_info payload, audited against
-  // website/panel: account_type 1 bank / 2 MFS from panel or
-  // beneficiary, MFS provider resolved to the website mfss-list id
-  // by name, account number/name/owner from panel or beneficiary.
-  function fcReqBankPayload(head, ben, defs, mfssLists) {
+  // (v154) Direct halnagad bank_mfs_info payload mirrors website
+  // normalizeHalnagadBankForm + buildTabPayload exactly:
+  // account_type forced 1, mfs_name/account_number/account_name
+  // null, account_owner preserved or default Myself (142 fallback),
+  // enumerator assigned bank overrides bank_name and branch is
+  // preserved only if in assigned branches (single branch auto).
+  // Panel division/district/bank/branch/owner otherwise preserved.
+  function fcReqBankPayload(head, ben, defs, bankCtx) {
     head = head || {}; ben = ben || {}; defs = defs || {};
+    const ctx = (bankCtx && !Array.isArray(bankCtx)) ? bankCtx : {};
+    const form = ctx.bankForm || {};
+    const user = ctx.currentUser || {};
+    const branches = Array.isArray(ctx.branches) ? ctx.branches
+      : (Array.isArray(user.bank_branches) ? user.bank_branches : []);
+    const ownership = Array.isArray(ctx.mobileOwnership)
+      ? ctx.mobileOwnership : [];
+    const ownHit = ownership.find((x) => x
+      && (String(x.value_en || '').toLowerCase() === 'myself'
+        || String(x.value_bn || '').trim() === 'নিজ'));
+    const defaultOwner = ownHit ? Number(ownHit.id) : 142;
+    const numOr = (v) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v); return Number.isFinite(n) && n !== 0 ? n : v;
+    };
+    const first = (...vals) => vals.find((v) =>
+      v !== undefined && v !== null && v !== '');
+    let branch = numOr(first(head.branch_name_id, head.branch_name,
+      form.branch_name, ben.branch_name));
+    const enumerator = user.role === 'enumerator' && !!user.bank_id;
+    if (enumerator && branches.length) {
+      if (branch !== null && !branches.some((b) =>
+        Number(b && (b.id ?? b.value)) === Number(branch))) branch = null;
+    }
+    if ((branch === null || branch === '') && branches.length === 1) {
+      branch = numOr(branches[0] && (branches[0].id ?? branches[0].value));
+    }
+    const payload = {
+      account_type: 1,
+      account_owner: numOr(first(head.account_owner_id, head.account_owner,
+        form.account_owner, ben.account_owner)) ?? defaultOwner,
+      bank_name: enumerator ? Number(user.bank_id)
+        : numOr(first(head.bank_name_id, head.bank_name,
+          form.bank_name, ben.bank_name)),
+      branch_name: branch,
+      bank_division_id: numOr(first(head.bank_division_id,
+        form.bank_division_id, ben.bank_division_id)),
+      bank_district_id: numOr(first(head.bank_district_id,
+        form.bank_district_id, ben.bank_district_id)),
+      mfs_name: null,
+      account_number: null,
+      account_name: null,
+    };
+    const missing = [];
+    if (!payload.bank_name) missing.push('bank name');
+    if (payload.branch_name === null || payload.branch_name === ''
+        || payload.branch_name === undefined) missing.push('bank branch');
     const providerId = Number((defs.program_fields
         && (defs.program_fields['138'] ?? defs.program_fields[138]))
       || head.mfs_provider_id || 0);
-    const providerName = { 679: 'bkash', 680: 'nagad', 681: 'rocket',
-      682: 'upay', 683: 'mcash' }[providerId] || '';
-    let mfsName = ben.mfs_name || null;
-    if (providerName) {
-      for (const list of (mfssLists || [])) {
-        if (!Array.isArray(list)) continue;
-        const hit = list.find((x) => x && String(x.name_en || x.name
-          || x.label || '').toLowerCase().includes(providerName));
-        if (hit) { mfsName = hit.id ?? hit.value ?? mfsName; break; }
-      }
-    }
-    const accountType = Number(head.account_type || ben.account_type
-      || (providerId && providerId !== 684 ? 2 : 1));
-    const accountNumber = head.mfs_number || head.account_number
-      || ben.account_number || ben.mfs_number || null;
-    const payload = {
-      bank_division_id: head.bank_division_id || ben.bank_division_id || null,
-      bank_district_id: head.bank_district_id || ben.bank_district_id || null,
-      bank_name: head.bank_name_id || head.bank_name || ben.bank_name || null,
-      branch_name: head.branch_name_id || head.branch_name || ben.branch_name || null,
-      account_type: accountType,
-      mfs_name: accountType === 2 ? mfsName : null,
-      account_number: accountNumber,
-      account_name: head.account_name || ben.account_name || null,
-      account_owner: head.account_owner_id || head.account_owner
-        || ben.account_owner || null,
-    };
-    if (accountType === 2) {
-      payload.bank_name = ben.bank_name || null;
-      payload.branch_name = ben.branch_name || null;
-    } else payload.mfs_name = null;
-    const missing = [];
-    if (accountType === 1) {
-      if (!payload.bank_name) missing.push('bank name');
-      if (!payload.branch_name) missing.push('bank branch');
-    } else if (!payload.mfs_name) missing.push('MFS name');
-    if (!payload.account_number) missing.push('account number');
-    // account_name/account_owner ride when panel/beneficiary has
-    // them; website consent check does not require them.
-    return { payload, missing, accountType, providerId };
+    return { payload, missing, accountType: 1, providerId };
   }
   async function fcReqHalnagadDirect(ctx, payload, eligibility) {
     fcReqThrowIfCancelled('halnagad eligibility');
@@ -14833,14 +14873,31 @@
       }
       return a;
     };
-    const mfssLists = [];
+    const bankCtx = { currentUser: null, branches: [],
+      mobileOwnership: [], bankForm: null };
     try {
-      for (const v of getVueNodes().allVms) {
-        if (v && Array.isArray(v.mfss)) mfssLists.push(v.mfss);
-        if (v && v.data && Array.isArray(v.data.mfss)) mfssLists.push(v.data.mfss);
+      for (const v of [vm, ...getVueNodes().allVms]) {
+        if (!v) continue;
+        if (!bankCtx.currentUser && v.currentUser) bankCtx.currentUser = v.currentUser;
+        if (!bankCtx.currentUser && v.$store && v.$store.state) {
+          bankCtx.currentUser = v.$store.state.familyCardUser
+            || v.$store.state.currentUser || v.$store.state.user || null;
+        }
+        if (!bankCtx.branches.length && Array.isArray(v.branches)) bankCtx.branches = v.branches;
+        if (!bankCtx.mobileOwnership.length && Array.isArray(v.mobile_ownership)) {
+          bankCtx.mobileOwnership = v.mobile_ownership;
+        }
+        if (!bankCtx.bankForm && v.bankForm
+            && (v.bankForm.bank_name || v.bankForm.branch_name)) {
+          bankCtx.bankForm = v.bankForm;
+        }
       }
     } catch (_) {}
-    const bankBuilt = fcReqBankPayload(head, ben, defs, mfssLists);
+    if (!bankCtx.branches.length && bankCtx.currentUser
+        && Array.isArray(bankCtx.currentUser.bank_branches)) {
+      bankCtx.branches = bankCtx.currentUser.bank_branches;
+    }
+    const bankBuilt = fcReqBankPayload(head, ben, defs, bankCtx);
     if (bankBuilt.missing.length) {
       fcReqStep('bank_mfs_info', 'bank_mfs_info', 'failed',
         'missing bank/MFS fields: ' + bankBuilt.missing.join(', '));
@@ -14938,6 +14995,18 @@
           throw fcReqError('halnagad readback family_members',
             new Error('member count mismatch ' + rows.length + '/' + memberRows.length));
         }
+      }
+      if (tab === 'family_card_info'
+          && !fcReqHalTabProof(tab, shown, payload, memberRows)) {
+        fcReqStep(tab, tab, 'failed',
+          'programme values_id read-back incomplete');
+        throw fcReqError('halnagad readback family_card_info', new Error(
+          'programme additional-field values_id missing on /show read-back'));
+      }
+      if (tab === 'bank_mfs_info' && !(ben2.branch_name)) {
+        fcReqStep(tab, tab, 'failed', 'bank branch read-back blank');
+        throw fcReqError('halnagad readback bank_mfs_info', new Error(
+          'bank branch missing on /show read-back'));
       }
       fcReqStep(tab, tab, 'done', 'saved + /show read-back');
       fcReqVisualShow('halnagad', tab);
