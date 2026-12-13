@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v41';
+    var HELPER_VERSION = 'helper-v43';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -394,6 +394,24 @@
       }
       return '';
     }
+    function serverScoreFrom(r) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+      var paths = [['application'], ['data','application'], ['data'], [],
+        ['summary'], ['data','summary'], ['beneficiary'], ['data','beneficiary']];
+      var keys = ['score', 'pmt_score', 'total_score', 'eligibility_score', 'final_score'];
+      for (var i = 0; i < paths.length; i++) {
+        var c = r;
+        for (var j = 0; j < paths[i].length; j++) c = c && typeof c === 'object' ? c[paths[i][j]] : null;
+        if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+        for (var k = 0; k < keys.length; k++) {
+          var v = c[keys[k]];
+          if (v === undefined || v === null || v === '') continue;
+          var n = Number(v);
+          if (isFinite(n) && n >= 0 && n <= 1000) return { value: n, path: paths[i].concat(keys[k]).join('.') };
+        }
+      }
+      return null;
+    }
     function normalizeRow(r, kind) {
       r = r || {};
       var id = pick(r, ['preview_id', 'application_id', 'draft_id', 'id']);
@@ -424,6 +442,7 @@
       else if (verified === 0 || verified === '0' || verified === false
         || verifiedText === 'no' || verifiedText === 'unverified' || verifiedText === 'pending') status = status || 'unverified';
       var recordId = String(pick(r, ['id']) || '');
+      var serverScore = serverScoreFrom(r);
       return {
         raw: r, kind: kind, id: String(id || ''),
         key: kind + ':' + String(((kind === 'drafts' || kind === 'migration-drafts') && recordId) ? recordId : (id || '')),
@@ -432,6 +451,8 @@
         dob: String(pick(r, ['date_of_birth', 'dob', 'birth_date']) || ''),
         status: String(status || ''), verified: verified, rejectCount: rejectCount,
         recordId: recordId, previewId: String(pick(r, ['preview_id']) || ''),
+        serverScore: serverScore ? serverScore.value : null,
+        serverScorePath: serverScore ? serverScore.path : '',
         applicationId: String(pick(r, ['application_id']) || ''),
         migrateSource: String(pick(r, ['migrate_source']) || ''),
         date: String(pick(r, ['created_at', 'submitted_at', 'updated_at', 'application_date', 'date']) || ''),
@@ -742,6 +763,532 @@
       if (explicit) return explicit;
       return pmtCountValue('1', fields['1'], 30);
     }
+
+    /* PMT formula test (helper-v43): candidate estimate
+     * 934 + selected PMT option scores + per_room_score +
+     * no_of_people_score, per_room=(house/rooms)*-7,
+     * people=(house/rooms)*per_room, each rounded to 3 decimals
+     * (server style). Helper-only test: compared with the official
+     * application.score per checked draft; implied base
+     * server-(raw+room) is collected across many drafts to prove
+     * or refute the constant. Never shown as the official score. */
+    var PMT_OPTION_SCORES = {
+      '530': { 531: 12, 532: 12, 533: 12, 535: 12 },
+      '1': { 443: -20, 444: -40, 445: -40, 446: -50, 521: -60, 522: -60, 523: -60, 524: -60, 525: -60 },
+      '7': { 330: -7, 331: -14, 332: -16, 333: -21, 526: -21, 527: -21, 528: -21 },
+      '12': { 440: 4 },
+      '14': { 383: 5, 384: 14 },
+      '18': { 411: 18 },
+      '36': { 297: -5 },
+      '33': { 291: 6 },
+      '393': { 398: 15 },
+      '41': { 386: 7 },
+      '25': { 405: 5, 406: 10, 407: 17 },
+      '29': { 275: 9 },
+      '22': { 402: -9, 403: -4 },
+      '47': { 422: 21, 424: 9, 425: 11, 430: 7, 435: 14, 436: 21, 429: 14, 529: 30, 437: 8 }
+    };
+    var PMT_SCORED_QIDS = ['530', '1', '7', '12', '14', '18', '36', '33', '393', '41', '25', '29', '22', '47'];
+    function pmtRound3(n) { return Number(Number(n).toFixed(3)); }
+    function pmtEstimateFromPayload(payload) {
+      var unavailable = function (reason, extra) {
+        return Object.assign({ available: false, reason: reason, estimate: null,
+          serverScore: null, difference: null, match: null, impliedBase: null }, extra || {});
+      };
+      if (!payload || typeof payload !== 'object') return unavailable('PMT estimate unavailable: no application data.');
+      var app = (payload.application && typeof payload.application === 'object') ? payload.application
+        : ((payload.data && payload.data.application) || payload);
+      var server = serverScoreFrom(payload);
+      var serverScore = server ? server.value : null;
+      // Selected option scores: exact saved subvariable objects win
+      // (each carries its own score); ID-only shapes fall back to
+      // the known non-zero score table (unlisted option = 0).
+      var byQid = {}; // qid -> [{id, score|null}]
+      var addSel = function (qid, id, score) {
+        qid = String(qid); id = Number(id);
+        if (!qid || !isFinite(id)) return;
+        if (!byQid[qid]) byQid[qid] = [];
+        if (byQid[qid].some(function (x) { return x.id === id; })) return;
+        byQid[qid].push({ id: id, score: (score === undefined || score === null || score === '' || !isFinite(Number(score))) ? null : Number(score) });
+      };
+      var containers = [app, payload, payload.data, app && app.head, payload.head].filter(function (c) { return c && typeof c === 'object'; });
+      containers.forEach(function (c) {
+        ['subvariable', 'subvariables', 'selected_subvariables'].forEach(function (name) {
+          if (!Array.isArray(c[name])) return;
+          c[name].forEach(function (o) {
+            if (!o || typeof o !== 'object') return;
+            var qid = o.variable_id != null ? o.variable_id
+              : (o.parent && o.parent.id != null ? o.parent.id : o.question_id);
+            if (qid != null) addSel(qid, o.id, o.score);
+          });
+        });
+        ['pmt_values', 'eligibility_info', 'application_pmt', 'pmt_answers'].forEach(function (name) {
+          if (!Array.isArray(c[name])) return;
+          c[name].forEach(function (o) {
+            if (!o || typeof o !== 'object') return;
+            var qid = o.variable_id != null ? o.variable_id : o.question_id;
+            if (qid == null) return;
+            var ids = o.sub_variable_ids != null ? o.sub_variable_ids
+              : (o.sub_variables != null ? o.sub_variables
+              : (o.answers != null ? o.answers : o.selected_option_ids));
+            fieldIdList(ids).forEach(function (id) {
+              var score = null;
+              if (Array.isArray(o.answers)) {
+                var hit = o.answers.find(function (a) { return a && Number(a.id) === id; });
+                if (hit && hit.score !== undefined) score = hit.score;
+              }
+              addSel(qid, id, score);
+            });
+          });
+        });
+      });
+      var fields = {};
+      try { fields = fieldMap(payload) || {}; } catch (e) { fields = {}; }
+      PMT_SCORED_QIDS.concat(['500']).forEach(function (qid) {
+        if (byQid[qid] && byQid[qid].length) return;
+        fieldIdList(fields[qid]).forEach(function (id) { addSel(qid, id, null); });
+      });
+      // Head PMT picks (panel/current-family shape).
+      var head = (payload.head && typeof payload.head === 'object') ? payload.head : {};
+      [['pmt_kitchen', '36'], ['pmt_dining', '33'], ['pmt_land', '25'], ['pmt_roof', '393'],
+       ['pmt_latrine', '41'], ['pmt_remittance', '29'], ['pmt_occupation', '22'], ['no_of_room', '500']]
+        .forEach(function (pair) {
+          if (byQid[pair[1]] && byQid[pair[1]].length) return;
+          fieldIdList(head[pair[0]]).forEach(function (id) { addSel(pair[1], id, null); });
+        });
+      if ((!byQid['47'] || !byQid['47'].length) && Array.isArray(head.pmt_assets)) {
+        head.pmt_assets.forEach(function (id) { addSel('47', id, null); });
+        if (!head.pmt_assets.length && head.pmt_assets_explicit === true) byQid['47'] = [];
+      }
+      var selectedQids = Object.keys(byQid).filter(function (q) { return byQid[q].length; });
+      if (!selectedQids.length) {
+        return unavailable('PMT estimate unavailable: no saved PMT answers in this record.', { serverScore: serverScore });
+      }
+      // Location Q530 may only exist as location_type_id (1 rural
+      // scores 0; 2/3 town scores 12).
+      if (!byQid['530'] || !byQid['530'].length) {
+        var locType = Number(pick(app, ['location_type_id']) || pick(head, ['location_type_id'])
+          || (payload.form_defaults && payload.form_defaults.area_type_id) || 0);
+        if (locType === 1) byQid['530'] = [{ id: 534, score: 0 }];
+        else if (locType === 2 || locType === 3) byQid['530'] = [{ id: 531, score: 12 }];
+      }
+      // Q18 spouse education and Q47 assets may legitimately be
+      // absent (no spouse / owns nothing) and then score 0; every
+      // other scored question must be present or the raw sum would
+      // silently under-count.
+      var missing = PMT_SCORED_QIDS.filter(function (qid) {
+        return qid !== '18' && qid !== '47' && !(byQid[qid] && byQid[qid].length);
+      });
+      if (missing.length) {
+        return unavailable('PMT estimate unavailable: saved PMT answers missing for question(s) '
+          + missing.join(', ') + '.', { serverScore: serverScore, missing: missing });
+      }
+      var raw = 0, selectedCount = 0;
+      PMT_SCORED_QIDS.forEach(function (qid) {
+        (byQid[qid] || []).forEach(function (sel) {
+          selectedCount++;
+          raw += sel.score != null ? sel.score
+            : ((PMT_OPTION_SCORES[qid] && PMT_OPTION_SCORES[qid][sel.id]) || 0);
+        });
+      });
+      var houseSize = Number(pick(app, ['house_size']) || pick(head, ['house_size']) || 0)
+        || pmtCountValue('1', byQid['1'] && byQid['1'][0] && byQid['1'][0].id, 30)
+        || declaredMemberCount(head, app, fields);
+      var rooms = pmtCountValue('500', byQid['500'] && byQid['500'][0] && byQid['500'][0].id, 20)
+        || pmtCountValue('500', pick(app, ['no_of_room']) || pick(head, ['no_of_room', 'rooms']), 20);
+      if (!houseSize) {
+        return unavailable('PMT estimate unavailable: household size missing.', { serverScore: serverScore, raw: raw });
+      }
+      if (!rooms) {
+        return unavailable('PMT estimate unavailable: rooms (Q500) missing.', { serverScore: serverScore, raw: raw, houseSize: houseSize });
+      }
+      // Income/profession capture (Atik suspects they affect the
+      // score): totals and profession IDs only, no personal IDs.
+      var memberList = Array.isArray(payload.family_members) ? payload.family_members
+        : (Array.isArray(app.family_members) ? app.family_members
+        : (Array.isArray(payload.members) ? payload.members : []));
+      var incomeOf = function (m) {
+        var v = Number(pick(m || {}, ['income', 'estimate_annual_income', 'annual_income']) || 0);
+        return isFinite(v) && v > 0 ? v : 0;
+      };
+      var professionOf = function (m) {
+        var v = Number(pick(m || {}, ['livelihood_profession_id', 'profession_id', 'profession']) || 0);
+        return isFinite(v) && v > 0 ? v : null;
+      };
+      var memberIncomes = memberList.map(incomeOf);
+      var totalIncome = memberIncomes.reduce(function (sum, v) { return sum + v; }, 0)
+        + (memberList.length ? 0 : incomeOf(head));
+      var earningCount = memberIncomes.filter(function (v) { return v > 0; }).length
+        + (!memberList.length && incomeOf(head) > 0 ? 1 : 0);
+      var headMember = memberList.find(function (m) {
+        return Number(pick(m || {}, ['relation_id', 'relationship_id']) || 0) === 260;
+      }) || memberList[0] || null;
+      var headProfessionId = professionOf(headMember) || professionOf(head)
+        || professionOf(app);
+      var memberProfessionIds = memberList.map(professionOf).filter(function (v) { return v != null; });
+      // All plausible score factors (Atik: check all things, not
+      // one data): option IDs/counts/totals only, no personal IDs.
+      var numOf = function (m, keys) {
+        var v = Number(pick(m || {}, keys) || 0);
+        return isFinite(v) ? v : 0;
+      };
+      var countWhere = function (fn) { return memberList.filter(fn).length; };
+      var pmtAnswers = {};
+      Object.keys(byQid).forEach(function (qid) {
+        pmtAnswers[qid] = byQid[qid].map(function (x) { return x.id; });
+      });
+      var cashList = Array.isArray(payload.cash_usages) ? payload.cash_usages
+        : (Array.isArray(app.cash_usages) ? app.cash_usages : []);
+      var progFields = {};
+      try {
+        var pf = fieldMap(payload) || {};
+        ['75', '77', '142', '139', '140', '141', '96', '138'].forEach(function (qid) {
+          var ids = fieldIdList(pf[qid]);
+          if (ids.length) progFields[qid] = ids[0];
+        });
+      } catch (e) {}
+      var headDob = pick(headMember || head, ['date_of_birth', 'dob']);
+      var features = {
+        pmtAnswers: pmtAnswers,
+        householdSize: houseSize,
+        childrenUnder18: pmtCountValue('7', byQid['7'] && byQid['7'][0] && byQid['7'][0].id, 30),
+        rooms: rooms,
+        totalIncome: totalIncome, earningCount: earningCount,
+        headProfessionId: headProfessionId, memberProfessionIds: memberProfessionIds,
+        headAge: headDob ? Math.floor(ageFromDob(headDob) || 0) || null : null,
+        headEducationId: numOf(headMember || head, ['education_id', 'education_status_id']) || null,
+        headLiteracyId: numOf(headMember || head, ['literacy_id']) || null,
+        studentCount: countWhere(function (m) { return numOf(m, ['is_currently_student']) === 1; }),
+        femaleCount: countWhere(function (m) { return numOf(m, ['gender_id', 'gender']) === 24; }),
+        maleCount: countWhere(function (m) { return numOf(m, ['gender_id', 'gender']) === 23; }),
+        marriedCount: countWhere(function (m) { return numOf(m, ['maritial_status_id', 'marital_status_id']) === 101; }),
+        relationIds: memberList.map(function (m) { return numOf(m, ['relation_id', 'relationship_id']) || null; }).filter(Boolean),
+        ssnpCount: countWhere(function (m) { return numOf(m, ['is_ssnp_covered']) === 1; }),
+        dssCount: countWhere(function (m) { return numOf(m, ['is_dss_training_or_financial_benefit']) === 1; }),
+        cardIds: Array.from(new Set(memberList.reduce(function (acc, m) {
+          return acc.concat(fieldIdList(m && (m.facilities_ids || m.govt_card_ids || m.card_ids)));
+        }, []))),
+        disabledCount: countWhere(function (m) { return numOf(m, ['is_disabled']) === 1; }),
+        healthIds: Array.from(new Set(memberList.map(function (m) {
+          return numOf(m, ['health_status_id', 'health_condition_id']) || null;
+        }).filter(Boolean))),
+        locationTypeId: numOf(app, ['location_type_id']) || numOf(head, ['location_type_id']) || null,
+        subLocationTypeId: numOf(app, ['sub_location_type_id']) || null,
+        bankId: numOf(app, ['bank_name']) || numOf(head, ['bank_name_id']) || null,
+        branchId: numOf(app, ['branch_name']) || numOf(head, ['branch_name_id']) || null,
+        accountType: numOf(app, ['account_type']) || numOf(head, ['account_type']) || null,
+        hasAccountNumber: !!(pick(app, ['account_number']) || pick(head, ['account_number'])),
+        mfsId: progFields['138'] || numOf(head, ['mfs_provider_id', 'mfs_id']) || null,
+        cashTotal: cashList.reduce(function (sum, c) { return sum + numOf(c, ['amount', 'cash_amount']); }, 0),
+        cashCategories: cashList.map(function (c) {
+          return numOf(c, ['lookup_type_id', 'cash_usage_id', 'category_id']) || null;
+        }).filter(Boolean),
+        programmeFields: progFields,
+        abroadCount: countWhere(function (m) { return numOf(m, ['is_abroad']) === 1; }),
+        remittanceId: byQid['29'] && byQid['29'][0] ? byQid['29'][0].id : null,
+        assetIds: (byQid['47'] || []).map(function (x) { return x.id; }),
+        assetCount: (byQid['47'] || []).length
+      };
+      var ratio = houseSize / rooms;
+      var perRoomScore = pmtRound3(ratio * -7);
+      var peopleScore = pmtRound3(ratio * perRoomScore);
+      var roomScore = pmtRound3(perRoomScore + peopleScore);
+      var estimateExact = pmtRound3(934 + raw + roomScore);
+      var estimate = Math.round(estimateExact);
+      var difference = serverScore == null ? null : pmtRound3(serverScore - estimateExact);
+      return {
+        available: true, reason: '', raw: raw, houseSize: houseSize, rooms: rooms,
+        perRoomScore: perRoomScore, peopleScore: peopleScore, roomScore: roomScore,
+        base: 934, estimate: estimate, estimateExact: estimateExact,
+        serverScore: serverScore, difference: difference,
+        match: serverScore == null ? null : estimate === serverScore,
+        impliedBase: serverScore == null ? null : pmtRound3(serverScore - (raw + roomScore)),
+        selectedCount: selectedCount,
+        totalIncome: totalIncome, memberIncomes: memberIncomes,
+        earningCount: earningCount, headProfessionId: headProfessionId,
+        memberProfessionIds: memberProfessionIds, features: features
+      };
+    }
+    function pmtEstimateText(est) {
+      if (!est) return 'PMT estimate unavailable: not checked yet.';
+      if (!est.available) return est.reason;
+      var text = 'Estimated Score ' + est.estimate + ' (934 + raw ' + est.raw
+        + ' + room ' + est.roomScore + ')';
+      if (est.serverScore == null) return text + ' · Server Score unavailable';
+      return text + ' · Server Score ' + est.serverScore + ' · '
+        + (est.match ? 'Match ✓' : 'Difference ' + (est.difference > 0 ? '+' : '') + est.difference)
+        + ' · implied base ' + est.impliedBase;
+    }
+    // Formula determination across many checked drafts: implied
+    // base distribution; constant base proves the formula on this
+    // sample, varying base gets pattern groups + best linear fit
+    // server = a + b*(raw+room), clearly a candidate only.
+    function pmtFormulaSummary(items) {
+      var list = (items || []).filter(Boolean);
+      var tested = [], unavailable = [];
+      list.forEach(function (it) {
+        var est = it.pmtEstimate || it.estimate || it;
+        if (est && est.available && est.serverScore != null) {
+          tested.push(Object.assign({}, it, { pmtEstimate: est }));
+        } else unavailable.push(it);
+      });
+      var matched = tested.filter(function (it) { return it.pmtEstimate.match; });
+      var mismatched = tested.filter(function (it) { return !it.pmtEstimate.match; });
+      var diffs = tested.map(function (it) { return Math.abs(it.pmtEstimate.difference); });
+      var bases = tested.map(function (it) { return it.pmtEstimate.impliedBase; });
+      var dist = {};
+      bases.forEach(function (b) { dist[b] = (dist[b] || 0) + 1; });
+      var distribution = Object.keys(dist).map(function (b) {
+        return { base: Number(b), count: dist[b] };
+      }).sort(function (a, b) { return b.count - a.count || a.base - b.base; });
+      var constant = tested.length > 0 && distribution.length === 1;
+      var fit = null;
+      if (tested.length >= 2) {
+        var xs = tested.map(function (it) { return it.pmtEstimate.raw + it.pmtEstimate.roomScore; });
+        var ys = tested.map(function (it) { return it.pmtEstimate.serverScore; });
+        var mx = xs.reduce(function (s, x) { return s + x; }, 0) / xs.length;
+        var my = ys.reduce(function (s, y) { return s + y; }, 0) / ys.length;
+        var sxy = 0, sxx = 0;
+        xs.forEach(function (x, i) { sxy += (x - mx) * (ys[i] - my); sxx += (x - mx) * (x - mx); });
+        var slope = sxx ? sxy / sxx : 1;
+        var intercept = my - slope * mx;
+        var errs = xs.map(function (x, i) { return Math.abs(ys[i] - (intercept + slope * x)); });
+        fit = { intercept: pmtRound3(intercept), slope: pmtRound3(slope),
+          meanAbsError: pmtRound3(errs.reduce(function (s, e) { return s + e; }, 0) / errs.length),
+          maxAbsError: pmtRound3(Math.max.apply(null, errs)) };
+      }
+      var groupAvg = function (keyFn) {
+        var groups = {};
+        tested.forEach(function (it) {
+          var k = String(keyFn(it.pmtEstimate));
+          if (!groups[k]) groups[k] = [];
+          groups[k].push(it.pmtEstimate.impliedBase);
+        });
+        return Object.keys(groups).sort().map(function (k) {
+          var vals = groups[k];
+          return { key: k, count: vals.length,
+            avgBase: pmtRound3(vals.reduce(function (s, v) { return s + v; }, 0) / vals.length) };
+        });
+      };
+      // Candidate factor ranking across all recorded fields:
+      // numeric Pearson correlation with implied base, categorical
+      // group-average base range. Candidate only; small samples
+      // overfit, so ranking needs at least 3 tested drafts and
+      // groups of 2+ where possible.
+      var factorRanking = [];
+      if (tested.length >= 3 && !constant) {
+        var feat = function (e) { return e.features || {}; };
+        var numericFactors = [
+          ['household size', function (e) { return feat(e).householdSize; }],
+          ['children under 18', function (e) { return feat(e).childrenUnder18; }],
+          ['rooms', function (e) { return feat(e).rooms; }],
+          ['total income', function (e) { return feat(e).totalIncome; }],
+          ['earning count', function (e) { return feat(e).earningCount; }],
+          ['head age', function (e) { return feat(e).headAge; }],
+          ['student count', function (e) { return feat(e).studentCount; }],
+          ['female count', function (e) { return feat(e).femaleCount; }],
+          ['male count', function (e) { return feat(e).maleCount; }],
+          ['married count', function (e) { return feat(e).marriedCount; }],
+          ['SSNP count', function (e) { return feat(e).ssnpCount; }],
+          ['DSS count', function (e) { return feat(e).dssCount; }],
+          ['disabled count', function (e) { return feat(e).disabledCount; }],
+          ['abroad count', function (e) { return feat(e).abroadCount; }],
+          ['cash total', function (e) { return feat(e).cashTotal; }],
+          ['asset count', function (e) { return feat(e).assetCount; }],
+          ['raw PMT sum', function (e) { return e.raw; }],
+          ['room score', function (e) { return e.roomScore; }]
+        ];
+        var pearson = function (xs, ys) {
+          var pairs = xs.map(function (x, i) { return [x, ys[i]]; })
+            .filter(function (pr) { return pr[0] != null && isFinite(Number(pr[0])); });
+          if (pairs.length < 3) return null;
+          var mx = pairs.reduce(function (sum, pr) { return sum + Number(pr[0]); }, 0) / pairs.length;
+          var my = pairs.reduce(function (sum, pr) { return sum + pr[1]; }, 0) / pairs.length;
+          var sxy = 0, sxx = 0, syy = 0;
+          pairs.forEach(function (pr) {
+            sxy += (Number(pr[0]) - mx) * (pr[1] - my);
+            sxx += (Number(pr[0]) - mx) * (Number(pr[0]) - mx);
+            syy += (pr[1] - my) * (pr[1] - my);
+          });
+          if (!sxx || !syy) return null;
+          return { r: pmtRound3(sxy / Math.sqrt(sxx * syy)), n: pairs.length };
+        };
+        numericFactors.forEach(function (pair) {
+          var res = pearson(tested.map(function (it) { return pair[1](it.pmtEstimate); }), bases);
+          if (res && Math.abs(res.r) >= 0.3) {
+            factorRanking.push({ factor: pair[0], kind: 'numeric', correlation: res.r,
+              strength: Math.abs(res.r), n: res.n,
+              detail: 'correlation ' + res.r + ' with implied base (n=' + res.n + ')' });
+          }
+        });
+        var categoricalFactors = [
+          ['head profession', function (e) { return feat(e).headProfessionId; }],
+          ['head education', function (e) { return feat(e).headEducationId; }],
+          ['head literacy', function (e) { return feat(e).headLiteracyId; }],
+          ['location type', function (e) { return feat(e).locationTypeId; }],
+          ['bank', function (e) { return feat(e).bankId; }],
+          ['branch', function (e) { return feat(e).branchId; }],
+          ['account type', function (e) { return feat(e).accountType; }],
+          ['has account number', function (e) { return feat(e).hasAccountNumber ? 'yes' : 'no'; }],
+          ['MFS', function (e) { return feat(e).mfsId; }],
+          ['remittance answer', function (e) { return feat(e).remittanceId; }]
+        ];
+        PMT_SCORED_QIDS.forEach(function (qid) {
+          categoricalFactors.push(['PMT Q' + qid + ' answer', function (e) {
+            var ids = (feat(e).pmtAnswers || {})[qid] || [];
+            return ids.length ? ids.slice().sort(function (a, b) { return a - b; }).join('+') : null;
+          }]);
+        });
+        categoricalFactors.forEach(function (pair) {
+          var groups = {};
+          tested.forEach(function (it) {
+            var v = pair[1](it.pmtEstimate);
+            if (v == null || v === '') return;
+            var k = String(v);
+            if (!groups[k]) groups[k] = [];
+            groups[k].push(it.pmtEstimate.impliedBase);
+          });
+          var keys = Object.keys(groups).filter(function (k) { return groups[k].length >= 2; });
+          if (keys.length < 2) return;
+          var avgs = keys.map(function (k) {
+            return { key: k, n: groups[k].length,
+              avgBase: pmtRound3(groups[k].reduce(function (sum, v) { return sum + v; }, 0) / groups[k].length) };
+          });
+          var range = Math.max.apply(null, avgs.map(function (g) { return g.avgBase; }))
+            - Math.min.apply(null, avgs.map(function (g) { return g.avgBase; }));
+          if (range <= 0) return;
+          factorRanking.push({ factor: pair[0], kind: 'categorical', groupRange: pmtRound3(range),
+            strength: Math.min(1, range / 20),
+            n: avgs.reduce(function (sum, g) { return sum + g.n; }, 0),
+            detail: 'group avg base range ' + pmtRound3(range) + ': '
+              + avgs.map(function (g) { return g.key + '=' + g.avgBase + ' (n=' + g.n + ')'; }).join(', ') });
+        });
+        factorRanking.sort(function (a, b) { return b.strength - a.strength; });
+        factorRanking = factorRanking.slice(0, 12);
+      }
+      return {
+        total: list.length, tested: tested.length, matched: matched.length,
+        factorRanking: factorRanking,
+        mismatched: mismatched.length, unavailable: unavailable.length,
+        maxAbsDifference: diffs.length ? pmtRound3(Math.max.apply(null, diffs)) : null,
+        avgAbsDifference: diffs.length ? pmtRound3(diffs.reduce(function (s, d) { return s + d; }, 0) / diffs.length) : null,
+        baseDistribution: distribution,
+        baseMin: bases.length ? Math.min.apply(null, bases) : null,
+        baseMax: bases.length ? Math.max.apply(null, bases) : null,
+        baseMode: distribution.length ? distribution[0].base : null,
+        constantBase: constant,
+        formula: constant
+          ? 'Server Score = ' + distribution[0].base + ' + raw PMT option scores + per_room_score + no_of_people_score (constant base on ' + tested.length + ' tested draft(s))'
+          : '',
+        fit: fit,
+        byHousehold: groupAvg(function (e) { return e.houseSize; }),
+        byRooms: groupAvg(function (e) { return e.rooms; }),
+        byRaw: groupAvg(function (e) { return e.raw < -50 ? 'raw < -50' : (e.raw < 0 ? 'raw -50..-1' : 'raw >= 0'); }),
+        byIncome: groupAvg(function (e) {
+          var v = Number(e.totalIncome || 0);
+          return v <= 0 ? 'income 0' : (v <= 100000 ? 'income 1-100k'
+            : (v <= 300000 ? 'income 100k-300k' : 'income 300k+'));
+        }),
+        byEarningCount: groupAvg(function (e) {
+          return 'earning ' + Math.min(3, Number(e.earningCount || 0)) + (Number(e.earningCount || 0) >= 3 ? '+' : '');
+        }),
+        byHeadProfession: groupAvg(function (e) {
+          return e.headProfessionId ? 'head profession ' + e.headProfessionId : 'head profession unknown';
+        }),
+        incomeRange: tested.length ? {
+          min: Math.min.apply(null, tested.map(function (it) { return Number(it.pmtEstimate.totalIncome || 0); })),
+          max: Math.max.apply(null, tested.map(function (it) { return Number(it.pmtEstimate.totalIncome || 0); }))
+        } : null,
+        professionsSeen: Array.from(new Set(tested.reduce(function (acc, it) {
+          return acc.concat(it.pmtEstimate.memberProfessionIds || []);
+        }, []))).sort(function (a, b) { return a - b; }),
+        mismatches: mismatched.map(function (it) {
+          var e = it.pmtEstimate;
+          return { name: it.name || '', previewId: it.previewId || it.id || '',
+            estimated: e.estimate, server: e.serverScore, difference: e.difference,
+            impliedBase: e.impliedBase, raw: e.raw, roomScore: e.roomScore,
+            houseSize: e.houseSize, rooms: e.rooms, totalIncome: e.totalIncome || 0,
+            earningCount: e.earningCount || 0, headProfessionId: e.headProfessionId || null,
+            memberProfessionIds: e.memberProfessionIds || [] };
+        }),
+        unavailableReasons: unavailable.map(function (it) {
+          var e = it.pmtEstimate || it.estimate || it;
+          return { name: it.name || '', previewId: it.previewId || it.id || '',
+            reason: (e && e.reason) || 'PMT estimate unavailable: not checked yet.' };
+        })
+      };
+    }
+    function pmtFormulaSummaryText(summary) {
+      var s = summary || pmtFormulaSummary([]);
+      var lines = ['PMT formula test (Helper)',
+        'Tested: ' + s.tested + ' · Matched: ' + s.matched + ' · Mismatched: ' + s.mismatched
+          + ' · Unavailable: ' + s.unavailable + ' · Total: ' + s.total];
+      if (s.tested) {
+        lines.push('Difference (server - estimated): max |diff| ' + s.maxAbsDifference
+          + ', average |diff| ' + s.avgAbsDifference);
+        lines.push('Implied base server-(raw+room): min ' + s.baseMin + ', max ' + s.baseMax
+          + ', mode ' + s.baseMode);
+        lines.push('Base distribution: ' + s.baseDistribution.map(function (d) {
+          return d.base + ' x' + d.count;
+        }).join(', '));
+        if (s.incomeRange) lines.push('Income in sample: total household income '
+          + s.incomeRange.min + ' to ' + s.incomeRange.max + ' Tk; livelihood profession IDs seen: '
+          + (s.professionsSeen.length ? s.professionsSeen.join(', ') : 'none recorded') + '.');
+        if (s.constantBase) {
+          lines.push('Exact formula on this sample: ' + s.formula);
+          lines.push('Base is constant regardless of income/profession in this sample.');
+          lines.push('Checked across PMT answers, household/children/rooms, income/profession/earning, age/education/literacy/student, gender/marital/relation, SSNP/DSS/card/disability/health, address/location, bank/MFS/cash, programme counts/abroad/remittance and assets recorded per draft.');
+        }
+        else {
+          lines.push('Base is not constant — formula not proven.');
+          if (s.fit) lines.push('Best linear fit (candidate only, not proven): Server Score ≈ '
+            + s.fit.intercept + ' + ' + s.fit.slope + ' x (raw+room), mean |error| '
+            + s.fit.meanAbsError + ', max |error| ' + s.fit.maxAbsError);
+          var fmtGroups = function (label, groups) {
+            if (groups.length) lines.push(label + ': ' + groups.map(function (g) {
+              return g.key + ' avg base ' + g.avgBase + ' (n=' + g.count + ')';
+            }).join('; '));
+          };
+          fmtGroups('By household size', s.byHousehold);
+          fmtGroups('By rooms', s.byRooms);
+          fmtGroups('By raw score', s.byRaw);
+          fmtGroups('By total income', s.byIncome);
+          fmtGroups('By earning members', s.byEarningCount);
+          fmtGroups('By head profession', s.byHeadProfession);
+          if (s.factorRanking && s.factorRanking.length) {
+            lines.push('Candidate factors ranked by mismatch correlation / group base (candidate only, avoid overfit — confirm on more drafts):');
+            s.factorRanking.forEach(function (f, i) {
+              lines.push((i + 1) + '. ' + f.factor + ' — ' + f.detail);
+            });
+          } else if (s.tested < 3) {
+            lines.push('Too few tested drafts to rank candidate factors; test more drafts before determining the formula.');
+          }
+          lines.push('Candidate adjustment only (not proven): a group whose average base differs from the mode base '
+            + s.baseMode + ' by X suggests testing base ' + s.baseMode + ' + X for that group on more drafts.');
+        }
+      }
+      if (s.mismatches.length) {
+        lines.push('Mismatches:');
+        s.mismatches.forEach(function (m) {
+          lines.push('- ' + (m.name || '(no name)') + ' · Preview ID ' + (m.previewId || '—')
+            + ' · Estimated ' + m.estimated + ' · Server ' + m.server
+            + ' · Difference ' + (m.difference > 0 ? '+' : '') + m.difference
+            + ' · implied base ' + m.impliedBase + ' · raw ' + m.raw
+            + ' · room ' + m.roomScore + ' · household ' + m.houseSize + ' · rooms ' + m.rooms
+            + ' · total income ' + (m.totalIncome || 0) + ' · earning ' + (m.earningCount || 0)
+            + ' · head profession ' + (m.headProfessionId || 'unknown')
+            + ' · member professions ' + ((m.memberProfessionIds || []).join(',') || 'none'));
+        });
+      }
+      if (s.unavailableReasons.length) {
+        lines.push('Unavailable:');
+        s.unavailableReasons.forEach(function (u) {
+          lines.push('- ' + (u.name || '(no name)') + ' · Preview ID ' + (u.previewId || '—') + ' · ' + u.reason);
+        });
+      }
+      return lines.join('\n');
+    }
+
     function parseDobValue(value) {
       var raw = String(value == null ? '' : value).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).trim();
       if (!raw) return '';
@@ -1617,6 +2164,7 @@
           village: String(pick(head, ['village', 'village_name', 'address_text', 'address']) || ''),
           ward: String(pick(head, ['ward_no', 'ward']) || '')
         },
+        pmtEstimate: pmtEstimateFromPayload(payload),
         hashes: hashes, checkedAt: new Date().toISOString()
       };
     }
@@ -2599,9 +3147,21 @@
             };
           }
           payloads.push(payload);
-          audits.push(auditApplication(payload, {
+          var jsonAudit = auditApplication(payload, {
             key: 'json:' + i + ':' + name, label: name, source: 'json', checkPhotos: true
-          }));
+          });
+          var jsonScore = serverScoreFrom(payload);
+          jsonAudit.serverScore = jsonScore ? jsonScore.value : null;
+          if (jsonAudit.pmtEstimate && jsonAudit.pmtEstimate.available
+              && jsonAudit.serverScore != null && jsonAudit.pmtEstimate.serverScore == null) {
+            jsonAudit.pmtEstimate.serverScore = jsonAudit.serverScore;
+            jsonAudit.pmtEstimate.difference = pmtRound3(jsonAudit.serverScore - jsonAudit.pmtEstimate.estimateExact);
+            jsonAudit.pmtEstimate.match = jsonAudit.pmtEstimate.estimate === jsonAudit.serverScore;
+            jsonAudit.pmtEstimate.impliedBase = pmtRound3(jsonAudit.serverScore
+              - (jsonAudit.pmtEstimate.raw + jsonAudit.pmtEstimate.roomScore));
+          }
+          jsonAudit.serverScorePath = jsonScore ? jsonScore.path : '';
+          audits.push(jsonAudit);
         } catch (e) {
           errors.push({ name: name, message: errorMessage(e, 'Could not check JSON.') });
         }
@@ -2703,10 +3263,24 @@
     async function checkRow(row) {
       var payload = await fetchApplication(row);
       var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
+      var detailScore = serverScoreFrom(payload);
+      if (detailScore) { row.serverScore = detailScore.value; row.serverScorePath = detailScore.path; }
+      audit.serverScore = row.serverScore == null ? null : row.serverScore;
+      audit.serverScorePath = row.serverScorePath || '';
+      if (audit.pmtEstimate && audit.pmtEstimate.available && audit.serverScore != null
+          && audit.pmtEstimate.serverScore == null) {
+        audit.pmtEstimate.serverScore = audit.serverScore;
+        audit.pmtEstimate.difference = pmtRound3(audit.serverScore - audit.pmtEstimate.estimateExact);
+        audit.pmtEstimate.match = audit.pmtEstimate.estimate === audit.serverScore;
+        audit.pmtEstimate.impliedBase = pmtRound3(audit.serverScore
+          - (audit.pmtEstimate.raw + audit.pmtEstimate.roomScore));
+      }
+      row.pmtEstimate = audit.pmtEstimate || null;
       if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON পাওয়া যায়নি; PDF আছে, কিন্তু বিস্তারিত যাচাই করা যায়নি' });
       var stored = {
         key: audit.key, listKind: audit.listKind, id: audit.id, recordId: row.recordId || '', auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
         counts: audit.counts, topFindings: audit.findings.slice(0, 8), summary: audit.summary,
+        serverScore: audit.serverScore, serverScorePath: audit.serverScorePath, pmtEstimate: audit.pmtEstimate || null,
         hashes: audit.hashes, checkedAt: audit.checkedAt
       };
       helperState.audits[row.key] = stored;
@@ -2834,10 +3408,24 @@
       if (helperState.dateTo && date && date > helperState.dateTo) return false;
       return true;
     }
+    function pmtScoreCompare(a, b, descending) {
+      var av = a && a.serverScore != null && isFinite(Number(a.serverScore)) ? Number(a.serverScore) : null;
+      var bv = b && b.serverScore != null && isFinite(Number(b.serverScore)) ? Number(b.serverScore) : null;
+      if (av == null && bv != null) return 1;
+      if (av != null && bv == null) return -1;
+      if (av != null && bv != null && av !== bv) return descending ? bv - av : av - bv;
+      var byName = String((a && a.name) || '').localeCompare(String((b && b.name) || ''));
+      if (byName) return byName;
+      var aid = String((a && (a.recordId || a.applicationId || a.previewId || a.id || a.key)) || '');
+      var bid = String((b && (b.recordId || b.applicationId || b.previewId || b.id || b.key)) || '');
+      return aid.localeCompare(bid, undefined, { numeric: true });
+    }
     function visibleRows() {
       var rows = helperState.rows.filter(rowMatches);
       if (helperState.sort === 'name') rows.sort(function (a, b) { return a.name.localeCompare(b.name); });
       if (helperState.sort === 'date') rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+      if (helperState.sort === 'server-score') rows.sort(function (a, b) { return pmtScoreCompare(a, b, false); });
+      if (helperState.sort === 'server-score-desc') rows.sort(function (a, b) { return pmtScoreCompare(a, b, true); });
       if (helperState.sort === 'score') rows.sort(function (a, b) {
         var aa = helperState.audits[a.key], bb = helperState.audits[b.key];
         return (aa ? aa.score : 999) - (bb ? bb.score : 999);
@@ -2855,10 +3443,13 @@
       return visibleRows();
     }
     function rowsToCsv(rows) {
-      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members'];
+      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members', 'serverScore', 'estimatedScore', 'scoreDifference', 'impliedBase', 'auditScore'];
       function cell(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
-      return [cols.join(',')].concat((rows || []).map(function (r) {
-        return cols.map(function (c) { return cell(r[c]); }).join(',');
+      var header = cols.map(function (c) { return c === 'serverScore' ? 'Server Score' : c === 'estimatedScore' ? 'Estimated Score' : c === 'scoreDifference' ? 'Difference' : c === 'impliedBase' ? 'Implied Base' : c === 'auditScore' ? 'Audit Score' : c; }).join(',');
+      return [header].concat((rows || []).map(function (r) {
+        var a = helperState.audits[r.key];
+        var est = a && a.pmtEstimate && a.pmtEstimate.available ? a.pmtEstimate : null;
+        return cols.map(function (c) { return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'estimatedScore' ? (est ? est.estimate : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'impliedBase' ? (est && est.impliedBase != null ? est.impliedBase : '') : r[c]); }).join(',');
       })).join('\n');
     }
     function downloadText(text, filename, type) {
@@ -2875,10 +3466,10 @@
       setTimeout(function () { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) {} setTimeout(function () { frame.remove(); }, 1000); }, 250);
     }
     function fieldListHtml(rows) {
-      return '<h2>Family Card field list</h2><table><thead><tr><th>#</th><th>Application</th><th>Status/date</th><th>Applicant</th><th>Mobile</th><th>ID/DOB</th><th>Village/ward</th><th>Members</th><th>Note/tags</th><th>Top problems</th></tr></thead><tbody>' +
+      return '<h2>Family Card field list</h2><table><thead><tr><th>#</th><th>Application</th><th>Status/date</th><th>Applicant</th><th>Mobile</th><th>ID/DOB</th><th>Village/ward</th><th>Members</th><th>Server Score</th><th>Audit Score</th><th>Note/tags</th><th>Top problems</th></tr></thead><tbody>' +
         rows.map(function (r, i) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
-          return '<tr><td>' + (i + 1) + '</td><td>' + esc(r.id) + '</td><td>' + esc(r.status + ' ' + r.date) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.mobile) + '</td><td>' + esc(r.nid + ' ' + r.dob) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + esc(r.members) + '</td><td>' + esc((n.note || '') + ' ' + (n.tags || []).join(',')) + '</td><td>' + esc(a ? a.topFindings.map(function (f) { return f.message; }).join('; ') : '') + '</td></tr>';
+          return '<tr><td>' + (i + 1) + '</td><td>' + esc(r.id) + '</td><td>' + esc(r.status + ' ' + r.date) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.mobile) + '</td><td>' + esc(r.nid + ' ' + r.dob) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + esc(r.members) + '</td><td>' + esc(r.serverScore == null ? '' : r.serverScore) + '</td><td>' + esc(a ? a.score : '') + '</td><td>' + esc((n.note || '') + ' ' + (n.tags || []).join(',')) + '</td><td>' + esc(a ? a.topFindings.map(function (f) { return f.message; }).join('; ') : '') + '</td></tr>';
         }).join('') + '</tbody></table>';
     }
 
@@ -3743,7 +4334,10 @@
         audits.map(function (a) {
           var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
           return '<details class="fch-json-result" open><summary>' + esc(auditTitle(a)) +
-            ' <span class="fch-badge ' + badge + '">Score ' + a.score + '</span></summary>' +
+            (a.serverScore == null ? '' : ' <span class="fch-badge fch-info">Server Score ' + esc(a.serverScore) + '</span>') +
+            (a.pmtEstimate && a.pmtEstimate.available ? ' <span class="fch-badge ' + (a.pmtEstimate.match ? 'fch-ok' : 'fch-warn') + '">Estimated ' + esc(a.pmtEstimate.estimate) + (a.pmtEstimate.match ? ' ✓' : '') + '</span>' : '') +
+            ' <span class="fch-badge ' + badge + '">Audit Score ' + a.score + '</span></summary>' +
+            '<p style="margin:6px 0 0"><span class="fch-badge">' + esc(pmtEstimateText(a.pmtEstimate)) + '</span></p>' +
             '<div class="fch-json-meta">' + (a.label && a.label !== auditTitle(a) ? '<span class="fch-badge">' + esc(a.label) + '</span>' : '') + (auditIdLabel(a) ? '<span class="fch-badge">' + esc(auditIdLabel(a)) + '</span>' : '') +
             '<span class="fch-badge">Members ' + a.summary.memberCount + '</span>' +
             '<span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + a.counts.high + '</span>' +
@@ -3780,6 +4374,44 @@
             '</details>';
         }).join('') +
         '</section>';
+    }
+    function pmtFormulaItems(rows) {
+      return (rows || []).map(function (r) {
+        var a = helperState.audits[r.key];
+        return { name: r.name || (a && a.summary && a.summary.headName) || '',
+          previewId: r.previewId || r.id || '', id: r.id || '',
+          pmtEstimate: (a && a.pmtEstimate) || r.pmtEstimate || null };
+      });
+    }
+    function pmtFormulaHtml(rows) {
+      var items = pmtFormulaItems(rows);
+      var checked = items.filter(function (it) { return it.pmtEstimate; });
+      if (!checked.length) {
+        return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">'
+          + '<span class="fch-step">∑</span><h2 class="fch-title">PMT Formula Test</h2></div></div>'
+          + '<p style="margin:0 0 8px;color:var(--fch-sub)">Check selected/visible drafts: Helper computes Estimated Score '
+          + '(934 + PMT option scores + room scores) and compares it with the official Server Score, '
+          + 'collecting the implied base across drafts to determine the formula.</p>'
+          + '<div class="fch-tools"><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="pmt-test-selected">'
+          + fchLabel('check', 'PMT test selected') + '</button>'
+          + '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="pmt-test-visible">'
+          + fchLabel('check', 'PMT test visible') + '</button></div></section>';
+      }
+      var summary = pmtFormulaSummary(items);
+      return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">'
+        + '<span class="fch-step">∑</span><h2 class="fch-title">PMT Formula Test</h2></div>'
+        + '<span class="fch-badge ' + (summary.mismatched ? 'fch-warn' : 'fch-ok') + '">'
+        + summary.matched + '/' + summary.tested + ' matched</span></div>'
+        + '<pre style="white-space:pre-wrap;margin:0 0 8px;font-size:12px">'
+        + esc(pmtFormulaSummaryText(summary)) + '</pre>'
+        + '<div class="fch-tools"><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="pmt-test-selected">'
+        + fchLabel('check', 'PMT test selected') + '</button>'
+        + '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="pmt-test-visible">'
+        + fchLabel('check', 'PMT test visible') + '</button>'
+        + '<button class="fch-btn fch-btn-xs fch-copy-btn" data-act="pmt-copy-summary">'
+        + fchLabel('copy', 'Copy summary') + '</button>'
+        + '<button class="fch-btn fch-btn-xs" data-act="pmt-export-summary">'
+        + fchLabel('download', 'Export summary') + '</button></div></section>';
     }
     function renderHelper() {
       var panel = document.getElementById('fc-helper2-panel');
@@ -3833,7 +4465,7 @@
         '<label class="fch-field"><span>Tag</span><input data-f="tag" autocomplete="off" placeholder="e.g. urgent" value="' + esc(helperState.tag) + '"></label>' +
         '<label class="fch-field"><span>From date</span><input data-f="dateFrom" type="date" aria-label="From date" value="' + esc(helperState.dateFrom) + '"></label>' +
         '<label class="fch-field"><span>To date</span><input data-f="dateTo" type="date" aria-label="To date" value="' + esc(helperState.dateTo) + '"></label>' +
-        '<label class="fch-field"><span>Sort by</span><select data-f="sort" aria-label="Sort by"><option value="default">Default order</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name A–Z</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Newest date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Audit score</option></select></label>' +
+        '<label class="fch-field"><span>Sort by</span><select data-f="sort" aria-label="Sort by"><option value="default">Default order</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name A–Z</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Newest date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Audit score</option><option value="server-score" ' + (helperState.sort === 'server-score' ? 'selected' : '') + '>PMT Score (Server Score) ↑ Lowest first</option><option value="server-score-desc" ' + (helperState.sort === 'server-score-desc' ? 'selected' : '') + '>PMT Score (Server Score) ↓ Highest first</option></select></label>' +
         '<label class="fch-field fch-rows-field"><span>Rows per page</span><select data-f="rowsPerPage" aria-label="Rows per page">' + [10,20,50,100].map(function (n) { return '<option value="' + n + '" ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + ' rows</option>'; }).join('') + '</select></label>' +
         '</div><div class="fch-action-grid">' +
         '<button class="fch-btn fch-btn-xs" data-act="refresh">' + fchLabel('refresh', 'Refresh list') + '</button><button class="fch-btn fch-btn-xs" data-act="whole">' + fchLabel('search', 'Whole-list search') + '</button>' +
@@ -3845,13 +4477,17 @@
         '</div></section>' +
         '<div class="fch-status fch-list-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
         (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
+        pmtFormulaHtml(rows) +
         '<details class="fch-card fch-applications-card"' + ((page.kind === 'list' && document.querySelector('[data-fch2-toolbar]')) ? '' : ' open') + '><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
         '<span class="fch-badge">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
         '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-score">Audit</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         displayRows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
-          var badge = a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>';
+          var estBadge = (a && a.pmtEstimate && a.pmtEstimate.available
+            ? '<span class="fch-badge ' + (a.pmtEstimate.match ? 'fch-ok' : 'fch-warn') + '" title="' + esc(pmtEstimateText(a.pmtEstimate)) + '">Estimated ' + esc(a.pmtEstimate.estimate) + (a.pmtEstimate.match ? ' ✓' : '') + '</span>' : '');
+          var badge = (r.serverScore == null ? '' : '<span class="fch-badge fch-info" title="' + esc(r.serverScorePath || 'application.score') + '">Server Score ' + esc(r.serverScore) + '</span>') + estBadge +
+            (a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Audit Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>');
           var statusBadge = statusBadgeClass(r.status);
           var place = [r.village, r.ward].filter(Boolean).join(' · ');
           var noteText = [(n.mark || ''), (n.tags || []).join(','), (n.note || '')].filter(Boolean).join(' ');
@@ -3875,8 +4511,10 @@
         '</details>' +
         (audit ? '<section class="fch-card fch-audit-card"><div class="fch-card-head"><div class="fch-title-group">' +
           '<span class="fch-step">3</span><h2 class="fch-title">Audit — ' + esc(auditTitle(audit)) + '</h2></div>' +
-          '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Score ' + audit.score + '</span></div>' +
+          (audit.serverScore == null ? '' : '<span class="fch-badge fch-info">Server Score ' + esc(audit.serverScore) + '</span>') +
+          '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Audit Score ' + audit.score + '</span></div>' +
           '<p class="fch-audit-sub" style="margin:0">' + (auditIdLabel(audit) ? esc(auditIdLabel(audit)) + ' · ' : '') + 'members ' + audit.summary.memberCount + '</p>' +
+          '<p style="margin:6px 0 0"><span class="fch-badge ' + (audit.pmtEstimate && audit.pmtEstimate.available ? (audit.pmtEstimate.match ? 'fch-ok' : 'fch-warn') : '') + '">' + esc(pmtEstimateText(audit.pmtEstimate)) + '</span></p>' +
           '<div class="fch-json-meta"><span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + audit.counts.high + '</span>' +
           '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + audit.counts.medium + '</span>' +
           '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + audit.counts.low + '</span></div><ul class="fch-findings">' +
@@ -4001,6 +4639,20 @@
             else if (act === 'refresh') await refreshList();
             else if (act === 'whole') await wholeListSearch(kind);
             else if (act === 'check-selected') await batchCheck(selectedRows(), 'Checking selected');
+            else if (act === 'pmt-test-selected') await batchCheck(selectedRows(), 'PMT formula test selected');
+            else if (act === 'pmt-test-visible') await batchCheck(visibleRows(), 'PMT formula test visible');
+            else if (act === 'pmt-copy-summary') {
+              await navigator.clipboard.writeText(pmtFormulaSummaryText(pmtFormulaSummary(pmtFormulaItems(visibleRows()))));
+              var pmtCopyLabel = el.innerHTML;
+              el.innerHTML = fchLabel('verified', 'Copied');
+              el.classList.add('is-copied');
+              setTimeout(function () { el.innerHTML = pmtCopyLabel; el.classList.remove('is-copied'); }, 900);
+            }
+            else if (act === 'pmt-export-summary') {
+              var pmtSummary = pmtFormulaSummary(pmtFormulaItems(visibleRows()));
+              downloadText(pmtFormulaSummaryText(pmtSummary) + '\n\n' + JSON.stringify(pmtSummary, null, 2),
+                'pmt-formula-test-summary.txt', 'text/plain;charset=utf-8');
+            }
             else if (act === 'check-page') await batchCheck(visibleRows(), 'Check this page');
             else if (act === 'unchecked-all' || act === 'recheck-all') {
               await loadStored();
@@ -4272,7 +4924,8 @@
       await openHelper(helperTheme);
       if (stored && !(helperState.lastAudit && helperState.lastAudit.key === key)) {
         helperState.lastAudit = {
-          key: stored.key, score: stored.score, counts: stored.counts || { high: 0, medium: 0, low: 0 },
+          key: stored.key, score: stored.score, serverScore: stored.serverScore == null ? null : stored.serverScore,
+          serverScorePath: stored.serverScorePath || '', counts: stored.counts || { high: 0, medium: 0, low: 0 },
           findings: stored.topFindings || [], summary: stored.summary || { headName: '', memberCount: 0 }
         };
       }
@@ -4282,7 +4935,7 @@
       var audit = helperState.audits[row.key];
       var note = helperState.notes[row.key] || {};
       var checking = box.getAttribute('data-checking') === '1';
-      var sig = [audit ? audit.score : 'x', audit && audit.checkedAt || '', checking ? 'c' : '',
+      var sig = [audit ? audit.score : 'x', row.serverScore == null ? '' : row.serverScore, audit && audit.checkedAt || '', checking ? 'c' : '',
         helperState.running ? 'r' : '', note.note || '', (note.tags || []).join(','),
         note.mark || '', note.locked ? 'locked' : '', row.status || ''].join('|');
       if (box.getAttribute('data-sig') === sig && box.childNodes.length) return;
@@ -4292,7 +4945,7 @@
       scoreBtn.type = 'button';
       scoreBtn.className = 'fch-inline-score' + (audit
         ? (audit.score >= 85 ? ' is-ok' : audit.score >= 60 ? ' is-warn' : ' is-bad') : '');
-      scoreBtn.innerHTML = fchLabel('score', audit ? 'Score ' + audit.score : 'Unchecked');
+      scoreBtn.innerHTML = fchLabel('score', audit ? 'Audit Score ' + audit.score : 'Unchecked');
       scoreBtn.title = audit ? 'Open audit detail' : 'Open Helper';
       scoreBtn.setAttribute('aria-label', scoreBtn.title);
       scoreBtn.addEventListener('click', function (e) {
@@ -4330,6 +4983,13 @@
         editNote(row.key);
       });
       box.appendChild(scoreBtn);
+      if (row.serverScore != null) {
+        var serverBtn = document.createElement('span');
+        serverBtn.className = 'fch-badge fch-info';
+        serverBtn.textContent = 'Server Score ' + row.serverScore;
+        serverBtn.title = row.serverScorePath || 'application.score';
+        box.appendChild(serverBtn);
+      }
       var statusTextRow = String(row.status || '').toLowerCase();
       if (/verified|approved/.test(statusTextRow) && !/unverified/.test(statusTextRow)) {
         var verifiedBtn = document.createElement('button');
@@ -4932,7 +5592,9 @@
       fetchListPage: fetchListPage,
       fetchWholeList: fetchWholeList,
       findCrossDuplicates: findCrossDuplicates,
-      rowsToCsv: rowsToCsv,
+      rowsToCsv: rowsToCsv, serverScoreFrom: serverScoreFrom, pmtScoreCompare: pmtScoreCompare, visibleRows: visibleRows,
+      pmtEstimateFromPayload: pmtEstimateFromPayload, pmtEstimateText: pmtEstimateText,
+      pmtFormulaSummary: pmtFormulaSummary, pmtFormulaSummaryText: pmtFormulaSummaryText,
       hashValue: hashValue,
       storagePut: storagePut,
       storageGet: storageGet,

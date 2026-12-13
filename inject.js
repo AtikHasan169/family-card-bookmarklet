@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v174';
+  const FC_INJECT_ACTUAL_VERSION = 'v177';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11297,6 +11297,15 @@
             : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`
       };
       if (!seqOpts.inner && fillGeneration === autofillGeneration) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: resultDetail }));
+      if (!seqOpts.inner && !seqOpts.requestMode && !fcHalForm
+          && fillGeneration === autofillGeneration) {
+        const scoreDraftId = String((photoResults && photoResults.draftId)
+          || mediaConfirmedDraftId(vmHead)
+          || (vmHead && vmHead.editingDraftId)
+          || (vmHead && vmHead.data && vmHead.data.draft_id) || '');
+        void fcFetchAutoFillServerScore({ kind: 'normal', vm: vmHead,
+          draftId: scoreDraftId, headId: fcPayloadHeadId(payload) });
+      }
       return resultDetail;
     } catch (err) {
       const errDetail = { version: FC_INJECT_VERSION, success: false, message: `Autofill error: ${err.message}` };
@@ -13039,8 +13048,13 @@
     if (payload && payload._fcRequestMode && fcReqResult) {
       const vmFin = halnagadVmNow();
       const benFin = (vmFin && vmFin.beneficiary) || {};
-      const famFin = fcReqFamilyFrom(requestFinalizeBody || {});
-      const famBen = fcReqFamilyFrom({ beneficiary: benFin });
+      fcReqCaptureIds(requestFinalizeBody || {},
+        'halnagad final Submit response',
+        { scoreSource: 'server final Submit response' });
+      fcReqCaptureIds({ beneficiary: benFin }, 'halnagad beneficiary',
+        { scoreSource: 'server halnagad /show read-back' });
+      const famFin = fcReqFamilyFrom(requestFinalizeBody || {}, { submitted: requestFinalDone });
+      const famBen = fcReqFamilyFrom({ beneficiary: benFin }, { submitted: requestFinalDone });
       if (stopReason) {
         fcReqStep(stopTab || 'halnagad', stopTab || 'halnagad', 'failed', stopReason);
         fcReqResultPatch({ mode: 'halnagad', status: 'stopped',
@@ -13048,6 +13062,7 @@
           readback: { status: doneTabs.length ? 'match' : 'pending',
             detail: doneTabs.length ? 'saved: ' + doneTabs.join(', ') : '' } });
       } else if (requestTestDone) {
+        await fcReqResolvePreviewFromList(vmFin, payload, 'draft');
         fcReqStep('consent', 'Consent / final', 'skipped', 'skipped — Request Test draft only, not submitted');
         fcReqResultPatch({ mode: 'halnagad', status: 'draft-ready',
           verification: 'verified', finalizeResponse: null, openKind: 'draft',
@@ -13055,20 +13070,26 @@
           headName: famBen.headName || fcReqResult.headName || '',
           readback: { status: 'match', detail: 'halnagad /show after every tab' } });
       } else if (requestFinalDone) {
+        await fcReqResolvePreviewFromList(vmFin, payload, 'applied');
         const appId = fcReqFindValue(requestFinalizeBody || {},
-          ['application_id', 'beneficiary_id', 'id']);
+          ['application_id']);
         fcReqStep('consent', 'consent + finalize', 'done');
         fcReqResultPatch({ mode: 'halnagad', status: 'submitted',
           verification: 'verified', openKind: 'applied',
           familyId: famFin.familyId || famBen.familyId || fcReqResult.familyId || '',
           headName: famFin.headName || famBen.headName || fcReqResult.headName || '',
-          applicationId: appId === undefined ? '' : String(appId),
-          applicationIdMasked: fcReqMaskId(appId),
+          applicationId: appId === undefined
+            ? (fcReqResult.applicationId || '') : String(appId),
+          applicationIdMasked: fcReqMaskId(appId === undefined
+            ? fcReqResult.applicationId : appId),
           score: fcReqScoreFrom(requestFinalizeBody || {}) ?? fcReqResult.score,
+          scoreSource: fcReqScoreFrom(requestFinalizeBody || {}) !== null
+            ? 'server final Submit response' : fcReqResult.scoreSource,
           readback: { status: 'match', detail: 'halnagad /show after every tab' },
           finalizeResponse: { success: true,
             message: (requestFinalizeBody && requestFinalizeBody.message) || 'Submitted',
             status: requestFinalizeBody && (requestFinalizeBody.status ?? requestFinalizeBody.success ?? true),
+            applicationId: appId === undefined ? (fcReqResult.applicationId || '') : String(appId),
             applicationIdMasked: fcReqMaskId(appId),
             familyId: famFin.familyId || famBen.familyId || '',
             headName: famFin.headName || famBen.headName || '',
@@ -13076,6 +13097,11 @@
             time: new Date().toISOString(),
             response: fcReqSanitizeResponse(requestFinalizeBody || {}) } });
       }
+    }
+    if (!(payload && payload._fcRequestMode)) {
+      const vmScore = halnagadVmNow();
+      void fcFetchAutoFillServerScore({ kind: 'halnagad', vm: vmScore,
+        headId: fcPayloadHeadId(payload || {}) });
     }
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { ...base, version: FC_INJECT_VERSION,
@@ -14435,9 +14461,11 @@
     } catch (_) {}
     return clean;
   }
-  // (v147) Sanitized Request Result state for the panel card.
-  // No auth/captcha/halnagad token, no full NID/BRN, no account or
-  // personal payload ever leaves through this object.
+  // (v147; v177 full result IDs) Request Result state for the
+  // user's own panel card/popup/copy: full Head NID/BRN, Draft,
+  // Preview and Family/Application IDs are shown unmasked there.
+  // No auth/captcha/halnagad token, account number or personal
+  // payload is included, and IDs are never logged or sent elsewhere.
   let fcReqResult = null;
   let fcRequestCancelled = false;
   function fcReqThrowIfCancelled(stage) {
@@ -15954,14 +15982,378 @@
     }
     return undefined;
   }
-  function fcReqScoreFrom(obj) {
-    const v = fcReqFindValue(obj, ['score', 'pmt_score', 'total_score',
-      'eligibility_score', 'final_score']);
-    return (v === undefined || v === null || v === '') ? null : v;
+  function fcReqScoreMatchFrom(obj) {
+    // Exact server score only. Priority is application-level
+    // first, then summary/beneficiary/draft/result containers.
+    // PMT answer/option containers are never searched, so an
+    // option child score cannot become the 811-type server score.
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const paths = [
+      ['application'], ['data','application'], ['data'], [],
+      ['data','summary'], ['summary'],
+      ['data','beneficiary'], ['beneficiary'],
+      ['data','draft'], ['draft'],
+      ['data','result'], ['result'],
+      ['data','application_data'], ['application_data'],
+      ['data','family_card'], ['family_card'],
+      ['data','data','application'], ['data','data']
+    ];
+    const keys = ['score', 'pmt_score', 'total_score',
+      'eligibility_score', 'final_score'];
+    for (const path of paths) {
+      let c = obj;
+      for (const part of path) c = c && typeof c === 'object' ? c[part] : null;
+      if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+      for (const k of keys) {
+        const v = c[k];
+        if (v === undefined || v === null || v === '') continue;
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0 && n <= 1000) {
+          return { value: n, key: k,
+            path: [...path, k].join('.') };
+        }
+      }
+    }
+    return null;
   }
-  function fcReqFamilyFrom(obj) {
+  function fcReqScoreFrom(obj) {
+    const m = fcReqScoreMatchFrom(obj);
+    return m ? m.value : null;
+  }
+  function fcEmitServerScore(detail) {
+    try {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success: true,
+          serverScoreOnly: true, serverScore: detail || {} } }));
+    } catch (_) {}
+  }
+  async function fcFetchAutoFillServerScore(opts) {
+    const o = opts || {};
+    const kind = o.kind === 'halnagad' ? 'halnagad' : 'normal';
+    const headId = String(o.headId || '');
+    const emit = (score, source, path, key, status, reason) => {
+      fcEmitServerScore({ kind, headId, score,
+        scoreSource: source || '', scorePath: path || '',
+        scoreKey: key || '', status, reason: reason || '',
+        at: new Date().toISOString() });
+    };
+    emit(null, '', '', '', 'pending',
+      kind === 'halnagad'
+        ? 'Server Score pending — reading halnagad /show read-back…'
+        : 'Server Score pending — reading draft read-back…');
+    try {
+      let body = o.body || null;
+      let source = o.source || '';
+      if (!body && kind === 'halnagad') {
+        const vm = o.vm || (typeof halnagadVmNow === 'function'
+          ? halnagadVmNow() : null);
+        if (vm && vm.beneficiary) {
+          body = { beneficiary: vm.beneficiary };
+          source = 'server halnagad /show read-back';
+        }
+      }
+      if (!body && kind === 'normal') {
+        const vm = o.vm || null;
+        const draftId = String(o.draftId || '');
+        if (vm && vm.$axios && draftId) {
+          const res = await vm.$axios.get(fcReqApiUrl(vm,
+            'family-card/applications/draft/' + encodeURIComponent(draftId)),
+            { timeout: 60000 });
+          body = (res && res.data) || {};
+          source = 'server draft read-back';
+        } else if (vm && (vm.application || vm.draft || vm.beneficiary)) {
+          body = { application: vm.application || undefined,
+            draft: vm.draft || undefined,
+            beneficiary: vm.beneficiary || undefined };
+          source = 'server draft read-back';
+        }
+      }
+      const m = fcReqScoreMatchFrom(body || {});
+      if (m) {
+        emit(m.value, source || 'server read-back', m.path, m.key,
+          'available', '');
+      } else {
+        emit(null, source || '', '', '', 'unavailable',
+          kind === 'halnagad'
+            ? 'Server Score unavailable — halnagad /show read-back did not return an application-level score field.'
+            : 'Server Score unavailable — draft read-back did not return an application-level score field. Save the draft, then Auto-Fill again.');
+      }
+    } catch (e) {
+      emit(null, '', '', '', 'unavailable',
+        'Server Score unavailable — read-back failed: '
+        + String((e && e.response && e.response.data
+          && e.response.data.message) || (e && e.message) || e));
+    }
+  }
+  // (v175) Preview route ID is separate from draft_id. Real
+  // draft 26388945 opened /preview/26388945 and website said
+  // Application not found: draft_id was wrongly used as
+  // preview_id. Capture explicit preview_id, explicit
+  // application_id, and top-level record id separately. A
+  // record id proves the preview route only when distinct
+  // from draft_id (Helper draft/applied rows use row.id for
+  // preview, migrated rows use preview_id). Never infer
+  // preview from draft/application/family/beneficiary ID.
+  function fcReqIdText(v) {
+    return (v === undefined || v === null || v === '') ? '' : String(v);
+  }
+  function fcReqIdContainers(obj) {
+    const out = []; const seen = new Set();
+    const add = (v) => {
+      if (!v || typeof v !== 'object' || Array.isArray(v) || seen.has(v)) return;
+      seen.add(v); out.push(v);
+    };
+    add(obj);
+    for (const c of [...out]) {
+      add(c.data); add(c.application); add(c.summary);
+      add(c.beneficiary); add(c.draft); add(c.record);
+    }
+    for (const c of [...out]) {
+      add(c.data); add(c.application); add(c.summary);
+      add(c.beneficiary); add(c.draft); add(c.record);
+    }
+    return out;
+  }
+  function fcReqIdsFrom(obj, knownDraftId) {
+    const containers = fcReqIdContainers(obj);
+    const pick = (keys) => {
+      for (const c of containers) {
+        for (const k of keys) {
+          const v = fcReqIdText(c[k]);
+          if (v) return v;
+        }
+      }
+      return '';
+    };
+    const draftId = pick(['draft_id', 'draftId'])
+      || fcReqIdText(knownDraftId)
+      || ((fcReqResult && fcReqResult.draftId) || '');
+    const explicitPreviewId = pick(['preview_id', 'previewId']);
+    const applicationId = pick(['application_id', 'applicationId']);
+    const recordId = pick(['id', 'record_id', 'recordId']);
+    const beneficiaryId = pick(['beneficiary_id', 'beneficiaryId']);
+    const appObj = (obj.application && typeof obj.application === 'object' && !Array.isArray(obj.application))
+      ? obj.application
+      : (obj.data && obj.data.application && typeof obj.data.application === 'object'
+        ? obj.data.application : null);
+    const applicationRecordId = appObj ? fcReqIdText(appObj.id) : '';
+    const previewId = explicitPreviewId || applicationRecordId
+      || (recordId && draftId && recordId !== draftId ? recordId : '');
+    return { draftId, previewId, explicitPreviewId, applicationId,
+      recordId, beneficiaryId,
+      previewIdSource: explicitPreviewId ? 'preview_id'
+        : applicationRecordId ? 'application.id'
+        : previewId ? 'record id distinct from draft_id' : '' };
+  }
+  function fcReqCaptureIds(obj, source, opts) {
+    const ids = fcReqIdsFrom(obj, opts && opts.draftId);
+    if (!fcReqResult) return ids;
+    const patch = {};
+    if (ids.draftId) {
+      patch.draftId = ids.draftId;
+      patch.draftIdMasked = fcReqMaskId(ids.draftId);
+    }
+    if (ids.previewId) {
+      patch.previewId = ids.previewId;
+      patch.previewIdMasked = fcReqMaskId(ids.previewId);
+      patch.previewIdSource = ids.previewIdSource || source || '';
+      patch.openFallbackReason = '';
+    }
+    if (ids.applicationId) {
+      patch.applicationId = ids.applicationId;
+      patch.applicationIdMasked = fcReqMaskId(ids.applicationId);
+    }
+    if (ids.recordId) {
+      patch.recordId = ids.recordId;
+      patch.recordIdMasked = fcReqMaskId(ids.recordId);
+    }
+    if (opts && opts.scoreSource) {
+      const match = fcReqScoreMatchFrom(obj);
+      if (match) {
+        patch.score = match.value;
+        patch.scoreKey = match.key;
+        patch.scorePath = match.path;
+        patch.scoreSource = opts.scoreSource + ' · ' + match.path;
+      }
+    }
+    if (Object.keys(patch).length) fcReqResultPatch(patch);
+    return ids;
+  }
+  function fcReqOpenPath(d) {
+    d = d || {};
+    const previewId = fcReqIdText(d.previewId || d.preview_id);
+    if (previewId) {
+      let path = '/online-application-family-card/preview/'
+        + encodeURIComponent(previewId);
+      if (d.kind === 'draft') path += '?from=drafts';
+      else if (d.kind === 'migrated') {
+        path += '?from=migrated'
+          + (d.migrateSource
+            ? '&migrate_source=' + encodeURIComponent(d.migrateSource) : '');
+      }
+      return { path, fallback: false, reason: '' };
+    }
+    return { path: '', fallback: false,
+      reason: 'View Profile unavailable — Preview ID (application.id) was not returned by the server; Draft/Application ID will not be used as a preview ID.' };
+  }
+  function fcReqPdfEndpoint(d) {
+    d = d || {};
+    const kind = String(d.kind || '');
+    const mode = String(d.mode || '');
+    if (kind === 'migrated') {
+      const previewId = fcReqIdText(d.previewId || d.preview_id);
+      if (!previewId) return { path: '', params: null,
+        reason: 'PDF unavailable — migrated Preview ID was not returned by the server.' };
+      return { path: 'family-card/applications/applied/'
+          + encodeURIComponent(previewId) + '/pdf',
+        params: { lang: 'bn', migrate_source: d.migrateSource || 'application' },
+        reason: '' };
+    }
+    if (kind === 'applied') {
+      const applicationId = fcReqIdText(d.applicationId || d.application_id
+        || d.familyId || d.family_id);
+      if (!applicationId) return { path: '', params: null,
+        reason: 'PDF unavailable — Application/Family ID was not returned by the server; Preview/Draft ID will not be used for the applied PDF.' };
+      return { path: 'family-card/applications/applied/'
+          + encodeURIComponent(applicationId) + '/pdf',
+        params: { lang: 'bn' }, reason: '' };
+    }
+    if (kind === 'draft') {
+      if (mode === 'halnagad') return { path: '', params: null,
+        reason: 'PDF unavailable — official PDF is not available for a halnagad draft until a migrated/applied record is returned.' };
+      const draftId = fcReqIdText(d.draftId || d.draft_id);
+      if (!draftId) return { path: '', params: null,
+        reason: 'PDF unavailable — Draft ID was not returned by the server; Preview/Application ID will not be used for the draft PDF.' };
+      return { path: 'family-card/applications/draft/'
+          + encodeURIComponent(draftId) + '/pdf',
+        params: { lang: 'bn' }, reason: '' };
+    }
+    return { path: '', params: null,
+      reason: 'PDF unavailable — no draft/applied/migrated record is available for this result yet.' };
+  }
+  function fcReqResultActionMessage(message) {
+    try {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success: true,
+          requestMode: true, requestProgress: true,
+          _progressRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+          requestRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+          message, requestResult: fcReqResultClone() } }));
+    } catch (_) {}
+  }
+  async function fcReqOpenResultPdf(d) {
+    const endpoint = fcReqPdfEndpoint(d);
+    if (!endpoint.path) { fcReqResultActionMessage(endpoint.reason); return false; }
+    const ctx = fcApiContext();
+    const vm = ctx && ctx.vm;
+    if (!vm || !vm.$axios) {
+      fcReqResultActionMessage('PDF unavailable — bhata site session/API context was not found on this page.');
+      return false;
+    }
+    let tab = null;
+    try { tab = window.open('', '_blank'); } catch (_) {}
+    if (tab) {
+      try { tab.document.write('<title>PDF</title><p style="font-family:sans-serif">PDF loading…</p>'); } catch (_) {}
+    }
+    try {
+      const res = await vm.$axios.get(fcReqApiUrl(vm, endpoint.path), {
+        params: endpoint.params, responseType: 'blob', timeout: 120000 });
+      const blob = res && res.data instanceof Blob ? res.data
+        : new Blob([res && res.data], { type: 'application/pdf' });
+      let isPdf = /pdf/i.test(String(blob.type || ''));
+      if (!isPdf && blob && typeof blob.slice === 'function') {
+        try {
+          const head = await blob.slice(0, 1024).text();
+          isPdf = head.includes('%PDF-');
+        } catch (_) {}
+      }
+      if (!blob || !blob.size || !isPdf) throw new Error('Server did not return a PDF.');
+      const url = URL.createObjectURL(blob);
+      if (tab && !tab.closed) tab.location.href = url;
+      else window.open(url, '_blank');
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 60000);
+      fcReqResultActionMessage('Official PDF opened.');
+      return true;
+    } catch (e) {
+      if (tab && !tab.closed) { try { tab.close(); } catch (_) {} }
+      const msg = String((e && e.response && e.response.data
+        && e.response.data.message) || (e && e.message) || e);
+      fcReqResultActionMessage('PDF failed: ' + msg);
+      return false;
+    }
+  }
+  async function fcReqResolvePreviewFromList(vm, payload, kind) {
+    if (!vm || !vm.$axios || !fcReqResult) return '';
+    if (fcReqResult.previewId) return fcReqResult.previewId;
+    const headId = fcPayloadHeadId(payload || {});
+    const lists = kind === 'applied'
+      ? [['applied', 'family-card/applications/applied'],
+        ['migrated', 'family-card/applications/migrated']]
+      : [['drafts', 'family-card/applications/drafts'],
+        ['migrated', 'family-card/applications/migrated']];
+    const known = [fcReqResult.draftId, fcReqResult.applicationId,
+      fcReqResult.recordId].filter(Boolean).map(String);
+    let matchedWithoutPreview = false;
+    for (const [list, path] of lists) {
+      try {
+        let page = 1; let seenRows = 0; let total = 0;
+        while (page <= 5) {
+          const res = await vm.$axios.get(fcReqApiUrl(vm, path), {
+            params: { search: headId, page, per_page: 50 },
+            timeout: 30000 });
+          const parsed = fcReqListRows((res && res.data) || {});
+          total = parsed.total || parsed.rows.length;
+          seenRows += parsed.rows.length;
+          for (const row of parsed.rows) {
+            const ids = fcReqIdsFrom(row, fcReqResult.draftId);
+            const rowIdentity = fcReqRowIdentity(row);
+            const identityMatch = !!(headId && rowIdentity
+              && fcIdsMatch(headId, rowIdentity));
+            const idMatch = [ids.draftId, ids.applicationId,
+              ids.recordId, ids.previewId].filter(Boolean)
+              .some((id) => known.includes(String(id)));
+            if (!identityMatch && !idMatch) continue;
+            fcReqCaptureIds(row, list + ' list row');
+            if (fcReqResult.previewId) {
+              if (list === 'migrated') {
+                fcReqResultPatch({ openKind: 'migrated',
+                  migrateSource: String(row.migrate_source
+                    || fcReqResult.migrateSource || '') });
+              }
+              return fcReqResult.previewId;
+            }
+            matchedWithoutPreview = true;
+          }
+          if (!parsed.rows.length || seenRows >= total) break;
+          page++;
+        }
+      } catch (_) { /* fallback list remains safe */ }
+    }
+    const headName = String((fcReqResult && fcReqResult.headName) || '').trim();
+    fcReqResultPatch({ openFallbackReason:
+      'View Profile unavailable — Preview ID (application.id) was not returned by server '
+      + (matchedWithoutPreview ? 'list row' : 'response/list lookup')
+      + '; Draft/Application ID will not be used as a preview ID'
+      + (headName ? ' (head: ' + headName + ')' : '') + '.' });
+    return '';
+  }
+  function fcReqFamilyFrom(obj, opts) {
     if (!obj || typeof obj !== 'object') return {};
-    const familyId = fcReqFindValue(obj, ['family_id', 'familyId', 'family_code', 'family_no', 'household_id']);
+    let familyId = fcReqFindValue(obj, ['family_id', 'familyId', 'family_code', 'family_no', 'household_id']);
+    let familyIdSource = familyId === undefined ? '' : 'family_id';
+    if (familyId === undefined) {
+      const app = (obj.application && typeof obj.application === 'object')
+        ? obj.application
+        : (obj.data && obj.data.application && typeof obj.data.application === 'object'
+          ? obj.data.application : null);
+      const submitted = !!(opts && opts.submitted)
+        || (app && Number(app.is_draft) === 0);
+      if (app && submitted && app.application_id !== undefined
+          && app.application_id !== null && app.application_id !== '') {
+        familyId = app.application_id;
+        familyIdSource = 'application.application_id';
+      }
+    }
     let headName = fcReqFindValue(obj, ['head_name', 'headName',
       'applicant_name', 'beneficiary_name']);
     if (!headName) {
@@ -15971,6 +16363,7 @@
       headName = holder && (holder.name_en || holder.name_bn || holder.name);
     }
     return { familyId: familyId === undefined ? '' : String(familyId),
+      familyIdSource,
       headName: headName ? String(headName).slice(0, 120) : '' };
   }
   function fcReqSanitizeResponse(obj, depth) {
@@ -16025,7 +16418,8 @@
   function fcReqResultStart(payload, mode, opts) {
     if (!(opts && opts.keepCancel)) fcRequestCancelled = false;
     const head = (payload && payload.head) || {};
-    const maskedId = fcReqMaskId(fcPayloadHeadId(payload));
+    const headId = String(fcPayloadHeadId(payload) || '').replace(/\D+/g, '');
+    const maskedId = fcReqMaskId(headId);
     const requestRun = Number((payload && payload._fcRequestRun) || 0);
     const prev = (fcReqResult && fcReqResult.status === 'running'
       && fcReqResult.maskedId === maskedId
@@ -16055,6 +16449,8 @@
       familyId: '', familyIdSource: '',
       headName: String(head.name_en || head.name_bn
         || (prev && prev.headName) || '').slice(0, 120),
+      headId: headId || (prev && prev.headId) || '',
+      headIdType: Number(verification.verification_type) === 2 ? 'BRN' : 'NID',
       maskedId,
       captcha: (prev && prev.captcha)
         || ((() => {
@@ -16075,10 +16471,20 @@
       photos: (prev && prev.photos) || { done: 0, total: 3, slots: {} },
       steps, readback: (prev && prev.readback) || { status: 'pending', detail: '' },
       status: 'running', score: prev ? prev.score : null,
+      scoreSource: (prev && prev.scoreSource) || '',
+      scoreKey: (prev && prev.scoreKey) || '',
+      scorePath: (prev && prev.scorePath) || '',
       draftId: (prev && prev.draftId) || '',
       draftIdMasked: (prev && prev.draftIdMasked) || '',
+      previewId: (prev && prev.previewId) || '',
+      previewIdMasked: (prev && prev.previewIdMasked) || '',
+      previewIdSource: (prev && prev.previewIdSource) || '',
       applicationId: (prev && prev.applicationId) || '',
       applicationIdMasked: (prev && prev.applicationIdMasked) || '',
+      recordId: (prev && prev.recordId) || '',
+      recordIdMasked: (prev && prev.recordIdMasked) || '',
+      migrateSource: (prev && prev.migrateSource) || '',
+      openFallbackReason: (prev && prev.openFallbackReason) || '',
       openKind: (prev && prev.openKind) || '',
       error: '', stopStage: '', finalizeResponse: null,
       startedAt: (prev && prev.startedAt) || new Date().toISOString(),
@@ -16139,7 +16545,7 @@
     return { ...(base || {}), _progressRun: run, requestRun: run,
       requestResult: fcReqResultClone() };
   }
-  async function fcReqLookupFamily(vm, ids) {
+  async function fcReqLookupFamily(vm, ids, opts) {
     // Family ID + Head Name: finalize response first (caller), else
     // applied/draft read-back by application/draft id. Unavailable
     // only when the server truly returns neither.
@@ -16158,19 +16564,32 @@
       try {
         const res = await vm.$axios.get(fcReqApiUrl(vm, path),
           { params: { lang: 'bn' }, timeout: 60000 });
-        const fam = fcReqFamilyFrom((res && res.data) || {});
-        const score = fcReqScoreFrom((res && res.data) || {});
-        if (fam.familyId || fam.headName || score !== null) return { ...fam, score };
+        const body = (res && res.data) || {};
+        const ids = fcReqCaptureIds(body, 'draft/applied read-back',
+          { scoreSource: 'server draft/applied read-back' });
+        const fam = fcReqFamilyFrom(body, opts);
+        const score = fcReqScoreFrom(body);
+        if (fam.familyId || fam.headName || score !== null
+            || ids.previewId || ids.applicationId) {
+          return { ...fam, score, ids,
+            scoreSource: score !== null
+              ? 'server draft/applied read-back' : '' };
+        }
       } catch (_) {}
     }
     return {};
   }
-  async function fcReqResolveFamily(vm, sources) {
+  async function fcReqResolveFamily(vm, sources, opts) {
     const list = Array.isArray(sources) ? sources : [sources];
     for (const src of list) {
-      const fam = fcReqFamilyFrom(src || {});
-      if (fam.familyId || fam.headName) {
-        return { ...fam, score: fcReqScoreFrom(src || {}), source: 'show/response' };
+      const ids = fcReqCaptureIds(src || {}, 'show/response',
+        { scoreSource: 'server show/response' });
+      const fam = fcReqFamilyFrom(src || {}, opts);
+      if (fam.familyId || fam.headName || ids.previewId
+          || ids.applicationId || fcReqScoreFrom(src || {}) !== null) {
+        return { ...fam, score: fcReqScoreFrom(src || {}),
+          scoreSource: fcReqScoreFrom(src || {}) !== null
+            ? 'server show/response' : '', ids, source: 'show/response' };
       }
     }
     const ids = {};
@@ -16180,12 +16599,16 @@
       ids.draftId = ids.draftId || fcReqFindValue(src || {}, ['draft_id']);
       ids.beneficiaryId = ids.beneficiaryId
         || fcReqFindValue(src || {}, ['beneficiary_id']);
+      const captured = fcReqIdsFrom(src || {}, ids.draftId);
+      ids.previewId = ids.previewId || captured.previewId;
+      ids.recordId = ids.recordId || captured.recordId;
+      ids.applicationId = ids.applicationId || captured.applicationId;
       const holder = (src && (src.beneficiary || (src.data && src.data.beneficiary))) || null;
       if (holder && holder.id !== undefined) ids.beneficiaryId = ids.beneficiaryId || holder.id;
       const draft = (src && (src.draft || (src.data && src.data.draft))) || null;
       if (draft && draft.id !== undefined) ids.draftId = ids.draftId || draft.id;
     }
-    const looked = await fcReqLookupFamily(vm, ids);
+    const looked = await fcReqLookupFamily(vm, ids, opts);
     if (looked.familyId || looked.headName) {
       return { ...looked, source: 'draft/applied lookup' };
     }
@@ -16232,21 +16655,16 @@
   }
   fcOnWindow(fcEvent('OPEN_REQUEST_RESULT'), async (event) => {
     const d = (event && event.detail) || {};
+    if (d.action === 'pdf') { await fcReqOpenResultPdf(d); return; }
     const ctx = fcApiContext();
-    let path = '/online-application-family-card/drafts';
-    if (d.kind === 'applied') {
-      path = d.applicationId || d.familyId
-        ? '/online-application-family-card/preview/' + encodeURIComponent(String(d.applicationId || d.familyId))
-        : '/online-application-family-card/applied';
-    } else if (d.draftId) {
-      path = '/online-application-family-card/preview/' + encodeURIComponent(String(d.draftId)) + '?from=drafts';
-    }
+    const opened = fcReqOpenPath(d);
+    if (!opened.path) { fcReqResultActionMessage(opened.reason); return; }
     try {
       if (ctx.vm && ctx.vm.$router && typeof ctx.vm.$router.push === 'function') {
-        await ctx.vm.$router.push(path); return;
+        await ctx.vm.$router.push(opened.path); return;
       }
     } catch (_) {}
-    try { location.assign(path); } catch (_) {}
+    try { location.assign(opened.path); } catch (_) {}
   });
   function fcReqDataUrlToFile(dataUrl, name) {
     const m = String(dataUrl || '').match(/^data:([^;]+);base64,([\s\S]+)$/);
@@ -17622,6 +18040,13 @@
       ? raw.completedSteps.map(String).filter(Boolean).slice(0, 60) : [];
     return {
       draftId: raw.draftId ? String(raw.draftId) : '',
+      previewId: raw.previewId ? String(raw.previewId) : '',
+      applicationId: raw.applicationId ? String(raw.applicationId) : '',
+      recordId: raw.recordId ? String(raw.recordId) : '',
+      score: raw.score === undefined ? null : raw.score,
+      scoreSource: String(raw.scoreSource || ''),
+      scoreKey: String(raw.scoreKey || ''),
+      scorePath: String(raw.scorePath || ''),
       completedSteps: steps,
       completed: new Set(steps),
       failedStep: String(raw.failedStep || ''),
@@ -17932,10 +18357,16 @@
           for (const row of parsed.rows) {
             const rowId = fcReqRowIdentity(row);
             if (!rowId || !fcIdsMatch(headId, rowId)) continue;
+            const rowIds = fcReqIdsFrom(row);
             add({ list,
-              id: String(row.id || row.draft_id || row.application_id
-                || row.preview_id || ''),
-              previewId: String(row.preview_id || ''),
+              id: String(rowIds.draftId || rowIds.recordId
+                || rowIds.applicationId || rowIds.previewId || ''),
+              draftId: rowIds.draftId || (list === 'drafts'
+                ? rowIds.recordId : ''),
+              previewId: rowIds.previewId || '',
+              applicationId: rowIds.applicationId || '',
+              recordId: rowIds.recordId || '',
+              migrateSource: String(row.migrate_source || ''),
               familyId: String(row.family_id || ''),
               status: String(row.status || row.application_status || ''),
               updatedAt: String(row.updated_at || row.submitted_at
@@ -17958,9 +18389,12 @@
         item.state = 'not-listed';
         continue;
       }
+      const detailId = item.list === 'drafts'
+        ? (item.draftId || item.id)
+        : (item.applicationId || item.previewId || item.recordId || item.id);
       const detailPath = item.list === 'drafts'
-        ? 'family-card/applications/draft/' + encodeURIComponent(item.id)
-        : 'family-card/applications/applied/' + encodeURIComponent(item.id);
+        ? 'family-card/applications/draft/' + encodeURIComponent(detailId)
+        : 'family-card/applications/applied/' + encodeURIComponent(detailId);
       try {
         const res = await vm.$axios.get(fcReqApiUrl(vm, detailPath),
           { params: { lang: 'bn' }, timeout: 30000 });
@@ -17973,6 +18407,15 @@
         item.identityMatch = !!(detailId && fcIdsMatch(headId, detailId))
           || item.identityMatch;
         item.detail = body;
+        const detailIds = fcReqIdsFrom(body, item.draftId || item.id);
+        item.previewId = item.previewId || detailIds.previewId || '';
+        item.applicationId = item.applicationId
+          || detailIds.applicationId || '';
+        item.recordId = item.recordId || detailIds.recordId || '';
+        item.draftId = item.draftId || detailIds.draftId || '';
+        item.score = fcReqScoreFrom(body);
+        item.scoreSource = item.score !== null
+          ? 'server draft/applied read-back' : '';
         const fam = fcReqFamilyFrom(body);
         item.familyId = item.familyId || fam.familyId || '';
         item.headName = fam.headName || '';
@@ -19541,6 +19984,10 @@
         fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'saved', visualStep: tab } : {});
     }
     fcReqStep('readback', 'Read-back', 'done', 'halnagad /show after every tab');
+    fcReqCaptureIds(shown, 'halnagad /show',
+      { scoreSource: 'server halnagad /show read-back' });
+    fcReqCaptureIds(ben, 'halnagad beneficiary',
+      { scoreSource: 'server halnagad /show read-back' });
     const famResolved = await fcReqResolveFamily(vm, [shown, ben]);
     fcReqResultPatch({ readback: { status: 'match', detail: 'halnagad /show after every tab' },
       familyId: '', familyIdSource: '',
@@ -19554,8 +20001,12 @@
       applicationIdMasked: famResolved.ids && famResolved.ids.applicationId
         ? fcReqMaskId(famResolved.ids.applicationId) : fcReqResult.applicationIdMasked,
       score: fcReqScoreFrom(shown) ?? famResolved.score ?? fcReqResult.score,
+      scoreSource: fcReqScoreFrom(shown) !== null
+        ? 'server halnagad /show read-back'
+        : (famResolved.scoreSource || fcReqResult.scoreSource || ''),
       openKind: payload._fcRequestTest ? 'draft' : 'applied' });
     if (payload._fcRequestTest) {
+      await fcReqResolvePreviewFromList(vm, payload, 'draft');
       fcReqStep('consent', 'Consent / final', 'skipped',
         'skipped — Request Test draft only, not submitted');
       fcReqResultPatch({ status: 'draft-ready', finalizeResponse: null,
@@ -19607,7 +20058,10 @@
       const alreadySub = !!(shown.draft && shown.draft.submitted)
         || /submitted|migrated/i.test(String((shown.beneficiary || {}).status || ''));
       if (alreadySub) {
-        const famA = fcReqFamilyFrom(shown);
+        fcReqCaptureIds(shown, 'halnagad /show',
+          { scoreSource: 'server halnagad /show read-back' });
+        await fcReqResolvePreviewFromList(vm, payload, 'applied');
+        const famA = fcReqFamilyFrom(shown, { submitted: true });
         fcReqStep('consent', 'Consent / final', 'done',
           'already submitted — /show verified, finalize not repeated');
         fcReqResultPatch({ status: 'submitted', openKind: 'applied',
@@ -19647,25 +20101,37 @@
       finBody = { status: true, message: 'Submitted (verified by /show read-back after uncertain response)' };
     }
     try { shown = await show(); } catch (_) {}
-    const famResolvedFin = await fcReqResolveFamily(vm, [finBody, shown, ben]);
+    fcReqCaptureIds(finBody, 'halnagad final Submit response',
+      { scoreSource: 'server final Submit response' });
+    fcReqCaptureIds(shown, 'halnagad /show',
+      { scoreSource: 'server halnagad /show read-back' });
+    const famResolvedFin = await fcReqResolveFamily(vm, [finBody, shown, ben], { submitted: true });
     const fam = famResolvedFin;
     const fam2 = famResolvedFin;
-    const appId = fcReqFindValue(finBody, ['application_id', 'beneficiary_id', 'id']);
+    const appId = fcReqFindValue(finBody, ['application_id']);
     fcReqStep('consent', 'consent + finalize', 'done');
     if (fcReqVisualEnabled()) {
       await fcReqVisualSaved('halnagad', 'consent', 'Consent / final', null,
         { expectedId: verification.verification_number });
     }
-    fcReqResultPatch({ status: 'submitted',
+    await fcReqResolvePreviewFromList(vm, payload, 'applied');
+    fcReqResultPatch({ status: 'submitted', openKind: 'applied',
       familyId: fam.familyId || fam2.familyId || fcReqResult.familyId || '',
       headName: fam.headName || fam2.headName || fcReqResult.headName || '',
       familyIdSource: famResolvedFin.source || '',
-      applicationId: appId === undefined ? '' : String(appId),
-      applicationIdMasked: fcReqMaskId(appId),
+      applicationId: appId === undefined
+        ? (fcReqResult.applicationId || '') : String(appId),
+      applicationIdMasked: fcReqMaskId(appId === undefined
+        ? fcReqResult.applicationId : appId),
       score: fcReqScoreFrom(finBody) ?? fcReqScoreFrom(shown) ?? fcReqResult.score,
+      scoreSource: fcReqScoreFrom(finBody) !== null
+        ? 'server final Submit response'
+        : fcReqScoreFrom(shown) !== null
+          ? 'server halnagad /show read-back' : fcReqResult.scoreSource,
       finalizeResponse: { success: finBody.status !== false && finBody.success !== false,
         message: finBody.message || 'Submitted', status: finBody.status ?? finBody.success ?? true,
-        applicationIdMasked: fcReqMaskId(appId),
+        applicationId: appId === undefined ? (fcReqResult.applicationId || '') : String(appId),
+            applicationIdMasked: fcReqMaskId(appId),
         familyId: fam.familyId || fam2.familyId || '',
         headName: fam.headName || fam2.headName || '',
         score: fcReqScoreFrom(finBody) ?? fcReqScoreFrom(shown),
@@ -21850,9 +22316,25 @@
         fcReqResultPatch({ draftId: existing.draftId,
           draftIdMasked: fcReqMaskId(existing.draftId), openKind: 'draft' });
       }
-      if (resume.draftId) {
-        fcReqResultPatch({ draftId: resume.draftId,
-          draftIdMasked: fcReqMaskId(resume.draftId), openKind: 'draft' });
+      if (resume.draftId || resume.previewId || resume.applicationId
+          || resume.recordId || resume.score !== null) {
+        fcReqResultPatch({ draftId: resume.draftId || fcReqResult.draftId,
+          draftIdMasked: resume.draftId
+            ? fcReqMaskId(resume.draftId) : fcReqResult.draftIdMasked,
+          previewId: resume.previewId || fcReqResult.previewId,
+          previewIdMasked: resume.previewId
+            ? fcReqMaskId(resume.previewId) : fcReqResult.previewIdMasked,
+          applicationId: resume.applicationId || fcReqResult.applicationId,
+          applicationIdMasked: resume.applicationId
+            ? fcReqMaskId(resume.applicationId)
+            : fcReqResult.applicationIdMasked,
+          recordId: resume.recordId || fcReqResult.recordId,
+          recordIdMasked: resume.recordId
+            ? fcReqMaskId(resume.recordId) : fcReqResult.recordIdMasked,
+          score: resume.score !== null && resume.score !== undefined
+            ? resume.score : fcReqResult.score,
+          scoreSource: resume.scoreSource || fcReqResult.scoreSource,
+          openKind: 'draft' });
       }
       fcReqStep('preparing', 'Preparing', 'running',
         existing.kind
@@ -22075,9 +22557,18 @@
             'existing submitted application verified — no duplicate');
           fcReqStep('consent', 'Consent / final', 'skipped',
             'already submitted — finalize not repeated');
-          fcReqResultPatch({ status: 'submitted', openKind: 'applied',
-            applicationId: String(item.id || ''),
-            applicationIdMasked: fcReqMaskId(item.id),
+          fcReqResultPatch({ status: 'submitted',
+            openKind: item.list === 'transferred' ? 'migrated' : 'applied',
+            previewId: item.previewId || '',
+            previewIdMasked: fcReqMaskId(item.previewId),
+            applicationId: String(item.applicationId || ''),
+            applicationIdMasked: fcReqMaskId(item.applicationId),
+            recordId: String(item.recordId || ''),
+            recordIdMasked: fcReqMaskId(item.recordId),
+            migrateSource: item.migrateSource || '',
+            score: item.score !== undefined && item.score !== null
+              ? item.score : fcReqResult.score,
+            scoreSource: item.scoreSource || fcReqResult.scoreSource,
             familyId: item.familyId || decision.familyId || '',
             headName: item.headName || fcReqResult.headName || '',
             existingState: 'submitted',
@@ -22097,15 +22588,25 @@
         }
         if (lookup.draft) {
           const item = lookup.draft;
-          resume.draftId = String(item.id);
-          existing.kind = 'normal'; existing.draftId = String(item.id);
+          resume.draftId = String(item.draftId || item.id);
+          existing.kind = 'normal'; existing.draftId = resume.draftId;
           existing.identityMatch = true; existing.submitted = false;
           payload._fcExistingDraft = existing;
           fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
             'already applied under Family Card — existing draft found '
             + 'by identity; resuming same draft, no duplicate');
           fcReqResultPatch({ mode: 'normal', openKind: 'draft',
-            draftId: String(item.id), draftIdMasked: fcReqMaskId(item.id),
+            draftId: resume.draftId,
+            draftIdMasked: fcReqMaskId(resume.draftId),
+            previewId: item.previewId || '',
+            previewIdMasked: fcReqMaskId(item.previewId),
+            applicationId: item.applicationId || '',
+            applicationIdMasked: fcReqMaskId(item.applicationId),
+            recordId: item.recordId || '',
+            recordIdMasked: fcReqMaskId(item.recordId),
+            score: item.score !== undefined && item.score !== null
+              ? item.score : fcReqResult.score,
+            scoreSource: item.scoreSource || fcReqResult.scoreSource,
             existingState: 'draft' });
           // Fall through to normal v271 core with resume.draftId.
         } else {
@@ -22353,9 +22854,12 @@
     const id = body.draft_id || (body.data && body.data.draft_id) || draftId || null;
     if (!id) throw fcReqError(moduleName, new Error('draft id not returned'));
     fcReqVisualState.draftId = String(id);
-    if (fcReqResult) fcReqResultPatch({ draftId: String(id),
-      draftIdMasked: fcReqMaskId(id), openKind: 'draft',
-      score: fcReqScoreFrom(body) ?? fcReqResult.score });
+    if (fcReqResult) {
+      fcReqCaptureIds(body, 'save-draft response',
+        { draftId: id, scoreSource: 'server save response' });
+      fcReqResultPatch({ draftId: String(id),
+        draftIdMasked: fcReqMaskId(id), openKind: 'draft' });
+    }
     if (typeof fcReqPropagateDraftId === 'function') fcReqPropagateDraftId(id, [owner]);
     try {
       if (body.sync_hashes) owner.draftSyncHashes = { ...(owner.draftSyncHashes || {}), ...body.sync_hashes };
@@ -22702,6 +23206,8 @@
           draftId = null;
         }
         if (preReadback) {
+          fcReqCaptureIds(preReadback, 'existing draft read-back',
+            { draftId, scoreSource: 'server draft read-back' });
           const text = JSON.stringify(preReadback);
           if (headId && !text.replace(/\D+/g, ' ').includes(headId)) {
             throw fcReqError('existing-draft-identity-mismatch', new Error(
@@ -22717,6 +23223,7 @@
               'already submitted — no repeat');
             fcReqStep('consent', 'Consent / final', 'skipped',
               'already submitted — finalize not repeated');
+            await fcReqResolvePreviewFromList(owner, payload, 'applied');
             fcReqResultPatch({ status: 'submitted', openKind: 'applied',
               familyId: famPre.familyId || existing.familyId || '',
               headName: famPre.headName || fcReqResult.headName || '',
@@ -23225,6 +23732,8 @@
           { params: { lang: 'bn' }, timeout: 60000 });
         readback = (res && res.data && (res.data.data || res.data)) || {};
       } catch (e) { throw fcReqError('readback', e); }
+      fcReqCaptureIds(readback, 'final draft read-back',
+        { draftId, scoreSource: 'server draft read-back' });
       const mismatchAll = fcReqReadbackCheck(readback, payload, owner, mediaVm);
       const pmtAdvisory = submitUploadOnly ? []
         : mismatchAll.filter((m) => /^pmt/.test(m));
@@ -23257,6 +23766,9 @@
         familyId: '', familyIdSource: '',
         headName: famRead.headName || fcReqResult.headName || '',
         score: fcReqScoreFrom(readback) ?? famRead.score ?? fcReqResult.score,
+        scoreSource: fcReqScoreFrom(readback) !== null
+          ? 'server draft read-back'
+          : (famRead.scoreSource || fcReqResult.scoreSource || ''),
         draftId: String(draftId), draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
       // Completeness: manual PMT missing is Draft/Tab advisory
       // (draft ready with exact list shown) and a Submit gate
@@ -23307,6 +23819,7 @@
           + ' — nothing finalized; pick in panel and Resume'));
       }
       if (payload._fcRequestTest) {
+        await fcReqResolvePreviewFromList(owner, payload, 'draft');
         // Request Test: draft modules/photos saved + read back.
         // Stop before consent/finalize; stay on current page.
         // Open Draft only when user clicks result button.
@@ -23333,7 +23846,7 @@
           pmtMissing: [...pmtBuilt.missing], photos: photoResults,
           message: (draftOpened
             ? 'Request Draft complete: draft saved, read back and opened — not submitted.'
-            : 'Request Draft complete: draft saved and read back — not submitted. Use Open Draft to view it.')
+            : 'Request Draft complete: draft saved and read back — not submitted. Use View Profile to view it.')
             + (pmtBuilt.missing.length
               ? ' Missing manual PMT advisory: '
                 + pmtBuilt.missing.join(', ')
@@ -23354,7 +23867,7 @@
             { params: { lang: 'bn' }, timeout: 60000 });
           const appliedBody = (chk && chk.data && (chk.data.data || chk.data)) || null;
           if (appliedBody && Object.keys(appliedBody).length) {
-            const famA = fcReqFamilyFrom(appliedBody);
+            const famA = fcReqFamilyFrom(appliedBody, { submitted: true });
             fcReqStep('consent', 'Consent / final', 'done',
               'already submitted — read-back verified, finalize not repeated');
             fcReqResultPatch({ status: 'submitted', openKind: 'applied',
@@ -23421,28 +23934,42 @@
         if (!submitted) throw fcReqError('finalize', e);
         finBody = { success: true, verifiedAfterUncertain: true };
       }
-      const famFin = fcReqFamilyFrom(finBody || {});
-      const appId = fcReqFindValue(finBody || {}, ['application_id', 'id']);
+      fcReqCaptureIds(finBody || {}, 'final Submit response',
+        { draftId, scoreSource: 'server final Submit response' });
+      const famFin = fcReqFamilyFrom(finBody || {}, { submitted: true });
+      const appId = fcReqFindValue(finBody || {}, ['application_id']);
       let famFinal = famFin;
       if (!famFinal.familyId || !famFinal.headName) {
         const looked = await fcReqLookupFamily(owner,
-          { applicationId: appId, draftId });
-        famFinal = { familyId: famFin.familyId || looked.familyId || fcReqResult.familyId || '',
+          { applicationId: appId, draftId }, { submitted: true });
+        famFinal = { familyId: famFin.familyId || looked.familyId || fcReqResult.familyId || '', familyIdSource: famFin.familyIdSource || looked.familyIdSource || '',
           headName: famFin.headName || looked.headName || fcReqResult.headName || '' };
         if (looked.score !== undefined && looked.score !== null && fcReqResult.score === null) {
-          fcReqResultPatch({ score: looked.score });
+          fcReqResultPatch({ score: looked.score,
+            scoreSource: looked.scoreSource || 'server draft/applied read-back' });
         }
       }
+      await fcReqResolvePreviewFromList(owner, payload, 'applied');
       fcReqStep('consent', 'Consent / final', 'done', 'submitted');
       fcReqResultPatch({ status: 'submitted', openKind: 'applied',
-        familyId: famFinal.familyId || '', headName: famFinal.headName || '',
-        applicationId: appId === undefined ? String(draftId) : String(appId),
-        applicationIdMasked: fcReqMaskId(appId === undefined ? draftId : appId),
+        familyId: famFinal.familyId || '', familyIdSource: famFinal.familyIdSource || '', headName: famFinal.headName || '',
+        applicationId: appId === undefined
+          ? (fcReqResult.applicationId || '') : String(appId),
+        applicationId: appId === undefined
+          ? (fcReqResult.applicationId || '') : String(appId),
+        applicationIdMasked: fcReqMaskId(appId === undefined
+          ? fcReqResult.applicationId : appId),
         score: fcReqScoreFrom(finBody || {}) ?? fcReqResult.score,
+        scoreSource: fcReqScoreFrom(finBody || {}) !== null
+          ? 'server final Submit response' : fcReqResult.scoreSource,
         finalizeResponse: { success: !(finBody && finBody.success === false),
           message: (finBody && finBody.message) || 'Submitted',
           status: finBody && (finBody.status ?? finBody.success ?? true),
-          applicationIdMasked: fcReqMaskId(appId === undefined ? draftId : appId),
+          applicationId: appId === undefined
+            ? (fcReqResult.applicationId || '') : String(appId),
+          applicationIdMasked: fcReqMaskId(appId === undefined
+            ? fcReqResult.applicationId : appId),
+          draftId: String(draftId),
           draftIdMasked: fcReqMaskId(draftId),
           familyId: famFinal.familyId || '', headName: famFinal.headName || '',
           score: fcReqScoreFrom(finBody || {}) ?? fcReqResult.score,

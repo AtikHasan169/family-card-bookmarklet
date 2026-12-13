@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.299-live';
+const CURRENT_VERSION_TAG = 'v4.9.302-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.299-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v174';
+const EXPECTED_INJECTOR_VERSION = 'v177';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -4941,6 +4941,13 @@ function handleIncomingMessages(e) {
       && isActiveRequestEvent(detail0);
     if (activeRequestEvent && detail0.requestResult) {
       saveRequestResult(detail0.requestResult);
+      const rrScore = detail0.requestResult;
+      if (rrScore.score !== null && rrScore.score !== undefined) {
+        renderServerScore({ status: 'available', score: rrScore.score,
+          scoreSource: rrScore.scoreSource || '',
+          scorePath: rrScore.scorePath || '',
+          scoreKey: rrScore.scoreKey || '' });
+      }
       const rr = detail0.requestResult;
       const cstage = String((rr.captcha && rr.captcha.stage) || '');
       if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(cstage)
@@ -4953,6 +4960,10 @@ function handleIncomingMessages(e) {
                  'answer-rejected-manual'].includes(cstage))) {
         removeRequestCaptchaBox();
       }
+    }
+    if (detail0.serverScoreOnly && detail0.serverScore) {
+      renderServerScore(detail0.serverScore);
+      return;
     }
     if (detail0.captchaOcrRequest) {
       if (activeRequestEvent) void runRequestCaptchaOcr(detail0);
@@ -5177,6 +5188,28 @@ function handleIncomingMessages(e) {
   }
 }
 
+let serverScoreState = null;
+function serverScoreText(info) {
+  if (!info) return '';
+  if (info.status === 'available'
+      && info.score !== null && info.score !== undefined) {
+    return 'Server Score: ' + info.score
+      + (info.scoreSource ? ' (' + info.scoreSource + ')' : '');
+  }
+  return info.reason || (info.status === 'pending'
+    ? 'Server Score pending…' : 'Server Score unavailable.');
+}
+function renderServerScore(info) {
+  serverScoreState = info || null;
+  const el = $('serverScoreLine');
+  if (!el) return;
+  const text = serverScoreText(serverScoreState);
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+  el.title = serverScoreState && serverScoreState.scorePath
+    ? 'Exact field: ' + serverScoreState.scorePath : '';
+}
+function clearServerScore() { renderServerScore(null); }
 function setStatus(message, mode = 'idle') {
   const banner = $('statusBanner');
   banner.className = `status-banner ${mode}`;
@@ -11624,6 +11657,7 @@ function clearCurrentFamilyCheckResult() {
   } catch (_) {}
 }
 function clearAll() {
+  if (typeof clearServerScore === 'function') clearServerScore();
   if (typeof clearRequestResult === 'function') clearRequestResult('reset');
   if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
   clearIdentityVerdicts();
@@ -16161,6 +16195,7 @@ function newBlankForm() {
   // gate stays open from the start, so all four cards show.
   state.manualNewForm = true;
   state.pulledCardExpanded = true;
+  if (typeof clearServerScore === 'function') clearServerScore();
   state.lastExtracted = blankFormData();
   renderPreviews('head');
   renderPreviews('other');
@@ -18923,8 +18958,9 @@ function updateRequestCaptchaBox(detail) {
 }
 
 // (v4.9.272; lifecycle v4.9.275) Persistent Request Result card.
-// Injector sends a sanitized result object (no token, no full
-// NID/BRN, no account or personal payload). The panel binds the
+// Injector sends the result object for the user's own panel
+// (full Head NID/BRN and record IDs unmasked; no token, account
+// number or personal payload). The panel binds the
 // stored result to a one-way hash of the head identity: reload with
 // the same head restores it as a labelled Previous result, while
 // Reset/New Form/Import/extraction/head change or removal clears
@@ -19069,20 +19105,131 @@ function requestResultEscape(v) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+function requestResultScoreText(r) {
+  if (!r || r.score === null || r.score === undefined || r.score === '') return '';
+  const label = r.status === 'draft-ready' ? 'Draft Score'
+    : r.status === 'submitted' ? 'Submitted Score' : 'Score';
+  const source = String(r.scoreSource || '').trim();
+  return label + ': ' + r.score + (source ? ' (' + source + ')' : '');
+}
+function requestResultHeadId(r) {
+  if (r && r.headId) return String(r.headId).replace(/\D+/g, '');
+  // Restored pre-v302 result: the result is bound to the current
+  // panel head, so the full ID comes from that same head record.
+  try {
+    const rec = typeof state !== 'undefined' ? state.lastExtracted : null;
+    const head = (rec && rec.head) || {};
+    let verification = null;
+    if (typeof verificationIdentityForHead === 'function') {
+      verification = verificationIdentityForHead(rec);
+    }
+    const raw = verification && verification.verification_number
+      ? verification.verification_number
+      : (typeof identityRecordId === 'function'
+        ? identityRecordId(head, true)
+        : (head.nid || head.nid_or_brn || head.brn_id || ''));
+    return String(raw || '').replace(/\D+/g, '');
+  } catch (_) { return ''; }
+}
+function requestResultHeadIdLabel(r) {
+  const type = String((r && r.headIdType) || '').toUpperCase();
+  if (type === 'BRN') return 'Head BRN';
+  if (type === 'NID') return 'Head NID';
+  try {
+    const rec = typeof state !== 'undefined' ? state.lastExtracted : null;
+    const head = (rec && rec.head) || {};
+    let verification = null;
+    if (typeof verificationIdentityForHead === 'function') {
+      verification = verificationIdentityForHead(rec);
+    }
+    if (verification && Number(verification.verification_type) === 2) return 'Head BRN';
+    if (String(head.doc_type || '').toUpperCase().trim() === 'BRN') return 'Head BRN';
+  } catch (_) {}
+  return 'Head NID';
+}
+function requestResultOpenDetail(r, action) {
+  r = r || {};
+  return { action: action || 'profile', kind: r.openKind || '',
+    mode: r.mode || 'normal', status: r.status || '',
+    previewId: r.previewId || '',
+    draftId: r.draftId || '', applicationId: r.applicationId || '',
+    familyId: r.familyId || '',
+    recordId: r.recordId || '', migrateSource: r.migrateSource || '',
+    headName: r.headName || '' };
+}
+function requestResultActionState(r) {
+  r = r || {};
+  const final = typeof requestProgressIsFinal === 'function'
+    ? requestProgressIsFinal(r)
+    : ['submitted', 'draft-ready', 'stopped'].includes(r.status);
+  const kind = r.openKind || '';
+  let profileReason = '';
+  if (!final) profileReason = 'View Profile unavailable — result is not final yet.';
+  else if (!r.previewId) {
+    profileReason = r.openFallbackReason
+      || 'View Profile unavailable — Preview ID (application.id) was not returned by the server; Draft/Application ID will not be used as a preview ID.';
+  }
+  let pdfReason = '';
+  if (!final) pdfReason = 'PDF unavailable — result is not final yet.';
+  else if (kind === 'migrated' && !r.previewId) {
+    pdfReason = 'PDF unavailable — migrated Preview ID was not returned by the server.';
+  } else if (kind === 'applied' && !(r.applicationId || r.familyId)) {
+    pdfReason = 'PDF unavailable — Application/Family ID was not returned by the server; Preview/Draft ID will not be used for the applied PDF.';
+  } else if (kind === 'draft' && r.mode === 'halnagad') {
+    pdfReason = 'PDF unavailable — official PDF is not available for a halnagad draft until a migrated/applied record is returned.';
+  } else if (kind === 'draft' && !r.draftId) {
+    pdfReason = 'PDF unavailable — Draft ID was not returned by the server; Preview/Application ID will not be used for the draft PDF.';
+  } else if (!['draft', 'applied', 'migrated'].includes(kind)) {
+    pdfReason = 'PDF unavailable — no draft/applied/migrated record is available for this result yet.';
+  }
+  return { final, profileEnabled: !profileReason, profileReason,
+    pdfEnabled: !pdfReason, pdfReason };
+}
+function requestResultOpenFallbackText(r) {
+  const st = requestResultActionState(r);
+  return st.profileEnabled ? '' : st.profileReason;
+}
+function requestResultIdLines(r) {
+  const lines = [];
+  if (r && r.status === 'submitted' && !r.test && r.familyId) {
+    lines.push([r.applicationId && String(r.applicationId) === String(r.familyId)
+      ? 'Family/Application ID' : 'Family ID', String(r.familyId)]);
+  }
+  const headId = requestResultHeadId(r);
+  if (headId) lines.push([requestResultHeadIdLabel(r), headId]);
+  if (r && r.draftId) lines.push(['Draft ID', String(r.draftId)]);
+  if (r && r.previewId) lines.push(['Preview ID', String(r.previewId)]);
+  if (r && r.applicationId
+      && !(r.status === 'submitted' && !r.test && r.familyId
+        && String(r.applicationId) === String(r.familyId))) {
+    lines.push(['Application ID', String(r.applicationId)]);
+  }
+  return lines;
+}
 function sanitizeRequestResultClient(r) {
   if (!r || typeof r !== 'object') return null;
   const clean = JSON.parse(JSON.stringify(r));
+  const fullIdKeys = new Set(['headId', 'headIdType', 'maskedId',
+    'draftId', 'draftIdMasked', 'previewId', 'previewIdMasked',
+    'applicationId', 'applicationIdMasked', 'recordId',
+    'recordIdMasked', 'familyId', 'familyIdSource']);
   const scrub = (o) => {
     if (!o || typeof o !== 'object') return;
     for (const k of Object.keys(o)) {
-      if (/token|nid|brn|verification_number|mobile|account_number|password|secret|authorization/i.test(k)
-          && k !== 'maskedId') { delete o[k]; continue; }
+      if (fullIdKeys.has(k)) continue;
+      if (/token|nid|brn|verification_number|mobile|account_number|password|secret|authorization/i.test(k)) {
+        delete o[k]; continue;
+      }
       if (typeof o[k] === 'string') {
         o[k] = o[k].replace(/\b\d{13,17}\b/g, (d) => '•••' + d.slice(-4)).slice(0, 600);
       } else scrub(o[k]);
     }
   };
   scrub(clean);
+  if (!clean.headId) clean.headId = requestResultHeadId(clean);
+  if (!clean.headIdType) {
+    clean.headIdType = requestResultHeadIdLabel(clean).endsWith('BRN') ? 'BRN' : 'NID';
+  }
   return clean;
 }
 function saveRequestResult(r) {
@@ -19154,6 +19301,15 @@ function saveRequestResult(r) {
     mode: clean.mode || 'normal',
     test: !!clean.test, visual: !!clean.visual,
     draftId: clean.draftId || '',
+    previewId: clean.previewId || '',
+    applicationId: clean.applicationId || '',
+    recordId: clean.recordId || '',
+    migrateSource: clean.migrateSource || '',
+    score: clean.score === undefined ? null : clean.score,
+    scoreSource: clean.scoreSource || '',
+    scoreKey: clean.scoreKey || '',
+    scorePath: clean.scorePath || '',
+    openFallbackReason: clean.openFallbackReason || '',
     completedSteps: (clean.steps || [])
       .filter((s) => s.status === 'done').map((s) => s.key),
     failedStep: clean.stopStage || ((clean.steps || [])
@@ -19200,9 +19356,10 @@ function requestResultCopyText(r) {
       ? ' · ' + requestResultLocalTime(r.updatedAt || r.startedAt) : ''));
   }
   lines.push('Mode: ' + (r.mode || 'normal') + (r.test ? ' (Request Test / draft)' : ''));
-  if (r.status === 'submitted' && !r.test && r.familyId) lines.push('Family ID: ' + r.familyId);
   lines.push('Head Name: ' + (r.headName || 'unavailable'));
-  lines.push('Head ID: ' + (r.maskedId || '•••'));
+  for (const [label, value] of requestResultIdLines(r)) {
+    lines.push(label + ': ' + value);
+  }
   lines.push('Captcha: ' + ((r.captcha && r.captcha.method) || 'pending')
     + ((r.captcha && r.captcha.stage) ? ' (' + r.captcha.stage + ')' : '')
     + ((r.captcha && r.captcha.error) ? ' — ' + r.captcha.error : ''));
@@ -19216,8 +19373,8 @@ function requestResultCopyText(r) {
   lines.push('Read-back: ' + ((r.readback && r.readback.status) || 'pending')
     + ((r.readback && r.readback.detail) ? ' — ' + r.readback.detail : ''));
   lines.push('Status: ' + (r.status || 'running'));
-  if (r.score !== undefined && r.score !== null && r.score !== '') lines.push('Score: ' + r.score);
-  if (r.status === 'draft-ready' && r.draftIdMasked) lines.push('Draft ID: ' + r.draftIdMasked);
+  if (requestResultScoreText(r)) lines.push(requestResultScoreText(r));
+  // Draft/Preview/Application IDs are listed full above.
   if (Array.isArray(r.advisoryMissing) && r.advisoryMissing.length) {
     lines.push('Advisory missing (draft saved): '
       + r.advisoryMissing.join(', '));
@@ -19226,7 +19383,9 @@ function requestResultCopyText(r) {
     lines.push('Missing manual PMT advisory: ' + r.pmtMissing.join(', ')
       + ' — pick in panel and Resume to re-save PMT/Eligibility.');
   }
-  if (r.applicationIdMasked) lines.push('Application ID: ' + r.applicationIdMasked);
+  const actionState = requestResultActionState(r);
+  if (!actionState.profileEnabled) lines.push(actionState.profileReason);
+  if (!actionState.pdfEnabled) lines.push(actionState.pdfReason);
   if (r.error) lines.push('Stopped: ' + (r.stopStage || 'error') + ' — ' + r.error);
   if (r.finalizeResponse) {
     lines.push('Submitted response: ' + JSON.stringify(r.finalizeResponse));
@@ -19258,11 +19417,11 @@ function renderRequestResultCard() {
   }
   rows.push('<div><b>Mode:</b> ' + requestResultEscape(r.mode || 'normal')
     + (r.test ? ' · Request Test (draft)' : ' · Request Submit') + '</div>');
-  if (r.status === 'submitted' && !r.test && r.familyId) {
-    rows.push('<div><b>Family ID:</b> ' + requestResultEscape(r.familyId) + '</div>');
+  rows.push('<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable') + '</div>');
+  for (const [label, value] of requestResultIdLines(r)) {
+    rows.push('<div><b>' + requestResultEscape(label) + ':</b> '
+      + requestResultEscape(value) + '</div>');
   }
-  rows.push('<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable')
-    + ' <span style="color:var(--muted)">(' + requestResultEscape(r.maskedId || '•••') + ')</span></div>');
   rows.push('<div><b>Captcha:</b> ' + requestResultEscape((r.captcha && r.captcha.method) || 'pending')
     + ((r.captcha && r.captcha.source) ? ' · ' + requestResultEscape(r.captcha.source) : '')
     + ((r.captcha && r.captcha.stage) ? ' · ' + requestResultEscape(r.captcha.stage) : '')
@@ -19281,15 +19440,24 @@ function renderRequestResultCard() {
   rows.push('<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
     + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>');
   rows.push('<div><b>Status:</b> ' + requestResultEscape(r.status || 'running')
-    + (r.score !== undefined && r.score !== null && r.score !== ''
-      ? ' · <b>Score:</b> ' + requestResultEscape(r.score) : '') + '</div>');
-  if (r.status === 'draft-ready' && r.draftIdMasked) rows.push('<div><b>Draft ID:</b> ' + requestResultEscape(r.draftIdMasked) + '</div>');
+    + (requestResultScoreText(r)
+      ? ' · <b>' + requestResultEscape(requestResultScoreText(r)) + '</b>' : '')
+    + '</div>');
+  // Full Draft/Preview/Application IDs are listed above.
   if (Array.isArray(r.pmtMissing) && r.pmtMissing.length) {
     rows.push('<div><b>Missing manual PMT advisory:</b> '
       + requestResultEscape(r.pmtMissing.join(', '))
       + ' — pick in panel and Resume to re-save PMT/Eligibility.</div>');
   }
-  if (r.applicationIdMasked) rows.push('<div><b>Application ID:</b> ' + requestResultEscape(r.applicationIdMasked) + '</div>');
+  const cardActionState = requestResultActionState(r);
+  if (!cardActionState.profileEnabled) {
+    rows.push('<div style="color:var(--muted)">'
+      + requestResultEscape(cardActionState.profileReason) + '</div>');
+  }
+  if (!cardActionState.pdfEnabled) {
+    rows.push('<div style="color:var(--muted)">'
+      + requestResultEscape(cardActionState.pdfReason) + '</div>');
+  }
   if (r.error) rows.push('<div style="color:var(--danger,#dc2626)"><b>Stopped at '
     + requestResultEscape(r.stopStage || 'error') + ':</b> ' + requestResultEscape(r.error) + '</div>');
   if (r.finalizeResponse) {
@@ -19307,10 +19475,19 @@ function renderRequestResultCard() {
   if (resumeBtn) resumeBtn.style.display
     = requestResumeAvailable(r) ? '' : 'none';
   const openBtn = $('requestResultOpenBtn');
+  const cardActions = requestResultActionState(r);
   if (openBtn) {
-    const canOpen = !!(r.openKind && (r.draftId || r.applicationId || r.familyId));
-    openBtn.style.display = canOpen ? '' : 'none';
-    openBtn.textContent = r.openKind === 'applied' ? 'Open Applied' : 'Open Draft';
+    openBtn.style.display = '';
+    openBtn.textContent = 'View Profile';
+    openBtn.disabled = !cardActions.profileEnabled;
+    openBtn.title = cardActions.profileReason || 'View exact application profile';
+  }
+  const pdfBtn = $('requestResultPdfBtn');
+  if (pdfBtn) {
+    pdfBtn.style.display = '';
+    pdfBtn.textContent = 'PDF';
+    pdfBtn.disabled = !cardActions.pdfEnabled;
+    pdfBtn.title = cardActions.pdfReason || 'Open official PDF';
   }
 }
 function wireRequestResultCard() {
@@ -19329,9 +19506,19 @@ function wireRequestResultCard() {
     openBtn._fcWired = true;
     openBtn.addEventListener('click', () => {
       const r = requestResultState || {};
+      if (!requestResultActionState(r).profileEnabled) return;
       postToParent({ action: 'FC_OPEN_REQUEST_RESULT',
-        detail: { kind: r.openKind || 'draft', draftId: r.draftId || '',
-          applicationId: r.applicationId || '', familyId: r.familyId || '' } });
+        detail: requestResultOpenDetail(r, 'profile') });
+    });
+  }
+  const pdfBtn = $('requestResultPdfBtn');
+  if (pdfBtn && !pdfBtn._fcWired) {
+    pdfBtn._fcWired = true;
+    pdfBtn.addEventListener('click', () => {
+      const r = requestResultState || {};
+      if (!requestResultActionState(r).pdfEnabled) return;
+      postToParent({ action: 'FC_OPEN_REQUEST_RESULT',
+        detail: requestResultOpenDetail(r, 'pdf') });
     });
   }
   const resumeBtn = $('requestResultResumeBtn');
@@ -19551,6 +19738,15 @@ function requestResumeMetaOf(r) {
     test: m.test !== undefined ? !!m.test : !!r.test,
     visual: m.visual !== undefined ? !!m.visual : !!r.visual,
     draftId: m.draftId || r.draftId || '',
+    previewId: m.previewId || r.previewId || '',
+    applicationId: m.applicationId || r.applicationId || '',
+    recordId: m.recordId || r.recordId || '',
+    migrateSource: m.migrateSource || r.migrateSource || '',
+    score: m.score !== undefined ? m.score : r.score,
+    scoreSource: m.scoreSource || r.scoreSource || '',
+    scoreKey: m.scoreKey || r.scoreKey || '',
+    scorePath: m.scorePath || r.scorePath || '',
+    openFallbackReason: m.openFallbackReason || r.openFallbackReason || '',
     completedSteps: Array.isArray(m.completedSteps) ? m.completedSteps
       : (r.steps || []).filter((s) => s.status === 'done').map((s) => s.key),
     failedStep: m.failedStep || r.stopStage || '',
@@ -19664,6 +19860,10 @@ function startRequestProgressPopup(resumeSeed) {
     mode: (resumeSeed && resumeSeed.mode) || mode,
     fillMode, visual: !!tabVisualEnabled, test: !!requestTestEnabled,
     familyId: '', headName: String(head.name_en || head.name_bn || ''),
+    headId: verification && verification.verification_number
+      ? String(verification.verification_number).replace(/\D+/g, '') : '',
+    headIdType: verification && Number(verification.verification_type) === 2
+      ? 'BRN' : 'NID',
     maskedId: verification && verification.verification_number
       ? '•••' + String(verification.verification_number).replace(/\D+/g, '').slice(-4) : '•••',
     captcha: preflightErrors.length
@@ -19685,9 +19885,19 @@ function startRequestProgressPopup(resumeSeed) {
         .map((k) => [k, true])) },
     steps, readback: { status: 'pending', detail: '' },
     status: preflightErrors.length ? 'stopped' : 'running',
-    score: null, draftId: (resumeSeed && resumeSeed.draftId) || '',
-    draftIdMasked: '', applicationId: '',
-    applicationIdMasked: '', openKind: '',
+    score: resumeSeed && resumeSeed.score !== undefined
+      ? resumeSeed.score : null,
+    scoreSource: (resumeSeed && resumeSeed.scoreSource) || '',
+    scoreKey: (resumeSeed && resumeSeed.scoreKey) || '',
+    scorePath: (resumeSeed && resumeSeed.scorePath) || '',
+    draftId: (resumeSeed && resumeSeed.draftId) || '',
+    draftIdMasked: '', previewId: (resumeSeed && resumeSeed.previewId) || '',
+    previewIdMasked: '', previewIdSource: '',
+    applicationId: (resumeSeed && resumeSeed.applicationId) || '',
+    applicationIdMasked: '', recordId: (resumeSeed && resumeSeed.recordId) || '',
+    recordIdMasked: '', migrateSource: (resumeSeed && resumeSeed.migrateSource) || '',
+    openFallbackReason: (resumeSeed && resumeSeed.openFallbackReason) || '',
+    openKind: resumeSeed && resumeSeed.draftId ? 'draft' : '',
     error: preflightErrors.length
       ? 'Preflight failed before captcha: ' + preflightErrors.join('; ')
         + ' — not submitted.' : '',
@@ -19831,14 +20041,18 @@ function renderRequestProgressPopup() {
           + '</div>' : '')
         + '<div><b>Status:</b> ' + requestResultEscape(r.status)
         + (r.test ? ' · Request Test (draft)' : '') + '</div>'
-        + (r.status === 'submitted' && !r.test && r.familyId
-          ? '<div><b>Family ID:</b> ' + requestResultEscape(r.familyId) + '</div>' : '')
-        + (r.status === 'draft-ready' && r.draftIdMasked
-          ? '<div><b>Draft ID:</b> ' + requestResultEscape(r.draftIdMasked) + '</div>' : '')
         + '<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable') + '</div>'
-        + '<div><b>Head ID:</b> ' + requestResultEscape(r.maskedId || '•••') + '</div>'
-        + (r.score === null || r.score === undefined || r.score === ''
-          ? '' : '<div><b>Score:</b> ' + requestResultEscape(r.score) + '</div>')
+        + requestResultIdLines(r).map(([label, value]) =>
+            '<div><b>' + requestResultEscape(label) + ':</b> '
+            + requestResultEscape(value) + '</div>').join('')
+        + (requestResultScoreText(r)
+          ? '<div><b>' + requestResultEscape(requestResultScoreText(r)) + '</b></div>' : '')
+        + (!requestResultActionState(r).profileEnabled
+          ? '<div style="color:var(--muted)">'
+            + requestResultEscape(requestResultActionState(r).profileReason) + '</div>' : '')
+        + (!requestResultActionState(r).pdfEnabled
+          ? '<div style="color:var(--muted)">'
+            + requestResultEscape(requestResultActionState(r).pdfReason) + '</div>' : '')
         + '<div><b>Captcha:</b> ' + requestResultEscape((r.captcha && r.captcha.method) || 'pending')
         + ((r.captcha && r.captcha.stage) ? ' · ' + requestResultEscape(r.captcha.stage) : '') + '</div>'
         + '<div><b>Verification:</b> ' + requestResultEscape(r.verification || 'pending') + '</div>'
@@ -19858,10 +20072,19 @@ function renderRequestProgressPopup() {
   const stopBtn = $('requestProgressStopBtn');
   if (stopBtn) stopBtn.style.display = final ? 'none' : '';
   const openBtn = $('requestProgressOpenBtn');
+  const popupActions = requestResultActionState(r);
   if (openBtn) {
-    const canOpen = final && !!(r.openKind && (r.draftId || r.applicationId || r.familyId));
-    openBtn.style.display = canOpen ? '' : 'none';
-    openBtn.textContent = r.openKind === 'applied' ? 'Open Applied' : 'Open Draft';
+    openBtn.style.display = final ? '' : 'none';
+    openBtn.textContent = 'View Profile';
+    openBtn.disabled = !popupActions.profileEnabled;
+    openBtn.title = popupActions.profileReason || 'View exact application profile';
+  }
+  const pdfBtn = $('requestProgressPdfBtn');
+  if (pdfBtn) {
+    pdfBtn.style.display = final ? '' : 'none';
+    pdfBtn.textContent = 'PDF';
+    pdfBtn.disabled = !popupActions.pdfEnabled;
+    pdfBtn.title = popupActions.pdfReason || 'Open official PDF';
   }
   const copyBtn = $('requestProgressCopyBtn');
   if (copyBtn) copyBtn.style.display = final ? '' : 'none';
@@ -19991,9 +20214,16 @@ function wireRequestProgressPopup() {
   const openBtn = $('requestProgressOpenBtn');
   if (openBtn) openBtn.addEventListener('click', () => {
     const r = requestResultState || {};
+    if (!requestResultActionState(r).profileEnabled) return;
     postToParent({ action: 'FC_OPEN_REQUEST_RESULT',
-      detail: { kind: r.openKind || 'draft', draftId: r.draftId || '',
-        applicationId: r.applicationId || '', familyId: r.familyId || '' } });
+      detail: requestResultOpenDetail(r, 'profile') });
+  });
+  const pdfBtn = $('requestProgressPdfBtn');
+  if (pdfBtn) pdfBtn.addEventListener('click', () => {
+    const r = requestResultState || {};
+    if (!requestResultActionState(r).pdfEnabled) return;
+    postToParent({ action: 'FC_OPEN_REQUEST_RESULT',
+      detail: requestResultOpenDetail(r, 'pdf') });
   });
   modal.addEventListener('click', (event) => {
     if (event.target === modal) closeRequestProgressPopup(false);

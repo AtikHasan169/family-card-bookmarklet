@@ -2660,7 +2660,8 @@
       <div id="requestResultBody" style="font-size:12px;line-height:1.55"></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
         <button type="button" class="btn btn-xs btn-accent" id="requestResultResumeBtn" style="display:none">Resume</button>
-        <button type="button" class="btn btn-xs" id="requestResultOpenBtn" style="display:none">Open Draft</button>
+        <button type="button" class="btn btn-xs" id="requestResultOpenBtn" style="display:none">View Profile</button>
+        <button type="button" class="btn btn-xs" id="requestResultPdfBtn" style="display:none">PDF</button>
         <button type="button" class="btn btn-xs" id="requestResultCopyBtn">Copy result</button>
         <button type="button" class="btn btn-xs" id="requestResultClearBtn">Clear result</button>
       </div>
@@ -2707,6 +2708,7 @@
     <button type="button" class="btn btn-danger" id="stopExtractBtn" style="display:none;"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>Stop Extraction</button>
     <button type="button" class="btn btn-emerald" id="autofillBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>2. Auto-Fill Form</button>
     <button type="button" class="btn" id="requestBtn" disabled title="Request Test: save/read back draft only, no consent or final submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="M22 2 15 22l-4-9-9-4Z"></path></svg>Request Draft</button>
+    <div id="serverScoreLine" aria-live="polite" style="display:none;text-align:center;font-size:12px;font-weight:700;padding:2px 6px">Server Score: pending…</div>
     <div class="credit-line">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div>
   </footer>
 
@@ -2730,7 +2732,8 @@
       <div class="request-progress-actions">
         <button type="button" class="btn btn-danger" id="requestProgressStopBtn">Stop</button>
         <button type="button" class="btn btn-accent" id="requestProgressResumeBtn" style="display:none">Resume</button>
-        <button type="button" class="btn" id="requestProgressOpenBtn" style="display:none">Open Draft</button>
+        <button type="button" class="btn" id="requestProgressOpenBtn" style="display:none">View Profile</button>
+        <button type="button" class="btn" id="requestProgressPdfBtn" style="display:none">PDF</button>
         <button type="button" class="btn" id="requestProgressCopyBtn" style="display:none">Copy Result</button>
         <button type="button" class="btn" id="requestProgressClearBtn" style="display:none">Clear Result</button>
         <button type="button" class="btn btn-accent" id="requestProgressDoneBtn" style="display:none">Close</button>
