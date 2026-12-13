@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.317-live';
+const CURRENT_VERSION_TAG = 'v4.9.319-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -3666,6 +3666,84 @@ function deviceRequestBhataPageInfo() {
     }
   } catch (_) {}
 }
+
+// Device last location (v4.9.319): browser permission is requested
+// only while the panel is open and a device token exists. One fix on
+// open, then at most one refresh every 5 minutes on heartbeat /
+// visibility return — no watchPosition / continuous tracking. The
+// report rides the authenticated device socket when available and
+// the heartbeat body otherwise; Admin only, coordinates never logged.
+let deviceLocationPayload = null;
+let deviceLocationRequestedAt = 0;
+let deviceLocationPending = false;
+let deviceLocationSentKey = '';
+const DEVICE_LOCATION_REFRESH_MS = 5 * 60 * 1000;
+function deviceLocationKey(payload) {
+  if (!payload) return '';
+  return [payload.status, payload.latitude || '', payload.longitude || '',
+    payload.timestamp || ''].join('|');
+}
+function deviceLocationSendSocket() {
+  try {
+    if (!deviceLocationPayload || !deviceSocket
+        || deviceSocket.readyState !== 1 || !deviceSocketAuthed) return false;
+    const key = deviceLocationKey(deviceLocationPayload);
+    if (key === deviceLocationSentKey) return true;
+    deviceSocket.send(JSON.stringify({
+      type: 'location', location: deviceLocationPayload,
+    }));
+    deviceLocationSentKey = key;
+    return true;
+  } catch (_) { return false; }
+}
+function deviceLocationRequest(force) {
+  try {
+    if (deviceIsLocalBypass() || !deviceToken() || deviceLocationPending) return false;
+    const now = Date.now();
+    if (!force && now - deviceLocationRequestedAt < DEVICE_LOCATION_REFRESH_MS) {
+      deviceLocationSendSocket();
+      return false;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation
+        || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+      deviceLocationRequestedAt = now;
+      deviceLocationPayload = { status: 'unavailable', timestamp: now };
+      deviceLocationSendSocket();
+      return false;
+    }
+    deviceLocationPending = true;
+    deviceLocationRequestedAt = now;
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        deviceLocationPending = false;
+        const coords = (position && position.coords) || {};
+        deviceLocationPayload = {
+          status: 'granted',
+          latitude: Number(coords.latitude),
+          longitude: Number(coords.longitude),
+          accuracy: Number.isFinite(Number(coords.accuracy))
+            ? Number(coords.accuracy) : null,
+          timestamp: Number(position && position.timestamp) || Date.now(),
+        };
+        deviceLocationSendSocket();
+      },
+      (error) => {
+        deviceLocationPending = false;
+        const code = Number(error && error.code);
+        deviceLocationPayload = {
+          status: code === 1 ? 'denied' : (code === 3 ? 'timeout' : 'unavailable'),
+          timestamp: Date.now(),
+        };
+        deviceLocationSendSocket();
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: DEVICE_LOCATION_REFRESH_MS },
+    );
+    return true;
+  } catch (_) {
+    deviceLocationPending = false;
+    return false;
+  }
+}
 let deviceHeartbeatTimer = null;
 async function deviceHeartbeatTick() {
   try {
@@ -3673,14 +3751,22 @@ async function deviceHeartbeatTick() {
     deviceSocketConnect();
     if (typeof document !== 'undefined' && document && document.hidden) return false;
     deviceRequestBhataPageInfo();
+    deviceLocationRequest(false);
+    const locationForHeartbeat = deviceLocationPayload
+      && deviceLocationKey(deviceLocationPayload) !== deviceLocationSentKey
+      ? deviceLocationPayload : null;
     const r = await deviceFetch('/api/device/heartbeat', {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, deviceAuthHeaders()),
       body: Object.assign({
         panelVersion: (typeof CURRENT_VERSION_TAG !== 'undefined' ? CURRENT_VERSION_TAG : ''),
-      }, devicePageInfoExtras()),
+      }, devicePageInfoExtras(),
+      locationForHeartbeat ? { location: locationForHeartbeat } : {}),
     });
     if (!r.networkError && r.payload && r.payload.ok === true) {
+      if (locationForHeartbeat) {
+        deviceLocationSentKey = deviceLocationKey(locationForHeartbeat);
+      }
       if (r.payload.device && !devicePayloadBlockCode(r.payload.device)) {
         deviceSaveVerified(r.payload.device);
       }
@@ -3720,7 +3806,10 @@ async function deviceInitOnOpen() {
     return false;
   }
   const allowed = await deviceEnsureAllowed();
-  if (allowed) void deviceFlushEventQueue();
+  if (allowed) {
+    deviceLocationRequest(true);
+    void deviceFlushEventQueue();
+  }
   return allowed;
 }
 function deviceLoadEventQueue() {
@@ -4008,6 +4097,7 @@ let deviceSocketToken = '';
 let deviceSocketBackoffMs = 1000;
 let deviceSocketReconnectTimer = null;
 let deviceSocketStop = false;
+let deviceSocketAuthed = false;
 function deviceSocketUrl() {
   const base = deviceBase();
   if (/^https:\/\//i.test(base)) return 'wss://' + base.slice(8) + '/api/device/socket';
@@ -4032,7 +4122,9 @@ function deviceSocketHandleMessage(socketToken, raw) {
   try { message = JSON.parse(String(raw)); } catch (_) { return; }
   if (!message || typeof message !== 'object') return;
   if (message.type === 'auth_ok') {
+    deviceSocketAuthed = true;
     deviceSocketBackoffMs = 1000;
+    deviceLocationSendSocket();
     if (message.device && !devicePayloadBlockCode(message.device)) {
       deviceSaveVerified(message.device);
       hideDeviceActivation();
@@ -4096,7 +4188,10 @@ function deviceSocketConnect() {
       deviceSocketHandleMessage(token, event && event.data);
     };
     socket.onclose = () => {
-      if (deviceSocket === socket) deviceSocket = null;
+      if (deviceSocket === socket) {
+        deviceSocket = null;
+        deviceSocketAuthed = false;
+      }
       deviceSocketScheduleReconnect();
     };
     socket.onerror = () => {
@@ -4118,6 +4213,7 @@ function deviceSocketDisconnect() {
     try { deviceSocket.close(); } catch (_) {}
     deviceSocket = null;
   }
+  deviceSocketAuthed = false;
   deviceSocketToken = '';
 }
 // --- end device activation (v4.9.136) ---
