@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v44';
+    var HELPER_VERSION = 'helper-v45';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 7;
+    var AUDIT_SCHEMA_VERSION = 8;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -448,7 +448,7 @@
         key: kind + ':' + String(((kind === 'drafts' || kind === 'migration-drafts') && recordId) ? recordId : (id || '')),
         name: String(name || ''), mobile: String(pick(r, ['mobile', 'mobile_number', 'phone', 'contact_number']) || ''),
         nid: String(pick(r, ['nid_or_brn', 'nid', 'brn', 'verification_number', 'national_id']) || ''),
-        dob: String(pick(r, ['date_of_birth', 'dob', 'birth_date']) || ''),
+        dob: auditDobInfo(r).iso || auditDobInfo(r).display || '',
         status: String(status || ''), verified: verified, rejectCount: rejectCount,
         recordId: recordId, previewId: String(pick(r, ['preview_id']) || ''),
         serverScore: serverScore ? serverScore.value : null,
@@ -764,7 +764,7 @@
       return pmtCountValue('1', fields['1'], 30);
     }
 
-    /* PMT formula test (helper-v44): candidate estimate from the
+    /* PMT formula test (helper-v44, retained in helper-v45): candidate estimate from the
      * 100-draft test: round(871 + selected PMT option scores
      * - 7*(household_size/rooms)). Only per_room_score is counted
      * once; no_of_people_score is NOT added (kept as the old
@@ -973,7 +973,7 @@
           if (ids.length) progFields[qid] = ids[0];
         });
       } catch (e) {}
-      var headDob = pick(headMember || head, ['date_of_birth', 'dob']);
+      var headDob = auditDobInfo(headMember || head).iso;
       var features = {
         pmtAnswers: pmtAnswers,
         householdSize: houseSize,
@@ -1331,24 +1331,151 @@
       return lines.join('\n');
     }
 
+    var AUDIT_DOB_KEYS = ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth',
+      'birthDate', 'birthdate', 'date_birth', 'born_at', 'member_dob',
+      'applicant_dob', 'head_dob', 'dob_date', 'birth_day'];
+    var AUDIT_PERSON_NEST_KEYS = ['member', 'person', 'family_member',
+      'beneficiary', 'applicant', 'head', 'details', 'identity',
+      'verification', 'nid_info', 'brn_info', 'source_member',
+      'self_member_source', 'member_data', 'person_data'];
+    function auditDobDisplay(value) {
+      if (value == null) return '';
+      if (typeof value === 'object') {
+        try { return JSON.stringify(value); } catch (e) { return ''; }
+      }
+      return String(value).trim();
+    }
     function parseDobValue(value) {
+      if (Array.isArray(value)) {
+        if (value.length !== 3) return '';
+        var nums = value.map(function (v) {
+          return Number(String(v == null ? '' : v)
+            .replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); })
+            .replace(/\D/g, ''));
+        });
+        if (nums.some(function (n) { return !isFinite(n) || !n; })) return '';
+        if (String(nums[0]).length === 4) return parseDobValue(nums[0] + '-' + nums[1] + '-' + nums[2]);
+        return parseDobValue(nums[2] + '-' + nums[1] + '-' + nums[0]);
+      }
+      if (value && typeof value === 'object') {
+        var nested = pick(value, AUDIT_DOB_KEYS.concat(['date', 'value', 'iso', 'text']));
+        if (nested !== '') return parseDobValue(nested);
+        var oy = pick(value, ['year', 'birth_year', 'yyyy']);
+        var om = pick(value, ['month', 'birth_month', 'mm']);
+        var od = pick(value, ['day', 'birth_day_of_month', 'dd', 'date_day']);
+        if (oy !== '' && om !== '' && od !== '') {
+          return parseDobValue(String(oy) + '-' + String(om) + '-' + String(od));
+        }
+        return '';
+      }
+      if (typeof value === 'number' && isFinite(value) && value > 100000000) {
+        var stamp = new Date(value < 10000000000 ? value * 1000 : value);
+        if (!isNaN(stamp.getTime())) {
+          return stamp.getUTCFullYear() + '-'
+            + String(stamp.getUTCMonth() + 1).padStart(2, '0') + '-'
+            + String(stamp.getUTCDate()).padStart(2, '0');
+        }
+        return '';
+      }
       var raw = String(value == null ? '' : value).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).trim();
       if (!raw) return '';
+      var monthNames = { jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+        apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+        aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10,
+        nov: 11, november: 11, dec: 12, december: 12,
+        'জানুয়ারি': 1, 'জানুয়ারি': 1, 'ফেব্রুয়ারি': 2, 'ফেব্রুয়ারি': 2,
+        'মার্চ': 3, 'এপ্রিল': 4, 'মে': 5, 'জুন': 6, 'জুলাই': 7,
+        'আগস্ট': 8, 'সেপ্টেম্বর': 9, 'অক্টোবর': 10, 'নভেম্বর': 11, 'ডিসেম্বর': 12 };
+      var named = raw.replace(/,/g, ' ').replace(/\s+/g, ' ')
+        .replace(/(\d{1,2})(st|nd|rd|th)\b/gi, '$1');
+      var namedParts = named.split(/[\s\-\/.]+/).filter(Boolean);
+      if (namedParts.length === 3) {
+        var monthAt = namedParts.findIndex(function (part) {
+          return monthNames[part.toLowerCase()] || monthNames[part];
+        });
+        if (monthAt >= 0) {
+          var monthNo = monthNames[namedParts[monthAt].toLowerCase()] || monthNames[namedParts[monthAt]];
+          var rest = namedParts.filter(function (_, i) { return i !== monthAt; });
+          var yearPart = rest.find(function (part) { return /^\d{4}$/.test(part); });
+          var dayPart = rest.find(function (part) { return part !== yearPart && /^\d{1,2}$/.test(part); });
+          if (yearPart && dayPart) raw = yearPart + '-' + monthNo + '-' + dayPart;
+        }
+      }
       var m = raw.match(/^(\d{1,2})-(\d{1,2})\s*\[([A-Za-z]{3,9})\]\s*-\s*(\d{4})$/);
       var y, mo, d;
       if (m) {
         d = +m[1]; mo = +m[2]; y = +m[4];
-        var bracketMonth = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }[m[3].slice(0, 3).toLowerCase()];
+        var bracketMonth = monthNames[m[3].slice(0, 3).toLowerCase()];
         if (bracketMonth !== mo) return '';
       }
-      else if ((m = raw.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T ].*)?$/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
-      else if ((m = raw.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+      else if ((m = raw.match(/^(\d{4})[-\/.\s](\d{1,2})[-\/.\s](\d{1,2})(?:[T ].*)?$/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+      else if ((m = raw.match(/^(\d{1,2})[-\/.\s](\d{1,2})[-\/.\s](\d{4})(?:[T ].*)?$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
       else if ((m = raw.match(/^(\d{4})(\d{2})(\d{2})$/)) && +m[2] >= 1 && +m[2] <= 12) { y = +m[1]; mo = +m[2]; d = +m[3]; }
       else if ((m = raw.match(/^(\d{2})(\d{2})(\d{4})$/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
       else return '';
       var date = new Date(Date.UTC(y, mo - 1, d));
       if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return '';
       return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    }
+    function flattenAuditPerson(person) {
+      var out = {};
+      if (!person || typeof person !== 'object' || Array.isArray(person)) return out;
+      function merge(src) {
+        if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+        Object.keys(src).forEach(function (k) {
+          if (src[k] !== undefined && src[k] !== null && src[k] !== '') out[k] = src[k];
+        });
+      }
+      AUDIT_PERSON_NEST_KEYS.forEach(function (key) { merge(person[key]); });
+      merge(person);
+      // A blank top-level DOB must not hide a nested DOB; merge()
+      // already keeps non-empty nested values. If the top level
+      // carries only an alias, expose every canonical key too.
+      var dob = pick(out, AUDIT_DOB_KEYS);
+      if (dob !== '') { out.date_of_birth = dob; out.dob = dob; }
+      return out;
+    }
+    function auditDobRaw(person) {
+      if (!person || typeof person !== 'object') return '';
+      if (person._dobRaw !== undefined && person._dobRaw !== null && person._dobRaw !== '') {
+        return person._dobRaw;
+      }
+      return pick(flattenAuditPerson(person), AUDIT_DOB_KEYS);
+    }
+    function auditDobInfo(personOrValue) {
+      var raw = (personOrValue && typeof personOrValue === 'object'
+        && !Array.isArray(personOrValue)
+        && !(personOrValue instanceof Date))
+        ? auditDobRaw(personOrValue) : personOrValue;
+      var display = auditDobDisplay(raw);
+      if (!display) return { status: 'missing', raw: '', display: '', iso: '', year: '' };
+      var iso = parseDobValue(raw);
+      var normalized = display.replace(/[০-৯]/g, function (d) {
+        return '০১২৩৪৫৬৭৮৯'.indexOf(d);
+      });
+      var yearMatch = normalized.match(/(?:^|\D)((?:19|20)\d{2})(?:\D|$)/);
+      var year = iso ? iso.slice(0, 4) : (yearMatch ? yearMatch[1] : '');
+      if (!iso) {
+        // A plausible year-only DOB proves the ID prefix year,
+        // while the general DOB finding still reports it as
+        // incomplete/invalid below.
+        if (/^(?:19|20)\d{2}$/.test(normalized.trim())) {
+          var onlyYear = Number(normalized.trim());
+          if (onlyYear >= 1900 && onlyYear <= new Date().getFullYear()) {
+            return { status: 'year', raw: raw, display: display, iso: '', year: String(onlyYear) };
+          }
+        }
+        return { status: 'invalid', raw: raw, display: display, iso: '', year: year };
+      }
+      var parts = iso.split('-').map(Number);
+      var now = new Date();
+      var todayIso = now.getFullYear() + '-'
+        + String(now.getMonth() + 1).padStart(2, '0') + '-'
+        + String(now.getDate()).padStart(2, '0');
+      if (parts[0] < 1900 || iso > todayIso || now.getFullYear() - parts[0] > 120) {
+        return { status: 'invalid', raw: raw, display: display, iso: iso, year: year };
+      }
+      return { status: 'valid', raw: raw, display: display, iso: iso, year: year };
     }
     function ageFromDob(dob) {
       var iso = parseDobValue(dob);
@@ -1484,7 +1611,7 @@
       return raw;
     }
     function normalizeAuditMember(m, isHead) {
-      var out = Object.assign({}, m || {});
+      var out = flattenAuditPerson(m || {});
       out.relation = canonicalAuditRelation(out.relation || out.relationship || out.relation_name || out.relation_bn || out.relation_en);
       var relId = AUDIT_RELATION_IDS[out.relation] || 0;
       out.relation_id = isHead ? 260 : (relId || Number(pick(out, ['relation_id', 'relationship_id']) || (out.relationship && out.relationship.id) || (out.relation && typeof out.relation === 'object' && out.relation.id) || 0));
@@ -1500,7 +1627,12 @@
       var genderName = auditGenderName(out.gender) || auditGenderName(out.gender_id);
       if (genderName) out.gender = genderName;
       out.nid_or_brn = pick(out, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
-      var rawDob = pick(out, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']); out.date_of_birth = parseDobValue(rawDob) || rawDob; out.dob = out.date_of_birth;
+      var rawDob = pick(out, AUDIT_DOB_KEYS);
+      var dobInfo = auditDobInfo(rawDob);
+      out._dobRaw = rawDob;
+      out._dobYear = dobInfo.year || '';
+      out.date_of_birth = dobInfo.iso || (typeof rawDob === 'string' || typeof rawDob === 'number' ? rawDob : '');
+      out.dob = out.date_of_birth;
       out.education_id = auditOptionId(pick(out, ['education_id', 'education_status_id']), 'education');
       out.education_status_id = out.education_id;
       var aliasDef = auditProfessionAlias(out.profession_alias)
@@ -1623,6 +1755,121 @@
       out.total = (out.applicant ? 1 : 0) + (out.signature ? 1 : 0) + (out.house ? 1 : 0) + out.nidUploads;
       return out;
     }
+    function auditMemberLists(payload, app, dump, head) {
+      var containers = [];
+      function addContainer(c) {
+        if (c && typeof c === 'object' && containers.indexOf(c) < 0) containers.push(c);
+      }
+      // Slim lists first, rich application lists later, explicit
+      // corrections last. The exact applied JSON has slim
+      // top-level family_members (DOB/profession may be absent)
+      // plus rich application.family_members; taking only the
+      // first list caused member 3 (ID starts 2008) to be
+      // reported as having no valid DOB year.
+      [payload, payload && payload.data, payload && payload.data && payload.data.data,
+        app, app && app.data].forEach(addContainer);
+      var lists = [];
+      containers.forEach(function (c) {
+        if (Array.isArray(c.family_members)) lists.push(c.family_members);
+        if (Array.isArray(c.members)) lists.push(c.members);
+      });
+      containers.forEach(function (c) {
+        [c.application, c.applicant, c.head].forEach(function (sub) {
+          if (!sub || typeof sub !== 'object') return;
+          if (Array.isArray(sub.family_members)) lists.push(sub.family_members);
+          if (Array.isArray(sub.members)) lists.push(sub.members);
+          [sub.applicant, sub.head].forEach(function (nested) {
+            if (!nested || typeof nested !== 'object') return;
+            if (Array.isArray(nested.family_members)) lists.push(nested.family_members);
+            if (Array.isArray(nested.members)) lists.push(nested.members);
+          });
+        });
+      });
+      if (head && Array.isArray(head.family_members)) lists.push(head.family_members);
+      if (head && Array.isArray(head.members)) lists.push(head.members);
+      if (dump && Array.isArray(dump.family_members_raw)) lists.push(dump.family_members_raw);
+      if (dump && Array.isArray(dump.family_members)) lists.push(dump.family_members);
+      if (dump && Array.isArray(dump.members)) lists.push(dump.members);
+      containers.forEach(function (c) {
+        var corr = c.corrections;
+        if (!corr || typeof corr !== 'object') return;
+        if (Array.isArray(corr.members)) lists.push(corr.members);
+        else if (corr.members && typeof corr.members === 'object') {
+          lists.push(Object.keys(corr.members).map(function (k) {
+            var v = corr.members[k];
+            return v && typeof v === 'object' ? Object.assign({ id: k }, v) : v;
+          }));
+        }
+        if (Array.isArray(corr.family_members)) lists.push(corr.family_members);
+      });
+      return lists;
+    }
+    function mergeAuditMembers(lists) {
+      var merged = [];
+      function rowId(m) {
+        var v = pick(m, ['id', 'member_id', 'family_member_id',
+          'application_family_member_id', 'familyMemberId']);
+        return v === '' ? '' : String(v);
+      }
+      function identity(m) {
+        return digits(pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id',
+          'verification_number', 'identity_number']));
+      }
+      function nameKey(m) {
+        return String(pick(m, ['name_en', 'name_bn', 'name']) || '')
+          .normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+      }
+      function relationKey(m) {
+        var rel = m.relationship || m.relation;
+        return String(pick(m, ['relation_id', 'relationship_id'])
+          || (rel && typeof rel === 'object' ? (rel.id || rel.name_en || rel.name_bn) : rel) || '');
+      }
+      (lists || []).forEach(function (list) {
+        if (!Array.isArray(list)) return;
+        list.forEach(function (raw, idx) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+          var incoming = flattenAuditPerson(raw);
+          var at = -1;
+          var inId = rowId(incoming), inIdentity = identity(incoming);
+          if (inId) at = merged.findIndex(function (m) { return rowId(m) === inId; });
+          if (at < 0 && inIdentity) {
+            at = merged.findIndex(function (m) { return identity(m) === inIdentity; });
+          }
+          if (at < 0 && nameKey(incoming)) {
+            at = merged.findIndex(function (m) {
+              return nameKey(m) === nameKey(incoming)
+                && (!relationKey(m) || !relationKey(incoming)
+                  || relationKey(m) === relationKey(incoming));
+            });
+          }
+          if (at < 0 && merged[idx]) {
+            var existing = merged[idx];
+            var namesCompatible = !nameKey(existing) || !nameKey(incoming)
+              || nameKey(existing) === nameKey(incoming);
+            var idsCompatible = (!rowId(existing) || !inId || rowId(existing) === inId)
+              && (!identity(existing) || !inIdentity || identity(existing) === inIdentity);
+            // Position is safe for parallel slim/rich lists, or
+            // when one side has no identity to match on. A subset
+            // list with a different named person never merges by
+            // position into somebody else.
+            if (namesCompatible && idsCompatible
+              && (list.length === merged.length || !inId && !inIdentity
+                || !rowId(existing) && !identity(existing))) at = idx;
+          }
+          if (at < 0) { merged.push(incoming); return; }
+          var out = Object.assign({}, merged[at]);
+          Object.keys(incoming).forEach(function (k) {
+            if (incoming[k] !== undefined && incoming[k] !== null && incoming[k] !== '') {
+              out[k] = incoming[k];
+            }
+          });
+          var dob = pick(out, AUDIT_DOB_KEYS);
+          if (dob !== '') { out.date_of_birth = dob; out.dob = dob; }
+          merged[at] = out;
+        });
+      });
+      return merged;
+    }
     function normalizeAuditPayload(payload, meta) {
       meta = meta || {};
       var app = unwrap(payload);
@@ -1641,26 +1888,43 @@
       // fields (mobile/date_of_birth/photos) may only be in the dump;
       // corrections are the intended current values. Merge non-empty
       // fields in that order so blanks never erase a real value.
-      [dump && dump.head_data, app.application, app.applicant, app.head,
-        app.corrections && app.corrections.head].forEach(function (src) {
+      [dump && dump.head_data, app, app.application,
+        app.application && app.application.applicant,
+        app.application && app.application.head,
+        app.applicant, app.head,
+        payload && payload.head,
+        payload && payload.data && payload.data.head,
+        app.corrections && app.corrections.head,
+        payload && payload.corrections && payload.corrections.head].forEach(function (src) {
         if (!src || typeof src !== 'object') return;
-        Object.keys(src).forEach(function (k) {
-          if (src[k] !== undefined && src[k] !== null && src[k] !== '') head[k] = src[k];
+        var flat = flattenAuditPerson(src);
+        Object.keys(flat).forEach(function (k) {
+          // Application containers carry programme/bank fields
+          // the head audit also reads; family lists are merged
+          // separately below and must not replace the head.
+          if (k === 'family_members' || k === 'members') return;
+          if (flat[k] !== undefined && flat[k] !== null && flat[k] !== '') head[k] = flat[k];
         });
       });
       if (!Object.keys(head).length) head = Object.assign({}, app);
-      var rawMembersForMobile = app.family_members || app.members || (dump && dump.family_members_raw) || [];
-      var selfRow = Array.isArray(rawMembersForMobile) ? rawMembersForMobile.find(function (m) {
+      var rawMembers = mergeAuditMembers(auditMemberLists(payload, app, dump, head));
+      var selfRow = rawMembers.find(function (m) {
         if (!m) return false;
         var rel = m.relationship || m.relation;
         return Number(m.relation_id || m.relationship_id || (rel && typeof rel === 'object' && rel.id)) === 260
           || String((rel && typeof rel === 'object' ? (rel.name_en || rel.name_bn) : rel) || '') === 'Self';
-      }) : null;
+      }) || null;
       head.mobile = normalizeMobileValue(pick(head, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number', 'mobile_no'])
         || pick(selfRow, ['mobile_number', 'mobile', 'phone', 'phone_number', 'contact_number'])
         || pick(defaults, ['mobile_number', 'mobile', 'phone']));
       head.mobile_number = head.mobile;
-      head.date_of_birth = parseDobValue(pick(head, ['dob', 'date_of_birth', 'birth_date'])) || pick(head, ['dob', 'date_of_birth', 'birth_date']);
+      var headDobRaw = pick(head, AUDIT_DOB_KEYS);
+      if (headDobRaw === '' && selfRow) headDobRaw = auditDobRaw(selfRow);
+      var headDobInfo = auditDobInfo(headDobRaw);
+      head._dobRaw = headDobRaw;
+      head._dobYear = headDobInfo.year || '';
+      head.date_of_birth = headDobInfo.iso
+        || (typeof headDobRaw === 'string' || typeof headDobRaw === 'number' ? headDobRaw : '');
       head.dob = head.date_of_birth;
       var currentLocation = head.current_location && typeof head.current_location === 'object' ? head.current_location : null;
       var permanentLocation = head.permanent_location && typeof head.permanent_location === 'object' ? head.permanent_location : null;
@@ -1694,9 +1958,6 @@
         || fieldMap(app)['138'];
       head.mfs_number = normalizeMobileValue(explicitMfsNumber
         || (mfsProvider && Number(mfsProvider) !== 684 ? head.mobile_number : ''));
-      var rawMembers = app.family_members || app.members || head.family_members
-        || (dump && dump.family_members_raw) || [];
-      if (!Array.isArray(rawMembers)) rawMembers = [];
       function hasAnyKey(obj, keys) {
         return !!(obj && keys.some(function (k) { return Object.prototype.hasOwnProperty.call(obj, k); }));
       }
@@ -1704,7 +1965,7 @@
         var normalizedMember = normalizeAuditMember(m, false);
         if (slimApplied) {
           normalizedMember._auditUnavailable = {
-            dob: !hasAnyKey(m, ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth']),
+            dob: auditDobRaw(m) === '',
             father: !hasAnyKey(m, ['father_name_bn', 'father_name', 'father_name_en']),
             mother: !hasAnyKey(m, ['mother_name_bn', 'mother_name', 'mother_name_en']),
             ssnp: !hasAnyKey(m, ['is_ssnp_covered']),
@@ -1717,7 +1978,7 @@
             marital: !hasAnyKey(m, ['maritial_status_id', 'marital_status_id', 'marital_status']),
             student: !hasAnyKey(m, ['is_currently_student']),
             name: !hasAnyKey(m, ['name_en', 'name_bn', 'name']),
-            id: !hasAnyKey(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']),
+            id: !pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number', 'identity_number']),
             income: !hasAnyKey(m, ['income', 'yearly_income', 'estimate_annual_income']),
             disabled: !hasAnyKey(m, ['is_disabled', 'disabled', 'is_member_disabled'])
           };
@@ -1730,7 +1991,10 @@
       members.forEach(function (m) {
         var isSelf = m.relation_id === 260 || (headIdentity && digits(m.nid_or_brn) === headIdentity);
         if (!isSelf) return;
-        if (!m.date_of_birth && head.date_of_birth) { m.date_of_birth = head.date_of_birth; m.dob = head.date_of_birth; }
+        if (!auditDobRaw(m) && auditDobRaw(head)) {
+          m._dobRaw = auditDobRaw(head); m._dobYear = head._dobYear || '';
+          m.date_of_birth = head.date_of_birth; m.dob = head.date_of_birth;
+        }
         ['father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'].forEach(function (key) {
           if (!m[key] && head[key]) m[key] = head[key];
         });
@@ -1799,8 +2063,10 @@
       members.forEach(function (m, idx) {
         var label = 'সদস্য ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
         var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
-        var dob = pick(m, ['date_of_birth', 'dob']); var dobIso = parseDobValue(dob); if (dobIso) hashes.dob.push(hashValue(dobIso));
-        var age = ageFromDob(dob);
+        var dobInfo = auditDobInfo(m);
+        var dob = dobInfo.raw; var dobIso = dobInfo.iso;
+        if (dobIso) hashes.dob.push(hashValue(dobIso));
+        var age = dobInfo.status === 'valid' ? ageFromDob(dobIso) : null;
         var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
         var gender = Number(pick(m, ['gender_id', 'gender']) || 0);
         var marital = Number(pick(m, ['maritial_status_id', 'marital_status_id']) || 0);
@@ -1809,8 +2075,9 @@
         if (relation === 186 || m.relation === 'Wife') { hasSpouse = true; hasWife = true; }
         var unavailable = m._auditUnavailable || {};
         if (!unavailable.name && !pick(m, ['name_en', 'name']) && !pick(m, ['name_bn'])) add('high', label + ': নাম নেই');
-        if (!dob && !unavailable.dob) add('high', label + ': জন্ম তারিখ নেই');
-        else if (dob && (age === null || age < 0 || age > 120)) add('high', label + ': জন্ম তারিখ ঠিক মনে হচ্ছে না');
+        if (dobInfo.status === 'missing' && !unavailable.dob) add('high', label + ': জন্ম তারিখ নেই (DOB missing)');
+        else if (dobInfo.status === 'invalid') add('high', label + ': জন্ম তারিখ ঠিক নয় (DOB invalid: ' + dobInfo.display + ')');
+        else if (dobInfo.status === 'year') add('high', label + ': জন্ম তারিখ অসম্পূর্ণ (DOB year only: ' + dobInfo.year + ')');
         if (!id && !unavailable.id) add('medium', label + ': NID/BRN নেই');
         else if (id && !validId(id)) add('high', label + ': NID/BRN-এর ধরন ঠিক মনে হচ্ছে না');
         else {
@@ -1872,13 +2139,41 @@
         }
         var idDigits = digits(id);
         if (idDigits && /^(\d)\1+$/.test(idDigits)) add('medium', label + ': NID/BRN নম্বরটি সাজানো মনে হচ্ছে');
-        if (idDigits.length === 17 && !dobIso) {
-          add('high', label + ': 17-digit NID/BRN not accepted: valid DOB birth year required (ID starts ' + idDigits.slice(0, 4) + ')');
-        } else if (idDigits.length === 17 && idDigits.slice(0, 4) !== dobIso.slice(0, 4)) {
-          add('high', label + ': 17-digit NID/BRN not accepted: must start with DOB year ' + dobIso.slice(0, 4) + ', but starts ' + idDigits.slice(0, 4));
+        if (idDigits.length === 17 && dobInfo.status === 'missing') {
+          add('high', label + ': 17-digit NID/BRN not accepted: DOB missing, so birth year cannot be verified (ID starts ' + idDigits.slice(0, 4) + ')');
+        } else if (idDigits.length === 17 && dobInfo.status === 'invalid') {
+          add('high', label + ': 17-digit NID/BRN not accepted: DOB invalid (' + dobInfo.display + ')'
+            + (dobInfo.year ? ', DOB year ' + dobInfo.year : '')
+            + ', so birth year cannot be verified (ID starts ' + idDigits.slice(0, 4) + ')');
+        } else if (idDigits.length === 17 && idDigits.slice(0, 4) !== dobInfo.year) {
+          add('high', label + ': 17-digit NID/BRN not accepted: must start with DOB year ' + dobInfo.year + ', but starts ' + idDigits.slice(0, 4));
         }
         if (age !== null && age < 18 && idDigits.length === 10) add('medium', label + ': বয়স ১৮ বছরের কম, কিন্তু ১০ অঙ্কের NID দেওয়া আছে');
       });
+      (function auditHeadIdYear() {
+        var headId = pick(head, ['nid_or_brn', 'nid', 'brn', 'brn_id',
+          'verification_number', 'identity_number']);
+        var headIdDigits = digits(headId);
+        if (headIdDigits.length !== 17) return;
+        var represented = members.some(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id']) || 0) === 260
+            || digits(pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id',
+              'verification_number', 'identity_number'])) === headIdDigits;
+        });
+        if (represented) return;
+        var label = 'প্রধান' + (pick(head, ['name_en', 'name_bn', 'name'])
+          ? ' (' + pick(head, ['name_en', 'name_bn', 'name']) + ')' : '');
+        var info = auditDobInfo(head);
+        if (info.status === 'missing') {
+          add('high', label + ': 17-digit NID/BRN not accepted: DOB missing, so birth year cannot be verified (ID starts ' + headIdDigits.slice(0, 4) + ')');
+        } else if (info.status === 'invalid') {
+          add('high', label + ': 17-digit NID/BRN not accepted: DOB invalid (' + info.display + ')'
+            + (info.year ? ', DOB year ' + info.year : '')
+            + ', so birth year cannot be verified (ID starts ' + headIdDigits.slice(0, 4) + ')');
+        } else if (headIdDigits.slice(0, 4) !== info.year) {
+          add('high', label + ': 17-digit NID/BRN not accepted: must start with DOB year ' + info.year + ', but starts ' + headIdDigits.slice(0, 4));
+        }
+      })();
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
@@ -1936,7 +2231,7 @@
           return country ? 1 : -1;
         }
         function exactAge(m) {
-          var iso = parseDobValue(pick(m, ['date_of_birth', 'dob', 'birth_date']));
+          var dobInfo2 = auditDobInfo(m); var iso = dobInfo2.status === 'valid' ? dobInfo2.iso : '';
           if (!iso) return null;
           var parts = iso.split('-').map(Number), now = new Date();
           var age = now.getFullYear() - parts[0];
