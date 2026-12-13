@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.307-live';
+const CURRENT_VERSION_TAG = 'v4.9.313-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.307-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v182';
+const EXPECTED_INJECTOR_VERSION = 'v187';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -560,7 +560,14 @@ function syncHeadProfession(rec) {
       rec._profession_defaulted = true;
     }
   }
-  if (liv === undefined) {
+  // (v4.9.308) Explicit Housewife 181 (also Student 106 /
+  // Unemployed 108) is non-earning: it wins over a stale earning
+  // livelihood (e.g. গৃহকর্মী 219 left beside গৃহিণী 181), so the
+  // pair can never send/audit as earning with income 0. The
+  // panel-only domestic pair stays 109 + 219, never 181 + 219.
+  if (prof === 181 || prof === 106 || prof === 108) {
+    liv = HEAD_TO_LIVELIHOOD_PROFESSION[prof];
+  } else if (liv === undefined) {
     liv = (age !== null && age !== undefined && age >= 0 && age < 6 && prof === 110)
       ? 275 : HEAD_TO_LIVELIHOOD_PROFESSION[prof];
   }
@@ -857,7 +864,7 @@ function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME);
 function incomeMidForHeadRecord(rec) {
   const aliasMid = professionAliasIncomeMid(rec);
   if (aliasMid) return aliasMid;
-  if (rec && Number(rec.livelihood_profession_id) === 219) return HEAD_DOMESTIC_INCOME;
+  if (rec && Number(rec.profession) === 109 && Number(rec.livelihood_profession_id) === 219) return HEAD_DOMESTIC_INCOME;
   return incomeForHeadProfession(rec && rec.profession);
 }
 function incomeGuessForHeadRecord(rec) { return rollIncome(incomeMidForHeadRecord(rec)); }
@@ -1474,6 +1481,11 @@ function pmtFieldOptionLabel(fieldKey, opt, householdSize) {
   const qid = PMT_FIELD_QID[fieldKey];
   return qid ? pmtOptionScoreLabel(qid, opt) : opt.label;
 }
+function pmtWallRoofComboLabel(combo) {
+  if (!combo) return '';
+  const score = pmtOptionScore(30, combo.wall) + pmtOptionScore(393, combo.roof);
+  return combo.label + ' ' + formatPmtScoreEffect(score);
+}
 function pmtHouseholdCountScore(count) {
   const n = Math.min(10, Math.max(1, Math.floor(Number(count) || 1)));
   return pmtOptionScore(1, PMT_COUNT_OPTION['1'][n]);
@@ -1982,15 +1994,22 @@ function computePmtCalculatedScore(data) {
     if (has(corrPmt, qid) || has(corrPmt, String(qid))) {
       return { present: true, ids: idsOf(corrPmt[qid] ?? corrPmt[String(qid)]), explicit: true };
     }
+    // (v4.9.310) The current visible head pick wins over a stale
+    // correction/form_defaults override. Corrections are recorded
+    // after a change; letting the previous correction win made
+    // asset/select score lag one click behind (plus did nothing,
+    // unclick added). A correction/override only supplies a value
+    // when the current head pick is blank, and an explicit blank
+    // correction still blocks presets/pulls.
+    if (head && headKey && head[headKey] !== undefined && head[headKey] !== null
+        && String(head[headKey]).trim() !== '') {
+      return { present: true, ids: idsOf(head[headKey]), explicit: false };
+    }
     if (headKey && has(corr, headKey)) {
       return { present: true, ids: idsOf(corr[headKey]), explicit: true };
     }
     if (has(ov, qid) || has(ov, String(qid))) {
       return { present: true, ids: idsOf(ov[qid] ?? ov[String(qid)]), explicit: true };
-    }
-    if (head && headKey && head[headKey] !== undefined && head[headKey] !== null
-        && String(head[headKey]).trim() !== '') {
-      return { present: true, ids: idsOf(head[headKey]), explicit: false };
     }
     const pulledIds = pmtPulledAnswerIds(pulled, qid);
     if (pulledIds && pulledIds.length) {
@@ -2012,10 +2031,11 @@ function computePmtCalculatedScore(data) {
     } else set(qid, [defVal]);
   };
   const pickDerived = (qid, derivedIds) => {
+    // Derived questions follow current filled data immediately;
+    // a stale imported/form_defaults answer never wins.
+    if (derivedIds && derivedIds.length) { set(qid, derivedIds); return; }
     const src = source(qid, null);
-    if (src.present) {
-      if (src.ids.length) set(qid, src.ids);
-    } else if (derivedIds && derivedIds.length) set(qid, derivedIds);
+    if (src.present && src.ids.length) set(qid, src.ids);
   };
 
   if (!head) {
@@ -2041,10 +2061,7 @@ function computePmtCalculatedScore(data) {
 
   // Children: hand count override in form_defaults wins (the
   // injector reads it); otherwise count known DOBs under 18.
-  const childSrc = source(7, null);
-  if (childSrc.present) {
-    if (childSrc.ids.length) set(7, childSrc.ids);
-  } else if (defs.children_under_18 !== undefined
+  if (defs.children_under_18 !== undefined
       && defs.children_under_18 !== null
       && String(defs.children_under_18).trim() !== ''
       && Number.isFinite(Number(defs.children_under_18))
@@ -2054,13 +2071,17 @@ function computePmtCalculatedScore(data) {
   } else {
     const kids = [head, ...members].filter((p) => {
       const age = pmtAgeYears(p && p.dob);
-      return age !== null && age < 18;
+      const marital = Number(p && (p.maritial_status_id || p.marital_status_id || p.marital_status) || 0);
+      const marriedMinor = age !== null && age < 18
+        && (marital === 101 || p.relation === 'Husband' || p.relation === 'Wife'
+          || p.relation === 'Daughter-in-law' || p.relation === 'Son-in-law');
+      return age !== null && age < 18 && !marriedMinor;
     }).length;
     set(7, [PMT_COUNT_OPTION['7'][Math.min(7, kids)]]);
   }
 
   // Head age/education and spouse education derivations.
-  const headAge = pmtAgeYears(corr.dob || head.dob);
+  const headAge = pmtAgeYears(head.dob || corr.dob);
   pickDerived(12, headAge === null ? []
     : [headAge < 41 ? 439 : (headAge < 60 ? 440 : 441)]);
   const eduBand = {
@@ -2068,8 +2089,8 @@ function computePmtCalculatedScore(data) {
     193: 1, 90: 1, 91: 1, 92: 2, 93: 2, 194: 2, 195: 2,
     196: 2, 197: 2, 198: 2, 199: 0, 94: 0
   };
-  const headEduBand = eduBand[Number(corr.education_status_id
-    ?? head.education_status_id)];
+  const headEduBand = eduBand[Number(head.education_status_id
+    ?? corr.education_status_id)];
   pickDerived(14, headEduBand === undefined ? []
     : [{ illit: 385, 0: 382, 1: 383, 2: 384 }[headEduBand]]);
   const spouse = members.find((m) => m && (m.relation === 'Husband'
@@ -8796,6 +8817,152 @@ function spousePresenceFlags(members) {
   };
 }
 
+
+// (v4.9.312) Approved deterministic family-graph marital
+// inference after AI extraction. AI extracts facts/evidence
+// only; code builds the graph. Fuzzy Bangla/English name
+// matching: father+mother pair one exact + one near = strong,
+// both exact = near certain. Explicit/manual marital wins.
+// No husband candidate around spouse age + adult head with
+// children/family context => Widow, not Married. Young,
+// age-only candidate, or weak evidence stays manual.
+function fcFuzzyNameKey(v) {
+  return String(v || '').normalize('NFC').toLowerCase()
+    .replace(/মোঃ|মোছাঃ|মোছা|শ্রী|শ্রীমতী|হাজী|md\.?|mst\.?|mr\.?|mrs\.?|haji/g, '')
+    .replace(/ী/g, 'ি').replace(/ূ/g, 'ু').replace(/ণ/g, 'ন')
+    .replace(/[শষ]/g, 'স').replace(/য/g, 'জ').replace(/ড়/g, 'র')
+    .replace(/ঢ়/g, 'র').replace(/ং/g, 'ঙ').replace(/ঃ/g, '')
+    .replace(/ph/g, 'f').replace(/v/g, 'b').replace(/z/g, 'j')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+}
+function fcNameMatch(a, b) {
+  const x = fcFuzzyNameKey(a), y = fcFuzzyNameKey(b);
+  if (!x || !y) return { exact: false, near: false, score: 0 };
+  if (x === y) return { exact: true, near: true, score: 1 };
+  const dp = Array.from({ length: x.length + 1 },
+    (_, i) => [i, ...Array(y.length).fill(0)]);
+  for (let j = 1; j <= y.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= x.length; i++) {
+    for (let j = 1; j <= y.length; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+    }
+  }
+  const score = 1 - dp[x.length][y.length] / Math.max(x.length, y.length);
+  return { exact: false, near: score >= 0.80, score };
+}
+function fcBestNameMatch(names, targets) {
+  let best = { exact: false, near: false, score: 0 };
+  for (const n of names || []) for (const t of targets || []) {
+    const m = fcNameMatch(n, t);
+    if (m.score > best.score) best = m;
+  }
+  return best;
+}
+function inferHeadMaritalFromEvidence(data, explicitId) {
+  const head = (data && data.head) || {};
+  const members = Array.isArray(data && data.family_members)
+    ? data.family_members.filter(Boolean) : [];
+  const valid = [101, 102, 103, 104, 244, 245, 276];
+  const explicitRaw = valid.includes(Number(explicitId))
+    ? Number(explicitId) : 0;
+  const explicit = explicitRaw === 103 && head.gender === 'Male' ? 276
+    : explicitRaw === 276 && head.gender !== 'Male' ? 103 : explicitRaw;
+  if (explicit) return { status: 'explicit', marital: explicit,
+    candidateIndex: -1, evidenceScore: 100,
+    reason: 'explicit/manual marital evidence wins' };
+  const namesOf = (p) => [p && p.name_bn, p && p.name_en].filter(Boolean);
+  const headAge = calculateAgeFractional(head.dob);
+  const headFemale = head.gender !== 'Male';
+  const spouseGender = headFemale ? 'Male' : 'Female';
+  const unknownRelations = new Set(['', 'Auto', 'Other Relative',
+    'Non-Relative', 'Other']);
+  const childRelations = new Set(['Son', 'Daughter', 'Grandson',
+    'Granddaughter', 'Son-in-law', 'Daughter-in-law']);
+  const children = members.filter((m) =>
+    childRelations.has(canonicalRelationName(m.relation)));
+  let best = null, ageCandidate = -1;
+  members.forEach((m, i) => {
+    const rel = canonicalRelationName(m.relation);
+    const explicitSpouse = rel === (headFemale ? 'Husband' : 'Wife');
+    if (!explicitSpouse && !unknownRelations.has(rel)) return;
+    const age = calculateAgeFractional(m.dob);
+    const diff = (headAge !== null && age !== null) ? age - headAge : null;
+    const inSpouseAge = diff !== null && (headFemale
+      ? (diff >= 0 && diff <= 15) : (diff >= 0 && diff <= 5));
+    if (m.gender && m.gender !== spouseGender) return;
+    const sibFather = fcNameMatch(m.father_name_bn, head.father_name_bn);
+    const sibMother = fcNameMatch(m.mother_name_bn, head.mother_name_bn);
+    if ((sibFather.exact && sibMother.near)
+        || (sibMother.exact && sibFather.near)) return;
+    const inLawNames = headFemale
+      ? [head.father_in_law_name_bn, head.father_in_law_name_en]
+      : [head.mother_in_law_name_bn, head.mother_in_law_name_en];
+    if (fcBestNameMatch(namesOf(m), inLawNames).near) return;
+    let score = explicitSpouse ? 100 : 0;
+    const reasons = explicitSpouse ? ['explicit spouse relation'] : [];
+    const headSpouse = fcBestNameMatch(namesOf(m),
+      [head.spouse_name_bn, head.spouse_name_en]);
+    if (headSpouse.exact) { score += 60; reasons.push('head spouse name exact'); }
+    else if (headSpouse.near) { score += 45; reasons.push('head spouse name near'); }
+    const candSpouse = fcBestNameMatch(namesOf(head),
+      [m.spouse_name_bn, m.spouse_name_en]);
+    if (candSpouse.exact) { score += 60; reasons.push('candidate spouse name exact'); }
+    else if (candSpouse.near) { score += 45; reasons.push('candidate spouse name near'); }
+    let parentScore = 0;
+    children.forEach((c) => {
+      const candParent = fcBestNameMatch(namesOf(m), headFemale
+        ? [c.father_name_bn, c.father_name_en]
+        : [c.mother_name_bn, c.mother_name_en]);
+      const headParent = fcBestNameMatch(namesOf(head), headFemale
+        ? [c.mother_name_bn, c.mother_name_en]
+        : [c.father_name_bn, c.father_name_en]);
+      let pair = 0;
+      if (candParent.exact && headParent.exact) pair = 90;
+      else if ((candParent.exact && headParent.near)
+          || (candParent.near && headParent.exact)) pair = 70;
+      else if (candParent.exact) pair = 40;
+      else if (candParent.near) pair = 28;
+      if (pair > parentScore) parentScore = pair;
+    });
+    if (parentScore) {
+      score += parentScore;
+      reasons.push(parentScore >= 90
+        ? 'father+mother both exact (near certain)'
+        : parentScore >= 70
+          ? 'father+mother one exact one near (strong)'
+          : 'child parent-name evidence');
+    }
+    if (!(explicitSpouse || inSpouseAge || score >= 80)) return;
+    if (inSpouseAge && ageCandidate < 0) ageCandidate = i;
+    if (!best || score > best.evidenceScore) {
+      best = { status: score >= 50 ? 'candidate_evidence' : 'uncertain',
+        marital: score >= 50 ? 101 : null, candidateIndex: i,
+        evidenceScore: score, inSpouseAge,
+        reason: reasons.join('; ') || 'spouse-age candidate without evidence' };
+    }
+  });
+  if (best && best.marital === 101) return best;
+  if (ageCandidate >= 0 || best) {
+    return { status: 'uncertain', marital: null,
+      candidateIndex: best ? best.candidateIndex : ageCandidate,
+      evidenceScore: best ? best.evidenceScore : 0,
+      reason: 'spouse-age candidate without strong evidence — manual' };
+  }
+  const familyContext = children.length > 0 || members.length >= 2;
+  if (headAge !== null && headAge >= 25
+      && (familyContext || headAge >= 40)) {
+    return { status: headFemale ? 'widow_no_candidate'
+        : 'widower_no_candidate',
+      marital: headFemale ? 103 : 276,
+      candidateIndex: -1, evidenceScore: 0,
+      reason: 'no spouse candidate around spouse age; adult head with children/family context' };
+  }
+  return { status: 'uncertain', marital: null, candidateIndex: -1,
+    evidenceScore: 0, reason: 'young/no children or missing age — manual' };
+}
+
 function maritalIdForAgeGenderRel(age, gender, relation, isHead, hasSpouse, flags) {
   relation = canonicalRelationName(relation);
   if (age === null || age === undefined || age < 0) return null;
@@ -9080,50 +9247,102 @@ function fatherCandidatesFor(data) {
   return out;
 }
 
-// A son/daughter's parents: the mother is the female head (or the Wife
-// member when the head is male); the father is the male head (or the
-// Husband member when the head is female). Names only — no guessing.
+// A son/daughter's parents (v4.9.313): mother is the female
+// head (or Wife member); father is the Husband member (or male
+// head). No husband => child father name stays blank; never
+// borrow head's father or another male relative. Daughter-in-law
+// / Son-in-law father+mother are their OWN parents, never the
+// head/husband in-laws.
 function parentNamesFor(data) {
-  let father = '', mother = '';
   const head = data && data.head;
-  if (head) {
-    if (head.gender === 'Male' && (head.name_bn || head.name_en)) father = head.name_bn || head.name_en;
-    if (head.gender === 'Female' && (head.name_bn || head.name_en)) mother = head.name_bn || head.name_en;
-  }
-  if (Array.isArray(data && data.family_members)) {
-    for (const m of data.family_members) {
-      if (!father && m.relation === 'Husband' && (m.name_bn || m.name_en)) father = m.name_bn || m.name_en;
-      if (!mother && m.relation === 'Wife' && (m.name_bn || m.name_en)) mother = m.name_bn || m.name_en;
-    }
-  }
-  return { father, mother };
+  const members = Array.isArray(data && data.family_members)
+    ? data.family_members : [];
+  const husband = members.find((m) => m && canonicalRelationName(m.relation) === 'Husband');
+  const wife = members.find((m) => m && canonicalRelationName(m.relation) === 'Wife');
+  const fatherPerson = head && head.gender === 'Male' ? head : husband;
+  const motherPerson = head && head.gender === 'Female' ? head : wife;
+  return {
+    father: fatherPerson ? (fatherPerson.name_bn || '') : '',
+    fatherEn: fatherPerson ? (fatherPerson.name_en || '') : '',
+    mother: motherPerson ? (motherPerson.name_bn || '') : '',
+    motherEn: motherPerson ? (motherPerson.name_en || '') : '',
+    hasFather: !!fatherPerson,
+    hasMother: !!motherPerson
+  };
 }
 
-// Fill a son/daughter's blank father/mother names from the parents
-// above. Never overwrites a name the user typed. Returns the member
-// indexes that gained a name, so the caller can refresh those inputs.
 function applyChildParentNames(data) {
   const changed = [];
   if (!data || !Array.isArray(data.family_members)) return changed;
   const parents = parentNamesFor(data);
+  const head = data.head || {};
+  const husband = data.family_members.find((m) =>
+    m && canonicalRelationName(m.relation) === 'Husband');
+  const wife = data.family_members.find((m) =>
+    m && canonicalRelationName(m.relation) === 'Wife');
+  const inLawNames = [head.name_bn, head.name_en,
+    husband && husband.name_bn, husband && husband.name_en,
+    wife && wife.name_bn, wife && wife.name_en].filter(Boolean);
+  const isInLawName = (v) => !!v && inLawNames.some((n) =>
+    typeof fcNameMatch === 'function'
+      ? fcNameMatch(v, n).exact
+      : String(v).trim() === String(n).trim());
   data.family_members.forEach((m, idx) => {
-    if (m.relation !== 'Son' && m.relation !== 'Daughter') return;
+    const rel = canonicalRelationName(m.relation);
     let did = false;
-    if (parents.father && (!m.father_name_bn || !String(m.father_name_bn).trim())) { m.father_name_bn = parents.father; did = true; }
-    if (parents.mother && (!m.mother_name_bn || !String(m.mother_name_bn).trim())) { m.mother_name_bn = parents.mother; did = true; }
+    const set = (key, value) => {
+      const next = value || '';
+      if (String(m[key] || '') !== String(next)) {
+        m[key] = next; did = true;
+      }
+    };
+    if (rel === 'Son' || rel === 'Daughter') {
+      // Exact: father = husband (blank if no husband),
+      // mother = head/Wife.
+      set('father_name_bn', parents.hasFather ? parents.father : '');
+      set('father_name_en', parents.hasFather ? parents.fatherEn : '');
+      if (parents.hasMother) {
+        set('mother_name_bn', parents.mother);
+        set('mother_name_en', parents.motherEn);
+      }
+    } else if (rel === 'Daughter-in-law' || rel === 'Son-in-law') {
+      // Own parents only: clear in-law names wrongly copied
+      // from head/husband/wife; never fill from them.
+      if (isInLawName(m.father_name_bn)) set('father_name_bn', '');
+      if (isInLawName(m.father_name_en)) set('father_name_en', '');
+      if (isInLawName(m.mother_name_bn)) set('mother_name_bn', '');
+      if (isInLawName(m.mother_name_en)) set('mother_name_en', '');
+    }
     if (did) changed.push(idx);
   });
-  // Grandchildren (v4.9.48): a Nati/Natni's father is one of the
-  // candidates above. With exactly one candidate it is determined,
-  // not a guess — fill it. With several, leave it blank: the card's
-  // father-picker dropdown lets the user choose.
+  // Grandchildren: father is Son/Son-in-law, mother is
+  // Daughter-in-law/Daughter when exactly determined.
   const grandFathers = fatherCandidatesFor(data);
+  const sons = data.family_members.filter((m) =>
+    canonicalRelationName(m.relation) === 'Son');
+  const daughters = data.family_members.filter((m) =>
+    canonicalRelationName(m.relation) === 'Daughter');
+  const dils = data.family_members.filter((m) =>
+    canonicalRelationName(m.relation) === 'Daughter-in-law');
+  const sils = data.family_members.filter((m) =>
+    canonicalRelationName(m.relation) === 'Son-in-law');
   data.family_members.forEach((m, idx) => {
-    if (m.relation !== 'Grandson' && m.relation !== 'Granddaughter') return;
-    if (grandFathers.length === 1 && (!m.father_name_bn || !String(m.father_name_bn).trim())) {
-      m.father_name_bn = grandFathers[0].name;
-      changed.push(idx);
+    const rel = canonicalRelationName(m.relation);
+    if (rel !== 'Grandson' && rel !== 'Granddaughter') return;
+    let did = false;
+    if (grandFathers.length === 1
+        && (!m.father_name_bn || !String(m.father_name_bn).trim())) {
+      m.father_name_bn = grandFathers[0].name; did = true;
     }
+    const motherPerson = sons.length === 1 && dils.length === 1
+      ? dils[0]
+      : (daughters.length === 1 && sils.length === 1
+        ? daughters[0] : null);
+    if (motherPerson
+        && (!m.mother_name_bn || !String(m.mother_name_bn).trim())) {
+      m.mother_name_bn = motherPerson.name_bn || ''; did = true;
+    }
+    if (did && !changed.includes(idx)) changed.push(idx);
   });
   return changed;
 }
@@ -9469,7 +9688,11 @@ function householdCountGroups(data) {
   const females = people.filter((p) => (p.gender || '').toLowerCase() === 'female');
   const children = people.filter((p) => {
     const a = calculateAgeYears(p.dob);
-    return a !== null && a >= 0 && a < 18;
+    const marital = Number(p.maritial_status_id || p.marital_status_id || p.marital_status || 0);
+    const marriedMinor = a !== null && a >= 0 && a < 18
+      && (marital === 101 || p.relation === 'Husband' || p.relation === 'Wife'
+        || p.relation === 'Daughter-in-law' || p.relation === 'Son-in-law');
+    return a !== null && a >= 0 && a < 18 && !marriedMinor;
   });
   return {
     total: people.length || 1,
@@ -9561,7 +9784,14 @@ function recalculateHouseholdSummary(data) {
       }
       m.age = calculateAgeYears(m.dob);
       if (typeof applyProfessionAliasToRecord === 'function' && m.profession_alias) applyProfessionAliasToRecord(m, m.profession_alias, false);
-      if (!validLivelihoodId(m.livelihood_profession_id)) {
+      if ([181, 106, 108].indexOf(Number(m.profession)) >= 0
+          || [181, 106, 108].indexOf(Number(m.profession_id)) >= 0) {
+        // (v4.9.308) Explicit housewife/student/unemployed wins
+        // over a stale earning livelihood on the same member.
+        m.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[
+          [181, 106, 108].indexOf(Number(m.profession)) >= 0
+            ? Number(m.profession) : Number(m.profession_id)];
+      } else if (!validLivelihoodId(m.livelihood_profession_id)) {
         m.livelihood_profession_id = validHeadProfessionId(m.livelihood_profession_id)
           ? HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.livelihood_profession_id)]
           : (validHeadProfessionId(m.profession) ? HEAD_TO_LIVELIHOOD_PROFESSION[Number(m.profession)] : undefined);
@@ -9597,6 +9827,14 @@ function recalculateHouseholdSummary(data) {
     });
   }
   applyChildParentNames(data);
+  if (data.head && data.head.marital_inference === 'uncertain'
+      && !(data.corrections && data.corrections.head
+        && data.corrections.head.marital_status !== undefined
+        && data.corrections.head.marital_status !== null
+        && String(data.corrections.head.marital_status).trim() !== '')) {
+    data.head.marital_status = undefined;
+    data.head.maritial_status_id = undefined;
+  }
 
   // Propagate detected family religion (e.g., Islam) to every family member if not manually overridden
   const detectedReligion = inferHouseholdReligion(allPeople);
@@ -9644,7 +9882,31 @@ function recalculateHouseholdSummary(data) {
   delete prevOverrides.female_count;
   const effMale = maleCount;
   const effFemale = femaleCount;
-  const effChildren = Number.isFinite(prevOverrides.children_under_18) ? prevOverrides.children_under_18 : childrenUnder18;
+  // (v4.9.309) A married under-18 is sometimes not added as
+  // শিশু/child. Preserve an existing saved/hand count anywhere
+  // between excluding and including married minors; never force
+  // the all-under-18 count over that saved choice.
+  const marriedMinors = allPeople.filter((p) => {
+    const a = calculateAgeYears(p.dob);
+    const marital = Number(p.maritial_status_id || p.marital_status_id || p.marital_status || 0);
+    return a !== null && a >= 0 && a < 18
+      && (marital === 101 || p.relation === 'Husband' || p.relation === 'Wife'
+        || p.relation === 'Daughter-in-law' || p.relation === 'Son-in-law');
+  }).length;
+  const savedPmtChildrenRaw = prevDefaults.pmt && (prevDefaults.pmt[7] !== undefined ? prevDefaults.pmt[7] : prevDefaults.pmt['7']);
+  const savedPmtChildren = ({ 329: 0, 330: 1, 331: 2, 332: 3, 333: 4, 526: 5, 527: 6, 528: 7 })[Number(savedPmtChildrenRaw)]
+    ?? (Number.isFinite(Number(savedPmtChildrenRaw)) && Number(savedPmtChildrenRaw) >= 0 && Number(savedPmtChildrenRaw) <= 7
+      ? Number(savedPmtChildrenRaw) : undefined);
+  const existingChildren = Number.isFinite(prevOverrides.children_under_18)
+    ? prevOverrides.children_under_18
+    : (Number.isFinite(Number(prevDefaults.children_under_18)) && prevDefaults.children_under_18 !== undefined && prevDefaults.children_under_18 !== null && String(prevDefaults.children_under_18).trim() !== ''
+      ? Number(prevDefaults.children_under_18) : savedPmtChildren);
+  const effChildren = marriedMinors > 0 && Number.isFinite(existingChildren)
+    && existingChildren >= childrenUnder18 - marriedMinors
+    && existingChildren <= childrenUnder18
+    ? existingChildren
+    : (Number.isFinite(prevOverrides.children_under_18) ? prevOverrides.children_under_18
+      : childrenUnder18 - marriedMinors);
   // MFS (v4.9.49): the head's MFS pick fills PMT field 138 via
   // form_defaults.program_fields — the injector's existing override
   // path. Other program-field overrides are preserved; clearing the
@@ -9677,8 +9939,15 @@ function recalculateHouseholdSummary(data) {
   // stay; the head's picks win for the leftover questions.
   const occupationDerived = (typeof applyPmtOccupationDerivation === 'function') ? applyPmtOccupationDerivation(data) : false;
   const prevPmt = (prevDefaults.pmt && typeof prevDefaults.pmt === 'object') ? { ...prevDefaults.pmt } : {};
+  // (v4.9.310) Panel-owned and derived answers are rebuilt from
+  // current filled data on every recalculation. Keeping a stale
+  // override made cleared selects/combo and derived changes score
+  // from the previous value.
+  [1, 7, 12, 14, 18, 530, 576, 36, 33, 25, 571, 40, 41, 567, 548,
+    22, 29, 500, 579, 595, 536, 30, 393, 47].forEach((qid) => {
+    delete prevPmt[qid]; delete prevPmt[String(qid)];
+  });
   Object.assign(prevPmt, pmtOverridesFromHead(data.head || {}));
-  delete prevPmt[1]; delete prevPmt['1'];
   // Q22 blank on head record means no override (labour-like with no
   // hand pick): drop any stale 402/404 left in form_defaults.
   if (!data.head || data.head.pmt_occupation === undefined || data.head.pmt_occupation === null || String(data.head.pmt_occupation).trim() === '') delete prevPmt['22'];
@@ -10600,7 +10869,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     EDUCATION_OPTIONS.forEach((opt) => {
       const o = document.createElement('option');
       o.value = String(opt.id);
-      o.textContent = opt.label;
+      const eduScore = isHeadCard ? (PMT_EDU_SCORE[opt.id] || [0])[0]
+        : ((targetObj.relation === 'Husband' || targetObj.relation === 'Wife')
+          ? (PMT_EDU_SCORE[opt.id] || [0, 0])[1] : null);
+      o.textContent = eduScore === null ? opt.label
+        : opt.label + ' ' + formatPmtScoreEffect(eduScore);
       inputEl.appendChild(o);
     });
     inputEl.value = targetObj.education_status_id !== undefined && targetObj.education_status_id !== null && String(targetObj.education_status_id).trim() !== '' ? String(targetObj.education_status_id) : '';
@@ -10740,8 +11013,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(e.target);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange(f.key, v === '' ? null : Number(v));
+      syncJsonOutput();
     });
     if (f.key === 'pmt_floor') {
       // Pulled-value warning rides under the floor select (v4.9.156:
@@ -10788,8 +11061,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj[f.key] = ids;
       targetObj.pmt_assets_explicit = true;
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange(f.key, ids);
+      syncJsonOutput();
     });
   } else if (f.type === 'pmt_score') {
     // PMT স্কোর (calculated, v4.9.306): exact formula proven
@@ -11088,6 +11361,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const v = e.target.value;
       const mv = v === '' ? undefined : maritalIdForGender(Number(v), cardGender);
       targetObj.marital_status = mv;
+      delete targetObj.marital_inference;
+      delete targetObj.marital_inference_reason;
       targetObj.maritial_status_id = mv;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
@@ -14824,8 +15099,13 @@ MULTI-CARD / MULTI-PERSON SINGLE IMAGE RULE:
 - A single uploaded photo may contain TWO OR MORE NID/BRN cards side-by-side or stacked (for example, Husband and Wife in one photo, or multiple children in one photo, or Front + Back of an NID card).
 - Extract EVERY person visible in each image as a separate record, and assign the same image tag (e.g., "S1_1") to the "source_images" array of EACH person found in that image!
 
-RELATION RULE:
+RELATION / MARITAL EVIDENCE RULE:
 - Do NOT return any gender field. Gender is derived by the panel from relation.
+- Extract facts/evidence only. Do NOT infer Husband/Wife, father-in-law/mother-in-law, sibling, or marital status from age, children, names, or presence/absence; panel code builds the family graph and decides.
+- Set "relation": "Husband"/"Wife"/"Father-in-law"/"Mother-in-law"/"Brother"/"Sister" only when explicitly proved. Otherwise use the explicit relation printed, or "Other Relative".
+- Set head "marital_evidence" only when explicitly printed/proved: "married", "widow", "widower", "divorced", "unmarried", or "separated"; otherwise "".
+- Copy printed spouse and in-law names into spouse_name_bn/en, father_in_law_name_bn/en, mother_in_law_name_bn/en when present; otherwise "".
+- Copy every person's father_name_bn/mother_name_bn exactly as printed; these parent-pair facts are evidence.
 - For children in Section 2 where Specified Relation is "Auto", set "relation": "Son" for boys (মোঃ, MD.) or "relation": "Daughter" for girls (মোছাঃ, MST., খাতুন, বেগম).
 
 INTELLIGENT DOCUMENT DETECTION ('doc_type'):
@@ -14836,18 +15116,18 @@ STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 1. NEVER READ FROM SIGNATURE: Extract 'name_bn' and 'name_en' ONLY from the printed "নাম:" and "Name:" text fields.
 2. EXACT NAME COPY: Copy every name character-for-character exactly as printed on the card, including every space, dot and punctuation mark. This applies to 'name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn' and 'mother_name_en' for the head and every family member. Do not add or remove a space after MD./MST./Mst. or between name parts: if the card prints "MD.APTAB" with no space, return "MD.APTAB", never "MD. APTAB"; if the card prints a space, keep that space. Do not normalize, correct or respell any name, even if the printed spelling looks wrong.
 3. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
-4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. The Husband MUST be the FIRST item in 'family_members' ("relation": "Husband").
+4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. A proved Husband is the FIRST item in 'family_members' ("relation": "Husband"); never invent a husband from age alone.
 5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 6. PROFESSION ALIAS: Only when a document explicitly proves it, set "profession_alias" to "mpo_teacher" for এমপিওভুক্ত/MPO Teacher, "government_teacher" for সরকারি/Government Teacher, or "private_non_mpo_teacher" for বেসরকারি (নন-এমপিও)/Private (Non-MPO) Teacher. Ambiguous "Teacher" or "শিক্ষক" alone MUST stay blank; never guess MPO/Government/Private.
 
 JSON SCHEMA:
 {
   "head": {
-    "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "profession_alias": "", "source_images": ["S1_1"]
+    "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "source_images": ["S1_1"]
   },
   "family_members": [
     {
-      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
+      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "spouse_name_bn": "", "spouse_name_en": "", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
     }
   ]
 }`;
@@ -15022,15 +15302,38 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       setGovHolderPick(head, true, carriedHeadGov);
     }
   }
-  if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
+  head.spouse_name_bn = s(h.spouse_name_bn || h.husband_name_bn);
+  head.spouse_name_en = stripNonEnglishName(formatEnglishName(h.spouse_name_en || h.husband_name_en));
+  head.father_in_law_name_bn = s(h.father_in_law_name_bn);
+  head.father_in_law_name_en = stripNonEnglishName(formatEnglishName(h.father_in_law_name_en));
+  head.mother_in_law_name_bn = s(h.mother_in_law_name_bn);
+  head.mother_in_law_name_en = stripNonEnglishName(formatEnglishName(h.mother_in_law_name_en));
+  const maritalEvidenceId = ({ married: 101, বিবাহিত: 101,
+    unmarried: 102, অবিবাহিত: 102, widow: 103, widower: 276,
+    বিধবা: 103, বিপত্নীক: 276, divorced: 244, তালাকপ্রাপ্ত: 244,
+    separated: 104 })[String(h.marital_evidence || '').trim().toLowerCase()];
+  const corrMarital = raw?.corrections?.head?.marital_status;
+  const prevHeadIdForMarital = prev && prev.head ? (prev.head.nid || prev.head.nid_or_brn) : '';
+  const prevMaritalUsable = !!(prev && prev.head
+    && prev.head.marital_status !== undefined && prev.head.marital_status !== null
+    && String(prev.head.marital_status).trim() !== ''
+    && (!prevHeadIdForMarital || samePersonId(cleanHeadId, prevHeadIdForMarital)));
+  if (corrMarital !== undefined && corrMarital !== null && String(corrMarital).trim() !== '') {
+    head.marital_status = maritalIdForGender(Number(corrMarital), head.gender || h.gender);
+    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
+  } else if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
     head.marital_status = maritalIdForGender(legacyId(h.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), head.gender || h.gender);
-    head.maritial_status_id = head.marital_status;
-  } else if (prev && prev.head && prev.head.marital_status !== undefined && prev.head.marital_status !== null && String(prev.head.marital_status).trim() !== '') {
-    head.marital_status = legacyId(prev.head.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
-    head.maritial_status_id = head.marital_status;
+    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
+  } else if (maritalEvidenceId) {
+    head.marital_status = maritalIdForGender(maritalEvidenceId, head.gender);
+    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
   } else if (h.maritial_status_id !== undefined && h.maritial_status_id !== null && String(h.maritial_status_id).trim() !== '') {
     head.marital_status = legacyId(h.maritial_status_id, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
+    head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
+  } else if (prevMaritalUsable) {
+    head.marital_status = legacyId(prev.head.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null);
     head.maritial_status_id = head.marital_status;
+    head.marital_inference = prev.head.marital_inference || 'explicit';
   }
   // Student flag (v4.9.78): the profession drives it — Student (106)
   // => Yes at any age, so a hand-picked 25+ student still gets Yes.
@@ -15319,7 +15622,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? (m?.gender || m?.gender_id) : null, rawNameEn, rawNameBn);
 
     if (!rel || rel === 'Auto' || !RELATION_ID_MAP[rel]) {
-      rel = memGender === 'Female' ? 'Daughter' : 'Son';
+      const relAge = calculateAgeYears(memDobEarly);
+      rel = relAge !== null && relAge >= 18 ? 'Other Relative'
+        : (memGender === 'Female' ? 'Daughter' : 'Son');
     } else if (rel === 'Son' && memGender === 'Female') {
       rel = 'Daughter';
     } else if (rel === 'Daughter' && memGender === 'Male') {
@@ -15345,6 +15650,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       name_en: stripNonEnglishName(formatEnglishName(rawNameEn)),
       father_name_bn: isDigitsOnlyName(m?.father_name_bn) ? '' : stripLatinLetters(s(m?.father_name_bn)),
       mother_name_bn: isDigitsOnlyName(m?.mother_name_bn) ? '' : stripLatinLetters(s(m?.mother_name_bn)),
+      spouse_name_bn: s(m?.spouse_name_bn || m?.husband_name_bn),
+      spouse_name_en: stripNonEnglishName(formatEnglishName(m?.spouse_name_en || m?.husband_name_en)),
       nid_or_brn: cleanMemId,
       dob: memDob,
       age: memAge,
@@ -15392,7 +15699,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // Cross-list rescue (v4.9.167): a type-34 id in the livelihood
     // key, or only a head profession on a member record, maps to the
     // real type-44 id instead of displaying/sending an invalid one.
-    if (!validLivelihoodId(entry.livelihood_profession_id)) {
+    if ([181, 106, 108].indexOf(Number(entry.profession)) >= 0
+        || [181, 106, 108].indexOf(Number(entry.profession_id)) >= 0) {
+      entry.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[
+        [181, 106, 108].indexOf(Number(entry.profession)) >= 0
+          ? Number(entry.profession) : Number(entry.profession_id)];
+    } else if (!validLivelihoodId(entry.livelihood_profession_id)) {
       if (validHeadProfessionId(entry.livelihood_profession_id)) {
         entry.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[Number(entry.livelihood_profession_id)];
       } else if (validHeadProfessionId(entry.profession)) {
@@ -15741,6 +16053,31 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   if (raw && Number(raw.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(raw.cash_usage_cap);
   else if (prev && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
 
+  if (!preserveOrder) {
+    const inferred = inferHeadMaritalFromEvidence(result,
+      result.head.marital_inference === 'explicit' ? result.head.marital_status : 0);
+    result.head.marital_inference = inferred.status;
+    result.head.marital_inference_reason = inferred.reason;
+    if (inferred.marital) {
+      result.head.marital_status = inferred.marital;
+      result.head.maritial_status_id = inferred.marital;
+    } else {
+      result.head.marital_status = undefined;
+      result.head.maritial_status_id = undefined;
+    }
+    if (inferred.status === 'candidate_evidence' && inferred.candidateIndex >= 0) {
+      const cand = result.family_members[inferred.candidateIndex];
+      if (cand && !['Husband', 'Wife'].includes(canonicalRelationName(cand.relation))) {
+        cand.relation = result.head.gender === 'Male' ? 'Wife' : 'Husband';
+        cand.relationship_id = RELATION_ID_MAP[cand.relation] || cand.relationship_id;
+      }
+      if (cand && !result.head.spouse_name_bn) result.head.spouse_name_bn = cand.name_bn || '';
+      if (cand && !result.head.spouse_name_en) result.head.spouse_name_en = cand.name_en || '';
+    }
+    if (inferred.marital && inferred.marital !== 101) {
+      result.head.spouse_name_bn = ''; result.head.spouse_name_en = '';
+    }
+  }
   recalculateHouseholdSummary(result);
 
   if (raw && raw.full_form_dump && typeof raw.full_form_dump === 'object') {
@@ -17069,7 +17406,7 @@ function renderExtractedCards(data) {
         WALL_ROOF_COMBOS.forEach((c) => {
           const o = document.createElement('option');
           o.value = c.wall + ',' + c.roof;
-          o.textContent = c.label;
+          o.textContent = pmtWallRoofComboLabel(c);
           comboSel.appendChild(o);
         });
         const otherOpt = document.createElement('option');

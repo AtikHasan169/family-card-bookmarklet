@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v182';
+  const FC_INJECT_ACTUAL_VERSION = 'v187';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -3292,20 +3292,66 @@
     const maritalNames=[head.marital_status_name,head.marital_status_label,
       ben.marital_status_name,ben.marital_status_label]
       .map((v)=>String(v||'').trim().toLowerCase());
-    return {bn,en,hasHusband:!!husband||!!(bn||en),
+    return {bn,en,husbandMember:!!husband,hasHusband:!!husband||!!(bn||en),
       married:maritalIds.includes(101)
         ||maritalNames.some((v)=>v==='married'||v==='বিবাহিত')};
   }
+  // (v186) Halnagad Personal Info allowed exact panel fields:
+  // mobile, marital status, and husband name when married.
+  // Panel marital wins over beneficiary/website stale value.
+  function fcHalnagadMaritalStatus(payload){
+    const head=(payload&&payload.head)||{};
+    const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
+    const defs=(payload&&payload.form_defaults&&payload.form_defaults.head_options)||{};
+    const members=(payload&&Array.isArray(payload.family_members))?payload.family_members:[];
+    const self=members.find(m=>/^(self|head|নিজ|নিজে)$/i.test(String(
+      (m&&(m.relation||m.relationship||m.relation_name))||'').trim()))||{};
+    const valid=new Set([101,102,103,104,244,245,276]);
+    const labelId=(v)=>{
+      const t=String(v||'').trim().toLowerCase();
+      if(!t)return 0;
+      if(t==='married'||t==='বিবাহিত')return 101;
+      if(t==='unmarried'||t==='অবিবাহিত')return 102;
+      if(t==='widow'||t==='widower'||t==='বিধবা'||t==='বিপত্নীক')
+        return String(head.gender||'').toLowerCase()==='male'?276:103;
+      if(t==='divorced'||t==='তালাকপ্রাপ্ত')return 244;
+      if(t==='maritally separated'||t==='দাম্পত্য বিচ্ছিন্ন')return 245;
+      if(t==='separated'||t==='স্বামী নিগৃহীতা')return 104;
+      return 0;
+    };
+    const vals=[corr.marital_status,corr.maritial_status_id,corr.marital_status_id,
+      head.marital_status,head.maritial_status_id,head.marital_status_id,
+      defs.marital_status,self.maritial_status_id,self.marital_status,
+      self.marital_status_id];
+    for(const v of vals){const n=Number(v||0);if(valid.has(n)){
+      const male=String(head.gender||'').toLowerCase()==='male';
+      return n===103&&male?276:(n===276&&!male?103:n);}}
+    const labels=[corr.marital_status_name,corr.marital_status_label,
+      head.marital_status_name,head.marital_status_label,
+      self.marital_status_name,self.marital_status_label];
+    for(const v of labels){const n=labelId(v);if(n)return n;}
+    return fcHalnagadHusband(payload)?101:0;
+  }
+  function fcHalnagadPersonalWant(payload,beneficiary){
+    const names=fcHalnagadSpouseNames(payload,beneficiary);
+    const maritalStatus=fcHalnagadMaritalStatus(payload);
+    const married=maritalStatus===101;
+    return {maritalStatus,married,husbandMember:names.husbandMember,
+      hasHusband:names.hasHusband,
+      spouseBn:married?names.bn:'',spouseEn:married?names.en:'',
+      clearSpouse:!married};
+  }
   function fcFilterHalnagadHeadCorrections(correctionsHead,payload){
     if(!correctionsHead||typeof correctionsHead!=='object')return correctionsHead;
-    const husband=fcHalnagadSpouseNames(payload).hasHusband
-      ? fcHalnagadHusband(payload)||{} : null;
+    const personalWant=fcHalnagadPersonalWant(payload);
     const out={};
     for(const [k,v] of Object.entries(correctionsHead)){
-      // Halnagad Personal Info absolute: mobile, plus spouse name
-      // only if husband exists. Other personal corrections held.
+      // Halnagad Personal Info absolute: mobile + marital status,
+      // plus spouse name only when panel marital is Married.
       if(fcIsHalnagadPersonalKey(k)
-        &&!(husband&&(k==='spouse_name_bn'||k==='spouse_name_en')))continue;
+        &&!['marital_status','maritial_status_id','marital_status_id'].includes(k)
+        &&!(personalWant.married
+          &&(k==='spouse_name_bn'||k==='spouse_name_en')))continue;
       out[k]=v;
     }
     return out;
@@ -3347,27 +3393,42 @@
         }
       }
     }
-    let spouseChanged=false;
-    const spouseNames=fcHalnagadSpouseNames(payload);
-    const marriedSelected=fcIsMarriedSelected(vm,allVms);
-    const spouseBlocked=!!(spouseNames.hasHusband&&!marriedSelected);
-    if(spouseNames.hasHusband&&marriedSelected){
+    let spouseChanged=false,maritalChanged=false;
+    const want=fcHalnagadPersonalWant(payload);
+    const spouseNames={bn:want.spouseBn,en:want.spouseEn,
+      hasHusband:want.hasHusband};
+    if(want.maritalStatus){
+      for(const [owner,obj] of targets.map(t=>[t[0],t[1]])){
+        if(!('marital_status' in obj))continue;
+        if(Number(obj.marital_status)!==want.maritalStatus){
+          setReactive(owner,obj,'marital_status',want.maritalStatus);
+          maritalChanged=true;changed=true;
+        }
+      }
+    }
+    const marriedSelected=want.married;
+    const spouseBlocked=false;
+    {
       const spousePairs=[
-        ['spouse_name_bn',spouseNames.bn],
-        ['spouse_name_en',spouseNames.en]
+        ['spouse_name_bn',want.spouseBn],
+        ['spouse_name_en',want.spouseEn]
       ];
       for(const [owner,obj] of targets.map(t=>[t[0],t[1]])){
         for(const [key,val] of spousePairs){
-          if(!(key in obj)||!hasTextVal(val))continue;
+          if(!(key in obj))continue;
           const cur=String(obj[key]||'').trim();
-          if((explicit||!cur)&&cur!==String(val).trim()){
-            setReactive(owner,obj,key,String(val).trim());
+          const next=String(val||'').trim();
+          // Married: exact husband name. Not married/no husband:
+          // clear stale husband name. Watcher heals mismatch too.
+          if(cur!==next&&(explicit||want.clearSpouse||!cur
+              ||cur!==next)){
+            setReactive(owner,obj,key,next||null);
             spouseChanged=true;changed=true;
           }
         }
       }
     }
-    return {changed,mobile:mob,spouseChanged,hasHusband:spouseNames.hasHusband,marriedSelected,spouseBlocked,personalMobileOnly:true};
+    return {changed,mobile:mob,spouseChanged,maritalChanged,maritalStatus:want.maritalStatus,hasHusband:spouseNames.hasHusband,marriedSelected,spouseBlocked,personalMobileOnly:true};
   }
   function fcIdsMatch(a, b) {
     const x = String(a || '').replace(/\D+/g, '');
@@ -4118,7 +4179,12 @@
         prof = female ? 181 : 151;
       }
     }
-    if (liv === undefined) {
+    // (v183) Explicit Housewife 181 / Student 106 / Unemployed
+    // 108 is non-earning and wins over a stale earning livelihood
+    // (গৃহকর্মী 219 beside গৃহিণী 181); domestic stays 109 + 219.
+    if (prof === 181 || prof === 106 || prof === 108) {
+      liv = HEAD_TO_LIVELIHOOD_PROFESSION[prof];
+    } else if (liv === undefined) {
       liv = (age !== null && age !== undefined && age >= 0 && age < 6 && prof === 110)
         ? 275 : HEAD_TO_LIVELIHOOD_PROFESSION[prof];
     }
@@ -8916,9 +8982,10 @@
     const head = (payload && payload.head) || null;
     const tabInfoNow = (typeof halnagadTabInfo==='function') ? halnagadTabInfo(vm) : {key:''};
     const personalTabOnly = tabInfoNow.key === 'personal_info';
-    // Halnagad Personal Info absolute: only phone/mobile may
-    // change. Names/father/mother/marital/religion/nationality/
-    // DOB/gender/spouse etc are never watcher-healed, even from
+    // Halnagad Personal Info absolute: phone/mobile, marital
+    // status, and husband name when married may change.
+    // Names/father/mother/religion/nationality/DOB/gender etc
+    // are never watcher-healed, even from
     // panel corrections. Bank fields below are another tab.
     if (head && vm.form && hasSignal('head', 'correction')) {
       const mobileRes = fcApplyHalnagadMobileOnly(payload, vm, allVms, {explicit:false});
@@ -9120,11 +9187,12 @@
     const tabInfoNow = (typeof halnagadTabInfo==='function') ? halnagadTabInfo(vm) : {key:''};
     const personalTabOnly = tabInfoNow.key === 'personal_info';
     // Personal Info mobile only: no name/father/mother signals.
-    const husbandSig = fcHalnagadSpouseNames(payload);
+    const husbandSig = fcHalnagadPersonalWant(payload);
     const pairs = personalTabOnly
       ? [['mobile', h.mobile_number],
-         ...(husbandSig.hasHusband ? [['spouse_name_bn', husbandSig.bn],
-           ['spouse_name_en', husbandSig.en]] : []),
+         ['marital_status', husbandSig.maritalStatus || ''],
+         ['spouse_name_bn', husbandSig.spouseBn],
+         ['spouse_name_en', husbandSig.spouseEn],
          ['account_type', 1], ['bank_name', h.bank_name_id],
          ['branch_name', h.branch_name_id],
          ['account_number', fcExplicitBankAccount(payload).account_number],
@@ -9134,9 +9202,19 @@
         ['account_number', fcExplicitBankAccount(payload).account_number],
         ['account_name', fcExplicitBankAccount(payload).account_name]];
     for (const [k, v] of pairs) {
-      if (v === undefined || v === null || String(v).trim() === '') continue;
       if (!vm.form || !(k in vm.form)) continue;
       const cur = vm.form[k];
+      if (k === 'marital_status') {
+        if (v && Number(cur) !== Number(v)) signals.push('head:' + k);
+        continue;
+      }
+      if (k === 'spouse_name_bn' || k === 'spouse_name_en') {
+        if (String(cur || '').trim() !== String(v || '').trim()) {
+          signals.push('head:' + k);
+        }
+        continue;
+      }
+      if (v === undefined || v === null || String(v).trim() === '') continue;
       // Bank/branch id 0 is empty, matching the apply write.
       const curEmpty = isEmptyModelVal(cur)
         || ((k === 'bank_name' || k === 'branch_name') && String(cur).trim() === '0');
@@ -10088,7 +10166,8 @@
       const fcHalTabKey = fcHalVm && typeof halnagadTabInfo==='function'
         ? halnagadTabInfo(fcHalVm).key : (seqOpts.tabKey||'');
       if (fcHalForm && (seqOpts.tabKey==='personal_info' || fcHalTabKey==='personal_info')) {
-        // Halnagad Personal Info: only phone/mobile, then the
+        // Halnagad Personal Info: phone/mobile, marital status,
+        // husband name when married, then the
         // sequence saves/Next. No other field, photo, watcher or
         // consent handling in this tab run.
         const mobileRes = fcApplyHalnagadMobileOnly(payload, fcHalVm, allVms, {explicit:true});
@@ -10096,15 +10175,18 @@
           personalMobileOnly: true, mobileChanged: mobileRes.changed,
           spouseChanged: mobileRes.spouseChanged, hasHusband: mobileRes.hasHusband,
           consent: 'manual', consentMissing: [],
-          spouseBlocked: !!mobileRes.spouseBlocked,
+          spouseBlocked: false,
           marriedSelected: !!mobileRes.marriedSelected,
-          correctionsLanded: mobileRes.mobile ? ['head:mobile_number'] : [],
+          maritalStatus: mobileRes.maritalStatus,
+          correctionsLanded: [
+            ...(mobileRes.mobile ? ['head:mobile_number'] : []),
+            ...(mobileRes.maritalStatus ? ['head:marital_status'] : []),
+            ...(mobileRes.marriedSelected
+              ? ['head:spouse_name_bn','head:spouse_name_en'] : [])],
           correctionsPending: [], correctionsStale: [],
-          message: mobileRes.spouseBlocked
-            ? 'Halnagad Personal Info: mobile updated; spouse name not saved by website unless marital status is Married (not changed).'
-            : (mobileRes.hasHusband
-              ? 'Halnagad Personal Info: mobile number and spouse name only updated.'
-              : 'Halnagad Personal Info: mobile number only updated.') };
+          message: mobileRes.marriedSelected
+            ? 'Halnagad Personal Info: mobile number, marital status and husband name updated.'
+            : 'Halnagad Personal Info: mobile number and marital status updated; husband name cleared.' };
         if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
         return detail;
       }
@@ -10519,7 +10601,14 @@
       const calcBideshCount = peopleCounts.abroadTotal;
       const calcChildrenCount = allPeopleForCount.filter(m => {
         const age = calculateAgeYears(m.dob);
-        return age !== null && age >= 0 && age < 18;
+        const marital = Number(m.maritial_status_id || m.marital_status_id || m.marital_status || 0);
+        const marriedMinor = age !== null && age >= 0 && age < 18
+          && (marital === 101 || m.relation === 'Husband' || m.relation === 'Wife'
+            || m.relation === 'Daughter-in-law' || m.relation === 'Son-in-law');
+        // (v184) Saved defs.children_under_18 still wins below;
+        // with no saved count, do not force a married minor into
+        // শিশু/children.
+        return age !== null && age >= 0 && age < 18 && !marriedMinor;
       }).length;
 
       const defs = payload.form_defaults || {};
@@ -11155,13 +11244,19 @@
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
       try {
-        const spouseNames = fcHalnagadSpouseNames(payload);
-        const spouse = spouseNames.hasHusband
+        const personalWant = fcHalnagadPersonalWant(payload);
+        const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn,
+          hasHusband:personalWant.hasHusband};
+        const spouse = personalWant.married
           ? { name_bn: spouseNames.bn, name_en: spouseNames.en } : null;
+        if (!personalWant.married && headTarget
+            && ('spouse_name_bn' in headTarget || 'spouse_name_en' in headTarget)) {
+          setReactive(vmHead, headTarget, 'spouse_name_bn', null);
+          setReactive(vmHead, headTarget, 'spouse_name_en', null);
+        }
         const maritalVal = headTarget ? (headTarget.marital_status ?? headTarget.maritalStatus) : undefined;
         if (spouse && headTarget && maritalVal !== undefined && maritalVal !== null && maritalVal !== ''
-            && (!fcHalForm || (fcIsMarriedSelected(vmHead, allVms)
-              && vmHead && headTarget === vmHead.form))) {
+            && (!fcHalForm || (vmHead && headTarget === vmHead.form))) {
           if ('spouse_name_bn' in headTarget || 'spouse_name_en' in headTarget) {
             // (v47) Same blank guard: a blank spouse name must not
             // wipe the one on the form.
@@ -11439,7 +11534,7 @@
     halnagadVerifiedSavedTabs.add(fcNormalizeHalnagadTabKey(key));
     fcHalnagadResumePersist();
   }
-  function fcHalnagadDerivedCompleted(vm, keys) {
+  function fcHalnagadDerivedCompleted(vm, keys, payload) {
     // Server draftTabs + reliably hydrated values. Consent is
     // never derived complete (manual only).
     const done = new Set(fcHalnagadDraftTabKeys(vm));
@@ -11452,12 +11547,23 @@
     };
     const mobile = toEnDigits(String(form.mobile || data.mobile || ''))
       .replace(/\D+/g, '');
-    const marriedDerived = Number(form.marital_status || data.marital_status || 0) === 101
-      || (typeof fcIsMarriedSelected === 'function' && fcIsMarriedSelected(vm, [vm]));
-    const spouseDerivedOk = !marriedDerived
-      || (!!String(form.spouse_name_bn || data.spouse_name_bn || '').trim()
-        && !!String(form.spouse_name_en || data.spouse_name_en || '').trim());
-    if (/^01\d{9}$/.test(mobile) && spouseDerivedOk) done.add('personal_info');
+    const personalWant = payload ? fcHalnagadPersonalWant(payload) : null;
+    const marriedDerived = personalWant ? personalWant.married
+      : Number(form.marital_status || data.marital_status || 0) === 101;
+    const maritalOk = !personalWant || !personalWant.maritalStatus
+      || Number(form.marital_status || data.marital_status || 0)
+        === personalWant.maritalStatus;
+    const spouseDerivedOk = marriedDerived
+      ? (!personalWant
+        || (String(form.spouse_name_bn || data.spouse_name_bn || '').trim()
+              === personalWant.spouseBn
+            && String(form.spouse_name_en || data.spouse_name_en || '').trim()
+              === personalWant.spouseEn))
+      : (!String(form.spouse_name_bn || data.spouse_name_bn || '').trim()
+        && !String(form.spouse_name_en || data.spouse_name_en || '').trim());
+    if (/^01\d{9}$/.test(mobile) && maritalOk && spouseDerivedOk) {
+      done.add('personal_info');
+    } else done.delete('personal_info');
     const addrKeys = ['permanent_division_id', 'permanent_district_id',
       'permanent_thana_id', 'permanent_union_id'];
     const addrKeys2 = ['division_id', 'district_id', 'thana_id', 'union_id'];
@@ -11518,7 +11624,7 @@
     }
     return [...done].filter((k) => !keys || keys.includes(k));
   }
-  function fcHalnagadClearlyIncomplete(vm, info) {
+  function fcHalnagadClearlyIncomplete(vm, info, payload) {
     // Only judge when server state was read (draftTabs present)
     // or the visible tab is already past the tab in question —
     // a not-yet-hydrated blank form is not proof of incomplete.
@@ -11542,12 +11648,23 @@
     if (keys.includes('personal_info') && judgeable('personal_info')) {
       const formP = (vm && vm.form) || {};
       const dataP = (vm && vm.data) || {};
-      const marriedP = Number(formP.marital_status || dataP.marital_status || 0) === 101
-        || (typeof fcIsMarriedSelected === 'function' && fcIsMarriedSelected(vm, [vm]));
-      if (marriedP && (!String(formP.spouse_name_bn || dataP.spouse_name_bn || '').trim()
-          || !String(formP.spouse_name_en || dataP.spouse_name_en || '').trim())) {
-        out.push('personal_info');
-      }
+      const wantP = payload ? fcHalnagadPersonalWant(payload) : null;
+      const marriedP = wantP ? wantP.married
+        : Number(formP.marital_status || dataP.marital_status || 0) === 101;
+      const maritalMismatch = !!(wantP && wantP.maritalStatus
+        && Number(formP.marital_status || dataP.marital_status || 0)
+          !== wantP.maritalStatus);
+      const spouseMismatch = marriedP
+        ? (wantP
+          ? (String(formP.spouse_name_bn || dataP.spouse_name_bn || '').trim()
+                !== wantP.spouseBn
+              || String(formP.spouse_name_en || dataP.spouse_name_en || '').trim()
+                !== wantP.spouseEn)
+          : (!String(formP.spouse_name_bn || dataP.spouse_name_bn || '').trim()
+              || !String(formP.spouse_name_en || dataP.spouse_name_en || '').trim()))
+        : (!!String(formP.spouse_name_bn || dataP.spouse_name_bn || '').trim()
+          || !!String(formP.spouse_name_en || dataP.spouse_name_en || '').trim());
+      if (maritalMismatch || spouseMismatch) out.push('personal_info');
     }
     if (keys.includes('family_card_info') && judgeable('family_card_info')
         && !draftKeys.includes('family_card_info')) {
@@ -12289,19 +12406,23 @@
       const liveMob = toEnDigits(String((vm && vm.form && vm.form.mobile) || '')).replace(/\D+/g, '');
       if (!/^01\d{9}$/.test(mob)) add('Mobile number');
       else if (liveMob !== mob) add('Mobile number not landed');
-      const spouseNames=fcHalnagadSpouseNames(payload);
-      const marriedSelected=fcIsMarriedSelected(vm,[vm]);
-      if(spouseNames.hasHusband&&!marriedSelected
-        &&(spouseNames.bn||spouseNames.en))
-        add('Spouse name cannot save: website marital status is not Married (not changed) — set Married on website or clear spouse name, then resume');
-      if(marriedSelected){
-        if(!spouseNames.bn)add('Husband name (Bangla) missing');
-        if(!spouseNames.en)add('Husband name (English) missing');
-        const form=(vm&&vm.form)||{};
-        if(spouseNames.bn&&String(form.spouse_name_bn||'').trim()!==spouseNames.bn)
+      const want=fcHalnagadPersonalWant(payload);
+      const form=(vm&&vm.form)||{};
+      if(!want.maritalStatus)add('Marital status missing in panel');
+      else if(Number(form.marital_status)!==want.maritalStatus)
+        add('Marital status not landed');
+      if(want.married){
+        if(!want.spouseBn)add('Husband name (Bangla) missing');
+        if(!want.spouseEn)add('Husband name (English) missing');
+        if(want.spouseBn&&String(form.spouse_name_bn||'').trim()!==want.spouseBn)
           add('Husband name (Bangla) not landed');
-        if(spouseNames.en&&String(form.spouse_name_en||'').trim()!==spouseNames.en)
+        if(want.spouseEn&&String(form.spouse_name_en||'').trim()!==want.spouseEn)
           add('Husband name (English) not landed');
+      }else{
+        if(String(form.spouse_name_bn||'').trim())
+          add('Husband name (Bangla) not cleared');
+        if(String(form.spouse_name_en||'').trim())
+          add('Husband name (English) not cleared');
       }
       return out;
     }
@@ -12646,8 +12767,8 @@
             fcHalnagadResumeBinding =
               fcHalnagadResumeBindingFor(vmS, expectedId);
             const persisted = fcHalnagadResumeLoad(fcHalnagadResumeBinding);
-            const derived = fcHalnagadDerivedCompleted(vmS, infoS.keys);
-            const incomplete = fcHalnagadClearlyIncomplete(vmS, infoS);
+            const derived = fcHalnagadDerivedCompleted(vmS, infoS.keys, payload);
+            const incomplete = fcHalnagadClearlyIncomplete(vmS, infoS, payload);
             halnagadVerifiedSavedTabs.clear();
             for (const k of [...persisted, ...derived]) {
               if (infoS.keys.includes(k) && k !== 'consent'
@@ -17883,7 +18004,7 @@
     ['halnagad','personal_info','mother_name_bn','required'],
     ['halnagad','personal_info','mother_name_en','required'],
     ['halnagad','personal_info','mobile','required-11digit'],
-    ['halnagad','personal_info','marital_status','required'],
+    ['halnagad','personal_info','marital_status','required-panel-exact'],
     ['halnagad','personal_info','spouse_name_bn','if-married'],
     ['halnagad','personal_info','spouse_name_en','if-married'],
     ['halnagad','personal_info','religion','required'],
@@ -18736,7 +18857,11 @@
       for (const p of people) {
         const age = calculateAgeYears(p && (p.date_of_birth || p.dob));
         if (age === null) { unknownDob = true; continue; }
-        if (age < 18) counted++;
+        const marital = Number(p && (p.maritial_status_id || p.marital_status_id || p.marital_status) || 0);
+        const marriedMinor = age >= 0 && age < 18
+          && (marital === 101 || p.relation === 'Husband' || p.relation === 'Wife'
+            || p.relation === 'Daughter-in-law' || p.relation === 'Son-in-law');
+        if (age < 18 && !marriedMinor) counted++;
       }
       children = (unknownDob && existing.has(7)) ? null : counted;
     }
@@ -18973,14 +19098,11 @@
   }
   // Married spouse-name preflight: surface before any captcha wait.
   function fcReqSpousePreflight(payload, liveBen) {
-    const names = fcHalnagadSpouseNames(payload, liveBen || {});
-    const head = (payload && payload.head) || {};
-    const married = names.married || names.hasHusband
-      || Number((liveBen || {}).marital_status || 0) === 101
-      || Number(head.marital_status || head.maritial_status_id || 0) === 101;
-    if (!married) return [];
-    return [!names.bn && 'Husband name (Bangla) missing',
-      !names.en && 'Husband name (English) missing'].filter(Boolean);
+    const want = fcHalnagadPersonalWant(payload, liveBen || {});
+    if (!want.maritalStatus) return ['Marital status missing in panel'];
+    if (!want.married) return [];
+    return [!want.spouseBn && 'Husband name (Bangla) missing',
+      !want.spouseEn && 'Husband name (English) missing'].filter(Boolean);
   }
 
   // (v159) Direct halnagad address payload. Postcode fills BOTH
@@ -19065,11 +19187,12 @@
         .replace(/\D+/g, '');
       if (wantMobile && String(ben.mobile || '').replace(/\D+/g, '')
           !== wantMobile) return false;
-      const spouseP = fcHalnagadSpouseNames(payload, ben);
-      const marriedP = Number(ben.marital_status || headP.marital_status
-        || headP.maritial_status_id || 0) === 101 || spouseP.married;
-      if (marriedP && !(String(ben.spouse_name_bn || '').trim()
-          && String(ben.spouse_name_en || '').trim())) return false;
+      const wantP = fcHalnagadPersonalWant(payload, ben);
+      if (!wantP.maritalStatus
+          || Number(ben.marital_status) !== wantP.maritalStatus) return false;
+      if (String(ben.spouse_name_bn || '').trim() !== wantP.spouseBn
+          || String(ben.spouse_name_en || '').trim().toUpperCase()
+            !== wantP.spouseEn) return false;
       return true;
     }
     if (tab === 'address') {
@@ -19455,9 +19578,15 @@
         : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
       if (['image','signature','house_image'].includes(key) && im.dataUrl) images[key] = im.dataUrl;
     }
-    const spouseNames = fcHalnagadSpouseNames(payload, ben);
-    const married = Number(ben.marital_status || head.marital_status
-      || head.maritial_status_id || 0) === 101 || spouseNames.married;
+    const personalWant = fcHalnagadPersonalWant(payload, ben);
+    const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn};
+    const married = personalWant.married;
+    if (!personalWant.maritalStatus) {
+      fcReqStep('personal_info', 'Personal Info tab', 'failed',
+        'Marital status missing in panel');
+      throw fcReqError('personal_info', new Error(
+        'Marital status missing in panel — draft not completed'));
+    }
     if (married && (!spouseNames.bn || !spouseNames.en)) {
       const missingSpouse = [!spouseNames.bn && 'Husband name (Bangla) missing',
         !spouseNames.en && 'Husband name (English) missing'].filter(Boolean).join(', ');
@@ -19509,7 +19638,7 @@
           mother_name_bn: head.mother_name_bn || ben.mother_name_bn || '',
           mother_name_en: String(head.mother_name_en || ben.mother_name_en || '').toUpperCase(),
           mobile: String(head.mobile_number || head.mobile || ben.mobile || '').replace(/[০-৯]/g, (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c)).replace(/\D+/g, ''),
-          marital_status: ben.marital_status !== undefined ? ben.marital_status : (head.marital_status || null),
+          marital_status: personalWant.maritalStatus,
           spouse_name_bn: married ? (spouseNames.bn || null) : null,
           spouse_name_en: married ? (spouseNames.en || null) : null,
           religion: head.religion_id || head.religion || ben.religion || null,
@@ -19859,15 +19988,15 @@
         if (done < 3) throw fcReqError('halnagad image', new Error('photos missing: '
           + ['image','signature','house_image'].filter((f) => !slots[f]).join(', ')));
       }
-      if (tab === 'personal_info' && married) {
+      if (tab === 'personal_info') {
         const readBn = String(ben2.spouse_name_bn || '').trim();
         const readEn = String(ben2.spouse_name_en || '').trim().toUpperCase();
-        if (!readBn || !readEn
-            || (spouseNames.bn && readBn !== spouseNames.bn)
-            || (spouseNames.en && readEn !== spouseNames.en)) {
-          fcReqStep(tab, tab, 'failed', 'husband name read-back blank/mismatch');
+        if (Number(ben2.marital_status) !== personalWant.maritalStatus
+            || readBn !== spouseNames.bn || readEn !== spouseNames.en) {
+          fcReqStep(tab, tab, 'failed',
+            'marital status/husband name read-back mismatch');
           throw fcReqError('personal_info', new Error(
-            'husband name read-back blank/mismatch after save — draft not completed'));
+            'marital status/husband name read-back mismatch after save — draft not completed'));
         }
       }
       if (tab === 'family_members') {

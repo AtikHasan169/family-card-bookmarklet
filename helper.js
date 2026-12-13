@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v47';
+    var HELPER_VERSION = 'helper-v51';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 9;
+    var AUDIT_SCHEMA_VERSION = 13;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -807,6 +807,9 @@
         if (!qid || !isFinite(id)) return;
         if (!byQid[qid]) byQid[qid] = [];
         if (byQid[qid].some(function (x) { return x.id === id; })) return;
+        // Single-select questions keep one exact option; duplicate
+        // conflicting IDs from slim/rich shapes must not both score.
+        if (qid !== '47' && byQid[qid].length) return;
         byQid[qid].push({ id: id, score: (score === undefined || score === null || score === '' || !isFinite(Number(score))) ? null : Number(score) });
       };
       var containers = [app, payload, payload.data, app && app.head, payload.head].filter(function (c) { return c && typeof c === 'object'; });
@@ -885,8 +888,8 @@
       PMT_SCORED_QIDS.forEach(function (qid) {
         (byQid[qid] || []).forEach(function (sel) {
           selectedCount++;
-          raw += sel.score != null ? sel.score
-            : ((PMT_OPTION_SCORES[qid] && PMT_OPTION_SCORES[qid][sel.id]) || 0);
+          // Exact option ID table wins over any saved score field.
+          raw += (PMT_OPTION_SCORES[qid] && PMT_OPTION_SCORES[qid][sel.id]) || 0;
         });
       });
       var houseSize = Number(pick(app, ['house_size']) || pick(head, ['house_size']) || 0)
@@ -1017,7 +1020,27 @@
           if (src[k] !== undefined && src[k] !== null && src[k] !== '') out[k] = src[k];
         });
       }
-      AUDIT_PERSON_NEST_KEYS.forEach(function (key) { merge(person[key]); });
+      function personIdentity(src) {
+        return digits(pick(src, ['nid_or_brn', 'nid', 'brn', 'brn_id',
+          'verification_number', 'identity_number']));
+      }
+      function personName(src) {
+        return String(pick(src, ['name_en', 'name_bn', 'name']) || '')
+          .normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+      }
+      AUDIT_PERSON_NEST_KEYS.forEach(function (key) {
+        var nested = person[key];
+        if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return;
+        // (helper-v48) A nested head/applicant/source object is
+        // only this person when identity/name do not contradict
+        // the row itself; otherwise its profession (or any field)
+        // belongs to somebody else and must not leak in.
+        var topId = personIdentity(person), nestedId = personIdentity(nested);
+        var topName = personName(person), nestedName = personName(nested);
+        if (topId && nestedId && topId !== nestedId) return;
+        if (!topId && topName && nestedName && topName !== nestedName) return;
+        merge(nested);
+      });
       merge(person);
       // A blank top-level DOB must not hide a nested DOB; merge()
       // already keeps non-empty nested values. If the top level
@@ -1106,8 +1129,8 @@
       'নিজ': 'Self', 'নজি': 'Self', 'শ্যালক': 'Brother/Sister-in-law', 'শ্যালিকা': 'Brother/Sister-in-law', 'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law' };
     var AUDIT_OPTION_LABELS = {
       education: [[88,'নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি / Illiterate','নিরক্ষর',"Didn't study","নিরক্ষর / Didn't study"],[188,'প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক / Pre-Primary','প্রাক-প্রাথমিক'],[189,'১ম শ্রেণির শিক্ষার্থী / Class 1'],[190,'১ম–৪র্থ শ্রেণি পাশ / Class 1-4'],[191,'৫ম/পিইসি/ইবতেদায়ী / Class 5/PSC/Ebtedayi','৫ম'],[192,'৬ষ্ঠ–৭ম / Class 6-7'],[89,'অষ্টম শ্রেণি / জেএসসি / জেডিসি / JSC','অষ্টম'],[193,'৯ম / Class 9'],[90,'এসএসসি / দাখিল / ও-লেভেল / SSC','এসএসসি / SSC'],[91,'এইচএসসি / আলিম / এ-লেভেল / HSC','এইচএসসি / HSC'],[92,'স্নাতক (সম্মান) / Graduate','স্নাতক / Graduate'],[93,'স্নাতকোত্তর / কামিল / Post Graduate','স্নাতকোত্তর / Post Graduate']],
-      livelihood: [[210,'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture','কৃষিকাজ'],[211,'ব্যবসা / Business'],[212,'বেসরকারি চাকরি / Private Job'],[213,'সরকারি চাকরি / Govt Job'],[214,'কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer','দিনমজুর / Day Laborer'],[215,'গার্মেন্টস কর্মী / Garment Worker'],[216,'রিকশা/ভ্যানচালক / Rickshaw/Van Driver'],[217,'পরিবহন শ্রমিক / Transport Worker'],[218,'হোটেল/রেস্টুরেন্ট কর্মী / Hotel/Restaurant Worker'],[219,'গৃহকর্মী / Domestic Worker'],[220,'ছাত্র/ছাত্রী / Student'],[221,'শিক্ষানবিশ / Apprentice'],[222,'বেকার / Unemployed'],[223,'অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner','অবসরপ্রাপ্ত / Retired'],[224,'বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick'],[225,'গৃহিণী / Homemaker'],[275,'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)','প্রযোজ্য নয় / Not Applicable','প্রযোজ্য নয় / Not Applicable'],[226,'অন্যান্য / Others']],
-      profession: [[109,'শ্রমজীবী / Laborer'],[181,'গৃহীনি / House Wife','গৃহিণী / Housewife'],[150,'দিনমজুর / Day Laborer'],[151,'কৃষিকাজ / Farmer'],[149,'ব্যবসা / Business'],[107,'চাকুরি / Service'],[106,'শিক্ষার্থী / Student'],[108,'কর্মহীন / Unemployed'],[110,'অন্যান্য / Others']],
+      livelihood: [[210,'কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture','কৃষিকাজ'],[211,'ব্যবসা / Business'],[212,'বেসরকারি চাকরি / Private Job'],[213,'সরকারি চাকরি / Govt Job'],[214,'কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer','দিনমজুর / Day Laborer'],[215,'গার্মেন্টস কর্মী / Garment Worker'],[216,'রিকশা/ভ্যানচালক / Rickshaw/Van Driver'],[217,'পরিবহন শ্রমিক / Transport Worker'],[218,'হোটেল/রেস্টুরেন্ট কর্মী / Hotel/Restaurant Worker'],[219,'গৃহকর্মী / Domestic Worker'],[220,'ছাত্র/ছাত্রী / Student'],[221,'শিক্ষানবিশ / Apprentice'],[222,'বেকার / Unemployed'],[223,'অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner','অবসরপ্রাপ্ত / Retired'],[224,'বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick'],[225,'গৃহিণী / Homemaker','গৃহীনি','গৃহিনী','Housewife','House Wife','house-wife'],[275,'প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)','প্রযোজ্য নয় / Not Applicable','প্রযোজ্য নয় / Not Applicable'],[226,'অন্যান্য / Others']],
+      profession: [[109,'শ্রমজীবী / Laborer'],[181,'গৃহীনি / House Wife','গৃহিণী / Housewife','গৃহিনী','Homemaker','house-wife'],[150,'দিনমজুর / Day Laborer'],[151,'কৃষিকাজ / Farmer'],[149,'ব্যবসা / Business'],[107,'চাকুরি / Service'],[106,'শিক্ষার্থী / Student'],[108,'কর্মহীন / Unemployed'],[110,'অন্যান্য / Others']],
       marital: [[101,'বিবাহিত / Married'],[102,'অবিবাহিত / Unmarried'],[103,'বিধবা / Widow'],[104,'স্বামী নিগৃহীতা / Separated'],[244,'তালাকপ্রাপ্ত / Divorced'],[245,'দাম্পত্য বিচ্ছিন্ন / Maritally Separated'],[276,'বিপত্নীক / Widower']],
       cards: [[162,'সমাজসেবা ভাতা কার্ড  (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার) / Social Welfare Allowance Card','Social Welfare Allowance (সমাজকল্যাণ ভাতা)'],[163,'ভিজিএফ/ভিজিডি / VGF / VGD'],[164,'রেশন কার্ড (যে কোন প্রকার) / Ration Card'],[165,'সার প্রদান কার্ড / Fertilizer Card'],[166,'টিসিবি কার্ড / TCB Card'],[167,'মুক্তিযোদ্ধা কার্ড (ভাতা) / Muktijoddha Card'],[168,'উপবৃত্তি কার্ড (শিক্ষা) / Scholarship Card'],[169,'প্রবাসী কল্যান কার্ড / Migrant Workers Welfare Card'],[170,'পেনশন কার্ড / Pension Card'],[171,'কৃষি কার্ড / Agriculture Card'],[172,'মৎস্যজীবী কার্ড / Fishermen Card']],
       mfs: [[679,'বিকাশ (Bkash)'],[680,'নগদ (Nagad)'],[681,'রকেট (Rocket)'],[682,'উপায় (Upay)','উপায় (Upay)'],[683,'এমক্যাশ (MCash)'],[684,'কোন হিসাব খোলা নাই (No Account)','কোনো হিসাব নেই (No Account)']],
@@ -1238,12 +1261,62 @@
       } else if (out.profession_alias !== undefined) {
         delete out.profession_alias;
       }
-      var liv = auditOptionId(out.livelihood_profession_id, 'livelihood');
-      if (Number.isNaN(liv)) liv = auditOptionId(out.livelihood_profession_id, 'profession');
-      if (!Number.isNaN(liv)) out.livelihood_profession_id = liv;
-      var prof = auditOptionId(out.profession, 'profession');
-      if (Number.isNaN(prof)) prof = auditOptionId(out.profession, 'livelihood');
-      if (!Number.isNaN(prof)) out.profession = prof;
+      // (helper-v48) Profession field mapping. Member livelihood
+      // is type-44 (Homemaker 225); head profession is type-34
+      // (গৃহিণী/Housewife 181). Generic profession/profession_id
+      // may carry either list, or a label. Explicit housewife
+      // (225/181/গৃহিণী/গৃহীনি/Homemaker/Housewife) is
+      // non-earning and wins over a stale earning livelihood
+      // left in another key (e.g. গৃহকর্মী 219 beside 181 from a
+      // slim/rich merge) — that pair produced the false
+      // "earning profession, income 0" finding for a housewife.
+      // Student 106->220 and Unemployed 108->222 follow the
+      // same explicit non-earning precedence. Domestic worker
+      // stays earning: 219 alone, or the head pair 109 + 219.
+      var AUDIT_HEAD_TO_LIV = { 151: 210, 149: 211, 107: 212, 150: 214,
+        109: 214, 106: 220, 108: 222, 110: 226, 181: 225 };
+      var AUDIT_LIV_IDS = [210,211,212,213,214,215,216,217,218,219,
+        220,221,222,223,224,225,275,226];
+      function auditProfessionValue(value) {
+        var byLiv = auditOptionId(value, 'livelihood');
+        if (!Number.isNaN(byLiv)) return byLiv;
+        return auditOptionId(value, 'profession');
+      }
+      function auditHousewifeValue(value) {
+        if (value === undefined || value === null || value === '') return false;
+        var id = auditProfessionValue(value);
+        if (id === 225 || id === 181) return true;
+        var text = String(value && typeof value === 'object'
+          ? (value.label || value.name || value.name_bn || value.name_en || '')
+          : value).normalize('NFC');
+        return /গৃহিণী|গৃহীনি|গৃহিনী|homemaker|house[\s-]?wife/i.test(text)
+          && !/গৃহকর্মী|domestic/i.test(text);
+      }
+      var livRaw = pick(out, ['livelihood_profession_id', 'livelihood_id',
+        'livelihood', 'livelihood_name', 'livelihood_profession']);
+      var profRaw = pick(out, ['profession', 'profession_id',
+        'profession_name', 'head_profession', 'head_profession_id']);
+      var liv = auditProfessionValue(livRaw);
+      var prof = auditProfessionValue(profRaw);
+      var housewife = auditHousewifeValue(livRaw)
+        || auditHousewifeValue(profRaw)
+        || auditHousewifeValue(out.profession_alias);
+      if (housewife) {
+        liv = 225;
+        prof = (isHead || out.relation_id === 260) ? 181 : 225;
+      } else if ([106, 108].indexOf(prof) >= 0) {
+        liv = AUDIT_HEAD_TO_LIV[prof];
+      } else if (AUDIT_LIV_IDS.indexOf(liv) < 0) {
+        // Cross-list rescue: type-34 id in the livelihood key, or
+        // only a generic/head profession on the row.
+        if (AUDIT_HEAD_TO_LIV[liv] !== undefined) liv = AUDIT_HEAD_TO_LIV[liv];
+        else if (AUDIT_LIV_IDS.indexOf(prof) >= 0) liv = prof;
+        else if (AUDIT_HEAD_TO_LIV[prof] !== undefined) {
+          liv = (prof === 109 && liv === 219) ? 219 : AUDIT_HEAD_TO_LIV[prof];
+        }
+      }
+      if (!Number.isNaN(liv) && liv !== undefined) out.livelihood_profession_id = liv;
+      if (!Number.isNaN(prof) && prof !== undefined) out.profession = prof;
       var marital = auditOptionId(pick(out, ['maritial_status_id', 'marital_status_id', 'marital_status']), 'marital');
       if (!Number.isNaN(marital)) { out.maritial_status_id = marital; out.marital_status_id = marital; out.marital_status = marital; }
       var facilityRows = [];
@@ -1273,9 +1346,6 @@
       out.health_condition_id = out.health_status_id;
       var disType = auditOptionId(out.disability_type_id, 'disability');
       if (!Number.isNaN(disType)) out.disability_type_id = disType;
-      if (isHead && !out.livelihood_profession_id && out.profession && Number(out.profession) >= 210) {
-        out.livelihood_profession_id = out.profession;
-      }
       return out;
     }
     function photoPresence(payload, meta) {
@@ -1428,7 +1498,13 @@
           }
           if (at < 0 && nameKey(incoming)) {
             at = merged.findIndex(function (m) {
+              // (helper-v48) Same name alone never merges two
+              // people: row id / identity / relation must not
+              // contradict, or another member's (or the head's)
+              // profession could land on this row.
               return nameKey(m) === nameKey(incoming)
+                && (!rowId(m) || !inId || rowId(m) === inId)
+                && (!identity(m) || !inIdentity || identity(m) === inIdentity)
                 && (!relationKey(m) || !relationKey(incoming)
                   || relationKey(m) === relationKey(incoming));
             });
@@ -1618,6 +1694,34 @@
       };
       return { app: app, head: head, members: members, photos: photoPresence(payload, meta), panelRecord: panelRecord, slimApplied: slimApplied, headUnavailable: headUnavailableMap };
     }
+    // (helper-v51) Fuzzy parent-name consistency.
+    function auditNameKey(v) {
+      return String(v || '').normalize('NFC').toLowerCase()
+        .replace(/মোঃ|মোছাঃ|মোছা|শ্রী|শ্রীমতী|md\.?|mst\.?|mr\.?|mrs\.?/g, '')
+        .replace(/ী/g, 'ি').replace(/ূ/g, 'ু').replace(/ণ/g, 'ন')
+        .replace(/[শষ]/g, 'স').replace(/য/g, 'জ')
+        .replace(/ph/g, 'f').replace(/v/g, 'b').replace(/z/g, 'j')
+        .replace(/([a-z])\1+/g, '$1')
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+    }
+    function auditNameNear(a, b) {
+      var x = auditNameKey(a), y = auditNameKey(b);
+      if (!x || !y) return false;
+      if (x === y) return true;
+      var dp = [], i, j;
+      for (i = 0; i <= x.length; i++) { dp[i] = [i]; }
+      for (j = 1; j <= y.length; j++) dp[0][j] = j;
+      for (i = 1; i <= x.length; i++) for (j = 1; j <= y.length; j++) {
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+      }
+      return 1 - dp[x.length][y.length] / Math.max(x.length, y.length) >= 0.80;
+    }
+    function auditNameMatchesAny(value, names) {
+      return !!value && (names || []).some(function (n) {
+        return auditNameNear(value, n);
+      });
+    }
     function auditApplication(payload, meta) {
       meta = meta || {};
       var normalized = normalizeAuditPayload(payload, meta);
@@ -1680,9 +1784,25 @@
           if (!unavailable.father && !pick(m, ['father_name_bn', 'father_name', 'father_name_en'])) add('medium', label + ': বাবার নাম নেই');
           if (!unavailable.mother && !pick(m, ['mother_name_bn', 'mother_name', 'mother_name_en'])) add('medium', label + ': মায়ের নাম নেই');
         }
-        if ((relation === 159 && gender === 24) || (relation === 186 && gender === 23)) add('high', label + ': সম্পর্ক ও লিঙ্গ মিলছে না');
+        var relationGender = { 157: 23, 158: 24, 159: 23, 160: 23, 161: 24,
+          173: 23, 174: 24, 175: 23, 176: 24, 177: 23, 178: 24,
+          179: 23, 180: 24, 187: 23, 182: 24, 183: 23, 184: 24,
+          186: 24 }[relation];
+        if (relationGender && gender && gender !== 95 && gender !== relationGender) {
+          add('high', label + ': সম্পর্ক ও লিঙ্গ মিলছে না');
+        }
         if (relation === 260 && gender === 23) add('high', label + ': ফ্যামিলি কার্ডের প্রধান পুরুষ');
-        if (!unavailable.marital && age !== null && age < 18 && [101, 103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': বয়স ১৮ বছরের কম, কিন্তু বৈবাহিক অবস্থা অবিবাহিত নয়');
+        if (!unavailable.marital && marital
+            && [159, 186, 182, 187].indexOf(relation) >= 0 && marital !== 101) {
+          add('high', label + ': সম্পর্ক বিবাহিতের, কিন্তু বৈবাহিক অবস্থা বিবাহিত নয়');
+        }
+        if (!unavailable.marital && gender === 23 && marital === 103) {
+          add('high', label + ': পুরুষের বৈবাহিক অবস্থা বিধবা (103) নয়, বিপত্নীক (276) হবে');
+        }
+        if (!unavailable.marital && gender === 24 && marital === 276) {
+          add('high', label + ': মহিলার বৈবাহিক অবস্থা বিপত্নীক (276) নয়, বিধবা (103) হবে');
+        }
+        if (!unavailable.marital && age !== null && age < 18 && [103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': বয়স ১৮ বছরের কম, কিন্তু বৈবাহিক অবস্থা অবিবাহিত নয়');
         if (!unavailable.profession && !unavailable.student && age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': পেশা শিক্ষার্থী, কিন্তু শিক্ষার্থী কিনা ‘না’ দেওয়া আছে');
         if (!unavailable.profession && age !== null && age < 6 && profession === 220) add('medium', label + ': বয়স ৬ বছরের কম, কিন্তু পেশা শিক্ষার্থী');
         var edu = Number(pick(m, ['education_id', 'education_status_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
@@ -1768,6 +1888,62 @@
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
+      // (helper-v51) Parent-name graph: Son/Daughter father =
+      // husband, mother = head; no husband => father blank.
+      // Daughter-in-law/Son-in-law parents are their own, not
+      // head/husband in-laws.
+      (function () {
+        var husband = members.find(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id'])) === 159
+            || m.relation === 'Husband';
+        });
+        var wife = members.find(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id'])) === 186
+            || m.relation === 'Wife';
+        });
+        var headRow = members.find(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id'])) === 260
+            || m.relation === 'Self' || m.relation === 'Head/Self';
+        }) || members[0] || head;
+        var headGender = Number(pick(head, ['gender_id', 'gender'])
+          || pick(headRow, ['gender_id', 'gender']) || 0);
+        var fatherPerson = headGender === 23 ? headRow : husband;
+        var motherPerson = headGender === 24 ? headRow : wife;
+        var fatherNames = fatherPerson
+          ? [pick(fatherPerson, ['name_bn']), pick(fatherPerson, ['name_en', 'name'])] : [];
+        var motherNames = motherPerson
+          ? [pick(motherPerson, ['name_bn']), pick(motherPerson, ['name_en', 'name'])] : [];
+        var inLawNames = [pick(head, ['name_bn']), pick(head, ['name_en', 'name']),
+            pick(headRow, ['name_bn']), pick(headRow, ['name_en', 'name'])]
+          .concat(husband ? [pick(husband, ['name_bn']), pick(husband, ['name_en', 'name'])] : [])
+          .concat(wife ? [pick(wife, ['name_bn']), pick(wife, ['name_en', 'name'])] : []);
+        members.forEach(function (m, idx) {
+          var rel = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+          var label = 'সদস্য ' + (idx + 1)
+            + (pick(m, ['name_en', 'name_bn', 'name'])
+              ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+          var father = pick(m, ['father_name_bn', 'father_name', 'father_name_en']);
+          var mother = pick(m, ['mother_name_bn', 'mother_name', 'mother_name_en']);
+          if (rel === 160 || rel === 161 || m.relation === 'Son' || m.relation === 'Daughter') {
+            if (fatherPerson && father && !auditNameMatchesAny(father, fatherNames)) {
+              add('medium', label + ': বাবার নাম স্বামীর নামের সঙ্গে মিলছে না');
+            }
+            if (!fatherPerson && father) {
+              add('medium', label + ': স্বামী নেই, কিন্তু বাবার নাম দেওয়া আছে (ফাঁকা থাকার কথা)');
+            }
+            if (motherPerson && mother && !auditNameMatchesAny(mother, motherNames)) {
+              add('medium', label + ': মায়ের নাম প্রধানের নামের সঙ্গে মিলছে না');
+            }
+          }
+          if (rel === 182 || rel === 187
+              || m.relation === 'Daughter-in-law' || m.relation === 'Son-in-law') {
+            if ((father && auditNameMatchesAny(father, inLawNames))
+                || (mother && auditNameMatchesAny(mother, inLawNames))) {
+              add('medium', label + ': বাবা/মায়ের নামে শ্বশুরবাড়ির নাম দেওয়া আছে; নিজের বাবা-মায়ের নাম হবে');
+            }
+          }
+        });
+      })();
       var declaredCount = (fields['1'] !== undefined && fields['1'] !== null && String(fields['1']).trim() !== '') ? 0 : declaredMemberCount(head, app, fields);
       if (declaredCount > 0 && members.length) {
         // Member lists include the head (relation 260 / same NID).
@@ -1932,13 +2108,30 @@
           [{ value: q1Saved },
            { value: decodeSaved(summaryValue(['total_members']), null, 1, 50), cap: 50 }],
           householdActual, 10);
+        // (helper-v49) Atik rule: a married under-18 is sometimes
+        // not added as শিশু/child. Such a person may be counted
+        // either as a child or as an adult/non-child, so both
+        // ranges include that choice and neither saved count is a
+        // high finding. Household consistency uses the same adult
+        // range (saved children + adults can still total Q1).
+        function marriedMinor(m) {
+          var age = exactAge(m);
+          if (age === null || age >= 18) return false;
+          var marital = Number(pick(m, ['maritial_status_id', 'marital_status_id', 'marital_status']) || 0);
+          var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+          return marital === 101 || relation === 159 || relation === 186
+            || m.relation === 'Husband' || m.relation === 'Wife'
+            || m.relation === 'Daughter-in-law' || m.relation === 'Son-in-law';
+        }
         var childrenActual = rangeOf(people, function (m) {
           var age = exactAge(m);
-          return age === null ? null : age < 18;
+          if (age === null || marriedMinor(m)) return null;
+          return age < 18;
         });
         var adultsActual = rangeOf(people, function (m) {
           var age = exactAge(m);
-          return age === null ? null : age >= 18;
+          if (age === null || marriedMinor(m)) return null;
+          return age >= 18;
         });
         var q7Ids = fieldIdList(fields['7']);
         var q7Saved = fields['7'] === undefined || fields['7'] === null || String(fields['7']).trim() === ''
