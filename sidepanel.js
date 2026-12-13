@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.330-live';
+const CURRENT_VERSION_TAG = 'v4.9.331-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -4127,8 +4127,8 @@ function deviceSocketUrl() {
 function deviceSocketScheduleReconnect() {
   if (deviceSocketStop || deviceSocketReconnectTimer !== null) return;
   if (typeof setTimeout !== 'function') return;
-  const wait = deviceSocketBackoffMs;
-  deviceSocketBackoffMs = Math.min(deviceSocketBackoffMs * 2, 30000);
+  const wait = deviceSocketBackoffMs + Math.floor(Math.random() * 250);
+  deviceSocketBackoffMs = Math.min(deviceSocketBackoffMs * 2, 15000);
   deviceSocketReconnectTimer = setTimeout(() => {
     deviceSocketReconnectTimer = null;
     deviceSocketConnect();
@@ -4143,6 +4143,9 @@ function deviceSocketHandleMessage(socketToken, raw) {
   if (!message || typeof message !== 'object') return;
   if (message.type === 'auth_ok') {
     deviceSocketAuthed = true;
+    if (deviceSocket && deviceSocket._authTimer) {
+      clearTimeout(deviceSocket._authTimer);
+    }
     deviceSocketBackoffMs = 1000;
     deviceLocationSendSocket();
     if (typeof groupVoiceOnSocketAuthed === 'function') groupVoiceOnSocketAuthed();
@@ -4203,6 +4206,14 @@ function deviceSocketConnect() {
     const socket = new WebSocket(url);
     deviceSocket = socket;
     deviceSocketToken = token;
+    // Connecting/auth hang guard: a socket stuck CONNECTING must
+    // not block reconnect forever (heartbeat would keep returning
+    // it as live). Close after 10s without auth_ok -> backoff retry.
+    socket._authTimer = setTimeout(() => {
+      if (deviceSocket === socket && !deviceSocketAuthed) {
+        try { socket.close(); } catch (_) {}
+      }
+    }, 10000);
     socket.onopen = () => {
       try {
         socket.send(JSON.stringify({ type: 'auth', role: 'device', token }));
@@ -4212,6 +4223,7 @@ function deviceSocketConnect() {
       deviceSocketHandleMessage(token, event && event.data);
     };
     socket.onclose = () => {
+      if (socket._authTimer) clearTimeout(socket._authTimer);
       if (deviceSocket === socket) {
         deviceSocket = null;
         deviceSocketAuthed = false;
@@ -5184,13 +5196,111 @@ function groupVoiceEl(tag, css, text) {
   if (text !== undefined) el.textContent = text;
   return el;
 }
-const GROUP_VOICE_BTN = 'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
-  + 'color:var(--text-main,#111);border-radius:10px;padding:9px 12px;font-size:13px;'
-  + 'font-weight:700;cursor:pointer;min-height:40px;';
-const GROUP_VOICE_BTN_PRIMARY = 'border:1px solid #2563eb;background:#2563eb;color:#fff;'
-  + 'border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;';
-const GROUP_VOICE_BTN_DANGER = 'border:1px solid #dc2626;background:#dc2626;color:#fff;'
-  + 'border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;';
+// Professional line icons (16px, stroke=currentColor) + glass
+// initial avatars for Messages/popup/call/attachment/location.
+// No emoji icons in this UI; sizes/spacing stay consistent.
+const GROUP_VOICE_ICON_PATHS = {
+  message: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>',
+  phone: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/>',
+  micOff: '<path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M5 10a7 7 0 0 0 12.38 5.6M19 10a7 7 0 0 1-.5 2.6"/><path d="M12 19v3"/><path d="m2 2 20 20"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+  pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  compass: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+  map: '<path d="M14.1 5.6 9 3 3.7 5.3a1 1 0 0 0-.7 1v13.1a.5.5 0 0 0 .7.5L9 17.6l6 2.7 5.3-2.3a1 1 0 0 0 .7-1V4.1a.5.5 0 0 0-.7-.5z"/><path d="M9 3v14.6"/><path d="M15 5.8v14.5"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  reply: '<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+};
+function groupVoiceIcon(name, size) {
+  const px = size || 16;
+  const span = groupVoiceEl('span',
+    'display:inline-flex;align-items:center;justify-content:center;flex:none;'
+    + 'width:' + px + 'px;height:' + px + 'px;line-height:0;');
+  span.setAttribute('aria-hidden', 'true');
+  span.innerHTML = '<svg width="' + px + '" height="' + px
+    + '" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + (GROUP_VOICE_ICON_PATHS[name] || GROUP_VOICE_ICON_PATHS.message)
+    + '</svg>';
+  return span;
+}
+// Set an element to [icon][label] with consistent 7px spacing.
+function groupVoiceSetLabel(el, icon, text, size) {
+  el.textContent = '';
+  if (icon) el.appendChild(groupVoiceIcon(icon, size || 16));
+  const label = groupVoiceEl('span',
+    'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+    text || '');
+  el.appendChild(label);
+  return el;
+}
+// Glass initial avatar: deterministic muted navy/slate circle;
+// Public/Group/Admin fall back to a line icon.
+function groupVoiceAvatar(name, kind, size) {
+  const px = size || 38;
+  const label = String(name || '').trim();
+  let hash = 0;
+  for (let i = 0; i < label.length; i++) {
+    hash = ((hash << 5) - hash + label.charCodeAt(i)) | 0;
+  }
+  const hues = [[30,58,95],[51,65,85],[30,64,175],[71,85,105],[23,37,84],[55,65,81]];
+  const rgb = hues[Math.abs(hash) % hues.length];
+  const circle = groupVoiceEl('span',
+    'position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;'
+    + 'width:' + px + 'px;height:' + px + 'px;border-radius:999px;color:#fff;'
+    + 'font-size:' + Math.max(10, Math.round(px * 0.36)) + 'px;font-weight:800;'
+    + 'letter-spacing:.02em;border:1px solid rgba(255,255,255,.35);'
+    + 'background:linear-gradient(145deg,rgba(' + rgb.join(',') + ',.92),'
+    + 'rgba(15,23,42,.92));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),'
+    + '0 4px 12px rgba(15,23,42,.22);');
+  circle.setAttribute('aria-hidden', 'true');
+  const iconKind = kind === 'public' ? 'globe'
+    : (kind === 'group' ? 'users'
+      : (kind === 'admin' ? 'shield' : ''));
+  if (iconKind) {
+    circle.appendChild(groupVoiceIcon(iconKind, Math.round(px * 0.5)));
+  } else {
+    const words = label.replace(/[^A-Za-z\u0980-\u09FF ]/g, ' ')
+      .split(/\s+/).filter(Boolean);
+    const initials = words.length
+      ? (words[0][0] + (words.length > 1 ? words[words.length - 1][0] : ''))
+      : '?';
+    circle.textContent = initials.toUpperCase();
+  }
+  return circle;
+}
+const GROUP_VOICE_BTN = 'display:inline-flex;align-items:center;justify-content:center;gap:7px;'
+  + 'border:1px solid rgba(100,116,139,.35);'
+  + 'background:var(--surface,#fff);'
+  + 'background:linear-gradient(180deg,color-mix(in srgb,var(--surface,#fff) 88%,transparent),'
+  + 'color-mix(in srgb,var(--surface-muted,#f1f5f9) 82%,transparent));'
+  + 'backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3);'
+  + 'color:var(--text-main,#0f172a);border-radius:11px;padding:9px 12px;font-size:13px;'
+  + 'font-weight:700;cursor:pointer;min-height:40px;box-shadow:0 2px 8px rgba(15,23,42,.08);';
+const GROUP_VOICE_BTN_PRIMARY = 'display:inline-flex;align-items:center;justify-content:center;gap:7px;'
+  + 'border:1px solid rgba(37,99,235,.55);'
+  + 'background:linear-gradient(180deg,#2f6fed,#1d4ed8);color:#fff;'
+  + 'border-radius:11px;padding:9px 12px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;'
+  + 'box-shadow:0 4px 14px rgba(29,78,216,.28),inset 0 1px 0 rgba(255,255,255,.25);';
+const GROUP_VOICE_BTN_DANGER = 'display:inline-flex;align-items:center;justify-content:center;gap:7px;'
+  + 'border:1px solid rgba(185,28,28,.5);'
+  + 'background:linear-gradient(180deg,#c92a2a,#991b1b);color:#fff;'
+  + 'border-radius:11px;padding:9px 12px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;'
+  + 'box-shadow:0 4px 14px rgba(153,27,27,.25),inset 0 1px 0 rgba(255,255,255,.22);';
 function groupVoiceEnsureUi() {
   if (groupVoiceState.els) return groupVoiceState.els;
   if (typeof document === 'undefined' || !document.createElement || !document.body) return null;
@@ -5201,7 +5311,12 @@ function groupVoiceEnsureUi() {
   }
   // Nav pill (same look as the other nav pills), hidden until a
   // device token exists — groups are device-auth only.
-  const navBtn = groupVoiceEl('button', 'position:relative;', '💬 Messages');
+  const navBtn = groupVoiceEl('button',
+    'position:relative;display:inline-flex;align-items:center;gap:6px;');
+  const navLabel = groupVoiceEl('span',
+    'display:inline-flex;align-items:center;gap:6px;');
+  groupVoiceSetLabel(navLabel, 'message', 'Messages', 15);
+  navBtn.appendChild(navLabel);
   navBtn.type = 'button';
   navBtn.id = 'groupVoiceNavBtn';
   navBtn.className = 'btn btn-xs nav-pill';
@@ -5224,14 +5339,20 @@ function groupVoiceEnsureUi() {
   // Incoming-call banner.
   const banner = groupVoiceEl('div',
     'position:fixed;left:10px;right:10px;top:10px;z-index:10001;display:none;'
-    + 'align-items:center;gap:8px;background:#14532d;color:#fff;border-radius:12px;'
-    + 'padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:13px;');
+    + 'align-items:center;gap:10px;color:#fff;border-radius:14px;'
+    + 'background:linear-gradient(145deg,rgba(30,41,59,.92),rgba(15,23,42,.94));'
+    + 'border:1px solid rgba(148,163,184,.4);'
+    + 'backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);'
+    + 'padding:10px 12px;box-shadow:0 14px 36px rgba(15,23,42,.4);font-size:13px;');
   banner.id = 'groupVoiceBanner';
-  const bannerText = groupVoiceEl('div', 'flex:1;font-weight:700;line-height:1.35;');
+  const bannerText = groupVoiceEl('div',
+    'flex:1;font-weight:700;line-height:1.35;display:flex;align-items:center;gap:8px;min-width:0;');
   const bannerJoin = groupVoiceEl('button',
-    'border:0;background:#22c55e;color:#fff;border-radius:9px;padding:9px 14px;'
-    + 'font-size:13px;font-weight:800;cursor:pointer;min-height:40px;', 'Join');
+    'display:inline-flex;align-items:center;gap:7px;border:1px solid rgba(96,165,250,.5);'
+    + 'background:linear-gradient(180deg,#2f6fed,#1d4ed8);color:#fff;border-radius:10px;'
+    + 'padding:9px 14px;font-size:13px;font-weight:800;cursor:pointer;min-height:40px;');
   bannerJoin.type = 'button';
+  groupVoiceSetLabel(bannerJoin, 'phone', 'Join');
   const bannerDismiss = groupVoiceEl('button',
     'border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;'
     + 'border-radius:9px;padding:9px 10px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;',
@@ -5250,36 +5371,56 @@ function groupVoiceEnsureUi() {
   // Sheet modal: full-screen on mobile, centred card otherwise.
   const modal = groupVoiceEl('div',
     'position:fixed;inset:0;z-index:10000;display:none;align-items:stretch;'
-    + 'justify-content:center;background:rgba(9,9,11,0.72);box-sizing:border-box;');
+    + 'justify-content:center;background:rgba(15,23,42,0.55);box-sizing:border-box;'
+    + 'backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);');
   modal.id = 'groupVoiceModal';
   modal.setAttribute('role', 'dialog');
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-label', 'Messages');
   const card = groupVoiceEl('div',
     'width:min(540px,100%);height:100%;max-height:100dvh;display:flex;flex-direction:column;'
-    + 'background:var(--surface,#fff);color:var(--text-main,#111);box-sizing:border-box;'
-    + 'box-shadow:0 18px 50px rgba(0,0,0,.35);');
+    + 'background:var(--surface,#fff);'
+    + 'background:linear-gradient(180deg,'
+    + 'color-mix(in srgb,var(--surface,#fff) 90%,transparent),'
+    + 'color-mix(in srgb,var(--surface-muted,#f1f5f9) 88%,transparent));'
+    + 'backdrop-filter:blur(20px) saturate(1.4);-webkit-backdrop-filter:blur(20px) saturate(1.4);'
+    + 'border-left:1px solid rgba(100,116,139,.3);border-right:1px solid rgba(100,116,139,.3);'
+    + 'color:var(--text-main,#0f172a);box-sizing:border-box;'
+    + 'box-shadow:0 18px 50px rgba(15,23,42,.35);');
   const head = groupVoiceEl('div',
-    'display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid var(--border,#ddd);');
-  const backBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'display:none;padding:7px 10px;min-height:36px;', '‹ Messages');
+    'display:flex;align-items:center;gap:8px;padding:12px;'
+    + 'border-bottom:1px solid rgba(100,116,139,.28);'
+    + 'background:linear-gradient(180deg,rgba(148,163,184,.14),rgba(148,163,184,.05));');
+  const backBtn = groupVoiceEl('button',
+    GROUP_VOICE_BTN + 'display:none;padding:7px 10px;min-height:36px;');
+  groupVoiceSetLabel(backBtn, 'back', 'Messages', 15);
   backBtn.type = 'button';
-  const title = groupVoiceEl('div', 'flex:1;font-size:16px;font-weight:800;min-width:0;'
-    + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', '💬 Messages');
-  const refreshBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:7px 10px;min-height:36px;', '↻');
+  const title = groupVoiceEl('div',
+    'flex:1;font-size:16px;font-weight:800;min-width:0;display:flex;'
+    + 'align-items:center;gap:8px;overflow:hidden;');
+  groupVoiceSetLabel(title, 'message', 'Messages', 17);
+  const refreshBtn = groupVoiceEl('button',
+    GROUP_VOICE_BTN + 'padding:7px 10px;min-height:36px;min-width:38px;');
+  groupVoiceSetLabel(refreshBtn, 'refresh', '', 16);
   refreshBtn.type = 'button';
   refreshBtn.title = 'Refresh';
-  const closeBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:7px 12px;min-height:36px;', '×');
+  const closeBtn = groupVoiceEl('button',
+    GROUP_VOICE_BTN + 'padding:7px 10px;min-height:36px;min-width:38px;');
+  groupVoiceSetLabel(closeBtn, 'x', '', 16);
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', 'Close messages');
   head.append(backBtn, title, refreshBtn, closeBtn);
   const callBar = groupVoiceEl('div',
-    'display:none;padding:10px 12px;border-bottom:1px solid var(--border,#ddd);'
-    + 'background:var(--surface-muted,#f1f5f9);');
+    'display:none;padding:10px 12px;border-bottom:1px solid rgba(100,116,139,.28);'
+    + 'background:linear-gradient(180deg,rgba(37,99,235,.10),rgba(100,116,139,.08));'
+    + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);');
   const body = groupVoiceEl('div',
     'flex:1;overflow-y:auto;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch;');
   const composer = groupVoiceEl('div',
     'display:none;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));'
-    + 'border-top:1px solid var(--border,#ddd);background:var(--surface,#fff);');
+    + 'border-top:1px solid rgba(100,116,139,.28);'
+    + 'background:linear-gradient(180deg,rgba(148,163,184,.10),rgba(148,163,184,.16));'
+    + 'backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);');
   card.append(head, callBar, body, composer);
   modal.appendChild(card);
   document.body.appendChild(modal);
@@ -5302,7 +5443,7 @@ function groupVoiceEnsureUi() {
   refreshBtn.addEventListener('click', () => { void groupVoiceRefresh(); });
   modal.addEventListener('click', (e) => { if (e.target === modal) groupVoiceClose(); });
   groupVoiceState.els = {
-    navBtn, badge, banner, bannerText, bannerJoin, bannerDismiss,
+    navBtn, navLabel, badge, banner, bannerText, bannerJoin, bannerDismiss,
     modal, card, backBtn, title,
     refreshBtn, closeBtn, callBar, body, composer, audioHost,
   };
@@ -5332,7 +5473,8 @@ function groupVoiceRefreshButton() {
       (key) => !(inCall && groupVoiceState.call.roomId === key)).length;
   els.badge.style.display = count > 0 ? 'block' : 'none';
   els.badge.textContent = count > 9 ? '9+' : String(count);
-  els.navBtn.firstChild.textContent = inCall ? '🎙 In call' : '💬 Messages';
+  groupVoiceSetLabel(els.navLabel, inCall ? 'mic' : 'message',
+    inCall ? 'In call' : 'Messages', 15);
 }
 // A call target: {kind:'group'|'public'|'dm', id, peer, name,
 // sessionId, startedAt, fromName, iceServers, limits}. id is the
@@ -5523,34 +5665,40 @@ function groupVoiceShowMessageToast(context, incoming) {
     let toast = document.getElementById('groupVoiceToast');
     if (!toast) {
       toast = groupVoiceEl('div',
-        'position:fixed;left:10px;right:10px;top:76px;z-index:10002;'
-        + 'display:none;align-items:center;gap:8px;background:#111827;'
-        + 'color:#fff;border-radius:12px;padding:10px 12px;'
-        + 'box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:13px;'
+        'position:fixed;left:10px;right:10px;top:10px;z-index:2147483000;'
+        + 'display:none;align-items:center;gap:10px;color:#fff;border-radius:14px;'
+        + 'background:linear-gradient(145deg,rgba(30,41,59,.92),rgba(15,23,42,.94));'
+        + 'border:1px solid rgba(148,163,184,.4);'
+        + 'backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);'
+        + 'padding:10px 12px;box-shadow:0 14px 36px rgba(15,23,42,.4);font-size:13px;'
         + 'cursor:pointer;');
       toast.id = 'groupVoiceToast';
       toast.setAttribute('role', 'status');
       document.body.appendChild(toast);
     }
     toast.textContent = '';
+    toast.appendChild(groupVoiceAvatar(sender,
+      context.kind === 'public' ? 'public'
+        : (context.peer === 'admin' || sender === 'Admin' ? 'admin' : 'dm'), 38));
     const text = groupVoiceEl('div', 'flex:1;min-width:0;line-height:1.4;');
     text.appendChild(groupVoiceEl('div', 'font-weight:800;',
-      '💬 ' + sender + ' · ' + room));
+      sender + ' · ' + room));
     text.appendChild(groupVoiceEl('div',
       'opacity:.85;white-space:nowrap;overflow:hidden;'
       + 'text-overflow:ellipsis;',
       typeLabel + (preview ? ' — ' + preview : '')));
     const dismiss = groupVoiceEl('button',
-      'border:1px solid rgba(255,255,255,.5);background:transparent;'
-      + 'color:#fff;border-radius:9px;padding:7px 10px;font-size:12px;'
-      + 'font-weight:700;cursor:pointer;min-height:36px;', '×');
+      'display:inline-flex;align-items:center;justify-content:center;'
+      + 'border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);'
+      + 'color:#fff;border-radius:10px;padding:7px 9px;cursor:pointer;min-height:36px;min-width:36px;');
     dismiss.type = 'button';
     dismiss.setAttribute('aria-label', 'Dismiss notification');
+    groupVoiceSetLabel(dismiss, 'x', '', 15);
     toast.append(text, dismiss);
     toast.style.display = 'flex';
     const hide = () => { toast.style.display = 'none'; };
     if (toast._hideTimer) clearTimeout(toast._hideTimer);
-    toast._hideTimer = setTimeout(hide, 6000);
+    toast._hideTimer = setTimeout(hide, 8000);
     toast.onclick = () => {
       hide();
       void groupVoiceOpen({
@@ -5600,15 +5748,19 @@ function groupVoiceShowBanner(target, mode) {
     ? (target.name || 'a direct message')
     : (target.name || (target.kind === 'public' ? 'Public' : 'a group'));
   if (bannerMode === 'in-call') {
-    els.bannerText.textContent = '🎙 You are in the call in ' + where;
-    if (els.bannerJoin) els.bannerJoin.textContent = 'Open';
+    groupVoiceSetLabel(els.bannerText, 'mic', 'You are in the call in ' + where, 17);
+    if (els.bannerJoin) groupVoiceSetLabel(els.bannerJoin, 'phone', 'Open');
   } else {
-    els.bannerText.textContent = '📞 Incoming call in ' + where
+    els.bannerText.textContent = '';
+    els.bannerText.appendChild(groupVoiceAvatar(
+      target.fromName || where, target.kind, 34));
+    els.bannerText.appendChild(groupVoiceEl('span', 'min-width:0;',
+      'Incoming call in ' + where
       + (target.fromName ? ' — ' + target.fromName : '')
-      + ' · ringing…';
+      + ' · ringing…'));
     if (els.bannerJoin) {
-      els.bannerJoin.textContent = bannerMode === 'enable-mic'
-        ? 'Enable mic & join' : 'Join';
+      groupVoiceSetLabel(els.bannerJoin, 'phone',
+        bannerMode === 'enable-mic' ? 'Enable mic & join' : 'Join');
     }
   }
   els.banner.style.display = 'flex';
@@ -5764,11 +5916,15 @@ function groupVoiceRenderMicCard(els) {
   const state = groupVoiceState;
   if (state.micPermission === 'granted' && !state.micDenied) return;
   const card = groupVoiceEl('div',
-    'background:#fffbeb;color:#92400e;border:1px solid #fde68a;'
-    + 'border-radius:10px;padding:10px 12px;font-size:13px;'
+    'background:linear-gradient(145deg,rgba(254,243,199,.75),rgba(255,251,235,.6));'
+    + 'backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);'
+    + 'color:#78350f;border:1px solid rgba(217,119,6,.35);'
+    + 'border-radius:14px;padding:11px 12px;font-size:13px;'
     + 'line-height:1.5;margin-bottom:10px;');
-  card.appendChild(groupVoiceEl('div', 'font-weight:800;',
-    '🎙 Microphone is not allowed yet'));
+  const micHead = groupVoiceEl('div',
+    'display:flex;align-items:center;gap:7px;font-weight:800;');
+  groupVoiceSetLabel(micHead, 'mic', 'Microphone is not allowed yet');
+  card.appendChild(micHead);
   card.appendChild(groupVoiceEl('div', 'margin-top:2px;',
     'Voice messages and live calls need microphone permission '
     + 'for the panel site (atikhasan169.github.io). Tap Enable '
@@ -5778,9 +5934,9 @@ function groupVoiceRenderMicCard(els) {
   }
   const row = groupVoiceEl('div',
     'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;');
-  const enableBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY,
-    state.micRequesting ? 'Asking…'
-      : (state.micDenied ? 'Enable microphone (retry)' : 'Enable microphone'));
+  const enableBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY);
+  groupVoiceSetLabel(enableBtn, 'mic', state.micRequesting ? 'Asking…'
+    : (state.micDenied ? 'Enable microphone (retry)' : 'Enable microphone'));
   enableBtn.type = 'button';
   enableBtn.disabled = !!state.micRequesting;
   enableBtn.addEventListener('click', () => {
@@ -5817,16 +5973,23 @@ function groupVoiceMaybeShowMicPermissionPage() {
     }
     if (document.getElementById('fcMicPermissionPage')) return true;
     const wrap = groupVoiceEl('div',
-      'position:fixed;inset:0;z-index:2147483647;background:#fff;'
-      + 'color:#111;display:flex;align-items:center;'
+      'position:fixed;inset:0;z-index:2147483647;'
+      + 'background:linear-gradient(180deg,#dbeafe 0%,#eef2ff 45%,#f1f5f9 100%);'
+      + 'color:#0f172a;display:flex;align-items:center;'
       + 'justify-content:center;padding:20px;box-sizing:border-box;'
       + 'font-family:system-ui,sans-serif;');
     wrap.id = 'fcMicPermissionPage';
     const card = groupVoiceEl('div',
-      'max-width:420px;width:100%;border:1px solid #ddd;'
-      + 'border-radius:16px;padding:20px;line-height:1.55;');
-    card.appendChild(groupVoiceEl('div',
-      'font-size:18px;font-weight:800;', '🎙 Enable microphone'));
+      'max-width:420px;width:100%;border:1px solid rgba(100,116,139,.35);'
+      + 'background:linear-gradient(180deg,rgba(255,255,255,.88),rgba(241,245,249,.82));'
+      + 'backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);'
+      + 'border-radius:18px;padding:20px;line-height:1.55;'
+      + 'box-shadow:0 18px 50px rgba(15,23,42,.18);');
+    const permHead = groupVoiceEl('div',
+      'display:flex;align-items:center;gap:9px;font-size:18px;font-weight:800;');
+    permHead.appendChild(groupVoiceAvatar('Microphone', 'message', 36));
+    permHead.appendChild(groupVoiceEl('span', '', 'Enable microphone'));
+    card.appendChild(permHead);
     const status = groupVoiceEl('div', 'margin-top:8px;font-size:14px;',
       'Family Card Pro voice messages and live calls need '
       + 'microphone permission for atikhasan169.github.io. '
@@ -6222,7 +6385,7 @@ async function groupVoiceLoadUnread() {
       }
     }
     groupVoiceRefreshButton();
-    return true;
+    return groupVoiceState.serverUnread;
   } catch (_) {
     return false;
   }
@@ -6774,10 +6937,10 @@ function groupVoiceStageCurrentLocation() {
       groupVoiceState.locationDraft = null;
       const code = Number(error && error.code);
       groupVoiceState.error = code === 1
-        ? 'Location permission was denied. Allow location for this site, then tap 📍 again.'
+        ? 'Location permission was denied. Allow location for this site, then tap Location again.'
         : (code === 3
-          ? 'Location timed out — tap 📍 to try again.'
-          : 'Current location is unavailable — tap 📍 to try again.');
+          ? 'Location timed out — tap Location to try again.'
+          : 'Current location is unavailable — tap Location to try again.');
       groupVoiceRender();
     },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
@@ -6914,10 +7077,14 @@ function groupVoiceRender() {
   if (!els || els.modal.style.display === 'none') { groupVoiceRenderCallBar(); return; }
   const context = groupVoiceContext();
   els.backBtn.style.display = context ? '' : 'none';
-  els.title.textContent = context
-    ? ((context.kind === 'public' ? '🌐 ' : (context.kind === 'dm' ? '💬 ' : '🎙 '))
-      + context.name)
-    : '💬 Messages';
+  els.title.textContent = '';
+  els.title.appendChild(groupVoiceAvatar(
+    context ? context.name : 'Messages',
+    context ? (context.peer === 'admin' ? 'admin' : context.kind) : 'message',
+    30));
+  els.title.appendChild(groupVoiceEl('span',
+    'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+    context ? context.name : 'Messages'));
   els.body.textContent = '';
   if (groupVoiceState.error) {
     els.body.appendChild(groupVoiceEl('div',
@@ -6938,11 +7105,16 @@ function groupVoiceRenderGroupList(els) {
   const note = (text) => els.body.appendChild(groupVoiceEl('div',
     'font-size:13px;color:var(--text-sub,#52525b);line-height:1.55;'
     + 'padding:4px 2px 8px;', text));
-  const row = (title, sub, badges, onClick) => {
+  const row = (title, sub, badges, onClick, avatar) => {
     const button = groupVoiceEl('button',
       'display:flex;align-items:center;gap:10px;width:100%;text-align:left;'
-      + 'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
-      + 'color:var(--text-main,#111);border-radius:12px;padding:12px;margin-bottom:8px;'
+      + 'border:1px solid rgba(100,116,139,.3);'
+      + 'background:linear-gradient(180deg,'
+      + 'color-mix(in srgb,var(--surface,#fff) 86%,transparent),'
+      + 'color-mix(in srgb,var(--surface-muted,#f1f5f9) 78%,transparent));'
+      + 'backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3);'
+      + 'color:var(--text-main,#0f172a);border-radius:14px;padding:11px 12px;margin-bottom:8px;'
+      + 'box-shadow:0 3px 12px rgba(15,23,42,.07);'
       + 'cursor:pointer;box-sizing:border-box;min-height:56px;');
     button.type = 'button';
     const main = groupVoiceEl('div', 'flex:1;min-width:0;');
@@ -6953,6 +7125,7 @@ function groupVoiceRenderGroupList(els) {
       'font-size:12px;color:var(--text-sub,#52525b);margin-top:2px;'
       + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
       sub || ''));
+    if (avatar) button.appendChild(avatar);
     button.appendChild(main);
     for (const badge of badges || []) button.appendChild(badge);
     button.addEventListener('click', onClick);
@@ -6978,7 +7151,7 @@ function groupVoiceRenderGroupList(els) {
   const room = groupVoiceState.publicRoom;
   const publicLive = !!(groupVoiceState.activeCalls.public
     || (room && room.callActive));
-  row('🌐 ' + ((room && room.name) || 'Public'),
+  row((room && room.name) || 'Public',
     previewSub([
       room && room.memberCount !== null && room.memberCount !== undefined
         ? room.memberCount + ' members' : 'All devices + Admin',
@@ -6990,7 +7163,8 @@ function groupVoiceRenderGroupList(els) {
       ...(publicLive ? [liveBadge()] : []),
       ...(room && room.unreadCount > 0 ? [unreadBadge(room.unreadCount)] : []),
     ],
-    () => { void groupVoiceOpenContext('public', 'public', false); });
+    () => { void groupVoiceOpenContext('public', 'public', false); },
+    groupVoiceAvatar((room && room.name) || 'Public', 'public', 40));
   // Groups.
   heading('Groups');
   if (groupVoiceState.loadingGroups && !groupVoiceState.groups.length) {
@@ -7012,7 +7186,8 @@ function groupVoiceRenderGroupList(els) {
           ? [liveBadge()] : []),
         ...(group.unreadCount > 0 ? [unreadBadge(group.unreadCount)] : []),
       ],
-      () => { void groupVoiceOpenContext('group', group.id, false); });
+      () => { void groupVoiceOpenContext('group', group.id, false); },
+      groupVoiceAvatar(group.name, 'group', 40));
   }
   // Direct messages: Admin + every other device (no-history
   // peers included by GET /api/device/dm). History stays here
@@ -7029,8 +7204,7 @@ function groupVoiceRenderGroupList(els) {
     .sort((x, y) => (y.lastMessageAt || 0) - (x.lastMessageAt || 0));
   for (const conversation of conversations) {
     const peer = conversation.peer;
-    const onlineMark = peer && peer.online === true ? '🟢 '
-      : (peer && peer.online === false ? '⚪ ' : '💬 ');
+    const onlineMark = '';
     const presence = !peer ? ''
       : (peer.online === true ? 'Online'
         : (peer.online === false
@@ -7039,7 +7213,7 @@ function groupVoiceRenderGroupList(els) {
           : (peer.kind === 'admin' ? 'Admin' : '')));
     const live = !!(groupVoiceState.activeCalls[conversation.id]
       || conversation.callActive);
-    row(onlineMark + conversation.name
+    row(conversation.name
       + (peer && peer.kind === 'admin' ? ' (admin)' : ''),
       previewSub([
         presence,
@@ -7055,7 +7229,18 @@ function groupVoiceRenderGroupList(els) {
       () => {
         void groupVoiceOpenContext('dm', conversation.id, false,
           conversation.peerId);
-      });
+      },
+      (() => {
+        const av = groupVoiceAvatar(conversation.name,
+          peer && peer.kind === 'admin' ? 'admin' : 'dm', 40);
+        if (peer && peer.online !== null && peer.online !== undefined) {
+          av.appendChild(groupVoiceEl('span',
+            'position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;'
+            + 'border-radius:999px;border:2px solid var(--surface,#fff);'
+            + 'background:' + (peer.online ? '#16a34a' : '#94a3b8') + ';'));
+        }
+        return av;
+      })());
   }
 }
 let groupVoicePlayer = null;
@@ -7189,8 +7374,9 @@ function groupVoiceRenderLocationMap(latitude, longitude) {
   }
   const pin = groupVoiceEl('div',
     'position:absolute;left:50%;top:50%;transform:translate(-50%,-100%);'
-    + 'font-size:28px;line-height:1;text-shadow:0 1px 3px rgba(0,0,0,.45);'
-    + 'pointer-events:none;', '📍');
+    + 'color:#1d4ed8;filter:drop-shadow(0 2px 3px rgba(15,23,42,.45));'
+    + 'pointer-events:none;');
+  pin.appendChild(groupVoiceIcon('pin', 30));
   wrap.appendChild(pin);
   const credit = document.createElement('a');
   credit.href = 'https://www.openstreetmap.org/copyright';
@@ -7207,17 +7393,22 @@ function groupVoiceRenderLocationBody(latitude, longitude, accuracy, capturedAt)
   const box = groupVoiceEl('div', 'margin-top:2px;');
   if (latitude === null || latitude === undefined
     || longitude === null || longitude === undefined) {
-    box.appendChild(groupVoiceEl('div',
-      'font-size:14px;line-height:1.45;margin-top:4px;', '📍 Location unavailable'));
+    const un = groupVoiceEl('div',
+      'display:flex;align-items:center;gap:7px;font-size:14px;line-height:1.45;margin-top:4px;');
+    groupVoiceSetLabel(un, 'pin', 'Location unavailable');
+    box.appendChild(un);
     return box;
   }
   box.appendChild(groupVoiceRenderLocationMap(latitude, longitude));
-  box.appendChild(groupVoiceEl('div',
-    'font-size:12px;color:var(--text-sub,#52525b);margin-top:6px;line-height:1.5;',
-    '📍 ' + Number(latitude).toFixed(6) + ', ' + Number(longitude).toFixed(6)
+  const coord = groupVoiceEl('div',
+    'display:flex;align-items:center;gap:6px;font-size:12px;'
+    + 'color:var(--text-sub,#475569);margin-top:6px;line-height:1.5;');
+  groupVoiceSetLabel(coord, 'pin',
+    Number(latitude).toFixed(6) + ', ' + Number(longitude).toFixed(6)
       + (accuracy !== null && accuracy !== undefined
         ? ' · ±' + Math.round(accuracy) + ' m' : '')
-      + (capturedAt ? ' · ' + groupVoiceFormatTime(capturedAt) : '')));
+      + (capturedAt ? ' · ' + groupVoiceFormatTime(capturedAt) : ''), 14);
+  box.appendChild(coord);
   const links = groupVoiceLocationLinks(latitude, longitude);
   const row = groupVoiceEl('div',
     'display:flex;gap:8px;flex-wrap:wrap;margin-top:7px;');
@@ -7225,14 +7416,14 @@ function groupVoiceRenderLocationBody(latitude, longitude, accuracy, capturedAt)
   directions.href = links.directions;
   directions.target = '_blank';
   directions.rel = 'noopener noreferrer';
-  directions.textContent = '🧭 Directions';
+  groupVoiceSetLabel(directions, 'compass', 'Directions');
   directions.style.cssText = GROUP_VOICE_BTN_PRIMARY
     + 'display:inline-flex;align-items:center;text-decoration:none;box-sizing:border-box;';
   const open = document.createElement('a');
   open.href = links.open;
   open.target = '_blank';
   open.rel = 'noopener noreferrer';
-  open.textContent = '🗺 Open Maps';
+  groupVoiceSetLabel(open, 'map', 'Open Maps');
   open.style.cssText = GROUP_VOICE_BTN
     + 'display:inline-flex;align-items:center;text-decoration:none;box-sizing:border-box;';
   row.append(directions, open);
@@ -7245,7 +7436,7 @@ function groupVoiceRenderAttachmentBody(message) {
   const url = groupVoiceState.attachmentUrls[message.id] || '';
   const loading = !!groupVoiceState.attachmentLoading[message.id];
   const failed = !!groupVoiceState.attachmentErrors[message.id];
-  if (isImage) groupVoiceEnsureAttachmentPreview(message);
+  // Lazy: list/popup carry metadata only; photo bytes load on tap.
   if (isImage && url) {
     const img = document.createElement('img');
     img.src = url;
@@ -7263,8 +7454,13 @@ function groupVoiceRenderAttachmentBody(message) {
       'display:flex;align-items:center;gap:10px;margin-top:6px;'
       + 'border:1px solid var(--border,#ddd);border-radius:12px;'
       + 'padding:10px;background:var(--surface,#fff);box-sizing:border-box;');
-    card.appendChild(groupVoiceEl('span', 'font-size:26px;line-height:1;flex:none;',
-      isImage ? '🖼' : '📎'));
+    const tile = groupVoiceEl('span',
+      'display:inline-flex;align-items:center;justify-content:center;flex:none;'
+      + 'width:42px;height:42px;border-radius:12px;color:#1e3a5f;'
+      + 'background:linear-gradient(145deg,rgba(148,163,184,.28),rgba(100,116,139,.16));'
+      + 'border:1px solid rgba(100,116,139,.3);');
+    tile.appendChild(groupVoiceIcon(isImage ? 'image' : 'paperclip', 20));
+    card.appendChild(tile);
     const main = groupVoiceEl('div', 'flex:1;min-width:0;');
     main.appendChild(groupVoiceEl('div',
       'font-size:13px;font-weight:800;word-break:break-word;',
@@ -7286,8 +7482,10 @@ function groupVoiceRenderAttachmentBody(message) {
   const row = groupVoiceEl('div',
     'display:flex;gap:8px;flex-wrap:wrap;margin-top:7px;');
   if (isImage) {
-    const viewBtn = groupVoiceEl('button', GROUP_VOICE_BTN,
-      loading && !url ? 'Loading…' : (failed && !url ? '↻ Load preview' : '🖼 View'));
+    const viewBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    groupVoiceSetLabel(viewBtn,
+      loading && !url ? 'refresh' : 'image',
+      loading && !url ? 'Loading…' : (failed && !url ? 'Load photo' : 'View photo'));
     viewBtn.type = 'button';
     viewBtn.disabled = loading && !url;
     viewBtn.addEventListener('click', () => {
@@ -7301,8 +7499,9 @@ function groupVoiceRenderAttachmentBody(message) {
     });
     row.appendChild(viewBtn);
   }
-  const downloadBtn = groupVoiceEl('button', GROUP_VOICE_BTN,
-    loading ? 'Loading…' : '⬇ Download');
+  const downloadBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+  groupVoiceSetLabel(downloadBtn, 'download',
+    loading ? 'Loading…' : 'Download');
   downloadBtn.type = 'button';
   downloadBtn.disabled = loading;
   downloadBtn.addEventListener('click', () => {
@@ -7324,8 +7523,9 @@ function groupVoiceRenderGroupDetail(els, context) {
     const actions = groupVoiceEl('div',
       'display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;');
     const joinBtn = groupVoiceEl('button',
-      (live ? GROUP_VOICE_BTN_PRIMARY : GROUP_VOICE_BTN) + 'flex:1;',
-      live ? '📞 Join live call' : '📞 Start / join voice call');
+      (live ? GROUP_VOICE_BTN_PRIMARY : GROUP_VOICE_BTN) + 'flex:1;');
+    groupVoiceSetLabel(joinBtn, 'phone',
+      live ? 'Join live call' : 'Start / join voice call');
     joinBtn.type = 'button';
     joinBtn.disabled = call.joining;
     joinBtn.addEventListener('click', () => {
@@ -7348,10 +7548,10 @@ function groupVoiceRenderGroupDetail(els, context) {
     const peer = context.conversation.peer;
     els.body.appendChild(groupVoiceEl('div',
       'font-size:12px;color:var(--text-sub,#52525b);margin-bottom:12px;',
-      peer.online === true ? '🟢 Online'
+      peer.online === true ? 'Online'
         : (peer.online === false
-          ? '⚪ Offline — messages are kept in history'
-          : '💬 Admin — messages are kept in history')));
+          ? 'Offline — messages are kept in history'
+          : 'Admin — messages are kept in history')));
   } else if (context.kind === 'public') {
     els.body.appendChild(groupVoiceEl('div',
       'font-size:12px;color:var(--text-sub,#52525b);margin-bottom:12px;',
@@ -7384,21 +7584,36 @@ function groupVoiceRenderGroupDetail(els, context) {
       'display:flex;' + (mine ? 'justify-content:flex-end;' : 'justify-content:flex-start;')
       + 'margin-bottom:8px;');
     const bubble = groupVoiceEl('div',
-      'max-width:88%;border:1px solid var(--border,#ddd);border-radius:14px;padding:9px 11px;'
-      + (mine ? 'background:#eff6ff;' : 'background:var(--surface-muted,#f1f5f9);')
-      + 'color:var(--text-main,#111);box-sizing:border-box;');
+      'max-width:88%;border:1px solid rgba(100,116,139,.3);border-radius:16px;'
+      + 'padding:9px 11px;backdrop-filter:blur(10px) saturate(1.3);'
+      + '-webkit-backdrop-filter:blur(10px) saturate(1.3);'
+      + (mine
+        ? 'background:linear-gradient(145deg,rgba(37,99,235,.14),rgba(30,58,95,.10));'
+          + 'border-bottom-right-radius:6px;'
+        : 'background:linear-gradient(145deg,'
+          + 'color-mix(in srgb,var(--surface,#fff) 84%,transparent),'
+          + 'color-mix(in srgb,var(--surface-muted,#f1f5f9) 76%,transparent));'
+          + 'border-bottom-left-radius:6px;')
+      + 'color:var(--text-main,#0f172a);box-sizing:border-box;'
+      + 'box-shadow:0 3px 12px rgba(15,23,42,.07);');
     const ticks = mine
       ? (message.kind === 'voice' && groupVoiceOthersInList(message.playedBy)
         ? ' · ✓✓ played'
         : (groupVoiceOthersInList(message.readBy) ? ' · ✓✓' : ' · ✓'))
       : '';
-    bubble.appendChild(groupVoiceEl('div', 'font-size:12px;font-weight:800;',
+    const bubbleHead = groupVoiceEl('div',
+      'display:flex;align-items:center;gap:7px;font-size:12px;font-weight:800;');
+    bubbleHead.appendChild(groupVoiceAvatar(
+      mine ? 'You' : message.senderName,
+      message.senderKind === 'admin' ? 'admin' : 'dm', 22));
+    bubbleHead.appendChild(groupVoiceEl('span', 'min-width:0;',
       (mine ? 'You' : message.senderName)
       + (message.createdAt ? ' · ' + groupVoiceFormatTime(message.createdAt) : '')
       + ticks));
+    bubble.appendChild(bubbleHead);
     if (message.replyToId) {
       bubble.appendChild(groupVoiceEl('div',
-        'font-size:11px;color:var(--text-sub,#52525b);margin-top:1px;', '↩ reply'));
+        'font-size:11px;color:var(--text-sub,#52525b);margin-top:1px;', 'Reply'));
     }
     if (message.kind === 'text') {
       bubble.appendChild(groupVoiceEl('div',
@@ -7422,10 +7637,14 @@ function groupVoiceRenderGroupDetail(els, context) {
       const playing = groupVoiceState.playingId === key;
       const unplayed = !mine && !groupVoiceIdInList(message.playedBy);
       const playBtn = groupVoiceEl('button',
-        'border:0;background:#2563eb;color:#fff;border-radius:999px;width:42px;height:42px;'
-        + 'font-size:16px;cursor:pointer;flex:none;'
-        + (unplayed ? 'box-shadow:0 0 0 3px #93c5fd;' : ''),
-        playing ? '⏸' : (groupVoiceState.loadingId === key ? '…' : '▶'));
+        'display:inline-flex;align-items:center;justify-content:center;border:1px solid rgba(37,99,235,.5);'
+        + 'background:linear-gradient(180deg,#2f6fed,#1d4ed8);color:#fff;'
+        + 'border-radius:999px;width:42px;height:42px;cursor:pointer;flex:none;'
+        + 'box-shadow:0 4px 12px rgba(29,78,216,.3)'
+        + (unplayed ? ',0 0 0 3px rgba(147,197,253,.8);' : ';'));
+      groupVoiceSetLabel(playBtn,
+        playing ? 'pause' : 'play',
+        groupVoiceState.loadingId === key && !playing ? '…' : '', 17);
       playBtn.type = 'button';
       playBtn.setAttribute('aria-label',
         playing ? 'Pause voice message' : 'Play voice message');
@@ -7433,10 +7652,10 @@ function groupVoiceRenderGroupDetail(els, context) {
       row.appendChild(playBtn);
       row.appendChild(groupVoiceEl('span',
         'font-size:13px;font-weight:700;min-width:34px;',
-        message.durationMs ? groupVoiceFormatDuration(message.durationMs) : '🎙'));
+        message.durationMs ? groupVoiceFormatDuration(message.durationMs) : 'Voice'));
       if (unplayed) {
         row.appendChild(groupVoiceEl('span',
-          'font-size:11px;font-weight:800;color:#2563eb;', '● new'));
+          'font-size:11px;font-weight:800;color:#2563eb;', 'New'));
       }
       bubble.appendChild(row);
     }
@@ -7444,7 +7663,9 @@ function groupVoiceRenderGroupDetail(els, context) {
     const replyBtn = groupVoiceEl('button',
       'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
       + 'color:var(--text-main,#111);border-radius:999px;padding:7px 11px;font-size:12px;'
-      + 'font-weight:700;cursor:pointer;min-height:34px;', '↩ Reply');
+      + 'font-weight:700;cursor:pointer;min-height:34px;'
+      + 'display:inline-flex;align-items:center;gap:6px;');
+    groupVoiceSetLabel(replyBtn, 'reply', 'Reply', 14);
     replyBtn.type = 'button';
     replyBtn.addEventListener('click', () => {
       groupVoiceState.replyTo = { id: message.id, senderName: message.senderName };
@@ -7455,8 +7676,9 @@ function groupVoiceRenderGroupDetail(els, context) {
       const deleteBtn = groupVoiceEl('button',
         'border:1px solid var(--border,#ddd);background:var(--surface,#fff);'
         + 'color:#b91c1c;border-radius:999px;padding:7px 11px;font-size:12px;'
-        + 'font-weight:700;cursor:pointer;min-height:34px;margin-left:6px;',
-        '🗑 Delete');
+        + 'font-weight:700;cursor:pointer;min-height:34px;margin-left:6px;'
+        + 'display:inline-flex;align-items:center;gap:6px;');
+      groupVoiceSetLabel(deleteBtn, 'trash', 'Delete', 14);
       deleteBtn.type = 'button';
       deleteBtn.addEventListener('click', () => {
         void groupVoiceDeleteMessage(message);
@@ -7526,7 +7748,7 @@ function groupVoiceRenderComposer(force) {
     }
     box.appendChild(groupVoiceEl('div',
       'font-size:13px;font-weight:800;margin-top:7px;word-break:break-word;',
-      (attachmentDraft.isImage ? '🖼 ' : '📎 ') + attachmentDraft.fileName));
+      attachmentDraft.fileName));
     box.appendChild(groupVoiceEl('div',
       'font-size:12px;color:var(--text-sub,#52525b);margin-top:2px;',
       groupVoiceFormatBytes(attachmentDraft.size) + ' · '
@@ -7578,10 +7800,10 @@ function groupVoiceRenderComposer(force) {
     if (locationDraft.loading) {
       box.appendChild(groupVoiceEl('div',
         'font-size:13px;font-weight:800;padding:6px 2px;',
-        '📍 Getting current location…'));
+        'Getting current location…'));
     } else {
       box.appendChild(groupVoiceEl('div',
-        'font-size:13px;font-weight:800;', '📍 Share current location?'));
+        'font-size:13px;font-weight:800;', 'Share current location?'));
       box.appendChild(groupVoiceRenderLocationBody(
         locationDraft.latitude, locationDraft.longitude,
         locationDraft.accuracy, locationDraft.capturedAt));
@@ -7610,7 +7832,8 @@ function groupVoiceRenderComposer(force) {
     row.appendChild(groupVoiceEl('span',
       'font-size:13px;font-weight:800;color:#dc2626;',
       '● Recording ' + groupVoiceFormatDuration(Date.now() - rec.startedAt)));
-    const stopBtn = groupVoiceEl('button', GROUP_VOICE_BTN_DANGER + 'flex:1;', '⏹ Stop');
+    const stopBtn = groupVoiceEl('button', GROUP_VOICE_BTN_DANGER + 'flex:1;');
+    groupVoiceSetLabel(stopBtn, 'stop', 'Stop');
     stopBtn.type = 'button';
     stopBtn.addEventListener('click', () => groupVoiceStopRecording());
     row.appendChild(stopBtn);
@@ -7656,13 +7879,15 @@ function groupVoiceRenderComposer(force) {
         void groupVoiceSendText(input.value);
       }
     });
-    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY, 'Send');
+    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY);
+    groupVoiceSetLabel(sendBtn, 'send', 'Send');
     sendBtn.type = 'button';
     sendBtn.addEventListener('click', () => {
       void groupVoiceSendText(input.value);
     });
-    const recordBtn = groupVoiceEl('button', GROUP_VOICE_BTN,
-      groupVoiceState.replyTo ? '🎙 Reply' : '🎙 Voice');
+    const recordBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    groupVoiceSetLabel(recordBtn, 'mic',
+      groupVoiceState.replyTo ? 'Reply' : 'Voice');
     recordBtn.type = 'button';
     recordBtn.addEventListener('click', () => { void groupVoiceStartRecording(); });
     const makeFileInput = (accept) => {
@@ -7678,16 +7903,19 @@ function groupVoiceRenderComposer(force) {
       return fileInput;
     };
     const photoInput = makeFileInput(GROUP_CHAT_IMAGE_ACCEPT);
-    const photoBtn = groupVoiceEl('button', GROUP_VOICE_BTN, '📷 Photo');
+    const photoBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    groupVoiceSetLabel(photoBtn, 'camera', 'Photo');
     photoBtn.type = 'button';
     photoBtn.title = 'Attach a photo (max 5 MiB)';
     photoBtn.addEventListener('click', () => photoInput.click());
     const fileInput = makeFileInput(GROUP_CHAT_FILE_ACCEPT);
-    const fileBtn = groupVoiceEl('button', GROUP_VOICE_BTN, '📎 File');
+    const fileBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    groupVoiceSetLabel(fileBtn, 'paperclip', 'File');
     fileBtn.type = 'button';
     fileBtn.title = 'Attach a file (max 5 MiB; PDF, documents, audio, video)';
     fileBtn.addEventListener('click', () => fileInput.click());
-    const locationBtn = groupVoiceEl('button', GROUP_VOICE_BTN, '📍 Location');
+    const locationBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    groupVoiceSetLabel(locationBtn, 'pin', 'Location');
     locationBtn.type = 'button';
     locationBtn.title = 'Share current location';
     locationBtn.addEventListener('click', () => groupVoiceStageCurrentLocation());
@@ -7866,12 +8094,18 @@ function groupVoiceRenderCallBar() {
   els.callBar.textContent = '';
   const head = groupVoiceEl('div',
     'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');
-  head.appendChild(groupVoiceEl('span',
-    'flex:1;font-size:13px;font-weight:800;min-width:120px;',
-    (call.joining ? '📞 Joining ' : '📞 Live · ') + (call.groupName || 'Group')
+  const callHead = groupVoiceEl('span',
+    'flex:1;display:flex;align-items:center;gap:8px;font-size:13px;'
+    + 'font-weight:800;min-width:120px;');
+  callHead.appendChild(groupVoiceAvatar(call.groupName || 'Group',
+    call.kind, 30));
+  callHead.appendChild(groupVoiceEl('span', 'min-width:0;',
+    (call.joining ? 'Joining ' : 'Live · ') + (call.groupName || 'Group')
     + (call.startedAt ? ' · ' + groupVoiceFormatDuration(Date.now() - call.startedAt) : '')));
-  const muteBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:8px 12px;',
-    call.muted ? '🔇 Unmute' : '🎙 Mute');
+  head.appendChild(callHead);
+  const muteBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:8px 12px;');
+  groupVoiceSetLabel(muteBtn, call.muted ? 'micOff' : 'mic',
+    call.muted ? 'Unmute' : 'Mute');
   muteBtn.type = 'button';
   muteBtn.setAttribute('aria-pressed', call.muted ? 'true' : 'false');
   muteBtn.addEventListener('click', () => groupVoiceToggleMute());
@@ -7882,13 +8116,21 @@ function groupVoiceRenderCallBar() {
   els.callBar.appendChild(head);
   const chips = groupVoiceEl('div',
     'display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;');
-  const chip = (label, speaking, muted) => groupVoiceEl('span',
-    'border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700;'
-    + (speaking
-      ? 'background:#dcfce7;color:#166534;box-shadow:0 0 0 2px #22c55e;'
-      : 'background:var(--surface,#fff);color:var(--text-main,#111);'
-        + 'border:1px solid var(--border,#ddd);'),
-    label + (muted ? ' 🔇' : ''));
+  const chip = (label, speaking, muted) => {
+    const el = groupVoiceEl('span',
+      'display:inline-flex;align-items:center;gap:6px;border-radius:999px;'
+      + 'padding:3px 10px 3px 3px;font-size:12px;font-weight:700;'
+      + (speaking
+        ? 'background:rgba(22,163,74,.14);color:#166534;'
+          + 'border:1px solid rgba(22,163,74,.45);box-shadow:0 0 0 2px rgba(34,197,94,.35);'
+        : 'background:linear-gradient(180deg,rgba(255,255,255,.75),rgba(241,245,249,.65));'
+          + 'color:var(--text-main,#0f172a);border:1px solid rgba(100,116,139,.3);'));
+    el.appendChild(groupVoiceAvatar(label,
+      label === 'Admin' ? 'admin' : 'dm', 20));
+    el.appendChild(groupVoiceEl('span', '', label));
+    if (muted) el.appendChild(groupVoiceIcon('micOff', 13));
+    return el;
+  };
   chips.appendChild(chip('You', call.speaking && !call.muted, call.muted));
   const peers = Object.values(call.peers);
   if (!peers.length) {
@@ -8462,11 +8704,23 @@ function groupVoiceHandleSocketMessage(message) {
       const current = groupVoiceContext();
       const isCurrent = current
         && groupVoiceContextKey(context) === groupVoiceContextKey(current);
+      // Own = sender is this device. Never trust incoming.mine on
+      // a socket broadcast: older servers sent the sender-relative
+      // view (mine:true) to every recipient, so every incoming
+      // message looked like our own and the popup was suppressed.
+      const ownMessage = groupVoiceIsSelfId(incoming.senderId);
+      incoming.mine = ownMessage;
       if (isCurrent && modalOpen) {
         groupVoiceAppendMessage(context, incoming);
         groupVoiceRender();
         void groupVoiceMarkRead();
-      } else if (!groupVoiceIsSelfId(incoming.senderId) && !incoming.mine) {
+        // Popup even for the open conversation (sheet may be
+        // behind the form / not actually being looked at).
+        if (!ownMessage) {
+          groupVoiceMarkSeen(incoming.id);
+          groupVoiceShowMessageToast(context, incoming);
+        }
+      } else if (!ownMessage) {
         groupVoiceMarkSeen(incoming.id);
         groupVoiceUpdatePreview(context, incoming);
         let counted = false;
@@ -8602,7 +8856,10 @@ function groupVoiceHandleSocketMessage(message) {
     }
   } catch (_) {}
 }
+let groupVoiceSocketAuthedOnce = false;
 function groupVoiceOnSocketAuthed() {
+  const reconnected = groupVoiceSocketAuthedOnce;
+  groupVoiceSocketAuthedOnce = true;
   // Signaling reconnect: re-join the live call so peers/server
   // see us again; existing peer connections keep their media.
   const call = groupVoiceState.call;
@@ -8615,7 +8872,16 @@ function groupVoiceOnSocketAuthed() {
     groupVoiceState.pendingAutoCall = null;
     void groupVoiceMaybeAutoJoinCall(pending);
   }
-  void groupVoiceLoadUnread();
+  // Offline sync: messages that arrived while disconnected get
+  // one summary popup after reconnect (live ones toast singly).
+  void groupVoiceLoadUnread().then((total) => {
+    if (reconnected && typeof total === 'number' && total > 0) {
+      groupVoiceShowMessageToast(
+        { kind: 'public', id: 'public', peer: '', name: 'Messages' },
+        { senderName: 'Messages', kind: 'text',
+          text: total + ' unread message(s) — tap to open' });
+    }
+  });
   groupVoiceRefreshButton();
 }
 function groupVoiceOnDeviceBlocked() {
@@ -8650,6 +8916,22 @@ function groupVoiceInit() {
     }, 5000);
     window.addEventListener('pagehide', () => {
       if (groupVoiceState.call.joined) groupVoiceLeaveCall(true);
+    });
+    // Network back / panel visible again: reconnect now instead
+    // of waiting out the backoff timer.
+    const wakeSocket = () => {
+      try {
+        deviceSocketBackoffMs = 1000;
+        if (deviceSocketReconnectTimer !== null) {
+          clearTimeout(deviceSocketReconnectTimer);
+          deviceSocketReconnectTimer = null;
+        }
+        deviceSocketConnect();
+      } catch (_) {}
+    };
+    window.addEventListener('online', wakeSocket);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) wakeSocket();
     });
   } catch (_) {}
 }
