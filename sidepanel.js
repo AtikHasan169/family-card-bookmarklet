@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.296-live';
+const CURRENT_VERSION_TAG = 'v4.9.297-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.296-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v171';
+const EXPECTED_INJECTOR_VERSION = 'v173';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -18437,6 +18437,10 @@ function armRequestCaptchaWatchdog(box, attempt) {
     const img = box.querySelector('[data-captcha-img="1"]');
     if (img && img.getAttribute('src')) return;
     const hint = box.querySelector('[data-captcha-hint="1"]');
+    if (box.dataset.captchaDriver === 'turnstile') {
+      if (hint) hint.textContent = 'Turnstile still waiting — complete the widget on the page, or tap Refresh / Ask Again. Stop cancels.';
+      return;
+    }
     if (hint) hint.textContent = 'Captcha image still not loaded (captcha-wait-timeout) — manual answer stays open; it will send when the captcha is ready.';
     setStatus('Captcha wait timeout — manual answer is open in the progress popup.', 'err');
     if (typeof mergeRequestResultCaptcha === 'function') {
@@ -18501,7 +18505,7 @@ function ensureRequestCaptchaBox(detail) {
     input.autocomplete = 'off';
     input.style.cssText = 'flex:1;min-width:90px;padding:6px;border-radius:6px;';
     const btn = document.createElement('button');
-    btn.type = 'button'; btn.className = 'btn btn-xs'; btn.textContent = 'Verify';
+    btn.type = 'button'; btn.className = 'btn btn-xs'; btn.textContent = 'Verify'; btn.dataset.captchaVerify = '1';
     let submitted = false;
     box._fcCaptchaArmed = false;
     box._fcQueuedAnswer = '';
@@ -18575,9 +18579,26 @@ function ensureRequestCaptchaBox(detail) {
   if (attemptIn !== null) box.dataset.attempt = String(attemptIn);
   if (detail.captchaArmed !== undefined) box._fcCaptchaArmed = !!detail.captchaArmed;
   else if (attemptIn !== null && detail.captchaOcrRequest) box._fcCaptchaArmed = true;
+  // Turnstile mode: no image, no typed answer, no OCR — the
+  // widget lives on the bhata page / website form and manual
+  // completion continues automatically. Refresh resets it.
+  if (detail.captchaDriver) box.dataset.captchaDriver = detail.captchaDriver;
+  const turnstileMode = box.dataset.captchaDriver === 'turnstile';
+  const inputT = box.querySelector('[data-captcha-input="1"]');
+  const verifyBtnT = box.querySelector('[data-captcha-verify="1"]');
+  if (inputT) inputT.style.display = turnstileMode ? 'none' : '';
+  if (verifyBtnT) verifyBtnT.style.display = turnstileMode ? 'none' : '';
   const img = box.querySelector('[data-captcha-img="1"]');
   const ph = box.querySelector('[data-captcha-placeholder="1"]');
-  if (detail.captchaImage && img) {
+  if (turnstileMode) {
+    if (img) { img.removeAttribute('src'); img.style.display = 'none'; }
+    if (ph) ph.style.display = 'none';
+    if (box._fcOcrAbort) { try { box._fcOcrAbort.abort(); } catch (_) {} }
+    if (hint && !detail.captchaStatus) {
+      hint.textContent = 'Complete the Turnstile captcha on the page — verification continues automatically. Stop cancels.';
+    }
+  }
+  if (detail.captchaImage && img && !turnstileMode) {
     img.src = detail.captchaImage; img.style.display = '';
     if (ph) ph.style.display = 'none';
     if (box._fcCaptchaWatch) clearTimeout(box._fcCaptchaWatch);
@@ -18625,7 +18646,9 @@ function requestCaptchaRefresh(box) {
   if (box._fcCaptchaResetSubmitted) box._fcCaptchaResetSubmitted();
   if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = 'Refreshing…'; }
   const hint = box.querySelector('[data-captcha-hint="1"]');
-  if (hint) hint.textContent = 'Fetching fresh captcha (captcha-refreshing)… manual answer stays open.';
+  if (hint) hint.textContent = box.dataset.captchaDriver === 'turnstile'
+    ? 'Resetting Turnstile — complete the fresh widget on the page.'
+    : 'Fetching fresh captcha (captcha-refreshing)… manual answer stays open.';
   requestProgressCaptchaStartedAt = Date.now();
   if (typeof mergeRequestResultCaptcha === 'function') {
     mergeRequestResultCaptcha({ method: 'pending', stage: 'captcha-refreshing',
@@ -18685,6 +18708,9 @@ function showRequestCaptchaImmediately() {
 }
 async function runRequestCaptchaOcr(detail) {
   if (!isActiveRequestEvent(detail)) return;
+  if (detail.captchaDriver === 'turnstile') {
+    updateRequestCaptchaBox(detail); return;
+  }
   if (detail.captchaManualOnly) {
     // OCR bounded out after rejections: fresh image + manual only.
     updateRequestCaptchaBox(detail);
@@ -18809,7 +18835,9 @@ function updateRequestCaptchaBox(detail) {
     if (inputM && typeof inputM.focus === 'function') {
       try { inputM.focus(); } catch (_) {}
     }
-  } else if (detail.captchaImage && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+  } else if (detail.captchaImage && detail.captchaDriver !== 'turnstile'
+      && box.dataset.captchaDriver !== 'turnstile'
+      && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     void runRequestCaptchaOcrOnBox(box, detail.captchaImage, attempt, Number(box.dataset.seq || 0));
   } else if (!detail.captchaImage) {
     armRequestCaptchaWatchdog(box, attempt);
@@ -19112,6 +19140,10 @@ function requestResultCopyText(r) {
   lines.push('Status: ' + (r.status || 'running'));
   if (r.score !== undefined && r.score !== null && r.score !== '') lines.push('Score: ' + r.score);
   if (r.status === 'draft-ready' && r.draftIdMasked) lines.push('Draft ID: ' + r.draftIdMasked);
+  if (Array.isArray(r.advisoryMissing) && r.advisoryMissing.length) {
+    lines.push('Advisory missing (draft saved): '
+      + r.advisoryMissing.join(', '));
+  }
   if (Array.isArray(r.pmtMissing) && r.pmtMissing.length) {
     lines.push('Missing manual PMT advisory: ' + r.pmtMissing.join(', ')
       + ' — pick in panel and Resume to re-save PMT/Eligibility.');
@@ -19366,6 +19398,27 @@ function normalizeRequestProgressSteps(r) {
           step.detail = 'skipped — Request Test draft only';
         }
       }
+    }
+  }
+  // (v4.9.297) Draft-ready/submitted with read-back match: a
+  // stale failed completeness step (e.g. panel-only abroad
+  // country, "nothing uploaded") must never contradict it.
+  if (final && r.status !== 'stopped'
+      && String((r.readback && r.readback.status) || '') === 'match') {
+    const comp = byKey.get('completeness');
+    if (comp && comp.status === 'failed') {
+      const real = String(comp.detail || '')
+        .replace(/^Request mode stopped at completeness:\s*/i, '')
+        .replace(/missing required fields before Submit upload:\s*/i, '')
+        .replace(/\s*—\s*nothing uploaded[^—]*$/i, '')
+        .replace(/\s*—\s*nothing was finalized\.?$/i, '')
+        .split(';').map((x) => x.trim()).filter((x) => x
+          && !/abroad[ _-]?country|profession[ _-]?alias|benefit[ _-]?(auto[ _-]?)?card|income[ _-]?explicit/i.test(x));
+      comp.status = 'done';
+      comp.detail = real.length
+        ? 'advisory — draft saved, read-back matched; still missing: '
+          + real.join('; ')
+        : 'draft saved, read-back matched — no missing site fields';
     }
   }
   if (final && r.status === 'stopped') {

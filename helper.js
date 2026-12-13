@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v39';
+    var HELPER_VERSION = 'helper-v40';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 4;
+    var AUDIT_SCHEMA_VERSION = 5;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -252,7 +252,7 @@
       running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: '',
       siteCheck: 'all', sitePermanent: 'all', siteDate: 'all', siteReason: 'all',
-      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false
+      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
     // helper-v33: applications load only when Helper is actually
@@ -621,7 +621,8 @@
         if (!f || typeof f !== 'object') return undefined;
         var nested = f.variable || f.allow_addi_field || f.additional_field || f.field || f.question;
         return f.field_id || f.question_id || f.variable_id || f.additional_field_id
-          || f.allow_addi_field_id || (nested && nested.id) || f.id || f.name || f.key;
+          || f.allowance_program_additional_field_id || f.allow_addi_field_id
+          || (nested && nested.id) || f.id || f.name || f.key;
       }
       function fieldValue(f) {
         if (!f || typeof f !== 'object') return f;
@@ -630,6 +631,9 @@
         if (f.sub_variable_id !== undefined) return f.sub_variable_id;
         if (f.selected_option_ids !== undefined) return f.selected_option_ids;
         if (f.selected_option_id !== undefined) return f.selected_option_id;
+        if (f.allowance_program_additional_field_values_id !== undefined) return f.allowance_program_additional_field_values_id;
+        if (f.additional_field_values_id !== undefined) return f.additional_field_values_id;
+        if (f.allow_addi_field_value_id !== undefined) return f.allow_addi_field_value_id;
         if (f.pivot && f.pivot.value !== undefined) return f.pivot.value;
         if (f.value !== undefined) return f.value;
         if (f.value_bn !== undefined || f.value_en !== undefined) return f.value_bn || f.value_en;
@@ -667,9 +671,15 @@
         if (src.form_defaults && src.form_defaults.pmt && typeof src.form_defaults.pmt === 'object') {
           Object.keys(src.form_defaults.pmt).forEach(function (k) { map[k] = src.form_defaults.pmt[k]; });
         }
+        if (src.form_defaults && src.form_defaults.program_fields && typeof src.form_defaults.program_fields === 'object') {
+          Object.keys(src.form_defaults.program_fields).forEach(function (k) { map[k] = src.form_defaults.program_fields[k]; });
+        }
       });
       if (app && app.form_defaults && app.form_defaults.pmt && typeof app.form_defaults.pmt === 'object') {
         Object.keys(app.form_defaults.pmt).forEach(function (k) { map[k] = app.form_defaults.pmt[k]; });
+      }
+      if (app && app.form_defaults && app.form_defaults.program_fields && typeof app.form_defaults.program_fields === 'object') {
+        Object.keys(app.form_defaults.program_fields).forEach(function (k) { map[k] = app.form_defaults.program_fields[k]; });
       }
       // Visible Household PMT picks on the head record are the
       // editable source of truth (v4.9.203) — they win over a stale
@@ -699,6 +709,7 @@
     // "mismatch" (444 !== 3) and every score 91.
     var PMT_COUNT_OPTIONS = {
       '1': { 442: 1, 443: 2, 444: 3, 445: 4, 446: 5, 521: 6, 522: 7, 523: 8, 524: 9, 525: 10 },
+      '7': { 329: 0, 330: 1, 331: 2, 332: 3, 333: 4, 526: 5, 527: 6, 528: 7 },
       '500': { 501: 1, 502: 2, 503: 3, 504: 4, 505: 5, 506: 6, 507: 7, 508: 8, 509: 9, 510: 10,
         511: 11, 512: 12, 513: 13, 514: 14, 515: 15, 516: 16, 517: 17, 518: 18, 519: 19, 520: 20 }
     };
@@ -1280,7 +1291,7 @@
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
-      var declaredCount = declaredMemberCount(head, app, fields);
+      var declaredCount = (fields['1'] !== undefined && fields['1'] !== null && String(fields['1']).trim() !== '') ? 0 : declaredMemberCount(head, app, fields);
       if (declaredCount > 0 && members.length) {
         // Member lists include the head (relation 260 / same NID).
         // When no self row is identifiable the head may be listed
@@ -1298,6 +1309,183 @@
           add('medium', 'ঘোষিত পরিবারের সদস্য সংখ্যা (' + declaredCount + ') ও তালিকার সদস্য সংখ্যা (' + members.length + ') মিলছে না');
         }
       }
+      /* Exact programme/PMT count audit (helper-v40): a stale
+       * female count 10 in a 2-member family previously scored
+       * 100 because programme fields 75/77/142/139/140/141 and
+       * PMT Q7 were never compared with the member list. Saved
+       * option IDs decode to counts; plain printed/summary counts
+       * (JSON/PDF) decode too. Head counts once. Unknown
+       * gender/DOB/abroad values use a possible range instead of
+       * a false exact finding (slim applied detail). */
+      (function auditCounts() {
+        var headIdDigits2 = digits(pick(head, ['nid', 'nid_or_brn', 'brn_id', 'verification_number']));
+        var hasSelf2 = members.some(function (m) {
+          return Number(pick(m, ['relation_id', 'relationship_id']) || 0) === 260
+            || (headIdDigits2 && digits(pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number'])) === headIdDigits2);
+        });
+        var people = members.slice();
+        if (!hasSelf2 && (head.name_en || head.name_bn || headIdDigits2)) {
+          var headPerson = normalizeAuditMember(head, true);
+          headPerson.relation_id = 260; headPerson.relationship_id = 260;
+          people = [headPerson].concat(people);
+        }
+        if (!people.length) return;
+        function genderOf(m) {
+          var id = Number(pick(m, ['gender_id']) || 0);
+          if (id === 23 || id === 24 || id === 95) return id;
+          var name = auditGenderName(pick(m, ['gender']));
+          return name === 'Male' ? 23 : (name === 'Female' ? 24 : (name === 'Other' ? 95 : 0));
+        }
+        function abroadState(m) {
+          var raw = pick(m, ['is_abroad', 'abroad', 'is_probashi', 'probashi']);
+          if (raw !== '' && raw !== undefined && raw !== null) {
+            return (raw === true || Number(raw) === 1 || /^(yes|true|হ্যা|হ্যাঁ)$/i.test(String(raw).trim())) ? 1 : 0;
+          }
+          var country = String(pick(m, ['abroad_country', 'probashi_country']) || '').trim();
+          return country ? 1 : -1;
+        }
+        function exactAge(m) {
+          var iso = parseDobValue(pick(m, ['date_of_birth', 'dob', 'birth_date']));
+          if (!iso) return null;
+          var parts = iso.split('-').map(Number), now = new Date();
+          var age = now.getFullYear() - parts[0];
+          var month = now.getMonth() + 1, day = now.getDate();
+          if (month < parts[1] || (month === parts[1] && day < parts[2])) age--;
+          return age;
+        }
+        function rangeOf(list, predicate) {
+          var known = 0, unknown = 0;
+          list.forEach(function (m) {
+            var r = predicate(m);
+            if (r === null || r === undefined || r < 0) unknown++;
+            else if (r) known++;
+          });
+          return { known: known, unknown: unknown, min: known, max: known + unknown };
+        }
+        function decodeSaved(v, optionBase, minCount, maxCount) {
+          if (v === undefined || v === null || (typeof v === 'string' && v.trim() === '')) return null;
+          var ids = fieldIdList(v);
+          if (!ids.length) {
+            var textDigits = digits(v);
+            if (textDigits === '') return null;
+            ids = [Number(textDigits)];
+          }
+          var id = ids[0];
+          if (optionBase && id >= optionBase + minCount && id <= optionBase + maxCount) return id - optionBase;
+          if (id >= 0 && id <= maxCount) return id;
+          return NaN;
+        }
+        function summaryValue(keys) {
+          var sources = [app.form_defaults, app, head, app.application, app.applicant];
+          for (var i = 0; i < sources.length; i++) {
+            var v = pick(sources[i], keys);
+            if (v !== '' && v !== undefined && v !== null) return v;
+          }
+          return undefined;
+        }
+        function checkSaved(label, savedEntries, actual, cap) {
+          var seen = {};
+          savedEntries.forEach(function (entry) {
+            if (entry.value === null || entry.value === undefined) return;
+            var key = String(entry.value);
+            if (seen[key]) return;
+            seen[key] = true;
+            var entryCap = entry.cap || cap;
+            var expectedMin = Math.min(actual.min, entryCap);
+            var expectedMax = Math.min(actual.max, entryCap);
+            var actualText = actual.unknown
+              ? (expectedMin === expectedMax ? String(expectedMax) : expectedMin + '-' + expectedMax)
+              : String(expectedMax);
+            if (Number.isNaN(entry.value)) {
+              add('high', label + ' saved option/value is invalid, actual ' + actualText);
+            } else if (entry.value < expectedMin || entry.value > expectedMax) {
+              add('high', label + ' saved ' + entry.value + ', actual ' + actualText);
+            }
+          });
+        }
+        var genderRanges = {
+          23: rangeOf(people, function (m) { var g = genderOf(m); return g ? g === 23 : null; }),
+          24: rangeOf(people, function (m) { var g = genderOf(m); return g ? g === 24 : null; }),
+          95: rangeOf(people, function (m) { var g = genderOf(m); return g ? g === 95 : null; })
+        };
+        checkSaved('কার্যক্রমের পুরুষ সদস্য সংখ্যা (programme male count, field 75)',
+          [{ value: decodeSaved(fields['75'], 716, 0, 10) },
+           { value: decodeSaved(summaryValue(['male_count', 'program_male', 'programme_male_count']), null, 0, 10) }],
+          genderRanges[23], 10);
+        checkSaved('কার্যক্রমের নারী সদস্য সংখ্যা (programme female count, field 77)',
+          [{ value: decodeSaved(fields['77'], 726, 1, 10) },
+           { value: decodeSaved(summaryValue(['female_count', 'program_female', 'programme_female_count']), null, 0, 10) }],
+          genderRanges[24], 10);
+        checkSaved('কার্যক্রমের হিজড়া সদস্য সংখ্যা (programme hijra count, field 142)',
+          [{ value: decodeSaved(fields['142'], 709, 0, 6) },
+           { value: decodeSaved(summaryValue(['other_gender_count', 'hijra_count', 'program_hijra']), null, 0, 6) }],
+          genderRanges[95], 6);
+        [[139, 23, 688, 'প্রবাসী পুরুষ সদস্য সংখ্যা (abroad male count, field 139)', ['abroad_male_count', 'program_abroad_male']],
+         [140, 24, 695, 'প্রবাসী মহিলা সদস্য সংখ্যা (abroad female count, field 140)', ['abroad_female_count', 'program_abroad_female']],
+         [141, 95, 702, 'প্রবাসী হিজড়া সদস্য সংখ্যা (abroad hijra count, field 141)', ['abroad_hijra_count', 'program_abroad_hijra']]
+        ].forEach(function (def) {
+          var actual = rangeOf(people, function (m) {
+            var abroad = abroadState(m), gender = genderOf(m);
+            if (abroad === 0) return false;
+            if (abroad < 0 || !gender) return null;
+            return gender === def[1];
+          });
+          checkSaved(def[3],
+            [{ value: decodeSaved(fields[String(def[0])], def[2], 0, 6) },
+             { value: decodeSaved(summaryValue(def[4]), null, 0, 6) }],
+            actual, 6);
+        });
+        var abroadTotal = rangeOf(people, function (m) {
+          var abroad = abroadState(m);
+          return abroad < 0 ? null : abroad === 1;
+        });
+        checkSaved('প্রবাসী সদস্য সংখ্যা (abroad member count)',
+          [{ value: decodeSaved(summaryValue(['bidesh_count', 'abroad_count', 'total_abroad']), null, 0, 50) }],
+          abroadTotal, 50);
+        var householdActual = { known: people.length, unknown: 0, min: people.length, max: people.length };
+        var q1Saved = decodeSaved(fields['1'], 441, 1, 10);
+        // Q1 option IDs are 442..525 (not a simple base); decode via map.
+        if (fields['1'] !== undefined && fields['1'] !== null && String(fields['1']).trim() !== '') {
+          var q1Ids = fieldIdList(fields['1']);
+          q1Saved = q1Ids.length && PMT_COUNT_OPTIONS['1'][q1Ids[0]] !== undefined
+            ? PMT_COUNT_OPTIONS['1'][q1Ids[0]]
+            : decodeSaved(fields['1'], null, 1, 10);
+        }
+        checkSaved('ঘোষিত পরিবারের সদস্য সংখ্যা (PMT Q1 household size)',
+          [{ value: q1Saved },
+           { value: decodeSaved(summaryValue(['total_members']), null, 1, 50), cap: 50 }],
+          householdActual, 10);
+        var childrenActual = rangeOf(people, function (m) {
+          var age = exactAge(m);
+          return age === null ? null : age < 18;
+        });
+        var adultsActual = rangeOf(people, function (m) {
+          var age = exactAge(m);
+          return age === null ? null : age >= 18;
+        });
+        var q7Ids = fieldIdList(fields['7']);
+        var q7Saved = fields['7'] === undefined || fields['7'] === null || String(fields['7']).trim() === ''
+          ? null
+          : (q7Ids.length && PMT_COUNT_OPTIONS['7'][q7Ids[0]] !== undefined
+            ? PMT_COUNT_OPTIONS['7'][q7Ids[0]]
+            : decodeSaved(fields['7'], null, 0, 7));
+        checkSaved('খানার শিশু সংখ্যা (PMT Q7 children under 18)',
+          [{ value: q7Saved },
+           { value: decodeSaved(summaryValue(['children_under_18', 'children_count']), null, 0, 50), cap: 50 }],
+          childrenActual, 7);
+        if (q1Saved !== null && q7Saved !== null && !Number.isNaN(q1Saved) && !Number.isNaN(q7Saved)
+          && childrenActual.max <= 7) {
+          var expectedHouseholdMin = Math.min(q7Saved + adultsActual.min, 10);
+          var expectedHouseholdMax = Math.min(q7Saved + adultsActual.max, 10);
+          if (q1Saved < expectedHouseholdMin || q1Saved > expectedHouseholdMax) {
+            add('high', 'PMT household/children/adult count mismatch: household saved ' + q1Saved
+              + ', children saved ' + q7Saved + ' + adults actual '
+              + (adultsActual.unknown ? adultsActual.min + '-' + adultsActual.max : adultsActual.known)
+              + ' = ' + (expectedHouseholdMin === expectedHouseholdMax
+                ? expectedHouseholdMax : expectedHouseholdMin + '-' + expectedHouseholdMax));
+          }
+        }
+      })();
       var abroadMembers = members.filter(function (m) {
         return Number(pick(m, ['is_abroad', 'abroad', 'is_probashi', 'probashi']) || 0) === 1
           || String(pick(m, ['abroad_country', 'probashi_country']) || '').trim() !== '';
@@ -2016,9 +2204,23 @@
           }
           pdfRowPairs(row).forEach(function (pair) {
             if (section === 'member') setMember(pair.label, pair.value);
+            else if (section === 'programme') {
+              var programmeKey = pair.label.replace(/\s+/g, ' ').trim();
+              var programmeValue = pdfCleanValue(pair.value);
+              if (programmeKey) program[programmeKey] = programmeValue;
+              if (/বিদেশে.*পুরুষ|প্রবাসী.*পুরুষ/.test(programmeKey)) program['139'] = digits(programmeValue);
+              else if (/বিদেশে.*(মহিলা|নারী)|প্রবাসী.*(মহিলা|নারী)/.test(programmeKey)) program['140'] = digits(programmeValue);
+              else if (/বিদেশে.*হিজ|প্রবাসী.*হিজ/.test(programmeKey)) program['141'] = digits(programmeValue);
+              else if (/পুরুষ সদস্য সংখ্যা/.test(programmeKey)) program['75'] = digits(programmeValue);
+              else if (/(নারী|মহিলা) সদস্য সংখ্যা/.test(programmeKey)) program['77'] = digits(programmeValue);
+              else if (/হিজ.*সদস্য সংখ্যা/.test(programmeKey)) program['142'] = digits(programmeValue);
+              setHead(pair.label, pair.value, pair.side);
+            }
             else if (section === 'pmt' || section === 'allowance') {
               var key = pair.label.replace(/\s+/g, ' ').trim();
               if (key) { pmt[key] = pdfCleanValue(pair.value); program[key] = pdfCleanValue(pair.value); }
+              if (/খানার শিশু সংখ্যা|শিশু সংখ্যা|number of children/i.test(key)) pmt['7'] = digits(pair.value);
+              else if (/খানার সদস্য সংখ্যা|পরিবারের সদস্য সংখ্যা|household size/i.test(key)) pmt['1'] = digits(pair.value);
               if (/কৃষি অথবা অকৃষি শ্রমিক/.test(key)) {
                 var q22Option = { 'কৃষি খাতে শ্রম': 402, 'অকৃষি খাতে শ্রম': 403,
                   'শ্রমিক/দিনমজুর নেই': 404 }[pdfCleanValue(pair.value)];
@@ -2555,7 +2757,7 @@
               && (a.topFindings || []).some(function (f) {
                 return /ঘোষিত পরিবারের সদস্য সংখ্যা/.test(String(f && f.message || ''));
               });
-            if (!staleAppliedZero && !staleMemberCount) {
+            if (a.auditVersion === AUDIT_SCHEMA_VERSION && !staleAppliedZero && !staleMemberCount) {
               helperState.audits[a.key] = a;
               if (a.recordId && (a.listKind === 'drafts' || a.listKind === 'migration-drafts')) {
                 helperState.audits[a.listKind + ':' + a.recordId] = a;
@@ -2676,6 +2878,277 @@
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
           return '<tr><td>' + (i + 1) + '</td><td>' + esc(r.id) + '</td><td>' + esc(r.status + ' ' + r.date) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.mobile) + '</td><td>' + esc(r.nid + ' ' + r.dob) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + esc(r.members) + '</td><td>' + esc((n.note || '') + ' ' + (n.tags || []).join(',')) + '</td><td>' + esc(a ? a.topFindings.map(function (f) { return f.message; }).join('; ') : '') + '</td></tr>';
         }).join('') + '</tbody></table>';
+    }
+
+    /* ===== Helper Save ZIP (helper-v40) =====
+     * Official application PDFs only: selected rows when any are
+     * selected, otherwise the currently visible (filtered) rows.
+     * Reuses pdfEndpoint() + the site $axios session/auth exactly
+     * like the per-row PDF button. No CSV/Excel/audit data and no
+     * AI-panel export change; failures.txt is added only when a
+     * row fails or its list type has no official PDF endpoint.
+     * Stored (uncompressed) ZIP writer, dependency-free. */
+    var zipCrcTable = null;
+    function zipCrc32(bytes) {
+      if (!zipCrcTable) {
+        zipCrcTable = [];
+        for (var n = 0; n < 256; n++) {
+          var c = n;
+          for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+          zipCrcTable[n] = c >>> 0;
+        }
+      }
+      var crc = 0xFFFFFFFF;
+      for (var i = 0; i < bytes.length; i++) {
+        crc = zipCrcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+      }
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+    function zipUtf8Bytes(text) {
+      var str = String(text == null ? '' : text);
+      if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+      var encoded = unescape(encodeURIComponent(str));
+      var out = new Uint8Array(encoded.length);
+      for (var i = 0; i < encoded.length; i++) out[i] = encoded.charCodeAt(i) & 0xFF;
+      return out;
+    }
+    function zipDosDateTime(date) {
+      var d = date instanceof Date && !isNaN(date) ? date : new Date();
+      var year = Math.min(2107, Math.max(1980, d.getFullYear()));
+      return {
+        time: ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((Math.floor(d.getSeconds() / 2)) & 31),
+        date: (((year - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31)
+      };
+    }
+    function buildStoredZip(entries, date) {
+      entries = entries || [];
+      if (entries.length > 65535) throw new Error('Too many files for one ZIP.');
+      var stamp = zipDosDateTime(date);
+      var chunks = [], central = [], offset = 0;
+      entries.forEach(function (entry) {
+        var nameBytes = zipUtf8Bytes(entry.name);
+        var data = typeof entry.data === 'string' ? zipUtf8Bytes(entry.data) : entry.data;
+        if (!(data instanceof Uint8Array)) data = new Uint8Array(data || []);
+        if (data.length > 0xFFFFFFFF || offset > 0xFFFFFFFF) throw new Error('ZIP is too large.');
+        var crc = zipCrc32(data);
+        var local = new DataView(new ArrayBuffer(30));
+        local.setUint32(0, 0x04034b50, true);
+        local.setUint16(4, 20, true);
+        local.setUint16(6, 0x0800, true); // UTF-8 filenames
+        local.setUint16(8, 0, true); // stored
+        local.setUint16(10, stamp.time, true);
+        local.setUint16(12, stamp.date, true);
+        local.setUint32(14, crc, true);
+        local.setUint32(18, data.length, true);
+        local.setUint32(22, data.length, true);
+        local.setUint16(26, nameBytes.length, true);
+        local.setUint16(28, 0, true);
+        chunks.push(new Uint8Array(local.buffer), nameBytes, data);
+
+        var cen = new DataView(new ArrayBuffer(46));
+        cen.setUint32(0, 0x02014b50, true);
+        cen.setUint16(4, 20, true);
+        cen.setUint16(6, 20, true);
+        cen.setUint16(8, 0x0800, true);
+        cen.setUint16(10, 0, true);
+        cen.setUint16(12, stamp.time, true);
+        cen.setUint16(14, stamp.date, true);
+        cen.setUint32(16, crc, true);
+        cen.setUint32(20, data.length, true);
+        cen.setUint32(24, data.length, true);
+        cen.setUint16(28, nameBytes.length, true);
+        cen.setUint32(42, offset, true);
+        central.push(new Uint8Array(cen.buffer), nameBytes);
+        offset += 30 + nameBytes.length + data.length;
+      });
+      var centralSize = central.reduce(function (sum, part) { return sum + part.length; }, 0);
+      var end = new DataView(new ArrayBuffer(22));
+      end.setUint32(0, 0x06054b50, true);
+      end.setUint16(8, entries.length, true);
+      end.setUint16(10, entries.length, true);
+      end.setUint32(12, centralSize, true);
+      end.setUint32(16, offset, true);
+      return new Blob(chunks.concat(central, [new Uint8Array(end.buffer)]),
+        { type: 'application/zip' });
+    }
+    function zipDatePart(date) {
+      var d = date instanceof Date && !isNaN(date) ? date : new Date();
+      function pad(n) { return String(n).padStart(2, '0'); }
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+    function pdfZipCleanPart(value, max) {
+      var clean = String(value == null ? '' : value).normalize('NFC')
+        .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+        .replace(/\s+/g, '_').replace(/_+/g, '_')
+        .replace(/^[._-]+|[._-]+$/g, '');
+      return clean.slice(0, max || 80).replace(/[._-]+$/g, '');
+    }
+    function pdfZipFilename(row, datePart, used) {
+      var audit = row && helperState.audits[row.key];
+      var headName = audit && audit.summary && audit.summary.headName;
+      var name = pdfZipCleanPart((row && row.name) || headName || 'Family-Card', 80) || 'Family-Card';
+      var id = pdfZipCleanPart(row && (row.id || row.recordId || row.previewId || row.applicationId) || '', 60);
+      var base = name + (id ? '_' + id : '') + '_' + datePart;
+      var filename = base + '.pdf';
+      if (used) {
+        var n = 2;
+        while (used[filename.toLowerCase()]) filename = base + '-' + (n++) + '.pdf';
+        used[filename.toLowerCase()] = true;
+      }
+      return filename;
+    }
+    async function blobToBytes(blob) {
+      if (!blob) return new Uint8Array(0);
+      if (blob instanceof Uint8Array) return blob;
+      if (blob instanceof ArrayBuffer) return new Uint8Array(blob);
+      if (typeof blob.arrayBuffer === 'function') return new Uint8Array(await blob.arrayBuffer());
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(new Uint8Array(reader.result)); };
+        reader.onerror = function () { reject(reader.error || new Error('Could not read PDF data.')); };
+        reader.readAsArrayBuffer(blob);
+      });
+    }
+    async function pdfFetchErrorMessage(err) {
+      var status = err && err.response && err.response.status;
+      var data = err && err.response && err.response.data;
+      var message = '';
+      try {
+        if (data && typeof data === 'object' && !(typeof Blob !== 'undefined' && data instanceof Blob)
+          && !(data instanceof ArrayBuffer) && data.message) message = String(data.message);
+        else if (data) {
+          var bytes = await blobToBytes(data);
+          var text = '';
+          if (typeof TextDecoder !== 'undefined') text = new TextDecoder().decode(bytes.slice(0, 4096));
+          else text = String.fromCharCode.apply(null, Array.prototype.slice.call(bytes.slice(0, 4096)));
+          text = text.trim();
+          try { message = String(JSON.parse(text).message || ''); } catch (e) {}
+          if (!message && text && text.indexOf('%PDF-') !== 0) message = text.slice(0, 300);
+        }
+      } catch (e) {}
+      if (!message) message = errorMessage(err, 'PDF download failed.');
+      return (status ? 'HTTP ' + status + ': ' : '') + message;
+    }
+    async function fetchOfficialPdfBytes(row, vm) {
+      var endpoint = pdfEndpoint(row);
+      if (!endpoint) {
+        var unsupported = new Error('Official PDF not available for list type "' + String(row && row.kind || 'unknown') + '".');
+        unsupported.unsupportedPdf = true;
+        throw unsupported;
+      }
+      if (!vm || !vm.$axios) throw new Error('Site session not found.');
+      var res;
+      try {
+        res = await vm.$axios.get(apiUrl(vm, endpoint.path), {
+          params: endpoint.params, responseType: 'blob', timeout: 120000
+        });
+      } catch (e) {
+        throw new Error(await pdfFetchErrorMessage(e));
+      }
+      var data = res && res.data;
+      if (data && typeof data === 'object' && !(typeof Blob !== 'undefined' && data instanceof Blob)
+        && !(data instanceof ArrayBuffer) && !(data instanceof Uint8Array)) {
+        throw new Error(String(data.message || 'Server did not return a PDF.'));
+      }
+      var bytes = await blobToBytes(data);
+      if (!bytes.length) throw new Error('Server returned an empty PDF.');
+      var header = '%PDF-', found = false;
+      for (var i = 0; i + header.length <= Math.min(bytes.length, 1024) && !found; i++) {
+        found = true;
+        for (var j = 0; j < header.length; j++) {
+          if (bytes[i + j] !== header.charCodeAt(j)) { found = false; break; }
+        }
+      }
+      if (!found) throw new Error('Server did not return a PDF.');
+      return bytes;
+    }
+    async function savePdfZip(rowsOverride, opts) {
+      opts = opts || {};
+      if (helperState.zipRunning) {
+        helperState.progress = 'Save ZIP already running — please wait.';
+        updateProgressText();
+        return { busy: true, successes: [], failures: [] };
+      }
+      var selected = selectedRows();
+      var rows = Array.isArray(rowsOverride) ? rowsOverride.slice()
+        : (selected.length ? selected : visibleRows());
+      var scope = Array.isArray(rowsOverride) ? 'given rows'
+        : (selected.length ? 'selected rows' : 'visible rows');
+      if (!rows.length) {
+        helperState.progress = 'Save ZIP: no selected or visible rows.';
+        renderHelper();
+        return { successes: [], failures: [], scope: scope };
+      }
+      var now = opts.date instanceof Date ? opts.date : new Date();
+      var datePart = typeof opts.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
+        ? opts.date : zipDatePart(now);
+      var stampDate = typeof opts.date === 'string'
+        ? new Date(datePart + 'T12:00:00') : now;
+      var vm = findAxiosVm(true);
+      var results = new Array(rows.length), failuresByIndex = new Array(rows.length), done = 0, index = 0;
+      var usedNames = {};
+      var filenames = rows.map(function (row) { return pdfZipFilename(row, datePart, usedNames); });
+      helperState.zipRunning = true;
+      helperState.stop = false;
+      helperState.progress = 'Save ZIP: downloading official PDFs 0/' + rows.length + ' (' + scope + ')…';
+      updateProgressText();
+      async function zipWorker() {
+        while (index < rows.length) {
+          var i = index++, row = rows[i];
+          var label = String(row.name || row.id || row.key || ('row ' + (i + 1)));
+          if (helperState.stop) {
+            failuresByIndex[i] = { row: row, unsupported: false, message: 'Stopped before download.' };
+          } else {
+            try {
+              var bytes = await fetchOfficialPdfBytes(row, vm);
+              results[i] = { name: filenames[i], data: bytes, row: row };
+            } catch (e) {
+              failuresByIndex[i] = { row: row, unsupported: !!(e && e.unsupportedPdf),
+                message: errorMessage(e, 'PDF download failed.') };
+            }
+          }
+          done++;
+          helperState.progress = 'Save ZIP: downloading official PDFs ' + done + '/' + rows.length
+            + ' — ' + label;
+          updateProgressText();
+        }
+      }
+      try {
+        await Promise.all([zipWorker(), zipWorker(), zipWorker()]);
+        var failures = failuresByIndex.filter(Boolean);
+        var entries = results.filter(Boolean).map(function (r) {
+          return { name: r.name, data: r.data };
+        });
+        if (failures.length) {
+          var manifest = 'Family Card Helper — PDF ZIP failures\n'
+            + 'Generated: ' + datePart + '\nScope: ' + scope + '\n'
+            + 'Downloaded: ' + entries.length + '/' + rows.length + ' PDF(s)\n'
+            + 'Failed/skipped: ' + failures.length + '\n\n'
+            + failures.map(function (f) {
+              var r = f.row || {};
+              return '- ' + String(r.name || 'Unknown applicant')
+                + ' (ID ' + String(r.id || r.recordId || r.previewId || r.applicationId || 'unknown')
+                + ', ' + String(r.kind || 'unknown') + '): ' + f.message;
+            }).join('\n') + '\n';
+          entries.push({ name: 'failures.txt', data: manifest });
+        }
+        var filename = 'family-card-helper-pdfs_' + datePart + '.zip';
+        var blob = buildStoredZip(entries, stampDate);
+        if (opts.download !== false) downloadBlob(blob, filename);
+        helperState.progress = 'Save ZIP saved: ' + (entries.length - (failures.length ? 1 : 0))
+          + '/' + rows.length + ' official PDF(s) in ' + filename
+          + (failures.length ? '; ' + failures.length + ' failed/skipped — exact list in failures.txt inside the ZIP.' : '.');
+        return {
+          blob: blob, filename: filename, scope: scope,
+          successes: results.filter(Boolean).map(function (r) {
+            return { row: r.row, name: r.name, size: r.data.length };
+          }),
+          failures: failures
+        };
+      } finally {
+        helperState.zipRunning = false;
+        renderHelper();
+      }
     }
     var originalViewport = null;
     function setDesktopLayout(on) {
@@ -3365,7 +3838,7 @@
         '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">' + fchLabel('check', 'Check selected') + '</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">' + fchLabel('check', 'Check this page') + '</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">' + fchLabel('list', 'Unchecked all') + '</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">' + fchLabel('refresh', 'Recheck all') + '</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">' + fchLabel('stop', 'Stop') + '</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-ids">' + fchLabel('copy', 'Copy IDs') + '</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-nid">' + fchLabel('copy', 'Copy NID/BRN') + '</button>' +
-        '<button class="fch-btn fch-btn-xs" data-act="csv">' + fchLabel('download', 'CSV') + '</button><button class="fch-btn fch-btn-xs" data-act="excel">' + fchLabel('download', 'Excel') + '</button><button class="fch-btn fch-btn-xs" data-act="print">' + fchLabel('print', 'Print field list') + '</button>' +
+        '<button class="fch-btn fch-btn-xs" data-act="csv">' + fchLabel('download', 'CSV') + '</button><button class="fch-btn fch-btn-xs" data-act="excel">' + fchLabel('download', 'Excel') + '</button><button class="fch-btn fch-btn-xs" data-act="save-zip" title="Save official PDFs as ZIP" aria-label="Save official PDFs as ZIP">' + fchLabel('download', 'Save ZIP') + '</button><button class="fch-btn fch-btn-xs" data-act="print">' + fchLabel('print', 'Print field list') + '</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="desktop">' + fchLabel('desktop', 'Desktop layout') + '</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle" title="Toggle inline rows" aria-label="Toggle inline rows">' + fchLabel('list', 'Inline rows: ' + (inlineEnabled() ? 'On' : 'Off')) + '</button><button class="fch-btn fch-btn-xs" data-act="clear">' + fchLabel('trash', 'Clear Helper Data') + '</button>' +
         '</div></section>' +
         '<div class="fch-status fch-list-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
@@ -3545,6 +4018,7 @@
             }
             else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
             else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
+            else if (act === 'save-zip') await savePdfZip();
             else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
             else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit — ' + esc(auditTitle(helperState.lastAudit)) + '</h2>' + (auditIdLabel(helperState.lastAudit) ? '<p>' + esc(auditIdLabel(helperState.lastAudit)) + '</p>' : '') + '<p>Score ' + helperState.lastAudit.score + '</p><ul>' + helperState.lastAudit.findings.map(function (f) { return '<li>' + esc(severityLabel(f.severity) + ': ' + f.message) + '</li>'; }).join('') + '</ul>');
             else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
@@ -4471,6 +4945,10 @@
       pdfEndpoint: pdfEndpoint,
       openProfile: openProfile,
       openOfficialPdf: openOfficialPdf,
+      savePdfZip: savePdfZip,
+      buildStoredZip: buildStoredZip,
+      zipCrc32: zipCrc32,
+      pdfZipFilename: pdfZipFilename,
       rowMatches: rowMatches,
       inlineEnabled: inlineEnabled,
       editNote: editNote,

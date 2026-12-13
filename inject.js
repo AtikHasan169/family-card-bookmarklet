@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v171';
+  const FC_INJECT_ACTUAL_VERSION = 'v173';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13255,8 +13255,14 @@
     if (nameBlank(data.name_en)) missing.push('name (English)');
     if (blank(data.verification_number)) missing.push(panelType === 2 ? 'BRN' : 'NID');
     if (blank(data.date_of_birth) && !currentDobParts) missing.push('date of birth');
+    let websiteTurnstileToken = '';
+    try {
+      const hidden = document.querySelector(
+        'input[name="cf-turnstile-response"]');
+      websiteTurnstileToken = String((hidden && hidden.value) || '');
+    } catch (_) {}
     const captchaNeeded = panelType === 1
-      && blank(vm.nidCaptchaValue);
+      && blank(vm.nidCaptchaValue) && blank(websiteTurnstileToken);
     return { ok: missing.length === 0, formFound: true, missing,
       programmeMissing, captchaNeeded, changed, identityMatch, identityMismatch };
   }
@@ -13761,7 +13767,7 @@
               + fill.missing.join(', ')
               + '. Fill it manually, then press Verify. Halnagad is armed.';
           } else if (fill.captchaNeeded) {
-            message = 'Benefit known — verification filled; enter captcha, then press Verify. Halnagad will auto-start.';
+            message = 'Benefit known — verification filled; complete the captcha, then press Verify. Halnagad will auto-start.';
           } else {
             message = 'Benefit known — verification filled; press Verify, halnagad will auto-start.';
           }
@@ -14323,7 +14329,7 @@
         message = 'Verification partly filled; missing ' + fill.missing.join(', ')
           + '. Fill it manually, then press Verify. Full Auto-Fill will continue automatically.';
       } else if (fill.captchaNeeded) {
-        message = 'Verification filled — enter captcha, then press Verify. Full Auto-Fill will continue automatically.';
+        message = 'Verification filled — complete the captcha, then press Verify. Full Auto-Fill will continue automatically.';
       } else {
         message = 'Verification filled — press Verify. Full Auto-Fill will continue automatically.';
       }
@@ -15471,7 +15477,7 @@
     } else if (tab === 'family_members') {
       const rows = Array.isArray(p.family_members) ? p.family_members : [];
       const fields = [...FC_REQ_MEMBER_MATRIX, 'nid', 'brn_id',
-        'abroad_country_id', 'father_name_bn', 'father_name_en',
+        'father_name_bn', 'father_name_en',
         'mother_name_bn', 'mother_name_en'];
       fcReqVisualCheck(checks, 'family_members count', rows.length,
         () => (Array.isArray(vm.familyMembers) ? vm.familyMembers.length : 0));
@@ -15629,7 +15635,7 @@
       rows.forEach((row, i) => {
         for (const f of [...FC_REQ_MEMBER_MATRIX, 'dob',
             'maritial_status_id', 'nid', 'brn_id',
-            'abroad_country_id', 'father_name_bn', 'mother_name_bn']) {
+            'father_name_bn', 'mother_name_bn']) {
           if (!(f in row) || row[f] === undefined) continue;
           fcReqVisualCheck(checks, 'family_members[' + i + '].' + f, row[f],
             () => vm.familyMembers && vm.familyMembers[i]
@@ -15844,6 +15850,7 @@
         st.direct.reject(new Error('stopped by user — not submitted'));
       }
       if (typeof fcCaptchaOcrState !== 'undefined') fcCaptchaOcrState = null;
+      try { fcTurnstileRemoveOverlay(); } catch (_) {}
     } catch (_) {}
     const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: false,
       requestMode: true, consent: 'manual', consentMissing: [],
@@ -17100,7 +17107,19 @@
         [...pmtById.values()].map(({ _ids, ...e }) => e)));
     }
     if (['family','all'].includes(moduleName) && Array.isArray(owner.familyMembers)) {
-      fd.set('family_members', JSON.stringify(owner.familyMembers));
+      // (v172) Panel-only member data never rides a site payload:
+      // abroad_country (income only, default Other), profession
+      // alias, benefit-card picks, explicit-income flag, locks.
+      const siteRows = owner.familyMembers.map((r) => {
+        const row = { ...(r || {}) };
+        for (const k of ['abroad_country','abroad_country_id',
+          'profession_alias','benefit_card_id','benefit_auto_card_id',
+          'benefit_program','income_explicit','_lockedFields']) {
+          delete row[k];
+        }
+        return row;
+      });
+      fd.set('family_members', JSON.stringify(siteRows));
     }
     if (['cash_usage','all'].includes(moduleName)) {
       const rows = (owner.cashUsageRows || []).filter((r) => Number(r.amount) > 0)
@@ -17141,7 +17160,7 @@
         'date_of_birth','gender_id','relationship_id','marital_status_id','religion_id','education_status_id',
         'literacy_id','livelihood_profession_id','estimate_annual_income','is_currently_student',
         'health_condition_id','disability_type_id','is_ssnp_covered','is_dss_training_or_financial_benefit',
-        'facilities_ids','is_abroad','abroad_country_id','verification_type',
+        'facilities_ids','is_abroad','verification_type',
         'is_gov_job_holder','is_member_disabled','is_disabled','dob','gender',
         'benefit_card_id','benefit_auto_card_id'];
       for (const f of fields) if (m[f] !== undefined && m[f] !== null && m[f] !== '') row[f] = m[f];
@@ -17274,9 +17293,22 @@
           Number(row.livelihood_profession_id) === 220 ? 1 : 0;
       }
       if (blank(row.estimate_annual_income)
-          || Number(row.estimate_annual_income) < 0) {
-        row.estimate_annual_income = 0;
+          || Number(row.estimate_annual_income) <= 0) {
+        // (v172) Abroad Yes with blank country: panel-only
+        // abroad_country defaults Other for income; explicit
+        // country stays panel-only, never a site row field.
+        const countryMid = (typeof abroadCountryIncomeMid === 'function')
+          ? abroadCountryIncomeMid({ is_abroad: row.is_abroad,
+              abroad_country: m.abroad_country || old.abroad_country,
+              dob: row.date_of_birth }) : 0;
+        row.estimate_annual_income = countryMid
+          ? rollIncome(countryMid)
+          : (blank(row.estimate_annual_income)
+              || Number(row.estimate_annual_income) < 0
+              ? 0 : Number(row.estimate_annual_income));
       }
+      delete row.abroad_country; delete row.abroad_country_id;
+      delete row.income_explicit; delete row.benefit_program;
       row.maritial_status_id = row.marital_status_id;
       const keep = new Set([...fields, 'nid','brn_id','dob',
         'verification_number','is_self','maritial_status_id']);
@@ -17329,12 +17361,9 @@
             || String(r.disability_type_id).trim() === '')) {
         out.push(who + ': disability type — pick actual type in panel, then Resume Family Members');
       }
-      if (r && Number(r.is_abroad) === 1
-          && (r.abroad_country_id === undefined
-            || r.abroad_country_id === null
-            || String(r.abroad_country_id).trim() === '')) {
-        out.push(who + ': abroad country');
-      }
+      // (v172) abroad_country is panel-only (income, default
+      // Other) — never a site completeness/Submit/read-back
+      // requirement, normal or halnagad.
       if (r && !(String(r.verification_number || '')
           .replace(/\D+/g, '').length >= 10)) {
         out.push(who + ': NID/BRN number');
@@ -19947,6 +19976,228 @@
       + ' unavailable — website returned programme(s) ' + ids.join(', ')
       + '; captcha not fetched' };
   }
+
+  // (v173) Bhata captcha driver change: GET global/captcha-config
+  // selects Cloudflare Turnstile (explicit widget, token in
+  // captcha_value, captcha_token empty, manual completion only —
+  // never OCR/bypass) or the mews image fallback (GET /captcha,
+  // captcha_image/captcha_token, typed/OCR answer). Config is
+  // cached 5 minutes; Refresh/rejection force a recheck so a
+  // driver switch is picked up. Turnstile renders on the bhata
+  // page itself (site-key domain), not in the panel iframe.
+  let fcCaptchaConfigCache = null;
+  function fcCaptchaConfigParse(body) {
+    const roots = [];
+    const queue = [body];
+    const seen = new Set();
+    while (queue.length && roots.length < 20) {
+      const cur = queue.shift();
+      if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+      seen.add(cur); roots.push(cur);
+      for (const k of ['data', 'result', 'config', 'captcha']) {
+        if (cur[k] && typeof cur[k] === 'object') queue.push(cur[k]);
+      }
+    }
+    let driver = ''; let siteKey = '';
+    for (const r of roots) {
+      driver = driver || String(r.driver || r.captcha_driver
+        || r.type || '').trim().toLowerCase();
+      siteKey = siteKey || String(r.site_key || r.siteKey
+        || r.turnstile_site_key || '').trim();
+    }
+    if (driver !== 'turnstile' && driver !== 'mews') driver = '';
+    return { driver, siteKey };
+  }
+  async function fcCaptchaConfig(vm, force) {
+    const now = Date.now();
+    if (!force && fcCaptchaConfigCache
+        && now - fcCaptchaConfigCache.at < 300000) {
+      return fcCaptchaConfigCache.value;
+    }
+    if (!force && fcCaptchaConfigCache && fcCaptchaConfigCache.promise) {
+      return fcCaptchaConfigCache.promise;
+    }
+    const promise = (async () => {
+      const res = await vm.$axios.get(
+        fcReqApiUrl(vm, '/global/captcha-config'),
+        { timeout: 15000, headers: { Accept: 'application/json' } });
+      const value = fcCaptchaConfigParse((res && res.data) || {});
+      if (!value.driver) {
+        const e = new Error('captcha driver missing in '
+          + 'captcha-config response (captcha-config-shape)');
+        e.stage = 'captcha-config-shape'; throw e;
+      }
+      if (value.driver === 'turnstile' && !value.siteKey) {
+        const e = new Error('Turnstile site_key missing in '
+          + 'captcha-config response (captcha-config-shape)');
+        e.stage = 'captcha-config-shape'; throw e;
+      }
+      fcCaptchaConfigCache = { at: Date.now(), value };
+      return value;
+    })();
+    fcCaptchaConfigCache = { at: 0, promise,
+      value: fcCaptchaConfigCache && fcCaptchaConfigCache.value };
+    try { return await promise; }
+    catch (e) {
+      // Keep no stale driver on failure: caller falls back to a
+      // mews /captcha probe, and Refresh rechecks config.
+      fcCaptchaConfigCache = null;
+      throw e;
+    }
+  }
+  let fcTurnstileScriptPromise = null;
+  function fcTurnstileLoadScript() {
+    if (window.turnstile && typeof window.turnstile.render === 'function') {
+      return Promise.resolve(window.turnstile);
+    }
+    if (fcTurnstileScriptPromise) return fcTurnstileScriptPromise;
+    fcTurnstileScriptPromise = new Promise((resolve, reject) => {
+      const done = () => {
+        if (window.turnstile
+            && typeof window.turnstile.render === 'function') {
+          resolve(window.turnstile);
+        } else reject(new Error('Turnstile script loaded without '
+          + 'window.turnstile.render (turnstile-script-failed)'));
+      };
+      const existing = document.querySelector(
+        'script[src*="challenges.cloudflare.com/turnstile"]');
+      if (existing) {
+        existing.addEventListener('load', done, { once: true });
+        existing.addEventListener('error', () => reject(new Error(
+          'Turnstile script failed to load (turnstile-script-failed)')),
+          { once: true });
+        setTimeout(done, 3000);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true; script.defer = true;
+      script.onload = done;
+      script.onerror = () => reject(new Error(
+        'Turnstile script failed to load (turnstile-script-failed)'));
+      document.head.appendChild(script);
+      setTimeout(() => {
+        if (!(window.turnstile
+            && typeof window.turnstile.render === 'function')) {
+          reject(new Error('Turnstile script timed out '
+            + '(turnstile-script-timeout)'));
+        }
+      }, 30000);
+    }).catch((e) => { fcTurnstileScriptPromise = null; throw e; });
+    return fcTurnstileScriptPromise;
+  }
+  function fcTurnstileRemoveOverlay() {
+    try {
+      const box = document.getElementById('fc-turnstile-overlay');
+      if (box) {
+        if (box._fcWidgetId !== undefined && window.turnstile
+            && typeof window.turnstile.remove === 'function') {
+          try { window.turnstile.remove(box._fcWidgetId); } catch (_) {}
+        }
+        box.remove();
+      }
+    } catch (_) {}
+  }
+  // Render (or reset) the direct Turnstile widget on the bhata
+  // page. Callback token is submitted as the manual answer for
+  // the live attempt; expiry/error clear it and ask for a fresh
+  // manual completion. No token is stored in result/state logs.
+  async function fcTurnstileRenderDirect(st, siteKey) {
+    const turnstile = await fcTurnstileLoadScript();
+    if (fcCaptchaOcrState !== st || st.submitted) return false;
+    let box = document.getElementById('fc-turnstile-overlay');
+    if (box && box._fcSiteKey === siteKey
+        && box._fcWidgetId !== undefined) {
+      box.style.display = '';
+      try { turnstile.reset(box._fcWidgetId); } catch (_) {}
+      return true;
+    }
+    fcTurnstileRemoveOverlay();
+    box = document.createElement('div');
+    box.id = 'fc-turnstile-overlay';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Complete the Turnstile captcha');
+    box.style.cssText = 'position:fixed;left:50%;bottom:18px;'
+      + 'transform:translateX(-50%);z-index:2147483000;'
+      + 'background:#fff;color:#111827;border:1px solid #cbd5e1;'
+      + 'border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.35);'
+      + 'padding:12px;max-width:min(94vw,360px);text-align:center;'
+      + 'font:600 13px system-ui,sans-serif;';
+    const label = document.createElement('div');
+    label.textContent = 'Complete the Turnstile captcha to verify';
+    label.style.cssText = 'margin:0 0 8px;';
+    const host = document.createElement('div');
+    host.style.cssText = 'display:flex;justify-content:center;min-height:65px;';
+    const note = document.createElement('div');
+    note.dataset.fcTurnstileNote = '1';
+    note.textContent = 'Waiting for manual completion… Stop in the panel cancels.';
+    note.style.cssText = 'margin-top:8px;font-weight:500;color:#475569;';
+    box.append(label, host, note);
+    document.body.appendChild(box);
+    box._fcSiteKey = siteKey;
+    const generation = st.generation;
+    box._fcWidgetId = turnstile.render(host, {
+      sitekey: siteKey,
+      callback: (token) => {
+        if (fcCaptchaOcrState !== st || generation !== st.generation
+            || st.submitted || !token) return;
+        note.textContent = 'Turnstile completed — verifying…';
+        window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'),
+          { detail: { answer: String(token), attempt: st.attempt,
+              source: 'manual', captchaDriver: 'turnstile' } }));
+      },
+      'expired-callback': () => {
+        if (fcCaptchaOcrState !== st) return;
+        note.textContent = 'Turnstile expired — complete it again.';
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-expired', captchaManualOnly: true,
+          captchaStatus: 'Turnstile expired — complete the fresh widget on the page; no image captcha was fetched.',
+          message: 'Request: Turnstile expired — complete it again…' });
+        try { turnstile.reset(box._fcWidgetId); } catch (_) {}
+      },
+      'error-callback': (code) => {
+        if (fcCaptchaOcrState !== st) return;
+        note.textContent = 'Turnstile error — tap Refresh / Ask Again in the panel.';
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-error', captchaManualOnly: true,
+          captchaError: 'Turnstile widget error'
+            + (code ? ' (' + String(code) + ')' : ''),
+          captchaStatus: 'Turnstile error — tap Refresh / Ask Again; manual completion only.',
+          message: 'Request: Turnstile error — refresh to retry…' });
+      },
+      'timeout-callback': () => {
+        if (fcCaptchaOcrState !== st) return;
+        note.textContent = 'Turnstile timed out — complete it again.';
+        try { turnstile.reset(box._fcWidgetId); } catch (_) {}
+      },
+    });
+    return true;
+  }
+  function fcWebsiteTurnstileToken() {
+    try {
+      const hidden = document.querySelector(
+        'input[name="cf-turnstile-response"]');
+      if (hidden && String(hidden.value || '').trim()) {
+        return String(hidden.value).trim();
+      }
+    } catch (_) {}
+    for (const v of fcCaptchaVmTree()) {
+      const token = String(v.nidCaptchaValue || v.localCaptchaValue
+        || v.captchaValue || '').trim();
+      // Turnstile tokens are long; a short value is a mews answer.
+      if (token.length >= 80) return token;
+    }
+    try {
+      if (window.turnstile
+          && typeof window.turnstile.getResponse === 'function') {
+        const token = String(window.turnstile.getResponse() || '').trim();
+        if (token.length >= 80) return token;
+      }
+    } catch (_) {}
+    return '';
+  }
   function fcCaptchaDirectParse(body) {
     const roots = [];
     const seen = new Set();
@@ -19985,17 +20236,18 @@
     e.stage = stage; e.status = status; e.attempt = attempt;
     return e;
   }
-  async function fcCaptchaFetchDirect(payload) {
+  async function fcCaptchaFetchDirect(payload, st, opts) {
+    opts = opts || {};
     const ctx = fcApiContext();
     if (!ctx.vm) {
       const e = new Error('direct captcha unavailable: API context '
         + 'not found on current page (api-context-unavailable) — '
-        + 'manual answer stays open; tap Refresh / Ask Again');
+        + 'manual completion stays open; tap Refresh / Ask Again');
       e.stage = 'api-context-unavailable'; throw e;
     }
     const vm = ctx.vm;
     const verification = fcVerificationFromPayload(payload);
-    const fetchOnce = async () => {
+    const fetchMewsOnce = async () => {
       let lastError = null;
       for (let attempt = 1; attempt <= 5; attempt++) {
         try {
@@ -20013,8 +20265,6 @@
         } catch (error) {
           lastError = fcCaptchaDirectError(error, attempt);
           const status = lastError.status;
-          // 429: no rapid retry (exact stage, manual Refresh).
-          // Response-shape: one retry only.
           const retryable = (!status || status === 408 || status >= 500
               || status === 429)
             || (lastError.stage === 'captcha-response-shape'
@@ -20026,11 +20276,48 @@
       }
       throw lastError || new Error('GET /captcha failed (captcha-fetch-failed)');
     };
-    const cap = await fetchOnce();
-    const direct = { image: cap.image, vm, source: 'direct',
+    // Driver selection: config first. Turnstile never requests
+    // the mews image; mews never loads Turnstile. Config failure
+    // falls back to one mews probe (bounded retries inside);
+    // Refresh/rejection force a config recheck for driver switch.
+    const load = async (forceConfig) => {
+      let config = null; let configError = null;
+      try { config = await fcCaptchaConfig(vm, !!forceConfig); }
+      catch (e) { configError = e; }
+      if (config && config.driver === 'turnstile') {
+        return { driver: 'turnstile', siteKey: config.siteKey,
+          image: '', token: '' };
+      }
+      try {
+        const cap = await fetchMewsOnce();
+        return { driver: 'mews', siteKey: '', image: cap.image,
+          token: cap.token,
+          configFallback: configError
+            ? String(configError.message || configError) : '' };
+      } catch (mewsError) {
+        if (configError) {
+          const e = new Error('captcha-config failed ('
+            + String(configError.message || configError)
+            + ') and mews /captcha fallback failed ('
+            + String(mewsError.message || mewsError)
+            + ') (captcha-config-failed) — tap Refresh / Ask Again');
+          e.stage = 'captcha-config-failed'; throw e;
+        }
+        throw mewsError;
+      }
+    };
+    const state = await load(!!opts.forceConfig);
+    const direct = { image: state.image, vm, source: 'direct',
+      driver: state.driver, siteKey: state.siteKey,
+      configFallback: state.configFallback || '',
       refresh: async () => {
-        const fresh = await fetchOnce();
-        cap.token = fresh.token; direct.image = fresh.image;
+        const fresh = await load(true);
+        state.driver = fresh.driver; state.siteKey = fresh.siteKey;
+        state.image = fresh.image; state.token = fresh.token;
+        direct.driver = fresh.driver; direct.siteKey = fresh.siteKey;
+        direct.image = fresh.image;
+        direct.configFallback = fresh.configFallback || '';
+        if (fresh.driver !== 'turnstile') fcTurnstileRemoveOverlay();
         return direct;
       },
       verify: async (answer, source) => {
@@ -20040,7 +20327,7 @@
             return { verified: false,
               error: fcReqError('programme preflight', new Error(
                 (check && check.error)
-                || 'programme unavailable — captcha answer not sent')),
+                || 'programme unavailable — captcha not sent')),
               source, vm };
           }
         }
@@ -20050,7 +20337,11 @@
             program_id: fcCaptchaProgramId(payload, vm), gender_id: 24,
             verification_type: verification.verification_type,
             verification_number: verification.verification_number,
-            date_of_birth: verification.dob, captcha_token: cap.token,
+            date_of_birth: verification.dob,
+            // Exact driver keys: Turnstile token rides in
+            // captcha_value with captcha_token empty; mews sends
+            // its captcha_token plus the typed/OCR answer.
+            captcha_token: state.driver === 'turnstile' ? '' : state.token,
             captcha_value: answer, name_en: verification.name_en,
             name_bn: verification.name_bn },
             { headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -20064,21 +20355,22 @@
           const body = (e && e.response && e.response.data) || {};
           const fieldErrors = fcReqValidationFieldErrors(body);
           const errorFields = Object.keys(fieldErrors);
-          const captchaErr = fieldErrors.captcha_value;
+          const captchaErr = fieldErrors.captcha_value
+            || fieldErrors.captcha_token;
           const msg = fcReqServerErrorText(e);
           const alreadyBeneficiary = fcReqAlreadyBeneficiaryOutcome(body);
           if (captchaErr && (errorFields.length === 1 || alreadyBeneficiary)) {
             return { captchaRejected: true,
               error: Array.isArray(captchaErr) ? captchaErr.join('; ')
-                : String(captchaErr || 'captcha answer rejected') };
+                : String(captchaErr || 'captcha rejected') };
           }
           if (alreadyBeneficiary) {
             return { verified: true, alreadyBeneficiary: true,
               decision: fcReqBenefitDecision(body), body, source, vm };
           }
-          if (!errorFields.length && /captcha/i.test(msg)
+          if (!errorFields.length && /captcha|turnstile/i.test(msg)
               && !/date of birth|program|programme|name|verification_number/i.test(msg)) {
-            return { captchaRejected: true, error: msg || 'captcha answer rejected' };
+            return { captchaRejected: true, error: msg || 'captcha rejected' };
           }
           if (fcReqRetryableNetError(e)) {
             return { captchaRejected: true, networkRetry: true,
@@ -20535,7 +20827,7 @@
           const toasts = [...document.querySelectorAll(
             '.v-snack__content, .v-alert, .v-messages__message')]
             .map((el) => String(el.textContent || '')).join(' ');
-          if (/captcha[^.]{0,40}(incorrect|invalid|wrong|mismatch|expired)|ক্যাপচা[^।]{0,40}(ভুল|সঠিক নয়)/i
+          if (/(?:captcha|turnstile)[^.]{0,40}(incorrect|invalid|wrong|mismatch|expired|failed)|ক্যাপচা[^।]{0,40}(ভুল|সঠিক নয়)/i
               .test(toasts)) rejected = 'website captcha answer rejected';
         } catch (_) {}
         if (!rejected && fcCaptchaOcrState && fcCaptchaOcrState.fingerprint) {
@@ -20586,7 +20878,8 @@
       }
     }
     if (verification.verification_type !== 2) {
-      const a = String(answer || '').trim();
+      const a = String(answer || '').trim()
+        || fcWebsiteTurnstileToken();
       for (const v of fcCaptchaVmTree()) {
         try { if ('nidCaptchaValue' in v) v.nidCaptchaValue = a; } catch (_) {}
         try { if ('localCaptchaValue' in v) v.localCaptchaValue = a; } catch (_) {}
@@ -20606,8 +20899,10 @@
       await new Promise((r) => setTimeout(r, 250));
       const modelOk = fcCaptchaVmTree().some((v) =>
         String(v.nidCaptchaValue ?? v.localCaptchaValue
-          ?? v.captchaValue ?? '').trim() === a);
-      const domOk = !input || String(input.value || '').trim() === a;
+          ?? v.captchaValue ?? '').trim() === a)
+        || fcWebsiteTurnstileToken() === a;
+      const domOk = a.length >= 80 || !input
+        || String(input.value || '').trim() === a;
       if (!a || !modelOk || !domOk) {
         fcTabViewEmit('website-captcha-answer-not-filled',
           'Tab View: captcha answer did not land in website model/DOM '
@@ -20668,6 +20963,95 @@
       return { image: '', source: 'website',
         outcome: { verified: true, source: 'manual' } };
     }
+    // Driver check for Tab View: Turnstile means the WEBSITE
+    // widget is completed manually on the form; its token is
+    // captured/synced from the website model/hidden response and
+    // the website Verify click sends it. No image mirror, no OCR.
+    let websiteDriver = '';
+    try {
+      const ctxW = fcApiContext();
+      if (ctxW.vm) {
+        websiteDriver = (await fcCaptchaConfig(ctxW.vm, false)).driver;
+      }
+    } catch (_) { websiteDriver = ''; }
+    if (websiteDriver === 'turnstile'
+        || document.querySelector(
+          '.cf-turnstile, input[name="cf-turnstile-response"]')) {
+      if (st) st.driver = 'turnstile';
+      fcReqStep('captcha-image', 'Captcha', 'done',
+        'website Turnstile widget shown', { silent: true });
+      fcReqStep('captcha-ocr', 'Captcha', 'running',
+        'waiting for manual website Turnstile completion');
+      fcReqResultPatch({ captcha: { method: 'manual',
+        stage: 'website-turnstile-waiting', driver: 'turnstile',
+        attempt: (st && st.attempt) || 0, source: 'website' } });
+      fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+        captchaAttempt: (st && st.attempt) || 0,
+        captchaDriver: 'turnstile',
+        captchaStage: 'website-turnstile-waiting',
+        captchaSource: 'website', captchaArmed: true,
+        captchaRefreshing: false, captchaManualOnly: true,
+        progressMinimize: true,
+        captchaStatus: 'Complete the Turnstile captcha on the website form — verification continues automatically.',
+        message: 'Tab View: complete the website Turnstile captcha…' });
+      const startedW = Date.now();
+      const deadlineW = startedW + 300000;
+      let lastEmitW = 0;
+      while (Date.now() < deadlineW && !fcRequestCancelled) {
+        if (st && fcCaptchaOcrState !== st) {
+          return { image: '', source: 'website', driver: 'turnstile',
+            outcome: { verified: false,
+              error: new Error('stopped by user — not submitted') } };
+        }
+        const stateW = fcVerificationState(expectedId);
+        if (stateW.dialogOpen
+            || fcTabViewHalnagadOpenFor(expectedId)) {
+          return { image: '', source: 'website', driver: 'turnstile',
+            outcome: await fcTabViewWaitOutcome(payload, 'manual') };
+        }
+        if (stateW.verified && stateW.identityMatch) {
+          return { image: '', source: 'website', driver: 'turnstile',
+            outcome: { verified: true, source: 'manual' } };
+        }
+        const tokenW = fcWebsiteTurnstileToken();
+        if (tokenW) {
+          fcReqStep('captcha-ocr', 'Captcha', 'done',
+            'website Turnstile completed — token synced',
+            { silent: true });
+          fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+            captchaAttempt: (st && st.attempt) || 0,
+            captchaDriver: 'turnstile',
+            captchaStage: 'website-turnstile-completed',
+            captchaSource: 'website', captchaManualOnly: true,
+            progressMinimize: true,
+            captchaStatus: 'Turnstile completed — website Verify running…',
+            message: 'Tab View: Turnstile completed — verifying…' });
+          return { image: '', source: 'website', driver: 'turnstile',
+            outcome: await fcTabViewWebsiteVerify(
+              payload, tokenW, 'manual') };
+        }
+        if (Date.now() - lastEmitW > 5000) {
+          lastEmitW = Date.now();
+          fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+            captchaAttempt: (st && st.attempt) || 0,
+            captchaDriver: 'turnstile',
+            captchaStage: 'website-turnstile-waiting',
+            captchaSource: 'website', captchaManualOnly: true,
+            captchaElapsedMs: Date.now() - startedW,
+            captchaRemainingMs: Math.max(0, deadlineW - Date.now()),
+            captchaStatus: 'Waiting for manual Turnstile completion on the website form… '
+              + Math.round((Date.now() - startedW) / 1000)
+              + 's — Stop cancels.',
+            message: 'Tab View: waiting for website Turnstile…' });
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      const eW = new Error('website Turnstile was not completed '
+        + 'within 5 minutes (website-turnstile-timeout) — '
+        + 'Tab View stopped, not submitted');
+      eW.stage = 'website-turnstile-timeout';
+      throw eW;
+    }
     let cap = null; let captureError = null;
     try { cap = await fcTabViewCaptureWait(payload, {}); }
     catch (e) { captureError = e; cap = { image: '', fingerprint: '' }; }
@@ -20718,6 +21102,7 @@
     return website;
   }
   function fcCaptchaMarkAccepted(st, source, outcome) {
+    fcTurnstileRemoveOverlay();
     const method = source === 'ocr' ? 'ocr' : 'manual';
     try {
       window.__FC_LAST_CAPTCHA__ = { maskedId: fcReqMaskId(st.headId),
@@ -20731,7 +21116,7 @@
     fcReqResultPatch({ verification: outcome && outcome.alreadyBeneficiary
         ? 'already beneficiary/applied' : 'verified',
       captcha: { method, stage: 'accepted', attempt: st.attempt,
-        source: st.source || 'direct' } });
+        driver: st.driver || '', source: st.source || 'direct' } });
     fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
       captchaAttempt: st.attempt, captchaStage: 'accepted',
       captchaRefreshing: false,
@@ -20807,6 +21192,7 @@
       if (fcCaptchaOcrState !== st || st.submitted) return;
       if (!fcReqResult || fcReqResult.status !== 'running') return;
       if (st.elapsedTimer) clearInterval(st.elapsedTimer);
+      fcTurnstileRemoveOverlay();
       fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'failed', 'captcha-timeout', { silent: true });
       fcReqResultPatch({ status: 'stopped', stopStage: 'captcha-timeout',
         error: 'Captcha not answered within 5 minutes — not submitted.',
@@ -20827,7 +21213,7 @@
       let direct;
       try {
         direct = website ? await fcCaptchaFetchWebsite(payload, st)
-          : await fcCaptchaFetchDirect(payload);
+          : await fcCaptchaFetchDirect(payload, st);
       }
       catch (e1) {
         if (fcCaptchaOcrState !== st || generation !== st.generation) return;
@@ -20869,6 +21255,38 @@
         } else if (st.onError) {
           st.onError(outcome.error
             || new Error('website verification failed — not submitted'));
+        }
+        return;
+      }
+      if (direct && direct.driver === 'turnstile') {
+        // Turnstile: no image request, no OCR. Visible widget on
+        // the bhata page; manual completion submits the token.
+        st.direct = direct; st.driver = 'turnstile';
+        st.image = ''; st.fingerprint = '';
+        if (st.elapsedTimer) clearInterval(st.elapsedTimer);
+        fcReqStep('captcha-image', 'Captcha', 'done',
+          'Turnstile widget shown on page', { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha', 'running',
+          'waiting for manual Turnstile completion');
+        fcReqResultPatch({ captcha: { method: 'manual',
+          stage: 'turnstile-waiting', driver: 'turnstile',
+          attempt: st.attempt, source: st.source } });
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-waiting', captchaSource: st.source,
+          captchaArmed: true, captchaRefreshing: false,
+          captchaManualOnly: true, progressExpand: true,
+          captchaStatus: 'Complete the Turnstile captcha shown on the page — verification continues automatically. Stop cancels.',
+          message: 'Request: complete the Turnstile captcha on the page…' });
+        try { await fcTurnstileRenderDirect(st, direct.siteKey); }
+        catch (e) {
+          fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+            captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+            captchaStage: 'turnstile-script-failed',
+            captchaManualOnly: true,
+            captchaError: String((e && e.message) || e),
+            captchaStatus: 'Turnstile could not load — tap Refresh / Ask Again.',
+            message: 'Request: Turnstile could not load — refresh to retry…' });
         }
         return;
       }
@@ -20976,7 +21394,7 @@
       const direct = st.direct && typeof st.direct.refresh === 'function'
         ? await st.direct.refresh()
         : website ? await fcCaptchaFetchWebsite(st.payload, st)
-        : await fcCaptchaFetchDirect(st.payload);
+        : await fcCaptchaFetchDirect(st.payload, st, { forceConfig: true });
       if (direct && direct.outcome) {
         if (fcCaptchaOcrState !== st || generation !== st.generation) return false;
         st.direct = direct; st.refreshing = false;
@@ -20992,6 +21410,30 @@
         return true;
       }
       if (fcCaptchaOcrState !== st || generation !== st.generation) return false;
+      if (direct && direct.driver === 'turnstile') {
+        st.direct = direct; st.driver = 'turnstile';
+        st.image = ''; st.fingerprint = '';
+        st.attempt++; st.at = Date.now(); st.refreshing = false;
+        fcReqStep('captcha-image', 'Captcha', 'done',
+          'fresh Turnstile widget shown', { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha', 'running',
+          'waiting for manual Turnstile completion');
+        fcReqResultPatch({ status: 'running', stopStage: '', error: '',
+          captcha: { method: 'manual', stage: 'turnstile-waiting',
+            driver: 'turnstile', attempt: st.attempt,
+            source: st.source || 'direct' }, verification: 'pending' });
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-waiting',
+          captchaSource: st.source || 'direct', captchaArmed: true,
+          captchaRefreshing: false, captchaClearAnswer: true,
+          captchaManualOnly: true, progressExpand: true,
+          captchaStatus: 'Fresh Turnstile shown — complete it on the page to verify.',
+          message: 'Request: complete the fresh Turnstile captcha…' });
+        await fcTurnstileRenderDirect(st, direct.siteKey);
+        return true;
+      }
+      st.driver = (direct && direct.driver) || 'mews';
       const image = await fcCaptchaToDataUrl(direct.image);
       if (!image) throw new Error('fresh captcha image could not be decoded');
       st.direct = direct; st.image = image;
@@ -21063,6 +21505,30 @@
   // timeout — never failed on rejection.
   const FC_CAPTCHA_OCR_MAX_REJECTIONS = 3;
   async function fcCaptchaRefreshAndRearm(st, reason) {
+    if (st.driver === 'turnstile') {
+      // Rejected/expired token: fresh widget, manual completion
+      // again. OCR counters never apply to Turnstile.
+      st.submitted = false; st.queuedAnswer = '';
+      if (typeof st.resetCaptchaTimeout === 'function') {
+        st.resetCaptchaTimeout();
+      }
+      fcReqStep('captcha-ocr', 'Captcha', 'running',
+        'Turnstile rejected — fresh widget, complete again');
+      fcReqResultPatch({ status: 'running', stopStage: '', error: '',
+        captcha: { method: 'manual', stage: 'turnstile-rejected-retry',
+          driver: 'turnstile', error: reason || 'captcha rejected',
+          attempt: st.attempt, source: st.source || 'direct' },
+        verification: 'retrying — captcha rejected' });
+      fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+        captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+        captchaStage: 'turnstile-rejected-retry',
+        captchaSource: st.source || 'direct', captchaRefreshing: true,
+        captchaClearAnswer: true, captchaManualOnly: true,
+        progressExpand: true,
+        captchaStatus: 'Turnstile rejected — complete the fresh widget on the page.',
+        message: 'Request: Turnstile rejected — complete it again…' });
+      return fcCaptchaRefreshDirect(st, reason || 'turnstile rejected');
+    }
     const source = st.answerSource === 'ocr' ? 'ocr' : 'manual';
     st.rejections = (st.rejections || 0) + 1;
     if (source === 'ocr') st.ocrRejections = (st.ocrRejections || 0) + 1;
@@ -21983,6 +22449,13 @@
       return !hasPanel && !(proof && proof['photo-' + slot]);
     });
   }
+  // (v172) Panel-only labels never gate a site save: abroad
+  // country (income only), profession alias, benefit-card pick,
+  // explicit-income flag. Real site fields still gate exact.
+  function fcReqIsPanelOnlyMissing(x) {
+    return /abroad[ _-]?country|profession[ _-]?alias|benefit[ _-]?(auto[ _-]?)?card|income[ _-]?explicit/i
+      .test(String(x || ''));
+  }
   // (v167) Normal Submit completeness: EVERY required field is
   // checked before any photo upload / module=all / finalize.
   // Draft/Tab keep advisory missing PMT; Submit stops exact.
@@ -22059,7 +22532,7 @@
       out.push('photos: ' + slot + ' missing in panel');
     }
     for (const x of ((modelDetail && modelDetail.optionUnfilled) || [])) {
-      out.push(String(x));
+      if (!fcReqIsPanelOnlyMissing(x)) out.push(String(x));
     }
     return [...new Set(out)];
   }
@@ -22100,6 +22573,13 @@
       fcReqStep('consent', 'Consent / final', 'pending',
         payload._fcRequestTest ? 'skipped in Request Test' : 'direct consent + finalize',
         { silent: true });
+      // (v172) Fresh completeness step every run: a stale failed
+      // Submit gate must never ride a later Draft-ready result.
+      fcReqStep('completeness', 'Completeness check',
+        payload._fcRequestTest ? 'skipped' : 'pending',
+        payload._fcRequestTest
+          ? 'Draft advisory — checked after read-back'
+          : 'checked before Submit upload', { silent: true });
       fcReqStep('prepare', 'Prepare form data', 'running');
       fcReqStatus('Request: preparing form data…');
       const modelDetail = reqOpts.modelDetail || await runAutofill(payload,
@@ -22706,12 +23186,28 @@
       // previous completeness stop.
       const unfilledRaw = (modelDetail && modelDetail.optionUnfilled) || [];
       const unfilled = unfilledRaw.filter((x) => {
+        if (fcReqIsPanelOnlyMissing(x)) return false;
         const m = String(x).match(/PMT Q(\d+)/);
         return !(m && pmtBuilt.missingIds.includes(Number(m[1])));
       });
-      if (unfilled.length) {
+      if (unfilled.length && payload._fcRequestTest) {
+        // (v172) Draft already saved + read-back matched: real
+        // missing fields are advisory only — never failed /
+        // "nothing uploaded" wording on a draft-ready result.
+        fcReqStep('completeness', 'Completeness check', 'done',
+          'advisory — draft saved, read-back matched; still missing: '
+          + unfilled.join('; '), { silent: true });
+        fcReqResultPatch({ advisoryMissing: [...unfilled] });
+      } else if (unfilled.length) {
+        fcReqStep('completeness', 'Completeness check', 'failed',
+          'missing: ' + unfilled.join('; '));
         throw fcReqError('completeness', new Error(
           'missing: ' + unfilled.join('; ')));
+      } else {
+        fcReqStep('completeness', 'Completeness check', 'done',
+          payload._fcRequestTest
+            ? 'draft saved, read-back matched — no missing site fields'
+            : 'every required field checked', { silent: true });
       }
       if (!payload._fcRequestTest && pmtAdvisory.length) {
         fcReqStep('consent', 'Consent / final', 'failed',
