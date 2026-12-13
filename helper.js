@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v43';
+    var HELPER_VERSION = 'helper-v44';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 6;
+    var AUDIT_SCHEMA_VERSION = 7;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -764,14 +764,14 @@
       return pmtCountValue('1', fields['1'], 30);
     }
 
-    /* PMT formula test (helper-v43): candidate estimate
-     * 934 + selected PMT option scores + per_room_score +
-     * no_of_people_score, per_room=(house/rooms)*-7,
-     * people=(house/rooms)*per_room, each rounded to 3 decimals
-     * (server style). Helper-only test: compared with the official
-     * application.score per checked draft; implied base
-     * server-(raw+room) is collected across many drafts to prove
-     * or refute the constant. Never shown as the official score. */
+    /* PMT formula test (helper-v44): candidate estimate from the
+     * 100-draft test: round(871 + selected PMT option scores
+     * - 7*(household_size/rooms)). Only per_room_score is counted
+     * once; no_of_people_score is NOT added (kept as the old
+     * 934+raw+per_room+people candidate comparison). Helper-only
+     * test compared with official application.score; implied base
+     * server-(raw+per_room) is collected across many drafts.
+     * Never shown as the official score. */
     var PMT_OPTION_SCORES = {
       '530': { 531: 12, 532: 12, 533: 12, 535: 12 },
       '1': { 443: -20, 444: -40, 445: -40, 446: -50, 521: -60, 522: -60, 523: -60, 524: -60, 525: -60 },
@@ -904,9 +904,35 @@
       }
       // Income/profession capture (Atik suspects they affect the
       // score): totals and profession IDs only, no personal IDs.
-      var memberList = Array.isArray(payload.family_members) ? payload.family_members
-        : (Array.isArray(app.family_members) ? app.family_members
-        : (Array.isArray(payload.members) ? payload.members : []));
+      // Member lists: top-level family_members can be slim (no
+      // livelihood_profession_id) while application.family_members
+      // is rich. Merge every list by member id, else by position,
+      // rich fields winning, so profession/income capture works
+      // for the exact applied/draft JSON shape.
+      var memberLists = [payload.family_members, app.family_members,
+        payload.data && payload.data.family_members,
+        payload.data && payload.data.application && payload.data.application.family_members,
+        payload.members, app.members]
+        .filter(function (l) { return Array.isArray(l) && l.length; });
+      var memberList = [];
+      memberLists.forEach(function (list) {
+        list.forEach(function (m, idx) {
+          if (!m || typeof m !== 'object') return;
+          var mid = m.id != null && m.id !== '' ? String(m.id) : '';
+          var at = mid ? memberList.findIndex(function (x) {
+            return x.id != null && String(x.id) === mid;
+          }) : -1;
+          if (at < 0 && memberList[idx] && (memberList[idx].id == null || !mid)) at = idx;
+          if (at < 0) memberList.push(Object.assign({}, m));
+          else {
+            var merged = Object.assign({}, memberList[at]);
+            Object.keys(m).forEach(function (k) {
+              if (m[k] !== null && m[k] !== undefined && m[k] !== '') merged[k] = m[k];
+            });
+            memberList[at] = merged;
+          }
+        });
+      });
       var incomeOf = function (m) {
         var v = Number(pick(m || {}, ['income', 'estimate_annual_income', 'annual_income']) || 0);
         return isFinite(v) && v > 0 ? v : 0;
@@ -992,17 +1018,27 @@
       var ratio = houseSize / rooms;
       var perRoomScore = pmtRound3(ratio * -7);
       var peopleScore = pmtRound3(ratio * perRoomScore);
-      var roomScore = pmtRound3(perRoomScore + peopleScore);
-      var estimateExact = pmtRound3(934 + raw + roomScore);
+      // roomScore = the only room term in the candidate formula.
+      var roomScore = perRoomScore;
+      var oldRoomScore = pmtRound3(perRoomScore + peopleScore);
+      var estimateExact = pmtRound3(871 + raw + perRoomScore);
       var estimate = Math.round(estimateExact);
+      var oldEstimateExact = pmtRound3(934 + raw + oldRoomScore);
       var difference = serverScore == null ? null : pmtRound3(serverScore - estimateExact);
       return {
         available: true, reason: '', raw: raw, houseSize: houseSize, rooms: rooms,
+        ratio: pmtRound3(ratio),
         perRoomScore: perRoomScore, peopleScore: peopleScore, roomScore: roomScore,
-        base: 934, estimate: estimate, estimateExact: estimateExact,
+        oldRoomScore: oldRoomScore,
+        base: 871, estimate: estimate, estimateExact: estimateExact,
+        oldBase: 934, oldEstimate: Math.round(oldEstimateExact),
+        oldEstimateExact: oldEstimateExact,
+        oldDifference: serverScore == null ? null : pmtRound3(serverScore - oldEstimateExact),
+        oldMatch: serverScore == null ? null : Math.round(oldEstimateExact) === serverScore,
         serverScore: serverScore, difference: difference,
         match: serverScore == null ? null : estimate === serverScore,
-        impliedBase: serverScore == null ? null : pmtRound3(serverScore - (raw + roomScore)),
+        impliedBase: serverScore == null ? null : pmtRound3(serverScore - (raw + perRoomScore)),
+        oldImpliedBase: serverScore == null ? null : pmtRound3(serverScore - (raw + oldRoomScore)),
         selectedCount: selectedCount,
         totalIncome: totalIncome, memberIncomes: memberIncomes,
         earningCount: earningCount, headProfessionId: headProfessionId,
@@ -1012,8 +1048,8 @@
     function pmtEstimateText(est) {
       if (!est) return 'PMT estimate unavailable: not checked yet.';
       if (!est.available) return est.reason;
-      var text = 'Estimated Score ' + est.estimate + ' (934 + raw ' + est.raw
-        + ' + room ' + est.roomScore + ')';
+      var text = 'Estimated Score ' + est.estimate + ' (871 + raw ' + est.raw
+        + ' - 7×' + est.houseSize + '/' + est.rooms + ')';
       if (est.serverScore == null) return text + ' · Server Score unavailable';
       return text + ' · Server Score ' + est.serverScore + ' · '
         + (est.match ? 'Match ✓' : 'Difference ' + (est.difference > 0 ? '+' : '') + est.difference)
@@ -1044,7 +1080,7 @@
       var constant = tested.length > 0 && distribution.length === 1;
       var fit = null;
       if (tested.length >= 2) {
-        var xs = tested.map(function (it) { return it.pmtEstimate.raw + it.pmtEstimate.roomScore; });
+        var xs = tested.map(function (it) { return it.pmtEstimate.raw + it.pmtEstimate.perRoomScore; });
         var ys = tested.map(function (it) { return it.pmtEstimate.serverScore; });
         var mx = xs.reduce(function (s, x) { return s + x; }, 0) / xs.length;
         var my = ys.reduce(function (s, y) { return s + y; }, 0) / ys.length;
@@ -1178,8 +1214,12 @@
         baseMode: distribution.length ? distribution[0].base : null,
         constantBase: constant,
         formula: constant
-          ? 'Server Score = ' + distribution[0].base + ' + raw PMT option scores + per_room_score + no_of_people_score (constant base on ' + tested.length + ' tested draft(s))'
+          ? 'Server Score = round(' + distribution[0].base + ' + raw PMT option scores - 7*(household_size/rooms)) (constant base on ' + tested.length + ' tested draft(s); per_room_score counted once, no_of_people_score not added)'
           : '',
+        oldCandidate: {
+          matched: tested.filter(function (it) { return it.pmtEstimate.oldMatch; }).length,
+          mismatched: tested.filter(function (it) { return it.pmtEstimate.oldMatch === false; }).length
+        },
         fit: fit,
         byHousehold: groupAvg(function (e) { return e.houseSize; }),
         byRooms: groupAvg(function (e) { return e.rooms; }),
@@ -1206,7 +1246,7 @@
           var e = it.pmtEstimate;
           return { name: it.name || '', previewId: it.previewId || it.id || '',
             estimated: e.estimate, server: e.serverScore, difference: e.difference,
-            impliedBase: e.impliedBase, raw: e.raw, roomScore: e.roomScore,
+            impliedBase: e.impliedBase, oldImpliedBase: e.oldImpliedBase, raw: e.raw, roomScore: e.roomScore, perRoomScore: e.perRoomScore, ratio: e.ratio,
             houseSize: e.houseSize, rooms: e.rooms, totalIncome: e.totalIncome || 0,
             earningCount: e.earningCount || 0, headProfessionId: e.headProfessionId || null,
             memberProfessionIds: e.memberProfessionIds || [] };
@@ -1226,7 +1266,9 @@
       if (s.tested) {
         lines.push('Difference (server - estimated): max |diff| ' + s.maxAbsDifference
           + ', average |diff| ' + s.avgAbsDifference);
-        lines.push('Implied base server-(raw+room): min ' + s.baseMin + ', max ' + s.baseMax
+        lines.push('Formula tested: round(871 + raw PMT option scores - 7*(household_size/rooms)) — per_room_score once, no_of_people_score not added.');
+        if (s.oldCandidate) lines.push('Old candidate 934+raw+per_room+people comparison: matched ' + s.oldCandidate.matched + ' · mismatched ' + s.oldCandidate.mismatched + '.');
+        lines.push('Implied base server-(raw+per_room): min ' + s.baseMin + ', max ' + s.baseMax
           + ', mode ' + s.baseMode);
         lines.push('Base distribution: ' + s.baseDistribution.map(function (d) {
           return d.base + ' x' + d.count;
@@ -1242,7 +1284,7 @@
         else {
           lines.push('Base is not constant — formula not proven.');
           if (s.fit) lines.push('Best linear fit (candidate only, not proven): Server Score ≈ '
-            + s.fit.intercept + ' + ' + s.fit.slope + ' x (raw+room), mean |error| '
+            + s.fit.intercept + ' + ' + s.fit.slope + ' x (raw+per_room), mean |error| '
             + s.fit.meanAbsError + ', max |error| ' + s.fit.maxAbsError);
           var fmtGroups = function (label, groups) {
             if (groups.length) lines.push(label + ': ' + groups.map(function (g) {
@@ -1274,7 +1316,7 @@
             + ' · Estimated ' + m.estimated + ' · Server ' + m.server
             + ' · Difference ' + (m.difference > 0 ? '+' : '') + m.difference
             + ' · implied base ' + m.impliedBase + ' · raw ' + m.raw
-            + ' · room ' + m.roomScore + ' · household ' + m.houseSize + ' · rooms ' + m.rooms
+            + ' · per_room ' + m.perRoomScore + ' · household ' + m.houseSize + ' · rooms ' + m.rooms
             + ' · total income ' + (m.totalIncome || 0) + ' · earning ' + (m.earningCount || 0)
             + ' · head profession ' + (m.headProfessionId || 'unknown')
             + ' · member professions ' + ((m.memberProfessionIds || []).join(',') || 'none'));
@@ -3158,7 +3200,12 @@
             jsonAudit.pmtEstimate.difference = pmtRound3(jsonAudit.serverScore - jsonAudit.pmtEstimate.estimateExact);
             jsonAudit.pmtEstimate.match = jsonAudit.pmtEstimate.estimate === jsonAudit.serverScore;
             jsonAudit.pmtEstimate.impliedBase = pmtRound3(jsonAudit.serverScore
-              - (jsonAudit.pmtEstimate.raw + jsonAudit.pmtEstimate.roomScore));
+              - (jsonAudit.pmtEstimate.raw + jsonAudit.pmtEstimate.perRoomScore));
+            jsonAudit.pmtEstimate.oldDifference = pmtRound3(jsonAudit.serverScore
+              - jsonAudit.pmtEstimate.oldEstimateExact);
+            jsonAudit.pmtEstimate.oldMatch = jsonAudit.pmtEstimate.oldEstimate === jsonAudit.serverScore;
+            jsonAudit.pmtEstimate.oldImpliedBase = pmtRound3(jsonAudit.serverScore
+              - (jsonAudit.pmtEstimate.raw + jsonAudit.pmtEstimate.oldRoomScore));
           }
           jsonAudit.serverScorePath = jsonScore ? jsonScore.path : '';
           audits.push(jsonAudit);
@@ -3273,7 +3320,12 @@
         audit.pmtEstimate.difference = pmtRound3(audit.serverScore - audit.pmtEstimate.estimateExact);
         audit.pmtEstimate.match = audit.pmtEstimate.estimate === audit.serverScore;
         audit.pmtEstimate.impliedBase = pmtRound3(audit.serverScore
-          - (audit.pmtEstimate.raw + audit.pmtEstimate.roomScore));
+          - (audit.pmtEstimate.raw + audit.pmtEstimate.perRoomScore));
+        audit.pmtEstimate.oldDifference = pmtRound3(audit.serverScore
+          - audit.pmtEstimate.oldEstimateExact);
+        audit.pmtEstimate.oldMatch = audit.pmtEstimate.oldEstimate === audit.serverScore;
+        audit.pmtEstimate.oldImpliedBase = pmtRound3(audit.serverScore
+          - (audit.pmtEstimate.raw + audit.pmtEstimate.oldRoomScore));
       }
       row.pmtEstimate = audit.pmtEstimate || null;
       if (payload && payload._pdfOnly) audit.findings.unshift({ severity: 'medium', message: 'JSON পাওয়া যায়নি; PDF আছে, কিন্তু বিস্তারিত যাচাই করা যায়নি' });
@@ -3443,13 +3495,13 @@
       return visibleRows();
     }
     function rowsToCsv(rows) {
-      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members', 'serverScore', 'estimatedScore', 'scoreDifference', 'impliedBase', 'auditScore'];
+      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members', 'serverScore', 'estimatedScore', 'scoreDifference', 'impliedBase', 'oldEstimatedScore', 'oldImpliedBase', 'auditScore'];
       function cell(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
-      var header = cols.map(function (c) { return c === 'serverScore' ? 'Server Score' : c === 'estimatedScore' ? 'Estimated Score' : c === 'scoreDifference' ? 'Difference' : c === 'impliedBase' ? 'Implied Base' : c === 'auditScore' ? 'Audit Score' : c; }).join(',');
+      var header = cols.map(function (c) { return c === 'serverScore' ? 'Server Score' : c === 'estimatedScore' ? 'Estimated Score' : c === 'scoreDifference' ? 'Difference' : c === 'impliedBase' ? 'Implied Base' : c === 'oldEstimatedScore' ? 'Old Estimated Score' : c === 'oldImpliedBase' ? 'Old Implied Base' : c === 'auditScore' ? 'Audit Score' : c; }).join(',');
       return [header].concat((rows || []).map(function (r) {
         var a = helperState.audits[r.key];
         var est = a && a.pmtEstimate && a.pmtEstimate.available ? a.pmtEstimate : null;
-        return cols.map(function (c) { return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'estimatedScore' ? (est ? est.estimate : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'impliedBase' ? (est && est.impliedBase != null ? est.impliedBase : '') : r[c]); }).join(',');
+        return cols.map(function (c) { return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'estimatedScore' ? (est ? est.estimate : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'impliedBase' ? (est && est.impliedBase != null ? est.impliedBase : '') : c === 'oldEstimatedScore' ? (est ? est.oldEstimate : '') : c === 'oldImpliedBase' ? (est && est.oldImpliedBase != null ? est.oldImpliedBase : '') : r[c]); }).join(',');
       })).join('\n');
     }
     function downloadText(text, filename, type) {
@@ -4390,7 +4442,7 @@
         return '<section class="fch-card"><div class="fch-card-head"><div class="fch-title-group">'
           + '<span class="fch-step">∑</span><h2 class="fch-title">PMT Formula Test</h2></div></div>'
           + '<p style="margin:0 0 8px;color:var(--fch-sub)">Check selected/visible drafts: Helper computes Estimated Score '
-          + '(934 + PMT option scores + room scores) and compares it with the official Server Score, '
+          + '(round(871 + PMT option scores - 7*(household/rooms)), per-room counted once) and compares it with the official Server Score, '
           + 'collecting the implied base across drafts to determine the formula.</p>'
           + '<div class="fch-tools"><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="pmt-test-selected">'
           + fchLabel('check', 'PMT test selected') + '</button>'
