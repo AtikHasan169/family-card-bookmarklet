@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v189';
+  const FC_INJECT_ACTUAL_VERSION = 'v190';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16594,7 +16594,7 @@
     const benefitDone = mode === 'halnagad' || verdict === 'none';
     const core = [
       ['preparing', 'running', 'checking panel data'],
-      ['captcha-image', isBrn ? 'skipped' : 'pending', isBrn ? 'BRN — no captcha' : ''],
+      ['captcha-image', isBrn ? 'skipped' : 'running', isBrn ? 'BRN — no captcha' : 'checking captcha type (Turnstile / image)'],
       ['captcha-ocr', isBrn ? 'skipped' : 'pending', isBrn ? 'BRN — no captcha' : ''],
       ['verification', 'pending', ''],
       ['benefit-decision', benefitDone ? 'done' : 'pending',
@@ -16608,6 +16608,8 @@
       mode: mode || (prev && prev.mode) || 'normal',
       test: !!(payload && payload._fcRequestTest),
       visual: !!(payload && payload._fcTabVisual),
+      fillMode: payload && payload._fcTabVisual ? 'tabview'
+        : payload && payload._fcRequestTest ? 'draft' : 'submit',
       familyId: '', familyIdSource: '',
       headName: String(head.name_en || head.name_bn
         || (prev && prev.headName) || '').slice(0, 120),
@@ -20749,13 +20751,17 @@
     }
     return { driver, siteKey };
   }
-  // (v189) A visible website Turnstile widget is authoritative
+  // (v190) A visible website Turnstile widget is authoritative
   // even if captcha-config is slow/fails or its shape changes:
   // never fall back to mews image/OCR while it is on screen.
+  // Current app.js renders a manual "I'm not a robot" Cloudflare
+  // button inside .captcha--turnstile with no .cf-turnstile /
+  // data-sitekey / hidden input until execute — detect that too,
+  // otherwise the run sat in Preparing waiting on config.
   function fcVisibleTurnstile() {
     try {
       const els = document.querySelectorAll(
-        '.cf-turnstile, [data-sitekey], input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
+        '.captcha--turnstile, .cf-turnstile, [data-sitekey], input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
       let siteKey = '';
       for (const el of els) {
         const key = el.getAttribute && (el.getAttribute('data-sitekey')
@@ -20768,7 +20774,9 @@
         const visible = (!style || (style.display !== 'none'
             && style.visibility !== 'hidden'))
           && (!rect || (rect.width > 0 && rect.height > 0));
-        const isWidget = el.classList && el.classList.contains('cf-turnstile')
+        const isWidget = el.classList
+            && (el.classList.contains('cf-turnstile')
+              || el.classList.contains('captcha--turnstile'))
           || /challenges\.cloudflare\.com/.test(String(el.src || ''))
           || !!key;
         if (visible && isWidget) return { visible: true, siteKey };
@@ -20780,6 +20788,22 @@
       // mounted Turnstile (interaction-only may be collapsed).
       if (document.querySelector('input[name="cf-turnstile-response"]')) {
         return { visible: true, siteKey };
+      }
+      // Manual-button component without driver class yet: visible
+      // captcha box carrying the Cloudflare robot checkbox text.
+      const boxes = document.querySelectorAll(
+        '.captcha-component, .captcha-container');
+      for (const box of boxes) {
+        const text = String(box.innerText || box.textContent || '');
+        if (!/not a robot|cloudflare/i.test(text)) continue;
+        const rect = box.getBoundingClientRect
+          ? box.getBoundingClientRect() : null;
+        if (rect && !(rect.width > 0 && rect.height > 0)) continue;
+        const keyEl = box.querySelector
+          ? box.querySelector('[data-sitekey]') : null;
+        const boxKey = keyEl && keyEl.getAttribute
+          ? String(keyEl.getAttribute('data-sitekey') || '').trim() : '';
+        return { visible: true, siteKey: siteKey || boxKey };
       }
     } catch (_) {}
     return { visible: false, siteKey: '' };
@@ -20978,7 +21002,7 @@
           captchaManualOnly: true, progressMinimize: true,
           captchaElapsedMs: Date.now() - started,
           captchaRemainingMs: Math.max(0, 300000 - (Date.now() - started)),
-          captchaStatus: 'Complete the Turnstile captcha on the page — verification continues automatically. Stop cancels.',
+          captchaStatus: 'Complete the Turnstile checkbox on the page — verification continues automatically. Stop cancels.',
           message: 'Request: waiting for manual Turnstile completion…' });
       }
       await new Promise((r) => setTimeout(r, 400));
@@ -20987,17 +21011,25 @@
   }
   function fcWebsiteTurnstileToken() {
     try {
-      const hidden = document.querySelector(
+      const hiddenInputs = document.querySelectorAll(
         'input[name="cf-turnstile-response"]');
-      if (hidden && String(hidden.value || '').trim()) {
-        return String(hidden.value).trim();
+      for (const hidden of hiddenInputs) {
+        if (hidden && String(hidden.value || '').trim()) {
+          return String(hidden.value).trim();
+        }
       }
     } catch (_) {}
     for (const v of fcCaptchaVmTree()) {
-      const token = String(v.nidCaptchaValue || v.localCaptchaValue
-        || v.captchaValue || '').trim();
-      // Turnstile tokens are long; a short value is a mews answer.
-      if (token.length >= 80) return token;
+      const candidates = [v.nidCaptchaValue, v.localCaptchaValue,
+        v.captchaValue, v.captchaToken, v.turnstileToken,
+        v.cfTurnstileResponse, v.nidCaptchaToken,
+        v.captcha && v.captcha.token,
+        v.captcha && v.captcha.captcha_value];
+      for (const raw of candidates) {
+        const token = String(raw || '').trim();
+        // Turnstile tokens are long; a short value is a mews answer.
+        if (token.length >= 80) return token;
+      }
     }
     try {
       if (window.turnstile
@@ -21099,15 +21131,20 @@
       let config = null; let configError = null;
       try {
         const configPromise = fcCaptchaConfig(vm, !!forceConfig);
-        // (v189) Visible Turnstile: do not sit in Preparing for
-        // the full config timeout, and never mews-fallback.
-        config = visibleTurnstile.visible
-          ? await Promise.race([configPromise,
-              new Promise((resolve) => setTimeout(() => resolve(null), 3500))])
-          : await configPromise;
-        if (!config && visibleTurnstile.visible) {
-          configError = new Error('captcha-config slow — visible '
-            + 'Turnstile widget used');
+        // (v190) Driver check must complete promptly: visible
+        // Turnstile waits at most 800ms for config (site-key
+        // only) and never mews-fallbacks; otherwise config gets
+        // 4s before the bounded mews probe, so Preparing can
+        // never sit pending on a slow captcha-config.
+        let configTimedOut = false;
+        config = await Promise.race([configPromise,
+          new Promise((resolve) => setTimeout(() => {
+            configTimedOut = true; resolve(null);
+          }, visibleTurnstile.visible ? 800 : 4000))]);
+        if (configTimedOut) {
+          configError = new Error(visibleTurnstile.visible
+            ? 'captcha-config slow — visible Turnstile widget used'
+            : 'captcha-config slow (captcha-config-timeout)');
           configPromise.catch(() => {});
         }
       } catch (e) { configError = e; }
@@ -22133,8 +22170,8 @@
           captchaStage: 'turnstile-waiting', captchaSource: st.source,
           captchaArmed: true, captchaRefreshing: false,
           captchaManualOnly: true, progressMinimize: true,
-          captchaStatus: 'Complete the Turnstile captcha shown on the page — verification continues automatically. Stop cancels.',
-          message: 'Request: complete the Turnstile captcha on the page…' });
+          captchaStatus: 'Complete the Turnstile checkbox shown on the page — verification continues automatically. Stop cancels.',
+          message: 'Request: complete the Turnstile checkbox on the page…' });
         try {
           if (direct.websiteWidget) await fcTurnstileWaitExisting(st);
           else await fcTurnstileRenderDirect(st, direct.siteKey);
@@ -22531,8 +22568,15 @@
       st.source === 'website' ? 'website Verify' : 'direct verify-nid');
     fcReqResultPatch({ captcha: { method: st.answerSource,
       stage: st.answerSource === 'ocr' ? 'ocr-filled' : 'manual-filled',
-      attempt: st.attempt, source: st.source || 'direct' },
+      driver: st.driver || '', attempt: st.attempt,
+      source: st.source || 'direct' },
       verification: 'verifying' });
+    if (st.driver === 'turnstile') {
+      fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+        captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+        captchaStage: 'accepted', progressExpand: true,
+        captchaStatus: 'Turnstile completed — verifying…' });
+    }
     try { seqStatusPill(''); } catch (_) {}
     const outcome = await st.direct.verify(answer, st.answerSource);
     if (fcRequestCancelled) return;
