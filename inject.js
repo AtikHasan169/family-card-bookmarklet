@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v168';
+  const FC_INJECT_ACTUAL_VERSION = 'v169';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16156,6 +16156,11 @@
       no_of_rooms: roomVar && roomVar.children ? roomVar.children : [],
       lookups: dataRoot.lookups || [], divisions: dataRoot.divisions || [],
       permanent_divisions: dataRoot.divisions || [], bank_divisions: dataRoot.divisions || [],
+      // (v169) Any-page synthetic owner must carry page-data bank
+      // sources, else Submit gate sees 0 banks on a non-form page.
+      banks: [], branches: [],
+      currentUser: dataRoot.current_user || dataRoot.currentUser
+        || dataRoot.user || (ctx.vm && ctx.vm.currentUser) || null,
       familyMembers: [], cashUsageRows: [], external_user_info: null,
       isDeclarationConsented: 0,
       data: {
@@ -16180,6 +16185,13 @@
         for (const k of Object.keys(map)) if (this.draftSyncHashes[k]) fd.set(map[k], this.draftSyncHashes[k]);
       },
     };
+    owner.banks = fcReqBankListFrom(dataRoot);
+    owner._fcPageBanks = owner.banks;
+    if (owner.currentUser && Array.isArray(owner.currentUser.bank_branches)) {
+      owner.branches = owner.currentUser.bank_branches;
+    } else if (Array.isArray(dataRoot.bank_branches)) {
+      owner.branches = dataRoot.bank_branches;
+    }
     owner.buildDraftFormData = (moduleName) => fcReqBuildDraftFormData(owner, moduleName);
     owner.uploadMediaField = async (field, file) => {
       const fd = new FormData();
@@ -16228,31 +16240,127 @@
     if (list.length === 1) return idOf(list[0]);
     return null;
   }
+  // (v169) Bank loading: direct any-page owner may start with
+  // 0 banks (no form VM, synthetic owner, assignment not yet
+  // loaded). Load/retry banks + assigned branches from page
+  // data / VM lists / payment-processors / get-banks /
+  // get-branches before any gate; a network/server load failure
+  // is an exact retryable error, never a false "bank missing".
+  function fcReqBankRetryDelay(attempt) {
+    let base = 400;
+    try {
+      if (typeof window !== 'undefined'
+          && Number(window.__FC_BANK_RETRY_MS__) >= 0
+          && window.__FC_BANK_RETRY_MS__ !== undefined) {
+        base = Number(window.__FC_BANK_RETRY_MS__);
+      }
+    } catch (_) {}
+    return new Promise((r) => setTimeout(r, base * attempt * attempt));
+  }
+  function fcReqBankListFrom(body) {
+    const out = [];
+    const seen = new Set();
+    const pushArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const b of arr) {
+        const n = fcReqBankObjNorm(b);
+        if (!n || seen.has(n.id)) continue;
+        const type = String((b && (b.type || b.processor_type
+          || b.payment_type || b.category)) || '').toLowerCase();
+        const nm = String(n.name_en || n.name || '').toLowerCase();
+        if (/mfs|mobile/.test(type)
+            || /^(bkash|nagad|rocket|upay|mcash)\b/.test(nm)) continue;
+        seen.add(n.id); out.push(n);
+      }
+    };
+    const visit = (o, depth) => {
+      if (!o || depth > 3) return;
+      if (Array.isArray(o)) { pushArr(o); return; }
+      if (typeof o !== 'object') return;
+      for (const k of ['bank', 'banks', 'payment_processors',
+          'paymentProcessors', 'processors', 'bank_names',
+          'bank_list', 'current_user', 'currentUser', 'user',
+          'data', 'result']) {
+        if (o[k] !== undefined) visit(o[k], depth + 1);
+      }
+      if ((o.id ?? o.bank_id) && (o.name || o.name_en || o.name_bn)) {
+        pushArr([o]);
+      }
+    };
+    visit(body, 0);
+    return out;
+  }
+  function fcReqBranchListFrom(body) {
+    const out = []; const seen = new Set();
+    const visit = (o, depth) => {
+      if (!o || depth > 3) return;
+      if (Array.isArray(o)) {
+        for (const b of o) {
+          const id = Number(b && typeof b === 'object'
+            ? (b.id ?? b.value) : b);
+          if (id && !seen.has(id)) { seen.add(id); out.push(b); }
+        }
+        return;
+      }
+      if (typeof o !== 'object') return;
+      for (const k of ['branches', 'bank_branches', 'branch',
+          'data', 'result']) {
+        if (o[k] !== undefined) visit(o[k], depth + 1);
+      }
+    };
+    visit(body, 0);
+    return out;
+  }
   async function fcReqLoadBranches(owner, bankId, districtId) {
     let list = [];
     try {
       for (const v of [owner, ...getVueNodes().allVms]) {
         if (!v) continue;
-        if (Array.isArray(v.branches) && v.branches.length) { list = v.branches; break; }
-        if (v.currentUser && Array.isArray(v.currentUser.bank_branches)
-            && v.currentUser.bank_branches.length) {
-          list = v.currentUser.bank_branches; break;
-        }
+        const cand = (Array.isArray(v.branches) && v.branches.length)
+          ? v.branches
+          : (v.currentUser && Array.isArray(v.currentUser.bank_branches)
+              && v.currentUser.bank_branches.length)
+            ? v.currentUser.bank_branches : null;
+        if (!cand) continue;
+        // Cached list counts only if it can belong to this bank
+        // (assigned branches carry bank_id, or no bank filter).
+        const belongs = !bankId || cand.some((b) => !b
+          || typeof b !== 'object'
+          || Number(b.bank_id ?? b.bank_name_id
+              ?? (b.bank && b.bank.id)) === Number(bankId)
+          || !(b.bank_id ?? b.bank_name_id ?? (b.bank && b.bank.id)));
+        if (belongs) { list = cand; break; }
       }
     } catch (_) {}
-    if ((!list.length || bankId) && owner && owner.$axios && bankId) {
+    if (!owner || !owner.$axios || !bankId) return list;
+    if (list.length && list.some((b) => b && typeof b === 'object'
+        && Number(b.bank_id ?? b.bank_name_id
+          ?? (b.bank && b.bank.id)) === Number(bankId))) return list;
+    let lastErr = null; let sawSuccess = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         const res = await owner.$axios.get(fcReqApiUrl(owner,
           'global/get-branches/' + encodeURIComponent(String(bankId))),
           { params: districtId ? { bank_district_id: districtId } : {},
             timeout: 60000 });
-        const body = (res && res.data) || [];
-        const arr = Array.isArray(body) ? body
-          : (body.data || body.branches || []);
-        if (Array.isArray(arr) && arr.length) list = arr;
-      } catch (_) {}
+        sawSuccess = true;
+        const arr = fcReqBranchListFrom((res && res.data) || []);
+        if (arr.length) return arr;
+        if (list.length) return list;
+        // Empty can be assignment-not-loaded race: retry, then
+        // accept the empty list as genuine.
+        if (attempt < 3) await fcReqBankRetryDelay(attempt);
+      } catch (e) {
+        lastErr = e;
+        if (list.length) return list;
+        if (attempt < 3 && fcReqRetryableNetError(e)) {
+          await fcReqBankRetryDelay(attempt); continue;
+        }
+        break;
+      }
     }
-    return Array.isArray(list) ? list : [];
+    if (lastErr && !sawSuccess) throw lastErr;
+    return list;
   }
   // (v158 bank cascade) Branch selected but parent bank blank:
   // enumerator assigned branches load without bank_name ever being
@@ -16302,14 +16410,31 @@
   }
   function fcReqCollectBanks(owner) {
     const out = [];
+    const add = (b) => {
+      const n = fcReqBankObjNorm(b);
+      if (n && !out.some((x) => x.id === n.id)) out.push(n);
+    };
     try {
       for (const v of [owner, ...getVueNodes().allVms]) {
         if (!v) continue;
+        const st = v.$store && v.$store.state;
         for (const arr of [v.banks, v.bank_names, v.processors,
-            v.currentUser && v.currentUser.bank ? [v.currentUser.bank] : null]) {
-          if (Array.isArray(arr)) for (const b of arr) {
-            const n = fcReqBankObjNorm(b);
-            if (n && !out.some((x) => x.id === n.id)) out.push(n);
+            v.payment_processors, v.paymentProcessors, v.bankList,
+            v._fcPageBanks,
+            st && st.banks, st && st.payment_processors,
+            st && st.paymentProcessors,
+            v.currentUser && v.currentUser.bank ? [v.currentUser.bank] : null,
+            v.currentUser && v.currentUser.bank_id
+              ? [{ id: v.currentUser.bank_id,
+                  name: v.currentUser.bank_name || '' }] : null]) {
+          if (Array.isArray(arr)) for (const b of arr) add(b);
+        }
+        // Assigned-branch parent metadata is a bank source too.
+        for (const arr of [v.branches,
+            v.currentUser && v.currentUser.bank_branches]) {
+          if (Array.isArray(arr)) for (const br of arr) {
+            const p = fcReqBranchParentBank(br, null, []);
+            if (p) add(p);
           }
         }
       }
@@ -16349,20 +16474,101 @@
     } catch (_) {}
     return fcReqAssignedUser(owner);
   }
+  function fcReqBankLocationIds(owner, payload, extra) {
+    const d = (owner && owner.data) || {};
+    const head = (payload && payload.head) || {};
+    const defs = (payload && payload.form_defaults) || {};
+    const vals = [d.bank_district_id, head.bank_district_id,
+      defs.bank_district_id, d.district_id, head.address_district_id,
+      d.permanent_district_id, head.permanent_address_district_id,
+      d.bank_division_id, head.bank_division_id, d.division_id,
+      head.address_division_id, ...(extra || [])];
+    return [...new Set(vals.map((v) => Number(v))
+      .filter((n) => Number.isFinite(n) && n > 0))];
+  }
   async function fcReqLoadBanks(owner, locationId) {
     let banks = fcReqCollectBanks(owner);
-    if (!banks.length && owner && owner.$axios && locationId) {
-      try {
-        const res = await owner.$axios.get(fcReqApiUrl(owner,
-          'global/payment-processors/' + encodeURIComponent(String(locationId))),
-          { timeout: 60000 });
-        const body = (res && res.data) || {};
-        const raw = body.bank || (body.data && body.data.bank)
-          || body.banks || (body.data && body.data.banks) || [];
-        if (Array.isArray(raw)) banks = raw.map(fcReqBankObjNorm).filter(Boolean);
-      } catch (_) {}
+    if (banks.length || !owner || !owner.$axios) return banks;
+    const ids = [...new Set((Array.isArray(locationId)
+      ? locationId : [locationId]).map((v) => Number(v))
+      .filter((n) => Number.isFinite(n) && n > 0))];
+    const endpoints = [];
+    for (const id of ids) {
+      endpoints.push('global/payment-processors/' + encodeURIComponent(String(id)));
     }
+    endpoints.push('global/payment-processors');
+    for (const id of ids) {
+      endpoints.push('global/get-banks/' + encodeURIComponent(String(id)));
+    }
+    endpoints.push('global/get-banks');
+    let lastErr = null; let sawSuccess = false;
+    for (const ep of endpoints) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const res = await owner.$axios.get(fcReqApiUrl(owner, ep),
+            { timeout: 60000 });
+          sawSuccess = true;
+          banks = fcReqBankListFrom((res && res.data) || {});
+          if (banks.length) {
+            try { owner.banks = banks; owner._fcPageBanks = banks; } catch (_) {}
+            return banks;
+          }
+          // 0 banks can be a not-yet-loaded race: retry this
+          // endpoint, then move to the next candidate.
+          if (attempt < 3) await fcReqBankRetryDelay(attempt);
+        } catch (e) {
+          lastErr = e;
+          const status = Number(e && e.response && e.response.status) || 0;
+          if (status === 404 || status === 405) break; // next endpoint
+          if (attempt < 3 && fcReqRetryableNetError(e)) {
+            await fcReqBankRetryDelay(attempt); continue;
+          }
+          break;
+        }
+      }
+      // Assignment may have landed while loading.
+      banks = fcReqCollectBanks(owner);
+      if (banks.length) return banks;
+    }
+    if (!sawSuccess && lastErr) throw lastErr;
     return banks;
+  }
+  // Multiple banks loaded: find the one containing the panel /
+  // Nondolalpur branch. Exactly one hit selects it; several hits
+  // are ambiguous (never guessed); none is a genuine missing.
+  async function fcReqFindBranchParent(owner, banks, desiredBranchId,
+      desiredNames, districtId) {
+    const norm = (v) => String(v || '').toLowerCase()
+      .replace(/branch|শাখা|bank|ব্যাংক|[-–—_.,()]/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    const wants = [...(desiredNames || []),
+      'Nondolalpur', 'নন্দলালপুর', 'Nondolpur', 'নন্দলপুর']
+      .map(norm).filter(Boolean);
+    const hits = [];
+    for (const bank of (banks || []).slice(0, 10)) {
+      let branches = [];
+      try {
+        branches = await fcReqLoadBranches(owner, bank.id, districtId);
+      } catch (e) {
+        if (!hits.length) throw e;
+        continue;
+      }
+      const hit = branches.find((b) => {
+        const id = Number(b && (b.id ?? b.value));
+        if (desiredBranchId && id === Number(desiredBranchId)) return true;
+        if (desiredBranchId) return false;
+        const label = norm(b && (b.name_bn || b.name_en || b.name
+          || b.text || b.label || ''));
+        return wants.some((w) => label === w
+          || (label.length >= 3 && w.length >= 3
+            && (label.includes(w) || w.includes(label))));
+      });
+      if (hit) hits.push({ bank,
+        branch: Number(hit.id ?? hit.value), branches });
+    }
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return { ambiguous: hits };
+    return null;
   }
   async function fcReqEnsureNormalBranch(owner, payload) {
     const d = (owner && owner.data) || {};
@@ -16383,10 +16589,34 @@
     if (!d.bank_name && owner && owner.data && owner.data.bank_name) {
       d.bank_name = owner.data.bank_name;
     }
-    let banks = await fcReqLoadBanks(owner, d.bank_district_id);
-    let branches = await fcReqLoadBranches(owner,
-      d.bank_name || head.bank_name_id || (user && user.bank_id),
-      d.bank_district_id);
+    const panelBankId = Number(d.bank_name || head.bank_name_id || 0);
+    const panelBranchId = Number(head.branch_name_id
+      || d.branch_name || 0);
+    let banks = [];
+    try {
+      banks = await fcReqLoadBanks(owner,
+        fcReqBankLocationIds(owner, payload));
+    } catch (e) {
+      if (!panelBankId || !panelBranchId) {
+        throw fcReqError('bank', new Error(
+          'bank list load failed (network/server): '
+          + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+          + ' — Resume to retry bank load; bank is not missing'));
+      }
+    }
+    let branches = [];
+    try {
+      branches = await fcReqLoadBranches(owner,
+        d.bank_name || head.bank_name_id || (user && user.bank_id),
+        d.bank_district_id);
+    } catch (e) {
+      if (!panelBankId || !panelBranchId) {
+        throw fcReqError('bank', new Error(
+          'branch list load failed (network/server): '
+          + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+          + ' — Resume to retry branch load; branch is not missing'));
+      }
+    }
     if (!branches.length && user && Array.isArray(user.bank_branches)) {
       branches = user.bank_branches;
     }
@@ -16396,6 +16626,7 @@
       [head.branch_name, head.address_thana_name,
        head.permanent_address_thana_name, head.bank_district_name]);
     if (!pick && Number(d.branch_name)) pick = Number(d.branch_name);
+    if (!pick && panelBranchId) pick = panelBranchId;
     const pickObj = branches.find((b) =>
       Number(b && (b.id ?? b.value)) === Number(pick)) || null;
     // Parent bank first: model/panel, assigned user, branch
@@ -16414,21 +16645,62 @@
         .some((n) => String(n || '').toLowerCase().trim() === want));
       if (hits.length === 1) bank = hits[0];
     }
+    if (!bank && banks.length > 1) {
+      // Only one bank in the area contains the Nondolalpur /
+      // panel branch: search each bank's branches exactly.
+      let found = null;
+      try {
+        found = await fcReqFindBranchParent(owner, banks,
+          desiredBranchId,
+          [head.branch_name, head.address_thana_name,
+           head.permanent_address_thana_name],
+          d.bank_district_id);
+      } catch (e) {
+        throw fcReqError('bank', new Error(
+          'branch list load failed (network/server): '
+          + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+          + ' — Resume to retry branch load; bank is not missing'));
+      }
+      if (found && found.ambiguous) {
+        throw fcReqError('bank', new Error(
+          'bank ambiguous — Nondolalpur/panel branch found under '
+          + found.ambiguous.map((h) => (h.bank.name || h.bank.id)
+            + ' (#' + h.bank.id + ')').join(', ')
+          + '; pick the bank in the panel — Bank not saved, no guess'));
+      }
+      if (found) {
+        bank = found.bank; pick = found.branch;
+        branches = found.branches;
+      }
+    }
     if (!bank) {
       throw fcReqError('bank', new Error(
         'bank name missing — branch '
         + (pick ? pick + ' selected' : 'blank')
         + ' but parent bank could not be resolved from assigned '
         + 'bank/branch metadata/bank list (' + banks.length
-        + ' bank(s)) — Bank not saved'));
+        + ' bank(s) loaded'
+        + (banks.length > 1
+          ? ', none contains the Nondolalpur/panel branch' : '')
+        + ') — Bank not saved'));
     }
     // Select bank first, then (re)load its branches and branch.
     d.bank_name = bank.id;
     if (!banks.some((b) => b.id === bank.id)) banks = [bank, ...banks];
-    if (owner && owner.$el) owner.banks = banks;
+    owner.banks = banks; owner._fcPageBanks = banks;
     owner._fcBankName = bank.name_bn || bank.name || '';
-    const bankBranches = await fcReqLoadBranches(owner, bank.id,
-      d.bank_district_id);
+    let bankBranches = [];
+    try {
+      bankBranches = await fcReqLoadBranches(owner, bank.id,
+        d.bank_district_id);
+    } catch (e) {
+      if (!pick) {
+        throw fcReqError('bank', new Error(
+          'branch list load failed (network/server): '
+          + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+          + ' — Resume to retry branch load; branch is not missing'));
+      }
+    }
     if (bankBranches.length) branches = bankBranches;
     pick = fcReqBranchPick(branches, desiredBranchId,
       [head.branch_name, head.address_thana_name,
@@ -16444,7 +16716,7 @@
       Number(b && (b.id ?? b.value)) === Number(pick)) || null;
     owner._fcBranchName = branchObj
       ? (branchObj.name_bn || branchObj.name_en || branchObj.name || '') : '';
-    if (branches.length && owner && owner.$el) owner.branches = branches;
+    if (branches.length) owner.branches = branches;
     d.branch_name = pick;
     try {
       const nodes = getVueNodes();
@@ -18475,7 +18747,7 @@
     };
     const bankCtx = { currentUser: null, branches: [], banks: [],
       mobileOwnership: [], bankForm: null };
-    bankCtx.currentUser = await fcReqNetRetry(() => fcReqLoadAssignedBank(vm), 'assigned bank list', 'bank_mfs_info');
+    bankCtx.currentUser = await fcReqLoadAssignedBank(vm);
     bankCtx.banks = fcReqCollectBanks(vm);
     try {
       for (const v of [vm, ...getVueNodes().allVms]) {
@@ -18500,9 +18772,20 @@
       bankCtx.branches = bankCtx.currentUser.bank_branches;
     }
     if (!bankCtx.banks.length) {
-      bankCtx.banks = await fcReqNetRetry(() => fcReqLoadBanks(vm,
-        head.bank_district_id || head.address_district_id),
-        'bank list', 'bank_mfs_info');
+      try {
+        bankCtx.banks = await fcReqLoadBanks(vm,
+          fcReqBankLocationIds(vm, payload,
+            [ben.bank_district_id, ben.district_id,
+             bankCtx.bankForm && bankCtx.bankForm.bank_district_id]));
+      } catch (e) {
+        if (!(head.bank_name_id || ben.bank_name)
+            || !(head.branch_name_id || ben.branch_name)) {
+          throw fcReqError('bank_mfs_info', new Error(
+            'bank list load failed (network/server): '
+            + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+            + ' — Resume to retry bank load; bank is not missing'));
+        }
+      }
     }
     if (!bankCtx.branches.length) {
       const bankId0 = (bankCtx.currentUser && bankCtx.currentUser.bank_id)
@@ -18511,9 +18794,50 @@
       const dist0 = head.bank_district_id
         || (bankCtx.bankForm && bankCtx.bankForm.bank_district_id)
         || ben.bank_district_id;
-      if (bankId0) bankCtx.branches = await fcReqNetRetry(() => fcReqLoadBranches(vm, bankId0, dist0), 'branch list', 'bank_mfs_info');
+      if (bankId0) {
+        try {
+          bankCtx.branches = await fcReqLoadBranches(vm, bankId0, dist0);
+        } catch (e) {
+          if (!head.branch_name_id && !ben.branch_name) {
+            throw fcReqError('bank_mfs_info', new Error(
+              'branch list load failed (network/server): '
+              + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+              + ' — Resume to retry branch load; branch is not missing'));
+          }
+        }
+      }
     }
-    const bankBuilt = fcReqBankPayload(head, ben, defs, bankCtx);
+    let bankHead = head;
+    if (!(bankCtx.currentUser && bankCtx.currentUser.bank_id)
+        && !head.bank_name_id && !ben.bank_name
+        && bankCtx.banks.length > 1) {
+      let found = null;
+      try {
+        found = await fcReqFindBranchParent(vm, bankCtx.banks,
+          head.branch_name_id || ben.branch_name || null,
+          [head.branch_name, head.address_thana_name,
+           head.permanent_address_thana_name],
+          head.bank_district_id || ben.bank_district_id);
+      } catch (e) {
+        throw fcReqError('bank_mfs_info', new Error(
+          'branch list load failed (network/server): '
+          + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
+          + ' — Resume to retry branch load; bank is not missing'));
+      }
+      if (found && found.ambiguous) {
+        throw fcReqError('bank_mfs_info', new Error(
+          'bank ambiguous — Nondolalpur/panel branch found under '
+          + found.ambiguous.map((h) => (h.bank.name || h.bank.id)
+            + ' (#' + h.bank.id + ')').join(', ')
+          + '; pick the bank in the panel — Bank not saved, no guess'));
+      }
+      if (found) {
+        bankHead = { ...head, bank_name_id: found.bank.id,
+          branch_name_id: found.branch };
+        bankCtx.branches = found.branches;
+      }
+    }
+    const bankBuilt = fcReqBankPayload(bankHead, ben, defs, bankCtx);
     if (halTabs.tabs.includes('bank_mfs_info') && bankBuilt.missing.length) {
       fcReqStep('bank_mfs_info', 'bank_mfs_info', 'failed',
         'missing bank/MFS fields: ' + bankBuilt.missing.join(', '));
