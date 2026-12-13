@@ -2430,6 +2430,14 @@
       font:inherit; font-size:12.5px; font-weight:700; cursor:pointer;
       box-shadow:0 12px 30px rgba(15,23,42,.38); }
     #requestProgressReopen.show { display:flex; }
+    /* (v4.9.330) Bottom dock clearance: the dock now holds Extract +
+       Auto-Fill, the full-width Request button and the credit line
+       (~150px tall), but .container only reserved 90px, so the last
+       Form Photos row (House photo) could not scroll clear of the
+       three buttons. Reserve dock height + breathing room in every
+       mode/viewport so applicant/signature/house are fully visible. */
+    .container { padding-bottom: 196px; scroll-padding-bottom: 196px; }
+    #pulledCard { margin-bottom: 12px; scroll-margin-bottom: 196px; }
     @media (prefers-reduced-motion: reduce) {
       .request-step-spinner { animation:none !important; }
     }
