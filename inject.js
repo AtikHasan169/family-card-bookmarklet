@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v162';
+  const FC_INJECT_ACTUAL_VERSION = 'v164';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -6448,18 +6448,82 @@
   // as numeric overrides. Ranges are the site's option counts;
   // out-of-range counts resolve to null (reported, never guessed).
   const PROGRAM_COUNT_RANGE = { 75: [0, 10], 77: [1, 10], 142: [0, 6], 139: [0, 6], 140: [0, 6], 141: [0, 6] };
+  const PROGRAM_COUNT_IDS = [75, 77, 142, 139, 140, 141];
+  const PROGRAM_COUNT_BASE_LOCAL = { 75: 716, 77: 726, 142: 709, 139: 688, 140: 695, 141: 702 };
+  // (v163) Programme counts are DERIVED from the current member
+  // rows (head once) — never from a stale summary count or a
+  // stale program_fields pick. A stored female_count=10 /
+  // program_fields[77]=736 survived member edits and printed
+  // "female 10" in the PDF preview for a small family. Count
+  // picks are ignored everywhere; counts cap to option ranges.
+  function fcProgramCountsFromPeople(people) {
+    const counts = { male: 0, female: 0, hijra: 0, total: 0,
+      abroadMale: 0, abroadFemale: 0, abroadHijra: 0, abroadTotal: 0 };
+    const seenIds = new Set(); let headSeen = false;
+    for (const p of (Array.isArray(people) ? people : [])) {
+      if (!p || typeof p !== 'object') continue;
+      const id = String(p.verification_number || p.nid_or_brn || p.nid
+        || p.brn_id || '').replace(/\D+/g, '');
+      const isHead = Number(p.relationship_id || p.relation_id) === 260
+        || canonicalRelationName(p.relation || p.relationship) === 'Head/Self'
+        || p.is_self === true;
+      if (id && seenIds.has(id)) continue; // head listed twice counts once
+      if (isHead && headSeen && !id) continue;
+      if (id) seenIds.add(id);
+      if (isHead) headSeen = true;
+      counts.total++;
+      const relName = canonicalRelationName(p.relation || p.relationship
+        || p.relation_name || p.relation_bn || p.relation_en)
+        || ID_TO_RELATION_MAP[Number(p.relationship_id || p.relation_id)];
+      let gid = 0;
+      if (relName && RELATION_GENDER_MAP[relName]) gid = RELATION_GENDER_MAP[relName];
+      else {
+        const gName = canonicalGenderName(p.gender);
+        if (gName) gid = gName === 'Female' ? 24 : gName === 'Other' ? 95 : 23;
+        else if (p.gender_id !== undefined && p.gender_id !== null
+            && String(p.gender_id).trim() !== '') gid = normalizeGenderId(p.gender_id);
+        else if (isHead) gid = 24;
+      }
+      const bucket = gid === 23 ? 'male' : gid === 24 ? 'female'
+        : gid === 95 ? 'hijra' : '';
+      if (bucket) counts[bucket]++;
+      if (Number(p.is_abroad) === 1) {
+        counts.abroadTotal++;
+        if (bucket) counts['abroad' + bucket[0].toUpperCase() + bucket.slice(1)]++;
+      }
+    }
+    counts.male = Math.min(10, counts.male);
+    counts.female = Math.min(10, counts.female);
+    counts.hijra = Math.min(6, counts.hijra);
+    counts.abroadMale = Math.min(6, counts.abroadMale);
+    counts.abroadFemale = Math.min(6, counts.abroadFemale);
+    counts.abroadHijra = Math.min(6, counts.abroadHijra);
+    return counts;
+  }
+  function fcProgramCountIdsFromPeople(people) {
+    const c = fcProgramCountsFromPeople(people);
+    const ids = { 75: 716 + c.male, 142: 709 + c.hijra,
+      139: 688 + c.abroadMale, 140: 695 + c.abroadFemale,
+      141: 702 + c.abroadHijra };
+    if (c.female > 0) ids[77] = 726 + c.female; // no 0 option
+    return { counts: c, ids };
+  }
   function programFallbackId(fid, derived, progOverrides) {
-    const ov = progOverrides ? (progOverrides[fid] ?? progOverrides[String(fid)]) : undefined;
-    if (ov !== undefined && ov !== null && ov !== false && /^\d+$/.test(String(ov).trim())) return Number(ov);
+    const isCount = PROGRAM_COUNT_IDS.includes(Number(fid));
+    if (!isCount) {
+      const ov = progOverrides ? (progOverrides[fid] ?? progOverrides[String(fid)]) : undefined;
+      if (ov !== undefined && ov !== null && ov !== false && /^\d+$/.test(String(ov).trim())) return Number(ov);
+    }
     if (derived && typeof derived === 'object' && derived.number !== undefined) {
-      const base = (typeof PROGRAM_COUNT_BASE !== 'undefined') ? PROGRAM_COUNT_BASE[fid] : undefined;
+      const base = PROGRAM_COUNT_BASE_LOCAL[fid];
       const range = PROGRAM_COUNT_RANGE[fid];
-      const num = Number(derived.number);
+      let num = Number(derived.number);
       if (base === undefined || !Number.isFinite(num)) return null;
-      if (range && (num < range[0] || num > range[1])) return null;
       if (Number(fid) === 77 && num === 0) return null; // no 0 option
+      if (range) num = Math.min(range[1], Math.max(range[0], num));
       return base + num;
     }
+    if (isCount) return null; // stale count pick never stands alone
     if (typeof derived === 'number') return derived;
     return null;
   }
@@ -6734,13 +6798,14 @@
       if (ov === null || ov === false) pmt.delete(id);
     }
     const prog = new Set(ELIGIBILITY_PROG_DERIVED);
-    if (counts && Number(counts.femaleCount) === 0
-        && progOv[77] === undefined && progOv['77'] === undefined) prog.delete(77);
+    if (counts && Number(counts.femaleCount) === 0) prog.delete(77);
     for (const k of Object.keys(progOv)) {
       const id = Number(k);
+      if (PROGRAM_COUNT_IDS.includes(id)) continue; // derived, stale pick ignored
       if (Number.isFinite(id) && id > 0 && progOv[k] !== null && progOv[k] !== false) prog.add(id);
     }
     for (const id of [...prog]) {
+      if (PROGRAM_COUNT_IDS.includes(Number(id))) continue;
       const ov = progOv[id] ?? progOv[String(id)];
       if (ov === null || ov === false) prog.delete(id);
     }
@@ -6775,7 +6840,8 @@
       // labour-like households get neither and stay blank.
       delete pmtOverrides[22]; delete pmtOverrides['22'];
     }
-    const progOverrides = (defs && defs.program_fields) || {};
+    const progOverrides = { ...((defs && defs.program_fields) || {}) };
+    for (const cid of PROGRAM_COUNT_IDS) { delete progOverrides[cid]; delete progOverrides[String(cid)]; }
     const pulledPmt = (defs && defs.pulledPmt && typeof defs.pulledPmt.get === 'function') ? defs.pulledPmt : null;
     const hasSpouseInHousehold = targetMemberList.some(mm => mm.relation === 'Husband' || mm.relation === 'Wife');
 
@@ -6813,7 +6879,9 @@
       const spouseBand = EDU_ID_TO_BAND[spouseEduId];
       if (spouseBand !== undefined) derivedPmt.set(18, PMT_EDU_BAND[18][spouseBand]);
     }
-    const abroadPeople=[headMember,...targetMemberList].filter(Boolean); const abroadByGender={male:0,female:0,hijra:0,total:0}; abroadPeople.forEach(m=>{if(Number(m.is_abroad)!==1)return;abroadByGender.total++;const gid=Number(m.gender_id??m.genderId??0);const g=m.gender||(gid===23?'Male':gid===24?'Female':gid===95?'Other':'');if(g==='Male')abroadByGender.male++;else if(g==='Female')abroadByGender.female++;else if(g==='Other')abroadByGender.hijra++;}); derivedPmt.set(29, abroadByGender.total?275:276);
+    const abroadCounts = fcProgramCountsFromPeople(abroadPeople);
+    const abroadByGender = { male: abroadCounts.abroadMale, female: abroadCounts.abroadFemale, hijra: abroadCounts.abroadHijra, total: abroadCounts.abroadTotal };
+    derivedPmt.set(29, abroadByGender.total?275:276);
     derivedPmt.set(571, 572); // land/dwelling ownership: নিজস্ব (Owner) — user default; override via form_defaults.pmt
     derivedPmt.set(47, [559, 563, 435, 591]); // durable assets everyone has: fan, bed, mobile, tubewell — user default; override via form_defaults.pmt
     derivedPmt.set(548, 550); // cooking fuel: কাঠ/খড়ি/লাকড়ি (wood) — user default; override via form_defaults.pmt
@@ -6831,9 +6899,9 @@
     if (q22.derived) derivedPmt.set(22, q22.derived); // 402 agriculture / 404 no labour-like profession
 
     const derivedProg = new Map();
-    derivedProg.set(75, { number: counts.maleCount });
-    derivedProg.set(77, { number: counts.femaleCount });
-    derivedProg.set(142, { number: counts.otherGenderCount || 0 });
+    derivedProg.set(75, { number: Math.min(10, Number(counts.maleCount) || 0) });
+    derivedProg.set(77, { number: Math.min(10, Number(counts.femaleCount) || 0) });
+    derivedProg.set(142, { number: Math.min(6, Number(counts.otherGenderCount) || 0) });
     // DSS training (96): Yes (650) if ANY member got the DSS benefit,
     // else No (651). Read from the live rows (already benefit-filled by
     // the row loop / radio sync above) and the panel list as a backup.
@@ -7025,6 +7093,7 @@
           : undefined;
         const currentVal = progEntry ? progModel : (c.vInst.internalValue ?? c.vInst.lazyValue);
         if (onlyEmpty && !isEmptyModelVal(currentVal)
+            && !PROGRAM_COUNT_IDS.includes(Number(ident.id))
             && !(forcePmt && forcePmt.qids && forcePmt.qids.has(Number(ident.id)))) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedProg.get(ident.id), progOverrides);
         if (!choice) { unfilled.push(`Program field ${ident.id} (${shortLabel})`); continue; }
@@ -7131,9 +7200,8 @@
     const progChoiceByFid = new Map();
     for (const fid of progWanted) {
       const ov = progOverrides[fid] ?? progOverrides[String(fid)];
-      if (ov === null || ov === false) continue;
-      if (Number(fid) === 77 && Number(counts.femaleCount) === 0
-          && ov === undefined) continue; // no 0 option for female count
+      if (!PROGRAM_COUNT_IDS.includes(Number(fid)) && (ov === null || ov === false)) continue;
+      if (Number(fid) === 77 && Number(counts.femaleCount) === 0) continue; // no 0 option
       const field = Array.isArray(progFields) ? progFields.find(f => Number(f.id) === Number(fid)) : null;
       // (v64) Halnagad program fields may carry options under the
       // plural key; accept either (bundle uses singular, API plural).
@@ -7165,7 +7233,7 @@
           progValues.push(entry);
         }
         const curProgVal = entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id;
-        if (background && !isEmptyModelVal(curProgVal)) continue;
+        if (background && !isEmptyModelVal(curProgVal) && !PROGRAM_COUNT_IDS.includes(Number(fid))) continue;
         if (String(curProgVal ?? '') !== String(wantId)) {
           setReactive(vmHead, entry, 'allowance_program_additional_field_values_id', wantId);
         }
@@ -7184,7 +7252,7 @@
         const cur = entry
           ? (entry.allowance_program_additional_field_values_id ?? entry.allow_addi_field_values_id)
           : undefined;
-        const ok = background ? !isEmptyModelVal(cur) : Number(cur) === Number(wantId);
+        const ok = (background && !PROGRAM_COUNT_IDS.includes(Number(fid))) ? !isEmptyModelVal(cur) : Number(cur) === Number(wantId);
         if (!ok) { progMissing.push(Number(fid)); break; }
       }
     }
@@ -9443,10 +9511,13 @@
       const anyDssFull = rows.some(r => r && Number(r.is_dss_training_or_financial_benefit) === 1)
         || targetMemberList.some(m => m && Number(m.is_dss_training_or_financial_benefit) === 1);
       const derivedFull = new Map([
-        [75, { number: counts.maleCount }], [77, { number: counts.femaleCount }],
-        [142, { number: counts.otherGenderCount || 0 }],
+        [75, { number: Math.min(10, Number(counts.maleCount) || 0) }],
+        [77, { number: Math.min(10, Number(counts.femaleCount) || 0) }],
+        [142, { number: Math.min(6, Number(counts.otherGenderCount) || 0) }],
         [96, anyDssFull ? 650 : 651],
-        [139, { number: 0 }], [140, { number: 0 }], [141, { number: 0 }],
+        [139, { number: Math.min(6, Number(counts.abroadMale) || 0) }],
+        [140, { number: Math.min(6, Number(counts.abroadFemale) || 0) }],
+        [141, { number: Math.min(6, Number(counts.abroadHijra) || 0) }],
       ]);
       const wantProg = (typeof eligibilityWantedIds === 'function')
         ? eligibilityWantedIds(defs, counts).prog
@@ -10162,10 +10233,11 @@
         });
       }
 
-      const calcMaleCount = allPeopleForCount.filter(p => Number(p.gender_id) === GENDER_MALE || Number(p.gender_id) === 1).length;
-      const calcFemaleCount = allPeopleForCount.filter(p => isFemaleGenderId(p.gender_id)).length;
-      const calcOtherGenderCount = allPeopleForCount.filter(p=>Number(p.gender_id)===95||String(p.gender||'').toLowerCase()==='other').length;
-      const calcBideshCount = allPeopleForCount.filter(p=>Number(p.is_abroad)===1).length;
+      const peopleCounts = fcProgramCountsFromPeople(allPeopleForCount);
+      const calcMaleCount = peopleCounts.male;
+      const calcFemaleCount = peopleCounts.female;
+      const calcOtherGenderCount = peopleCounts.hijra;
+      const calcBideshCount = peopleCounts.abroadTotal;
       const calcChildrenCount = allPeopleForCount.filter(m => {
         const age = calculateAgeYears(m.dob);
         return age !== null && age >= 0 && age < 18;
@@ -10217,11 +10289,16 @@
       const counts = {
         // Real people count wins; a stale defs total (0/blank/wrong)
         // must not shrink Household Size below the member forms.
-        totalMembers: allPeopleForCount.length,
-        maleCount: defs.male_count !== undefined ? Number(defs.male_count) : calcMaleCount,
-        femaleCount: defs.female_count !== undefined ? Number(defs.female_count) : calcFemaleCount,
-        otherGenderCount: defs.other_gender_count!==undefined?Number(defs.other_gender_count):calcOtherGenderCount,
-        bideshCount: defs.bidesh_count!==undefined?Number(defs.bidesh_count):calcBideshCount,
+        totalMembers: peopleCounts.total,
+        // (v163) Current rows win: stale defs counts (female 10)
+        // must never override the actual family.
+        maleCount: calcMaleCount,
+        femaleCount: calcFemaleCount,
+        otherGenderCount: calcOtherGenderCount,
+        bideshCount: calcBideshCount,
+        abroadMale: peopleCounts.abroadMale,
+        abroadFemale: peopleCounts.abroadFemale,
+        abroadHijra: peopleCounts.abroadHijra,
         childrenUnder18: defs.children_under_18 !== undefined ? Number(defs.children_under_18) : calcChildrenCount,
         religionId: defs.religion_id !== undefined ? normalizeReligionId(defs.religion_id) : familyReligionId,
         isEthnic: defs.is_ethnic !== undefined ? Number(defs.is_ethnic) : 0,
@@ -12625,12 +12702,16 @@
           const defsFb = payload.form_defaults || {};
           const forceFb = headCorrectionSets(fcFilterHalnagadHeadCorrections(
             (payload.corrections && payload.corrections.head) || null, payload));
+          const fbCounts = fcProgramCountsFromPeople(targetList);
           const countsFb = {
-            totalMembers: targetList.length,
-            maleCount: Number(defsFb.male_count || 0),
-            femaleCount: Number(defsFb.female_count || 0),
-            otherGenderCount: Number(defsFb.other_gender_count || 0),
-            bideshCount: Number(defsFb.bidesh_count || 0),
+            totalMembers: fbCounts.total,
+            maleCount: fbCounts.male,
+            femaleCount: fbCounts.female,
+            otherGenderCount: fbCounts.hijra,
+            bideshCount: fbCounts.abroadTotal,
+            abroadMale: fbCounts.abroadMale,
+            abroadFemale: fbCounts.abroadFemale,
+            abroadHijra: fbCounts.abroadHijra,
             childrenUnder18: Number(defsFb.children_under_18 || 0),
             religionId: defsFb.religion_id !== undefined ? normalizeReligionId(defsFb.religion_id) : 96,
             isEthnic: Number(defsFb.is_ethnic || 0),
@@ -16687,10 +16768,20 @@
         continue;
       }
       if (field === 'pmt_values') {
-        if (c.pmtMissing && c.pmtMissing.length) out.push(...c.pmtMissing);
-        else if (!Array.isArray(o[field]) || !o[field].length) out.push(field);
+        // (v164) Available PMT saves in Draft/Tab even when manual
+        // answers (floor/wall/roof/Q22/rooms/LPG/...) are missing;
+        // Submit gates on the exact missing list before finalize.
+        if (!c.pmtMissingAdvisory
+            && c.pmtMissing && c.pmtMissing.length) {
+          out.push(...c.pmtMissing);
+        } else if (!c.pmtMissingAdvisory
+            && (!Array.isArray(o[field]) || !o[field].length)) {
+          out.push(field);
+        }
         continue;
       }
+      if (tab === 'eligibility' && field === 'no_of_room'
+          && c.pmtMissingAdvisory) continue;
       if (field === 'family_members') {
         const rowsM = o.family_members || c.memberRows;
         if (!Array.isArray(rowsM) || !rowsM.length) out.push(field);
@@ -16744,6 +16835,7 @@
   function fcReqCorrectionForcesTab(corrKeys, tab) {
     const tabOf = (k) => {
       k = String(k || '').toLowerCase();
+      if (/^(pmt_|no_of_room$)/.test(k)) return ['eligibility'];
       if (/bank|branch|account|mfs/.test(k)) return ['bank_mfs_info'];
       if (/address|division|district|upazila|union|ward|village|post_code|same_as|holding|road/.test(k)) return ['address'];
       if (/mobile|spouse|husband|marital|maritial|father|mother|religion|nationality/.test(k)) return ['personal_info'];
@@ -17123,7 +17215,38 @@
         return has(/division_id/) && has(/district_id/)
           && (!post || digits.includes(post));
       })(),
-      program: has(/allow_addi_field_values_id|allowance_program_additional/),
+      program: (() => {
+        // Exact count proof: a stale saved 736 must not let
+        // Resume skip Programme. Parse allowance entries
+        // (pivot or flat) and compare derived count ids.
+        const people = [{ ...(payload.head || {}), relationship_id: 260 },
+          ...((payload.family_members) || [])];
+        const want = fcProgramCountIdsFromPeople(people).ids;
+        const got = {};
+        const walk = (v, depth) => {
+          if (!v || typeof v !== 'object' || depth > 8) return;
+          if (Array.isArray(v)) { v.forEach((x) => walk(x, depth + 1)); return; }
+          const fid = Number(v.allowance_program_additional_field_id
+            ?? v.allowance_program_additional_fields_id
+            ?? v.additional_field_id ?? NaN);
+          const pivot = v.pivot || {};
+          const vid = v.allowance_program_additional_field_values_id
+            ?? v.allow_addi_field_values_id
+            ?? pivot.allow_addi_field_values_id
+            ?? pivot.allowance_program_additional_field_values_id;
+          if (PROGRAM_COUNT_IDS.includes(fid) && vid !== undefined
+              && vid !== null && vid !== '') got[fid] = Number(vid);
+          if (PROGRAM_COUNT_IDS.includes(Number(v.id))
+              && pivot.allow_addi_field_values_id !== undefined
+              && pivot.allow_addi_field_values_id !== null
+              && pivot.allow_addi_field_values_id !== '') {
+            got[Number(v.id)] = Number(pivot.allow_addi_field_values_id);
+          }
+          Object.values(v).forEach((x) => walk(x, depth + 1));
+        };
+        walk(readback, 0);
+        return Object.entries(want).every(([fid, id]) => got[fid] === id);
+      })(),
       bank: (() => {
         const b = text.match(/"bank_name"\s*:\s*"?([0-9]+)"?/);
         const br = text.match(/"branch_name"\s*:\s*"?([0-9]+)"?/);
@@ -17484,6 +17607,17 @@
     for (const qid of requiredIds) {
       if (chosen.get(qid) && chosen.get(qid).length) expected[qid] = chosen.get(qid);
     }
+    // Explicit picks that must replace a stale model/saved value
+    // on Resume: any correction, plus manual PMT panel picks
+    // (floor/wall/roof, Q22 occupation, rooms, LPG amount).
+    const manualPmtIds = [536, 393, 30, 22, 500, 579];
+    const explicitIds = [...new Set([
+      ...[...correction.keys()].filter((qid) =>
+        chosen.get(qid) && chosen.get(qid).length),
+      ...manualPmtIds.filter((qid) => panel.has(qid)
+        && panel.get(qid).length
+        && chosen.get(qid) && chosen.get(qid).length),
+    ])];
     const roomOpt = (chosen.get(500) || [])[0] || null;
     const roomsNumber = roomOpt ? (roomOpt >= 501 && roomOpt <= 520
       ? roomOpt - 500 : null) : null;
@@ -17496,7 +17630,9 @@
         Number(c.id) === (chosen.get(1) || [])[0]);
       if (child && child.score !== undefined) peopleScore = Number(child.score);
     }
-    return { values, expected, requiredIds,
+    return { values, expected, requiredIds, explicitIds,
+      existing: Object.fromEntries([...existing.entries()]
+        .map(([qid, ids]) => [qid, [...ids]])),
       missing: missingIds.map(fcReqPmtLabel), missingIds,
       filledCount: requiredIds.length - missingIds.length,
       requiredCount: requiredIds.length,
@@ -17545,12 +17681,16 @@
   }
   function fcReqPmtProof(source, built) {
     const saved = fcReqPmtSavedMap(source);
-    const missing = []; const mismatch = [];
+    // (v164) Manual-missing (no chosen answer: floor/wall/roof,
+    // ambiguous Q22, rooms, LPG amount, ...) is advisory for
+    // Draft/Tab and gates Submit only. Saved-value proof covers
+    // every available/derived/panel answer exactly.
+    const missing = []; const savedMissing = []; const mismatch = [];
     for (const qid of (built && built.requiredIds) || []) {
       const want = built.expected[qid];
       if (!want || !want.length) { missing.push(fcReqPmtLabel(qid)); continue; }
       const got = saved.get(qid);
-      if (!got || !got.length) { missing.push(fcReqPmtLabel(qid)); continue; }
+      if (!got || !got.length) { savedMissing.push(fcReqPmtLabel(qid)); continue; }
       const ok = want.length === got.length
         && want.every((id) => got.includes(id));
       if (!ok) mismatch.push(fcReqPmtLabel(qid)
@@ -17560,10 +17700,13 @@
     const idsOf = (labels) => labels.map((label) => {
       const m = String(label).match(/Q(\d+)/); return m ? Number(m[1]) : label;
     });
-    return { ok: !missing.length && !mismatch.length,
-      missing, mismatch, missingIds: idsOf(missing),
+    const savedOk = !savedMissing.length && !mismatch.length;
+    return { ok: savedOk, complete: savedOk && !missing.length,
+      missing, savedMissing, mismatch, missingIds: idsOf(missing),
+      savedMissingIds: idsOf(savedMissing),
       mismatchIds: idsOf(mismatch), requiredCount,
-      filledCount: requiredCount - missing.length - mismatch.length };
+      filledCount: requiredCount - missing.length
+        - savedMissing.length - mismatch.length };
   }
   // Married spouse-name preflight: surface before any captcha wait.
   function fcReqSpousePreflight(payload, liveBen) {
@@ -17724,15 +17867,16 @@
             ? val.map(Number).includes(got[fid])
             : got[fid] === Number(val);
         });
-      } catch (_) { return true; }
+      } catch (_) { return false; }
     }
     if (tab === 'bank_mfs_info') return !!(ben.bank_name && ben.branch_name
       && ben.account_owner && ben.bank_division_id && ben.bank_district_id);
     if (tab === 'nominee') return !!(ben.nominee_bn || ben.nominee_en
       || ben.is_nominnee_optional !== undefined);
     if (tab === 'eligibility') {
+      if (shown && shown.pmt_first_edit_allowed === false) return true;
       const built = fcReqPmtValues(shown, ben, payload, memberRows);
-      return !built.missing.length && fcReqPmtProof(shown, built).ok;
+      return fcReqPmtProof(shown, built).ok;
     }
     if (tab === 'family_members') {
       const rows = ben.family_members || [];
@@ -17759,39 +17903,20 @@
     const defs = (payload && payload.form_defaults) || {};
     const picked = defs.program_fields || {};
     const rows = Array.isArray(memberRows) ? memberRows : [];
-    const genderOf = (r) => {
-      const gid = Number(r && (r.gender_id ?? r.genderId ?? 0));
-      if (gid === 23) return 'male';
-      if (gid === 24) return 'female';
-      if (gid === 95) return 'hijra';
-      const g = String((r && r.gender) || '').toLowerCase();
-      if (g === 'male') return 'male';
-      if (g === 'female') return 'female';
-      if (g === 'other' || g === 'hijra') return 'hijra';
-      return '';
-    };
-    const counts = { male: 0, female: 0, hijra: 0,
-      abroadMale: 0, abroadFemale: 0, abroadHijra: 0 };
-    for (const r of rows) {
-      const g = genderOf(r);
-      if (g) counts[g]++;
-      if (Number(r && r.is_abroad) === 1 && g) {
-        counts['abroad' + g[0].toUpperCase() + g.slice(1)]++;
-      }
-    }
+    const counts = fcProgramCountsFromPeople(rows);
     const anyDss = rows.some((r) => r
       && Number(r.is_dss_training_or_financial_benefit) === 1);
     const mfsPick = picked['138'] ?? picked[138]
       ?? head.mfs_provider_id ?? defs.mfs_provider_id;
     const derived = {
       75: 716 + counts.male,
-      77: 726 + counts.female,
       142: 709 + counts.hijra,
       96: anyDss ? 650 : 651,
-      139: 688 + Math.min(6, counts.abroadMale),
-      140: 695 + Math.min(6, counts.abroadFemale),
-      141: 702 + Math.min(6, counts.abroadHijra),
+      139: 688 + counts.abroadMale,
+      140: 695 + counts.abroadFemale,
+      141: 702 + counts.abroadHijra,
     };
+    if (counts.female > 0) derived[77] = 726 + counts.female;
     if (mfsPick !== undefined && mfsPick !== null && mfsPick !== '') {
       derived[138] = Number(mfsPick);
     }
@@ -17829,7 +17954,12 @@
         // DynamicAdditionalFields binds dropdown/checkbox only to
         // values_id; value stays exactly pivot.value || ''.
         value = oldValue ?? '';
-        if (!blank(pick)) valuesId = Array.isArray(pick) ? pick : Number(pick) || null;
+        if (PROGRAM_COUNT_IDS.includes(Number(id))) {
+          // Derived count wins any stale pick (736) and any
+          // stale saved pivot; female 0 has no option (null).
+          valuesId = derived[id] !== undefined ? derived[id] : null;
+        }
+        else if (!blank(pick)) valuesId = Array.isArray(pick) ? pick : Number(pick) || null;
         else if (derived[id] !== undefined) valuesId = derived[id];
         else valuesId = blank(oldValuesId) ? null
           : (Array.isArray(oldValuesId) ? oldValuesId : Number(oldValuesId) || oldValuesId);
@@ -18210,14 +18340,17 @@
         + bankBuilt.missing.join(', ')));
     }
     const tabs = halTabs.tabs;
-    if (tabs.includes('eligibility') && pmtBuilt.missing.length) {
-      const detail = 'PMT ' + pmtBuilt.filledCount + '/'
-        + pmtBuilt.requiredCount + ' — missing required PMT before '
-        + 'eligibility save: ' + pmtBuilt.missing.join(', ')
+    const pmtMissingAdvisory = tabs.includes('eligibility')
+      && pmtBuilt.missing.length
+      ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+        + ' available saved — missing manual PMT advisory: '
+        + pmtBuilt.missing.join(', ')
         + (shown.pmt_first_edit_allowed ? ''
-          : ' (PMT first-edit not allowed on this record)');
-      fcReqStep('eligibility', 'eligibility', 'failed', detail);
-      throw fcReqError('eligibility', new Error(detail));
+          : ' (PMT first-edit not allowed on this record)')
+        + '; pick in panel and Resume to re-save Eligibility'
+      : '';
+    if (pmtMissingAdvisory) {
+      fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
     }
     for (const tab of tabs) {
       if (resume.completed.has(tab)) {
@@ -18227,8 +18360,9 @@
         continue;
       }
       fcReqStep(tab, tab, 'pending', tab === 'eligibility'
-        ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
-          + ' derived — direct save_tab + /show read-back'
+        ? (pmtMissingAdvisory || ('PMT ' + pmtBuilt.filledCount + '/'
+          + pmtBuilt.requiredCount
+          + ' derived — direct save_tab + /show read-back'))
         : (fcReqVisualEnabled()
           ? 'Tab View live fill → verify visible → direct save_tab + /show read-back'
           : 'direct save_tab + /show read-back'), { silent: true });
@@ -18280,6 +18414,7 @@
       fcReqStep(tab, tab, 'done', tab === 'eligibility'
           ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
             + pmtBuilt.requiredCount + ' saved values verified on /show, skipped'
+            + (pmtMissingAdvisory ? '; ' + pmtMissingAdvisory : '')
           : 'resumed — /show read-back verified, skipped');
         if (tab === 'image') {
           const slots = { image: true, signature: true, house_image: true };
@@ -18296,6 +18431,7 @@
       {
         const miss = fcReqTabMissing(tab, payloadObj, {
           memberRows, pmtMissing: pmtBuilt.missing,
+          pmtMissingAdvisory: true,
           pmtFirstEditAllowed: !!shown.pmt_first_edit_allowed,
           hasNominee: !!(head.nominee_bn || head.nominee_en
             || ben.nominee_bn || ben.nominee_en) });
@@ -18475,7 +18611,7 @@
       if (tab === 'eligibility' && shown.pmt_first_edit_allowed) {
         const proof = fcReqPmtProof(shown, pmtBuilt);
         if (!proof.ok) {
-          const bad = [...proof.missing.map((x) => x + ' missing'),
+          const bad = [...proof.savedMissing.map((x) => x + ' not saved'),
             ...proof.mismatch.map((x) => x + ' mismatch')];
           fcReqStep(tab, tab, 'failed',
             'PMT read-back incomplete: ' + bad.join(', '));
@@ -18519,8 +18655,10 @@
           'cash usages blank on /show read-back'));
       }
       fcReqStep(tab, tab, 'done', tab === 'eligibility'
-        ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
-          + ' saved + /show read-back'
+        ? (pmtMissingAdvisory
+          ? pmtMissingAdvisory + ' + /show read-back'
+          : 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+            + ' saved + /show read-back')
         : 'saved + /show read-back');
       if (fcReqVisualEnabled()) {
         await fcReqVisualSaved('halnagad', tab, fcReqStepLabel(tab, tab),
@@ -18548,14 +18686,47 @@
     if (payload._fcRequestTest) {
       fcReqStep('consent', 'Consent / final', 'skipped',
         'skipped — Request Test draft only, not submitted');
-      fcReqResultPatch({ status: 'draft-ready', finalizeResponse: null });
+      fcReqResultPatch({ status: 'draft-ready', finalizeResponse: null,
+        pmtMissing: [...pmtBuilt.missing] });
       const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: true,
         requestMode: true, requestTest: true, draftReady: true, finalized: false,
-        consent: 'manual', consentMissing: [],
-        message: 'Request Test complete: halnagad draft saved and read back — not submitted.' });
+        consent: 'manual', consentMissing: [...pmtBuilt.missing],
+        pmtMissing: [...pmtBuilt.missing],
+        message: 'Request Test complete: halnagad draft saved and read back — not submitted.'
+          + (pmtBuilt.missing.length
+            ? ' Missing manual PMT advisory: ' + pmtBuilt.missing.join(', ')
+              + ' — pick in panel and Resume to re-save Eligibility.'
+            : '') });
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
       try { seqStatusPill(''); } catch (_) {}
       return detail;
+    }
+    {
+      // Submit gate: manual PMT missing (or explicit picks that
+      // first-edit lock prevented saving) stops before consent/
+      // finalize — never finalize incomplete, never guess.
+      const lockedPicks = !shown.pmt_first_edit_allowed
+        ? (pmtBuilt.explicitIds || []).filter((qid) => {
+            const want = pmtBuilt.expected[qid] || [];
+            const got = (pmtBuilt.existing || {})[qid] || [];
+            return !(want.length === got.length
+              && want.every((id) => got.includes(id)));
+          }).map(fcReqPmtLabel) : [];
+      const submitMissing = !tabs.includes('eligibility') ? []
+        : [...new Set([
+          ...pmtBuilt.missing,
+          ...lockedPicks.map((x) => x + ' (PMT first-edit not allowed — pick not saved)'),
+        ])];
+      if (submitMissing.length) {
+        fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
+        fcReqStep('consent', 'Consent / final', 'failed',
+          'not finalized — missing manual PMT: '
+          + submitMissing.join(', '));
+        throw fcReqError('consent', new Error(
+          'missing required PMT before finalize: '
+          + submitMissing.join(', ')
+          + ' — nothing finalized; pick in panel and Resume'));
+      }
     }
     fcReqThrowIfCancelled('halnagad finalize');
     if (resume.failedStep === 'consent' || resume.failedStep === 'finalize'
@@ -20870,7 +21041,7 @@
           const pp = fcReqPmtProof(readback,
             opts.pmtBuilt || owner._fcPmtBuilt);
           detail = 'PMT read-back missing IDs: '
-            + (pp.missingIds.join(', ') || 'none')
+            + ((pp.savedMissingIds || pp.missingIds).join(', ') || 'none')
             + '; mismatch IDs: ' + (pp.mismatchIds.join(', ') || 'none')
             + ' (' + pp.filledCount + '/' + pp.requiredCount + ')';
         }
@@ -20897,7 +21068,14 @@
       owner._fcLastReadback = readback;
     }
     fcReqStep(moduleName, moduleName, 'done',
-      fcReqVisualEnabled() ? 'saved + draft read-back' : '');
+      moduleName === 'pmt' && opts.pmtBuilt
+          && opts.pmtBuilt.missing.length
+        ? 'saved available PMT ' + opts.pmtBuilt.filledCount + '/'
+          + opts.pmtBuilt.requiredCount + ' + draft read-back — '
+          + 'missing manual PMT advisory: '
+          + opts.pmtBuilt.missing.join(', ')
+          + '; pick in panel and Resume to re-save PMT'
+        : (fcReqVisualEnabled() ? 'saved + draft read-back' : ''));
     if (fcReqVisualEnabled()) {
       await fcReqVisualSaved('normal', moduleName,
         fcReqStepLabel(moduleName, moduleName),
@@ -20931,7 +21109,8 @@
     if (owner && owner._fcPmtBuilt) {
       const proof = fcReqPmtProof(readback, owner._fcPmtBuilt);
       checks.push(['pmt ' + proof.filledCount + '/' + proof.requiredCount
-        + (proof.missingIds.length ? ' missing IDs ' + proof.missingIds.join(', ') : '')
+        + (proof.missingIds.length ? ' manual missing IDs ' + proof.missingIds.join(', ') : '')
+        + ((proof.savedMissingIds || []).length ? ' not-saved IDs ' + proof.savedMissingIds.join(', ') : '')
         + (proof.mismatchIds.length ? ' mismatch IDs ' + proof.mismatchIds.join(', ') : ''),
         proof.ok]);
     } else {
@@ -21085,13 +21264,17 @@
                   ({ variable_id, sub_variable_ids })) : []),
             ...(owner.data.application_pmt || [])] });
       owner._fcPmtBuilt = pmtBuilt;
-      if (pmtBuilt.missing.length) {
-        fcReqStep('pmt', 'pmt', 'failed',
-          'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
-          + ' — missing required PMT: ' + pmtBuilt.missing.join(', '));
-        throw fcReqError('pmt', new Error(
-          'missing required PMT before save: '
-          + pmtBuilt.missing.join(', ')));
+      const pmtMissingAdvisory = pmtBuilt.missing.length
+        ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+          + ' available — missing manual PMT advisory: '
+          + pmtBuilt.missing.join(', ')
+          + '; Draft/Tab saves available PMT and continues, '
+          + 'Submit stops before finalize'
+        : '';
+      if (pmtMissingAdvisory) {
+        fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
+        fcReqStep('pmt', 'pmt', 'pending', pmtMissingAdvisory,
+          { silent: true });
       }
       {
         // Exact website shape, definitions order, no invented or
@@ -21125,7 +21308,11 @@
               modelById.set(qid, entry);
             } else {
               const cur = model.sub_variables ?? model.sub_variable_ids;
-              if (cur === null || cur === undefined || cur === ''
+              // Explicit panel/correction manual picks replace a
+              // stale model value exactly (Resume after picking
+              // floor/wall/roof/Q22); derived values fill blanks.
+              if ((pmtBuilt.explicitIds || []).includes(qid)
+                  || cur === null || cur === undefined || cur === ''
                   || (Array.isArray(cur) && !cur.length)) {
                 model.variable_id = qid;
                 model.sub_variables = raw;
@@ -21137,6 +21324,8 @@
           const savedMap = fcReqPmtSavedMap({
             application_pmt: owner.data.application_pmt });
           for (const qid of pmtBuilt.requiredIds) {
+            if ((pmtBuilt.explicitIds || []).includes(qid)
+                && pmtBuilt.expected[qid]) continue;
             if (savedMap.has(qid)) pmtBuilt.expected[qid] = savedMap.get(qid);
           }
         } catch (e) {
@@ -21144,7 +21333,10 @@
           throw fcReqError('pmt', e);
         }
         if (!owner.data.house_size) owner.data.house_size = pmtBuilt.house.house_size;
-        if (!owner.data.no_of_room) owner.data.no_of_room = pmtBuilt.house.no_of_room;
+        if (!owner.data.no_of_room
+            || (pmtBuilt.explicitIds || []).includes(500)) {
+          owner.data.no_of_room = pmtBuilt.house.no_of_room;
+        }
         if (owner.data.per_room_score === null
             || owner.data.per_room_score === undefined) {
           owner.data.per_room_score = pmtBuilt.house.per_room_score;
@@ -21155,8 +21347,9 @@
         }
         if (preReadback) proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt);
         fcReqStep('pmt', 'pmt', 'pending',
-          'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
-          + ' derived — direct save-draft module', { silent: true });
+          pmtMissingAdvisory || ('PMT ' + pmtBuilt.filledCount + '/'
+            + pmtBuilt.requiredCount
+            + ' derived — direct save-draft module'), { silent: true });
       }
       const saveOpts = { payload, pmtBuilt, expectedId: headId };
       if (draftId) fcReqVisualState.draftId = String(draftId);
@@ -21167,6 +21360,8 @@
         const resumeN = payload._fcResumeMeta || fcReqResumeMeta(payload);
         if (!resumeN.completedSteps.length) return false;
         const key = m === 'media' ? 'photos' : m;
+        if (key === 'pmt' && [...corrKeys].some((k) =>
+            /^(pmt_|no_of_room$)/i.test(String(k)))) return false;
         return resumeN.completed.has(key) && !!(proof && proof[key]);
       };
       const showSkipped = async (m) => {
@@ -21212,6 +21407,7 @@
           fcReqStep(m, m, 'done', m === 'pmt'
             ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
               + pmtBuilt.requiredCount + ' saved values verified, skipped'
+              + (pmtMissingAdvisory ? '; ' + pmtMissingAdvisory : '')
             : 'resumed — read-back verified, skipped');
           await showSkipped(m);
         } else {
@@ -21423,6 +21619,10 @@
           'PMT read-back advisory: ' + pmtAdvisory.join(', ')
           + ' — v271 draft stands; check PMT tab in opened draft',
           { silent: true });
+      } else if (pmtMissingAdvisory) {
+        fcReqStep('pmt', 'pmt', 'done',
+          pmtMissingAdvisory + ' — available PMT read-back verified',
+          { silent: true });
       }
       if (mismatch.length) {
         fcReqStep('readback', 'Read-back', 'failed', mismatch.join(', '));
@@ -21430,20 +21630,49 @@
         throw fcReqError('readback', new Error(
           'saved draft does not match: ' + mismatch.join(', ')));
       }
-      fcReqStep('readback', 'Read-back', 'done', 'match');
+      fcReqStep('readback', 'Read-back', 'done',
+        pmtMissingAdvisory ? 'match — ' + pmtMissingAdvisory : 'match');
       const famRead = await fcReqResolveFamily(owner,
         [readback, { draft_id: draftId }]);
-      fcReqResultPatch({ readback: { status: 'match', detail: 'draft read-back matched' },
+      fcReqResultPatch({ readback: { status: 'match',
+          detail: 'draft read-back matched'
+            + (pmtMissingAdvisory ? ' — ' + pmtMissingAdvisory : '') },
+        pmtMissing: [...pmtBuilt.missing],
         familyId: '', familyIdSource: '',
         headName: famRead.headName || fcReqResult.headName || '',
         score: fcReqScoreFrom(readback) ?? famRead.score ?? fcReqResult.score,
         draftId: String(draftId), draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
-      // Completeness gate before consent/finalize: any unfilled
-      // option from model preparation stops before finalize.
-      const unfilled = (modelDetail && modelDetail.optionUnfilled) || [];
+      // Completeness: manual PMT missing is Draft/Tab advisory
+      // (draft ready with exact list shown) and a Submit gate
+      // before consent/finalize. Other unfilled options keep the
+      // previous completeness stop.
+      const unfilledRaw = (modelDetail && modelDetail.optionUnfilled) || [];
+      const unfilled = unfilledRaw.filter((x) => {
+        const m = String(x).match(/PMT Q(\d+)/);
+        return !(m && pmtBuilt.missingIds.includes(Number(m[1])));
+      });
       if (unfilled.length) {
         throw fcReqError('completeness', new Error(
           'missing: ' + unfilled.join('; ')));
+      }
+      if (!payload._fcRequestTest && pmtAdvisory.length) {
+        fcReqStep('consent', 'Consent / final', 'failed',
+          'not finalized — available PMT read-back incomplete: '
+          + pmtAdvisory.join(', '));
+        throw fcReqError('consent', new Error(
+          'PMT saved values incomplete before finalize: '
+          + pmtAdvisory.join(', ')
+          + ' — nothing finalized; Resume to re-save PMT'));
+      }
+      if (!payload._fcRequestTest && pmtBuilt.missing.length) {
+        fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
+        fcReqStep('consent', 'Consent / final', 'failed',
+          'not finalized — missing manual PMT: '
+          + pmtBuilt.missing.join(', '));
+        throw fcReqError('consent', new Error(
+          'missing required PMT before finalize: '
+          + pmtBuilt.missing.join(', ')
+          + ' — nothing finalized; pick in panel and Resume'));
       }
       if (payload._fcRequestTest) {
         // Request Test: draft modules/photos saved + read back.
@@ -21463,13 +21692,21 @@
         }
         // Pure Draft stays on the current page: draftOpened stays
         // false and the result Open Draft button opens it.
+        fcReqResultPatch({ status: 'draft-ready', finalizeResponse: null,
+          pmtMissing: [...pmtBuilt.missing] });
         const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: true,
           requestMode: true, requestTest: true, draftReady: true,
           finalized: false, draftId, draftOpened,
-          consent: 'manual', consentMissing: [], photos: photoResults,
-          message: draftOpened
+          consent: 'manual', consentMissing: [...pmtBuilt.missing],
+          pmtMissing: [...pmtBuilt.missing], photos: photoResults,
+          message: (draftOpened
             ? 'Request Draft complete: draft saved, read back and opened — not submitted.'
-            : 'Request Draft complete: draft saved and read back — not submitted. Use Open Draft to view it.' });
+            : 'Request Draft complete: draft saved and read back — not submitted. Use Open Draft to view it.')
+            + (pmtBuilt.missing.length
+              ? ' Missing manual PMT advisory: '
+                + pmtBuilt.missing.join(', ')
+                + ' — pick in panel and Resume to re-save PMT.'
+              : '') });
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
         try { seqStatusPill(''); } catch (_) {}
         return detail;

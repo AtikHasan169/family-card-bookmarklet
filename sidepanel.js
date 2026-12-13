@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.287-live';
+const CURRENT_VERSION_TAG = 'v4.9.289-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.287-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v162';
+const EXPECTED_INJECTOR_VERSION = 'v164';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -9130,14 +9130,21 @@ function recalculateHouseholdSummary(data) {
   const prevOverrides = (prevDefaults.count_overrides && typeof prevDefaults.count_overrides === 'object') ? prevDefaults.count_overrides : {};
   // A hand/stale total of 0 is never a real household (v4.9.162).
   const effTotal = (Number.isFinite(prevOverrides.total_members) && prevOverrides.total_members > 0) ? prevOverrides.total_members : totalMembers;
-  const effMale = Number.isFinite(prevOverrides.male_count) ? prevOverrides.male_count : maleCount;
-  const effFemale = Number.isFinite(prevOverrides.female_count) ? prevOverrides.female_count : femaleCount;
+  // (v4.9.288) Male/female counts derive from current members
+  // only: a stale hand/summary override (female 10) must not
+  // survive member edits into programme field 77 / PDF.
+  delete prevOverrides.male_count;
+  delete prevOverrides.female_count;
+  const effMale = maleCount;
+  const effFemale = femaleCount;
   const effChildren = Number.isFinite(prevOverrides.children_under_18) ? prevOverrides.children_under_18 : childrenUnder18;
   // MFS (v4.9.49): the head's MFS pick fills PMT field 138 via
   // form_defaults.program_fields — the injector's existing override
   // path. Other program-field overrides are preserved; clearing the
   // pick drops 138 so the old value stops filling.
   const prevProgFields = (prevDefaults.program_fields && typeof prevDefaults.program_fields === 'object') ? { ...prevDefaults.program_fields } : {};
+  // Derived programme counts are never stored picks.
+  for (const cid of ['75', '77', '142']) delete prevProgFields[cid];
   const headMfs = Number(data.head && data.head.mfs_provider_id) || 0;
   if (headMfs) prevProgFields['138'] = headMfs; else delete prevProgFields['138'];
   // Abroad (v4.9.156): member toggles derive Q29 + counts onto the
@@ -15483,8 +15490,12 @@ function renderHouseholdSummaryCard(data) {
   };
 
   rows.appendChild(buildCopyRow('মোট সদস্য (Total)', makeNumberInput('fcSummaryTotalMembers', 'total_members', 'fcPillTotalMembers'), () => defs.total_members));
-  rows.appendChild(buildCopyRow('পুরুষ সংখ্যা (Male)', makeNumberInput('fcSummaryMaleCount', 'male_count', 'fcPillMaleCount'), () => defs.male_count));
-  rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', makeNumberInput('fcSummaryFemaleCount', 'female_count', 'fcPillFemaleCount'), () => defs.female_count));
+  const maleInp = makeNumberInput('fcSummaryMaleCount', 'male_count', 'fcPillMaleCount');
+  maleInp.readOnly = true; maleInp.title = 'সদস্যদের থেকে অটো';
+  rows.appendChild(buildCopyRow('পুরুষ সংখ্যা (Male)', maleInp, () => defs.male_count));
+  const femaleInp = makeNumberInput('fcSummaryFemaleCount', 'female_count', 'fcPillFemaleCount');
+  femaleInp.readOnly = true; femaleInp.title = 'সদস্যদের থেকে অটো';
+  rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', femaleInp, () => defs.female_count));
   rows.appendChild(buildCopyRow('শিশু সংখ্যা (<18)', makeNumberInput('fcSummaryChildrenCount', 'children_under_18', 'fcPillChildrenCount'), () => defs.children_under_18));
 
   // Religion Selector for Entire Family
@@ -19083,6 +19094,10 @@ function requestResultCopyText(r) {
   lines.push('Status: ' + (r.status || 'running'));
   if (r.score !== undefined && r.score !== null && r.score !== '') lines.push('Score: ' + r.score);
   if (r.status === 'draft-ready' && r.draftIdMasked) lines.push('Draft ID: ' + r.draftIdMasked);
+  if (Array.isArray(r.pmtMissing) && r.pmtMissing.length) {
+    lines.push('Missing manual PMT advisory: ' + r.pmtMissing.join(', ')
+      + ' — pick in panel and Resume to re-save PMT/Eligibility.');
+  }
   if (r.applicationIdMasked) lines.push('Application ID: ' + r.applicationIdMasked);
   if (r.error) lines.push('Stopped: ' + (r.stopStage || 'error') + ' — ' + r.error);
   if (r.finalizeResponse) {
@@ -19141,6 +19156,11 @@ function renderRequestResultCard() {
     + (r.score !== undefined && r.score !== null && r.score !== ''
       ? ' · <b>Score:</b> ' + requestResultEscape(r.score) : '') + '</div>');
   if (r.status === 'draft-ready' && r.draftIdMasked) rows.push('<div><b>Draft ID:</b> ' + requestResultEscape(r.draftIdMasked) + '</div>');
+  if (Array.isArray(r.pmtMissing) && r.pmtMissing.length) {
+    rows.push('<div><b>Missing manual PMT advisory:</b> '
+      + requestResultEscape(r.pmtMissing.join(', '))
+      + ' — pick in panel and Resume to re-save PMT/Eligibility.</div>');
+  }
   if (r.applicationIdMasked) rows.push('<div><b>Application ID:</b> ' + requestResultEscape(r.applicationIdMasked) + '</div>');
   if (r.error) rows.push('<div style="color:var(--danger,#dc2626)"><b>Stopped at '
     + requestResultEscape(r.stopStage || 'error') + ':</b> ' + requestResultEscape(r.error) + '</div>');
@@ -19364,7 +19384,10 @@ let pendingRequestAfterPull = false;
 function requestResumeAvailable(r) {
   if (!r || !r._headBinding
       || r._headBinding !== requestResultHeadBinding()) return false;
-  if (r.status === 'submitted' || r.status === 'draft-ready') return false;
+  if (r.status === 'submitted') return false;
+  if (r.status === 'draft-ready') {
+    return Array.isArray(r.pmtMissing) && r.pmtMissing.length > 0;
+  }
   if (r.status === 'stopped') return true;
   // Panel reload mid-run: restored running result, no explicit run.
   if (r.status === 'running' && r._restoredPrevious
