@@ -194,6 +194,13 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v156: direct halnagad/normal PMT builds the complete derived
+  // set (ethnic/area/size/children/age/education/abroad/Q22/defaults/
+  // home/rooms + panel picks) with panel-correction > derived-fact >
+  // existing-valid > generic-default precedence, exact missing
+  // preflight and saved-value read-back proof; identity-matching
+  // open halnagad skips captcha/Verification; married spouse-name
+  // preflight surfaces before any captcha wait (v4.9.281).
   // v155: direct halnagad tabs derive from programme flags exactly
   // like website visibleTabDefs (personal_info,address,image,
   // family_card_info + conditional bank/nominee/eligibility/family/
@@ -219,7 +226,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v155';
+  const FC_INJECT_ACTUAL_VERSION = 'v156';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -12559,6 +12566,65 @@
   let halnagadGate = null; // {id, verdict, program, at}
   const halnagadYesClicked = new Set();
   let halnagadUserSaidNo = '';
+  // (v156) Auto-Yes once per dialog OPENING/run, not forever per
+  // key: a repeated popup with the same anim key + identity (same
+  // page, second run) must click again; the same opening must
+  // never double-click. User No wins for that opening only.
+  let fcHalDialogOpening = null; // {key,id,runKey,clicked,userNo,seenAt,reported}
+  function fcHalNormId(v) {
+    return toEnDigits(String(v || '')).replace(/\D+/g, '');
+  }
+  function fcHalIdsCompatible(a, b) {
+    const x = fcHalNormId(a); const y = fcHalNormId(b);
+    if (!x || !y) return false;
+    if (fcIdsMatch(x, y)) return true;
+    // Same person can surface as 10-digit smart NID in the panel
+    // gate and 17-digit old NID on the form (or reverse); the
+    // live dialog identity is sufficient evidence for that pair.
+    // Same-length mismatches and 13/17 suffix mismatches block.
+    const lens = [x.length, y.length].sort((m, n) => m - n).join('/');
+    return lens === '10/17';
+  }
+  function fcHalDialogRunKey() {
+    try {
+      if (typeof fcReqResult !== 'undefined' && fcReqResult
+          && fcReqResult.status === 'running'
+          && fcReqResult._progressRun) {
+        return 'run:' + fcReqResult._progressRun;
+      }
+    } catch (_) {}
+    try {
+      const tok = fcAutoStartToken();
+      if (tok) return 'tok:' + (tok.fingerprint || '') + ':' + (tok.dialogAt || '');
+    } catch (_) {}
+    return halnagadGate ? 'gate:' + (halnagadGate.at || '') : 'page';
+  }
+  function fcHalYesBlocked(reason) {
+    try {
+      if (typeof fcReqResult !== 'undefined' && fcReqResult
+          && fcReqResult.status === 'running') {
+        fcReqStep('benefit-decision', 'Benefit / halnagad decision',
+          'running', 'halnagad popup auto-Yes blocked: ' + reason);
+      }
+    } catch (_) {}
+    try { seqStatusPill('Halnagad popup: auto-Yes blocked — ' + reason); } catch (_) {}
+  }
+  function fcHalDomYesButton() {
+    try {
+      const scopes = [...document.querySelectorAll(
+        '.fc-migrate-dialog, .v-dialog--active, .v-dialog')];
+      const buttons = [];
+      for (const scope of scopes) {
+        for (const b of scope.querySelectorAll('button')) buttons.push(b);
+      }
+      if (!buttons.length) {
+        for (const b of document.querySelectorAll('button')) buttons.push(b);
+      }
+      return buttons.find((b) => b && !b.disabled
+        && !(b.closest && b.closest('#fc-floating-root,#fc-helper-root'))
+        && /^(হ্যাঁ|yes\b)/i.test(String(b.textContent || '').trim())) || null;
+    } catch (_) { return null; }
+  }
   // (v153 Tab View) First-seen time per halnagad dialog key while a
   // Tab View request is running: auto-Yes waits until the website
   // popup has been visible briefly (~1.5s) so the user can see it.
@@ -12806,11 +12872,10 @@
       || dvm.can_offer_migrate === true
       || ['already_family_card', 'application_already_family_card'].includes(gateCode)));
     const dialogId = dvm && dvm.data
-      ? String(dvm.data.verification_number || dvm.data.nid || dvm.data.brn_id || '')
-        .replace(/\D+/g, '') : '';
+      ? fcHalNormId(dvm.data.verification_number || dvm.data.nid || dvm.data.brn_id) : '';
     return { vm, data, formId, verified,
-      identityMatch: !!(formId && expectedId && fcIdsMatch(formId, expectedId)),
-      identityMismatch: !!(formId && expectedId && !fcIdsMatch(formId, expectedId)),
+      identityMatch: !!(formId && expectedId && fcHalIdsCompatible(formId, expectedId)),
+      identityMismatch: !!(formId && expectedId && !fcHalIdsCompatible(formId, expectedId)),
       dialogOpen: !!(dialogVm && dialogVm.halnagadDialog),
       dialogId,
       dialogKey: dialogVm ? String(dialogVm.halnagadDialogAnimKey || '') + '|' + dialogId : '',
@@ -13121,6 +13186,7 @@
         return;
       }
       reqPayload._fcRequestMode = true;
+      reqPayload._fcKnownBenefit = true;
       reqPayload._fcRequestRun = Number(d._progressRun || d.requestRun
         || reqPayload._fcRequestRun || 0);
       if (d.requestTest) reqPayload._fcRequestTest = true;
@@ -13230,13 +13296,7 @@
     }
   });
   function gateIdMatches(gateId, formId) {
-    const a = String(gateId || '').replace(/\D+/g, '');
-    const b = String(formId || '').replace(/\D+/g, '');
-    if (!a || !b) return false;
-    if (a === b) return true;
-    const pair = a.length < b.length ? [a, b] : [b, a];
-    return pair[0].length === 13 && pair[1].length === 17
-      && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
+    return fcHalIdsCompatible(gateId, formId);
   }
   function halnagadDialogVm() {
     try {
@@ -13285,11 +13345,13 @@
           return;
         }
         if (/^(না|no\b)/i.test(txt)) {
-          fcClearAutoStart(); // user No wins: no halnagad auto-start later
+          fcClearAutoStart(); // user No wins for this opening
           const vm = halnagadDialogVm();
           if (vm && vm.halnagadDialog) {
             halnagadUserSaidNo = String(vm.halnagadDialogAnimKey || '')
-              + '|' + String((vm.data && vm.data.verification_number) || '');
+              + '|' + fcHalNormId(vm.data
+                && (vm.data.verification_number || vm.data.nid || vm.data.brn_id));
+            if (fcHalDialogOpening) fcHalDialogOpening.userNo = true;
             try {
               const cont = fcPreVerifyRecord();
               const fidN = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
@@ -13308,7 +13370,7 @@
     } catch (_) {}
     const tick = () => {
       try {
-        if (!fcInjectorAlive() || halnagadSeqActive || autofillInFlight) return;
+        if (!fcInjectorAlive() || halnagadSeqActive) return;
         try { fcTickPreVerifyContinuation(); } catch (_) {}
         if (halnagadGate && fcGateExpired()) halnagadGate = null;
         const tokRoute = fcAutoStartToken();
@@ -13379,64 +13441,95 @@
             }
           }
         }
-        if (!vm || !vm.halnagadDialog || vm.halnagadLoading) return;
+        if (!vm || !vm.halnagadDialog) {
+          // Dialog closed: the next opening (even same key) is a
+          // fresh once-per-opening chance; user-No does not stick.
+          if (fcHalDialogOpening) {
+            halnagadYesClicked.delete(fcHalDialogOpening.key);
+            fcTabViewDialogSeenAt.delete(fcHalDialogOpening.key);
+          }
+          fcHalDialogOpening = null;
+          halnagadUserSaidNo = '';
+          return;
+        }
+        if (vm.halnagadLoading) return;
         const formId = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
-        if (String(formId || '').replace(/\D+/g, '').length < 10) return;
+        const formIdNorm = fcHalNormId(formId);
+        if (formIdNorm.length < 10) {
+          fcHalYesBlocked('live dialog identity missing on form');
+          return;
+        }
+        const key = String(vm.halnagadDialogAnimKey || '') + '|' + formIdNorm;
+        const runKey = fcHalDialogRunKey();
+        if (!fcHalDialogOpening || fcHalDialogOpening.key !== key
+            || fcHalDialogOpening.runKey !== runKey) {
+          fcHalDialogOpening = { key, id: formIdNorm, runKey,
+            clicked: false, userNo: halnagadUserSaidNo === key,
+            seenAt: Date.now(), reported: '' };
+          halnagadYesClicked.delete(key);
+          fcTabViewDialogSeenAt.delete(key);
+        }
+        const opening = fcHalDialogOpening;
+        if (opening.userNo || halnagadUserSaidNo === key) {
+          if (opening.reported !== 'user-no') {
+            opening.reported = 'user-no';
+            fcHalYesBlocked('user selected No for this popup');
+          }
+          return;
+        }
+        if (opening.clicked || halnagadYesClicked.has(key)) return;
         // Live-dialog evidence: dialog open means the server
-        // already returned can_offer_migrate; require programme
-        // + a beneficiary/application source (site defaults a
-        // missing source to beneficiary) before trusting it.
+        // already returned can_offer_migrate. Programme/source
+        // may be absent on some shapes; open dialog + live form
+        // identity (+ verified when exposed) is sufficient, and
+        // the website itself defaults source to beneficiary.
         const progRaw = vm.halnagadCurrentProgram || vm.current_program
           || vm.currentProgram || null;
         const prog = (typeof progRaw === 'string') ? { name_en: progRaw } : progRaw;
         const progName = prog && (prog.name_en || prog.name_bn || prog.name
           || prog.program_name || prog.programName || prog.title || '');
         const sourceRaw = vm.halnagadMigrateSource || vm.migrate_source
-          || vm.migrateSource || (prog && (prog.source || prog.migrate_source)) || (progName ? 'beneficiary' : '');
-        const source = String(sourceRaw).trim().toLowerCase();
-        const liveDialog = (source === 'beneficiary' || source === 'application'); // programme optional: open dialog+identity+source
+          || vm.migrateSource || (prog && (prog.source || prog.migrate_source))
+          || 'beneficiary';
+        const source = String(sourceRaw).trim().toLowerCase() || 'beneficiary';
+        const liveDialog = true;
         let reason = '';
         if (halnagadGate && halnagadGate.id) {
-          if (!gateIdMatches(halnagadGate.id, formId)) return; // different person
+          if (!gateIdMatches(halnagadGate.id, formIdNorm)) {
+            if (opening.reported !== 'gate-mismatch') {
+              opening.reported = 'gate-mismatch';
+              fcHalYesBlocked('gate identity does not match live dialog identity');
+            }
+            return;
+          }
           if (['benefit', 'not_receiving', 'application'].includes(halnagadGate.verdict)) {
             reason = 'benefit record: ' + (halnagadGate.program || progName || halnagadGate.verdict);
-          } else if (liveDialog && (halnagadGate.verdict === 'none' || halnagadGate.verdict === 'unverifiable')) {
+          } else if (halnagadGate.verdict === 'none' || halnagadGate.verdict === 'unverifiable') {
             reason = 'stale checker verdict (' + halnagadGate.verdict
               + ') overridden by live dialog: ' + (progName || source);
-          } else if (liveDialog) {
-            // Imported JSON / checker off: identity published,
-            // no verdict — live dialog is the evidence.
+          } else {
             reason = 'checker off / no benefit verdict — live dialog: ' + (progName || source);
-          } else return;
-        } else if (liveDialog) {
+          }
+        } else {
           reason = 'checker off / no benefit verdict — live dialog: ' + (progName || source);
-        } else return;
-        const key = String(vm.halnagadDialogAnimKey || '') + '|' + String(formId || '');
-        if (halnagadYesClicked.has(key) || halnagadUserSaidNo === key) return;
+        }
         // (v153 Tab View) Keep the website popup visible briefly
-        // before auto-Yes; identity already matched above. The
-        // progress popup is minimized by the panel on the
-        // website-halnagad-popup stage, so Yes/No can be viewed.
-        // User No during the window still wins (checked above).
+        // before auto-Yes, once per opening/run. Progress popup
+        // is minimized on the website-halnagad-popup stage, so
+        // Yes/No can be viewed; user No in the window wins.
         try {
           if (typeof fcReqResult !== 'undefined' && fcReqResult
               && fcReqResult.status === 'running' && fcReqResult.visual) {
-            const seenAt = fcTabViewDialogSeenAt.get(key) || 0;
-            if (!seenAt) { fcTabViewDialogSeenAt.set(key, Date.now()); return; }
-            if (Date.now() - seenAt < 1500) return;
+            if (Date.now() - opening.seenAt < 1500) return;
           }
         } catch (_) {}
-        if (typeof vm.confirmHalnagadYes !== 'function') return;
+        opening.clicked = true;
         halnagadYesClicked.add(key);
         try { const t0 = fcAutoStartToken();
-          if (t0 && fcIdsMatch(t0.id, formId)) {
+          if (t0 && fcHalIdsCompatible(t0.id, formIdNorm)) {
             t0.dialogKey = key; t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
           } else if (t0) fcClearAutoStart();
         } catch (_) {}
-        // (v132) Route boundary: normal-form watchers/photos/
-        // consent context must not carry into halnagad. Pending
-        // verification photos stay pending (gated on halnagad
-        // until explicit Auto-Fill); nothing is armed here.
         fcWatcherEpoch++;
         clearActiveWatchTimers();
         try {
@@ -13452,8 +13545,43 @@
           window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'), {
             detail: { kind: 'warning', text: 'Halnagad: auto Yes (' + reason + ')' } }));
         } catch (_) {}
-        const p = vm.confirmHalnagadYes();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        const domFallback = (why) => {
+          if (opening.userNo || opening.domClicked) return false;
+          const btn = fcHalDomYesButton();
+          if (!btn) {
+            opening.clicked = false;
+            halnagadYesClicked.delete(key);
+            if (opening.reported !== 'no-yes-control') {
+              opening.reported = 'no-yes-control';
+              fcHalYesBlocked('confirmHalnagadYes ' + why
+                + ' and no DOM Yes (হ্যাঁ/Yes) button found — tap Yes manually');
+            }
+            return false;
+          }
+          opening.domClicked = true;
+          btn.click();
+          return true;
+        };
+        if (typeof vm.confirmHalnagadYes !== 'function') {
+          domFallback('absent/renamed');
+        } else {
+          try {
+            const p = vm.confirmHalnagadYes();
+            if (p && typeof p.catch === 'function') {
+              p.catch(() => {
+                // VM confirm failed: DOM Yes fallback once, only
+                // if the same opening is still open.
+                try {
+                  const vmNow = halnagadDialogVm();
+                  if (vmNow && vmNow.halnagadDialog
+                      && fcHalDialogOpening === opening) {
+                    domFallback('failed');
+                  }
+                } catch (_) {}
+              });
+            }
+          } catch (_) { domFallback('threw'); }
+        }
       } catch (_) {}
     };
     // setTimeout chain (not a watcher interval): dialog poll must
@@ -14395,32 +14523,57 @@
   // token stays internal (never result/resume/storage).
   function fcExistingDraftDetect(payload) {
     const out = { kind: '', draftId: '', identityId: '',
-      submitted: false, familyId: '', token: '' };
+      submitted: false, familyId: '', token: '',
+      identityMatch: false, halnagadPage: false, liveBen: null };
     try {
       const url = new URL(location.href);
       const q = url.searchParams;
       const nodes = getVueNodes();
       const vms = nodes.allVms || [];
-      const idOf = (v) => String(v || '').replace(/\D+/g, '');
-      if (/\/online-application-family-card\/update/.test(url.pathname)
-          || vms.some((v) => v && v.beneficiary
-            && (v.accessToken || v.token || v.halnagadToken))) {
-        out.kind = 'halnagad';
+      const idOf = (v) => toEnDigits(String(v || '')).replace(/\D+/g, '');
+      const headId = fcPayloadHeadId(payload);
+      const halVm = (typeof halnagadVmNow === 'function')
+        ? halnagadVmNow(null, nodes) : null;
+      const halSignal = (typeof isHalnagadUpdatePath === 'function'
+          && isHalnagadUpdatePath()) || !!halVm
+        || vms.some((v) => v && v.beneficiary
+          && (v.accessToken || v.token || v.halnagadToken
+            || Array.isArray(v.visibleTabDefs) || v.draftTabs
+            || v.pmtFirstEditAllowed !== undefined
+            || v.halnagadMigrateSource || v.migrateSource));
+      if (halSignal) {
+        out.kind = 'halnagad'; out.halnagadPage = true;
         out.token = q.get('token') || '';
         for (const v of vms) {
           if (!v) continue;
           if (!out.token) out.token = v.accessToken || v.token
             || v.halnagadToken || '';
           const ben = v.beneficiary || (v.data && v.data.beneficiary) || null;
-          if (ben && !out.identityId) {
-            out.identityId = idOf(ben.verification_number || ben.nid
-              || ben.brn_id);
-            out.familyId = String(ben.family_id || ben.familyId || '');
-            const st = String(ben.status || ben.application_status || '')
-              .toLowerCase();
+          if (ben && !out.liveBen) out.liveBen = ben;
+          const row0 = Array.isArray(v.familyMembers) ? v.familyMembers[0] : null;
+          const candidates = [
+            ben && (ben.verification_number || ben.nid || ben.brn_id || ben.nid_or_brn),
+            v.form && (v.form.verification_number || v.form.nid || v.form.brn_id),
+            v.data && (v.data.verification_number || v.data.nid || v.data.brn_id),
+            row0 && (row0.verification_number || row0.nid || row0.brn_id),
+            v.verification_number || v.nid || v.brn_id];
+          for (const c of candidates) {
+            const id = idOf(c);
+            if (id.length >= 10 && !out.identityId) out.identityId = id;
+          }
+          if (ben) {
+            if (!out.familyId) out.familyId = String(ben.family_id || ben.familyId || '');
+            const st = String(ben.status || ben.application_status || '').toLowerCase();
             if (/submitted|migrated|approved|applied/.test(st)
                 || ben.is_submitted || ben.submitted_at) out.submitted = true;
           }
+        }
+        // Live identity scan (form/data/beneficiary/row0) is the
+        // match proof; blank identity never counts as matching.
+        const live = fcLiveIdentityState(vms, headId);
+        out.identityMatch = !!(headId && live.matched);
+        if (!out.identityId && live.ids && live.ids.length) {
+          out.identityId = live.ids[0];
         }
         return out;
       }
@@ -14450,11 +14603,13 @@
         }
       }
       if (draftId) { out.kind = 'normal'; out.draftId = String(draftId); }
+      out.identityMatch = !!(headId && out.identityId
+        && fcIdsMatch(headId, out.identityId));
     } catch (_) {}
     return out;
   }
   // Normal module presence proof from draft read-back.
-  function fcReqNormalModuleProof(readback, payload) {
+  function fcReqNormalModuleProof(readback, payload, pmtBuilt) {
     const text = JSON.stringify(readback || {});
     const digits = text.replace(/\D+/g, ' ');
     const headId = fcPayloadHeadId(payload);
@@ -14477,12 +14632,408 @@
       program: has(/allowance|programme|program/),
       bank: has(/bank|mfs|account/),
       nominee: has(/nominee/),
-      pmt: has(/application_pmt|pmt_answers|sub_variable/),
+      pmt: pmtBuilt ? fcReqPmtProof(readback, pmtBuilt).ok
+        : has(/application_pmt|pmt_answers|sub_variable/),
       family: has(/family_members/),
       cash_usage: has(/cash/),
       external: has(/external/),
     };
   }
+
+  // (v156) Complete direct-request PMT builder. Auto-Fill derives
+  // PMT in syncDynamicSections; direct halnagad previously sent
+  // only shown.pmt_values + defs.pmt, leaving ethnic/area/size/
+  // children/education blank on Eligibility. This mirrors the
+  // derivation with explicit precedence: panel correction wins,
+  // derived household facts win stale values, an existing valid
+  // answer is never overwritten by a generic default (a panel
+  // value equal to the generic default is not a correction), and
+  // a non-default panel pick wins. Required IDs come from PMT
+  // variable definitions when available (website isPmtComplete:
+  // every applicationPmt entry + no_of_room), else the wanted set.
+  const FC_REQ_PMT_LABELS = { 576:'ethnic minority', 530:'household location/area',
+    571:'land/house ownership', 1:'household size', 7:'children count',
+    12:'head age', 14:'head education', 18:'spouse education',
+    500:'rooms', 36:'separate kitchen', 33:'separate dining',
+    536:'floor material', 393:'roof material', 30:'wall material',
+    40:'drinking water', 548:'cooking fuel', 579:'LPG amount',
+    41:'latrine type', 567:'electricity source', 25:'land amount',
+    29:'remittance/abroad', 22:'occupation (agriculture/labour)',
+    595:'diesel amount', 47:'durable assets' };
+  const FC_REQ_PMT_GENERIC = { 571:572, 548:550, 40:399, 567:568,
+    41:386, 36:297, 33:292, 25:405, 595:596, 579:590, 29:276 };
+  const FC_REQ_PMT_ASSET_DEFAULT = [559, 563, 435, 591];
+  function fcReqPmtLabel(qid) {
+    return 'PMT Q' + qid + (FC_REQ_PMT_LABELS[qid]
+      ? ' (' + FC_REQ_PMT_LABELS[qid] + ')' : '');
+  }
+  function fcReqPmtIdsOf(raw) {
+    let list = raw;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      list = raw.answers || raw.sub_variable_ids || raw.sub_variables
+        || raw.sub_variable_id || raw.value || raw.id;
+    }
+    if (list === undefined || list === null || list === '') return [];
+    return [...new Set((Array.isArray(list) ? list : [list])
+      .map((v) => Number(v && typeof v === 'object' ? v.id : v))
+      .filter((n) => Number.isFinite(n) && n > 0))];
+  }
+  function fcReqPmtNormalize(source, keepEmpty) {
+    const map = new Map();
+    const put = (qidRaw, raw) => {
+      const qid = Number(qidRaw);
+      if (!Number.isFinite(qid) || qid <= 0) return;
+      const ids = fcReqPmtIdsOf(raw);
+      if (ids.length || keepEmpty) map.set(qid, ids);
+    };
+    if (!source) return map;
+    if (source instanceof Map) { for (const [k, v] of source) put(k, v); return map; }
+    if (Array.isArray(source)) {
+      for (const e of source) {
+        if (!e || typeof e !== 'object') continue;
+        put(e.variable_id ?? e.question_id ?? e.id,
+          e.sub_variable_ids ?? e.sub_variable_id ?? e.sub_variables
+            ?? e.value ?? e.answers);
+      }
+      return map;
+    }
+    if (typeof source === 'object') {
+      for (const [k, v] of Object.entries(source)) put(k, v);
+    }
+    return map;
+  }
+  function fcReqPmtDefinitions(shown, opts) {
+    const candidates = [];
+    const add = (x) => { if (Array.isArray(x) && x.length) candidates.push(x); };
+    if (opts) { add(opts.definitions); add(opts.pmtVariables); }
+    if (shown) {
+      add(shown.pmt_variables); add(shown.pmtVariables);
+      add(shown.variables); add(shown.pmt);
+      if (shown.program) { add(shown.program.pmt_variables); add(shown.program.pmt); }
+      if (shown.main_program) add(shown.main_program.pmt_variables);
+      if (shown.data) { add(shown.data.pmt); add(shown.data.pmt_variables); }
+    }
+    // A definition entry carries children/options or a field_type;
+    // a saved-answer array (sub_variables values) is not definitions.
+    for (const list of candidates) {
+      const defs = list.filter((d) => d && typeof d === 'object'
+        && Number(d.id ?? d.variable_id) > 0
+        && (Array.isArray(d.children) || Array.isArray(d.options)
+          || d.field_type !== undefined || d.name_bn || d.name_en));
+      if (defs.length) return defs;
+    }
+    return [];
+  }
+  function fcReqPmtNumericOption(qid, num, def) {
+    const n = Math.max(0, Math.floor(Number(num) || 0));
+    const children = def && (def.children || def.options);
+    if (Array.isArray(children)) {
+      for (const c of children) {
+        const label = toEnDigits(String((c && (c.name_en ?? c.name_bn
+          ?? c.label ?? c.text ?? c.name)) || ''));
+        const m = label.match(/(^|\s)(\d+)(\s|$)/);
+        if (m && Number(m[2]) === n) return Number(c.id);
+      }
+    }
+    if (qid === 1) return [0,442,443,444,445,446,521,522,523,524,525][Math.min(10, n)] || 0;
+    if (qid === 7) return [329,330,331,332,333,526,527,528][Math.min(7, n)] || 0;
+    if (qid === 500) return n >= 1 && n <= 20 ? 500 + n : 0;
+    return 0;
+  }
+  function fcReqPmtValues(shown, ben, payload, memberRows, opts) {
+    opts = opts || {};
+    ben = ben || (shown && shown.beneficiary) || {};
+    payload = payload || {};
+    const head = payload.head || {};
+    const defs = payload.form_defaults || {};
+    const corr = (payload.corrections && payload.corrections.head) || {};
+    const rows = Array.isArray(memberRows) ? memberRows : [];
+    const members = (payload.family_members || [])
+      .filter((m) => m && m.relation !== 'Head/Self'
+        && Number(m.relationship_id || m.relation_id || 0) !== 260);
+    const total = rows.length || (1 + members.length);
+    const definitions = fcReqPmtDefinitions(shown, opts);
+    const defById = new Map(definitions.map((d) =>
+      [Number(d.id ?? d.variable_id), d]));
+    const validIds = (qid, ids) => {
+      const def = defById.get(qid);
+      const children = def && (def.children || def.options);
+      if (!Array.isArray(children) || !children.length) return ids;
+      const allowed = new Set(children.map((c) => Number(c && c.id)));
+      return ids.filter((id) => allowed.has(id));
+    };
+    const existing = new Map();
+    const mergeExisting = (src) => {
+      for (const [qid, ids] of fcReqPmtNormalize(src)) {
+        const ok = validIds(qid, ids);
+        if (ok.length && !existing.has(qid)) existing.set(qid, ok);
+      }
+    };
+    mergeExisting(opts.existing);
+    mergeExisting(shown && shown.pmt_values);
+    mergeExisting(ben.pmt_values);
+    mergeExisting(head.pmt_answers);
+    mergeExisting(payload.pmt_answers);
+    if (ben.no_of_room) mergeExisting({ 500: ben.no_of_room });
+    if (shown && shown.no_of_room) mergeExisting({ 500: shown.no_of_room });
+    const panel = new Map();
+    const panelRaw = { ...(defs.pmt || {}) };
+    const headPmtKeys = { pmt_kitchen:36, pmt_dining:33, pmt_land:25,
+      pmt_ownership:571, pmt_water:40, pmt_latrine:41,
+      pmt_electricity:567, pmt_fuel:548, pmt_occupation:22,
+      pmt_remittance:29, no_of_room:500, pmt_lpg:579, pmt_diesel:595,
+      pmt_floor:536, pmt_wall:30, pmt_roof:393, pmt_assets:47 };
+    for (const [k, qid] of Object.entries(headPmtKeys)) {
+      if (panelRaw[qid] === undefined && panelRaw[String(qid)] === undefined
+          && head[k] !== undefined) panelRaw[qid] = head[k];
+    }
+    for (const [qid, ids] of fcReqPmtNormalize(panelRaw, true)) {
+      panel.set(qid, validIds(qid, ids));
+    }
+    const correction = new Map();
+    if (corr.pmt && typeof corr.pmt === 'object') {
+      for (const [qid, ids] of fcReqPmtNormalize(corr.pmt, true)) {
+        correction.set(qid, validIds(qid, ids));
+      }
+    }
+    for (const [k, qid] of Object.entries(headPmtKeys)) {
+      if (corr[k] !== undefined) {
+        correction.set(qid, validIds(qid, fcReqPmtIdsOf(corr[k])));
+      }
+    }
+    // Derived household facts (syncDynamicSections rules).
+    const facts = new Map();
+    const ethnicKnown = defs.is_ethnic !== undefined || head.is_ethnic !== undefined;
+    if (ethnicKnown || !existing.has(576)) {
+      facts.set(576, [Number(defs.is_ethnic ?? head.is_ethnic ?? 0) === 1 ? 577 : 578]);
+    }
+    const areaKnown = defs.area_type_id !== undefined || head.area_type_id !== undefined;
+    if (areaKnown || !existing.has(530)) {
+      const area = Number(defs.area_type_id ?? head.area_type_id ?? 1);
+      facts.set(530, [area === 2 ? 532 : (area === 3 ? 531 : 534)]);
+    }
+    const sizeOpt = fcReqPmtNumericOption(1, Math.min(10, total), defById.get(1));
+    if (sizeOpt) facts.set(1, [sizeOpt]);
+    let children = null;
+    if (defs.children_under_18 !== undefined && defs.children_under_18 !== null) {
+      children = Number(defs.children_under_18);
+    } else {
+      const people = rows.length ? rows : [{ ...head }, ...members];
+      let unknownDob = false; let counted = 0;
+      for (const p of people) {
+        const age = calculateAgeYears(p && (p.date_of_birth || p.dob));
+        if (age === null) { unknownDob = true; continue; }
+        if (age < 18) counted++;
+      }
+      children = (unknownDob && existing.has(7)) ? null : counted;
+    }
+    if (children !== null && Number.isFinite(children)) {
+      const opt = fcReqPmtNumericOption(7, Math.min(7, Math.max(0, children)), defById.get(7));
+      if (opt) facts.set(7, [opt]);
+    }
+    const headAge = calculateAgeYears(corr.dob || corr.date_of_birth
+      || head.dob || head.date_of_birth
+      || (rows[0] && rows[0].date_of_birth) || ben.date_of_birth || ben.dob);
+    if (headAge !== null) facts.set(12, [headAge < 41 ? 439 : (headAge < 60 ? 440 : 441)]);
+    const headEdu = Number(corr.education_status_id || corr.education_status
+      || (rows[0] && rows[0].education_status_id)
+      || head.education_status_id || head.education_status
+      || ben.education_status_id || ben.education_status || 0);
+    if (EDU_ID_TO_BAND[headEdu] !== undefined) {
+      facts.set(14, [PMT_EDU_BAND[14][EDU_ID_TO_BAND[headEdu]]]);
+    }
+    const isSpouse = (m) => !!m && (m.relation === 'Husband' || m.relation === 'Wife'
+      || [159, 186].includes(Number(m.relationship_id || m.relation_id || 0)));
+    const spouseMember = members.find(isSpouse);
+    const spouseRow = rows.slice(1).find(isSpouse)
+      || (spouseMember ? rows[1 + members.indexOf(spouseMember)] : null);
+    const benSpouse = (ben.family_members || []).find(isSpouse);
+    const marriedKnown = !!spouseMember || !!spouseRow || !!benSpouse
+      || Number(head.marital_status || head.maritial_status_id
+        || ben.marital_status || 0) === 101;
+    if (!marriedKnown) facts.set(18, [604]);
+    else {
+      const spouseEdu = Number((spouseRow && spouseRow.education_status_id)
+        || (spouseMember && (spouseMember.education_status_id
+          || spouseMember.education_status))
+        || (benSpouse && benSpouse.education_status_id) || 0);
+      if (EDU_ID_TO_BAND[spouseEdu] !== undefined) {
+        facts.set(18, [PMT_EDU_BAND[18][EDU_ID_TO_BAND[spouseEdu]]]);
+      }
+    }
+    const abroadActive = head.abroad_derived_from_members === true
+      || rows.some((r) => Number(r && r.is_abroad) === 1)
+      || members.some((m) => Number(m && m.is_abroad) === 1)
+      || Number(head.is_abroad) === 1;
+    if (abroadActive) {
+      const anyAbroad = rows.some((r) => Number(r && r.is_abroad) === 1)
+        || members.some((m) => Number(m && m.is_abroad) === 1)
+        || Number(head.is_abroad) === 1;
+      facts.set(29, [anyAbroad ? 275 : 276]);
+    }
+    // Q22: agriculture fact; hand pick wins; existing valid stands
+    // over the 404 default and over ambiguous labour-like; 404 only
+    // when no labour-like profession and nothing else answers.
+    const q22Defs = { ...defs, pmt: { ...(defs.pmt || {}) },
+      pulledPmt: existing.has(22) ? new Map([[22, existing.get(22)]]) : null };
+    if (head.pmt_occupation_defaulted_no_labour) {
+      delete q22Defs.pmt[22]; delete q22Defs.pmt['22'];
+    }
+    const q22 = q22OccupationState(
+      { ...head, ...(corr.profession !== undefined ? { profession: corr.profession } : {}) },
+      members, rows, ben, q22Defs);
+    if (q22.kind === 'agriculture') facts.set(22, [402]);
+    const optOut = new Set();
+    for (const [k, v] of Object.entries(defs.pmt || {})) {
+      if (v === null || v === false) optOut.add(Number(k));
+    }
+    // Required set.
+    let requiredIds;
+    if (definitions.length) {
+      const flagged = definitions.filter((d) =>
+        d.required === true || Number(d.required) === 1
+        || d.is_required === true || Number(d.is_required) === 1);
+      requiredIds = (flagged.length ? flagged : definitions)
+        .map((d) => Number(d.id ?? d.variable_id));
+      if (!requiredIds.includes(500)) requiredIds.push(500);
+    } else {
+      requiredIds = [...new Set([
+        ...ELIGIBILITY_PMT_DERIVED, ...ELIGIBILITY_PMT_OVERRIDE_ONLY,
+        ...panel.keys(), ...existing.keys(), 500])];
+    }
+    requiredIds = [...new Set(requiredIds.filter((id) => id > 0))];
+    const sameIds = (a, b) => Array.isArray(a) && Array.isArray(b)
+      && a.length === b.length && a.every((id) => b.includes(id));
+    const chosen = new Map();
+    const allIds = [...new Set([...requiredIds, ...panel.keys(),
+      ...existing.keys(), ...correction.keys(), ...facts.keys()])];
+    for (const qid of allIds) {
+      if (optOut.has(qid) && !correction.has(qid)) continue;
+      let ids = null;
+      if (correction.has(qid)) ids = correction.get(qid);
+      else if (facts.has(qid)) ids = facts.get(qid);
+      else if (qid === 22) {
+        if (q22.hand && !head.pmt_occupation_defaulted_no_labour) ids = [q22.hand];
+        else if (existing.has(22)) ids = existing.get(22);
+        else if (q22.derived) ids = [q22.derived];
+      } else if ([536, 30, 393, 500].includes(qid)) {
+        // Home/rooms panel pick is exactly one and replaces.
+        if (panel.has(qid) && panel.get(qid).length) ids = [panel.get(qid)[0]];
+        else if (existing.has(qid)) ids = [existing.get(qid)[0]];
+      } else if (qid === 47) {
+        if (head.pmt_assets_explicit === true && panel.has(47)) ids = panel.get(47);
+        else if (existing.has(47)) ids = existing.get(47);
+        else if (panel.has(47) && panel.get(47).length) ids = panel.get(47);
+        else ids = [...FC_REQ_PMT_ASSET_DEFAULT];
+      } else if (FC_REQ_PMT_GENERIC[qid] !== undefined) {
+        const generic = [FC_REQ_PMT_GENERIC[qid]];
+        if (panel.has(qid) && panel.get(qid).length
+            && !sameIds(panel.get(qid), generic)) ids = panel.get(qid);
+        else if (existing.has(qid)) ids = existing.get(qid);
+        else if (panel.has(qid) && panel.get(qid).length) ids = panel.get(qid);
+        else ids = generic;
+      } else if (panel.has(qid) && panel.get(qid).length) ids = panel.get(qid);
+      else if (existing.has(qid)) ids = existing.get(qid);
+      if (ids && ids.length) chosen.set(qid, validIds(qid, ids));
+      else if (ids && !ids.length) chosen.set(qid, []);
+    }
+    // LPG amount: generic 0kg only when fuel is not LPG; an LPG
+    // household with no panel/existing amount is exact-missing.
+    const fuel = (chosen.get(548) || [])[0];
+    if (fuel === 556 && !correction.has(579)
+        && !(panel.has(579) && panel.get(579).length
+          && !sameIds(panel.get(579), [590]))
+        && !existing.has(579)) chosen.delete(579);
+    const missingIds = requiredIds.filter((qid) =>
+      !(chosen.get(qid) && chosen.get(qid).length));
+    const values = [...chosen.entries()]
+      .filter(([, ids]) => ids.length)
+      .sort((a, b) => {
+        const ia = requiredIds.indexOf(a[0]); const ib = requiredIds.indexOf(b[0]);
+        return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a[0] - b[0];
+      })
+      .map(([variable_id, sub_variable_ids]) => ({ variable_id, sub_variable_ids }));
+    const expected = {};
+    for (const qid of requiredIds) {
+      if (chosen.get(qid) && chosen.get(qid).length) expected[qid] = chosen.get(qid);
+    }
+    const roomOpt = (chosen.get(500) || [])[0] || null;
+    const roomsNumber = roomOpt ? (roomOpt >= 501 && roomOpt <= 520
+      ? roomOpt - 500 : null) : null;
+    const q1Scores = { 442:0, 443:-20, 444:-40, 445:-40, 446:-50,
+      521:-60, 522:-60, 523:-60, 524:-60, 525:-60 };
+    let peopleScore = q1Scores[(chosen.get(1) || [])[0]];
+    const q1Def = defById.get(1);
+    if (q1Def && Array.isArray(q1Def.children)) {
+      const child = q1Def.children.find((c) =>
+        Number(c.id) === (chosen.get(1) || [])[0]);
+      if (child && child.score !== undefined) peopleScore = Number(child.score);
+    }
+    return { values, expected, requiredIds,
+      missing: missingIds.map(fcReqPmtLabel), missingIds,
+      filledCount: requiredIds.length - missingIds.length,
+      requiredCount: requiredIds.length,
+      house: { house_size: total,
+        per_room_score: roomsNumber
+          ? Number((total / roomsNumber * -7).toFixed(3))
+          : (ben.per_room_score ?? null),
+        no_of_people_score: peopleScore ?? (ben.no_of_people_score ?? null),
+        no_of_room: roomOpt } };
+  }
+  function fcReqPmtSavedMap(source) {
+    const map = new Map();
+    const seen = new Set();
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 5 || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) { node.forEach((x) => walk(x, depth + 1)); return; }
+      for (const key of ['pmt_values','application_pmt','pmt_answers']) {
+        if (node[key] !== undefined) {
+          for (const [qid, ids] of fcReqPmtNormalize(node[key])) {
+            if (!map.has(qid)) map.set(qid, ids);
+          }
+        }
+      }
+      if (node.no_of_room && !map.has(500)) {
+        const ids = fcReqPmtIdsOf(node.no_of_room);
+        if (ids.length) map.set(500, ids);
+      }
+      for (const key of ['data','application','beneficiary','head','draft']) {
+        if (node[key] && typeof node[key] === 'object') walk(node[key], depth + 1);
+      }
+    };
+    walk(source, 0);
+    return map;
+  }
+  function fcReqPmtProof(source, built) {
+    const saved = fcReqPmtSavedMap(source);
+    const missing = []; const mismatch = [];
+    for (const qid of (built && built.requiredIds) || []) {
+      const want = built.expected[qid];
+      if (!want || !want.length) { missing.push(fcReqPmtLabel(qid)); continue; }
+      const got = saved.get(qid);
+      if (!got || !got.length) { missing.push(fcReqPmtLabel(qid)); continue; }
+      const ok = want.length === got.length
+        && want.every((id) => got.includes(id));
+      if (!ok) mismatch.push(fcReqPmtLabel(qid));
+    }
+    const requiredCount = ((built && built.requiredIds) || []).length;
+    return { ok: !missing.length && !mismatch.length,
+      missing, mismatch, requiredCount,
+      filledCount: requiredCount - missing.length - mismatch.length };
+  }
+  // Married spouse-name preflight: surface before any captcha wait.
+  function fcReqSpousePreflight(payload, liveBen) {
+    const names = fcHalnagadSpouseNames(payload, liveBen || {});
+    const head = (payload && payload.head) || {};
+    const married = names.married || names.hasHusband
+      || Number((liveBen || {}).marital_status || 0) === 101
+      || Number(head.marital_status || head.maritial_status_id || 0) === 101;
+    if (!married) return [];
+    return [!names.bn && 'Husband name (Bangla) missing',
+      !names.en && 'Husband name (English) missing'].filter(Boolean);
+  }
+
   // Halnagad tab presence proof from /show.
   function fcReqHalTabProof(tab, shown, payload, memberRows) {
     const ben = (shown && shown.beneficiary) || {};
@@ -14505,8 +15056,10 @@
       || ben.mfs_name || ben.bank_name);
     if (tab === 'nominee') return !!(ben.nominee_bn || ben.nominee_en
       || ben.is_nominnee_optional !== undefined);
-    if (tab === 'eligibility') return !!((shown && shown.pmt_values
-      && shown.pmt_values.length) || ben.house_size);
+    if (tab === 'eligibility') {
+      const built = fcReqPmtValues(shown, ben, payload, memberRows);
+      return !built.missing.length && fcReqPmtProof(shown, built).ok;
+    }
     if (tab === 'family_members') {
       const rows = ben.family_members || [];
       return rows.length >= Math.max(1, (memberRows || []).length);
@@ -14845,20 +15398,24 @@
     }
     if (!addressPayload.permanent_address) addressPayload.permanent_address = head.permanent_address_text || ben.permanent_address || '';
     if (!addressPayload.address) addressPayload.address = head.address_text || ben.address || '';
-    const pmtValues = (() => {
-      const map = new Map();
-      for (const e of (shown.pmt_values || [])) {
-        const id = Number(e.variable_id || e.id);
-        const vals = e.sub_variable_ids || e.sub_variables || e.value;
-        if (id && vals !== undefined && vals !== null && vals !== '') {
-          map.set(id, Array.isArray(vals) ? vals : [vals]);
+    // (v156) Complete derived PMT (see fcReqPmtValues): shown
+    // definitions when /show carries them, else the live halnagad
+    // VM's PMTVariables, else the wanted set.
+    const pmtDefinitions = (() => {
+      const fromShown = fcReqPmtDefinitions(shown, null);
+      if (fromShown.length) return fromShown;
+      try {
+        for (const v of [vm, ...getVueNodes().allVms]) {
+          if (v && Array.isArray(v.PMTVariables) && v.PMTVariables.length) {
+            return v.PMTVariables;
+          }
         }
-      }
-      for (const [k, v] of Object.entries(defs.pmt || {})) {
-        if (v !== undefined && v !== null && v !== '') map.set(Number(k), Array.isArray(v) ? v : [v]);
-      }
-      return [...map.entries()].map(([variable_id, sub_variable_ids]) => ({ variable_id, sub_variable_ids }));
+      } catch (_) {}
+      return [];
     })();
+    const pmtBuilt = fcReqPmtValues(shown, ben, payload, memberRows,
+      { definitions: pmtDefinitions });
+    const pmtValues = pmtBuilt.values;
     const cashRows = (payload.cash_usages && payload.cash_usages.length
       ? payload.cash_usages : (ben.cash_usages || []))
       .filter((r) => Number(r.amount) > 0)
@@ -14903,13 +15460,8 @@
           nominee_date_of_birth: null, nominee_address: null,
           nominee_relation_with_beneficiary: null, nominee_nationality: null });
       } else if (tab === 'eligibility') {
-        Object.assign(a, fcReqEligibilityFields(shown, pmtValues, {
-          house_size: defs.house_size || head.house_size
-            || ben.house_size || memberRows.length,
-          per_room_score: ben.per_room_score ?? null,
-          no_of_people_score: ben.no_of_people_score ?? null,
-          no_of_room: defs.no_of_room || head.no_of_room
-            || ben.no_of_room || null }));
+        Object.assign(a, fcReqEligibilityFields(shown, pmtValues,
+          pmtBuilt.house));
         if (finalize) a.shifting_cause = 'Family Card information update (halnagad)';
       } else if (tab === 'family_members') {
         a.family_members = memberRows;
@@ -14956,8 +15508,20 @@
         + bankBuilt.missing.join(', ')));
     }
     const tabs = halTabs.tabs;
+    if (tabs.includes('eligibility') && pmtBuilt.missing.length) {
+      const detail = 'PMT ' + pmtBuilt.filledCount + '/'
+        + pmtBuilt.requiredCount + ' — missing required PMT before '
+        + 'eligibility save: ' + pmtBuilt.missing.join(', ')
+        + (shown.pmt_first_edit_allowed ? ''
+          : ' (PMT first-edit not allowed on this record)');
+      fcReqStep('eligibility', 'eligibility', 'failed', detail);
+      throw fcReqError('eligibility', new Error(detail));
+    }
     for (const tab of tabs) {
-      fcReqStep(tab, tab, 'pending', 'direct save_tab + /show read-back', { silent: true });
+      fcReqStep(tab, tab, 'pending', tab === 'eligibility'
+        ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+          + ' derived — direct save_tab + /show read-back'
+        : 'direct save_tab + /show read-back', { silent: true });
     }
     for (const f of ['image','signature','house_image']) {
       fcReqStep('photo-' + f, f, 'pending', 'halnagad image tab', { silent: true });
@@ -14973,13 +15537,19 @@
     for (const tab of tabs) {
       fcReqThrowIfCancelled('halnagad ' + tab);
       const tabProof = fcReqHalTabProof(tab, shown, payload, memberRows);
-      const canSkip = tabProof
-        && (resume.completed.has(tab) || existing.kind === 'halnagad'
-          || resume.completedSteps.length)
+      // Resume from eligibility: completed prior tabs skip on
+      // their saved+read-back step record; eligibility itself
+      // skips only on exact saved PMT values proof.
+      const canSkip = ((resume.completed.has(tab) && tab !== 'eligibility')
+          || (tabProof && (resume.completed.has(tab)
+            || existing.kind === 'halnagad'
+            || resume.completedSteps.length)))
         && (corrKeys.size === 0 || tab === 'image');
       if (canSkip) {
-        fcReqStep(tab, tab, 'done',
-          'resumed — /show read-back verified, skipped');
+        fcReqStep(tab, tab, 'done', tab === 'eligibility'
+          ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
+            + pmtBuilt.requiredCount + ' saved values verified on /show, skipped'
+          : 'resumed — /show read-back verified, skipped');
         if (tab === 'image') {
           const slots = { image: true, signature: true, house_image: true };
           fcReqResultPatch({ photos: { done: 3, total: 3, slots } });
@@ -14992,7 +15562,10 @@
         fcReqVisualShow('halnagad', tab);
         continue;
       }
-      fcReqStep(tab, tab, 'running', 'direct save_tab');
+      fcReqStep(tab, tab, 'running', tab === 'eligibility'
+        ? 'direct save_tab · PMT ' + pmtBuilt.filledCount + '/'
+          + pmtBuilt.requiredCount
+        : 'direct save_tab');
       if (tab === 'image') {
         for (const f of ['image','signature','house_image']) {
           fcReqStep('photo-' + f, f, 'running', 'saving in image tab', { silent: true });
@@ -15056,12 +15629,27 @@
         throw fcReqError('halnagad readback family_card_info', new Error(
           'programme additional-field values_id missing on /show read-back'));
       }
+      if (tab === 'eligibility' && shown.pmt_first_edit_allowed) {
+        const proof = fcReqPmtProof(shown, pmtBuilt);
+        if (!proof.ok) {
+          const bad = [...proof.missing.map((x) => x + ' missing'),
+            ...proof.mismatch.map((x) => x + ' mismatch')];
+          fcReqStep(tab, tab, 'failed',
+            'PMT read-back incomplete: ' + bad.join(', '));
+          throw fcReqError('halnagad readback eligibility', new Error(
+            'PMT saved values incomplete on /show read-back: '
+            + bad.join(', ')));
+        }
+      }
       if (tab === 'bank_mfs_info' && !(ben2.branch_name)) {
         fcReqStep(tab, tab, 'failed', 'bank branch read-back blank');
         throw fcReqError('halnagad readback bank_mfs_info', new Error(
           'bank branch missing on /show read-back'));
       }
-      fcReqStep(tab, tab, 'done', 'saved + /show read-back');
+      fcReqStep(tab, tab, 'done', tab === 'eligibility'
+        ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+          + ' saved + /show read-back'
+        : 'saved + /show read-back');
       fcReqVisualShow('halnagad', tab);
       fcReqStatus('Request: halnagad ' + tab + ' saved and read back.');
     }
@@ -15690,7 +16278,7 @@
       }
       const st = fcVerificationState(expectedId);
       if (st.dialogOpen) {
-        if (st.dialogId && !fcIdsMatch(expectedId, st.dialogId)) {
+        if (st.dialogId && !fcHalIdsCompatible(expectedId, st.dialogId)) {
           return { verified: false, error: fcReqError('verification',
             new Error('halnagad popup identity does not match panel person')) };
         }
@@ -15709,8 +16297,10 @@
         continue;
       }
       if (dialogSeen) {
-        if (halnagadUserSaidNo && dialogKey
-            && halnagadUserSaidNo === dialogKey) {
+        if ((halnagadUserSaidNo && dialogKey
+            && halnagadUserSaidNo === dialogKey)
+            || (fcHalDialogOpening && fcHalDialogOpening.userNo
+              && fcHalDialogOpening.key === dialogKey)) {
           fcTabViewEmit('website-halnagad-no',
             'Tab View: halnagad popup No selected — stopped, not submitted.',
             { progressExpand: true });
@@ -16362,6 +16952,29 @@
       payload._fcResumeMeta = resume;
       const existing = fcExistingDraftDetect(payload);
       payload._fcExistingDraft = existing;
+      // Married spouse-name preflight BEFORE any captcha wait:
+      // panel derivation + live halnagad beneficiary/form names.
+      {
+        const spouseMissing = fcReqSpousePreflight(payload,
+          existing.liveBen || null);
+        const benefitRoute = payload._fcKnownBenefit
+          || existing.kind === 'halnagad' || resume.mode === 'halnagad'
+          || (payload._fcPreVerify
+            && ['benefit','application','not_receiving']
+              .includes(payload._fcPreVerify.verdict));
+        if (spouseMissing.length && benefitRoute) {
+          const detail = spouseMissing.join(', ')
+            + ' — married head, fix husband name in panel first';
+          fcReqStep('personal_info', 'Personal Info tab', 'failed', detail);
+          fcReqStep('captcha-image', 'Captcha image', 'skipped',
+            'not fetched — husband name missing', { silent: true });
+          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
+            'not fetched — husband name missing', { silent: true });
+          fcReqStep('verification', 'Verification', 'skipped',
+            'not started — husband name missing', { silent: true });
+          throw fcReqError('personal_info', new Error(detail));
+        }
+      }
       const headIdNow = fcPayloadHeadId(payload);
       if (existing.identityId && headIdNow
           && !fcIdsMatch(existing.identityId, headIdNow)) {
@@ -16395,13 +17008,17 @@
         fcReqApiUrl(vm, 'global/getApplicationPageData'), { timeout: 60000 })
         .then((res) => ({ ok: true, data: (res && res.data) || {} }))
         .catch((error) => ({ ok: false, error }));
-      let alreadyBeneficiary = existing.kind === 'halnagad'
-        || resume.mode === 'halnagad';
+      const inMatchingHalnagad = existing.kind === 'halnagad'
+        && existing.identityMatch;
+      let alreadyBeneficiary = inMatchingHalnagad
+        || resume.mode === 'halnagad' || !!payload._fcKnownBenefit;
       // Captcha only if verification incomplete: resume with
-      // verification done, or an identity-matched open draft,
-      // skips captcha entirely.
+      // verification done, an identity-matching open halnagad
+      // update/draft, or an identity-matched open draft skips
+      // captcha/Verification entirely. A halnagad page for a
+      // blank/other identity never skips (mismatch stops above).
       const alreadyVerified = resume.verificationDone
-        || existing.kind === 'halnagad'
+        || inMatchingHalnagad
         || (existing.kind === 'normal' && !!existing.draftId)
         || (verification.verification_type !== 2
           && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms));
@@ -16500,6 +17117,11 @@
         }
       }
       fcReqThrowIfCancelled('verification');
+      if (inMatchingHalnagad) {
+        fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
+          'already in identity-matching halnagad — captcha/Verification skipped, resuming direct tabs');
+        return await fcReqHalnagadDirect(ctx, payload, {});
+      }
       fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
         'direct eligibility preview');
       let preview = {};
@@ -16656,7 +17278,15 @@
       checks.push(['family', Array.isArray(rows) ? rows.length >= memberCount
         : /family_members/.test(text)]);
     }
-    checks.push(['pmt', /application_pmt|pmt_answers|sub_variable/.test(text)]);
+    if (owner && owner._fcPmtBuilt) {
+      const proof = fcReqPmtProof(readback, owner._fcPmtBuilt);
+      checks.push(['pmt ' + proof.filledCount + '/' + proof.requiredCount
+        + (proof.missing.length ? ' missing ' + proof.missing.join(', ') : '')
+        + (proof.mismatch.length ? ' mismatch ' + proof.mismatch.join(', ') : ''),
+        proof.ok]);
+    } else {
+      checks.push(['pmt', /application_pmt|pmt_answers|sub_variable/.test(text)]);
+    }
     checks.push(['programme', /allowance|programme|program/.test(text)]);
     checks.push(['bank', /bank|mfs|account/.test(text)]);
     checks.push(['address', /division|district|upazila|union|ward/.test(text)]);
@@ -16774,6 +17404,53 @@
           try { owner.editingDraftId = draftId; } catch (_) {}
         }
       }
+      // (v156) Normal direct PMT completion: synthetic model may
+      // miss numeric Q1/Q7 (no definition children) or whole
+      // entries. Build the same complete derived set as halnagad,
+      // write it into the owner model, exact-missing stops before
+      // any module save/finalize, and resume proof requires the
+      // saved PMT IDs/values (not mere PMT presence).
+      const pmtBuilt = fcReqPmtValues(null, {}, payload,
+        fcReqMemberRows(payload, null), {
+          definitions: owner.PMTVariables || [],
+          existing: [...(preReadback
+              ? [...fcReqPmtSavedMap(preReadback).entries()]
+                .map(([variable_id, sub_variable_ids]) =>
+                  ({ variable_id, sub_variable_ids })) : []),
+            ...(owner.data.application_pmt || [])] });
+      owner._fcPmtBuilt = pmtBuilt;
+      if (pmtBuilt.missing.length) {
+        fcReqStep('pmt', 'pmt', 'failed',
+          'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+          + ' — missing required PMT: ' + pmtBuilt.missing.join(', '));
+        throw fcReqError('pmt', new Error(
+          'missing required PMT before save: '
+          + pmtBuilt.missing.join(', ')));
+      }
+      {
+        const entries = owner.data.application_pmt
+          || (owner.data.application_pmt = []);
+        for (const v of pmtBuilt.values) {
+          if (v.variable_id === 500) continue;
+          let entry = entries.find((e) => Number(e.variable_id ?? e.id) === v.variable_id);
+          if (!entry) {
+            entry = { id: v.variable_id, variable_id: v.variable_id, sub_variables: null };
+            entries.push(entry);
+          }
+          const def = (owner.PMTVariables || []).find((d) => Number(d.id) === v.variable_id);
+          entry.sub_variables = (def && Number(def.field_type) === 2)
+            || v.sub_variable_ids.length > 1
+            ? [...v.sub_variable_ids] : v.sub_variable_ids[0];
+        }
+        owner.data.house_size = pmtBuilt.house.house_size;
+        owner.data.no_of_room = pmtBuilt.house.no_of_room;
+        owner.data.per_room_score = pmtBuilt.house.per_room_score;
+        owner.data.no_of_people_score = pmtBuilt.house.no_of_people_score;
+        if (preReadback) proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt);
+        fcReqStep('pmt', 'pmt', 'pending',
+          'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+          + ' derived — direct save-draft module', { silent: true });
+      }
       const skipModule = (m) => !!(draftId && proof[m]
         && (resume.completed.has(m) || existing.kind === 'normal'
           || resume.completedSteps.length)
@@ -16869,9 +17546,17 @@
       else fcReqStep('external', 'External module', 'skipped', 'no external data');
       for (const m of modules) {
         if (skipModule(m)) {
-          fcReqStep(m, m, 'done', 'resumed — read-back verified, skipped');
+          fcReqStep(m, m, 'done', m === 'pmt'
+            ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
+              + pmtBuilt.requiredCount + ' saved values verified, skipped'
+            : 'resumed — read-back verified, skipped');
           fcReqVisualShow('normal', m);
-        } else draftId = await fcReqSaveModule(owner, m, draftId);
+        } else {
+          draftId = await fcReqSaveModule(owner, m, draftId);
+          if (m === 'pmt') fcReqStep('pmt', 'pmt', 'done',
+            'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+            + ' saved');
+        }
       }
       fcReqStep('readback', 'Read-back', 'running');
       fcReqStatus('Request: reading back draft…');

@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.280-live';
+const CURRENT_VERSION_TAG = 'v4.9.281-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.280-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v155';
+const EXPECTED_INJECTOR_VERSION = 'v156';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -7666,8 +7666,11 @@ function solveBrnMathCaptcha(text) {
   // maths (a plain typed answer passes through unchanged).
   let t = String(text || '');
   try { if (typeof toEnglishDigits === 'function') t = toEnglishDigits(t); } catch (_) {}
-  const m = t.match(/^\s*(\d+)\s*([+\-\u2212x*\u00d7\u00f7/])\s*(\d+)\s*(?:=\s*\??)?\s*$/);
+  // 21+9, 21+9=, 21+9=?, 21+9=30 (labelled/Bangla digits are
+  // normalized by cleanCaptchaAnswer / toEnglishDigits first).
+  const m = t.match(/^\s*(\d+)\s*([+\-\u2212x*\u00d7\u00f7/])\s*(\d+)\s*(?:=\s*(\d+|\?)?)?\s*$/);
   if (!m) return '';
+  if (m[4] && m[4] !== '?') return String(parseInt(m[4], 10));
   const a = parseInt(m[1], 10), op = m[2], b = parseInt(m[3], 10);
   if (op === '+') return String(a + b);
   if (op === '-' || op === '\u2212') return String(a - b);
@@ -18126,13 +18129,25 @@ function parseAiAnswerText(payload) {
 function cleanCaptchaAnswer(raw) {
   let text = parseAiAnswerText(raw);
   text = text.replace(/```[a-z]*|```/gi, ' ').trim();
-  const labelled = text.match(/(?:answer|captcha|result)\s*[:=]\s*([0-9A-Za-z+\-*/= ]{1,24})/i);
+  try { if (typeof toEnglishDigits === 'function') text = toEnglishDigits(text); } catch (_) {}
+  const labelled = text.match(/(?:answer|captcha|result|উত্তর|ক্যাপচা)\s*[:=]\s*([0-9A-Za-z+\-*/= ?]{1,24})/i);
   if (labelled) text = labelled[1];
-  text = text.replace(/[^0-9A-Za-z+\-*/= ]/g, ' ').replace(/\s+/g, ' ').trim();
+  text = text.replace(/[^0-9A-Za-z+\-*/= ?]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return '';
-  const solved = (typeof solveBrnMathCaptcha === 'function')
-    ? solveBrnMathCaptcha(text) : text;
-  const out = String(solved || '').replace(/[^0-9A-Za-z]/g, '').trim();
+  let solved = (typeof solveBrnMathCaptcha === 'function')
+    ? solveBrnMathCaptcha(text) : '';
+  if (!solved && typeof solveBrnMathCaptcha === 'function') {
+    const expr = text.match(/\d+\s*[+\-*/x]\s*\d+\s*(?:=\s*(?:\d+|\?)?)?/i);
+    if (expr) solved = solveBrnMathCaptcha(expr[0]);
+  }
+  // Plain numeric/text answer fallback: solveBrnMathCaptcha
+  // returns '' for a plain answer like 30 — that answer itself
+  // is valid, never answer-unparseable.
+  const plain = text.match(/^[0-9A-Za-z]+$/)
+    || text.match(/(?:^|\s)(\d+)(?:\s|$)/);
+  const fallback = plain ? (plain[1] || plain[0])
+    : text.replace(/[^0-9A-Za-z]/g, '').trim();
+  const out = String(solved || fallback || '').replace(/[^0-9A-Za-z]/g, '').trim();
   if (!out || out.length > 24) return '';
   return out;
 }
@@ -19775,6 +19790,7 @@ function sendAutofillPayload(opts) {
   } catch (_) {}
   if (opts && opts._knownBenefit && opts.requestMode) {
     const known = opts._knownBenefit;
+    payload._fcKnownBenefit = true;
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
