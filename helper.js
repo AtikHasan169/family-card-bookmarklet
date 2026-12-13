@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v40';
+    var HELPER_VERSION = 'helper-v41';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 5;
+    var AUDIT_SCHEMA_VERSION = 6;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1283,8 +1283,10 @@
         }
         var idDigits = digits(id);
         if (idDigits && /^(\d)\1+$/.test(idDigits)) add('medium', label + ': NID/BRN নম্বরটি সাজানো মনে হচ্ছে');
-        if (idDigits.length === 17 && dobIso && idDigits.slice(0, 4) !== dobIso.slice(0, 4)) {
-          add('high', label + ': ১৭ অঙ্কের NID/BRN-এর জন্মসাল ও জন্ম তারিখ মিলছে না');
+        if (idDigits.length === 17 && !dobIso) {
+          add('high', label + ': 17-digit NID/BRN not accepted: valid DOB birth year required (ID starts ' + idDigits.slice(0, 4) + ')');
+        } else if (idDigits.length === 17 && idDigits.slice(0, 4) !== dobIso.slice(0, 4)) {
+          add('high', label + ': 17-digit NID/BRN not accepted: must start with DOB year ' + dobIso.slice(0, 4) + ', but starts ' + idDigits.slice(0, 4));
         }
         if (age !== null && age < 18 && idDigits.length === 10) add('medium', label + ': বয়স ১৮ বছরের কম, কিন্তু ১০ অঙ্কের NID দেওয়া আছে');
       });

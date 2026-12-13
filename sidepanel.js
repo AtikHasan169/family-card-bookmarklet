@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.297-live';
+const CURRENT_VERSION_TAG = 'v4.9.299-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.297-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v173';
+const EXPECTED_INJECTOR_VERSION = 'v174';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -5455,14 +5455,23 @@ function dobToSortable(dobStr) {
 function idBirthYear(rawDob) {
   const clean = toEnglishDigits(String(rawDob || '')).replace(/\[.*?\]/g, '').trim();
   if (!clean) return null;
-  let yyyy = null;
+  let dd = null, mm = null, yyyy = null;
   const dmy = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-  if (dmy) yyyy = Number(dmy[3]);
+  if (dmy) { dd = Number(dmy[1]); mm = Number(dmy[2]); yyyy = Number(dmy[3]); }
   else {
     const ymd = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-    if (ymd) yyyy = Number(ymd[1]);
+    if (!ymd) return null;
+    yyyy = Number(ymd[1]); mm = Number(ymd[2]); dd = Number(ymd[3]);
   }
-  return (yyyy !== null && yyyy >= 1900 && yyyy <= 2099) ? String(yyyy) : null;
+  if (yyyy < 1900 || yyyy > 2099 || mm < 1 || mm > 12 || dd < 1) return null;
+  const leap = (yyyy % 4 === 0 && yyyy % 100 !== 0) || yyyy % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mm - 1];
+  if (dd > days) return null;
+  const today = new Date();
+  if (yyyy > today.getFullYear() || (yyyy === today.getFullYear()
+      && (mm > today.getMonth() + 1
+        || (mm === today.getMonth() + 1 && dd > today.getDate())))) return null;
+  return String(yyyy);
 }
 
 function checkIdNumber(rawId, rawDob, docType) {
@@ -5470,7 +5479,20 @@ function checkIdNumber(rawId, rawDob, docType) {
   if (!digits) return { value: '', ok: false, warning: '' };
   const isBrn = String(docType || '').toUpperCase().trim() === 'BRN';
   if (!isBrn && /^[1-9][0-9]{9}$/.test(digits)) return { value: digits, ok: true, warning: '' };
-  if (/^(19|20)[0-9]{15}$/.test(digits)) return { value: digits, ok: true, warning: '' };
+  if (/^[0-9]{17}$/.test(digits)) {
+    // (v4.9.299) Every 17-digit NID/BRN must start with the exact
+    // DOB birth year: DOB 2018-01-12 accepts only 2018... .
+    const y = idBirthYear(rawDob);
+    const kind = isBrn ? 'BRN' : 'NID';
+    if (!y) return { value: digits, ok: false, code: 'id-year-dob-missing',
+      warning: '17-digit ' + kind + ' not accepted: valid DOB birth year required (ID starts '
+        + digits.slice(0, 4) + ')' };
+    if (digits.slice(0, 4) !== y) return { value: digits, ok: false,
+      code: 'id-year-mismatch', expectedYear: y, idPrefix: digits.slice(0, 4),
+      warning: '17-digit ' + kind + ' not accepted: must start with DOB year '
+        + y + ', but starts ' + digits.slice(0, 4) };
+    return { value: digits, ok: true, warning: '' };
+  }
   // 13-digit conversion is NID-only (v4.9.177): a BRN is 17 digits
   // starting 19/20 and a 13-digit BRN is never converted.
   if (!isBrn && /^[0-9]{13}$/.test(digits)) {
@@ -5480,6 +5502,39 @@ function checkIdNumber(rawId, rawDob, docType) {
   }
   if (isBrn) return { value: digits, ok: false, warning: 'BRN ১৭ সংখ্যা হতে হবে (১৯/২০ দিয়ে শুরু)' };
   return { value: digits, ok: false, warning: 'NID ভুল — ১০ বা ১৭ সংখ্যা হতে হবে' };
+}
+
+function idYearErrorForPerson(person, isHead, label) {
+  if (!person) return '';
+  const raw = (typeof identityRecordId === 'function')
+    ? identityRecordId(person, !!isHead)
+    : (person.nid || person.nid_or_brn || person.brn_id || '');
+  const chk = checkIdNumber(raw, person.dob || person.date_of_birth,
+    person.doc_type);
+  return (chk.code === 'id-year-mismatch'
+    || chk.code === 'id-year-dob-missing')
+    ? ((label || person.name_en || person.name_bn || person.relation
+      || (isHead ? 'Head' : 'Member')) + ': ' + chk.warning) : '';
+}
+function idYearErrorsForRecord(data) {
+  const out = [];
+  if (!data) return out;
+  const corr = data.corrections || {};
+  const head = data.head ? { ...data.head, ...(corr.head || {}) } : null;
+  const headErr = idYearErrorForPerson(head, true, 'Head');
+  if (headErr) out.push(headErr);
+  (Array.isArray(data.family_members) ? data.family_members : [])
+    .forEach((m, i) => {
+      if (!m) return;
+      const mid = toEnglishDigits(String(m.nid_or_brn || m.nid
+        || m.brn_id || '')).replace(/\D+/g, '');
+      const mc = (corr.members && (corr.members[mid]
+        || corr.members[i] || corr.members[String(i)])) || {};
+      const err = idYearErrorForPerson({ ...m, ...mc }, false,
+        m.name_en || m.name_bn || m.relation || ('Member ' + (i + 1)));
+      if (err) out.push(err);
+    });
+  return out;
 }
 
 // Doc Type reconciler (v4.9.177), pure: manual typing reconciles
@@ -5789,7 +5844,7 @@ function headMobileForCheck(data) {
 function mobileCheckTriple(record, isHead, mobileOverride) {
   if (!record || String(record.doc_type || '').toUpperCase().trim() === 'BRN') return null;
   const chk = checkIdNumber(identityRecordId(record, !!isHead), record.dob, record.doc_type);
-  if (!chk.value) return null;
+  if (!chk.ok || !chk.value) return null;
   const dob = parseNidDob(record.dob);
   if (!dob) return null;
   // Member: head number wins over any own mobile_number.
@@ -5911,7 +5966,7 @@ async function checkSingleMobile(record, verdictEl, isHead, mobileOverride) {
     return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — birth certificate, not NID" });
   }
   const chk = checkIdNumber(identityRecordId(record, !!isHead), record.dob, record.doc_type);
-  if (!chk.value) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — NID needed" });
+  if (!chk.ok || !chk.value) return done({ verdict: 'unverifiable', text: '⚠ ' + (chk.warning || "Couldn't verify — NID needed") });
   const dob = parseNidDob(record.dob);
   if (!dob) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — DOB needed" });
   const triple = triple0;
@@ -6724,6 +6779,7 @@ function publishHalnagadGateIdentity(data) {
     if (!data || !data.head || typeof postToParent !== 'function') return;
     const head = data.head;
     const chk = checkIdNumber(identityRecordId(head, true), head.dob, head.doc_type);
+    if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) { postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); return; }
     const id = (chk && chk.value) || String(identityRecordId(head, true) || '').replace(/\D+/g, '');
     if (!id) return;
     let verdict = ''; let program = '';
@@ -6848,6 +6904,12 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
     verdict.style.color = stored.verdict === 'correct' ? '#059669' : ((stored.verdict === 'mismatch' || stored.verdict === 'not_found') ? 'var(--danger)' : '#d97706');
   }
   wrap.appendChild(verdict);
+  const idYearNote = document.createElement('div');
+  idYearNote.dataset.idYearWarning = '1';
+  idYearNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:700; color:var(--danger); white-space:pre-line; display:none;';
+  wrap.appendChild(idYearNote);
+  if (typeof toggleIdWarning === 'function') toggleIdWarning(inputEl, targetObj,
+    inputEl.getAttribute('data-field'));
   // (v4.9.104) Name note: a small Bangla line under the ID row,
   // shown when the ID+DOB is correct but a card name differs from
   // the portal response. (v4.9.131) Both kinds have one now — BRN
@@ -9425,6 +9487,15 @@ function toggleIdWarning(el, targetObj, key) {
   el.title = chk.warning || '';
   if (chk.warning) el.classList.add('field-warning');
   else if (el.value && el.value.trim() !== '') el.classList.remove('field-warning');
+  const wrap = el.parentElement;
+  const note = wrap && wrap.querySelector
+    ? wrap.querySelector('[data-id-year-warning="1"]') : null;
+  if (note) {
+    const show = chk.code === 'id-year-mismatch'
+      || chk.code === 'id-year-dob-missing';
+    note.textContent = show ? chk.warning : '';
+    note.style.display = show ? '' : 'none';
+  }
 }
 
 // Mobile number check (v4.9.49): the site accepts English digits only,
@@ -10776,6 +10847,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         // father/mother names (filled in the data by syncJsonOutput)
         // show in their cards now.
         refreshChildParentInputs();
+      }
+      if (f.key === 'dob' && cardContainer) {
+        const idInLive = cardContainer.querySelector('input[data-field="nid"], input[data-field="nid_or_brn"]');
+        if (idInLive) toggleIdWarning(idInLive, targetObj, idInLive.getAttribute('data-field'));
       }
       // Bangla name -> Banglish (v4.9.40): typing a BN name fills the
       // matching EN field with the transliteration, but only when the
@@ -17476,6 +17551,7 @@ function repaintMidstreamVerdict(kind, value) {
     if (!rec) return '';
     const raw = identityRecordId(rec, !!isHead);
     const chk = (typeof checkIdNumber === 'function') ? checkIdNumber(raw, rec.dob, rec.doc_type) : null;
+    if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) return '';
     return String((chk && chk.value) || raw || '').replace(/\s+/g, '');
   };
   const matches = [];
@@ -17541,6 +17617,7 @@ function reapplyStoredIdentityPortalSpellings() {
     if (rec === data.head && kind === 'brn' && !state.manualNewForm) continue;
     const raw = identityRecordId(rec, rec === data.head);
     const chk = (typeof checkIdNumber === 'function') ? checkIdNumber(raw, rec.dob, rec.doc_type) : null;
+    if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) continue;
     const value = String((chk && chk.value) || raw || '').replace(/\s+/g, '');
     if (!value) continue;
     const verdicts = kind === 'nid'
@@ -17913,6 +17990,7 @@ function halnagadHeadIdOf(record) {
   if (typeof checkIdNumber === 'function') {
     const chk = checkIdNumber(raw, h.dob, h.doc_type);
     if (chk && chk.ok && chk.value) return String(chk.value).replace(/\D+/g, '');
+    if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) return '';
   }
   return String(raw || '').replace(/\D+/g, '');
 }
@@ -19933,6 +20011,16 @@ function sendAutofillPayload(opts) {
       && !isExplicitRequestRun(opts._progressRun)) return false;
   if (opts && opts.requestMode && opts._progressRun
       && requestProgressCancelledRun === opts._progressRun) return false;
+  {
+    const yearErrors = (typeof idYearErrorsForRecord === 'function')
+      ? idYearErrorsForRecord(state.lastExtracted) : [];
+    if (yearErrors.length) {
+      const msg = yearErrors.join('; ') + ' — fix ID/DOB first. Not filled, saved or submitted.';
+      if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg);
+      setStatus(msg, 'err');
+      return false;
+    }
+  }
   // (v4.9.266) Convert panel blob photos to dataURL bytes first.
   if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {
     convertBlobPhotosInState().then((r) => {
@@ -20120,6 +20208,16 @@ async function triggerFormAutofill(requestMode, resumeMeta) {
       return;
     }
     progressRun = requestProgressExplicitRun;
+    {
+      const yearErrors = (typeof idYearErrorsForRecord === 'function')
+        ? idYearErrorsForRecord(state.lastExtracted) : [];
+      if (yearErrors.length) {
+        const msg = yearErrors.join('; ') + ' — fix ID/DOB first. Not filled, saved or submitted.';
+        failRequestProgressPopup('preparing', msg);
+        setStatus(msg, 'err');
+        return;
+      }
+    }
     showRequestCaptchaImmediately();
   }
   const stopped = () => !!(requestMode && progressRun
@@ -20161,11 +20259,11 @@ async function triggerFormAutofill(requestMode, resumeMeta) {
   {
     const bad = [];
     const headChk = checkIdNumber(state.lastExtracted.head && state.lastExtracted.head.nid, state.lastExtracted.head && state.lastExtracted.head.dob, state.lastExtracted.head && state.lastExtracted.head.doc_type);
-    if (state.lastExtracted.head && state.lastExtracted.head.nid && headChk.warning) bad.push('প্রধান (Head)');
+    if (state.lastExtracted.head && state.lastExtracted.head.nid && headChk.warning) bad.push('Head: ' + headChk.warning);
     (Array.isArray(state.lastExtracted.family_members) ? state.lastExtracted.family_members : []).forEach((m) => {
       if (!m || !m.nid_or_brn) return;
       const chk = checkIdNumber(m.nid_or_brn, m.dob, m.doc_type);
-      if (chk.warning) bad.push(m.name_bn || m.name_en || m.relation || 'সদস্য');
+      if (chk.warning) bad.push((m.name_bn || m.name_en || m.relation || 'Member') + ': ' + chk.warning);
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }

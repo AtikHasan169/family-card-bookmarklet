@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v173';
+  const FC_INJECT_ACTUAL_VERSION = 'v174';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -740,6 +740,60 @@
   // here instead of failing validation on the form. Mutates the
   // handler's copy of the payload only (postMessage structured-clones
   // it, so the panel's record is untouched).
+  // (v174) Every 17-digit NID/BRN must start with exact DOB
+  // birth year (2018-01-12 -> 2018...), Bangla digits first.
+  // Missing/invalid DOB is not accepted. 10-digit unchanged;
+  // 13-digit NID conversion below prepends DOB year unchanged.
+  function fcIdYearErrorForPerson(person, label) {
+    if (!person) return '';
+    const dobRaw = person.dob || person.date_of_birth || person.birth_date || '';
+    const parts = parseDobParts(dobRaw);
+    const seen = new Set();
+    for (const k of ['nid','nid_or_brn','brn_id','verification_number']) {
+      const digits = toEnDigits(String(person[k] || '')).replace(/\D+/g, '');
+      if (!digits || seen.has(digits)) continue;
+      seen.add(digits);
+      if (digits.length !== 17) continue;
+      const kind = (k === 'brn_id'
+        || String(person.doc_type || '').toUpperCase().trim() === 'BRN'
+        || Number(person.verification_type) === 2) ? 'BRN' : 'NID';
+      const who = label || person.name_en || person.name_bn
+        || person.relation || 'Member';
+      if (!parts) return who + ': 17-digit ' + kind
+        + ' not accepted: valid DOB birth year required (ID starts '
+        + digits.slice(0, 4) + ')';
+      if (digits.slice(0, 4) !== parts.yyyy) return who + ': 17-digit '
+        + kind + ' not accepted: must start with DOB year ' + parts.yyyy
+        + ', but starts ' + digits.slice(0, 4);
+    }
+    return '';
+  }
+  function fcIdYearErrors(payload) {
+    const out = [];
+    if (!payload) return out;
+    const corr = payload.corrections || {};
+    const add = (person, label) => {
+      const e = fcIdYearErrorForPerson(person, label);
+      if (e && !out.includes(e)) out.push(e);
+    };
+    if (payload.head) add({ ...payload.head, ...(corr.head || {}) }, 'Head');
+    (Array.isArray(payload.family_members) ? payload.family_members : [])
+      .forEach((m, i) => {
+        if (!m) return;
+        const mid = toEnDigits(String(m.nid_or_brn || m.nid
+          || m.verification_number || m.brn_id || '')).replace(/\D+/g, '');
+        const mc = (corr.members && (corr.members[mid]
+          || corr.members[i] || corr.members[String(i)])) || {};
+        add({ ...m, ...mc }, m.name_en || m.name_bn || m.relation
+          || ('Member ' + (i + 1)));
+      });
+    const dump = payload.full_form_dump || {};
+    if (dump.head_data) add(dump.head_data, 'Head');
+    (Array.isArray(dump.family_members_raw) ? dump.family_members_raw : [])
+      .forEach((r, i) => add(r, (r && (r.name_en || r.name_bn
+        || r.relation)) || ('Member ' + (i + 1))));
+    return out;
+  }
   function normalizePayloadScripts(payload) {
     if (!payload) return payload;
     const cleanPerson = (p) => {
@@ -9145,6 +9199,7 @@
     return halnagadReapplySignals(vm, allVms, payload, targetMemberList, defs, force).length > 0;
   }
   function watchHalnagadUpdate(payload, targetMemberList, defs, force, counts, forcePmt) {
+    if (fcIdYearErrors(payload).length) return;
     // (v132) Explicit-arm only: a handed/stale record or a normal
     // Auto-Fill payload must never arm this watcher by itself.
     if (!fcHalnagadWatcherAllowed(payload, null)) return;
@@ -9936,6 +9991,18 @@
   async function runAutofill(payload, seqOpts) {
     seqOpts = seqOpts || {};
     normalizePayloadScripts(payload); // v32: Bangla-digit NID -> English, wrong-script name letters stripped
+    {
+      const yearErrors = fcIdYearErrors(payload);
+      if (yearErrors.length) {
+        const detail = { version: FC_INJECT_VERSION, success: false,
+          idYearMismatch: true, consent: 'manual', consentMissing: [],
+          message: yearErrors.join('; ')
+            + ' — fix ID/DOB first. Not filled, saved or submitted.' };
+        if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(
+          fcEvent('AUTOFILL_RESULT'), { detail }));
+        return detail;
+      }
+    }
 
     if (!seqOpts.inner && autofillInFlight) {
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
@@ -13161,6 +13228,12 @@
       dob: v.dob || v.date_of_birth || '',
     };
     normalizePayloadScripts({ head: person, family_members: [] });
+    {
+      const yearError = fcIdYearErrorForPerson(person, 'Head');
+      if (yearError) return { ok: false, formFound: true,
+        idYearMismatch: true, missing: [yearError],
+        captchaNeeded: false, changed: [] };
+    }
     const panelId = String(person.verification_number || person.nid || expectedId || '')
       .replace(/\D+/g, '');
     const panelType = Number(v.verification_type) === 2
@@ -17368,6 +17441,10 @@
           .replace(/\D+/g, '').length >= 10)) {
         out.push(who + ': NID/BRN number');
       }
+      if (r) {
+        const yearError = (typeof fcIdYearErrorForPerson === 'function') ? fcIdYearErrorForPerson(r, who) : '';
+        if (yearError) out.push(yearError);
+      }
       if (r && (Number(r.is_ssnp_covered) === 1
           || Number(r.is_dss_training_or_financial_benefit) === 1)
           && !(Array.isArray(r.facilities_ids) && r.facilities_ids.length)) {
@@ -19953,6 +20030,7 @@
         : 'Head date of birth missing');
     }
     for (const miss of (typeof fcGovHolderMissing === 'function' ? fcGovHolderMissing(payload) : [])) errors.push(miss);
+    errors.push(...fcIdYearErrors(payload));
     const programId = fcCaptchaProgramId(payload, vm);
     if (!Number.isFinite(programId) || programId <= 0) {
       errors.push('Programme missing — select a programme before verification');
@@ -27120,6 +27198,13 @@
     const reply = (detail) => window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_RESULT'), { detail: { requestId: d.requestId, ...detail } }));
     try {
       const isoDob = fcNormalizeDobIso(d.dob || d.date_of_birth);
+      {
+        const yearError = fcIdYearErrorForPerson({
+          verification_number: d.nid,
+          verification_type: d.verification_type,
+          dob: d.dob || d.date_of_birth }, 'Head');
+        if (yearError) { reply({ status: 0, payload: null, error: yearError }); return; }
+      }
       if (!isoDob) {
         reply({ status: 0, payload: null,
           error: String(d.dob || d.date_of_birth || '').trim()
