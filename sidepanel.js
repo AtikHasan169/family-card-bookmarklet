@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.321-live';
+const CURRENT_VERSION_TAG = 'v4.9.323-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -2288,12 +2288,16 @@ function updatePmtScoreLine() {
   }
   const dock = document.getElementById('pmtScoreDockLine');
   if (dock) {
-    dock.textContent = calc
+    // (v4.9.323) The bottom dock shows only a complete PMT score.
+    // Incomplete/missing details stay in the head card, not under
+    // the Request button.
+    const showDock = !!(calc && calc.complete);
+    dock.textContent = showDock
       ? 'PMT স্কোর: ' + pmtCalculatedScoreText(calc)
         + (band ? ' · ' + band.range + ' ' + band.label : '') : '';
-    dock.style.display = calc ? 'block' : 'none';
+    dock.style.display = showDock ? 'block' : 'none';
     dock.style.color = band ? band.color : '';
-    dock.title = title;
+    dock.title = showDock ? title : '';
   }
 }
 // --- end PMT leftover picks ---
@@ -2339,6 +2343,10 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
+  // (v4.9.323) PMT score/incomplete list lives in the head card.
+  // The bottom dock shows only the complete score, never the
+  // incomplete/missing list under the Request button.
+  { key: 'pmt_score_total', label: 'PMT স্কোর', type: 'pmt_score' },
   // (v4.9.257) No DSS benefit details (বিবরণ) panel field: an
   // existing website/imported value rides the record pass-through
   // (normalizeOutput) but is never panel-edited or required.
@@ -2393,7 +2401,6 @@ const HOUSEHOLD_FIELDS = [
   { key: 'program_abroad_female', label: 'বিদেশে বসবাসরত পরিবারের মহিলা সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
   { key: 'program_abroad_hijra', label: 'বিদেশে বসবাসরত পরিবারের হিজড়া সদস্য সংখ্যা', type: 'pmt_option_select', options: PMT_ABROAD_COUNT_OPTIONS },
   { key: 'pmt_assets', label: 'খানার মালিকানাধীন নিম্নের পরিসম্পদ গুলোর কোনটি আছে ? (একাধিক উত্তর হতে পারে)', type: 'pmt_assets_multi' },
-  { key: 'pmt_score_total', label: 'PMT স্কোর', type: 'pmt_score' },
   // (v38, hidden v4.9.135) All-tabs pull: the rest of the form,
   // organised in sections matching the site's tabs. These sectioned
   // fields never render any more; the definitions and keys stay so
@@ -4263,16 +4270,25 @@ function deviceSocketDisconnect() {
 //           iceServers, limits}
 //     POST   {base}/messages {kind:'text', text, replyToId?} |
 //            {kind:'voice', mimeType, durationMs, audioBase64,
-//             replyToId?} -> {ok, message}
+//             replyToId?} |
+//            {kind:'attachment', fileName, mimeType, size,
+//             dataBase64, caption, replyToId?} |
+//            {kind:'location', latitude, longitude, accuracy,
+//             capturedAt, replyToId?} -> {ok, message}
 //     POST   {base}/messages/read {upToId}
 //     GET    {base}/messages/{id}/audio -> binary audio
+//     GET    {base}/messages/{id}/attachment -> binary file
+//            (device-token header, never a token in the URL)
 //     POST   {base}/messages/{id}/played {}
 //     DELETE {base}/messages/{id} (sender only, panel side)
-//   Message: {id, kind:'text'|'voice', conversationType,
-//     conversationId, groupId, senderKind, senderDeviceId,
-//     senderName, replyToId, text, mimeType, durationMs,
-//     sizeBytes, readBy, playedBy, mine, read, played,
-//     createdAt, expiresAt} (readBy/playedBy actor keys:
+//   Message: {id, kind:'text'|'voice'|'attachment'|'location',
+//     conversationType, conversationId, groupId, senderKind,
+//     senderDeviceId, senderName, replyToId, text, mimeType,
+//     durationMs, sizeBytes, fileName, caption, latitude,
+//     longitude, accuracy, capturedAt, readBy, playedBy, mine,
+//     read, played, createdAt, expiresAt} (attachment/location
+//     fields may also arrive nested under attachment/location;
+//     readBy/playedBy actor keys:
 //     'admin' | 'device:<id>'; list is metadata only for voice)
 //   Group legacy voice-messages still works server-side; the
 //   unified messages shape above is used for every send/read.
@@ -4314,6 +4330,31 @@ function deviceSocketDisconnect() {
 // sessionId only; a new session auto-accepts again.
 // Block ends at the end marker below (tests extract by marker).
 const GROUP_VOICE_MAX_RECORD_MS = 120000;
+// Messaging attachments + shared location (v4.9.322), panel only.
+// One file per message, 5 MiB hard cap enforced before reading
+// the file; executable / HTML / script / SVG types are refused.
+const GROUP_CHAT_MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const GROUP_CHAT_ATTACHMENT_TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+  gif: 'image/gif', webp: 'image/webp',
+  pdf: 'application/pdf', txt: 'text/plain',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  zip: 'application/zip',
+};
+const GROUP_CHAT_ATTACHMENT_MIMES = new Set(
+  Object.values(GROUP_CHAT_ATTACHMENT_TYPES));
+const GROUP_CHAT_IMAGE_ACCEPT = '.jpg,.jpeg,.png,.gif,.webp,'
+  + 'image/jpeg,image/png,image/gif,image/webp';
+const GROUP_CHAT_FILE_ACCEPT = Object.keys(GROUP_CHAT_ATTACHMENT_TYPES)
+  .map((ext) => '.' + ext).join(',')
+  + ',' + [...GROUP_CHAT_ATTACHMENT_MIMES].join(',');
+const GROUP_CHAT_HISTORY_CACHE_PREFIX = 'fc_pro_chat_history_v1:';
+const GROUP_CHAT_LIST_CACHE_PREFIX = 'fc_pro_chat_lists_v1:';
 // Fallback only, when the server sends no iceServers.
 const GROUP_VOICE_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -4328,6 +4369,12 @@ const groupVoiceState = {
   unread: 0, serverUnread: null, unreadLoadedAt: 0,
   seenMessageIds: {}, activeCalls: {}, replyTo: null, playingId: '',
   loadingId: '', audioUrls: {}, iceServers: null, limits: null,
+  attachmentDraft: null, locationDraft: null,
+  micPermission: 'unknown', micDenied: false, micRequesting: false,
+  micAutoAsked: false, micNotice: '', ringing: null,
+  attachmentUrls: {}, attachmentLoading: {}, attachmentErrors: {},
+  attachmentQueue: [], attachmentActiveLoads: 0, attachmentFetches: {},
+  historyNotice: '', historyCachedAt: 0, listsFromCache: false,
   recording: null, recordPreview: null, pollTimer: null,
   bannerTarget: null, bannerMode: 'join',
   suppressedSessions: {}, leftRooms: {},
@@ -4504,24 +4551,69 @@ function groupVoiceStripDataUrl(value) {
 function groupVoiceNormalizeMessage(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = raw.id !== undefined ? raw.id : raw.messageId;
-  const text = typeof raw.text === 'string' ? raw.text : '';
-  const kind = String(raw.kind || '').toLowerCase() === 'text' ? 'text' : 'voice';
   if (id === undefined || id === null || String(id) === '') return null;
+  const attachment = (raw.attachment && typeof raw.attachment === 'object')
+    ? raw.attachment : {};
+  const location = (raw.location && typeof raw.location === 'object')
+    ? raw.location : {};
+  const rawKind = String(raw.kind || '').toLowerCase();
+  const fileNameRaw = attachment.fileName || attachment.filename
+    || attachment.name || raw.fileName || raw.filename || raw.name || '';
+  const latitudeRaw = location.latitude !== undefined ? location.latitude
+    : (location.lat !== undefined ? location.lat : raw.latitude);
+  const longitudeRaw = location.longitude !== undefined ? location.longitude
+    : (location.lng !== undefined ? location.lng
+      : (location.lon !== undefined ? location.lon : raw.longitude));
+  let kind = ['text', 'voice', 'attachment', 'location'].includes(rawKind)
+    ? rawKind : '';
+  if (!kind) {
+    if (fileNameRaw || raw.attachment) kind = 'attachment';
+    else if (latitudeRaw !== undefined && longitudeRaw !== undefined) kind = 'location';
+    else if (typeof raw.text === 'string' && raw.text) kind = 'text';
+    else kind = 'voice';
+  }
+  const text = typeof raw.text === 'string' ? raw.text : '';
+  const captionRaw = attachment.caption !== undefined ? attachment.caption
+    : (raw.caption !== undefined ? raw.caption
+      : (kind === 'attachment' || kind === 'location' ? text : ''));
   const senderKind = String(raw.senderKind || '').toLowerCase() === 'admin'
     ? 'admin' : 'device';
   const senderDeviceId = raw.senderDeviceId === undefined
     || raw.senderDeviceId === null ? '' : String(raw.senderDeviceId);
   const senderId = senderKind === 'admin' ? 'admin'
     : (senderDeviceId ? 'device:' + senderDeviceId : '');
-  const createdRaw = raw.createdAt || null;
-  const createdAt = typeof createdRaw === 'number' ? createdRaw
-    : (createdRaw ? Date.parse(createdRaw) : NaN);
+  const parseTime = (value) => {
+    if (value === undefined || value === null || value === '') return 0;
+    const parsed = typeof value === 'number' ? value : Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const mimeRaw = attachment.mimeType || attachment.mimetype
+    || raw.mimeType || raw.mimetype || '';
+  const sizeRaw = attachment.size !== undefined ? attachment.size
+    : (attachment.sizeBytes !== undefined ? attachment.sizeBytes
+      : (raw.size !== undefined ? raw.size : raw.sizeBytes));
+  const accuracyRaw = location.accuracy !== undefined
+    ? location.accuracy : raw.accuracy;
+  const capturedRaw = location.capturedAt !== undefined
+    ? location.capturedAt
+    : (location.timestamp !== undefined ? location.timestamp : raw.capturedAt);
+  const latitude = Number(latitudeRaw);
+  const longitude = Number(longitudeRaw);
+  const accuracy = Number(accuracyRaw);
   const idList = (value) => (Array.isArray(value)
     ? value.map((entry) => String(entry)).filter(Boolean) : []);
   return {
     id: String(id),
     kind,
-    text,
+    text: kind === 'attachment' || kind === 'location' ? '' : text,
+    caption: typeof captionRaw === 'string' ? captionRaw : '',
+    fileName: groupVoiceCleanText(fileNameRaw, 255),
+    latitude: Number.isFinite(latitude) && latitude >= -90 && latitude <= 90
+      ? latitude : null,
+    longitude: Number.isFinite(longitude) && longitude >= -180 && longitude <= 180
+      ? longitude : null,
+    accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
+    capturedAt: parseTime(capturedRaw),
     conversationType: String(raw.conversationType || ''),
     conversationId: raw.conversationId === undefined
       || raw.conversationId === null ? '' : String(raw.conversationId),
@@ -4532,10 +4624,13 @@ function groupVoiceNormalizeMessage(raw) {
     senderDeviceId,
     senderName: groupVoiceCleanText(raw.senderName)
       || (senderKind === 'admin' ? 'Admin' : 'Device'),
-    mimeType: groupVoiceCleanText(raw.mimeType, 80) || 'audio/webm',
+    mimeType: groupVoiceCleanText(mimeRaw, 120).toLowerCase()
+      || (kind === 'voice' ? 'audio/webm'
+        : (kind === 'attachment' ? 'application/octet-stream' : '')),
     durationMs: Number(raw.durationMs) > 0 ? Number(raw.durationMs) : 0,
-    sizeBytes: Number(raw.sizeBytes || 0) || 0,
-    createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+    sizeBytes: Number(sizeRaw) > 0 ? Number(sizeRaw) : 0,
+    createdAt: parseTime(raw.createdAt),
+    expiresAt: parseTime(raw.expiresAt),
     replyToId: raw.replyToId ? String(raw.replyToId) : '',
     readBy: idList(raw.readBy),
     playedBy: idList(raw.playedBy),
@@ -4638,6 +4733,16 @@ function groupVoiceMessagePreview(message) {
   if (message.kind === 'text') {
     return groupVoiceCleanText(message.text, 80);
   }
+  if (message.kind === 'attachment') {
+    const label = groupVoiceIsImageMessage(message) ? '🖼 Photo' : '📎 File';
+    return label + (message.fileName ? ' · ' + message.fileName : '')
+      + (message.caption ? ' · ' + groupVoiceCleanText(message.caption, 60) : '');
+  }
+  if (message.kind === 'location') {
+    return '📍 Location' + (message.accuracy !== null
+      && message.accuracy !== undefined
+      ? ' · ±' + Math.round(message.accuracy) + ' m' : '');
+  }
   return '🎙 Voice' + (message.durationMs
     ? ' ' + groupVoiceFormatDuration(message.durationMs) : '');
 }
@@ -4735,6 +4840,246 @@ function groupVoiceAudioPath(message) {
   const path = groupVoiceMessagesPath(context);
   return path ? path + '/' + encodeURIComponent(message.id) + '/audio' : '';
 }
+function groupVoiceAttachmentPath(message) {
+  if (!message || !message.id) return '';
+  const context = groupVoiceContextForMessage(message);
+  const path = groupVoiceMessagesPath(context);
+  return path ? path + '/' + encodeURIComponent(message.id) + '/attachment' : '';
+}
+function groupVoiceFormatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return value + ' B';
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+  return (value / (1024 * 1024)).toFixed(2) + ' MB';
+}
+function groupVoiceAttachmentExtension(fileName) {
+  const match = /\.([a-z0-9]{1,10})$/i.exec(String(fileName || '').trim());
+  return match ? match[1].toLowerCase() : '';
+}
+function groupVoiceIsImageMessage(message) {
+  if (!message || message.kind !== 'attachment') return false;
+  const mime = String(message.mimeType || '').toLowerCase().split(';')[0].trim();
+  if (mime.startsWith('image/')) return mime !== 'image/svg+xml';
+  return ['jpg', 'jpeg', 'png', 'gif', 'webp']
+    .includes(groupVoiceAttachmentExtension(message.fileName));
+}
+// Returns {ok, mimeType, error}. The extension and the browser
+// MIME type must agree with the allow-list; a blank / generic
+// MIME type (some Android pickers) falls back to the extension.
+function groupVoiceValidateAttachmentFile(file) {
+  if (!file) return { ok: false, error: 'No file was selected.' };
+  const fileName = String(file.name || '').trim();
+  const size = Number(file.size) || 0;
+  if (!fileName) return { ok: false, error: 'This file has no name.' };
+  if (!size) return { ok: false, error: 'This file is empty.' };
+  if (size > GROUP_CHAT_MAX_ATTACHMENT_BYTES) {
+    return {
+      ok: false,
+      error: 'File is ' + groupVoiceFormatBytes(size)
+        + ' — attachments are limited to 5 MiB.',
+    };
+  }
+  const ext = groupVoiceAttachmentExtension(fileName);
+  const byExtension = GROUP_CHAT_ATTACHMENT_TYPES[ext] || '';
+  const declared = String(file.type || '').toLowerCase().split(';')[0].trim();
+  const generic = !declared || declared === 'application/octet-stream'
+    || declared === 'binary/octet-stream';
+  if (!byExtension) {
+    return {
+      ok: false,
+      error: 'This file type is not allowed. Allowed: photos '
+        + '(JPG/PNG/GIF/WebP), PDF, TXT, Word/Excel/PowerPoint, ZIP.',
+    };
+  }
+  if (!generic && !GROUP_CHAT_ATTACHMENT_MIMES.has(declared)) {
+    return {
+      ok: false,
+      error: 'This file type (' + declared + ') is not allowed.',
+    };
+  }
+  if (!generic && declared !== byExtension
+    && !(declared === 'audio/x-wav' && byExtension === 'audio/wav')
+    && !(declared === 'image/jpg' && byExtension === 'image/jpeg')) {
+    return {
+      ok: false,
+      error: 'The file name and file type do not match — not sent.',
+    };
+  }
+  return { ok: true, mimeType: generic ? byExtension : declared, size };
+}
+// --- Offline history cache (v4.9.322) ---
+// Message/list metadata only (never attachment bytes, audio or
+// tokens), keyed by this device so another activated device on
+// the same browser never sees it. Expired messages are dropped.
+function groupVoiceStorage() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch (_) { return null; }
+}
+function groupVoiceCacheOwner() {
+  return groupVoiceOwnDeviceId() || 'device';
+}
+function groupVoiceHistoryCacheKey(context) {
+  if (!context) return '';
+  return GROUP_CHAT_HISTORY_CACHE_PREFIX + groupVoiceCacheOwner()
+    + ':' + context.kind + ':' + (context.id || context.peer || '');
+}
+function groupVoiceCacheableMessage(message) {
+  if (!message || !message.id) return null;
+  const copy = Object.assign({}, message);
+  delete copy.dataBase64;
+  delete copy.audioBase64;
+  return copy;
+}
+function groupVoiceLoadCachedHistory(context) {
+  const store = groupVoiceStorage();
+  const key = groupVoiceHistoryCacheKey(context);
+  if (!store || !key) return null;
+  try {
+    const parsed = JSON.parse(store.getItem(key) || 'null');
+    if (!parsed || !Array.isArray(parsed.messages)) return null;
+    const now = Date.now();
+    const messages = parsed.messages
+      .map(groupVoiceNormalizeMessage).filter(Boolean)
+      .filter((m) => !m.expiresAt || m.expiresAt > now)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(-50);
+    return { messages, savedAt: Number(parsed.savedAt) || 0 };
+  } catch (_) { return null; }
+}
+function groupVoiceSaveCachedHistory(context, messages) {
+  const store = groupVoiceStorage();
+  const key = groupVoiceHistoryCacheKey(context);
+  if (!store || !key) return false;
+  try {
+    const now = Date.now();
+    const list = (messages || []).map(groupVoiceCacheableMessage)
+      .filter(Boolean)
+      .filter((m) => !m.expiresAt || m.expiresAt > now)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(-50);
+    store.setItem(key, JSON.stringify({ savedAt: now, messages: list }));
+    return true;
+  } catch (_) {
+    // Quota: drop other conversations' cached history and retry once.
+    try {
+      const prefix = GROUP_CHAT_HISTORY_CACHE_PREFIX + groupVoiceCacheOwner() + ':';
+      const drop = [];
+      for (let i = 0; i < store.length; i++) {
+        const other = store.key(i);
+        if (other && other.startsWith(prefix) && other !== key) drop.push(other);
+      }
+      drop.forEach((other) => store.removeItem(other));
+      store.setItem(key, JSON.stringify({
+        savedAt: Date.now(),
+        messages: (messages || []).map(groupVoiceCacheableMessage)
+          .filter(Boolean).slice(-50),
+      }));
+      return true;
+    } catch (_) { return false; }
+  }
+}
+function groupVoiceCacheAppendMessage(context, message) {
+  if (!context || !message) return;
+  const cached = groupVoiceLoadCachedHistory(context);
+  const list = cached ? cached.messages : [];
+  const index = list.findIndex((m) => m.id === message.id);
+  if (index >= 0) list[index] = message;
+  else list.push(message);
+  groupVoiceSaveCachedHistory(context, list);
+}
+function groupVoiceCacheRemoveMessage(messageId) {
+  const store = groupVoiceStorage();
+  if (!store || !messageId) return;
+  try {
+    const prefix = GROUP_CHAT_HISTORY_CACHE_PREFIX + groupVoiceCacheOwner() + ':';
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (!key || !key.startsWith(prefix)) continue;
+      const parsed = JSON.parse(store.getItem(key) || 'null');
+      if (!parsed || !Array.isArray(parsed.messages)) continue;
+      const kept = parsed.messages.filter((m) => String(m.id) !== String(messageId));
+      if (kept.length !== parsed.messages.length) {
+        store.setItem(key, JSON.stringify({
+          savedAt: Number(parsed.savedAt) || Date.now(), messages: kept,
+        }));
+      }
+    }
+  } catch (_) {}
+}
+function groupVoiceSaveCachedLists(authoritative) {
+  const store = groupVoiceStorage();
+  if (!store) return false;
+  try {
+    const key = GROUP_CHAT_LIST_CACHE_PREFIX + groupVoiceCacheOwner();
+    let previous = null;
+    try { previous = JSON.parse(store.getItem(key) || 'null'); } catch (_) {}
+    // A socket preview before the lists load must not wipe the
+    // cached directory; only a successful list load is
+    // authoritative for its own section (including empty).
+    const pick = (section, current, cached) => (
+      authoritative === section || (current && current.length)
+        ? current : (cached || current));
+    store.setItem(key, JSON.stringify({
+      savedAt: Date.now(),
+      groups: pick('groups', groupVoiceState.groups,
+        previous && previous.groups),
+      conversations: pick('conversations', groupVoiceState.conversations,
+        previous && previous.conversations),
+      publicRoom: authoritative === 'public' || groupVoiceState.publicRoom
+        ? groupVoiceState.publicRoom
+        : (previous && previous.publicRoom) || null,
+    }));
+    return true;
+  } catch (_) { return false; }
+}
+function groupVoiceLoadCachedLists() {
+  const store = groupVoiceStorage();
+  if (!store) return false;
+  if (groupVoiceState.groups.length || groupVoiceState.conversations.length
+    || groupVoiceState.publicRoom) return false;
+  try {
+    const parsed = JSON.parse(store.getItem(
+      GROUP_CHAT_LIST_CACHE_PREFIX + groupVoiceCacheOwner()) || 'null');
+    if (!parsed) return false;
+    const revive = (list, normalize) => (Array.isArray(list) ? list : [])
+      .map(normalize).filter(Boolean)
+      .map((entry) => {
+        // A cached list must never claim a live call.
+        entry.call = { active: false, participants: [], sessionId: '', startedBy: null, startedAt: null };
+        entry.callActive = false;
+        entry.callParticipants = [];
+        return entry;
+      });
+    groupVoiceState.groups = revive(parsed.groups, groupVoiceNormalizeGroup);
+    groupVoiceState.conversations = revive(
+      parsed.conversations, groupVoiceNormalizeConversation)
+      .filter((c) => c.kind === 'dm');
+    groupVoiceState.publicRoom = parsed.publicRoom
+      ? revive([parsed.publicRoom], groupVoiceNormalizeConversation)[0] || null
+      : null;
+    if (groupVoiceState.publicRoom) {
+      groupVoiceState.publicRoom.id = 'public';
+      groupVoiceState.publicRoom.kind = 'public';
+    }
+    groupVoiceState.listsFromCache = !!(groupVoiceState.groups.length
+      || groupVoiceState.conversations.length || groupVoiceState.publicRoom);
+    return groupVoiceState.listsFromCache;
+  } catch (_) { return false; }
+}
+function groupVoiceClearChatCache() {
+  const store = groupVoiceStorage();
+  if (!store) return;
+  try {
+    const prefixes = [GROUP_CHAT_HISTORY_CACHE_PREFIX, GROUP_CHAT_LIST_CACHE_PREFIX];
+    const drop = [];
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (key && prefixes.some((prefix) => key.startsWith(prefix))) drop.push(key);
+    }
+    drop.forEach((key) => store.removeItem(key));
+  } catch (_) {}
+}
 function groupVoiceFormatDuration(ms) {
   const totalSec = Math.max(0, Math.round(Number(ms || 0) / 1000));
   const min = Math.floor(totalSec / 60);
@@ -4775,6 +5120,8 @@ function groupVoiceSocketKind(type) {
     call_ended: 'call_ended',
     chat_message_created: 'message',
     voice_message_created: 'message',
+    attachment_message_created: 'message',
+    location_message_created: 'message',
     chat_message_deleted: 'message_deleted',
     voice_message_deleted: 'message_deleted',
     chat_messages_read: 'messages_read',
@@ -4934,6 +5281,8 @@ function groupVoiceEnsureUi() {
     groupVoiceState.openPeer = '';
     groupVoiceState.messages = [];
     groupVoiceState.replyTo = null;
+    groupVoiceState.historyNotice = '';
+    groupVoiceClearStagingDrafts();
     void groupVoiceLoadAllLists(true).then(() => groupVoiceRender());
     groupVoiceRender();
   });
@@ -4984,6 +5333,248 @@ function groupVoiceStartedByName(startedBy) {
   if (typeof startedBy === 'string') return groupVoiceCleanText(startedBy);
   return groupVoiceCleanText(startedBy.name);
 }
+// Incoming-call ringing (v4.9.322): visual banner always,
+// vibration where available, and a WebAudio oscillator ringtone
+// once the user has interacted with the panel (autoplay-safe:
+// before any interaction the context stays suspended and only
+// the banner/vibration show). Rings until join / leave /
+// decline / call end, capped at 30s; an auto-accepted call
+// still rings/shows incoming for at least ~1.2s.
+let groupVoiceRingAudioCtx = null;
+let groupVoiceRingUnlocked = false;
+function groupVoiceRingBeep() {
+  try {
+    const Ctx = typeof window !== 'undefined'
+      && (window.AudioContext || window.webkitAudioContext);
+    if (!Ctx) return;
+    if (!groupVoiceRingAudioCtx) groupVoiceRingAudioCtx = new Ctx();
+    const ctx = groupVoiceRingAudioCtx;
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    if (ctx.state !== 'running' || !groupVoiceRingUnlocked) return;
+    const now = ctx.currentTime;
+    [880, 660].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = now + i * 0.28;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.12, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+  } catch (_) {}
+}
+function groupVoiceRingPulse() {
+  groupVoiceRingBeep();
+  try {
+    if (navigator.vibrate) navigator.vibrate([400, 200, 400]);
+  } catch (_) {}
+}
+function groupVoiceStartRinging(target) {
+  if (!target || !target.id) return;
+  const key = target.kind + ':' + target.id;
+  const current = groupVoiceState.ringing;
+  if (current && current.key === key) return;
+  groupVoiceStopRinging();
+  const els = groupVoiceState.els;
+  if (els && els.banner) {
+    if (!document.getElementById('fcRingPulseStyle')) {
+      const style = document.createElement('style');
+      style.id = 'fcRingPulseStyle';
+      style.textContent = '@keyframes fcRingPulse{0%,100%{transform:scale(1)}'
+        + '50%{transform:scale(1.02)}}'
+        + '.fc-ringing{animation:fcRingPulse 1s ease-in-out infinite}';
+      (document.head || document.body).appendChild(style);
+    }
+    if (els.banner.classList) els.banner.classList.add('fc-ringing');
+  }
+  groupVoiceState.ringing = {
+    key,
+    sessionId: target.sessionId || '',
+    startedAt: Date.now(),
+    interval: setInterval(groupVoiceRingPulse, 2000),
+    cap: setTimeout(() => groupVoiceStopRinging(), 30000),
+    stopTimer: null,
+  };
+  groupVoiceRingPulse();
+}
+function groupVoiceStopRinging(brief) {
+  const ringing = groupVoiceState.ringing;
+  if (!ringing) return;
+  if (brief) {
+    const remain = 1200 - (Date.now() - ringing.startedAt);
+    if (remain > 0) {
+      if (!ringing.stopTimer) {
+        ringing.stopTimer = setTimeout(
+          () => groupVoiceStopRinging(), remain);
+      }
+      return;
+    }
+  }
+  clearInterval(ringing.interval);
+  clearTimeout(ringing.cap);
+  if (ringing.stopTimer) clearTimeout(ringing.stopTimer);
+  groupVoiceState.ringing = null;
+  try { if (navigator.vibrate) navigator.vibrate(0); } catch (_) {}
+  const els = groupVoiceState.els;
+  if (els && els.banner && els.banner.classList) {
+    els.banner.classList.remove('fc-ringing');
+  }
+}
+function groupVoiceUnlockRingAudio() {
+  groupVoiceRingUnlocked = true;
+  try {
+    const Ctx = typeof window !== 'undefined'
+      && (window.AudioContext || window.webkitAudioContext);
+    if (Ctx && !groupVoiceRingAudioCtx) {
+      groupVoiceRingAudioCtx = new Ctx();
+    }
+    if (groupVoiceRingAudioCtx
+      && groupVoiceRingAudioCtx.state === 'suspended') {
+      void groupVoiceRingAudioCtx.resume().catch(() => {});
+    }
+  } catch (_) {}
+  if (groupVoiceState.ringing) groupVoiceRingBeep();
+}
+// New-message popup notifications (v4.9.322): toast with
+// sender / room / type / preview for text, voice, attachment,
+// photo and location. Tap opens the conversation. Never for
+// own messages or the currently open conversation (caller
+// enforces). Short beep only after user interaction
+// (autoplay-safe), vibration where available, and a browser
+// Notification when permission is granted and the panel is
+// hidden. Unread badge is the Messages pill (existing).
+let groupVoiceNotifyPermissionAsked = false;
+function groupVoiceRoomName(context) {
+  if (!context) return 'Messages';
+  if (context.name) return context.name;
+  if (context.kind === 'public') return 'Public';
+  if (context.kind === 'group') {
+    const group = groupVoiceState.groups.find((g) => g.id === context.id);
+    return (group && group.name) || 'Group';
+  }
+  const conversation = groupVoiceState.conversations
+    .find((c) => c.id === context.id || c.peerId === context.peer);
+  return (conversation && conversation.name)
+    || (context.peer === 'admin' ? 'Admin' : 'Direct message');
+}
+function groupVoiceNotifyBeep() {
+  try {
+    if (!groupVoiceRingUnlocked) return;
+    const Ctx = typeof window !== 'undefined'
+      && (window.AudioContext || window.webkitAudioContext);
+    if (!Ctx) return;
+    if (!groupVoiceRingAudioCtx) groupVoiceRingAudioCtx = new Ctx();
+    const ctx = groupVoiceRingAudioCtx;
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    if (ctx.state !== 'running') return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 740;
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  } catch (_) {}
+}
+function groupVoiceMaybeRequestNotificationPermission() {
+  try {
+    if (groupVoiceNotifyPermissionAsked) return;
+    if (typeof Notification === 'undefined'
+      || !Notification.requestPermission) return;
+    if (Notification.permission !== 'default') return;
+    groupVoiceNotifyPermissionAsked = true;
+    const asked = Notification.requestPermission();
+    if (asked && asked.catch) asked.catch(() => {});
+  } catch (_) {}
+}
+function groupVoiceShowMessageToast(context, incoming) {
+  try {
+    const els = groupVoiceEnsureUi();
+    if (!els || !context || !incoming) return;
+    const room = groupVoiceRoomName(context);
+    const sender = incoming.senderName || 'Device';
+    const preview = groupVoiceMessagePreview(incoming);
+    const typeLabel = incoming.kind === 'attachment'
+      ? (groupVoiceIsImageMessage(incoming) ? 'Photo' : 'Attachment')
+      : (incoming.kind === 'location' ? 'Location'
+        : (incoming.kind === 'voice' ? 'Voice message' : 'Message'));
+    let toast = document.getElementById('groupVoiceToast');
+    if (!toast) {
+      toast = groupVoiceEl('div',
+        'position:fixed;left:10px;right:10px;top:76px;z-index:10002;'
+        + 'display:none;align-items:center;gap:8px;background:#111827;'
+        + 'color:#fff;border-radius:12px;padding:10px 12px;'
+        + 'box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:13px;'
+        + 'cursor:pointer;');
+      toast.id = 'groupVoiceToast';
+      toast.setAttribute('role', 'status');
+      document.body.appendChild(toast);
+    }
+    toast.textContent = '';
+    const text = groupVoiceEl('div', 'flex:1;min-width:0;line-height:1.4;');
+    text.appendChild(groupVoiceEl('div', 'font-weight:800;',
+      '💬 ' + sender + ' · ' + room));
+    text.appendChild(groupVoiceEl('div',
+      'opacity:.85;white-space:nowrap;overflow:hidden;'
+      + 'text-overflow:ellipsis;',
+      typeLabel + (preview ? ' — ' + preview : '')));
+    const dismiss = groupVoiceEl('button',
+      'border:1px solid rgba(255,255,255,.5);background:transparent;'
+      + 'color:#fff;border-radius:9px;padding:7px 10px;font-size:12px;'
+      + 'font-weight:700;cursor:pointer;min-height:36px;', '×');
+    dismiss.type = 'button';
+    dismiss.setAttribute('aria-label', 'Dismiss notification');
+    toast.append(text, dismiss);
+    toast.style.display = 'flex';
+    const hide = () => { toast.style.display = 'none'; };
+    if (toast._hideTimer) clearTimeout(toast._hideTimer);
+    toast._hideTimer = setTimeout(hide, 6000);
+    toast.onclick = () => {
+      hide();
+      void groupVoiceOpen({
+        kind: context.kind, id: context.id,
+        peer: context.peer || '', name: room,
+      }, false);
+    };
+    dismiss.onclick = (e) => {
+      if (e && e.stopPropagation) e.stopPropagation();
+      hide();
+    };
+    groupVoiceNotifyBeep();
+    try { if (navigator.vibrate) navigator.vibrate([80]); } catch (_) {}
+    // Browser notification only when hidden, to avoid doubling
+    // the in-panel toast.
+    try {
+      if (typeof Notification !== 'undefined'
+        && Notification.permission === 'granted'
+        && typeof document !== 'undefined' && document.hidden) {
+        const note = new Notification(sender + ' · ' + room, {
+          body: typeLabel + (preview ? ' — ' + preview : ''),
+          tag: 'fc-chat-' + context.kind + '-' + context.id,
+        });
+        note.onclick = () => {
+          try { window.focus(); } catch (_) {}
+          hide();
+          void groupVoiceOpen({
+            kind: context.kind, id: context.id,
+            peer: context.peer || '', name: room,
+          }, false);
+          note.close();
+        };
+      }
+    } catch (_) {}
+  } catch (_) {}
+}
 function groupVoiceShowBanner(target, mode) {
   const els = groupVoiceEnsureUi();
   if (!els || !target || !target.id) return;
@@ -5000,17 +5591,21 @@ function groupVoiceShowBanner(target, mode) {
     els.bannerText.textContent = '🎙 You are in the call in ' + where;
     if (els.bannerJoin) els.bannerJoin.textContent = 'Open';
   } else {
-    els.bannerText.textContent = '🎙 Voice call in ' + where
-      + (target.fromName ? ' — ' + target.fromName : '');
+    els.bannerText.textContent = '📞 Incoming call in ' + where
+      + (target.fromName ? ' — ' + target.fromName : '')
+      + ' · ringing…';
     if (els.bannerJoin) {
       els.bannerJoin.textContent = bannerMode === 'enable-mic'
         ? 'Enable mic & join' : 'Join';
     }
   }
   els.banner.style.display = 'flex';
-  try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch (_) {}
+  if (bannerMode === 'in-call') groupVoiceStopRinging(true);
+  else groupVoiceStartRinging(target);
 }
-function groupVoiceHideBanner(dismissed) {
+function groupVoiceHideBanner(dismissed, keepRingBrief) {
+  if (keepRingBrief) groupVoiceStopRinging(true);
+  else groupVoiceStopRinging();
   const els = groupVoiceState.els;
   if (els) els.banner.style.display = 'none';
   if (dismissed && groupVoiceState.bannerTarget
@@ -5066,6 +5661,189 @@ async function groupVoiceMicPermission() {
     return String((status && status.state) || 'unknown');
   } catch (_) {
     return 'unknown';
+  }
+}
+// Microphone permission (v4.9.322): the panel runs in a
+// cross-origin iframe on bhata.gov.bd, where Chrome may deny
+// getUserMedia without ever showing a prompt (bhata itself has
+// no microphone permission). So: auto-ask once when the panel /
+// Messages first opens while the state is 'prompt', keep a clear
+// Enable microphone button (user tap) in Messages, and if denied
+// link to the panel permission page on its own origin
+// (atikhasan169.github.io), where Allow can be granted for that
+// origin, then Retry here. Never loop: one auto-ask per panel
+// session, further tries only from the button.
+function groupVoicePanelPermissionUrl() {
+  try {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('mic', '1');
+    return url.href;
+  } catch (_) {
+    return 'https://atikhasan169.github.io/family-card-bookmarklet/'
+      + 'sidepanel.html?mic=1';
+  }
+}
+async function groupVoiceRequestMicrophone() {
+  const state = groupVoiceState;
+  if (state.micRequesting) return false;
+  if (state.micPermission === 'granted' && !state.micDenied) return true;
+  state.micRequesting = true;
+  state.micNotice = '';
+  groupVoiceRender();
+  try {
+    const stream = await groupVoiceGetMicStream();
+    // Permission probe only: stop tracks at once unless a call /
+    // recording already holds its own stream (that one is kept).
+    try {
+      stream.getTracks().forEach((track) => track.stop());
+    } catch (_) {}
+    state.micPermission = 'granted';
+    state.micDenied = false;
+    state.micNotice = 'Microphone allowed. Voice messages and '
+      + 'live calls (with auto-accept) are ready.';
+    if (/microphone/i.test(state.error)) state.error = '';
+    return true;
+  } catch (err) {
+    const name = String((err && err.name) || '');
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      state.micPermission = 'denied';
+      state.micDenied = true;
+    }
+    state.micNotice = groupVoiceMicErrorMessage(err);
+    return false;
+  } finally {
+    state.micRequesting = false;
+    groupVoiceRender();
+  }
+}
+async function groupVoiceMaybeAutoAskMicrophone() {
+  const state = groupVoiceState;
+  if (state.micAutoAsked || state.micRequesting) return false;
+  // Before activation there is nothing to call with yet; leave
+  // the one auto-ask for the first Messages open after that.
+  const hasToken = typeof deviceToken === 'function' && !!deviceToken();
+  const micPage = /[?&]mic=1(?:&|$)/.test(
+    String((typeof window !== 'undefined' && window.location
+      && window.location.search) || ''));
+  if (!hasToken && !micPage) return false;
+  state.micAutoAsked = true;
+  const permission = await groupVoiceMicPermission();
+  state.micPermission = permission;
+  if (permission === 'granted') {
+    state.micDenied = false;
+    groupVoiceRender();
+    return true;
+  }
+  if (permission === 'denied') {
+    state.micDenied = true;
+    groupVoiceRender();
+    return false;
+  }
+  if (permission === 'prompt') {
+    // Browser asks now; tracks are stopped after a grant.
+    return groupVoiceRequestMicrophone();
+  }
+  groupVoiceRender();
+  return false;
+}
+function groupVoiceRenderMicCard(els) {
+  const state = groupVoiceState;
+  if (state.micPermission === 'granted' && !state.micDenied) return;
+  const card = groupVoiceEl('div',
+    'background:#fffbeb;color:#92400e;border:1px solid #fde68a;'
+    + 'border-radius:10px;padding:10px 12px;font-size:13px;'
+    + 'line-height:1.5;margin-bottom:10px;');
+  card.appendChild(groupVoiceEl('div', 'font-weight:800;',
+    '🎙 Microphone is not allowed yet'));
+  card.appendChild(groupVoiceEl('div', 'margin-top:2px;',
+    'Voice messages and live calls need microphone permission '
+    + 'for the panel site (atikhasan169.github.io). Tap Enable '
+    + 'microphone and choose Allow.'));
+  if (state.micNotice) {
+    card.appendChild(groupVoiceEl('div', 'margin-top:4px;', state.micNotice));
+  }
+  const row = groupVoiceEl('div',
+    'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;');
+  const enableBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY,
+    state.micRequesting ? 'Asking…'
+      : (state.micDenied ? 'Enable microphone (retry)' : 'Enable microphone'));
+  enableBtn.type = 'button';
+  enableBtn.disabled = !!state.micRequesting;
+  enableBtn.addEventListener('click', () => {
+    void groupVoiceRequestMicrophone();
+  });
+  row.appendChild(enableBtn);
+  if (state.micDenied) {
+    const link = groupVoiceEl('a', GROUP_VOICE_BTN
+      + 'text-decoration:none;display:inline-flex;align-items:center;',
+      'Open panel permission page');
+    link.href = groupVoicePanelPermissionUrl();
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    row.appendChild(link);
+  }
+  card.appendChild(row);
+  if (state.micDenied) {
+    card.appendChild(groupVoiceEl('div', 'margin-top:8px;',
+      'No prompt appeared? Open the panel permission page, tap '
+      + 'Enable microphone there and Allow for '
+      + 'atikhasan169.github.io (or allow Microphone in that '
+      + "site's settings), then come back here and tap "
+      + 'Enable microphone (retry).'));
+  }
+  els.body.appendChild(card);
+}
+// Top-level panel permission page (?mic=1): opened from the
+// denied card in its own tab on the panel origin, where the
+// browser prompt / site settings actually apply.
+function groupVoiceMaybeShowMicPermissionPage() {
+  try {
+    if (!/[?&]mic=1(?:&|$)/.test(String(window.location.search || ''))) {
+      return false;
+    }
+    if (document.getElementById('fcMicPermissionPage')) return true;
+    const wrap = groupVoiceEl('div',
+      'position:fixed;inset:0;z-index:2147483647;background:#fff;'
+      + 'color:#111;display:flex;align-items:center;'
+      + 'justify-content:center;padding:20px;box-sizing:border-box;'
+      + 'font-family:system-ui,sans-serif;');
+    wrap.id = 'fcMicPermissionPage';
+    const card = groupVoiceEl('div',
+      'max-width:420px;width:100%;border:1px solid #ddd;'
+      + 'border-radius:16px;padding:20px;line-height:1.55;');
+    card.appendChild(groupVoiceEl('div',
+      'font-size:18px;font-weight:800;', '🎙 Enable microphone'));
+    const status = groupVoiceEl('div', 'margin-top:8px;font-size:14px;',
+      'Family Card Pro voice messages and live calls need '
+      + 'microphone permission for atikhasan169.github.io. '
+      + 'Tap the button and choose Allow.');
+    card.appendChild(status);
+    const btn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY
+      + 'margin-top:14px;width:100%;', 'Enable microphone');
+    btn.type = 'button';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Asking…';
+      const ok = await groupVoiceRequestMicrophone();
+      btn.disabled = false;
+      btn.textContent = ok ? 'Microphone allowed ✓' : 'Enable microphone (retry)';
+      status.textContent = ok
+        ? 'Microphone allowed for atikhasan169.github.io. Go back '
+          + 'to the bhata.gov.bd panel, open Messages and tap '
+          + 'Enable microphone (retry) if it still shows.'
+        : 'Still not allowed. Open this site\'s settings '
+          + '(lock / tune icon beside the address), set '
+          + 'Microphone to Allow for atikhasan169.github.io, '
+          + 'then tap Enable microphone (retry).';
+    });
+    card.appendChild(btn);
+    wrap.appendChild(card);
+    document.body.appendChild(wrap);
+    return true;
+  } catch (_) {
+    return false;
   }
 }
 function groupVoiceCallTarget(target) {
@@ -5144,6 +5922,8 @@ async function groupVoiceMaybeAutoJoinCall(target) {
     return false;
   }
   groupVoiceState.autoJoiningKey = groupVoiceTargetKey(t);
+  // Ring/show incoming first, even when auto-accept will join.
+  groupVoiceShowBanner(t, 'join');
   const hasToken = typeof deviceToken === 'function' && !!deviceToken();
   const localBypass = typeof deviceIsLocalBypass === 'function'
     && deviceIsLocalBypass();
@@ -5175,7 +5955,7 @@ async function groupVoiceMaybeAutoJoinCall(target) {
       const modalOpen = !!(groupVoiceState.els
         && groupVoiceState.els.modal.style.display !== 'none');
       if (!modalOpen) groupVoiceShowBanner(t, 'in-call');
-      else groupVoiceHideBanner();
+      else groupVoiceHideBanner(false, true);
       groupVoiceRefreshButton();
       return true;
     }
@@ -5193,7 +5973,23 @@ async function groupVoiceOpenContext(kind, id, joinCall, peer) {
   state.openPeer = kind === 'dm' ? String(peer || '') : '';
   state.messages = [];
   state.replyTo = null;
+  state.historyNotice = '';
+  state.historyCachedAt = 0;
+  groupVoiceClearStagingDrafts();
   const context = groupVoiceContext();
+  // Offline history: saved messages render immediately, then the
+  // server copy replaces them when it loads.
+  const cached = context ? groupVoiceLoadCachedHistory(context) : null;
+  if (cached && cached.messages.length) {
+    state.messages = cached.messages;
+    state.historyCachedAt = cached.savedAt;
+    for (const message of state.messages) groupVoiceMarkSeen(message.id);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      state.historyNotice = 'Offline — showing saved history'
+        + (cached.savedAt
+          ? ' from ' + groupVoiceFormatTime(cached.savedAt) : '') + '.';
+    }
+  }
   if (context && context.group) context.group.unreadCount = 0;
   if (context && context.conversation) context.conversation.unreadCount = 0;
   groupVoiceRender();
@@ -5224,6 +6020,9 @@ async function groupVoiceOpen(target, joinCall) {
     return;
   }
   els.modal.style.display = 'flex';
+  groupVoiceMaybeRequestNotificationPermission();
+  void groupVoiceMaybeAutoAskMicrophone();
+  groupVoiceLoadCachedLists();
   groupVoiceRefreshButton();
   groupVoiceRender();
   await groupVoiceLoadAllLists();
@@ -5314,8 +6113,10 @@ async function groupVoiceLoadGroups(quiet) {
       for (const group of groupVoiceState.groups) {
         groupVoiceNoteListCall('group', group.id, '', group.name, group.call);
       }
+      groupVoiceState.listsFromCache = false;
+      groupVoiceSaveCachedLists('groups');
       if (!quiet) groupVoiceState.error = '';
-    } else if (!quiet) {
+    } else if (!quiet && !groupVoiceState.groups.length) {
       groupVoiceState.error = r.networkError
         ? 'Could not reach the server — check the connection and tap ↻.'
         : (r.status === 404
@@ -5343,7 +6144,9 @@ async function groupVoiceLoadConversations() {
           conversation.peerId, conversation.name, conversation.call);
       }
       groupVoiceState.conversationsError = '';
-    } else {
+      groupVoiceState.listsFromCache = false;
+      groupVoiceSaveCachedLists('conversations');
+    } else if (!groupVoiceState.conversations.length) {
       groupVoiceState.conversationsError = r.networkError
         ? 'Could not load direct messages.'
         : 'Direct messages are not available on the server yet.';
@@ -5374,6 +6177,7 @@ async function groupVoiceLoadPublic() {
           room.lastMessageAt = previous.lastMessageAt;
         }
         groupVoiceState.publicRoom = room;
+        groupVoiceSaveCachedLists('public');
         groupVoiceNoteListCall('public', 'public', '', room.name, room.call);
       }
     }
@@ -5458,12 +6262,23 @@ function groupVoiceApplyLoadedMessages(context, payload) {
   for (const message of groupVoiceState.messages) {
     groupVoiceMarkSeen(message.id);
   }
+  groupVoiceState.historyNotice = '';
+  groupVoiceState.historyCachedAt = Date.now();
+  groupVoiceSaveCachedHistory(context, groupVoiceState.messages);
+  groupVoiceSaveCachedLists();
 }
 async function groupVoiceLoadContextMessages(quiet) {
   const context = groupVoiceContext();
   if (!context || groupVoiceState.loadingMessages) return;
   const path = groupVoiceMessagesPath(context);
   if (!path) return;
+  if (!groupVoiceState.messages.length) {
+    const cached = groupVoiceLoadCachedHistory(context);
+    if (cached && cached.messages.length) {
+      groupVoiceState.messages = cached.messages;
+      groupVoiceState.historyCachedAt = cached.savedAt;
+    }
+  }
   groupVoiceState.loadingMessages = true;
   const key = groupVoiceContextKey(context);
   try {
@@ -5472,6 +6287,16 @@ async function groupVoiceLoadContextMessages(quiet) {
     if (!r.networkError && r.payload && r.payload.ok !== false && r.httpOk) {
       groupVoiceApplyLoadedMessages(context, r.payload);
       if (!quiet) groupVoiceState.error = '';
+    } else if (groupVoiceState.messages.length) {
+      // Offline / server error with saved history: keep rendering
+      // it (text, voice, attachment and location metadata alike).
+      groupVoiceState.error = '';
+      groupVoiceState.historyNotice = (r.networkError
+        ? 'Offline — showing saved history'
+        : 'Could not refresh — showing saved history')
+        + (groupVoiceState.historyCachedAt
+          ? ' from ' + groupVoiceFormatTime(groupVoiceState.historyCachedAt)
+          : '') + '.';
     } else if (!quiet) {
       groupVoiceState.error = r.networkError
         ? 'Could not load messages — check the connection.'
@@ -5531,6 +6356,7 @@ function groupVoiceUpdatePreview(context, message) {
       conversation.lastMessageAt = at;
     }
   }
+  groupVoiceSaveCachedLists();
 }
 function groupVoiceAppendMessage(context, message) {
   if (!message) return;
@@ -5543,6 +6369,7 @@ function groupVoiceAppendMessage(context, message) {
     groupVoiceState.messages.sort((a, b) => a.createdAt - b.createdAt);
   }
   groupVoiceUpdatePreview(context, message);
+  groupVoiceSaveCachedHistory(context, groupVoiceState.messages);
 }
 async function groupVoiceMarkRead() {
   const context = groupVoiceContext();
@@ -5556,6 +6383,7 @@ async function groupVoiceMarkRead() {
     const own = groupVoiceOwnParticipantId();
     if (own && !message.readBy.includes(own)) message.readBy.push(own);
   }
+  groupVoiceSaveCachedHistory(context, groupVoiceState.messages);
   groupVoiceRefreshButton();
   if (!last || !last.id) return;
   try {
@@ -5618,6 +6446,401 @@ async function groupVoiceSendText(textValue) {
     return false;
   }
 }
+function groupVoiceServerErrorText(r) {
+  const raw = r && r.payload && r.payload.error;
+  const text = typeof raw === 'string' ? raw : (raw && raw.message);
+  return text ? ': ' + groupVoiceCleanText(text, 180) : '';
+}
+function groupVoiceForgetAttachment(messageId) {
+  if (!messageId) return;
+  if (groupVoiceState.attachmentUrls[messageId]) {
+    try { URL.revokeObjectURL(groupVoiceState.attachmentUrls[messageId]); } catch (_) {}
+    delete groupVoiceState.attachmentUrls[messageId];
+  }
+  delete groupVoiceState.attachmentLoading[messageId];
+  delete groupVoiceState.attachmentErrors[messageId];
+  groupVoiceState.attachmentQueue = groupVoiceState.attachmentQueue
+    .filter((m) => m.id !== messageId);
+}
+function groupVoiceClearStagingDrafts() {
+  const draft = groupVoiceState.attachmentDraft;
+  if (draft && draft.url) {
+    try { URL.revokeObjectURL(draft.url); } catch (_) {}
+  }
+  groupVoiceState.attachmentDraft = null;
+  groupVoiceState.locationDraft = null;
+}
+function groupVoiceStageAttachment(file) {
+  const context = groupVoiceContext();
+  if (!context || !file) return false;
+  if (groupVoiceState.recording || groupVoiceState.recordPreview) {
+    groupVoiceState.error = 'Finish or discard the voice recording first.';
+    groupVoiceRender();
+    return false;
+  }
+  const checked = groupVoiceValidateAttachmentFile(file);
+  if (!checked.ok) {
+    groupVoiceState.error = checked.error;
+    groupVoiceRender();
+    return false;
+  }
+  groupVoiceClearStagingDrafts();
+  const key = groupVoiceContextKey(context);
+  const isImage = checked.mimeType.startsWith('image/');
+  let url = '';
+  if (isImage) {
+    try { url = URL.createObjectURL(file); } catch (_) { url = ''; }
+  }
+  groupVoiceState.attachmentDraft = {
+    file,
+    fileName: String(file.name || 'attachment'),
+    mimeType: checked.mimeType,
+    size: checked.size,
+    isImage,
+    url,
+    caption: groupVoiceState.textDrafts[key] || '',
+    contextKey: key,
+    sending: false,
+  };
+  groupVoiceState.error = '';
+  groupVoiceRenderComposer(true);
+  return true;
+}
+async function groupVoiceSendAttachment() {
+  const draft = groupVoiceState.attachmentDraft;
+  const context = groupVoiceContext();
+  if (!draft || !context || draft.sending) return false;
+  if (draft.contextKey !== groupVoiceContextKey(context)) {
+    groupVoiceState.error = 'This attachment belongs to another conversation.';
+    groupVoiceRender();
+    return false;
+  }
+  draft.sending = true;
+  groupVoiceRenderComposer(true);
+  try {
+    const dataBase64 = await groupVoiceBlobToBase64(draft.file);
+    const captionLimit = Number(groupVoiceState.limits
+      && groupVoiceState.limits.textMaxChars) > 0
+      ? Number(groupVoiceState.limits.textMaxChars) : 2000;
+    const body = {
+      kind: 'attachment',
+      fileName: draft.fileName,
+      mimeType: draft.mimeType,
+      size: draft.size,
+      dataBase64,
+      caption: String(draft.caption || '').trim().slice(0, captionLimit),
+    };
+    if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
+      body.replyToId = groupVoiceState.replyTo.id;
+    }
+    const r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
+      method: 'POST', body,
+    });
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      let sent = groupVoiceNormalizeMessage(
+        (r.payload && (r.payload.message || r.payload.data)) || null);
+      if (sent) {
+        // A sparse server echo still renders with local metadata.
+        sent.kind = 'attachment';
+        if (!sent.fileName) sent.fileName = draft.fileName;
+        if (!sent.mimeType) sent.mimeType = draft.mimeType;
+        if (!sent.sizeBytes) sent.sizeBytes = draft.size;
+        if (!sent.caption) sent.caption = body.caption;
+        if (!sent.conversationType) sent.conversationType = context.kind;
+        if (!sent.conversationId) sent.conversationId = context.id;
+        if (context.kind === 'group' && !sent.groupId) sent.groupId = context.id;
+        try {
+          groupVoiceState.attachmentUrls[sent.id] = draft.url
+            || URL.createObjectURL(draft.file);
+        } catch (_) {}
+        delete groupVoiceState.attachmentErrors[sent.id];
+      } else if (draft.url) {
+        try { URL.revokeObjectURL(draft.url); } catch (_) {}
+      }
+      groupVoiceState.attachmentDraft = null;
+      groupVoiceState.replyTo = null;
+      groupVoiceState.textDrafts[draft.contextKey] = '';
+      groupVoiceState.error = '';
+      if (sent) {
+        if (groupVoiceContextKey(groupVoiceContext()) === draft.contextKey) {
+          groupVoiceAppendMessage(context, sent);
+        } else {
+          groupVoiceUpdatePreview(context, sent);
+          groupVoiceCacheAppendMessage(context, sent);
+        }
+      } else if (groupVoiceContextKey(groupVoiceContext()) === draft.contextKey) {
+        await groupVoiceLoadContextMessages(true);
+      }
+      groupVoiceRender();
+      return true;
+    }
+    draft.sending = false;
+    groupVoiceState.error = r.networkError
+      ? 'Could not send the attachment — check the connection. It is kept below.'
+      : 'Attachment send failed (HTTP ' + r.status + ')'
+        + groupVoiceServerErrorText(r) + '. It is kept below.';
+    groupVoiceRender();
+    return false;
+  } catch (err) {
+    draft.sending = false;
+    groupVoiceState.error = (err && err.message)
+      || 'Could not send the attachment. It is kept below.';
+    groupVoiceRender();
+    return false;
+  }
+}
+async function groupVoiceFetchAttachmentNow(message) {
+  if (!message || !message.id) return '';
+  const cached = groupVoiceState.attachmentUrls[message.id];
+  if (cached) return cached;
+  const path = groupVoiceAttachmentPath(message);
+  if (!path) return '';
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 60000) : null;
+  try {
+    const res = await fetch(deviceBase() + path, {
+      method: 'GET',
+      headers: deviceAuthHeaders(),
+      signal: ctrl ? ctrl.signal : undefined,
+      cache: 'no-store',
+    });
+    if (!res || !res.ok) throw new Error('HTTP ' + (res && res.status));
+    let blob = await res.blob();
+    if (!blob || !blob.size) throw new Error('empty attachment');
+    if (blob.size > GROUP_CHAT_MAX_ATTACHMENT_BYTES) {
+      throw new Error('attachment is larger than 5 MiB');
+    }
+    const blobType = String(blob.type || '').toLowerCase().split(';')[0].trim();
+    const safeType = GROUP_CHAT_ATTACHMENT_MIMES.has(blobType)
+      ? blobType
+      : (GROUP_CHAT_ATTACHMENT_MIMES.has(String(message.mimeType || '').toLowerCase())
+        ? String(message.mimeType).toLowerCase() : 'application/octet-stream');
+    if (blobType !== safeType) blob = new Blob([blob], { type: safeType });
+    const url = URL.createObjectURL(blob);
+    groupVoiceState.attachmentUrls[message.id] = url;
+    delete groupVoiceState.attachmentErrors[message.id];
+    return url;
+  } catch (_) {
+    groupVoiceState.attachmentErrors[message.id] = true;
+    return '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function groupVoiceFetchAttachment(message) {
+  if (!message || !message.id) return Promise.resolve('');
+  if (groupVoiceState.attachmentUrls[message.id]) {
+    return Promise.resolve(groupVoiceState.attachmentUrls[message.id]);
+  }
+  const pending = groupVoiceState.attachmentFetches[message.id];
+  if (pending) return pending;
+  const promise = groupVoiceFetchAttachmentNow(message)
+    .finally(() => { delete groupVoiceState.attachmentFetches[message.id]; });
+  groupVoiceState.attachmentFetches[message.id] = promise;
+  return promise;
+}
+function groupVoicePumpAttachmentQueue() {
+  while (groupVoiceState.attachmentActiveLoads < 2
+    && groupVoiceState.attachmentQueue.length) {
+    const message = groupVoiceState.attachmentQueue.shift();
+    if (!message || groupVoiceState.attachmentUrls[message.id]) continue;
+    groupVoiceState.attachmentActiveLoads++;
+    groupVoiceState.attachmentLoading[message.id] = true;
+    void groupVoiceFetchAttachment(message).then(() => {
+      groupVoiceState.attachmentActiveLoads = Math.max(
+        0, groupVoiceState.attachmentActiveLoads - 1);
+      delete groupVoiceState.attachmentLoading[message.id];
+      groupVoicePumpAttachmentQueue();
+      if (groupVoiceState.els
+        && groupVoiceState.els.modal.style.display !== 'none') {
+        groupVoiceRender();
+      }
+    });
+  }
+}
+// Image previews load lazily (max two at a time) from the
+// device-token attachment endpoint; offline they stay as a
+// file card with a retry, from cached history metadata.
+function groupVoiceEnsureAttachmentPreview(message) {
+  if (!message || !message.id || !groupVoiceIsImageMessage(message)) return;
+  if (groupVoiceState.attachmentUrls[message.id]
+    || groupVoiceState.attachmentLoading[message.id]
+    || groupVoiceState.attachmentErrors[message.id]) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (groupVoiceState.attachmentQueue.some((m) => m.id === message.id)) return;
+  groupVoiceState.attachmentQueue.push(message);
+  groupVoicePumpAttachmentQueue();
+}
+async function groupVoiceDownloadAttachment(message) {
+  if (!message) return false;
+  delete groupVoiceState.attachmentErrors[message.id];
+  groupVoiceState.attachmentLoading[message.id] = true;
+  groupVoiceRender();
+  const url = await groupVoiceFetchAttachment(message);
+  delete groupVoiceState.attachmentLoading[message.id];
+  if (!url) {
+    groupVoiceState.error = 'Could not download this attachment — check the connection.';
+    groupVoiceRender();
+    return false;
+  }
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = message.fileName || 'attachment';
+    link.rel = 'noopener';
+    if (document.body && document.body.appendChild) document.body.appendChild(link);
+    if (link.click) link.click();
+    if (link.remove) link.remove();
+  } catch (_) {
+    try { window.open(url, '_blank', 'noopener'); } catch (_) {}
+  }
+  groupVoiceRender();
+  return true;
+}
+async function groupVoiceOpenAttachment(message) {
+  if (!message) return false;
+  const url = groupVoiceState.attachmentUrls[message.id]
+    || await groupVoiceFetchAttachment(message);
+  if (!url) {
+    groupVoiceState.error = 'Could not load this photo — check the connection.';
+    groupVoiceRender();
+    return false;
+  }
+  try { window.open(url, '_blank', 'noopener'); } catch (_) {}
+  groupVoiceRender();
+  return true;
+}
+function groupVoiceStageCurrentLocation() {
+  const context = groupVoiceContext();
+  if (!context) return false;
+  if (groupVoiceState.recording || groupVoiceState.recordPreview) {
+    groupVoiceState.error = 'Finish or discard the voice recording first.';
+    groupVoiceRender();
+    return false;
+  }
+  if (groupVoiceState.locationDraft
+    && groupVoiceState.locationDraft.loading) return false;
+  if (typeof navigator === 'undefined' || !navigator.geolocation
+    || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+    groupVoiceState.error = 'Location is not available in this browser.';
+    groupVoiceRender();
+    return false;
+  }
+  groupVoiceClearStagingDrafts();
+  const key = groupVoiceContextKey(context);
+  groupVoiceState.locationDraft = {
+    contextKey: key, loading: true, sending: false,
+    latitude: null, longitude: null, accuracy: null, capturedAt: 0,
+  };
+  groupVoiceState.error = '';
+  groupVoiceRenderComposer(true);
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      const draft = groupVoiceState.locationDraft;
+      if (!draft || draft.contextKey !== key) return;
+      const coords = (position && position.coords) || {};
+      const latitude = Number(coords.latitude);
+      const longitude = Number(coords.longitude);
+      if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90
+        || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+        groupVoiceState.locationDraft = null;
+        groupVoiceState.error = 'Could not read a valid current location.';
+        groupVoiceRender();
+        return;
+      }
+      draft.loading = false;
+      draft.latitude = latitude;
+      draft.longitude = longitude;
+      draft.accuracy = Number.isFinite(Number(coords.accuracy))
+        && Number(coords.accuracy) >= 0 ? Number(coords.accuracy) : null;
+      draft.capturedAt = Number(position && position.timestamp) || Date.now();
+      groupVoiceRenderComposer(true);
+    },
+    (error) => {
+      if (!groupVoiceState.locationDraft
+        || groupVoiceState.locationDraft.contextKey !== key) return;
+      groupVoiceState.locationDraft = null;
+      const code = Number(error && error.code);
+      groupVoiceState.error = code === 1
+        ? 'Location permission was denied. Allow location for this site, then tap 📍 again.'
+        : (code === 3
+          ? 'Location timed out — tap 📍 to try again.'
+          : 'Current location is unavailable — tap 📍 to try again.');
+      groupVoiceRender();
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+  );
+  return true;
+}
+async function groupVoiceSendLocation() {
+  const draft = groupVoiceState.locationDraft;
+  const context = groupVoiceContext();
+  if (!draft || draft.loading || !context || draft.sending) return false;
+  if (draft.contextKey !== groupVoiceContextKey(context)) {
+    groupVoiceState.error = 'This location belongs to another conversation.';
+    groupVoiceRender();
+    return false;
+  }
+  draft.sending = true;
+  groupVoiceRenderComposer(true);
+  try {
+    const body = {
+      kind: 'location',
+      latitude: draft.latitude,
+      longitude: draft.longitude,
+      accuracy: draft.accuracy,
+      capturedAt: new Date(draft.capturedAt || Date.now()).toISOString(),
+    };
+    if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
+      body.replyToId = groupVoiceState.replyTo.id;
+    }
+    const r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
+      method: 'POST', body,
+    });
+    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
+      let sent = groupVoiceNormalizeMessage(
+        (r.payload && (r.payload.message || r.payload.data)) || null);
+      if (sent) {
+        sent.kind = 'location';
+        if (sent.latitude === null) sent.latitude = draft.latitude;
+        if (sent.longitude === null) sent.longitude = draft.longitude;
+        if (sent.accuracy === null) sent.accuracy = draft.accuracy;
+        if (!sent.capturedAt) sent.capturedAt = draft.capturedAt;
+        if (!sent.conversationType) sent.conversationType = context.kind;
+        if (!sent.conversationId) sent.conversationId = context.id;
+        if (context.kind === 'group' && !sent.groupId) sent.groupId = context.id;
+      }
+      groupVoiceState.locationDraft = null;
+      groupVoiceState.replyTo = null;
+      groupVoiceState.error = '';
+      if (sent) {
+        if (groupVoiceContextKey(groupVoiceContext()) === draft.contextKey) {
+          groupVoiceAppendMessage(context, sent);
+        } else {
+          groupVoiceUpdatePreview(context, sent);
+          groupVoiceCacheAppendMessage(context, sent);
+        }
+      } else if (groupVoiceContextKey(groupVoiceContext()) === draft.contextKey) {
+        await groupVoiceLoadContextMessages(true);
+      }
+      groupVoiceRender();
+      return true;
+    }
+    draft.sending = false;
+    groupVoiceState.error = r.networkError
+      ? 'Could not send the location — check the connection. It is kept below.'
+      : 'Location send failed (HTTP ' + r.status + ')'
+        + groupVoiceServerErrorText(r) + '. It is kept below.';
+    groupVoiceRender();
+    return false;
+  } catch (err) {
+    draft.sending = false;
+    groupVoiceState.error = (err && err.message)
+      || 'Could not send the location. It is kept below.';
+    groupVoiceRender();
+    return false;
+  }
+}
 async function groupVoiceStartDm(peer) {
   // No create call in the exact contract: the DM exists by
   // addressing /api/device/dm/{peer}; history (possibly empty)
@@ -5656,6 +6879,9 @@ async function groupVoiceDeleteMessage(message) {
         try { URL.revokeObjectURL(groupVoiceState.audioUrls[message.id]); } catch (_) {}
         delete groupVoiceState.audioUrls[message.id];
       }
+      groupVoiceForgetAttachment(message.id);
+      groupVoiceCacheRemoveMessage(message.id);
+      groupVoiceSaveCachedHistory(context, groupVoiceState.messages);
       groupVoiceState.error = '';
       groupVoiceRender();
       return true;
@@ -5687,6 +6913,7 @@ function groupVoiceRender() {
       + 'padding:10px 12px;font-size:13px;line-height:1.45;margin-bottom:10px;',
       groupVoiceState.error));
   }
+  groupVoiceRenderMicCard(els);
   if (!context) groupVoiceRenderGroupList(els);
   else groupVoiceRenderGroupDetail(els, context);
   groupVoiceRenderCallBar();
@@ -5746,7 +6973,7 @@ function groupVoiceRenderGroupList(els) {
       publicLive && room && room.callParticipants.length
         ? room.callParticipants.length + ' in call' : '',
     ], room && room.lastMessage, room && room.lastMessageAt)
-      || 'Text, voice messages and live call',
+      || 'Text, voice, photo/file, location and live call',
     [
       ...(publicLive ? [liveBadge()] : []),
       ...(room && room.unreadCount > 0 ? [unreadBadge(room.unreadCount)] : []),
@@ -5767,7 +6994,7 @@ function groupVoiceRenderGroupList(els) {
         group.memberCount !== null ? group.memberCount + ' members' : '',
         group.callActive && group.callParticipants.length
           ? group.callParticipants.length + ' in call' : '',
-      ], group.lastMessage, lastAt) || 'Text and voice messages',
+      ], group.lastMessage, lastAt) || 'Text, voice, photo/file and location',
       [
         ...((groupVoiceState.activeCalls[group.id] || group.callActive)
           ? [liveBadge()] : []),
@@ -5807,7 +7034,7 @@ function groupVoiceRenderGroupList(els) {
         live && conversation.callParticipants.length
           ? conversation.callParticipants.length + ' in call' : '',
       ], conversation.lastMessage, conversation.lastMessageAt)
-        || 'Text, voice messages and live call',
+        || 'Text, voice, photo/file, location and live call',
       [
         ...(live ? [liveBadge()] : []),
         ...(conversation.unreadCount > 0
@@ -5904,6 +7131,175 @@ async function groupVoiceTogglePlay(message) {
     groupVoiceRender();
   }
 }
+function groupVoiceLocationLinks(latitude, longitude) {
+  const point = latitude + ',' + longitude;
+  return {
+    directions: 'https://www.google.com/maps/dir/?api=1&destination='
+      + encodeURIComponent(point),
+    open: 'https://www.google.com/maps/search/?api=1&query='
+      + encodeURIComponent(point),
+  };
+}
+// Embedded map without an iframe (the panel CSP blocks framed
+// maps): OpenStreetMap tiles centred on the point, marker on
+// top. Offline the tiles simply stay blank and the coordinates
+// plus Directions / Open Maps links still render.
+function groupVoiceRenderLocationMap(latitude, longitude) {
+  const wrap = groupVoiceEl('div',
+    'position:relative;width:300px;max-width:100%;height:180px;'
+    + 'border-radius:12px;overflow:hidden;background:#e2e8f0;'
+    + 'border:1px solid var(--border,#ddd);margin-top:6px;');
+  const zoom = 15;
+  const scale = Math.pow(2, zoom);
+  const xFloat = ((longitude + 180) / 360) * scale;
+  const latRad = Math.max(-85.05112878, Math.min(85.05112878, latitude))
+    * Math.PI / 180;
+  const yFloat = (1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2 * scale;
+  const centerX = xFloat * 256;
+  const centerY = yFloat * 256;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const tileX = Math.floor(xFloat) + dx;
+      const tileY = Math.floor(yFloat) + dy;
+      if (tileY < 0 || tileY >= scale) continue;
+      const wrappedX = ((tileX % scale) + scale) % scale;
+      const img = document.createElement('img');
+      img.src = 'https://tile.openstreetmap.org/' + zoom + '/'
+        + wrappedX + '/' + tileY + '.png';
+      img.alt = '';
+      img.loading = 'lazy';
+      img.style.cssText = 'position:absolute;width:256px;height:256px;'
+        + 'left:calc(50% - ' + Math.round(centerX - tileX * 256) + 'px);'
+        + 'top:calc(50% - ' + Math.round(centerY - tileY * 256) + 'px);';
+      img.onerror = () => { img.style.display = 'none'; };
+      wrap.appendChild(img);
+    }
+  }
+  const pin = groupVoiceEl('div',
+    'position:absolute;left:50%;top:50%;transform:translate(-50%,-100%);'
+    + 'font-size:28px;line-height:1;text-shadow:0 1px 3px rgba(0,0,0,.45);'
+    + 'pointer-events:none;', '📍');
+  wrap.appendChild(pin);
+  const credit = document.createElement('a');
+  credit.href = 'https://www.openstreetmap.org/copyright';
+  credit.target = '_blank';
+  credit.rel = 'noopener noreferrer';
+  credit.textContent = '© OpenStreetMap';
+  credit.style.cssText = 'position:absolute;right:4px;bottom:3px;'
+    + 'font-size:10px;color:#334155;background:rgba(255,255,255,.82);'
+    + 'padding:1px 5px;border-radius:6px;text-decoration:none;';
+  wrap.appendChild(credit);
+  return wrap;
+}
+function groupVoiceRenderLocationBody(latitude, longitude, accuracy, capturedAt) {
+  const box = groupVoiceEl('div', 'margin-top:2px;');
+  if (latitude === null || latitude === undefined
+    || longitude === null || longitude === undefined) {
+    box.appendChild(groupVoiceEl('div',
+      'font-size:14px;line-height:1.45;margin-top:4px;', '📍 Location unavailable'));
+    return box;
+  }
+  box.appendChild(groupVoiceRenderLocationMap(latitude, longitude));
+  box.appendChild(groupVoiceEl('div',
+    'font-size:12px;color:var(--text-sub,#52525b);margin-top:6px;line-height:1.5;',
+    '📍 ' + Number(latitude).toFixed(6) + ', ' + Number(longitude).toFixed(6)
+      + (accuracy !== null && accuracy !== undefined
+        ? ' · ±' + Math.round(accuracy) + ' m' : '')
+      + (capturedAt ? ' · ' + groupVoiceFormatTime(capturedAt) : '')));
+  const links = groupVoiceLocationLinks(latitude, longitude);
+  const row = groupVoiceEl('div',
+    'display:flex;gap:8px;flex-wrap:wrap;margin-top:7px;');
+  const directions = document.createElement('a');
+  directions.href = links.directions;
+  directions.target = '_blank';
+  directions.rel = 'noopener noreferrer';
+  directions.textContent = '🧭 Directions';
+  directions.style.cssText = GROUP_VOICE_BTN_PRIMARY
+    + 'display:inline-flex;align-items:center;text-decoration:none;box-sizing:border-box;';
+  const open = document.createElement('a');
+  open.href = links.open;
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.textContent = '🗺 Open Maps';
+  open.style.cssText = GROUP_VOICE_BTN
+    + 'display:inline-flex;align-items:center;text-decoration:none;box-sizing:border-box;';
+  row.append(directions, open);
+  box.appendChild(row);
+  return box;
+}
+function groupVoiceRenderAttachmentBody(message) {
+  const box = groupVoiceEl('div', 'margin-top:2px;');
+  const isImage = groupVoiceIsImageMessage(message);
+  const url = groupVoiceState.attachmentUrls[message.id] || '';
+  const loading = !!groupVoiceState.attachmentLoading[message.id];
+  const failed = !!groupVoiceState.attachmentErrors[message.id];
+  if (isImage) groupVoiceEnsureAttachmentPreview(message);
+  if (isImage && url) {
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = message.fileName || 'Photo';
+    img.loading = 'lazy';
+    img.style.cssText = 'display:block;width:300px;max-width:100%;'
+      + 'max-height:340px;object-fit:contain;border-radius:12px;'
+      + 'border:1px solid var(--border,#ddd);margin-top:6px;cursor:pointer;'
+      + 'background:var(--surface-muted,#f1f5f9);';
+    img.title = 'Open photo';
+    img.addEventListener('click', () => { void groupVoiceOpenAttachment(message); });
+    box.appendChild(img);
+  } else {
+    const card = groupVoiceEl('div',
+      'display:flex;align-items:center;gap:10px;margin-top:6px;'
+      + 'border:1px solid var(--border,#ddd);border-radius:12px;'
+      + 'padding:10px;background:var(--surface,#fff);box-sizing:border-box;');
+    card.appendChild(groupVoiceEl('span', 'font-size:26px;line-height:1;flex:none;',
+      isImage ? '🖼' : '📎'));
+    const main = groupVoiceEl('div', 'flex:1;min-width:0;');
+    main.appendChild(groupVoiceEl('div',
+      'font-size:13px;font-weight:800;word-break:break-word;',
+      message.fileName || (isImage ? 'Photo' : 'File')));
+    main.appendChild(groupVoiceEl('div',
+      'font-size:12px;color:var(--text-sub,#52525b);margin-top:2px;',
+      [message.sizeBytes ? groupVoiceFormatBytes(message.sizeBytes) : '',
+        message.mimeType || '',
+        loading ? 'Loading…' : (failed ? 'Could not load — retry below' : '')]
+        .filter(Boolean).join(' · ')));
+    card.appendChild(main);
+    box.appendChild(card);
+  }
+  if (message.caption) {
+    box.appendChild(groupVoiceEl('div',
+      'font-size:14px;line-height:1.45;margin-top:6px;white-space:pre-wrap;'
+      + 'word-break:break-word;', message.caption));
+  }
+  const row = groupVoiceEl('div',
+    'display:flex;gap:8px;flex-wrap:wrap;margin-top:7px;');
+  if (isImage) {
+    const viewBtn = groupVoiceEl('button', GROUP_VOICE_BTN,
+      loading && !url ? 'Loading…' : (failed && !url ? '↻ Load preview' : '🖼 View'));
+    viewBtn.type = 'button';
+    viewBtn.disabled = loading && !url;
+    viewBtn.addEventListener('click', () => {
+      if (failed && !url) {
+        delete groupVoiceState.attachmentErrors[message.id];
+        groupVoiceEnsureAttachmentPreview(message);
+        groupVoiceRender();
+      } else {
+        void groupVoiceOpenAttachment(message);
+      }
+    });
+    row.appendChild(viewBtn);
+  }
+  const downloadBtn = groupVoiceEl('button', GROUP_VOICE_BTN,
+    loading ? 'Loading…' : '⬇ Download');
+  downloadBtn.type = 'button';
+  downloadBtn.disabled = loading;
+  downloadBtn.addEventListener('click', () => {
+    void groupVoiceDownloadAttachment(message);
+  });
+  row.appendChild(downloadBtn);
+  box.appendChild(row);
+  return box;
+}
 function groupVoiceRenderGroupDetail(els, context) {
   const call = groupVoiceState.call;
   const callId = context.id;
@@ -5949,6 +7345,12 @@ function groupVoiceRenderGroupDetail(els, context) {
       'font-size:12px;color:var(--text-sub,#52525b);margin-bottom:12px;',
       'All active devices + Admin'));
   }
+  if (groupVoiceState.historyNotice) {
+    els.body.appendChild(groupVoiceEl('div',
+      'background:#fffbeb;color:#92400e;border:1px solid #fde68a;border-radius:10px;'
+      + 'padding:9px 11px;font-size:12px;line-height:1.45;margin-bottom:10px;',
+      groupVoiceState.historyNotice));
+  }
   if (groupVoiceState.loadingMessages && !groupVoiceState.messages.length) {
     els.body.appendChild(groupVoiceEl('div',
       'font-size:13px;color:var(--text-sub,#52525b);padding:12px 4px;',
@@ -5958,8 +7360,8 @@ function groupVoiceRenderGroupDetail(els, context) {
   if (!groupVoiceState.messages.length) {
     els.body.appendChild(groupVoiceEl('div',
       'font-size:13px;color:var(--text-sub,#52525b);line-height:1.55;padding:12px 4px;',
-      'No messages yet. Send a text or voice message below, '
-        + 'or join the live call.'));
+      'No messages yet. Send a text, voice, photo/file or '
+        + 'location below, or join the live call.'));
     return;
   }
   for (const message of groupVoiceState.messages) {
@@ -5990,6 +7392,17 @@ function groupVoiceRenderGroupDetail(els, context) {
       bubble.appendChild(groupVoiceEl('div',
         'font-size:14px;line-height:1.45;margin-top:4px;white-space:pre-wrap;'
         + 'word-break:break-word;', message.text));
+    } else if (message.kind === 'attachment') {
+      bubble.appendChild(groupVoiceRenderAttachmentBody(message));
+    } else if (message.kind === 'location') {
+      if (message.caption) {
+        bubble.appendChild(groupVoiceEl('div',
+          'font-size:14px;line-height:1.45;margin-top:4px;white-space:pre-wrap;'
+          + 'word-break:break-word;', message.caption));
+      }
+      bubble.appendChild(groupVoiceRenderLocationBody(
+        message.latitude, message.longitude, message.accuracy,
+        message.capturedAt));
     } else {
       const row = groupVoiceEl('div',
         'display:flex;align-items:center;gap:8px;margin-top:6px;');
@@ -6044,7 +7457,7 @@ function groupVoiceRenderGroupDetail(els, context) {
   }
   els.body.scrollTop = els.body.scrollHeight;
 }
-function groupVoiceRenderComposer() {
+function groupVoiceRenderComposer(force) {
   const els = groupVoiceState.els;
   if (!els) return;
   const context = groupVoiceContext();
@@ -6056,7 +7469,9 @@ function groupVoiceRenderComposer() {
   }
   // Do not rebuild under the user's fingers while typing.
   const active = typeof document !== 'undefined' ? document.activeElement : null;
-  if (active && active.id === 'groupVoiceTextInput'
+  if (!force && active
+    && (active.id === 'groupVoiceTextInput'
+      || active.id === 'groupVoiceCaptionInput')
     && !groupVoiceState.recording && !groupVoiceState.recordPreview) {
     return;
   }
@@ -6081,8 +7496,105 @@ function groupVoiceRenderComposer() {
   }
   const rec = groupVoiceState.recording;
   const preview = groupVoiceState.recordPreview;
+  const attachmentDraft = groupVoiceState.attachmentDraft;
+  const locationDraft = groupVoiceState.locationDraft;
   const row = groupVoiceEl('div', 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;');
-  if (rec) {
+  if (attachmentDraft
+    && attachmentDraft.contextKey === groupVoiceContextKey(context)) {
+    const box = groupVoiceEl('div', 'width:100%;box-sizing:border-box;');
+    if (attachmentDraft.isImage && attachmentDraft.url) {
+      const img = document.createElement('img');
+      img.src = attachmentDraft.url;
+      img.alt = attachmentDraft.fileName;
+      img.style.cssText = 'display:block;width:300px;max-width:100%;'
+        + 'max-height:300px;object-fit:contain;border-radius:12px;'
+        + 'border:1px solid var(--border,#ddd);background:var(--surface-muted,#f1f5f9);';
+      img.onerror = () => { img.style.display = 'none'; };
+      box.appendChild(img);
+    }
+    box.appendChild(groupVoiceEl('div',
+      'font-size:13px;font-weight:800;margin-top:7px;word-break:break-word;',
+      (attachmentDraft.isImage ? '🖼 ' : '📎 ') + attachmentDraft.fileName));
+    box.appendChild(groupVoiceEl('div',
+      'font-size:12px;color:var(--text-sub,#52525b);margin-top:2px;',
+      groupVoiceFormatBytes(attachmentDraft.size) + ' · '
+        + attachmentDraft.mimeType + ' · limit 5 MiB'));
+    const caption = groupVoiceEl('input',
+      'width:100%;border:1px solid var(--border,#ddd);border-radius:10px;'
+      + 'padding:10px 12px;font-size:14px;min-height:40px;box-sizing:border-box;'
+      + 'background:var(--surface,#fff);color:var(--text-main,#111);margin-top:8px;');
+    caption.id = 'groupVoiceCaptionInput';
+    caption.type = 'text';
+    caption.placeholder = 'Caption (optional)…';
+    caption.maxLength = Number(groupVoiceState.limits
+      && groupVoiceState.limits.textMaxChars) > 0
+      ? Number(groupVoiceState.limits.textMaxChars) : 2000;
+    caption.value = attachmentDraft.caption || '';
+    caption.disabled = !!attachmentDraft.sending;
+    caption.addEventListener('input', () => {
+      attachmentDraft.caption = caption.value;
+    });
+    caption.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void groupVoiceSendAttachment();
+      }
+    });
+    box.appendChild(caption);
+    const actions = groupVoiceEl('div',
+      'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;');
+    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY + 'flex:1;',
+      attachmentDraft.sending ? 'Sending…' : 'Send attachment');
+    sendBtn.type = 'button';
+    sendBtn.disabled = !!attachmentDraft.sending;
+    sendBtn.addEventListener('click', () => { void groupVoiceSendAttachment(); });
+    const cancelBtn = groupVoiceEl('button', GROUP_VOICE_BTN, 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.disabled = !!attachmentDraft.sending;
+    cancelBtn.addEventListener('click', () => {
+      groupVoiceState.textDrafts[attachmentDraft.contextKey]
+        = attachmentDraft.caption || '';
+      groupVoiceClearStagingDrafts();
+      groupVoiceRenderComposer(true);
+    });
+    actions.append(sendBtn, cancelBtn);
+    box.appendChild(actions);
+    row.appendChild(box);
+  } else if (locationDraft
+    && locationDraft.contextKey === groupVoiceContextKey(context)) {
+    const box = groupVoiceEl('div', 'width:100%;box-sizing:border-box;');
+    if (locationDraft.loading) {
+      box.appendChild(groupVoiceEl('div',
+        'font-size:13px;font-weight:800;padding:6px 2px;',
+        '📍 Getting current location…'));
+    } else {
+      box.appendChild(groupVoiceEl('div',
+        'font-size:13px;font-weight:800;', '📍 Share current location?'));
+      box.appendChild(groupVoiceRenderLocationBody(
+        locationDraft.latitude, locationDraft.longitude,
+        locationDraft.accuracy, locationDraft.capturedAt));
+    }
+    const actions = groupVoiceEl('div',
+      'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;');
+    if (!locationDraft.loading) {
+      const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY + 'flex:1;',
+        locationDraft.sending ? 'Sending…' : 'Send location');
+      sendBtn.type = 'button';
+      sendBtn.disabled = !!locationDraft.sending;
+      sendBtn.addEventListener('click', () => { void groupVoiceSendLocation(); });
+      actions.appendChild(sendBtn);
+    }
+    const cancelBtn = groupVoiceEl('button', GROUP_VOICE_BTN, 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.disabled = !!locationDraft.sending;
+    cancelBtn.addEventListener('click', () => {
+      groupVoiceClearStagingDrafts();
+      groupVoiceRenderComposer(true);
+    });
+    actions.appendChild(cancelBtn);
+    box.appendChild(actions);
+    row.appendChild(box);
+  } else if (rec) {
     row.appendChild(groupVoiceEl('span',
       'font-size:13px;font-weight:800;color:#dc2626;',
       '● Recording ' + groupVoiceFormatDuration(Date.now() - rec.startedAt)));
@@ -6141,7 +7653,34 @@ function groupVoiceRenderComposer() {
       groupVoiceState.replyTo ? '🎙 Reply' : '🎙 Voice');
     recordBtn.type = 'button';
     recordBtn.addEventListener('click', () => { void groupVoiceStartRecording(); });
-    row.append(input, sendBtn, recordBtn);
+    const makeFileInput = (accept) => {
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = accept;
+      fileInput.style.display = 'none';
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = '';
+        if (file) groupVoiceStageAttachment(file);
+      });
+      return fileInput;
+    };
+    const photoInput = makeFileInput(GROUP_CHAT_IMAGE_ACCEPT);
+    const photoBtn = groupVoiceEl('button', GROUP_VOICE_BTN, '📷 Photo');
+    photoBtn.type = 'button';
+    photoBtn.title = 'Attach a photo (max 5 MiB)';
+    photoBtn.addEventListener('click', () => photoInput.click());
+    const fileInput = makeFileInput(GROUP_CHAT_FILE_ACCEPT);
+    const fileBtn = groupVoiceEl('button', GROUP_VOICE_BTN, '📎 File');
+    fileBtn.type = 'button';
+    fileBtn.title = 'Attach a file (max 5 MiB; PDF, documents, audio, video)';
+    fileBtn.addEventListener('click', () => fileInput.click());
+    const locationBtn = groupVoiceEl('button', GROUP_VOICE_BTN, '📍 Location');
+    locationBtn.type = 'button';
+    locationBtn.title = 'Share current location';
+    locationBtn.addEventListener('click', () => groupVoiceStageCurrentLocation());
+    row.append(input, sendBtn, recordBtn, photoBtn, fileBtn, locationBtn,
+      photoInput, fileInput);
   }
   els.composer.appendChild(row);
 }
@@ -6169,7 +7708,12 @@ async function groupVoiceGetMicStream() {
 function groupVoiceMicErrorMessage(err) {
   const name = String((err && err.name) || '');
   if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return 'Microphone permission was denied. Allow microphone for this site, then try again.';
+    groupVoiceState.micPermission = 'denied';
+    groupVoiceState.micDenied = true;
+    return 'Microphone permission was denied. Tap Enable '
+      + 'microphone in Messages; if no prompt appears, open the '
+      + 'panel permission page, allow microphone for '
+      + 'atikhasan169.github.io, then retry.';
   }
   if (name === 'NotFoundError' || name === 'OverconstrainedError') {
     return 'No microphone was found on this device.';
@@ -6238,7 +7782,7 @@ function groupVoiceBlobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(groupVoiceStripDataUrl(String(reader.result || '')));
-    reader.onerror = () => reject(new Error('Could not read the recording.'));
+    reader.onerror = () => reject(new Error('Could not read the file.'));
     reader.readAsDataURL(blob);
   });
 }
@@ -6410,7 +7954,7 @@ async function groupVoiceJoinCall(target) {
   call.iceServers = t.iceServers || groupVoiceState.iceServers || null;
   call.limits = t.limits || groupVoiceState.limits || null;
   groupVoiceState.activeCalls[call.roomId] = t;
-  groupVoiceHideBanner();
+  groupVoiceHideBanner(false, true);
   groupVoiceStartSpeakingWatch();
   groupVoiceSendJoin();
   groupVoiceRefreshButton();
@@ -6454,6 +7998,7 @@ function groupVoiceToggleMute() {
   groupVoiceRenderCallBar();
 }
 function groupVoiceLeaveCall(notifyServer) {
+  groupVoiceStopRinging();
   const call = groupVoiceState.call;
   if (!call.joined && !call.joining) return;
   const target = {
@@ -6844,6 +8389,11 @@ function groupVoiceHandleSocketMessage(message) {
         }
       } else {
         const wasInRoom = inTargetRoom && call.joinAcked;
+        if (groupVoiceState.ringing
+          && groupVoiceState.ringing.key === target.kind + ':' + target.id) {
+          groupVoiceStopRinging();
+          groupVoiceHideBanner();
+        }
         groupVoiceNoteActiveCall(target, false);
         if (wasInRoom) {
           groupVoiceLeaveCall(false);
@@ -6856,6 +8406,7 @@ function groupVoiceHandleSocketMessage(message) {
       return;
     }
     if (kind === 'call_ended') {
+      groupVoiceStopRinging();
       if (target) groupVoiceNoteActiveCall(target, false);
       if (call.joined && (!target || inTargetRoom)) {
         groupVoiceLeaveCall(false);
@@ -6924,12 +8475,15 @@ function groupVoiceHandleSocketMessage(message) {
         if (groupVoiceState.serverUnread !== null) {
           groupVoiceState.serverUnread++;
         }
+        groupVoiceCacheAppendMessage(context, incoming);
         groupVoiceRefreshButton();
+        groupVoiceShowMessageToast(context, incoming);
         void groupVoiceLoadUnread();
         if (modalOpen && !current) groupVoiceRender();
       } else {
         groupVoiceMarkSeen(incoming.id);
         groupVoiceUpdatePreview(context, incoming);
+        groupVoiceCacheAppendMessage(context, incoming);
       }
       return;
     }
@@ -6946,6 +8500,8 @@ function groupVoiceHandleSocketMessage(message) {
         try { groupVoicePlayer.pause(); } catch (_) {}
         groupVoiceState.playingId = '';
       }
+      groupVoiceForgetAttachment(deletedId);
+      groupVoiceCacheRemoveMessage(deletedId);
       if (modalOpen) groupVoiceRender();
       return;
     }
@@ -7052,6 +8608,8 @@ function groupVoiceOnSocketAuthed() {
 }
 function groupVoiceOnDeviceBlocked() {
   try {
+    groupVoiceClearStagingDrafts();
+    groupVoiceClearChatCache();
     if (groupVoiceState.call.joined) groupVoiceLeaveCall(true);
     groupVoiceHideBanner();
     groupVoiceClose();
@@ -7061,6 +8619,11 @@ function groupVoiceOnDeviceBlocked() {
 function groupVoiceInit() {
   try {
     groupVoiceEnsureUi();
+    groupVoiceMaybeShowMicPermissionPage();
+    void groupVoiceMaybeAutoAskMicrophone();
+    document.addEventListener('pointerdown',
+      groupVoiceUnlockRingAudio, { passive: true });
+    document.addEventListener('keydown', groupVoiceUnlockRingAudio);
     groupVoiceRefreshButton();
     void groupVoiceLoadUnread();
     // Token appears/disappears with activation; keep the pill in
@@ -24503,7 +26066,10 @@ function saveRequestResult(r) {
     clean = { ...prev, ...clean, _progressRun: requestProgressActiveRun,
       steps: mergeRequestProgressSteps(prev.steps, clean.steps) };
     if (requestProgressCancelledRun === requestProgressActiveRun
-        && clean.status === 'running') {
+        && clean.status !== 'submitted' && clean.status !== 'draft-ready') {
+      // (v4.9.322) Any late injector update for a user-stopped
+      // run stays final stopped — running/status-less/other
+      // non-final statuses must never resurrect the running bar.
       clean.status = 'stopped'; clean.stopStage = 'user-stop';
       clean.error = prev.error || 'Stopped by user — not submitted.';
       clean.steps = requestProgressStoppedSteps(clean.steps);
@@ -25141,6 +26707,11 @@ function startRequestProgressPopup(resumeSeed) {
     updatedAt: new Date().toISOString(),
   });
   openRequestProgressPopup();
+  // (v4.9.322) Status line and pill must agree: a new run
+  // replaces any stale stopped message from the previous run.
+  if (preflightErrors.length) {
+    setStatus('Preflight failed — not submitted.', 'err');
+  } else setStatus('Request running — view progress.', 'idle');
   if (!isBrn && !preflightErrors.length
       && !(resumeSeed && resumeSeed.verificationDone)) {
     showRequestCaptchaImmediately();
@@ -25214,7 +26785,12 @@ function renderRequestProgressPopup() {
   const final = requestProgressIsFinal(r);
   if (final && !requestProgressFinished) {
     requestProgressFinished = true;
+    requestProgressMinimized = false;
+    if (requestProgressTimer) clearInterval(requestProgressTimer);
+    requestProgressTimer = 0;
     removeRequestCaptchaBox();
+    const donePill = $('requestProgressReopen');
+    if (donePill) donePill.classList.remove('show');
     openRequestProgressPopup();
     return;
   }
@@ -25351,7 +26927,9 @@ function renderRequestProgressPopup() {
         && steps.some((step) => step.key === 'captcha-ocr'
           && ['running', 'pending'].includes(step.status));
       if (pillText) pillText.textContent = final
-        ? 'Request finished — view result'
+        ? (r.status === 'stopped'
+          ? 'Request stopped — view result / Resume'
+          : 'Request finished — view result')
         : captchaNeeded ? 'Captcha needed — view progress'
         : r.visual && current
           ? ('Tab View live — ' + current.label
@@ -25378,6 +26956,14 @@ function stopRequestProgressPopup() {
     captcha: { ...(r.captcha || {}), method: 'manual', stage: 'user-stopped',
       error: 'stopped by user' },
     steps: requestProgressStoppedSteps(normalizeRequestProgressSteps(r)) });
+  // (v4.9.322) Stop clears the running state immediately: no
+  // timer, no minimized running pill/bar left behind.
+  requestProgressMinimized = false;
+  requestProgressFinished = true;
+  if (requestProgressTimer) clearInterval(requestProgressTimer);
+  requestProgressTimer = 0;
+  const pill = $('requestProgressReopen');
+  if (pill) pill.classList.remove('show');
   openRequestProgressPopup();
   setStatus('Request stopped by user — not submitted.', 'err');
 }
