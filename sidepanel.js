@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.294-live';
+const CURRENT_VERSION_TAG = 'v4.9.296-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.294-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v169';
+const EXPECTED_INJECTOR_VERSION = 'v171';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -14663,6 +14663,24 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   for (const k of headIdKeys) {
     if (h[k] !== undefined && h[k] !== null && String(h[k]).trim() !== '') head[k] = Number(h[k]);
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = Number(headHouseholdPrev[k]);
+  }
+  // (v4.9.296) Bank account name/number are not required and
+  // never derive from mobile/MFS: a watcher-copied mobile in
+  // account_number and a "Not Applicable" account_name are
+  // dropped here so they can never become explicit panel values.
+  {
+    const _d = (v) => String(v ?? '').replace(/[^0-9]/g, '');
+    const _mob = _d(head.mobile_number), _mfs = _d(head.mfs_number);
+    if (head.account_number && _d(head.account_number)
+        && (_d(head.account_number) === _mob
+          || _d(head.account_number) === _mfs)) {
+      delete head.account_number;
+    }
+    if (head.account_name
+        && /^(not applicable|n\/?a|প্রযোজ্য নয়|প্রযোজ্য নয়)$/i
+          .test(String(head.account_name).trim())) {
+      delete head.account_name;
+    }
   }
   // Bangla names stay Bangla (like the head's own name_bn).
   if (head.spouse_name_en) head.spouse_name_en = stripNonEnglishName(formatEnglishName(head.spouse_name_en));

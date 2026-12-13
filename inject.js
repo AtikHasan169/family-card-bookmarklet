@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v169';
+  const FC_INJECT_ACTUAL_VERSION = 'v171';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -2736,6 +2736,99 @@
     if (flag === true || flag === 1 || flag === '1' || flag === 'true' || flag === 'yes') return true;
     return null;
   }
+  // (v170) Same-as-permanent derivation shared by Draft/Tab/
+  // Submit/halnagad. Explicit panel flag wins (0 absolute: never
+  // mirror/tick). Else identical sides incl. postcode = 1 with
+  // both sides mirrored, differing sides = 0 preserved, and a
+  // one-side-only address mirrors to both = 1. No address
+  // evidence = 0 (other address fields gate separately).
+  function fcAddressNormVal(v) {
+    if (v === undefined || v === null) return '';
+    let t = String(v).trim().toLowerCase().replace(/\s+/g, ' ')
+      .replace(/[০-৯]/g, (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c));
+    if (/^\d+$/.test(t)) t = String(Number(t));
+    return t;
+  }
+  function fcDeriveSameAsPermanent(sides, explicit) {
+    const out = { ...(sides || {}) };
+    const blank = (v) => fcAddressNormVal(v) === '';
+    const differ = ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+      !blank(out[perm]) && !blank(out[coll])
+      && fcAddressNormVal(out[perm]) !== fcAddressNormVal(out[coll]));
+    const evidence = ADDRESS_SIDE_PAIRS.some(([perm, coll]) =>
+      !blank(out[perm]) || !blank(out[coll]));
+    let same;
+    if (explicit === false) same = 0;
+    else if (explicit === true) same = evidence ? 1 : 0;
+    else same = (evidence && !differ) ? 1 : 0;
+    if (same === 1) {
+      for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
+        if (explicit === true && !blank(out[perm])) {
+          out[coll] = out[perm]; // website tick copies permanent -> present
+        } else if (blank(out[coll]) && !blank(out[perm])) out[coll] = out[perm];
+        else if (blank(out[perm]) && !blank(out[coll])) out[perm] = out[coll];
+      }
+    }
+    return { same, sides: out, differ };
+  }
+  // Collect address sides from owner.data / owner.addressForm /
+  // panel head, derive the flag, and write it back to owner,
+  // owner.data, owner.addressForm and payload head so the
+  // Submit gate, module=all FormData and Tab View checkbox all
+  // see the same exact 0/1 before any save/upload.
+  function fcReqApplySameAsPermanent(owner, payload, ben) {
+    if (!owner) return 0;
+    if (!owner.data || typeof owner.data !== 'object') owner.data = {};
+    const d = owner.data;
+    const af = (owner.addressForm && typeof owner.addressForm === 'object')
+      ? owner.addressForm : (owner.addressForm = {});
+    const head = (payload && payload.head) || {};
+    const defs = (payload && payload.form_defaults) || {};
+    ben = ben || {};
+    const sides = {};
+    for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
+      for (const k of [perm, coll]) {
+        const panelKey = k.startsWith('permanent_')
+          ? 'permanent_address_' + k.slice(10) : 'address_' + k;
+        let v = af[k];
+        if (fcAddressNormVal(v) === '') v = d[k];
+        if (fcAddressNormVal(v) === '') v = head[panelKey];
+        if (fcAddressNormVal(v) === '') v = head[k];
+        if (fcAddressNormVal(v) === '') v = ben[k];
+        if (fcAddressNormVal(v) !== '') sides[k] = v;
+      }
+    }
+    if (fcAddressNormVal(sides.post_code) === ''
+        && fcAddressNormVal(sides.permanent_post_code) === ''
+        && defs.post_code) {
+      sides.post_code = defs.post_code;
+    }
+    if (fcAddressNormVal(sides.address) === ''
+        && fcAddressNormVal(sides.permanent_address) === ''
+        && defs.village) {
+      sides.address = defs.village;
+    }
+    const explicit = panelAddressExplicitSameFlag(payload);
+    const { same, sides: merged } = fcDeriveSameAsPermanent(sides, explicit);
+    for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
+      for (const k of [perm, coll]) {
+        if (merged[k] === undefined || fcAddressNormVal(merged[k]) === '') continue;
+        if (fcAddressNormVal(d[k]) === '' || same === 1) d[k] = merged[k];
+        if (fcAddressNormVal(af[k]) === '' || same === 1) af[k] = merged[k];
+        const panelKey = k.startsWith('permanent_')
+          ? 'permanent_address_' + k.slice(10) : 'address_' + k;
+        if (payload && payload.head
+            && fcAddressNormVal(head[panelKey]) === '') {
+          head[panelKey] = merged[k];
+        }
+      }
+    }
+    owner.sameAsPermanent = same === 1;
+    d.same_as_permanent = same;
+    af.same_as_permanent = same;
+    if (payload && payload.head) payload.head.same_as_permanent = same;
+    return same;
+  }
   function fcFillBothAddressSides(owner, af, allowCross) {
     if (allowCross === false) return false; // differing/explicit0: no cross-fill
     let healed = false;
@@ -4867,6 +4960,70 @@
     return { landed, pending, stale };
   }
 
+
+  // (v171) Programme 24 bank account name/number are NOT
+  // required and must never be set from mobile/MFS. The website
+  // watcher copies mobile -> account_number and a placeholder
+  // "Not Applicable" can land in account_name; both are cleared
+  // everywhere (Auto-Fill, Draft/Tab/Submit, halnagad) unless the
+  // panel carries EXPLICIT bank account fields: a real account
+  // name (not Not Applicable) and/or a number that is neither the
+  // mobile nor the MFS number. Only account type Bank, parent
+  // bank, branch and owner Self are set otherwise. No MFS.
+  function fcBankAccountNA(v) {
+    return /^(not applicable|n\/?a|প্রযোজ্য নয়|প্রযোজ্য নয়)$/i
+      .test(String(v ?? '').trim());
+  }
+  function fcExplicitBankAccount(src) {
+    const head = (src && src.head) ? src.head : (src || {});
+    const digits = (v) => toEnDigits(String(v ?? '')).replace(/\D+/g, '');
+    const mobile = digits(head.mobile_number || head.mobile);
+    const mfs = digits(head.mfs_number);
+    let number = String(head.account_number ?? '').trim();
+    if (!number || (digits(number)
+        && (digits(number) === mobile || digits(number) === mfs))) {
+      number = '';
+    }
+    let name = String(head.account_name ?? '').trim();
+    if (fcBankAccountNA(name)) name = '';
+    return { account_name: name, account_number: number };
+  }
+  function fcClearBankAccountObj(obj, explicit, vm) {
+    if (!obj || typeof obj !== 'object') return;
+    const ex = explicit || { account_name: '', account_number: '' };
+    const put = (k, v) => {
+      if (vm && typeof setReactive === 'function') {
+        try { setReactive(vm, obj, k, v); return; } catch (_) {}
+      }
+      obj[k] = v;
+    };
+    put('account_name', ex.account_name || '');
+    put('account_number', ex.account_number || '');
+    put('mfs_name', null);
+    if ('mfs_number' in obj) put('mfs_number', '');
+  }
+  function fcReqClearBankAccount(owner, payload) {
+    const explicit = fcExplicitBankAccount(payload);
+    if (owner) {
+      owner._fcExplicitBankAccount = explicit;
+      for (const obj of [owner.data, owner.form, owner.bankForm]) {
+        fcClearBankAccountObj(obj, explicit, owner);
+      }
+      if (owner.data) owner.data.account_type = 1;
+    }
+    return explicit;
+  }
+  function fcBankAccountSavedOk(root, payload) {
+    const ex = fcExplicitBankAccount(payload);
+    const gotName = String((root && root.account_name) ?? '').trim();
+    const gotNum = String((root && root.account_number) ?? '').trim();
+    const nameOk = ex.account_name
+      ? gotName === ex.account_name : gotName === '';
+    const numOk = ex.account_number
+      ? gotNum === ex.account_number : gotNum === '';
+    return nameOk && numOk;
+  }
+
   // Name corrections (v62): write the recorded corrected names onto
   // the form, bypassing the site lock the model fill respects. Only
   // a recorded correction reaches here — the values are the exact
@@ -4882,17 +5039,23 @@
       for (const [k, v] of headName) {
         if(halPersonalMobileOnly&&k!=='mobile_number')continue;
         if (k === 'mobile_number') {
-          // Mobile correction (v84): form key is data.mobile, row key
-          // mobile_number. An account_number that was following the
-          // old mobile (site watcher semantics) follows the new one;
-          // a different real account number is preserved.
+          // Mobile correction (v84, v171): form key is data.mobile,
+          // row key mobile_number. The mobile NEVER sets
+          // account_number (Programme 24 does not require it); a
+          // watcher-copied old/new mobile there is cleared, a
+          // different explicit account number stands.
           const mob = toEnDigits(String(v)).replace(/\D+/g, '');
           if (!mob) continue;
           const oldMob = toEnDigits(String(headTarget.mobile || '')).replace(/\D+/g, '');
           if (!background || !oldMob) changed = setReactive(vmHead, headTarget, 'mobile', mob) || changed;
           const acct = toEnDigits(String(headTarget.account_number || '')).replace(/\D+/g, '');
-          if ('account_number' in headTarget && (!acct || (!background && acct === oldMob))) {
-            changed = setReactive(vmHead, headTarget, 'account_number', mob) || changed;
+          if ('account_number' in headTarget && acct
+              && (acct === oldMob || acct === mob)) {
+            changed = setReactive(vmHead, headTarget, 'account_number', '') || changed;
+          }
+          if ('account_name' in headTarget
+              && fcBankAccountNA(headTarget.account_name)) {
+            changed = setReactive(vmHead, headTarget, 'account_name', '') || changed;
           }
         } else if (!background || isEmptyModelVal(headTarget[k]) || isDigitsOnlyName(headTarget[k])) {
           changed = setReactive(vmHead, headTarget, k, v) || changed;
@@ -5775,7 +5938,8 @@
         const hit=mfss.find(x=>String(x.name_en||x.name||x.label||'').toLowerCase().includes(providerName.toLowerCase()));
         if(hit)setReactive(vmHead,headTarget,'mfs_name',hit.id??hit.value);
       }
-      if(headTarget&&headTarget.account_number){const norm=normalizeAccountNumber(headTarget.account_number,Number(headTarget.account_type)!==1);if(norm!==String(headTarget.account_number))setReactive(vmHead,headTarget,'account_number',norm);}
+      if(headTarget&&headTarget.account_number){const _acctD=toEnDigits(String(headTarget.account_number)).replace(/\D+/g,'');const _mobD=toEnDigits(String(headTarget.mobile||(headMember&&headMember.mobile_number)||'')).replace(/\D+/g,'');const _mfsD=toEnDigits(String(headTarget.mfs_number||(headMember&&headMember.mfs_number)||'')).replace(/\D+/g,'');if(_acctD&&(_acctD===_mobD||_acctD===_mfsD))setReactive(vmHead,headTarget,'account_number','');else{const norm=normalizeAccountNumber(headTarget.account_number,Number(headTarget.account_type)!==1);if(norm!==String(headTarget.account_number))setReactive(vmHead,headTarget,'account_number',norm);}}
+      if(headTarget&&fcBankAccountNA(headTarget.account_name))setReactive(vmHead,headTarget,'account_name','');
       if(headTarget&&headTarget.mfs_number){const norm=normalizeAccountNumber(headTarget.mfs_number,true);if(norm!==String(headTarget.mfs_number))setReactive(vmHead,headTarget,'mfs_number',norm);}
     }catch(_){}
     // ---- Address cascade: auto-pick when exactly one usable option exists.
@@ -7854,6 +8018,22 @@
         const ht = getHeadTargetObj(vh) || headTarget;
         const rows = (cached.vmMembers && Array.isArray(cached.vmMembers.familyMembers))
           ? cached.vmMembers.familyMembers : memberRows;
+        // (v171) Website watcher mobile->account_number /
+        // Not Applicable name: clear on sight when the panel
+        // has no explicit bank account fields. A hand-typed
+        // different account number stands.
+        try {
+          const _exW = fcExplicitBankAccount({ head: payloadHead || {} });
+          if (ht && !_exW.account_number && ht.account_number) {
+            const _a = toEnDigits(String(ht.account_number)).replace(/\D+/g, '');
+            const _m = toEnDigits(String(ht.mobile
+              || (payloadHead && payloadHead.mobile_number) || ''))
+              .replace(/\D+/g, '');
+            if (_a && _a === _m) ht.account_number = '';
+          }
+          if (ht && !_exW.account_name
+              && fcBankAccountNA(ht.account_name)) ht.account_name = '';
+        } catch (_) {}
         const progMissing = programmeSignals(vh, vms, ht);
         const bankSig = bankSignal(ht, nowTick);
         if (!progMissing.length) signalBudgetNoteClear(progBudget, nowTick);
@@ -8694,10 +8874,14 @@
       // signal looping the full fill. Write empty-only (bank/
       // branch id 0 counts as empty); a filled value, hand-typed
       // or site-loaded, is never overwritten here.
+      const _exAcct = fcExplicitBankAccount(payload);
+      fcClearBankAccountObj(vm.form, _exAcct, vm);
+      if (vm.bankForm) fcClearBankAccountObj(vm.bankForm, _exAcct, vm);
       const bankPairs = [
         ['bank_name', head.bank_name_id], ['branch_name', head.branch_name_id],
-        ['account_number', head.account_number], ['account_name', head.account_name],
-        ['mfs_number', head.mfs_number], ['account_type', head.account_type]
+        ['account_number', _exAcct.account_number],
+        ['account_name', _exAcct.account_name],
+        ['account_type', 1]
       ];
       for (const [k, v] of bankPairs) {
         if (!(k in vm.form) || !hasTextVal(v)) continue;
@@ -8887,12 +9071,14 @@
       ? [['mobile', h.mobile_number],
          ...(husbandSig.hasHusband ? [['spouse_name_bn', husbandSig.bn],
            ['spouse_name_en', husbandSig.en]] : []),
-         ['account_type', h.account_type], ['bank_name', h.bank_name_id],
-         ['branch_name', h.branch_name_id], ['account_number', h.account_number],
-         ['account_name', h.account_name], ['mfs_number', h.mfs_number]]
-      : [['account_type', h.account_type],
+         ['account_type', 1], ['bank_name', h.bank_name_id],
+         ['branch_name', h.branch_name_id],
+         ['account_number', fcExplicitBankAccount(payload).account_number],
+         ['account_name', fcExplicitBankAccount(payload).account_name]]
+      : [['account_type', 1],
         ['mobile', h.mobile_number], ['bank_name', h.bank_name_id], ['branch_name', h.branch_name_id],
-        ['account_number', h.account_number], ['account_name', h.account_name], ['mfs_number', h.mfs_number]];
+        ['account_number', fcExplicitBankAccount(payload).account_number],
+        ['account_name', fcExplicitBankAccount(payload).account_name]];
     for (const [k, v] of pairs) {
       if (v === undefined || v === null || String(v).trim() === '') continue;
       if (!vm.form || !(k in vm.form)) continue;
@@ -10166,7 +10352,9 @@
           const headTextFields = [
             ['spouse_name_bn', h.spouse_name_bn], ['spouse_name_en', h.spouse_name_en],
             ['identification_mark', h.identification_mark], ['nationality', h.nationality],
-            ['email', h.email], ['account_name', h.account_name], ['account_number', h.account_number]
+            ['email', h.email],
+            ['account_name', fcExplicitBankAccount(payload).account_name],
+            ['account_number', fcExplicitBankAccount(payload).account_number]
           ];
           for (const [key, val] of headTextFields) {
             if (fcHalForm && fcIsHalnagadPersonalKey(key)) continue; // personal only form.mobile/spouse on personal tab
@@ -10182,6 +10370,11 @@
               setReactive(vmHead, headTarget, key, v);
             }
           }
+          // (v171) Account name/number: explicit panel only.
+          // Clear any pre-existing watcher-copied mobile /
+          // Not Applicable already in the model.
+          fcClearBankAccountObj(headTarget,
+            fcExplicitBankAccount(payload), vmHead);
           // (v46) Nationality: the server's applications.nationality
           // column is NOT NULL, but the pulled record carries ""
           // (the pull stores strOrUndef(d.nationality) -> null, and
@@ -10736,8 +10929,13 @@
           }
         }
         if (headTarget && payload.head) {
-          for (const k of ['email', 'account_name', 'account_number', 'spouse_name_bn', 'spouse_name_en', 'identification_mark']) {
+          for (const k of ['email', 'spouse_name_bn', 'spouse_name_en', 'identification_mark']) {
             if (payload.head[k] && String(headTarget[k] ?? '') !== String(payload.head[k]).trim()) payloadDiffers = true;
+          }
+          const _exD = fcExplicitBankAccount(payload);
+          if (String(headTarget.account_name ?? '') !== _exD.account_name
+              || String(headTarget.account_number ?? '') !== _exD.account_number) {
+            payloadDiffers = true;
           }
         }
       } catch (_) {}
@@ -11209,10 +11407,10 @@
         return e && e.value !== null && e.value !== undefined && e.value !== '';
       })) { done.add('family_card_info'); break; }
     }
-    if (has('account_type')
-        && ((has('bank_name') && has('branch_name')
-            && String(val('account_number') || '').trim())
-          || (has('mfs_name') && String(val('mfs_number') || '').trim()))) {
+    // (v171) Bank done = type Bank + parent bank + branch (+owner
+    // when present); account name/number NOT required, no MFS.
+    if (Number(val('account_type')) === 1
+        && has('bank_name') && has('branch_name')) {
       done.add('bank_mfs_info');
     }
     const pmtArrs = [form.application_pmt, data.application_pmt,
@@ -14496,12 +14694,13 @@
   // the rendered checkbox once if unchecked (website handler
   // copies permanent -> collection; sides already equal, so the
   // copy is a no-op and only the flag/DOM state changes).
-  function fcReqVisualTickSameAddress(vm) {
+  function fcReqVisualTickSameAddress(vm, want) {
+    const wantChecked = want === undefined ? true : !!want;
     try {
       const root = vm && vm.$el;
       if (!root || typeof root.querySelectorAll !== 'function') return false;
       for (const box of root.querySelectorAll('input[type="checkbox"]')) {
-        if (box.checked || box.disabled) continue;
+        if (box.checked === wantChecked || box.disabled) continue;
         const label = fcReqVisualElLabel(box)
           + ' ' + String((box.closest && box.closest('label,.v-input,.v-checkbox')
             || {}).innerText || '');
@@ -15083,7 +15282,9 @@
         }
         // Both sides filled first; tick only then, when same.
         vm.sameAsPermanent = !!Number(p.same_as_permanent);
-        if (vm.sameAsPermanent) fcReqVisualTickSameAddress(vm);
+        if (vm.data) vm.data.same_as_permanent = vm.sameAsPermanent ? 1 : 0;
+        addr.same_as_permanent = vm.sameAsPermanent ? 1 : 0;
+        fcReqVisualTickSameAddress(vm, vm.sameAsPermanent);
       };
     } else if (tab === 'image') {
       for (const f of ['image', 'signature', 'house_image']) {
@@ -15174,6 +15375,14 @@
           fcReqVisualSet(vm, bank, k, p[k]);
           if (k in form) fcReqVisualSet(vm, form, k, p[k]);
         }
+        // (v171) Visual bank tab: account name/number blank
+        // unless explicit panel values ride in the payload;
+        // website watcher mobile copy is cleared on sight.
+        const _exV = { account_name: p.account_name || '',
+          account_number: p.account_number || '' };
+        fcClearBankAccountObj(bank, _exV, vm);
+        fcClearBankAccountObj(form, _exV, vm);
+        fcReqVisualSet(vm, bank, 'account_type', 1);
       };
     } else if (tab === 'nominee') {
       const nom = vm.nomineeForm || (vm.nomineeForm = {});
@@ -15524,6 +15733,12 @@
         if (src.branch_name !== undefined) {
           fcReqVisualSet(vm, data, 'branch_name', src.branch_name);
         }
+        // (v171) Account name/number visual blank unless
+        // explicit panel values; clear watcher mobile copy.
+        fcClearBankAccountObj(data,
+          (owner && owner._fcExplicitBankAccount)
+            || fcExplicitBankAccount(opts.payload), vm);
+        fcReqVisualSet(vm, data, 'account_type', 1);
       };
     } else if (moduleName === 'address') {
       const post = String(src.post_code || src.permanent_post_code || '')
@@ -15548,7 +15763,17 @@
           }
         }
         vm.sameAsPermanent = !!same;
-        if (same) fcReqVisualTickSameAddress(vm);
+        data.same_as_permanent = same;
+        if (!vm.addressForm) vm.addressForm = {};
+        vm.addressForm.same_as_permanent = same;
+        for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
+          for (const k of [perm, coll]) {
+            if (src[k] !== undefined && src[k] !== null && src[k] !== '') {
+              vm.addressForm[k] = src[k];
+            }
+          }
+        }
+        fcReqVisualTickSameAddress(vm, !!same);
       };
     } else if (moduleName === 'consent') {
       fcReqVisualCheck(checks, 'is_declaration_consented', 1,
@@ -16574,6 +16799,8 @@
     const d = (owner && owner.data) || {};
     const head = (payload && payload.head) || {};
     // Website blocks MFS — Bank account only, in every mode.
+    // (v171) Account name/number blank unless explicit panel.
+    fcReqClearBankAccount(owner, payload);
     d.account_type = 1;
     d.mfs_name = null;
     if (!d.bank_district_id) {
@@ -16739,6 +16966,8 @@
     } catch (_) {}
     d.account_type = 1; d.mfs_name = null;
     d.bank_name = bank.id; d.branch_name = pick;
+    fcReqClearBankAccount(owner, payload);
+    d.bank_name = bank.id; d.branch_name = pick; d.account_type = 1;
     return { needed: true, bank: bank.id, branch: pick,
       bankName: owner._fcBankName, branchName: owner._fcBranchName,
       branches, banks };
@@ -16804,7 +17033,7 @@
     const scalar = {
       verification: ['program_id','sub_program_id','verification_type','verification_number'],
       personal: ['name_en','name_bn','father_name_en','father_name_bn','mother_name_en','mother_name_bn','spouse_name_en','spouse_name_bn','identification_mark','nationality','gender_id','religion','marital_status','age','date_of_birth','mobile'],
-      address: ['division_id','district_id','upazila','post_code','address','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_upazila_union','ward_id_upazila_pouro','ward_id_dist','ward_id_union','mobile','email','mobile_operator','permanent_division_id','permanent_district_id','permanent_upazila','permanent_post_code','permanent_address','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_mobile'],
+      address: ['division_id','district_id','upazila','post_code','address','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_upazila_union','ward_id_upazila_pouro','ward_id_dist','ward_id_union','mobile','email','mobile_operator','permanent_division_id','permanent_district_id','permanent_upazila','permanent_post_code','permanent_address','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_mobile','same_as_permanent'],
       program: ['disability_id','injury_type','lookup_type_id','house_size','per_room_score','no_of_people_score','no_of_room'],
       bank: ['bank_division_id','bank_district_id','bank_name','mfs_name','branch_name','account_name','account_number','account_owner','account_type'],
       nominee: ['nominee_en','nominee_bn','nominee_verification_number','nominee_verification_type','nominee_date_of_birth','nominee_address','nominee_relation_with_beneficiary','nominee_nationality'],
@@ -16817,6 +17046,29 @@
           .filter(([m]) => m !== 'nominee').flatMap(([, v]) => v))]
       : (scalar[moduleName] || []);
     for (const k of keys) put(k, d[k]);
+    if (['bank','all'].includes(moduleName)) {
+      // (v171) Never send watcher-copied mobile / Not Applicable
+      // account name; explicit panel values only, else omitted.
+      const _ex = (owner && owner._fcExplicitBankAccount)
+        || fcExplicitBankAccount({ head: {
+          account_name: d.account_name,
+          account_number: d.account_number,
+          mobile_number: d.mobile, mfs_number: d.mfs_number } });
+      for (const k of ['account_name','account_number','mfs_name',
+          'mfs_number']) { try { fd.delete(k); } catch (_) {} }
+      if (_ex.account_name) fd.set('account_name', _ex.account_name);
+      if (_ex.account_number) fd.set('account_number', _ex.account_number);
+      fd.set('account_type', '1');
+    }
+    if (['address','all'].includes(moduleName)) {
+      // (v170) Exact 0/1 even when 0 (put() would keep 0, but a
+      // missing flag must derive, never omit).
+      if (![0, 1].includes(Number(d.same_as_permanent))
+          && typeof fcReqApplySameAsPermanent === 'function') {
+        fcReqApplySameAsPermanent(owner, null);
+      }
+      fd.set('same_as_permanent', String(Number(d.same_as_permanent) ? 1 : 0));
+    }
     if (['program','all'].includes(moduleName) && Array.isArray(d.application_allowance_values)) {
       fd.set('application_allowance_values', JSON.stringify(d.application_allowance_values));
     }
@@ -17178,8 +17430,8 @@
     ['normal','program','application_allowance_values','required-programme-fields'],
     ['normal','bank','bank_name','required-parent-bank'],
     ['normal','bank','branch_name','required-nondolpur-branch'],
-    ['normal','bank','account_number','required'],
-    ['normal','bank','account_name','required'],
+    ['normal','bank','account_number','website-null-normalized'],
+    ['normal','bank','account_name','website-null-normalized'],
     ['normal','pmt','pmt_values','required-pmt-complete'],
     ['normal','family','family_members','required-member-matrix'],
     ['normal','cash_usage','cash_usages','conditional-rows'],
@@ -17666,8 +17918,12 @@
         const headA = (payload && payload.head) || {};
         const post = String(headA.address_post_code || headA.post_code
           || '').replace(/\D+/g, '');
+        const flagOk = root.same_as_permanent === undefined
+          || root.same_as_permanent === null
+          || Number(root.same_as_permanent)
+            === Number(fcReqAddressPayload(payload, {}).same_as_permanent);
         return has(/division_id/) && has(/district_id/)
-          && (!post || digits.includes(post));
+          && (!post || digits.includes(post)) && flagOk;
       })(),
       program: (() => {
         // Exact count proof: a stale saved 736 must not let
@@ -17704,7 +17960,11 @@
       bank: (() => {
         const b = text.match(/"bank_name"\s*:\s*"?([0-9]+)"?/);
         const br = text.match(/"branch_name"\s*:\s*"?([0-9]+)"?/);
-        return !!(b && Number(b[1]) > 0 && br && Number(br[1]) > 0);
+        // (v171) Wrongly-saved account name/number (watcher
+        // mobile / Not Applicable) fails proof -> Resume
+        // re-saves Bank; explicit panel values must match.
+        return !!(b && Number(b[1]) > 0 && br && Number(br[1]) > 0
+          && fcBankAccountSavedOk(root, payload));
       })(),
       nominee: (() => {
         const headN = (payload && payload.head) || {};
@@ -18209,43 +18469,38 @@
     }
     if (!out.permanent_address) {
       out.permanent_address = head.permanent_address_text
-        || ben.permanent_address || defs.village || '';
+        || ben.permanent_address || '';
     }
     if (!out.address) {
-      out.address = head.address_text || ben.address || defs.village || '';
+      out.address = head.address_text || ben.address || '';
     }
-    const explicit = (typeof panelAddressExplicitSameFlag === 'function')
-      ? panelAddressExplicitSameFlag(payload) : null;
-    const panelSame = explicit === true
-      || (explicit === null && typeof panelAddressSame === 'function'
-        && panelAddressSame(payload));
-    const pairs = (typeof ADDRESS_SIDE_PAIRS !== 'undefined')
-      ? ADDRESS_SIDE_PAIRS : [];
-    const differ = pairs.some(([perm, coll]) => {
-      const a = out[perm], b = out[coll];
-      return a !== null && a !== undefined && String(a).trim() !== ''
-        && b !== null && b !== undefined && String(b).trim() !== ''
-        && String(a).trim() !== String(b).trim();
-    });
-    const same = explicit === false ? false
-      : (panelSame && !differ)
-        || (!differ && !!(out.address || out.permanent_address)
-          && pairs.length > 0
-          && pairs.every(([perm, coll]) =>
-            String(out[perm] ?? '') === String(out[coll] ?? '')));
-    if (same) {
-      for (const [perm, coll] of pairs) {
-        const v = (out[perm] !== null && out[perm] !== undefined
-          && String(out[perm]).trim() !== '') ? out[perm] : out[coll];
-        if (v !== null && v !== undefined && String(v).trim() !== '') {
-          out[perm] = v; out[coll] = v;
+    // (v170) Shared derivation: explicit panel flag wins
+    // (0 absolute, sides preserved), identical incl. postcode
+    // = 1 mirrored, differing = 0 preserved, one-side = 1
+    // mirrored. Village default only fills a still-blank
+    // address after derivation, never creates a false differ.
+    const explicit = panelAddressExplicitSameFlag(payload);
+    const derived = fcDeriveSameAsPermanent(out, explicit);
+    for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
+      for (const k of [perm, coll]) {
+        if (derived.sides[k] !== undefined
+            && fcAddressNormVal(derived.sides[k]) !== '') {
+          out[k] = derived.sides[k];
         }
       }
-      if (post && digits(out.post_code) === digits(out.permanent_post_code)) {
-        out.post_code = post; out.permanent_post_code = post;
-      }
     }
-    out.same_as_permanent = same ? 1 : 0;
+    if (derived.same === 1 && post
+        && digits(out.post_code) === digits(out.permanent_post_code)) {
+      out.post_code = post; out.permanent_post_code = post;
+    }
+    if (!out.address && !out.permanent_address && defs.village) {
+      out.address = defs.village;
+      if (derived.same === 1) out.permanent_address = defs.village;
+    } else if (derived.same === 1) {
+      if (!out.address) out.address = out.permanent_address;
+      if (!out.permanent_address) out.permanent_address = out.address;
+    }
+    out.same_as_permanent = derived.same;
     return out;
   }
   // Halnagad tab presence proof from /show.
@@ -18286,10 +18541,10 @@
             'permanent_thana_id']) {
           if (want[k] && Number(ben[k]) !== Number(want[k])) return false;
         }
-        if (Number(want.same_as_permanent) === 1
-            && ben.same_as_permanent !== undefined
-            && ben.same_as_permanent !== null
-            && Number(ben.same_as_permanent) !== 1) return false;
+        if (ben.same_as_permanent === undefined
+            || ben.same_as_permanent === null
+            || Number(ben.same_as_permanent)
+              !== Number(want.same_as_permanent)) return false;
       } catch (_) {}
       return true;
     }
@@ -18324,7 +18579,8 @@
       } catch (_) { return false; }
     }
     if (tab === 'bank_mfs_info') return !!(ben.bank_name && ben.branch_name
-      && ben.account_owner && ben.bank_division_id && ben.bank_district_id);
+      && ben.account_owner && ben.bank_division_id && ben.bank_district_id
+      && fcBankAccountSavedOk(ben, payload));
     if (tab === 'nominee') return !!(ben.nominee_bn || ben.nominee_en
       || ben.is_nominnee_optional !== undefined);
     if (tab === 'eligibility') {
@@ -18503,8 +18759,8 @@
       bank_district_id: numOr(first(head.bank_district_id,
         form.bank_district_id, ben.bank_district_id)),
       mfs_name: null,
-      account_number: null,
-      account_name: null,
+      account_number: fcExplicitBankAccount(head).account_number || null,
+      account_name: fcExplicitBankAccount(head).account_name || null,
     };
     const missing = [];
     if (!payload.bank_name) missing.push('bank name');
@@ -21462,6 +21718,15 @@
     if (moduleName === 'bank') {
       await fcReqEnsureNormalBranch(owner, opts.payload || {});
     }
+    if (['bank','all'].includes(moduleName)) {
+      // (v171) Clear watcher-copied mobile / Not Applicable
+      // before visual fill and before save/module=all.
+      fcReqClearBankAccount(owner, opts.payload || {});
+    }
+    if (['address','all'].includes(moduleName)
+        && typeof fcReqApplySameAsPermanent === 'function') {
+      fcReqApplySameAsPermanent(owner, opts.payload || {});
+    }
     if (fcReqVisualEnabled()) {
       await fcReqVisualFillNormal(moduleName, owner,
         { expectedId: opts.expectedId, payload: opts.payload });
@@ -21479,6 +21744,10 @@
       throw fcReqError(moduleName, new Error('website payload builder unavailable'));
     }
     try { fd.set('module', moduleName); } catch (_) {}
+    if (['address','all'].includes(moduleName)) {
+      try { fd.set('same_as_permanent',
+        String(Number(owner.data.same_as_permanent) ? 1 : 0)); } catch (_) {}
+    }
     if (draftId) { try { fd.set('draft_id', String(draftId)); } catch (_) {} }
     if (moduleName === 'all') {
       // (v167) Normal Submit upload-only: ONE complete save.
@@ -21490,9 +21759,16 @@
       }
       fd.set('is_declaration_consented', '1');
       fd.set('account_type', '1');
+      const _exAll = (owner && owner._fcExplicitBankAccount)
+        || fcExplicitBankAccount(opts.payload || {});
+      if (_exAll.account_name) fd.set('account_name', _exAll.account_name);
+      if (_exAll.account_number) {
+        fd.set('account_number', _exAll.account_number);
+      }
       if (Number(owner.data.bank_name)) fd.set('bank_name', String(owner.data.bank_name));
       if (Number(owner.data.branch_name)) fd.set('branch_name', String(owner.data.branch_name));
-      for (const k of ['mfs_name','nominee_en','nominee_bn',
+      for (const k of ['mfs_name','mfs_number','account_name',
+          'account_number','nominee_en','nominee_bn',
           'nominee_verification_number','nominee_verification_type',
           'nominee_date_of_birth','nominee_address',
           'nominee_relation_with_beneficiary','nominee_nationality']) {
@@ -21510,7 +21786,17 @@
       fd.set('account_type', '1');
       fd.set('bank_name', String(owner.data.bank_name));
       fd.set('branch_name', String(owner.data.branch_name));
-      try { fd.delete('mfs_name'); } catch (_) {}
+      if (owner.data.account_owner) {
+        fd.set('account_owner', String(owner.data.account_owner));
+      }
+      const _exBank = (owner && owner._fcExplicitBankAccount)
+        || fcExplicitBankAccount(opts.payload || {});
+      for (const k of ['mfs_name','mfs_number','account_name',
+          'account_number']) { try { fd.delete(k); } catch (_) {} }
+      if (_exBank.account_name) fd.set('account_name', _exBank.account_name);
+      if (_exBank.account_number) {
+        fd.set('account_number', _exBank.account_number);
+      }
     }
     let res;
     try {
@@ -21562,6 +21848,13 @@
         if (moduleName === 'pmt' && !opts._pmtResaved) {
           return fcReqSaveModule(owner, 'pmt', id,
             { ...opts, _pmtResaved: true, _pmtReadbackRetried: true });
+        }
+        if (moduleName === 'bank' && !opts._bankResaved) {
+          // (v171) Wrongly-present account name/number in
+          // read-back: clear and re-save Bank once.
+          fcReqClearBankAccount(owner, opts.payload || {});
+          return fcReqSaveModule(owner, 'bank', id,
+            { ...opts, _bankResaved: true });
         }
         let detail = moduleName + ' read-back proof failed';
         if (moduleName === 'bank') {
@@ -21646,8 +21939,24 @@
       checks.push(['pmt', /application_pmt|pmt_answers|sub_variable/.test(text)]);
     }
     checks.push(['programme', /allowance|programme|program/.test(text)]);
-    checks.push(['bank', /bank|mfs|account/.test(text)]);
+    {
+      const rootB = (readback && (readback.data || readback.application
+        || readback)) || {};
+      checks.push(['bank account name/number',
+        fcBankAccountSavedOk(rootB, payload)]);
+    }
     checks.push(['address', /division|district|upazila|union|ward/.test(text)]);
+    {
+      const root = (readback && (readback.data || readback.application
+        || readback)) || {};
+      if (root.same_as_permanent !== undefined
+          && root.same_as_permanent !== null && owner && owner.data
+          && [0, 1].includes(Number(owner.data.same_as_permanent))) {
+        checks.push(['address same_as_permanent',
+          Number(root.same_as_permanent)
+            === Number(owner.data.same_as_permanent)]);
+      }
+    }
     {
       const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
         owner && owner.cashUsageRows);
@@ -21678,6 +21987,9 @@
   // checked before any photo upload / module=all / finalize.
   // Draft/Tab keep advisory missing PMT; Submit stops exact.
   function fcReqSubmitMissing(owner, payload, pmtBuilt, modelDetail, proof) {
+    if (owner && typeof fcReqApplySameAsPermanent === 'function') {
+      fcReqApplySameAsPermanent(owner, payload);
+    }
     const d = (owner && owner.data) || {};
     const out = [];
     const blank = (v) => v === undefined || v === null
@@ -21803,6 +22115,8 @@
       // cash tab never hydrated / model prep skipped it.
       try { syncCashUsage(owner, [owner, ...(getVueNodes().allVms || [])],
         payload); } catch (_) {}
+      // (v170) Same-as-permanent flag/sides before gate/modules.
+      try { fcReqApplySameAsPermanent(owner, payload); } catch (_) {}
       const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
       const existing = payload._fcExistingDraft || { kind: '' };
       const corrKeys = fcReqCorrectionKeys(payload);
