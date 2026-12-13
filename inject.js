@@ -194,7 +194,7 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
-  const FC_INJECT_ACTUAL_VERSION = 'v147';
+  const FC_INJECT_ACTUAL_VERSION = 'v148';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11587,6 +11587,14 @@
   }
   function seqStatusPill(text) {
     try {
+      // (v148) Request isolation: while a request runs, the pill
+      // is request-owned — never halnagad Auto-Fill wording.
+      if (text && typeof fcReqResult !== 'undefined' && fcReqResult
+          && fcReqResult.status === 'running') {
+        text = String(text).replace(/^Halnagad:\s*/, 'Request: ')
+          .replace(/press Auto-Fill to resume/g, 'press Request Draft/Submit to retry')
+          .replace(/press Auto-Fill/g, 'press Request Draft/Submit');
+      }
       if (typeof document === 'undefined' || !document.body) return;
       let el = document.getElementById('fc-seq-status');
       if (!text) { if (el) el.remove(); return; }
@@ -11601,6 +11609,11 @@
         btn.textContent = 'Stop';
         btn.style.cssText = 'background:#dc2626;color:#fff;border:0;border-radius:8px;padding:4px 10px;font-weight:700';
         btn.addEventListener('click', () => {
+          if (typeof fcReqResult !== 'undefined' && fcReqResult
+              && fcReqResult.status === 'running'
+              && typeof fcCancelRequestByUser === 'function') {
+            fcCancelRequestByUser(); return;
+          }
           if (!halnagadSeqActive && typeof fcPreVerifyRecord === 'function'
               && fcPreVerifyRecord()) {
             fcCancelPreVerify('stopped by user', { dispatch: true });
@@ -11814,7 +11827,7 @@
       try {
         innerPromise = Promise.resolve(runAutofill(payload, {
           inner: true, finalTab: !!(info && info.isLast),
-          armWatchers: !!(info && info.isLast), tabKey,
+          armWatchers: !!(info && info.isLast) && !(payload && payload._fcRequestMode), tabKey,
           skippedTabs, skippedVerified, ...(extra || {}),
           stopToken: token,
           stopCheck: () => token.stopped || seqStopExplicit || halnagadSeqStop,
@@ -12313,7 +12326,8 @@
       seqStatusPill('');
       autofillInFlight = false;
     }
-    if (stopReason && !suppressFallbackRefill && !seqStopExplicit
+    if (stopReason && !(payload && payload._fcRequestMode)
+        && !suppressFallbackRefill && !seqStopExplicit
         && lastDetail && lastDetail.success !== false
         && fcLiveIdentityState(getVueNodes().allVms, expectedId).matched) {
       try {
@@ -12360,9 +12374,13 @@
       && !payload._fcRequestTest
       && lastDetail && lastDetail.finalSaveReload === 'finalized';
     const seqNote = stopReason
-      ? ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
-        + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
-        + '. Fix and press Auto-Fill to resume. Consent and Submit are manual.'
+      ? (payload && payload._fcRequestMode
+        ? ' Request stopped at ' + (stopTab || 'tab') + ': ' + stopReason
+          + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
+          + ' — not submitted. Press Request Draft/Submit to retry.'
+        : ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
+          + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
+          + '. Fix and press Auto-Fill to resume. Consent and Submit are manual.')
       : requestTestDone
         ? ' Request Test complete: halnagad draft saved and read back — not submitted.'
         : requestFinalDone
@@ -12979,6 +12997,23 @@
             fill = await fcFillVerificationOnly(d.verification, halnagadGate.id);
           }
           if (generation !== fcArmOnlyGeneration) return;
+          if (d.requestMode && d.payload && fill && !fill.formFound
+              && !isHalnagadUpdatePath() && !halnagadVmNow()
+              && !dialogOpenMatch) {
+            // (v148) Screenshot defect: transferred-draft list +
+            // known benefit armed only and waited forever with
+            // captcha pending, no manual box. No verification
+            // form here, so run any-page direct (captcha fetch +
+            // verify + halnagad) with the carried full payload.
+            const reqPayload = d.payload;
+            reqPayload._fcRequestMode = true;
+            if (d.requestTest) reqPayload._fcRequestTest = true;
+            fcReqResultStart(reqPayload, 'halnagad');
+            fcReqStatus(d.requestTest ? 'Request Draft started (halnagad)…'
+              : 'Request Submit started (halnagad)…');
+            await fcRunRequestAnyPage(reqPayload, 'halnagad');
+            return;
+          }
           if (fill && fill.verifiedMismatch) {
             halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
             window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
@@ -13372,6 +13407,15 @@
     }
     if (payload._fcRequestMode) {
       fcReqResultStart(payload, hal ? 'halnagad' : 'normal');
+      // (v148) Arm manual captcha before any API/form work so
+      // the panel box is live while captcha/page-data load.
+      try {
+        const ver0 = fcVerificationFromPayload(payload);
+        if (!hal && ver0.verification_type !== 2
+            && !fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms)) {
+          fcCaptchaOcrArm(payload, 0, { pending: true });
+        }
+      } catch (_) {}
       const nodesReq = getVueNodes();
       const hasFormOwner = (nodesReq.allVms || []).some((v) => v
         && typeof v.buildDraftFormData === 'function');
@@ -13579,6 +13623,40 @@
   // No auth/captcha/halnagad token, no full NID/BRN, no account or
   // personal payload ever leaves through this object.
   let fcReqResult = null;
+  let fcRequestCancelled = false;
+  function fcReqThrowIfCancelled(stage) {
+    if (fcRequestCancelled) {
+      throw fcReqError(stage || 'user-stop',
+        new Error('stopped by user — not submitted'));
+    }
+  }
+  function fcCancelRequestByUser() {
+    if (!fcReqResult || fcReqResult.status !== 'running') return;
+    fcRequestCancelled = true;
+    const stage = (fcReqResult.captcha
+      && ['pending', 'waiting', 'capturing-image', 'ocr-reading']
+        .includes(fcReqResult.captcha.stage)) ? 'captcha' : 'user-stop';
+    fcReqStep(stage, stage, 'failed', 'stopped by user');
+    fcReqResultPatch({ status: 'stopped', stopStage: 'user-stop',
+      error: 'Stopped by user — not submitted.',
+      captcha: { ...(fcReqResult.captcha || {}), method: 'manual',
+        stage: 'user-stopped', error: 'stopped by user' } });
+    try {
+      const st = (typeof fcCaptchaOcrState !== 'undefined') ? fcCaptchaOcrState : null;
+      if (st && st.direct && st.direct.reject) {
+        st.direct.reject(new Error('stopped by user — not submitted'));
+      }
+      if (typeof fcCaptchaOcrState !== 'undefined') fcCaptchaOcrState = null;
+    } catch (_) {}
+    const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: false,
+      requestMode: true, consent: 'manual', consentMissing: [],
+      message: 'Request stopped by user — not submitted. Press Request Draft/Submit to retry.' });
+    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
+    try {
+      seqStatusPill('Request: stopping now — not submitted…');
+      setTimeout(() => seqStatusPill(''), 4000);
+    } catch (_) {}
+  }
   function fcReqMaskId(v) {
     const d = String(v === undefined || v === null ? '' : v).replace(/\D+/g, '');
     return d ? '•••' + d.slice(-4) : '';
@@ -13637,7 +13715,8 @@
     try { return fcReqResult ? JSON.parse(JSON.stringify(fcReqResult)) : null; }
     catch (_) { return null; }
   }
-  function fcReqResultStart(payload, mode) {
+  function fcReqResultStart(payload, mode, opts) {
+    if (!(opts && opts.keepCancel)) fcRequestCancelled = false;
     const head = (payload && payload.head) || {};
     fcReqResult = {
       mode: mode || 'normal', test: !!(payload && payload._fcRequestTest),
@@ -13956,6 +14035,7 @@
         .map((m) => mapRow(m, false))];
   }
   async function fcReqHalnagadDirect(ctx, payload, eligibility) {
+    fcReqThrowIfCancelled('halnagad eligibility');
     const vm = ctx.vm;
     fcReqResultPatch({ mode: 'halnagad' });
     fcReqStep('eligibility', 'Halnagad eligibility', 'running');
@@ -14123,6 +14203,7 @@
     };
     const tabs = ['image','personal_info','address','family_card_info','bank_mfs_info','nominee','eligibility','family_members','cash_usage'];
     for (const tab of tabs) {
+      fcReqThrowIfCancelled('halnagad ' + tab);
       fcReqStep(tab, tab, 'running'); fcReqStatus('Request: saving halnagad ' + tab + '…');
       let body;
       try {
@@ -14176,6 +14257,7 @@
       try { seqStatusPill(''); } catch (_) {}
       return detail;
     }
+    fcReqThrowIfCancelled('halnagad finalize');
     fcReqStep('consent', 'consent + finalize', 'running');
     fcReqStatus('Request: submitting halnagad (finalize=true)…');
     let finBody;
@@ -14325,7 +14407,27 @@
     // Manual box immediately, before image wait completes.
     fcCaptchaEmit({ captchaOcrRequest: true, captchaImage: '',
       captchaAttempt: st.attempt, captchaStage: 'capturing-image',
+      captchaArmed: !(direct && direct.pending),
       message: 'Request: reading captcha… you can type the answer meanwhile.' });
+    st.timeoutTimer = setTimeout(() => {
+      if (fcCaptchaOcrState !== st || st.submitted) return;
+      if (!fcReqResult || fcReqResult.status !== 'running') return;
+      fcReqStep('captcha', 'captcha', 'failed', 'captcha-timeout');
+      fcReqResultPatch({ status: 'stopped', stopStage: 'captcha-timeout',
+        error: 'Captcha not answered within 3 minutes — not submitted.',
+        captcha: { method: 'manual', stage: 'captcha-timeout',
+          error: 'captcha not answered within 3 minutes', attempt: st.attempt } });
+      fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+        captchaAttempt: st.attempt, captchaStage: 'captcha-timeout',
+        captchaError: 'captcha not answered within 3 minutes',
+        captchaStatus: 'Captcha timed out (captcha-timeout) — press Request Draft/Submit to retry.',
+        message: 'Request: captcha timed out — not submitted.' });
+      if (st.direct && st.direct.reject) {
+        st.direct.reject(new Error('captcha-timeout — not submitted'));
+      }
+      try { seqStatusPill(''); } catch (_) {}
+    }, 180000);
+    if (direct && direct.pending) return st; // re-armed with image/direct next
     (async () => {
       let image = direct && direct.image ? await fcCaptchaToDataUrl(direct.image) : '';
       const deadline = Date.now() + 8000;
@@ -14349,7 +14451,7 @@
       if (fcReqResult) fcReqResultPatch({ captcha: { method: 'pending',
         stage: 'ocr-reading', attempt: st.attempt } });
       fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: image,
-        captchaAttempt: st.attempt, captchaStage: 'ocr-reading',
+        captchaAttempt: st.attempt, captchaStage: 'ocr-reading', captchaArmed: true,
         message: 'Request: reading captcha… you can type the answer meanwhile.' });
     })().catch(() => {});
     return st;
@@ -14402,6 +14504,12 @@
     if (Number(d.attempt || 0) !== Number(st.attempt || 0)) return;
     const answer = String(d.answer || '').trim();
     st.source = d.source === 'ocr' ? 'ocr' : 'manual';
+    if (st.direct && st.direct.pending && answer) {
+      st.queuedAnswer = answer;
+      fcCaptchaEmit({ captchaStatus: 'Manual captcha answer saved — waiting for the captcha to be ready…',
+        message: 'Request: manual captcha answer saved — waiting…' });
+      return;
+    }
     if (!answer) {
       fcCaptchaEmit({ captchaStatus: 'Captcha answer empty — type the answer and tap Verify.',
         message: 'Request: captcha answer empty — manual answer is open.' });
@@ -14534,8 +14642,14 @@
     fcCaptchaEmit({ captchaStatus: 'Verify result not seen — check the form, then press Verify if needed.',
       message: 'Request: Verify result not seen — check the form.' });
   });
-  async function fcRunRequestAnyPage(payload) {
-    fcReqResultStart(payload, 'normal');
+  async function fcRunRequestAnyPage(payload, modeHint) {
+    fcReqResultStart(payload, modeHint || 'normal', { keepCancel: true });
+    // (v148) Arm manual captcha BEFORE api-context/page-data/
+    // captcha fetch waits; re-armed with the direct image below.
+    try {
+      const verArm = fcVerificationFromPayload(payload);
+      if (verArm.verification_type !== 2) fcCaptchaOcrArm(payload, 0, { pending: true });
+    } catch (_) {}
     const ctx = fcApiContext();
     if (!ctx.vm) { fcReqNavigateFormAndResume(payload); return null; }
     const vm = ctx.vm;
@@ -14554,6 +14668,7 @@
         // without it, open the form and resume the same request.
         fcReqNavigateFormAndResume(payload); return null;
       }
+      fcReqThrowIfCancelled('api-context');
       const ownerProbe = fcReqSyntheticOwner(ctx, pageData, payload);
       const subs = ownerProbe.sub_programs || [];
       if (subs.length > 1 && !ownerProbe.data.sub_program_id) {
@@ -14564,11 +14679,14 @@
       if (verification.verification_type === 2) {
         fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-no-captcha', attempt: 0 },
           verification: 'verified (BRN local check)' });
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: 0, captchaStage: 'brn-no-captcha',
+          captchaStatus: 'BRN — no captcha needed.' });
         fcReqStep('verification', 'Verification', 'done', 'BRN — no captcha');
       } else {
         fcReqStep('verification', 'Verification', 'running');
         const fetchCaptcha = async () => {
-          const res = await vm.$axios.get(fcReqApiUrl(vm, '/captcha'), { timeout: 60000 });
+          const res = await vm.$axios.get(fcReqApiUrl(vm, '/captcha'), { timeout: 20000 });
           const body = (res && res.data) || {};
           const inner = body.data || body;
           return { image: inner.captcha_image || inner.captchaImage || inner.image || '',
@@ -14580,11 +14698,35 @@
           const armWith = async () => {
             let cap;
             try { cap = await fetchCaptcha(); }
-            catch (e) { done({ error: fcReqError('captcha fetch', e) }); return null; }
+            catch (e1) {
+              // Exact stage + manual box stays; one bounded retry.
+              if (fcReqResult) fcReqResultPatch({ captcha: { method: 'manual',
+                stage: 'captcha-fetch-retrying',
+                error: 'captcha fetch failed, retrying once', attempt: 0 } });
+              fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+                captchaAttempt: 0, captchaStage: 'captcha-fetch-retrying',
+                captchaError: 'captcha fetch failed, retrying once',
+                captchaStatus: 'Captcha fetch failed (captcha-fetch-retrying) — manual answer stays open.' });
+              try { cap = await fetchCaptcha(); }
+              catch (e) {
+                if (fcReqResult) fcReqResultPatch({ captcha: { method: 'manual',
+                  stage: 'captcha-fetch-failed',
+                  error: 'captcha fetch failed after retry', attempt: 0 } });
+                fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+                  captchaAttempt: 0, captchaStage: 'captcha-fetch-failed',
+                  captchaError: 'captcha fetch failed after retry',
+                  captchaStatus: 'Captcha fetch failed (captcha-fetch-failed) — manual answer stays open; press Request again.' });
+                done({ error: fcReqError('captcha fetch', e) }); return null;
+              }
+            }
             if (!cap.image || !cap.token) {
               done({ error: fcReqError('captcha fetch',
                 new Error('captcha image/token missing in server response')) });
               return null;
+            }
+            if (fcRequestCancelled) {
+              done({ error: fcReqError('user-stop',
+                new Error('stopped by user — not submitted')) }); return null;
             }
             return { image: cap.image,
               refresh: async () => {
@@ -14641,6 +14783,7 @@
         fcReqStep('verification', 'Verification', 'done',
           alreadyBeneficiary ? 'already beneficiary/applied' : 'verified');
       }
+      fcReqThrowIfCancelled('verification');
       // Eligibility preview decides halnagad vs normal directly.
       fcReqStep('eligibility', 'Eligibility check', 'running');
       let preview = {};
@@ -14668,6 +14811,7 @@
       }
       fcReqStep('eligibility', 'Eligibility check', 'done',
         gateCode ? 'normal (' + gateCode + ')' : 'normal');
+      fcReqResultPatch({ mode: 'normal' });
       // Normal direct: synthetic website model + direct builder.
       const owner = ownerProbe;
       owner.data.verification_type = verification.verification_type;
@@ -14713,9 +14857,10 @@
     } catch (_) { msg = 'request failed'; }
     return new Error('Request mode stopped at ' + moduleName + ': '
       + String(msg).slice(0, 300)
-      + ' — nothing was finalized. Press Auto-Fill to use the normal fill instead.');
+      + ' — nothing was finalized. Press Request Draft/Submit to retry.');
   }
   async function fcReqSaveModule(owner, moduleName, draftId) {
+    fcReqThrowIfCancelled(moduleName);
     fcReqStep(moduleName, moduleName, 'running');
     fcReqStatus('Request: saving ' + moduleName + '…');
     let fd;
@@ -14944,6 +15089,7 @@
         try { seqStatusPill(''); } catch (_) {}
         return detail;
       }
+      fcReqThrowIfCancelled('consent');
       fcReqStatus('Request: saving consent…');
       try { owner.isDeclarationConsented = 1; } catch (_) {}
       draftId = await fcReqSaveModule(owner, 'consent', draftId);

@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.272-live';
+const CURRENT_VERSION_TAG = 'v4.9.273-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.272-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v147';
+const EXPECTED_INJECTOR_VERSION = 'v148';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2597,7 +2597,7 @@ try { banglishEnabled = localStorage.getItem('fc_pro_banglish') !== '0'; } catch
 // no auto-check, no probe of the dummy proxy at all.
 let requestModeEnabled = true;
 try { requestModeEnabled = localStorage.getItem('fc_pro_request_mode') !== '0'; } catch (_) {}
-// (v4.9.272) Request Test default ON for draft testing: save/read
+// (v4.9.273) Request Test default ON for draft testing: save/read
 // back only, never consent/finalize. Stored '0' enables direct final.
 let requestTestEnabled = true;
 try { requestTestEnabled = localStorage.getItem('fc_pro_request_test') !== '0'; } catch (_) {}
@@ -3999,7 +3999,7 @@ function initApp() {
     if (extractionController) extractionController.abort();
   });
   $('autofillBtn').addEventListener('click', triggerFormAutofill);
-  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', () => { if (requestModeEnabled) triggerFormAutofill(true); }); }
+  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', () => { if (requestModeEnabled) { showRequestCaptchaImmediately(); triggerFormAutofill(true); } }); }
 
   $('copyJsonBtn').addEventListener('click', async () => {
     if (!state.lastExtracted) return;
@@ -4796,7 +4796,19 @@ function handleIncomingMessages(e) {
     return;
   }
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
-    if (e.data.detail && e.data.detail.requestResult) saveRequestResult(e.data.detail.requestResult);
+    if (e.data.detail && e.data.detail.requestResult) {
+      saveRequestResult(e.data.detail.requestResult);
+      const rr = e.data.detail.requestResult;
+      const cstage = String((rr.captcha && rr.captcha.stage) || '');
+      if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(cstage)
+          || (['draft-ready', 'submitted'].includes(rr.status))
+          || (rr.status === 'stopped'
+            && !['captcha-fetch-failed', 'captcha-wait-timeout',
+                 'image-not-found', 'input-not-found', 'fill-failed',
+                 'verify-button-unavailable', 'answer-rejected'].includes(cstage))) {
+        removeRequestCaptchaBox();
+      }
+    }
     if (e.data.detail && e.data.detail.captchaOcrRequest && requestModeEnabled) {
       void runRequestCaptchaOcr(e.data.detail);
       return;
@@ -17927,61 +17939,170 @@ async function ocrCaptchaImage(imageInput) {
   }
 }
 let requestCaptchaBoxSeq = 0;
+// (v4.9.273) Manual captcha is created synchronously on the
+// Request click, before injector/API work, and pinned directly
+// above the bottom dock (absolute in the panel, like the dock)
+// so scrolled content can never hide it. The same box is reused
+// when the injector arms / the image lands: typed or queued
+// manual answers are never lost, OCR never overwrites typing.
+function requestCaptchaDockBottom() {
+  const dock = document.querySelector('.bottom-dock');
+  return ((dock && dock.offsetHeight) || 96) + 8;
+}
+function removeRequestCaptchaBox() {
+  document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => {
+    if (el._fcCaptchaWatch) clearTimeout(el._fcCaptchaWatch);
+    el.remove();
+  });
+}
+function armRequestCaptchaWatchdog(box, attempt) {
+  if (box._fcCaptchaWatch) clearTimeout(box._fcCaptchaWatch);
+  box._fcCaptchaWatch = setTimeout(() => {
+    if (!box.isConnected || (box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) return;
+    const img = box.querySelector('[data-captcha-img="1"]');
+    if (img && img.getAttribute('src')) return;
+    const hint = box.querySelector('[data-captcha-hint="1"]');
+    if (hint) hint.textContent = 'Captcha image still not loaded (captcha-wait-timeout) — manual answer stays open; it will send when the captcha is ready.';
+    setStatus('Captcha wait timeout — manual answer is open above the buttons.', 'err');
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: 'manual', stage: 'captcha-wait-timeout',
+        error: 'captcha image not loaded within 25s', attempt });
+    }
+  }, 25000);
+}
+function ensureRequestCaptchaBox(detail) {
+  detail = detail || {};
+  let box = document.querySelector('[data-request-captcha-box="1"]');
+  const attemptIn = detail.captchaAttempt === undefined
+    ? null : Number(detail.captchaAttempt || 0);
+  if (box && attemptIn !== null && attemptIn > Number(box.dataset.attempt || -1)
+      && Number(box.dataset.attempt || -1) >= 0) {
+    // Fresh retry attempt: clear the rejected answer/image.
+    const input0 = box.querySelector('[data-captcha-input="1"]');
+    if (input0) input0.value = '';
+    const img0 = box.querySelector('[data-captcha-img="1"]');
+    if (img0) { img0.removeAttribute('src'); img0.style.display = 'none'; }
+    const ph0 = box.querySelector('[data-captcha-placeholder="1"]');
+    if (ph0) ph0.style.display = '';
+    box._fcQueuedAnswer = ''; box._fcCaptchaResetSubmitted();
+  }
+  if (!box) {
+    box = document.createElement('div');
+    box.dataset.requestCaptchaBox = '1';
+    box.dataset.attempt = '-1';
+    box.dataset.seq = String(++requestCaptchaBoxSeq);
+    box.style.cssText = 'position:absolute;left:10px;right:10px;z-index:80;'
+      + 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;'
+      + 'margin:0;padding:8px;border:1px solid var(--border);border-radius:8px;'
+      + 'background:var(--surface-muted);box-shadow:0 10px 28px rgba(0,0,0,.28);';
+    const hint = document.createElement('div');
+    hint.dataset.captchaHint = '1';
+    hint.textContent = 'Captcha: loading image — or type the answer and tap Verify.';
+    hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
+    box.appendChild(hint);
+    const ph = document.createElement('div');
+    ph.dataset.captchaPlaceholder = '1';
+    ph.textContent = 'Captcha loading…';
+    ph.style.cssText = 'width:110px;height:36px;display:flex;align-items:center;'
+      + 'justify-content:center;border:1px dashed var(--border);border-radius:4px;'
+      + 'font-size:11px;color:var(--muted);background:#fff;';
+    box.appendChild(ph);
+    const img = document.createElement('img');
+    img.alt = 'Captcha'; img.dataset.captchaImg = '1';
+    img.style.cssText = 'height:36px;border-radius:4px;background:#fff;display:none;';
+    box.appendChild(img);
+    const input = document.createElement('input');
+    input.placeholder = 'Captcha answer'; input.dataset.captchaInput = '1';
+    input.autocomplete = 'off';
+    input.style.cssText = 'flex:1;min-width:90px;padding:6px;border-radius:6px;';
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'btn btn-xs'; btn.textContent = 'Verify';
+    let submitted = false;
+    box._fcCaptchaArmed = false;
+    box._fcQueuedAnswer = '';
+    box._fcCaptchaResetSubmitted = () => { submitted = false; delete box.dataset.submitted; };
+    box._fcCaptchaSubmit = (answer, source) => {
+      const a = String(answer || '').trim();
+      if (!a || submitted) return false;
+      const attempt = Number(box.dataset.attempt || -1);
+      if (!box._fcCaptchaArmed || attempt < 0) {
+        // Typed before injector/API ready: queue, send on arm.
+        box._fcQueuedAnswer = a;
+        hint.textContent = 'Manual captcha answer saved — waiting for the captcha to be ready…';
+        setStatus('Captcha manual answer saved — waiting for captcha…', 'idle');
+        return true;
+      }
+      submitted = true; box.dataset.submitted = '1';
+      postToParent({ action: 'FC_CAPTCHA_ANSWER',
+        detail: { answer: a, attempt, source: source || 'manual' } });
+      hint.textContent = source === 'ocr'
+        ? 'Captcha OCR filled — verifying…' : 'Captcha manual answer sent — verifying…';
+      setStatus('Captcha sent (' + (source === 'ocr' ? 'OCR' : 'manual') + ') — verifying…', 'idle');
+      if (typeof mergeRequestResultCaptcha === 'function') {
+        mergeRequestResultCaptcha({ method: source === 'ocr' ? 'ocr' : 'manual',
+          stage: source === 'ocr' ? 'ocr-filled' : 'manual-filled', attempt });
+      }
+      return true;
+    };
+    box._fcCaptchaSubmitted = () => submitted;
+    btn.addEventListener('click', () => box._fcCaptchaSubmit(input.value, 'manual'));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') box._fcCaptchaSubmit(input.value, 'manual'); });
+    box.append(input, btn);
+    const dock = document.querySelector('.bottom-dock');
+    if (dock && dock.parentNode) dock.parentNode.insertBefore(box, dock);
+    else document.body.appendChild(box);
+  }
+  box.style.bottom = requestCaptchaDockBottom() + 'px';
+  const hint = box.querySelector('[data-captcha-hint="1"]');
+  if (detail.captchaStatus && hint) hint.textContent = detail.captchaStatus;
+  else if (detail.captchaStage === 'image-not-found' && hint) {
+    hint.textContent = 'Captcha image not found yet — manual answer is open; image will appear when loaded.';
+  } else if (detail.captchaImage && hint
+      && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+    hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
+  }
+  if (attemptIn !== null) box.dataset.attempt = String(attemptIn);
+  if (detail.captchaArmed !== undefined) box._fcCaptchaArmed = !!detail.captchaArmed;
+  else if (attemptIn !== null && detail.captchaOcrRequest) box._fcCaptchaArmed = true;
+  const img = box.querySelector('[data-captcha-img="1"]');
+  const ph = box.querySelector('[data-captcha-placeholder="1"]');
+  if (detail.captchaImage && img) {
+    img.src = detail.captchaImage; img.style.display = '';
+    if (ph) ph.style.display = 'none';
+    if (box._fcCaptchaWatch) clearTimeout(box._fcCaptchaWatch);
+  }
+  try { box.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+  if (box._fcCaptchaArmed && box._fcQueuedAnswer
+      && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+    const queued = box._fcQueuedAnswer; box._fcQueuedAnswer = '';
+    box._fcCaptchaSubmit(queued, 'manual');
+  }
+  return box;
+}
+function showRequestCaptchaImmediately() {
+  if (!requestModeEnabled || !state.lastExtracted) return null;
+  try {
+    const v = (typeof verificationIdentityForHead === 'function')
+      ? verificationIdentityForHead(state.lastExtracted) : null;
+    if (v && v.verification_type === 2) { removeRequestCaptchaBox(); return null; }
+  } catch (_) {}
+  const box = ensureRequestCaptchaBox({ captchaStage: 'waiting-image' });
+  box.dataset.seq = String(++requestCaptchaBoxSeq);
+  armRequestCaptchaWatchdog(box, 0);
+  setStatus('Request: captcha loading — manual answer is open above the buttons.', 'idle');
+  return box;
+}
 async function runRequestCaptchaOcr(detail) {
   const attempt = Number(detail.captchaAttempt || 0);
-  const seq = ++requestCaptchaBoxSeq;
-  document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => el.remove());
-  const box = document.createElement('div');
-  box.dataset.requestCaptchaBox = '1';
-  box.dataset.attempt = String(attempt);
-  box.dataset.seq = String(seq);
-  box.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 10px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--surface-muted);';
-  const hint = document.createElement('div');
-  hint.dataset.captchaHint = '1';
-  hint.textContent = detail.captchaStage === 'image-not-found'
-    ? 'Captcha image not found yet — manual answer is open; image will appear when loaded.'
-    : 'Captcha: reading automatically — or type the answer and tap Verify.';
-  hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
-  box.appendChild(hint);
-  const img = document.createElement('img');
-  img.alt = 'Captcha'; img.dataset.captchaImg = '1';
-  img.style.cssText = 'height:36px;border-radius:4px;background:#fff;display:none;';
-  if (detail.captchaImage) { img.src = detail.captchaImage; img.style.display = ''; }
-  box.appendChild(img);
-  const input = document.createElement('input');
-  input.placeholder = 'Captcha answer'; input.dataset.captchaInput = '1';
-  input.autocomplete = 'off';
-  input.style.cssText = 'flex:1;min-width:90px;padding:6px;border-radius:6px;';
-  const btn = document.createElement('button');
-  btn.type = 'button'; btn.className = 'btn btn-xs'; btn.textContent = 'Verify';
-  let submitted = false;
-  box._fcCaptchaSubmit = (answer, source) => {
-    const a = String(answer || '').trim();
-    if (!a || submitted) return false;
-    submitted = true; box.dataset.submitted = '1';
-    postToParent({ action: 'FC_CAPTCHA_ANSWER',
-      detail: { answer: a, attempt, source: source || 'manual' } });
-    hint.textContent = source === 'ocr'
-      ? 'Captcha OCR filled — verifying…' : 'Captcha manual answer sent — verifying…';
-    setStatus('Captcha sent (' + (source === 'ocr' ? 'OCR' : 'manual') + ') — verifying…', 'idle');
-    if (typeof mergeRequestResultCaptcha === 'function') {
-      mergeRequestResultCaptcha({ method: source === 'ocr' ? 'ocr' : 'manual',
-        stage: source === 'ocr' ? 'ocr-filled' : 'manual-filled', attempt });
-    }
-    return true;
-  };
-  box._fcCaptchaSubmitted = () => submitted;
-  btn.addEventListener('click', () => box._fcCaptchaSubmit(input.value, 'manual'));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') box._fcCaptchaSubmit(input.value, 'manual'); });
-  box.append(input, btn);
-  const dock = document.querySelector('.bottom-dock');
-  if (dock && dock.parentNode) dock.parentNode.insertBefore(box, dock);
-  else document.body.appendChild(box);
-  setStatus('Request: reading captcha — manual answer is open meanwhile.', 'idle');
+  const box = ensureRequestCaptchaBox(detail);
+  const seq = Number(box.dataset.seq || 0);
   if (!detail.captchaImage) {
-    if (typeof mergeRequestResultCaptcha === 'function') {
-      mergeRequestResultCaptcha({ method: 'pending', stage: detail.captchaStage || 'image-not-found',
-        error: detail.captchaError || 'captcha image not found', attempt });
+    armRequestCaptchaWatchdog(box, attempt);
+    if (typeof mergeRequestResultCaptcha === 'function'
+        && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+      mergeRequestResultCaptcha({ method: 'pending',
+        stage: detail.captchaStage || 'waiting-image',
+        error: detail.captchaError || '', attempt });
     }
     return; // image update event re-runs OCR on this same box
   }
@@ -17991,13 +18112,27 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
   const hint = box.querySelector('[data-captcha-hint="1"]');
   const input = box.querySelector('[data-captcha-input="1"]');
   const img = box.querySelector('[data-captcha-img="1"]');
-  if (img && image) { img.src = image; img.style.display = ''; }
-  if (hint) hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
+  const ph = box.querySelector('[data-captcha-placeholder="1"]');
+  if (img && image) { img.src = image; img.style.display = ''; if (ph) ph.style.display = 'none'; }
+  if (box._fcCaptchaWatch) clearTimeout(box._fcCaptchaWatch);
+  if (hint && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+    hint.textContent = 'Captcha: reading automatically — or type the answer and tap Verify.';
+  }
   const result = await ocrCaptchaImage(image);
   // Stale box / newer attempt / manual submit: OCR never overwrites.
   if (!box.isConnected || Number(box.dataset.seq || 0) !== seq
       || Number(box.dataset.attempt || 0) !== attempt
-      || (box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) return;
+      || (box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())
+      || String(input.value || '').trim()) {
+    if (result.ok && String(input.value || '').trim()
+        && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
+      if (hint) hint.textContent = 'AI read: ' + result.answer + ' — your typed answer stays.';
+      if (typeof mergeRequestResultCaptcha === 'function') {
+        mergeRequestResultCaptcha({ method: 'manual', stage: 'typed-wins', attempt });
+      }
+    }
+    return;
+  }
   if (!result.ok) {
     if (hint) hint.textContent = 'Captcha OCR stopped (' + result.stage + '): '
       + result.error + ' — type the answer and tap Verify.';
@@ -18008,25 +18143,26 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
     }
     return;
   }
-  if (String(input.value || '').trim()) {
-    if (hint) hint.textContent = 'AI read: ' + result.answer + ' — your typed answer stays.';
-    if (typeof mergeRequestResultCaptcha === 'function') {
-      mergeRequestResultCaptcha({ method: 'manual', stage: 'typed-wins', attempt });
-    }
-    return;
-  }
   input.value = result.answer;
   box._fcCaptchaSubmit(result.answer, 'ocr');
 }
 function updateRequestCaptchaBox(detail) {
-  const box = document.querySelector('[data-request-captcha-box="1"]');
-  if (!box) { void runRequestCaptchaOcr(detail); return; }
+  const stage = String(detail.captchaStage || '');
+  if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
+    removeRequestCaptchaBox(); return;
+  }
+  const box = ensureRequestCaptchaBox(detail);
   const attempt = Number(detail.captchaAttempt || 0);
-  if (Number(box.dataset.attempt || 0) !== attempt) { void runRequestCaptchaOcr(detail); return; }
-  const hint = box.querySelector('[data-captcha-hint="1"]');
-  if (detail.captchaStatus && hint) hint.textContent = detail.captchaStatus;
+  if (['input-not-found', 'fill-failed', 'verify-button-unavailable',
+       'answer-rejected', 'captcha-fetch-failed'].includes(stage)
+      && box._fcCaptchaResetSubmitted) {
+    // Injector could not use the answer: manual box stays usable.
+    box._fcCaptchaResetSubmitted();
+  }
   if (detail.captchaImage && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     void runRequestCaptchaOcrOnBox(box, detail.captchaImage, attempt, Number(box.dataset.seq || 0));
+  } else if (!detail.captchaImage) {
+    armRequestCaptchaWatchdog(box, attempt);
   }
 }
 
@@ -18236,7 +18372,15 @@ function sendAutofillPayload(opts) {
   if (opts && opts.armAutoStart
       && typeof knownHalnagadBenefitForHead === 'function') {
     const known = knownHalnagadBenefitForHead(state.lastExtracted);
-    if (known) {
+    if (known && opts && opts.requestMode && !opts._knownBenefit) {
+      // (v4.9.273) Request mode from any page: build the full
+      // payload below and carry it on the gate. Injector keeps
+      // arm-only partial on the form, but on a list/dashboard
+      // page (no verification form) it runs any-page direct
+      // instead of waiting with captcha pending forever.
+      return sendAutofillPayload({ ...opts, _knownBenefit: known });
+    }
+    if (known && !(opts && opts._knownBenefit)) {
       const id = halnagadHeadIdOf(state.lastExtracted);
       const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
       halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
@@ -18314,6 +18458,29 @@ function sendAutofillPayload(opts) {
         ? verificationIdentityForHead(state.lastExtracted) : null,
     };
   } catch (_) {}
+  if (opts && opts._knownBenefit && opts.requestMode) {
+    const known = opts._knownBenefit;
+    const id = halnagadHeadIdOf(state.lastExtracted);
+    const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
+    halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
+      knownBenefit: true, verdict: known.verdict, program: known.program,
+      requestMode: true, requestTest: !!opts.requestTest } : null;
+    const verification = (typeof verificationIdentityForHead === 'function')
+      ? verificationIdentityForHead(state.lastExtracted) : null;
+    const postedGate = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
+      id, verdict: known.verdict, program: known.program || '',
+      armOnly: true, verification, requestMode: true,
+      requestTest: !!opts.requestTest, payload,
+      autoStart: { id, fingerprint } }) === true;
+    if (postedGate) {
+      setStatus('Benefit known — Request mode starting…', 'idle');
+      return true;
+    }
+    halnagadAutoStartToken = null;
+    setStatus('Benefit known, but Request mode could not start — tap the bookmarklet again.', 'err');
+    return false;
+  }
   const posted = postToParent({ action: 'FILL_VUE_FORM', payload }) === true;
   if (!posted) {
     if (opts && opts.armAutoStart) halnagadAutoStartToken = null;
@@ -18325,6 +18492,7 @@ function sendAutofillPayload(opts) {
 }
 
 async function triggerFormAutofill(requestMode) {
+  if (requestMode) showRequestCaptchaImmediately();
   if (!state.lastExtracted) return;
   if (!(await ensureInjectorVersionOk())) {
     setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
