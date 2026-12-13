@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.304-live';
+const CURRENT_VERSION_TAG = 'v4.9.307-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.304-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v179';
+const EXPECTED_INJECTOR_VERSION = 'v182';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -1420,10 +1420,9 @@ const PMT_ASSET_DEFAULT_IDS = [559, 563, 435, 591];
 // depends on every member's profession.
 const PMT_PICK_DEFAULTS = { kitchen: 297, dining: 292, land: 405, diesel: 596, lpg: 590, ownership: 572, remittance: 276, water: 399, latrine: 386, electricity: 568, fuel: 550 };
 // PMT scores, non-zero options only (from getApplicationPageData).
-// The running total is the sum of the picked answers' scores:
-// -95 (poorest) to +237 (best-off). It is NOT the government's
-// 0–1000 score — that one is made on the server — so it is never
-// compared to the 777/814 bands.
+// The raw total is the sum of the picked answers' scores:
+// -95 (poorest) to +237 (best-off). The exact calculated PMT Score
+// (v4.9.306, proven 267/267) is round(871 + raw - 7*household/rooms).
 const PMT_SCORE_BY_OPTION = {
   '530': { 531: 12, 532: 12, 533: 12, 535: 12 },
   '1': { 443: -20, 444: -40, 445: -40, 446: -50, 521: -60, 522: -60, 523: -60, 524: -60, 525: -60 },
@@ -1445,6 +1444,68 @@ const PMT_COUNT_OPTION = {
   '1': { 1: 442, 2: 443, 3: 444, 4: 445, 5: 446, 6: 521, 7: 522, 8: 523, 9: 524, 10: 525 },
   '7': { 0: 329, 1: 330, 2: 331, 3: 332, 4: 333, 5: 526, 6: 527, 7: 528 }
 };
+// Score-effect labels (v4.9.307): every visible PMT option/check
+// shows its exact raw score effect beside the site label. Options
+// absent from PMT_SCORE_BY_OPTION score exactly 0. Rooms are the
+// exception: their label shows the live room-density penalty
+// instead of the raw 0 (see pmtRoomOptionLabel).
+const PMT_FIELD_QID = {
+  pmt_ownership: 571, pmt_floor: 536, pmt_wall: 30, pmt_roof: 393,
+  pmt_kitchen: 36, pmt_dining: 33, pmt_water: 40, pmt_latrine: 41,
+  pmt_electricity: 567, pmt_fuel: 548, pmt_lpg: 579, pmt_land: 25,
+  pmt_occupation: 22, pmt_diesel: 595, pmt_remittance: 29,
+  pmt_assets: 47
+};
+function pmtOptionScore(qid, optionId) {
+  const table = PMT_SCORE_BY_OPTION[String(qid)] || {};
+  return table[Number(optionId)] || 0;
+}
+function formatPmtScoreEffect(score) {
+  const n = Number(score) || 0;
+  return '(' + (n > 0 ? '+' + n : String(n)) + ')';
+}
+function pmtOptionScoreLabel(qid, opt) {
+  if (!opt) return '';
+  return opt.label + ' ' + formatPmtScoreEffect(pmtOptionScore(qid, opt.id));
+}
+function pmtFieldOptionLabel(fieldKey, opt, householdSize) {
+  if (!opt) return '';
+  if (fieldKey === 'no_of_room') return pmtRoomOptionLabel(opt, householdSize);
+  const qid = PMT_FIELD_QID[fieldKey];
+  return qid ? pmtOptionScoreLabel(qid, opt) : opt.label;
+}
+function pmtHouseholdCountScore(count) {
+  const n = Math.min(10, Math.max(1, Math.floor(Number(count) || 1)));
+  return pmtOptionScore(1, PMT_COUNT_OPTION['1'][n]);
+}
+function pmtChildrenCountScore(count) {
+  const n = Math.min(7, Math.max(0, Math.floor(Number(count) || 0)));
+  return pmtOptionScore(7, PMT_COUNT_OPTION['7'][n]);
+}
+// Published draft Family Card Implementation Policy 2026 bands.
+// These are policy bands only; final eligibility still follows the
+// server/programme rules, so the label says so carefully.
+function pmtEligibilityBand(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n)) return null;
+  if (n <= 777) return { range: '0–777', label: 'অত্যন্ত দরিদ্র ব্যান্ড', color: '#15803d' };
+  if (n <= 796) return { range: '778–796', label: 'দরিদ্র / অগ্রাধিকার ব্যান্ড', color: '#0f766e' };
+  if (n <= 814) return { range: '797–814', label: 'ঝুঁকিপূর্ণ নিম্ন-আয় ব্যান্ড', color: '#b45309' };
+  return { range: '815+', label: 'নীতি-ব্যান্ডের বাইরে', color: '#b91c1c' };
+}
+function pmtScoreBreakdownText(calc) {
+  if (!calc || !calc.complete) return '';
+  const penalty = Math.abs(pmtRoomPenalty(calc.householdSize, calc.rooms) || 0);
+  const rawText = calc.raw > 0 ? '+' + calc.raw : String(calc.raw);
+  const exactText = calc.exact === calc.score ? String(calc.score)
+    : calc.exact + ' → ' + calc.score;
+  return '871 ভিত্তি + raw ' + rawText + ' − রুম ' + penalty + ' = ' + exactText;
+}
+function pmtScoreBandText(calc) {
+  if (!calc || !calc.complete) return '';
+  const band = pmtEligibilityBand(calc.score);
+  return band ? 'নীতি-ব্যান্ড: ' + band.range + ' · ' + band.label : '';
+}
 // Education id -> [Q14 score, Q18 score]. Bands: illiterate and
 // Class 1–5 score 0; Class 6–12 scores 5 (head) / 0 (spouse);
 // above Class 13 scores 14 (head) / 18 (spouse).
@@ -1729,7 +1790,7 @@ function applyPmtOccupationDerivation(data) {
 // A small local parse so this block stays self-contained for tests.
 function pmtAgeYears(dob) {
   if (!dob) return null;
-  const s = String(dob).trim();
+  const s = String(dob).trim().replace(/\[[^\]]*\]/g, '');
   let y, m, d;
   let mm = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
   if (mm) { d = Number(mm[1]); m = Number(mm[2]); y = Number(mm[3]); }
@@ -1836,19 +1897,383 @@ function computePmtScoreTotal(data) {
   total += scoreOf(393, pickId(393, 'pmt_roof', undefined));
   return total;
 }
-// PMT score line: the head card's running total — the sum of the
-// picked answers' scores. Lower = poorer = more eligible. It is the
-// raw total only (-95 to +237), never the government's 0–1000 score,
-// so it is never compared to the 777/814 bands. Read-only; it
-// refreshes from recalculateHouseholdSummary whenever anything changes.
+// Exact PMT Score (calculated) (v4.9.306): proven 267/267 in
+// Helper against application.score:
+//   round(871 + raw selected PMT option scores
+//         - 7 * household_size / rooms)
+// Only per_room_score is counted once; no_of_people_score is not
+// added. Income/profession do not affect it. Every PMT question
+// must have an effective selected answer (derived, panel pick,
+// pulled/imported answer, or the established generic preset).
+// Manual answers (floor/wall/roof/Q22/rooms/LPG amount) are never
+// guessed: incomplete shows the exact missing question(s).
+const PMT_CALC_LABELS = {
+  576: 'ethnic minority', 530: 'household location/area',
+  571: 'land/house ownership', 1: 'household size',
+  7: 'children count', 12: 'head age', 14: 'head education',
+  18: 'spouse education', 500: 'rooms', 36: 'separate kitchen',
+  33: 'separate dining', 536: 'floor material',
+  393: 'roof material', 30: 'wall material', 40: 'drinking water',
+  548: 'cooking fuel', 579: 'LPG amount', 41: 'latrine type',
+  567: 'electricity source', 25: 'land amount',
+  29: 'remittance/abroad', 22: 'occupation (agriculture/labour)',
+  595: 'diesel amount', 47: 'durable assets'
+};
+const PMT_CALC_REQUIRED = [576, 530, 571, 1, 7, 12, 14, 18, 500,
+  36, 33, 536, 393, 30, 40, 548, 579, 41, 567, 25, 29, 22, 595, 47];
+const PMT_CALC_VALID = {
+  576: [577, 578], 530: [531, 532, 533, 534, 535],
+  571: PMT_OWNERSHIP_OPTIONS.map((o) => o.id),
+  1: Object.values(PMT_COUNT_OPTION['1']),
+  7: Object.values(PMT_COUNT_OPTION['7']),
+  12: [439, 440, 441], 14: [382, 383, 384, 385],
+  18: [409, 410, 411, 412, 604],
+  500: PMT_ROOMS_OPTIONS.map((o) => o.id),
+  36: PMT_KITCHEN_OPTIONS.map((o) => o.id),
+  33: PMT_DINING_OPTIONS.map((o) => o.id),
+  536: PMT_FLOOR_OPTIONS.map((o) => o.id),
+  393: PMT_ROOF_OPTIONS.map((o) => o.id),
+  30: PMT_WALL_OPTIONS.map((o) => o.id),
+  40: PMT_WATER_OPTIONS.map((o) => o.id),
+  548: PMT_FUEL_OPTIONS.map((o) => o.id),
+  579: PMT_LPG_OPTIONS.map((o) => o.id),
+  41: PMT_LATRINE_OPTIONS.map((o) => o.id),
+  567: PMT_ELECTRICITY_OPTIONS.map((o) => o.id),
+  25: PMT_LAND_OPTIONS.map((o) => o.id),
+  29: PMT_REMITTANCE_OPTIONS.map((o) => o.id),
+  22: PMT_OCCUPATION_OPTIONS.map((o) => o.id),
+  595: PMT_DIESEL_OPTIONS.map((o) => o.id),
+  47: PMT_ASSET_OPTIONS.map((o) => o.id)
+};
+function pmtCalcLabel(qid) {
+  return 'Q' + qid + (PMT_CALC_LABELS[qid] ? ' ' + PMT_CALC_LABELS[qid] : '');
+}
+function computePmtCalculatedScore(data) {
+  const head = (data && data.head) || null;
+  const members = Array.isArray(data && data.family_members)
+    ? data.family_members.filter(Boolean) : [];
+  const defs = (data && data.form_defaults) || {};
+  const ov = (defs.pmt && typeof defs.pmt === 'object') ? defs.pmt : {};
+  const corr = (data && data.corrections && data.corrections.head) || {};
+  const corrPmt = (corr.pmt && typeof corr.pmt === 'object') ? corr.pmt : {};
+  const pulled = head && Array.isArray(head.pmt_answers) ? head.pmt_answers : [];
+  const selected = {};
+  const invalid = new Set();
+  const idsOf = (raw) => {
+    if (raw === undefined || raw === null || raw === false || raw === '') return [];
+    const list = Array.isArray(raw) ? raw : [raw];
+    return [...new Set(list.map((v) => Number(v && typeof v === 'object'
+      ? (v.id ?? v.value) : v)).filter((n) => Number.isFinite(n) && n > 0))];
+  };
+  const has = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+  const set = (qid, raw, allowEmpty) => {
+    let ids = idsOf(raw);
+    if (qid === 500) ids = ids.map((id) => id >= 1 && id <= 20 ? 500 + id : id);
+    const valid = PMT_CALC_VALID[qid] || [];
+    const ok = ids.filter((id) => valid.includes(id));
+    if (ids.length && ok.length !== ids.length) invalid.add(qid);
+    if (ok.length || allowEmpty) selected[qid] = qid === 47 ? ok : ok.slice(0, 1);
+    return ok;
+  };
+  // Explicit source in precedence order. present=true with no ids
+  // is an explicit clear/opt-out and must not fall through to a
+  // pulled answer or a guessed/default value.
+  const source = (qid, headKey) => {
+    if (has(corrPmt, qid) || has(corrPmt, String(qid))) {
+      return { present: true, ids: idsOf(corrPmt[qid] ?? corrPmt[String(qid)]), explicit: true };
+    }
+    if (headKey && has(corr, headKey)) {
+      return { present: true, ids: idsOf(corr[headKey]), explicit: true };
+    }
+    if (has(ov, qid) || has(ov, String(qid))) {
+      return { present: true, ids: idsOf(ov[qid] ?? ov[String(qid)]), explicit: true };
+    }
+    if (head && headKey && head[headKey] !== undefined && head[headKey] !== null
+        && String(head[headKey]).trim() !== '') {
+      return { present: true, ids: idsOf(head[headKey]), explicit: false };
+    }
+    const pulledIds = pmtPulledAnswerIds(pulled, qid);
+    if (pulledIds && pulledIds.length) {
+      return { present: true, ids: pulledIds, explicit: false };
+    }
+    return { present: false, ids: [], explicit: false };
+  };
+  const pickManual = (qid, headKey) => {
+    const src = source(qid, headKey);
+    if (src.present && src.ids.length) set(qid, src.ids);
+  };
+  const pickGeneric = (qid, headKey, defVal) => {
+    const src = source(qid, headKey);
+    if (src.present) {
+      if (src.ids.length) set(qid, src.ids);
+      // A blank head pick falls back to the established preset on
+      // Auto-Fill; an explicit correction/override clear does not.
+      else if (!src.explicit) set(qid, [defVal]);
+    } else set(qid, [defVal]);
+  };
+  const pickDerived = (qid, derivedIds) => {
+    const src = source(qid, null);
+    if (src.present) {
+      if (src.ids.length) set(qid, src.ids);
+    } else if (derivedIds && derivedIds.length) set(qid, derivedIds);
+  };
+
+  if (!head) {
+    return { complete: false, score: null, exact: null, raw: null,
+      householdSize: 0, rooms: null, selected,
+      missingIds: PMT_CALC_REQUIRED.slice(),
+      missing: PMT_CALC_REQUIRED.map(pmtCalcLabel) };
+  }
+
+  // Derived ethnic/location.
+  const ethnicRaw = defs.is_ethnic ?? head.is_ethnic
+    ?? (typeof areaPresets !== 'undefined' ? areaPresets.is_ethnic : 0);
+  pickDerived(576, [Number(ethnicRaw) === 1 ? 577 : 578]);
+  const areaRaw = defs.area_type_id ?? head.area_type_id
+    ?? (typeof areaPresets !== 'undefined' ? areaPresets.area_type_id : 1);
+  const area = Number(areaRaw);
+  pickDerived(530, [area === 2 ? 532 : (area === 3 ? 531 : 534)]);
+
+  // Household size is the actual head + member rows (head once),
+  // matching the injector; a stale/hand total never replaces rows.
+  const householdSize = 1 + members.length;
+  set(1, [PMT_COUNT_OPTION['1'][Math.min(10, householdSize)]]);
+
+  // Children: hand count override in form_defaults wins (the
+  // injector reads it); otherwise count known DOBs under 18.
+  const childSrc = source(7, null);
+  if (childSrc.present) {
+    if (childSrc.ids.length) set(7, childSrc.ids);
+  } else if (defs.children_under_18 !== undefined
+      && defs.children_under_18 !== null
+      && String(defs.children_under_18).trim() !== ''
+      && Number.isFinite(Number(defs.children_under_18))
+      && Number(defs.children_under_18) >= 0) {
+    const kids = Math.floor(Number(defs.children_under_18));
+    set(7, [PMT_COUNT_OPTION['7'][Math.min(7, kids)]]);
+  } else {
+    const kids = [head, ...members].filter((p) => {
+      const age = pmtAgeYears(p && p.dob);
+      return age !== null && age < 18;
+    }).length;
+    set(7, [PMT_COUNT_OPTION['7'][Math.min(7, kids)]]);
+  }
+
+  // Head age/education and spouse education derivations.
+  const headAge = pmtAgeYears(corr.dob || head.dob);
+  pickDerived(12, headAge === null ? []
+    : [headAge < 41 ? 439 : (headAge < 60 ? 440 : 441)]);
+  const eduBand = {
+    88: 'illit', 188: 0, 189: 0, 190: 0, 191: 0, 192: 1, 89: 1,
+    193: 1, 90: 1, 91: 1, 92: 2, 93: 2, 194: 2, 195: 2,
+    196: 2, 197: 2, 198: 2, 199: 0, 94: 0
+  };
+  const headEduBand = eduBand[Number(corr.education_status_id
+    ?? head.education_status_id)];
+  pickDerived(14, headEduBand === undefined ? []
+    : [{ illit: 385, 0: 382, 1: 383, 2: 384 }[headEduBand]]);
+  const spouse = members.find((m) => m && (m.relation === 'Husband'
+    || m.relation === 'Wife'
+    || [159, 186].includes(Number(m.relationship_id || m.relation_id || 0))));
+  if (!spouse) pickDerived(18, [604]);
+  else {
+    const spouseBand = eduBand[Number(spouse.education_status_id)];
+    pickDerived(18, spouseBand === undefined ? []
+      : [{ illit: 412, 0: 409, 1: 410, 2: 411 }[spouseBand]]);
+  }
+
+  // Generic presets / panel picks.
+  pickGeneric(571, 'pmt_ownership', PMT_PICK_DEFAULTS.ownership);
+  pickGeneric(36, 'pmt_kitchen', PMT_PICK_DEFAULTS.kitchen);
+  pickGeneric(33, 'pmt_dining', PMT_PICK_DEFAULTS.dining);
+  pickGeneric(40, 'pmt_water', PMT_PICK_DEFAULTS.water);
+  pickGeneric(548, 'pmt_fuel', PMT_PICK_DEFAULTS.fuel);
+  pickGeneric(41, 'pmt_latrine', PMT_PICK_DEFAULTS.latrine);
+  pickGeneric(567, 'pmt_electricity', PMT_PICK_DEFAULTS.electricity);
+  pickGeneric(25, 'pmt_land', PMT_PICK_DEFAULTS.land);
+  pickGeneric(595, 'pmt_diesel', PMT_PICK_DEFAULTS.diesel);
+
+  // Remittance follows abroad derivation when active; otherwise
+  // the panel/pull pick, else established No preset.
+  const abroad = abroadCountsFromMembers(members);
+  if (abroad.any || head.abroad_derived_from_members === true) {
+    const src = source(29, 'pmt_remittance');
+    if (src.present && src.explicit && !src.ids.length) {
+      // Explicit clear stays incomplete.
+    } else set(29, [abroad.any ? 275 : 276]);
+  } else pickGeneric(29, 'pmt_remittance', PMT_PICK_DEFAULTS.remittance);
+
+  // Manual house/rooms: never guessed.
+  pickManual(536, 'pmt_floor');
+  pickManual(30, 'pmt_wall');
+  pickManual(393, 'pmt_roof');
+  pickManual(500, 'no_of_room');
+
+  // Q22: agriculture derivation wins; no-labour blank defaults to
+  // 404; labour-like blank stays exact-missing for a hand pick.
+  if (hasAgricultureProfession(data)) set(22, [402]);
+  else {
+    const src = source(22, 'pmt_occupation');
+    if (src.present && src.ids.length) set(22, src.ids);
+    else if (!src.explicit && !hasLabourLikeProfession(data)) set(22, [404]);
+  }
+
+  // LPG amount: 0 kg preset only when fuel is not LPG. With LPG
+  // fuel, a generic 590 is not an explicit amount pick (mirrors
+  // the injector), so Q579 stays exact-missing.
+  const fuel = selected[548] && selected[548][0];
+  const lpgSrc = source(579, 'pmt_lpg');
+  if (lpgSrc.present && lpgSrc.ids.length) {
+    if (!(fuel === 556 && lpgSrc.ids.length === 1
+        && lpgSrc.ids[0] === 590 && !lpgSrc.explicit)) {
+      set(579, lpgSrc.ids);
+    }
+  } else if (!lpgSrc.explicit && fuel !== 556) set(579, [PMT_PICK_DEFAULTS.lpg]);
+
+  // Assets: explicit empty (owns nothing) is complete; otherwise
+  // correction/override/head/pull pick, else established preset.
+  const assetSrc = source(47, 'pmt_assets');
+  if (head.pmt_assets_explicit === true && Array.isArray(head.pmt_assets)
+      && !assetSrc.explicit) {
+    set(47, head.pmt_assets, true);
+  } else if (assetSrc.present) {
+    if (assetSrc.ids.length) set(47, assetSrc.ids);
+    else if (assetSrc.explicit) set(47, [], true);
+    else set(47, PMT_ASSET_DEFAULT_IDS);
+  } else set(47, PMT_ASSET_DEFAULT_IDS);
+
+  const missingIds = PMT_CALC_REQUIRED.filter((qid) =>
+    !(selected[qid] && (selected[qid].length || qid === 47)));
+  const missing = missingIds.map((qid) => pmtCalcLabel(qid)
+    + (invalid.has(qid) ? ' (invalid pick)' : ''));
+  const rooms = selected[500] && selected[500][0]
+    ? selected[500][0] - 500 : null;
+  if (missingIds.length || !rooms) {
+    return { complete: false, score: null, exact: null, raw: null,
+      householdSize, rooms, selected, missingIds, missing };
+  }
+  let raw = 0;
+  Object.keys(PMT_SCORE_BY_OPTION).forEach((qid) => {
+    (selected[qid] || []).forEach((id) => {
+      raw += PMT_SCORE_BY_OPTION[qid][id] || 0;
+    });
+  });
+  const exact = Number((871 + raw - 7 * householdSize / rooms).toFixed(3));
+  return { complete: true, score: Math.round(exact), exact, raw,
+    householdSize, rooms, selected, missingIds: [], missing: [] };
+}
+function pmtCalculatedScoreText(calc) {
+  if (!calc) return 'Incomplete — missing family data';
+  if (!calc.complete) {
+    return 'Incomplete — missing ' + (calc.missing || []).join(', ');
+  }
+  return String(calc.score);
+}
 function pmtScoreLineText() {
-  const data = state.lastExtracted;
+  const data = typeof state !== 'undefined' ? state.lastExtracted : null;
   if (!data) return '—';
-  return `${computePmtScoreTotal(data)} (কম = বেশি গরিব)`;
+  return pmtCalculatedScoreText(computePmtCalculatedScore(data));
+}
+// Room-density penalty labels (v4.9.307): each rooms option shows
+// the matching penalty for the current household, using the same
+// household count as the calculated PMT Score (head once + member
+// rows). The option values/design stay unchanged and no option IDs
+// are shown; only the visible label gains e.g. "১ (-35)".
+function pmtHouseholdSize(data) {
+  if (!data || !data.head) return 0;
+  const members = Array.isArray(data.family_members)
+    ? data.family_members.filter(Boolean) : [];
+  return 1 + members.length;
+}
+function pmtRoomPenalty(householdSize, rooms) {
+  const household = Number(householdSize);
+  const roomCount = Number(rooms);
+  if (!Number.isFinite(household) || household <= 0
+      || !Number.isFinite(roomCount) || roomCount <= 0) return null;
+  return Number((-7 * household / roomCount).toFixed(3));
+}
+function formatPmtRoomPenalty(penalty) {
+  return penalty === null || penalty === undefined ? '' : String(penalty);
+}
+function pmtRoomOptionLabel(opt, householdSize) {
+  if (!opt) return '';
+  const rooms = Number(opt.id) - 500;
+  const penalty = pmtRoomPenalty(householdSize, rooms);
+  return penalty === null ? opt.label
+    : opt.label + ' (' + formatPmtRoomPenalty(penalty) + ')';
+}
+function updateRoomPenaltyLabels(data) {
+  if (typeof document === 'undefined') return;
+  const select = document.querySelector('select[data-field="no_of_room"]');
+  if (!select || !select.options) return;
+  const selected = select.value;
+  const householdSize = pmtHouseholdSize(data);
+  Array.from(select.options).forEach((option) => {
+    const opt = PMT_ROOMS_OPTIONS.find((o) => String(o.id) === String(option.value));
+    if (opt) option.textContent = pmtRoomOptionLabel(opt, householdSize);
+  });
+  // Changing option text must never change the picked rooms value.
+  if (select.value !== selected) select.value = selected;
 }
 function updatePmtScoreLine() {
+  if (typeof document === 'undefined') return;
+  const data = typeof state !== 'undefined' ? state.lastExtracted : null;
+  updateRoomPenaltyLabels(data);
+  const calc = data ? computePmtCalculatedScore(data) : null;
+  const band = calc && calc.complete ? pmtEligibilityBand(calc.score) : null;
+  const title = calc && calc.complete
+    ? 'PMT স্কোর (calculated): round(871 + raw ' + calc.raw
+      + ' - 7×' + calc.householdSize + '/' + calc.rooms + ') = '
+      + calc.exact + '. নীতি-ব্যান্ড খসড়া নীতি অনুযায়ী; চূড়ান্ত যোগ্যতা সার্ভার/কর্মসূচির নিয়মে।'
+    : 'PMT স্কোর needs every filled PMT answer; manual picks are never guessed.';
   const el = document.querySelector('[data-field="pmt_score_total"]');
-  if (el) el.textContent = pmtScoreLineText();
+  if (el) {
+    const valueEl = el.querySelector
+      ? el.querySelector('[data-pmt-score-value]') : null;
+    if (valueEl) {
+      valueEl.textContent = calc ? pmtCalculatedScoreText(calc) : '—';
+      valueEl.style.color = band ? band.color : '';
+      const breakdownEl = el.querySelector('[data-pmt-score-breakdown]');
+      if (breakdownEl) {
+        breakdownEl.textContent = calc && calc.complete
+          ? pmtScoreBreakdownText(calc) : '';
+        breakdownEl.style.display = breakdownEl.textContent ? 'block' : 'none';
+      }
+      const bandEl = el.querySelector('[data-pmt-score-band]');
+      if (bandEl) {
+        bandEl.textContent = calc && calc.complete ? pmtScoreBandText(calc) : '';
+        bandEl.style.color = band ? band.color : '';
+        bandEl.style.display = bandEl.textContent ? 'block' : 'none';
+      }
+    } else {
+      el.textContent = calc ? pmtCalculatedScoreText(calc) : '—';
+    }
+    el.title = title;
+  }
+  // Household/children score effects beside the summary counts.
+  if (data && document.getElementById) {
+    const defs = data.form_defaults || {};
+    const totalPill = document.getElementById('fcPillTotalMembers');
+    if (totalPill && defs.total_members !== undefined) {
+      totalPill.textContent = defs.total_members + ' জন '
+        + formatPmtScoreEffect(pmtHouseholdCountScore(
+            calc ? calc.householdSize : defs.total_members));
+    }
+    const childrenPill = document.getElementById('fcPillChildrenCount');
+    if (childrenPill && defs.children_under_18 !== undefined) {
+      childrenPill.textContent = defs.children_under_18 + ' জন '
+        + formatPmtScoreEffect(pmtChildrenCountScore(defs.children_under_18));
+    }
+  }
+  const dock = document.getElementById('pmtScoreDockLine');
+  if (dock) {
+    dock.textContent = calc
+      ? 'PMT স্কোর: ' + pmtCalculatedScoreText(calc)
+        + (band ? ' · ' + band.range + ' ' + band.label : '') : '';
+    dock.style.display = calc ? 'block' : 'none';
+    dock.style.color = band ? band.color : '';
+    dock.title = title;
+  }
 }
 // --- end PMT leftover picks ---
 
@@ -5189,25 +5614,12 @@ function handleIncomingMessages(e) {
 }
 
 let serverScoreState = null;
-function serverScoreText(info) {
-  if (!info) return '';
-  if (info.status === 'available'
-      && info.score !== null && info.score !== undefined) {
-    return 'Server Score: ' + info.score
-      + (info.scoreSource ? ' (' + info.scoreSource + ')' : '');
-  }
-  return info.reason || (info.status === 'pending'
-    ? 'Server Score pending…' : 'Server Score unavailable.');
-}
+// Server Score remains in the Request result and Helper only
+// (v4.9.306 visual correction). The panel PMT স্কোর/dock shows
+// only the calculated score from filled panel data, with no
+// Server Score, match, or difference beside it.
 function renderServerScore(info) {
   serverScoreState = info || null;
-  const el = $('serverScoreLine');
-  if (!el) return;
-  const text = serverScoreText(serverScoreState);
-  el.textContent = text;
-  el.style.display = text ? 'block' : 'none';
-  el.title = serverScoreState && serverScoreState.scorePath
-    ? 'Exact field: ' + serverScoreState.scorePath : '';
 }
 function clearServerScore() { renderServerScore(null); }
 function setStatus(message, mode = 'idle') {
@@ -10270,7 +10682,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     (f.options || []).forEach((opt) => {
       const o = document.createElement('option');
       o.value = String(opt.id);
-      o.textContent = opt.label;
+      // Rooms options carry the live room-density penalty for the
+      // current household (v4.9.307); every other PMT option carries
+      // its exact raw score effect beside the site label.
+      o.textContent = pmtFieldOptionLabel(f.key, opt, pmtHouseholdSize(
+        typeof state !== 'undefined' ? state.lastExtracted : null));
       inputEl.appendChild(o);
     });
     inputEl.value = targetObj[f.key] !== undefined && targetObj[f.key] !== null && String(targetObj[f.key]).trim() !== '' ? String(targetObj[f.key]) : '';
@@ -10361,7 +10777,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       box.checked = picked.includes(Number(opt.id));
       box.style.cssText = 'width:16px; height:16px; flex:0 0 auto; accent-color:#2563eb; cursor:pointer;';
       const txt = document.createElement('span');
-      txt.textContent = opt.label;
+      txt.textContent = pmtOptionScoreLabel(47, opt);
       lab.appendChild(box);
       lab.appendChild(txt);
       boxes.push(box);
@@ -10376,13 +10792,26 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       notifyChange(f.key, ids);
     });
   } else if (f.type === 'pmt_score') {
-    // PMT score total (v4.9.69): the running sum of the picked
-    // answers' scores. Read-only — it refreshes from
+    // PMT স্কোর (calculated, v4.9.306): exact formula proven
+    // 267/267. Read-only — it refreshes from
     // recalculateHouseholdSummary whenever anything changes.
     inputEl = document.createElement('div');
     inputEl.setAttribute('data-field', 'pmt_score_total');
-    inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; color:var(--text-main);';
-    inputEl.textContent = pmtScoreLineText();
+    inputEl.style.cssText = 'padding:4px 8px; color:var(--text-main);';
+    const scoreValue = document.createElement('div');
+    scoreValue.setAttribute('data-pmt-score-value', '1');
+    scoreValue.style.cssText = 'font-size:12.5px; font-weight:700;';
+    scoreValue.textContent = pmtScoreLineText();
+    const scoreBreakdown = document.createElement('div');
+    scoreBreakdown.setAttribute('data-pmt-score-breakdown', '1');
+    scoreBreakdown.style.cssText = 'font-size:11px; font-weight:600; color:var(--text-muted); margin-top:2px;';
+    const scoreBand = document.createElement('div');
+    scoreBand.setAttribute('data-pmt-score-band', '1');
+    scoreBand.style.cssText = 'font-size:11px; font-weight:700; margin-top:2px;';
+    inputEl.append(scoreValue, scoreBreakdown, scoreBand);
+    // Fill breakdown/band for the first paint; later changes refresh
+    // through recalculateHouseholdSummary -> updatePmtScoreLine.
+    setTimeout(() => { if (typeof updatePmtScoreLine === 'function') updatePmtScoreLine(); }, 0);
   } else if (f.type === 'health_select') {
     // Health (type 43, v4.9.49, v4.9.51). Default কর্মক্ষম (203) when the
     // member is not disabled and nothing was picked — the form's own
@@ -11668,6 +12097,7 @@ function clearAll() {
   state.manualNewForm = false;
   state.pulledCardExpanded = true;
   state.lastExtracted = null;
+  if (typeof updatePmtScoreLine === 'function') updatePmtScoreLine();
   cancelSaveSessionState();
   postToParent({ action: 'FC_SAVE_SESSION', sessionData: null });
   renderPreviews('head');
@@ -15404,9 +15834,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
 // bracketed month and copies the clean 15/01/1990, the format the site
 // reads first. An ISO value (1990-01-15) is reordered, not just slashed.
 function copyValueForField(f, targetObj) {
-  // PMT leftover picks (v4.9.69): the score copies as its number.
+  // PMT স্কোর (calculated, v4.9.306): copy the exact score, or the
+  // exact incomplete/missing text — never the old raw total alone.
   if (f.key === 'pmt_score_total') {
-    return state.lastExtracted ? String(computePmtScoreTotal(state.lastExtracted)) : '';
+    if (!state.lastExtracted) return '';
+    const calc = computePmtCalculatedScore(state.lastExtracted);
+    return calc.complete ? String(calc.score) : pmtCalculatedScoreText(calc);
   }
   // Benefit fields (v4.9.36): cards copy as "162, 163"; Yes/No as words.
   if (f.key === 'facilities_ids') {
@@ -15545,11 +15978,11 @@ function renderHouseholdSummaryCard(data) {
   pills.innerHTML = `
     <div class="summary-pill">
       <span class="summary-pill-label">মোট সদস্য (Total)</span>
-      <span class="summary-pill-val" id="fcPillTotalMembers">${escapeHtml(defs.total_members)} জন</span>
+      <span class="summary-pill-val" id="fcPillTotalMembers">${escapeHtml(defs.total_members)} জন ${escapeHtml(formatPmtScoreEffect(pmtHouseholdCountScore(defs.total_members)))}</span>
     </div>
     <div class="summary-pill">
       <span class="summary-pill-label">শিশু &lt;18 (Children)</span>
-      <span class="summary-pill-val" id="fcPillChildrenCount">${escapeHtml(defs.children_under_18)} জন</span>
+      <span class="summary-pill-val" id="fcPillChildrenCount">${escapeHtml(defs.children_under_18)} জন ${escapeHtml(formatPmtScoreEffect(pmtChildrenCountScore(defs.children_under_18)))}</span>
     </div>
     <div class="summary-pill">
       <span class="summary-pill-label">পুরুষ (Male)</span>
@@ -15612,6 +16045,7 @@ function renderHouseholdSummaryCard(data) {
       if ($('fcCountBreakdown')) $('fcCountBreakdown').innerHTML = countBreakdownHtml(state.lastExtracted);
       $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2);
       saveSessionState();
+      if (typeof updatePmtScoreLine === 'function') updatePmtScoreLine();
     });
     return inp;
   };
