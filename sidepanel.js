@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.331-live';
+const CURRENT_VERSION_TAG = 'v4.9.335-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -4143,6 +4143,13 @@ function deviceSocketHandleMessage(socketToken, raw) {
   if (!message || typeof message !== 'object') return;
   if (message.type === 'auth_ok') {
     deviceSocketAuthed = true;
+    // Public on/off rides the existing auth payload when the
+    // server sends it (v4.9.335): apply before any missed-popup
+    // / list sync so an off Public never flashes or pops. No
+    // extra status request is made for it.
+    if (typeof groupVoiceApplyPublicPayload === 'function') {
+      groupVoiceApplyPublicPayload(message);
+    }
     if (deviceSocket && deviceSocket._authTimer) {
       clearTimeout(deviceSocket._authTimer);
     }
@@ -4227,6 +4234,14 @@ function deviceSocketConnect() {
       if (deviceSocket === socket) {
         deviceSocket = null;
         deviceSocketAuthed = false;
+        // Transient drop: stop incoming ringing/banner and
+        // keep the call pending for reconnect revalidation;
+        // a joined call re-joins on auth (and ends there if
+        // everyone left meanwhile). A stale replaced socket
+        // closing must not touch the fresh session's call.
+        if (typeof groupVoiceOnSocketDisconnected === 'function') {
+          groupVoiceOnSocketDisconnected(false);
+        }
       }
       deviceSocketScheduleReconnect();
     };
@@ -4251,6 +4266,12 @@ function deviceSocketDisconnect() {
   }
   deviceSocketAuthed = false;
   deviceSocketToken = '';
+  // Final disconnect (deactivation / another key): end any
+  // call and clear all call/ringing/banner/active/suppression
+  // state so the next activation starts clean.
+  if (typeof groupVoiceOnSocketDisconnected === 'function') {
+    groupVoiceOnSocketDisconnected(true);
+  }
 }
 // --- end device activation (v4.9.136) ---
 
@@ -4280,12 +4301,24 @@ function deviceSocketDisconnect() {
 //          call}], iceServers, limits}
 //          (every peer incl. no-history: Admin + other devices;
 //          peer.online is null for Admin)
-//   GET  {base}/api/device/public -> {ok, room, public,
-//          iceServers, limits}; room {type:'public', id:'public',
-//          name, peer:null, memberDeviceIds, members,
-//          memberCount, unreadCount, call}
+//   Public room on/off (v4.9.332, no extra request v4.9.335):
+//          publicEnabled rides payloads already fetched/sent —
+//          socket auth_ok, GET groups, GET dm (directory),
+//          GET chat/unread, message-list payloads — plus the
+//          public_room_updated socket event. The panel never
+//          GETs {base}/api/device/public (or unread) solely to
+//          learn it; that base is only the Public messages
+//          path below. publicEnabled:false hides Public
+//          entirely (heading, row, context, call, banner,
+//          toast, badge); groups/DM keep working. A payload
+//          may also carry the room view as publicRoom / room /
+//          public {type:'public', id:'public', name, peer:null,
+//          memberDeviceIds, members, memberCount, unreadCount,
+//          call}; without one a minimal Public row is shown
+//          from unread/active-call state alone.
 //   GET  {base}/api/device/chat/unread
-//     -> {ok, total, groups:{groupId:n}, public:n, dm:{peer:n}}
+//     -> {ok, total, groups:{groupId:n}, public:n, dm:{peer:n},
+//          publicEnabled} (public is 0 while Public is off)
 //   Unified messages, same sub-shape for group/public/dm with
 //   base /api/device/groups/{groupId}, /api/device/public,
 //   /api/device/dm/{peer} (peer = 'admin' | deviceId):
@@ -4336,7 +4369,8 @@ function deviceSocketDisconnect() {
 //     chat_messages_read {conversation, conversationType,
 //     conversationId, groupId, message / messageId / reader
 //     {kind,deviceId,name} + messageIds + playedMessageId};
-//     group_updated, group_removed, group_deleted; legacy
+//     group_updated, group_removed, group_deleted;
+//     public_room_updated {publicEnabled, enabled}; legacy
 //     voice_message_created/deleted (group voice only).
 // Participant ids are device:<id> / admin:<socketId>. Mesh rule:
 // the joiner offers to every existing participant (from
@@ -4351,9 +4385,34 @@ function deviceSocketDisconnect() {
 // (navigator.permissions microphone === 'granted'); otherwise a
 // one-tap "Enable mic & join" banner shows. Already in another
 // call: banner only. Manual leave/decline suppresses that
-// sessionId only; a new session auto-accepts again.
+// sessionId only; a new session auto-accepts again. Call end
+// (v4.9.334, narrowed v4.9.335): call_ended, call_state
+// inactive, the last other participant leaving (peer_left /
+// empty roster), everyone leaving while disconnected, or a
+// final socket disconnect ends the call automatically and
+// clears call state, ringing, banner, activeCalls, list live
+// flags, pending/auto-joining and the ended session's
+// suppression, so a new call in the same room can start or
+// auto-join at once. Exception (v4.9.335): a self-started
+// GROUP call whose caller is still in it alone with invitees
+// pending keeps ringing instead of auto-ending when the last
+// peer leaves / the roster empties / a list or call_state
+// says inactive. It ends only when the caller leaves/ends
+// it, the server sends call_ended (or removes the caller /
+// the group), the 60s ring timeout for that alone period
+// expires, or an all-decline signal arrives (every known
+// invitee declined). A non-caller left alone still clears
+// exactly as v4.9.334. Photo messages stay a View photo /
+// Download file card (v4.9.335: the v4.9.334 inline
+// auto-load preview is cancelled; bytes load only on tap).
 // Block ends at the end marker below (tests extract by marker).
 const GROUP_VOICE_MAX_RECORD_MS = 120000;
+// Outgoing group ring window (v4.9.335): each period the
+// caller spends alone ringing group members gets this long
+// before the call ends itself (caller end / call_ended /
+// all-decline end it sooner). A peer joining stops the
+// window; that peer later leaving starts a fresh one.
+const GROUP_VOICE_RING_TIMEOUT_MS = 60000;
 // Messaging attachments + shared location (v4.9.322), panel only.
 // One file per message, 5 MiB hard cap enforced before reading
 // the file; executable / HTML / script / SVG types are refused.
@@ -4379,6 +4438,14 @@ const GROUP_CHAT_FILE_ACCEPT = Object.keys(GROUP_CHAT_ATTACHMENT_TYPES)
   + ',' + [...GROUP_CHAT_ATTACHMENT_MIMES].join(',');
 const GROUP_CHAT_HISTORY_CACHE_PREFIX = 'fc_pro_chat_history_v1:';
 const GROUP_CHAT_LIST_CACHE_PREFIX = 'fc_pro_chat_lists_v1:';
+// (v4.9.333) Popup dedupe is separate from seenMessageIds: a
+// history/poll load marks messages seen (no double unread
+// count) but must not suppress the live/missed popup for a
+// message that was never notified. Notified ids persist per
+// device so a panel reopen does not re-pop the same message,
+// while a message that arrived while offline (never notified)
+// still pops on first auth/init sync.
+const GROUP_CHAT_NOTIFIED_PREFIX = 'fc_pro_chat_notified_v1:';
 // Fallback only, when the server sends no iceServers.
 const GROUP_VOICE_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -4386,12 +4453,19 @@ const GROUP_VOICE_ICE_SERVERS = [
 ];
 const groupVoiceState = {
   els: null, groups: [], conversations: [],
-  publicRoom: null, openKind: '', openGroupId: '',
+  publicRoom: null, publicEnabled: true,
+  publicEnabledKnown: false, publicToggleSeq: 0,
+  publicEnabledCacheCheckedFor: '',
+  openKind: '', openGroupId: '',
   openConversationId: '', openPeer: '', messages: [], textDrafts: {},
   loadingGroups: false, loadingMessages: false, error: '',
   conversationsError: '',
   unread: 0, serverUnread: null, unreadLoadedAt: 0,
-  seenMessageIds: {}, activeCalls: {}, replyTo: null, playingId: '',
+  unreadBreakdown: null,
+  seenMessageIds: {}, notifiedMessageIds: null,
+  notifiedSummaryKey: '', missedSyncPromise: null,
+  missedSyncQueued: false,
+  activeCalls: {}, replyTo: null, playingId: '',
   loadingId: '', audioUrls: {}, iceServers: null, limits: null,
   attachmentDraft: null, locationDraft: null,
   micPermission: 'unknown', micDenied: false, micRequesting: false,
@@ -4408,10 +4482,260 @@ const groupVoiceState = {
     groupName: '', joined: false, joining: false,
     muted: false, speaking: false, selfId: '', localStream: null,
     peers: {}, startedAt: 0, joinAcked: false, joinAttempts: 0,
+    // hadPeers: this call had (or was joined expecting) other
+    // participants, so a NON-caller finding themselves alone
+    // means everyone left and the call ends (v4.9.334).
+    // isCaller (v4.9.335): we started this session (fresh
+    // join with no session, or startedBy is us); a caller
+    // alone in a group with invitees pending keeps ringing
+    // (ringingOut + ringTimer/ringDeadline) instead of
+    // auto-ending. declinedIds/allDeclined track decline
+    // signals for that ring; ringRejoinAt throttles the
+    // re-join that re-rings if the server room vanished.
+    // joinSeq cancels an in-flight join whose call ended/left
+    // during mic setup.
+    hadPeers: false, joinSeq: 0,
+    isCaller: false, ringingOut: false, ringDeadline: 0,
+    ringTimer: null, declinedIds: {}, allDeclined: false,
+    ringRejoinAt: 0,
     iceServers: null, limits: null,
     joinTimer: null, analyserTimer: null, audioCtx: null,
   },
 };
+// Public room on/off (v4.9.332): state.publicEnabled defaults
+// true (older servers send no flag anywhere). It is applied
+// only from payloads already in hand — socket auth_ok, the
+// groups/DM directory lists, unread and message-list payloads
+// (all via groupVoiceApplyTopMeta / groupVoiceApplyPublicPayload)
+// and the public_room_updated socket event (v4.9.335: no
+// extra GET /api/device/public or unread status request, and
+// toggling triggers no reload fetch either). Turning off
+// hides the Public heading/row entirely, closes an open
+// Public context, leaves a Public call, stops Public
+// ringing/banner/toast/badge and makes every Public
+// message/call event a no-op; groups and DM are untouched.
+// Turning back on shows the row again from state already
+// held (room view if a payload carried one, else a minimal
+// row; unread/active-call state keeps updating from the
+// existing unread/socket flows). The flag is persisted in
+// the list cache and applied before first render, so a
+// cached off hides Public before any flash and cached lists
+// cannot resurrect it while it is off.
+function groupVoicePublicEnabled() {
+  return groupVoiceState.publicEnabled !== false;
+}
+function groupVoicePublicFlagFrom(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (typeof payload.publicEnabled === 'boolean') {
+    return payload.publicEnabled;
+  }
+  // Nested spellings on payloads already in hand (auth_ok /
+  // directory / settings views). Only the explicit
+  // publicEnabled name is trusted nested — a bare `enabled`
+  // on a device/group object means something else.
+  for (const nested of [payload.settings, payload.publicSettings,
+    payload.directory, payload.device]) {
+    if (nested && typeof nested === 'object'
+      && typeof nested.publicEnabled === 'boolean') {
+      return nested.publicEnabled;
+    }
+  }
+  // The toggle event and auth_ok also carry `enabled` as the
+  // mirror of publicEnabled; only trust that name there.
+  if ((payload.type === 'public_room_updated'
+    || payload.type === 'auth_ok')
+    && typeof payload.enabled === 'boolean') return payload.enabled;
+  return null;
+}
+function groupVoiceEnsurePublicRoom() {
+  if (!groupVoicePublicEnabled()) return null;
+  if (!groupVoiceState.publicRoom) {
+    groupVoiceState.publicRoom = groupVoiceNormalizeConversation(
+      { id: 'public', type: 'public', name: 'Public' });
+    if (groupVoiceState.publicRoom) {
+      groupVoiceState.publicRoom.id = 'public';
+      groupVoiceState.publicRoom.kind = 'public';
+      const breakdown = groupVoiceState.unreadBreakdown;
+      if (breakdown && Number(breakdown.public) > 0) {
+        groupVoiceState.publicRoom.unreadCount = Number(breakdown.public);
+      }
+    }
+  }
+  return groupVoiceState.publicRoom;
+}
+// Apply publicEnabled (and a room view, when carried) from a
+// payload the panel already has. Never fetches anything.
+function groupVoiceApplyPublicPayload(payload, options) {
+  if (!payload || typeof payload !== 'object') return null;
+  // A fetch that started before a toggle landed carries a
+  // stale flag: the toggle event wins, list data still applies.
+  const flag = options && options.ignorePublicFlag
+    ? null : groupVoicePublicFlagFrom(payload);
+  if (flag !== null) groupVoiceSetPublicEnabled(flag, {});
+  if (!groupVoicePublicEnabled()) return flag;
+  const raw = (payload.publicRoom && typeof payload.publicRoom === 'object')
+    ? payload.publicRoom
+    : (payload.room && typeof payload.room === 'object'
+      && (payload.room.type === 'public' || payload.room.id === 'public')
+      ? payload.room
+      : (payload.public && typeof payload.public === 'object'
+        ? payload.public : null));
+  if (raw) {
+    const room = groupVoiceNormalizeConversation(
+      Object.assign({ id: 'public', type: 'public', name: 'Public' }, raw));
+    if (room) {
+      room.id = 'public';
+      room.kind = 'public';
+      const previous = groupVoiceState.publicRoom;
+      if (previous && previous.lastMessage && !room.lastMessage) {
+        room.lastMessage = previous.lastMessage;
+        room.lastMessageAt = previous.lastMessageAt;
+      }
+      if (previous && previous.unreadCount && !room.unreadCount
+        && raw.unreadCount === undefined) {
+        room.unreadCount = previous.unreadCount;
+      }
+      groupVoiceState.publicRoom = room;
+      groupVoiceSaveCachedLists('public');
+      groupVoiceNoteListCall('public', 'public', '', room.name, room.call);
+      groupVoiceRefreshButton();
+    }
+  } else if (flag === true) {
+    groupVoiceEnsurePublicRoom();
+  }
+  return flag;
+}
+function groupVoiceSetPublicEnabled(enabled, options) {
+  if (typeof enabled !== 'boolean') return false;
+  options = options || {};
+  const was = groupVoicePublicEnabled();
+  const wasKnown = groupVoiceState.publicEnabledKnown;
+  groupVoiceState.publicEnabled = enabled;
+  if (!options.cached) groupVoiceState.publicEnabledKnown = true;
+  if (was !== enabled) groupVoiceState.publicToggleSeq++;
+  // Repeated payloads with the same known state are no-ops
+  // (the 15s poll must not re-render/re-save every cycle),
+  // unless Public state somehow resurfaced while off.
+  if (enabled && was && wasKnown) return true;
+  if (!enabled && !was && wasKnown && !groupVoiceState.publicRoom
+    && groupVoiceState.openKind !== 'public'
+    && !groupVoiceState.activeCalls.public
+    && !(groupVoiceState.bannerTarget
+      && groupVoiceState.bannerTarget.kind === 'public')
+    && !(groupVoiceState.ringing
+      && groupVoiceState.ringing.key === 'public:public')
+    && !(groupVoiceState.call.kind === 'public'
+      && (groupVoiceState.call.joined
+        || groupVoiceState.call.joining))) return true;
+  if (!enabled) {
+    const knownUnread = groupVoiceState.publicRoom
+      ? (Number(groupVoiceState.publicRoom.unreadCount) || 0)
+      : (groupVoiceState.unreadBreakdown
+        ? (Number(groupVoiceState.unreadBreakdown.public) || 0) : 0);
+    if (knownUnread && groupVoiceState.serverUnread !== null) {
+      groupVoiceState.serverUnread = Math.max(
+        0, groupVoiceState.serverUnread - knownUnread);
+    }
+    groupVoiceState.publicRoom = null;
+    delete groupVoiceState.activeCalls.public;
+    if (groupVoiceState.pendingAutoCall
+      && groupVoiceState.pendingAutoCall.kind === 'public') {
+      groupVoiceState.pendingAutoCall = null;
+    }
+    if (groupVoiceState.ringing
+      && groupVoiceState.ringing.key === 'public:public') {
+      groupVoiceStopRinging();
+    }
+    if (groupVoiceState.bannerTarget
+      && groupVoiceState.bannerTarget.kind === 'public') {
+      groupVoiceHideBanner();
+    }
+    try {
+      for (const toastId of ['groupVoiceToast',
+        'groupVoiceToastSummary']) {
+        const toast = typeof document !== 'undefined'
+          && document.getElementById
+          && document.getElementById(toastId);
+        if (toast && toast._groupVoiceContext
+          && toast._groupVoiceContext.kind === 'public') {
+          toast.style.display = 'none';
+          if (toast._hideTimer) clearTimeout(toast._hideTimer);
+          toast._groupVoiceContext = null;
+        }
+      }
+      if (typeof postToParent === 'function') {
+        postToParent({ action: 'FC_MESSAGE_POPUP_HIDE',
+          contextKind: 'public' });
+      }
+    } catch (_) {}
+    const call = groupVoiceState.call;
+    if (call.kind === 'public' && (call.joined || call.joining)) {
+      // Local leave only (no session suppression): the server
+      // turned the room off, and turning it back on must be
+      // able to auto-join a live Public call again.
+      groupVoiceLeaveCall(false);
+    }
+    if (groupVoiceState.openKind === 'public') {
+      if (groupVoiceState.recording) {
+        groupVoiceState.recording.discarded = true;
+        groupVoiceStopRecording();
+      }
+      if (groupVoiceState.recordPreview) {
+        try { URL.revokeObjectURL(groupVoiceState.recordPreview.url); }
+        catch (_) {}
+        groupVoiceState.recordPreview = null;
+      }
+      try {
+        if (groupVoicePlayer) groupVoicePlayer.pause();
+      } catch (_) {}
+      groupVoiceState.playingId = '';
+      groupVoiceState.openKind = '';
+      groupVoiceState.openGroupId = '';
+      groupVoiceState.openConversationId = '';
+      groupVoiceState.openPeer = '';
+      groupVoiceState.messages = [];
+      groupVoiceState.replyTo = null;
+      groupVoiceState.historyNotice = '';
+      groupVoiceState.historyCachedAt = 0;
+      groupVoiceClearStagingDrafts();
+    }
+    // Persist flag:false + no room: cached lists stay Public-free.
+    // No unread/public refetch (v4.9.335): the badge total was
+    // adjusted locally above, and the next already-scheduled
+    // unread/list load carries the authoritative total.
+    groupVoiceSaveCachedLists('public');
+    groupVoiceRefreshButton();
+    groupVoiceRender();
+    return true;
+  }
+  // Back on: show the row from state already held; no
+  // public/unread reload fetch (v4.9.335).
+  groupVoiceEnsurePublicRoom();
+  groupVoiceSaveCachedLists();
+  groupVoiceRefreshButton();
+  groupVoiceRender();
+  return true;
+}
+function groupVoiceApplyCachedPublicEnabled() {
+  // Before the server/socket has spoken this session, the list
+  // cache flag is the last known state: an off Public must not
+  // flash back (or toast/ring) from a stale cached room.
+  if (groupVoiceState.publicEnabledKnown) return;
+  const owner = groupVoiceCacheOwner();
+  if (groupVoiceState.publicEnabledCacheCheckedFor === owner) return;
+  groupVoiceState.publicEnabledCacheCheckedFor = owner;
+  const store = groupVoiceStorage();
+  if (!store) return;
+  try {
+    const parsed = JSON.parse(store.getItem(
+      GROUP_CHAT_LIST_CACHE_PREFIX + owner) || 'null');
+    if (parsed && typeof parsed.publicEnabled === 'boolean'
+      && parsed.publicEnabled !== groupVoicePublicEnabled()) {
+      groupVoiceSetPublicEnabled(parsed.publicEnabled,
+        { cached: true });
+    }
+  } catch (_) {}
+}
 function groupVoiceOwnParticipantId() {
   const call = groupVoiceState.call;
   if (call.selfId) return String(call.selfId);
@@ -4600,10 +4924,27 @@ function groupVoiceNormalizeMessage(raw) {
   const captionRaw = attachment.caption !== undefined ? attachment.caption
     : (raw.caption !== undefined ? raw.caption
       : (kind === 'attachment' || kind === 'location' ? text : ''));
-  const senderKind = String(raw.senderKind || '').toLowerCase() === 'admin'
+  // Sender shape tolerance (v4.9.333): canonical
+  // senderKind/senderDeviceId, plus senderId ('admin' |
+  // 'device:<id>' | raw id) and a nested sender object, with
+  // any 'device:' prefix stripped from the raw device id.
+  // Own-message suppression must never depend on one spelling.
+  const senderObj = (raw.sender && typeof raw.sender === 'object')
+    ? raw.sender : {};
+  const senderIdRaw = String(raw.senderId || senderObj.id
+    || senderObj.participantId || '');
+  const senderKindRaw = String(raw.senderKind || senderObj.kind
+    || senderObj.role || '').toLowerCase();
+  const senderKind = (senderKindRaw === 'admin'
+    || senderIdRaw === 'admin' || senderIdRaw.startsWith('admin:'))
     ? 'admin' : 'device';
-  const senderDeviceId = raw.senderDeviceId === undefined
-    || raw.senderDeviceId === null ? '' : String(raw.senderDeviceId);
+  const senderDeviceId = String(
+    raw.senderDeviceId !== undefined && raw.senderDeviceId !== null
+      ? raw.senderDeviceId
+      : (senderObj.deviceId !== undefined
+        && senderObj.deviceId !== null ? senderObj.deviceId
+        : (senderKind === 'device' ? senderIdRaw : '')))
+    .replace(/^device:/, '');
   const senderId = senderKind === 'admin' ? 'admin'
     : (senderDeviceId ? 'device:' + senderDeviceId : '');
   const parseTime = (value) => {
@@ -4638,15 +4979,17 @@ function groupVoiceNormalizeMessage(raw) {
       ? longitude : null,
     accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
     capturedAt: parseTime(capturedRaw),
-    conversationType: String(raw.conversationType || ''),
-    conversationId: raw.conversationId === undefined
-      || raw.conversationId === null ? '' : String(raw.conversationId),
+    conversationType: String(raw.conversationType
+      || (raw.conversation && raw.conversation.type) || ''),
+    conversationId: String(raw.conversationId
+      || (raw.conversation && (raw.conversation.id
+        || raw.conversation.conversationId)) || ''),
     groupId: raw.groupId === undefined || raw.groupId === null
       ? '' : String(raw.groupId),
     senderKind,
     senderId,
     senderDeviceId,
-    senderName: groupVoiceCleanText(raw.senderName)
+    senderName: groupVoiceCleanText(raw.senderName || senderObj.name)
       || (senderKind === 'admin' ? 'Admin' : 'Device'),
     mimeType: groupVoiceCleanText(mimeRaw, 120).toLowerCase()
       || (kind === 'voice' ? 'audio/webm'
@@ -4797,6 +5140,7 @@ function groupVoiceContext() {
     };
   }
   if (state.openKind === 'public') {
+    if (!groupVoicePublicEnabled()) return null;
     return {
       kind: 'public', id: 'public', peer: '',
       name: (state.publicRoom && state.publicRoom.name) || 'Public',
@@ -5005,6 +5349,7 @@ function groupVoiceSaveCachedHistory(context, messages) {
 }
 function groupVoiceCacheAppendMessage(context, message) {
   if (!context || !message) return;
+  if (context.kind === 'public' && !groupVoicePublicEnabled()) return;
   const cached = groupVoiceLoadCachedHistory(context);
   const list = cached ? cached.messages : [];
   const index = list.findIndex((m) => m.id === message.id);
@@ -5044,20 +5389,27 @@ function groupVoiceSaveCachedLists(authoritative) {
     const pick = (section, current, cached) => (
       authoritative === section || (current && current.length)
         ? current : (cached || current));
+    const publicEnabled = groupVoiceState.publicEnabledKnown
+      ? groupVoicePublicEnabled()
+      : (previous && typeof previous.publicEnabled === 'boolean'
+        ? previous.publicEnabled : groupVoicePublicEnabled());
     store.setItem(key, JSON.stringify({
       savedAt: Date.now(),
+      publicEnabled,
       groups: pick('groups', groupVoiceState.groups,
         previous && previous.groups),
       conversations: pick('conversations', groupVoiceState.conversations,
         previous && previous.conversations),
-      publicRoom: authoritative === 'public' || groupVoiceState.publicRoom
-        ? groupVoiceState.publicRoom
-        : (previous && previous.publicRoom) || null,
+      publicRoom: !publicEnabled ? null
+        : (authoritative === 'public' || groupVoiceState.publicRoom
+          ? groupVoiceState.publicRoom
+          : (previous && previous.publicRoom) || null),
     }));
     return true;
   } catch (_) { return false; }
 }
 function groupVoiceLoadCachedLists() {
+  groupVoiceApplyCachedPublicEnabled();
   const store = groupVoiceStorage();
   if (!store) return false;
   if (groupVoiceState.groups.length || groupVoiceState.conversations.length
@@ -5079,7 +5431,10 @@ function groupVoiceLoadCachedLists() {
     groupVoiceState.conversations = revive(
       parsed.conversations, groupVoiceNormalizeConversation)
       .filter((c) => c.kind === 'dm');
-    groupVoiceState.publicRoom = parsed.publicRoom
+    // Cached room only while Public is on: a cached off (or a
+    // server/socket off this session) never resurrects it.
+    groupVoiceState.publicRoom = groupVoicePublicEnabled()
+      && parsed.publicRoom
       ? revive([parsed.publicRoom], groupVoiceNormalizeConversation)[0] || null
       : null;
     if (groupVoiceState.publicRoom) {
@@ -5095,7 +5450,10 @@ function groupVoiceClearChatCache() {
   const store = groupVoiceStorage();
   if (!store) return;
   try {
-    const prefixes = [GROUP_CHAT_HISTORY_CACHE_PREFIX, GROUP_CHAT_LIST_CACHE_PREFIX];
+    const prefixes = [GROUP_CHAT_HISTORY_CACHE_PREFIX,
+      GROUP_CHAT_LIST_CACHE_PREFIX, GROUP_CHAT_NOTIFIED_PREFIX];
+    groupVoiceState.notifiedMessageIds = null;
+    groupVoiceState.notifiedSummaryKey = '';
     const drop = [];
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i);
@@ -5142,10 +5500,31 @@ function groupVoiceSocketKind(type) {
     call_invite: 'call_invite',
     call_state: 'call_state',
     call_ended: 'call_ended',
+    // (v4.9.335) Defensive decline/timeout signals: no
+    // current server sends them, but a ringing caller call
+    // must end on all-decline / ring timeout if one does.
+    call_declined: 'call_declined',
+    call_decline: 'call_declined',
+    call_participant_declined: 'call_declined',
+    participant_declined: 'call_declined',
+    call_all_declined: 'call_all_declined',
+    all_declined: 'call_all_declined',
+    call_timeout: 'call_timeout',
+    call_ring_timeout: 'call_timeout',
+    call_timed_out: 'call_timeout',
     chat_message_created: 'message',
     voice_message_created: 'message',
     attachment_message_created: 'message',
     location_message_created: 'message',
+    // (v4.9.333) Receive-only aliases: a live event under a
+    // neighbouring name must still popup, never drop silently.
+    // Canonical sends are unchanged; dedupe is by message id.
+    chat_message: 'message',
+    message_created: 'message',
+    new_message: 'message',
+    dm_message_created: 'message',
+    group_message_created: 'message',
+    public_message_created: 'message',
     chat_message_deleted: 'message_deleted',
     voice_message_deleted: 'message_deleted',
     chat_messages_read: 'messages_read',
@@ -5154,6 +5533,7 @@ function groupVoiceSocketKind(type) {
     group_removed: 'group_removed',
     group_deleted: 'group_removed',
     call_error: 'call_error',
+    public_room_updated: 'public_room_updated',
   };
   return map[String(type || '')] || '';
 }
@@ -5363,6 +5743,7 @@ function groupVoiceEnsureUi() {
     const mode = groupVoiceState.bannerMode;
     groupVoiceHideBanner();
     if (!target) return;
+    if (target.kind === 'public' && !groupVoicePublicEnabled()) return;
     void groupVoiceOpen(target, mode !== 'in-call');
   });
   bannerDismiss.addEventListener('click', () => groupVoiceHideBanner(true));
@@ -5415,9 +5796,11 @@ function groupVoiceEnsureUi() {
     + 'background:linear-gradient(180deg,rgba(37,99,235,.10),rgba(100,116,139,.08));'
     + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);');
   const body = groupVoiceEl('div',
-    'flex:1;overflow-y:auto;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch;');
+    'flex:1;min-height:0;overflow-y:auto;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch;');
   const composer = groupVoiceEl('div',
-    'display:none;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));'
+    'display:none;flex:none;width:100%;max-width:100%;box-sizing:border-box;'
+    + 'max-height:60dvh;overflow-y:auto;'
+    + 'padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));'
     + 'border-top:1px solid rgba(100,116,139,.28);'
     + 'background:linear-gradient(180deg,rgba(148,163,184,.10),rgba(148,163,184,.16));'
     + 'backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);');
@@ -5461,7 +5844,7 @@ function groupVoiceRefreshButton() {
     .reduce((sum, g) => sum + (g.unreadCount || 0), 0)
     + groupVoiceState.conversations
       .reduce((sum, c) => sum + (c.unreadCount || 0), 0)
-    + (groupVoiceState.publicRoom
+    + (groupVoicePublicEnabled() && groupVoiceState.publicRoom
       ? (groupVoiceState.publicRoom.unreadCount || 0) : 0);
   // /api/device/chat/unread total is authoritative when loaded;
   // row sums are the local fallback.
@@ -5470,11 +5853,13 @@ function groupVoiceRefreshButton() {
     : groupVoiceState.unread + rowUnread;
   const count = unread
     + Object.keys(groupVoiceState.activeCalls).filter(
-      (key) => !(inCall && groupVoiceState.call.roomId === key)).length;
+      (key) => (groupVoicePublicEnabled() || key !== 'public')
+        && !(inCall && groupVoiceState.call.roomId === key)).length;
   els.badge.style.display = count > 0 ? 'block' : 'none';
   els.badge.textContent = count > 9 ? '9+' : String(count);
+  const ringingOut = inCall && groupVoiceState.call.ringingOut;
   groupVoiceSetLabel(els.navLabel, inCall ? 'mic' : 'message',
-    inCall ? 'In call' : 'Messages', 15);
+    ringingOut ? 'Ringing' : (inCall ? 'In call' : 'Messages'), 15);
 }
 // A call target: {kind:'group'|'public'|'dm', id, peer, name,
 // sessionId, startedAt, fromName, iceServers, limits}. id is the
@@ -5486,6 +5871,195 @@ function groupVoiceStartedByName(startedBy) {
   if (!startedBy) return '';
   if (typeof startedBy === 'string') return groupVoiceCleanText(startedBy);
   return groupVoiceCleanText(startedBy.name);
+}
+// Caller identity (v4.9.335): startedBy is a participant view
+// {id:'device:<id>', deviceId, name}; a bare name string can
+// never prove we started the call.
+function groupVoiceStartedByIsSelf(startedBy) {
+  if (!startedBy || typeof startedBy !== 'object') return false;
+  return groupVoiceIsSelfId(startedBy.id)
+    || groupVoiceIsSelfId(startedBy.participantId)
+    || groupVoiceIsSelfId(startedBy.deviceId);
+}
+// Known group invitees (other members) as participant ids, or
+// null when membership is unknown (no loaded group / count
+// only) — unknown means invitees are assumed pending, so a
+// ringing caller is never cut off by missing list data. A
+// known sole-member group returns []: nobody to ring.
+function groupVoiceCallInviteeIds() {
+  const call = groupVoiceState.call;
+  if (call.kind !== 'group') return null;
+  const group = groupVoiceState.groups.find((g) => g.id === call.roomId);
+  if (!group) return null;
+  const ids = [];
+  const add = (raw) => {
+    const value = String(raw === undefined || raw === null ? '' : raw);
+    if (!value) return;
+    const id = /^(device|admin):/.test(value) ? value : 'device:' + value;
+    if (!groupVoiceIsSelfId(id) && !ids.includes(id)) ids.push(id);
+  };
+  (group.memberDeviceIds || []).forEach(add);
+  (group.members || []).forEach((member) => {
+    if (member) add(member.participantId || member.id || member.deviceId);
+  });
+  if (ids.length) return ids;
+  if ((group.memberDeviceIds && group.memberDeviceIds.length)
+    || (group.members && group.members.length)) return [];
+  if (Number.isFinite(Number(group.memberCount))
+    && group.memberCount !== null && group.memberCount !== undefined) {
+    return Number(group.memberCount) <= 1 ? [] : null;
+  }
+  return null;
+}
+function groupVoiceCallInviteesPending() {
+  const call = groupVoiceState.call;
+  if (call.allDeclined) return false;
+  const invitees = groupVoiceCallInviteeIds();
+  if (!invitees) return true;
+  return invitees.some((id) => !call.declinedIds[id] && !call.peers[id]);
+}
+// The one ringing predicate: caller, group, joined, alone,
+// invitees still pending. Everything else keeps v4.9.334
+// alone-ends-the-call cleanup.
+function groupVoiceCallerRingingPending() {
+  const call = groupVoiceState.call;
+  return !!(call.joined && call.isCaller && call.kind === 'group'
+    && !Object.keys(call.peers).length
+    && groupVoiceCallInviteesPending());
+}
+function groupVoiceStopRingingOut() {
+  const call = groupVoiceState.call;
+  if (call.ringTimer) clearTimeout(call.ringTimer);
+  call.ringTimer = null;
+  call.ringingOut = false;
+  call.ringDeadline = 0;
+}
+// Sync ringingOut with reality. Entering the alone-ringing
+// state starts a fresh ring window; a peer present (or no
+// invitees left) stops it and resets declines for the next
+// ring. Returns true while the caller keeps ringing.
+function groupVoiceUpdateRingingOut() {
+  const call = groupVoiceState.call;
+  if (Object.keys(call.peers).length) {
+    groupVoiceStopRingingOut();
+    call.declinedIds = {};
+    call.allDeclined = false;
+    return false;
+  }
+  if (!groupVoiceCallerRingingPending()) {
+    groupVoiceStopRingingOut();
+    return false;
+  }
+  if (!call.ringingOut) {
+    call.ringingOut = true;
+    call.ringDeadline = Date.now() + GROUP_VOICE_RING_TIMEOUT_MS;
+    if (call.ringTimer) clearTimeout(call.ringTimer);
+    call.ringTimer = setTimeout(() => {
+      call.ringTimer = null;
+      if (!groupVoiceCallerRingingPending()) {
+        groupVoiceUpdateRingingOut();
+        return;
+      }
+      // Ring timeout: nobody joined this ring window. End
+      // through the normal cleanup (server told, suppression
+      // cleared) so a new call can start at once.
+      groupVoiceEndCall({
+        kind: call.kind, id: call.roomId, peer: call.peer,
+        name: call.groupName, sessionId: call.sessionId,
+      }, {
+        notifyServer: true,
+        errorText: 'No one joined — the call ended.',
+      });
+    }, GROUP_VOICE_RING_TIMEOUT_MS);
+  }
+  return true;
+}
+// Keep a ringing caller alive against an alone/inactive
+// signal that v4.9.334 would have ended on. With resend, a
+// throttled call_join re-creates/re-rings the server room if
+// it vanished (redeploy, everyone-else-left cleanup); if the
+// room still exists the server treats it as already-in.
+function groupVoiceKeepCallerRinging(target, options) {
+  const call = groupVoiceState.call;
+  if (!groupVoiceUpdateRingingOut()) return false;
+  const keepTarget = {
+    kind: call.kind, id: call.roomId, peer: call.peer,
+    name: call.groupName, sessionId: call.sessionId,
+    startedAt: call.startedAtRaw,
+  };
+  groupVoiceState.activeCalls[call.roomId] = keepTarget;
+  const group = groupVoiceState.groups.find((g) => g.id === call.roomId);
+  if (group) {
+    group.callActive = true;
+    group.call = {
+      active: true, participants: group.callParticipants || [],
+      sessionId: call.sessionId, startedBy: null,
+      startedAt: call.startedAtRaw,
+    };
+  }
+  if (options && options.resend
+    && Date.now() - (call.ringRejoinAt || 0) >= 10000) {
+    call.ringRejoinAt = Date.now();
+    call.joinAcked = false;
+    call.joinAttempts = 0;
+    groupVoiceSendJoin();
+  }
+  groupVoiceRefreshButton();
+  groupVoiceRenderCallBar();
+  return true;
+}
+// Decline signals (v4.9.335): the current server sends none
+// (decline is client-side suppression), so this is defensive
+// for a server that does: allDeclined flags, declined id
+// lists, or a single declined participant. Ends the ringing
+// caller call only when every known invitee has declined
+// (or the signal says all declined); otherwise ringing
+// continues for the rest. Returns true when it ended.
+function groupVoiceNoteCallDecline(message, target, singleId) {
+  const call = groupVoiceState.call;
+  if (!call.joined || !call.isCaller || call.kind !== 'group') return false;
+  if (target && (target.kind !== call.kind || target.id !== call.roomId)) {
+    return false;
+  }
+  const msg = message || {};
+  let hadSignal = !!singleId;
+  if (msg.allDeclined === true || msg.all_declined === true
+    || msg.declinedAll === true
+    || ['all_declined', 'all-declined', 'everyone_declined']
+      .includes(String(msg.reason || ''))) {
+    call.allDeclined = true;
+    hadSignal = true;
+  }
+  const lists = [msg.declinedIds, msg.declinedParticipantIds,
+    msg.declined, msg.declines];
+  for (const list of lists) {
+    if (!Array.isArray(list) || !list.length) continue;
+    hadSignal = true;
+    for (const entry of list) {
+      const raw = entry && typeof entry === 'object'
+        ? (entry.participantId || entry.id || entry.deviceId) : entry;
+      if (raw) call.declinedIds[String(raw)] = true;
+    }
+  }
+  if (singleId) call.declinedIds[String(singleId)] = true;
+  // No decline signal in this event: never end here (a
+  // sole-member group has no pending invitees, but that is
+  // not everyone declining).
+  if (!hadSignal) return false;
+  if (!Object.keys(call.peers).length
+    && !groupVoiceCallInviteesPending()) {
+    groupVoiceEndCall({
+      kind: call.kind, id: call.roomId, peer: call.peer,
+      name: call.groupName, sessionId: call.sessionId,
+    }, {
+      notifyServer: true,
+      errorText: 'Everyone declined — the call ended.',
+    });
+    return true;
+  }
+  groupVoiceUpdateRingingOut();
+  groupVoiceRenderCallBar();
+  return false;
 }
 // Incoming-call ringing (v4.9.322): visual banner always,
 // vibration where available, and a WebAudio oscillator ringtone
@@ -5530,6 +6104,7 @@ function groupVoiceRingPulse() {
 }
 function groupVoiceStartRinging(target) {
   if (!target || !target.id) return;
+  if (target.kind === 'public' && !groupVoicePublicEnabled()) return;
   const key = target.kind + ':' + target.id;
   const current = groupVoiceState.ringing;
   if (current && current.key === key) return;
@@ -5596,9 +6171,11 @@ function groupVoiceUnlockRingAudio() {
 }
 // New-message popup notifications (v4.9.322): toast with
 // sender / room / type / preview for text, voice, attachment,
-// photo and location. Tap opens the conversation. Never for
-// own messages or the currently open conversation (caller
-// enforces). Short beep only after user interaction
+// photo and location. Tap opens the conversation. Only own
+// messages are suppressed (v4.9.333): the popup shows even
+// for the currently open conversation / sheet behind the
+// form, deduped by notified message id, never by seen.
+// Short beep only after user interaction
 // (autoplay-safe), vibration where available, and a browser
 // Notification when permission is granted and the panel is
 // hidden. Unread badge is the Messages pill (existing).
@@ -5651,8 +6228,65 @@ function groupVoiceMaybeRequestNotificationPermission() {
     if (asked && asked.catch) asked.catch(() => {});
   } catch (_) {}
 }
-function groupVoiceShowMessageToast(context, incoming) {
+// --- Popup notified dedupe (v4.9.333) ---
+function groupVoiceNotifiedLoad() {
+  const owner = groupVoiceCacheOwner();
+  if (groupVoiceState.notifiedMessageIds
+    && groupVoiceState.notifiedLoadedFor === owner) {
+    return groupVoiceState.notifiedMessageIds;
+  }
+  const merged = Object.assign({},
+    groupVoiceState.notifiedMessageIds || {});
+  let summaryKey = groupVoiceState.notifiedSummaryKey || '';
+  const store = groupVoiceStorage();
+  if (store) {
+    try {
+      const parsed = JSON.parse(store.getItem(
+        GROUP_CHAT_NOTIFIED_PREFIX + owner) || 'null');
+      const ids = Array.isArray(parsed) ? parsed
+        : (parsed && Array.isArray(parsed.ids) ? parsed.ids : []);
+      for (const id of ids) if (id) merged[String(id)] = true;
+      if (parsed && parsed.summaryKey && !summaryKey) {
+        summaryKey = String(parsed.summaryKey);
+      }
+    } catch (_) {}
+  }
+  groupVoiceState.notifiedMessageIds = merged;
+  groupVoiceState.notifiedLoadedFor = owner;
+  groupVoiceState.notifiedSummaryKey = summaryKey;
+  return merged;
+}
+function groupVoiceNotifiedSave() {
+  const store = groupVoiceStorage();
+  if (!store) return;
   try {
+    const ids = Object.keys(groupVoiceNotifiedLoad()).slice(-300);
+    store.setItem(GROUP_CHAT_NOTIFIED_PREFIX + groupVoiceCacheOwner(),
+      JSON.stringify({
+        ids, summaryKey: groupVoiceState.notifiedSummaryKey || '',
+      }));
+  } catch (_) {}
+}
+function groupVoiceWasNotified(messageId) {
+  if (!messageId) return false;
+  return !!groupVoiceNotifiedLoad()[String(messageId)];
+}
+function groupVoiceMarkNotified(messageId) {
+  if (!messageId) return;
+  const notified = groupVoiceNotifiedLoad();
+  notified[String(messageId)] = true;
+  const keys = Object.keys(notified);
+  if (keys.length > 300) {
+    for (const key of keys.slice(0, keys.length - 300)) {
+      delete notified[key];
+    }
+  }
+  groupVoiceNotifiedSave();
+}
+function groupVoiceShowMessageToast(context, incoming, options) {
+  try {
+    if (context && context.kind === 'public'
+      && !groupVoicePublicEnabled()) return;
     const els = groupVoiceEnsureUi();
     if (!els || !context || !incoming) return;
     const room = groupVoiceRoomName(context);
@@ -5662,20 +6296,40 @@ function groupVoiceShowMessageToast(context, incoming) {
       ? (groupVoiceIsImageMessage(incoming) ? 'Photo' : 'Attachment')
       : (incoming.kind === 'location' ? 'Location'
         : (incoming.kind === 'voice' ? 'Voice message' : 'Message'));
-    let toast = document.getElementById('groupVoiceToast');
+    // (v4.9.333) Stacked slots: the missed summary and the
+    // latest missed message show together, neither overwriting
+    // the other. Live popups use the primary slot at the top.
+    const slot = options && options.slot === 'summary'
+      ? 'summary' : (options && options.slot === 'latest'
+        ? 'latest' : 'live');
+    const toastId = slot === 'summary'
+      ? 'groupVoiceToastSummary' : 'groupVoiceToast';
+    const toastTop = slot === 'latest' ? '76px' : '10px';
+    let toast = document.getElementById(toastId);
     if (!toast) {
       toast = groupVoiceEl('div',
-        'position:fixed;left:10px;right:10px;top:10px;z-index:2147483000;'
+        'position:fixed;left:10px;right:10px;top:' + toastTop
+        + ';z-index:2147483000;'
         + 'display:none;align-items:center;gap:10px;color:#fff;border-radius:14px;'
         + 'background:linear-gradient(145deg,rgba(30,41,59,.92),rgba(15,23,42,.94));'
         + 'border:1px solid rgba(148,163,184,.4);'
         + 'backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);'
         + 'padding:10px 12px;box-shadow:0 14px 36px rgba(15,23,42,.4);font-size:13px;'
         + 'cursor:pointer;');
-      toast.id = 'groupVoiceToast';
+      toast.id = toastId;
       toast.setAttribute('role', 'status');
-      document.body.appendChild(toast);
     }
+    // Re-assert visibility on every show and keep the toast as
+    // the last body child: a stale hidden state, an old top
+    // offset or a later-appended sheet must never bury it.
+    toast.style.position = 'fixed';
+    toast.style.top = toastTop;
+    toast.style.zIndex = '2147483000';
+    toast.style.visibility = 'visible';
+    toast.style.opacity = '1';
+    toast.style.pointerEvents = 'auto';
+    if (document.body) document.body.appendChild(toast);
+    toast._groupVoiceContext = context;
     toast.textContent = '';
     toast.appendChild(groupVoiceAvatar(sender,
       context.kind === 'public' ? 'public'
@@ -5701,6 +6355,11 @@ function groupVoiceShowMessageToast(context, incoming) {
     toast._hideTimer = setTimeout(hide, 8000);
     toast.onclick = () => {
       hide();
+      if (!['group', 'public', 'dm'].includes(context.kind)
+        || (context.kind === 'public' && !groupVoicePublicEnabled())) {
+        void groupVoiceOpen();
+        return;
+      }
       void groupVoiceOpen({
         kind: context.kind, id: context.id,
         peer: context.peer || '', name: room,
@@ -5710,6 +6369,24 @@ function groupVoiceShowMessageToast(context, incoming) {
       if (e && e.stopPropagation) e.stopPropagation();
       hide();
     };
+    // (v4.9.333) The in-panel toast lives inside the bookmarklet
+    // drawer iframe: with the drawer closed (visibility:hidden,
+    // translated off-screen) it can never be seen. Mirror every
+    // popup to the host page; the bookmarklet shows it there
+    // only while the drawer is closed, tap opens the drawer +
+    // conversation. Standalone/dummy panels have no host and
+    // keep the in-panel toast only.
+    if (typeof postToParent === 'function') {
+      postToParent({
+        action: 'FC_MESSAGE_POPUP', slot,
+        title: sender + ' · ' + room,
+        body: typeLabel + (preview ? ' — ' + preview : ''),
+        context: {
+          kind: context.kind, id: context.id || '',
+          peer: context.peer || '', name: room,
+        },
+      });
+    }
     groupVoiceNotifyBeep();
     try { if (navigator.vibrate) navigator.vibrate([80]); } catch (_) {}
     // Browser notification only when hidden, to avoid doubling
@@ -5725,10 +6402,16 @@ function groupVoiceShowMessageToast(context, incoming) {
         note.onclick = () => {
           try { window.focus(); } catch (_) {}
           hide();
-          void groupVoiceOpen({
-            kind: context.kind, id: context.id,
-            peer: context.peer || '', name: room,
-          }, false);
+          if (!['group', 'public', 'dm'].includes(context.kind)
+            || (context.kind === 'public'
+              && !groupVoicePublicEnabled())) {
+            void groupVoiceOpen();
+          } else {
+            void groupVoiceOpen({
+              kind: context.kind, id: context.id,
+              peer: context.peer || '', name: room,
+            }, false);
+          }
           note.close();
         };
       }
@@ -5736,6 +6419,8 @@ function groupVoiceShowMessageToast(context, incoming) {
   } catch (_) {}
 }
 function groupVoiceShowBanner(target, mode) {
+  if (target && target.kind === 'public'
+    && !groupVoicePublicEnabled()) return;
   const els = groupVoiceEnsureUi();
   if (!els || !target || !target.id) return;
   const bannerMode = mode || 'join';
@@ -5748,7 +6433,11 @@ function groupVoiceShowBanner(target, mode) {
     ? (target.name || 'a direct message')
     : (target.name || (target.kind === 'public' ? 'Public' : 'a group'));
   if (bannerMode === 'in-call') {
-    groupVoiceSetLabel(els.bannerText, 'mic', 'You are in the call in ' + where, 17);
+    const ringingHere = call.ringingOut && call.kind === target.kind
+      && call.roomId === target.id;
+    groupVoiceSetLabel(els.bannerText, 'mic', ringingHere
+      ? 'Ringing ' + where + ' — waiting for members to join'
+      : 'You are in the call in ' + where, 17);
     if (els.bannerJoin) groupVoiceSetLabel(els.bannerJoin, 'phone', 'Open');
   } else {
     els.bannerText.textContent = '';
@@ -6037,6 +6726,7 @@ function groupVoiceCallTarget(target) {
     if (source.call) {
       if (!t.sessionId) t.sessionId = source.call.sessionId;
       if (!t.startedAt) t.startedAt = source.call.startedAt;
+      if (!t.startedBy) t.startedBy = source.call.startedBy || null;
       if (!t.fromName) t.fromName = groupVoiceStartedByName(source.call.startedBy);
     }
   }
@@ -6065,27 +6755,167 @@ function groupVoiceTargetFromCallFields(message, fallbackKind) {
     name: groupVoiceCleanText(message.name || message.groupName),
     sessionId: message.sessionId ? String(message.sessionId) : '',
     startedAt: message.startedAt || null,
+    startedBy: message.startedBy || message.caller || null,
     fromName: groupVoiceStartedByName(message.caller || message.startedBy),
   });
+}
+// Clear the live-call flags a list entry carries, so the
+// list/detail stop showing Live / Join live call for a call
+// that has ended (the next list load re-notes a real one).
+function groupVoiceClearListCallFlags(target) {
+  if (!target) return false;
+  let changed = false;
+  const clear = (entry) => {
+    if (!entry) return;
+    if (entry.callActive || (entry.call && entry.call.active)
+      || (entry.callParticipants && entry.callParticipants.length)) {
+      changed = true;
+    }
+    entry.call = {
+      active: false, participants: [], sessionId: '',
+      startedBy: null, startedAt: null,
+    };
+    entry.callActive = false;
+    entry.callParticipants = [];
+  };
+  if (target.kind === 'group') {
+    clear(groupVoiceState.groups.find((g) => g.id === target.id));
+  } else if (target.kind === 'public') {
+    clear(groupVoiceState.publicRoom);
+  } else if (target.kind === 'dm') {
+    clear(groupVoiceState.conversations.find(
+      (c) => c.id === target.id
+        || (target.peer && c.peerId === target.peer)));
+  }
+  return changed;
+}
+// Call end cleanup (v4.9.334): everyone left (non-caller) /
+// call_ended / call_state inactive / last participant left /
+// ring timeout / all-decline / final disconnect all land
+// here. A ringing caller never lands here merely for being
+// alone (v4.9.335 guards are at the alone/inactive sites). Clears, for that room only: the
+// joined/joining call state, ringing, banner (in-call too),
+// activeCalls, list live flags, pending/auto-joining state
+// and the ended session's suppression — so a new call in the
+// same room can start or auto-join at once. A stale end event
+// for an older session never kills a newer live session in
+// the same room; it only drops that old session's suppression.
+function groupVoiceEndCall(target, options) {
+  options = options || {};
+  const state = groupVoiceState;
+  const call = state.call;
+  let t = target && target.id ? target : null;
+  if (!t && (call.joined || call.joining) && call.roomId) {
+    t = {
+      kind: call.kind, id: call.roomId, peer: call.peer,
+      name: call.groupName, sessionId: call.sessionId,
+    };
+  }
+  if (!t) t = state.bannerTarget || state.pendingAutoCall || null;
+  if (!t && state.ringing && state.ringing.key) {
+    const split = state.ringing.key.indexOf(':');
+    if (split > 0) {
+      t = {
+        kind: state.ringing.key.slice(0, split),
+        id: state.ringing.key.slice(split + 1),
+        sessionId: state.ringing.sessionId || '',
+      };
+    }
+  }
+  if (!t || !t.id) return false;
+  const key = t.kind + ':' + t.id;
+  const inRoom = (call.joined || call.joining)
+    && call.kind === t.kind && call.roomId === t.id;
+  const endedSession = t.sessionId ? String(t.sessionId) : '';
+  const currentSession = String(
+    (inRoom && call.sessionId)
+    || (state.activeCalls[t.id] && state.activeCalls[t.id].sessionId)
+    || (state.bannerTarget && state.bannerTarget.kind === t.kind
+      && state.bannerTarget.id === t.id
+      && state.bannerTarget.sessionId)
+    || (state.ringing && state.ringing.key === key
+      && state.ringing.sessionId)
+    || (state.pendingAutoCall && state.pendingAutoCall.kind === t.kind
+      && state.pendingAutoCall.id === t.id
+      && state.pendingAutoCall.sessionId)
+    || '');
+  if (endedSession && currentSession
+    && endedSession !== currentSession) {
+    delete state.suppressedSessions[endedSession];
+    const left = state.leftRooms[key];
+    if (left && String(left.sessionId || '') === endedSession) {
+      delete state.leftRooms[key];
+    }
+    return false;
+  }
+  const wasInRoom = inRoom;
+  // Only re-render when something was actually cleared: list
+  // loads note every inactive room on each poll, and those
+  // no-op ends must not rebuild (and scroll-jump) the sheet.
+  let changed = wasInRoom;
+  if (state.pendingAutoCall && state.pendingAutoCall.kind === t.kind
+    && state.pendingAutoCall.id === t.id) {
+    state.pendingAutoCall = null;
+    changed = true;
+  }
+  if (state.autoJoiningKey === key) {
+    state.autoJoiningKey = '';
+    changed = true;
+  }
+  if (state.ringing && state.ringing.key === key) {
+    groupVoiceStopRinging();
+    changed = true;
+  }
+  if (state.bannerTarget && state.bannerTarget.kind === t.kind
+    && state.bannerTarget.id === t.id) {
+    // Hide without suppressing: the session is over, and a
+    // ringing banner for another room keeps ringing.
+    if (state.els) state.els.banner.style.display = 'none';
+    state.bannerTarget = null;
+    state.bannerMode = 'join';
+    changed = true;
+  }
+  if (state.activeCalls[t.id]) changed = true;
+  delete state.activeCalls[t.id];
+  if (groupVoiceClearListCallFlags(t)) changed = true;
+  if (state.leftRooms[key]
+    || Object.values(state.suppressedSessions).includes(t.id)) {
+    changed = true;
+  }
+  groupVoiceClearRoomSuppression(t.kind, t.id);
+  if (endedSession) delete state.suppressedSessions[endedSession];
+  if (inRoom) {
+    groupVoiceLeaveCall(!!options.notifyServer, { suppress: false });
+  }
+  // LeaveCall never suppresses on this path, but clear again
+  // so no ordering can leave the ended session suppressed.
+  groupVoiceClearRoomSuppression(t.kind, t.id);
+  if (endedSession) delete state.suppressedSessions[endedSession];
+  if (wasInRoom && options.errorText) {
+    state.error = options.errorText;
+    changed = true;
+  }
+  if (changed) {
+    groupVoiceRefreshButton();
+    groupVoiceRender();
+  }
+  return true;
 }
 function groupVoiceNoteActiveCall(target, active) {
   if (!target) return;
   const key = target.id;
+  if (active && target.kind === 'public'
+    && !groupVoicePublicEnabled()) return;
   if (active) {
     groupVoiceState.activeCalls[key] = target;
+    groupVoiceRefreshButton();
   } else {
-    delete groupVoiceState.activeCalls[key];
-    groupVoiceClearRoomSuppression(target.kind, target.id);
-    if (groupVoiceState.bannerTarget
-      && groupVoiceState.bannerTarget.id === target.id
-      && groupVoiceState.bannerMode !== 'in-call') {
-      groupVoiceHideBanner();
-    }
+    groupVoiceEndCall(target);
   }
-  groupVoiceRefreshButton();
 }
 async function groupVoiceMaybeAutoJoinCall(target) {
   if (!target || !target.id) return false;
+  if (target.kind === 'public' && !groupVoicePublicEnabled()) return false;
   const t = groupVoiceCallTarget(target);
   const call = groupVoiceState.call;
   if (call.joined && call.kind === t.kind && call.roomId === t.id) return true;
@@ -6096,7 +6926,13 @@ async function groupVoiceMaybeAutoJoinCall(target) {
     groupVoiceShowBanner(t, 'join');
     return false;
   }
-  groupVoiceState.autoJoiningKey = groupVoiceTargetKey(t);
+  const autoKey = groupVoiceTargetKey(t);
+  groupVoiceState.autoJoiningKey = autoKey;
+  const clearAutoKey = () => {
+    if (groupVoiceState.autoJoiningKey === autoKey) {
+      groupVoiceState.autoJoiningKey = '';
+    }
+  };
   // Ring/show incoming first, even when auto-accept will join.
   groupVoiceShowBanner(t, 'join');
   const hasToken = typeof deviceToken === 'function' && !!deviceToken();
@@ -6106,26 +6942,35 @@ async function groupVoiceMaybeAutoJoinCall(target) {
     || navigator.onLine !== false;
   if (!hasToken || localBypass || !online || !deviceSocketAuthed) {
     groupVoiceState.pendingAutoCall = t;
-    groupVoiceState.autoJoiningKey = '';
+    clearAutoKey();
     groupVoiceShowBanner(t, 'enable-mic');
     return false;
   }
   const permission = await groupVoiceMicPermission();
+  // The call ended (or the socket dropped) while permission
+  // was being checked: EndCall/disconnect cleared our key and
+  // the banner — do not resurrect either by joining now.
+  if (groupVoiceState.autoJoiningKey !== autoKey) return false;
+  if (t.kind === 'public' && !groupVoicePublicEnabled()) {
+    clearAutoKey();
+    return false;
+  }
   if (call.joined || call.joining || groupVoiceCallSuppressed(t)) {
-    groupVoiceState.autoJoiningKey = '';
+    clearAutoKey();
     if (call.joined && !(call.kind === t.kind && call.roomId === t.id)) {
       groupVoiceShowBanner(t, 'join');
     }
     return false;
   }
   if (permission !== 'granted') {
-    groupVoiceState.autoJoiningKey = '';
+    clearAutoKey();
     groupVoiceShowBanner(t, 'enable-mic');
     return false;
   }
   try {
     const joined = await groupVoiceJoinCall(t);
-    if (joined) {
+    if (joined && call.joined && call.kind === t.kind
+      && call.roomId === t.id) {
       groupVoiceState.pendingAutoCall = null;
       const modalOpen = !!(groupVoiceState.els
         && groupVoiceState.els.modal.style.display !== 'none');
@@ -6134,13 +6979,19 @@ async function groupVoiceMaybeAutoJoinCall(target) {
       groupVoiceRefreshButton();
       return true;
     }
-    groupVoiceShowBanner(t, 'enable-mic');
+    if (groupVoiceState.autoJoiningKey === autoKey) {
+      groupVoiceShowBanner(t, 'enable-mic');
+    }
     return false;
   } finally {
-    groupVoiceState.autoJoiningKey = '';
+    clearAutoKey();
   }
 }
 async function groupVoiceOpenContext(kind, id, joinCall, peer) {
+  if (kind === 'public' && !groupVoicePublicEnabled()) {
+    groupVoiceRender();
+    return;
+  }
   const state = groupVoiceState;
   state.openKind = kind;
   state.openGroupId = kind === 'group' ? String(id) : '';
@@ -6194,6 +7045,7 @@ async function groupVoiceOpen(target, joinCall) {
     }
     return;
   }
+  groupVoiceApplyCachedPublicEnabled();
   els.modal.style.display = 'flex';
   groupVoiceMaybeRequestNotificationPermission();
   void groupVoiceMaybeAutoAskMicrophone();
@@ -6247,42 +7099,70 @@ async function groupVoiceRefresh(quiet) {
   groupVoiceRender();
 }
 async function groupVoiceLoadAllLists(quiet) {
+  // No Public status fetch (v4.9.335): publicEnabled arrives
+  // on the groups/DM/unread payloads below (and auth_ok).
   await Promise.all([
     groupVoiceLoadGroups(quiet),
     groupVoiceLoadConversations(),
-    groupVoiceLoadPublic(),
     groupVoiceLoadUnread(),
   ]);
 }
-function groupVoiceApplyTopMeta(payload) {
+function groupVoiceApplyTopMeta(payload, options) {
   if (!payload || typeof payload !== 'object') return;
+  // publicEnabled (+ room view) from this already-fetched
+  // payload: groups/DM directory, unread, message lists.
+  groupVoiceApplyPublicPayload(payload, options);
   const ice = groupVoiceNormalizeIceServers(payload.iceServers);
   if (ice) groupVoiceState.iceServers = ice;
   const limits = groupVoiceNormalizeLimits(payload.limits);
   if (limits) groupVoiceState.limits = limits;
 }
 function groupVoiceNoteListCall(kind, id, peer, name, call) {
+  if (kind === 'public' && !groupVoicePublicEnabled()) return;
   const target = {
     kind, id, peer: peer || '', name,
     sessionId: call ? call.sessionId : '',
     startedAt: call ? call.startedAt : null,
+    startedBy: call ? (call.startedBy || null) : null,
     fromName: call ? groupVoiceStartedByName(call.startedBy) : '',
   };
   if (call && call.active) {
     groupVoiceNoteActiveCall(target, true);
     void groupVoiceMaybeAutoJoinCall(target);
-  } else if (!groupVoiceState.call.joined
-    || groupVoiceState.call.roomId !== id) {
-    groupVoiceNoteActiveCall(target, false);
+  } else {
+    const current = groupVoiceState.call;
+    const inRoom = (current.joined || current.joining)
+      && current.kind === kind && current.roomId === id;
+    // A list saying inactive ends the room's ringing/banner/
+    // active/pending state. It also ends our joined call when
+    // that call had others (everyone left while we were away)
+    // or the inactive session is exactly ours; a fresh
+    // self-started call the list has not caught up with yet
+    // (no session, nobody joined yet) is left waiting. A
+    // caller alone ringing the group is kept ringing (and
+    // re-joins to re-ring if the server room vanished): a
+    // list snapshot is not call_ended (v4.9.335).
+    if (!inRoom) {
+      groupVoiceEndCall(target);
+    } else if (groupVoiceKeepCallerRinging(target, { resend: true })) {
+      // Ringing caller kept; nothing ends here.
+    } else if (current.hadPeers
+      || (target.sessionId && current.sessionId
+        && String(target.sessionId) === String(current.sessionId))) {
+      groupVoiceEndCall(target, { errorText: 'The call ended.' });
+    }
   }
 }
 async function groupVoiceLoadGroups(quiet) {
   if (groupVoiceState.loadingGroups) return;
   groupVoiceState.loadingGroups = true;
+  const toggleSeq = groupVoiceState.publicToggleSeq;
   try {
     const r = await groupVoiceFetch('/api/device/groups');
     if (!r.networkError && r.payload && r.payload.ok !== false && r.httpOk) {
-      groupVoiceApplyTopMeta(r.payload);
+      groupVoiceApplyTopMeta(r.payload, {
+        ignorePublicFlag: toggleSeq !== groupVoiceState.publicToggleSeq,
+      });
       groupVoiceState.groups = groupVoiceExtractList(r.payload, ['groups'])
         .map(groupVoiceNormalizeGroup).filter(Boolean);
       for (const group of groupVoiceState.groups) {
@@ -6306,10 +7186,13 @@ async function groupVoiceLoadGroups(quiet) {
 async function groupVoiceLoadConversations() {
   // GET /api/device/dm: Admin + every other device, including
   // peers with no history yet. This list is also the directory.
+  const toggleSeq = groupVoiceState.publicToggleSeq;
   try {
     const r = await groupVoiceFetch('/api/device/dm');
     if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
-      groupVoiceApplyTopMeta(r.payload);
+      groupVoiceApplyTopMeta(r.payload, {
+        ignorePublicFlag: toggleSeq !== groupVoiceState.publicToggleSeq,
+      });
       groupVoiceState.conversations = groupVoiceExtractList(
         r.payload, ['conversations'])
         .map(groupVoiceNormalizeConversation)
@@ -6332,51 +7215,37 @@ async function groupVoiceLoadConversations() {
     groupVoiceRefreshButton();
   }
 }
-async function groupVoiceLoadPublic() {
-  try {
-    const r = await groupVoiceFetch('/api/device/public');
-    if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
-      groupVoiceApplyTopMeta(r.payload);
-      const raw = r.payload.room || r.payload.public || null;
-      const room = raw ? groupVoiceNormalizeConversation(
-        Object.assign({ id: 'public', type: 'public', name: 'Public' }, raw))
-        : null;
-      if (room) {
-        room.id = 'public';
-        room.kind = 'public';
-        // Preserve a locally-known preview; the room view itself
-        // carries no lastMessage.
-        const previous = groupVoiceState.publicRoom;
-        if (previous && previous.lastMessage && !room.lastMessage) {
-          room.lastMessage = previous.lastMessage;
-          room.lastMessageAt = previous.lastMessageAt;
-        }
-        groupVoiceState.publicRoom = room;
-        groupVoiceSaveCachedLists('public');
-        groupVoiceNoteListCall('public', 'public', '', room.name, room.call);
-      }
-    }
-  } catch (_) {}
-  groupVoiceRefreshButton();
-}
 async function groupVoiceLoadUnread() {
+  const toggleSeq = groupVoiceState.publicToggleSeq;
   try {
     if (typeof deviceToken !== 'function' || !deviceToken()) return false;
     const r = await groupVoiceFetch('/api/device/chat/unread');
     if (r.networkError || !r.httpOk || !r.payload
       || r.payload.ok === false) return false;
+    if (toggleSeq !== groupVoiceState.publicToggleSeq) return false;
+    // Flag applied by ApplyTopMeta from this unread payload
+    // (fetched for counts, never solely for the flag).
     groupVoiceApplyTopMeta(r.payload);
     groupVoiceState.serverUnread = Number(r.payload.total || 0) || 0;
     groupVoiceState.unreadLoadedAt = Date.now();
+    // Kept for the missed-popup sync (v4.9.333): candidate
+    // contexts exist even if a list load failed.
+    groupVoiceState.unreadBreakdown = {
+      groups: (r.payload.groups && typeof r.payload.groups === 'object')
+        ? Object.assign({}, r.payload.groups) : {},
+      public: Number(r.payload.public || 0) || 0,
+      dm: (r.payload.dm && typeof r.payload.dm === 'object')
+        ? Object.assign({}, r.payload.dm) : {},
+    };
     const groups = r.payload.groups || {};
     for (const group of groupVoiceState.groups) {
       if (groups[group.id] !== undefined) {
         group.unreadCount = Number(groups[group.id]) || 0;
       }
     }
-    if (groupVoiceState.publicRoom
-      && r.payload.public !== undefined) {
-      groupVoiceState.publicRoom.unreadCount = Number(r.payload.public) || 0;
+    if (groupVoicePublicEnabled() && r.payload.public !== undefined) {
+      const room = groupVoiceEnsurePublicRoom();
+      if (room) room.unreadCount = Number(r.payload.public) || 0;
     }
     const dm = r.payload.dm || {};
     for (const conversation of groupVoiceState.conversations) {
@@ -6390,6 +7259,165 @@ async function groupVoiceLoadUnread() {
     return false;
   }
 }
+// --- Missed-message popups after offline -> online (v4.9.333) ---
+// Runs on every socket auth (first auth after a panel reopen
+// included, not only reconnects) and once from panel init, so
+// unread that arrived while offline pops without waiting for
+// the socket. After unread + lists + per-context history sync
+// it shows BOTH the total-unread summary and the individual
+// latest missed message (sender/room/type/preview, tap opens
+// that conversation), stacked. Deduped by notified message
+// id + summary key (persisted): the same message/total never
+// re-pops on reconnect or reopen, a new one always does.
+// Own, already-read and Public-while-off messages never count
+// as the latest; groups and DM continue while Public is off.
+async function groupVoiceSyncMissedPopups() {
+  if (groupVoiceState.missedSyncPromise) {
+    groupVoiceState.missedSyncQueued = true;
+    return groupVoiceState.missedSyncPromise;
+  }
+  const run = (async () => {
+    try {
+      return await groupVoiceSyncMissedPopupsOnce();
+    } catch (_) {
+      return { total: null, latestId: '', shownSummary: false,
+        shownLatest: false };
+    } finally {
+      groupVoiceState.missedSyncPromise = null;
+      if (groupVoiceState.missedSyncQueued) {
+        groupVoiceState.missedSyncQueued = false;
+        void groupVoiceSyncMissedPopups();
+      }
+    }
+  })();
+  groupVoiceState.missedSyncPromise = run;
+  return run;
+}
+async function groupVoiceSyncMissedPopupsOnce() {
+  const none = { total: 0, latestId: '', shownSummary: false,
+    shownLatest: false };
+  if (typeof deviceToken !== 'function' || !deviceToken()) return none;
+  let total = await groupVoiceLoadUnread();
+  if (typeof total !== 'number') return Object.assign({}, none,
+    { total: null });
+  if (total <= 0) return none;
+  // Lists first (names/rooms), then unread again so the counts
+  // land on the loaded lists, then history per unread context.
+  await groupVoiceLoadAllLists(true);
+  const refreshed = await groupVoiceLoadUnread();
+  if (typeof refreshed === 'number') total = refreshed;
+  if (total <= 0) return none;
+  const candidates = new Map();
+  const addCandidate = (context, unreadCount) => {
+    if (!context || !context.kind || !(Number(unreadCount) > 0)) return;
+    if (context.kind === 'public' && !groupVoicePublicEnabled()) return;
+    if (context.kind !== 'public' && !context.id && !context.peer) return;
+    const key = context.kind + ':' + (context.id || context.peer);
+    if (!candidates.has(key)) candidates.set(key, context);
+  };
+  for (const group of groupVoiceState.groups) {
+    addCandidate({ kind: 'group', id: group.id, peer: '',
+      name: group.name }, group.unreadCount);
+  }
+  for (const conversation of groupVoiceState.conversations) {
+    addCandidate({ kind: 'dm', id: conversation.id,
+      peer: conversation.peerId, name: conversation.name },
+    conversation.unreadCount);
+  }
+  if (groupVoiceState.publicRoom) {
+    addCandidate({ kind: 'public', id: 'public', peer: '',
+      name: groupVoiceState.publicRoom.name || 'Public' },
+    groupVoiceState.publicRoom.unreadCount);
+  }
+  const breakdown = groupVoiceState.unreadBreakdown || {};
+  for (const [groupId, count] of Object.entries(breakdown.groups || {})) {
+    const group = groupVoiceState.groups.find((g) => g.id === groupId);
+    addCandidate({ kind: 'group', id: groupId, peer: '',
+      name: (group && group.name) || 'Group' }, count);
+  }
+  for (const [peer, count] of Object.entries(breakdown.dm || {})) {
+    const conversation = groupVoiceState.conversations
+      .find((c) => c.peerId === peer);
+    addCandidate({ kind: 'dm',
+      id: (conversation && conversation.id)
+        || groupVoiceDmConversationId(peer),
+      peer, name: (conversation && conversation.name)
+        || (peer === 'admin' ? 'Admin' : 'Direct message') }, count);
+  }
+  addCandidate({ kind: 'public', id: 'public', peer: '',
+    name: 'Public' }, breakdown.public);
+  const now = Date.now();
+  const histories = await Promise.all(
+    [...candidates.values()].map(async (context) => {
+      const path = groupVoiceMessagesPath(context);
+      if (!path) return [];
+      const r = await groupVoiceFetch(path + '?limit=50');
+      if (r.networkError || !r.httpOk || !r.payload
+        || r.payload.ok === false) return [];
+      return groupVoiceExtractList(r.payload, ['messages'])
+        .map(groupVoiceNormalizeMessage).filter(Boolean)
+        .map((message) => {
+          groupVoiceMarkSeen(message.id);
+          return { context, message };
+        })
+        .filter(({ message }) => {
+          const own = groupVoiceIsSelfId(message.senderId)
+            || groupVoiceIsSelfId(message.senderDeviceId);
+          const read = message.read === true
+            || groupVoiceIdInList(message.readBy);
+          const expired = message.expiresAt
+            && message.expiresAt <= now;
+          return !own && !read && !expired;
+        });
+    }));
+  let latest = null;
+  for (const entry of histories.flat()) {
+    if (!latest
+      || entry.message.createdAt > latest.message.createdAt
+      || (entry.message.createdAt === latest.message.createdAt
+        && entry.message.id > latest.message.id)) {
+      latest = entry;
+    }
+  }
+  groupVoiceNotifiedLoad();
+  const summaryKey = total + ':'
+    + (latest ? latest.message.id : 'none');
+  const latestNotified = !!(latest
+    && groupVoiceWasNotified(latest.message.id));
+  if (latestNotified
+    && groupVoiceState.notifiedSummaryKey === summaryKey) {
+    return { total, latestId: latest.message.id,
+      shownSummary: false, shownLatest: false, deduped: true };
+  }
+  let shownSummary = false;
+  let shownLatest = false;
+  if (groupVoiceState.notifiedSummaryKey !== summaryKey) {
+    groupVoiceShowMessageToast(
+      { kind: 'messages', id: '', peer: '', name: 'Messages' },
+      { senderName: 'Messages', kind: 'text',
+        text: total + ' unread message(s) — tap to open' },
+      { slot: 'summary' });
+    shownSummary = true;
+    // Only persist the summary key once the latest is known:
+    // a history failure must retry on the next auth/init so
+    // both popups still arrive together.
+    if (latest) {
+      groupVoiceState.notifiedSummaryKey = summaryKey;
+      groupVoiceNotifiedSave();
+    }
+  }
+  if (latest && !latestNotified) {
+    groupVoiceUpdatePreview(latest.context, latest.message);
+    groupVoiceCacheAppendMessage(latest.context, latest.message);
+    groupVoiceShowMessageToast(latest.context, latest.message,
+      { slot: 'latest' });
+    groupVoiceMarkNotified(latest.message.id);
+    shownLatest = true;
+  }
+  groupVoiceRefreshButton();
+  return { total, latestId: latest ? latest.message.id : '',
+    shownSummary, shownLatest };
+}
 function groupVoiceMarkSeen(messageId) {
   if (!messageId) return false;
   const seen = groupVoiceState.seenMessageIds;
@@ -6401,8 +7429,13 @@ function groupVoiceMarkSeen(messageId) {
   }
   return false;
 }
-function groupVoiceApplyLoadedMessages(context, payload) {
-  groupVoiceApplyTopMeta(payload);
+function groupVoiceApplyLoadedMessages(context, payload, options) {
+  if (context && context.kind === 'public'
+    && !groupVoicePublicEnabled()) return;
+  groupVoiceApplyTopMeta(payload, options);
+  // The payload itself may have just turned Public off.
+  if (context && context.kind === 'public'
+    && !groupVoicePublicEnabled()) return;
   // The list payload carries the conversation view (peer,
   // members, unread, call): merge it into the loaded lists.
   const view = payload && payload.conversation
@@ -6456,11 +7489,14 @@ async function groupVoiceLoadContextMessages(quiet) {
   }
   groupVoiceState.loadingMessages = true;
   const key = groupVoiceContextKey(context);
+  const toggleSeq = groupVoiceState.publicToggleSeq;
   try {
     const r = await groupVoiceFetch(path + '?limit=50');
     if (groupVoiceContextKey(groupVoiceContext()) !== key) return;
     if (!r.networkError && r.payload && r.payload.ok !== false && r.httpOk) {
-      groupVoiceApplyLoadedMessages(context, r.payload);
+      groupVoiceApplyLoadedMessages(context, r.payload, {
+        ignorePublicFlag: toggleSeq !== groupVoiceState.publicToggleSeq,
+      });
       if (!quiet) groupVoiceState.error = '';
     } else if (groupVoiceState.messages.length) {
       // Offline / server error with saved history: keep rendering
@@ -6496,6 +7532,7 @@ function groupVoiceCurrentGroup() {
 }
 function groupVoiceUpdatePreview(context, message) {
   if (!context || !message) return;
+  if (context.kind === 'public' && !groupVoicePublicEnabled()) return;
   const at = message.createdAt || Date.now();
   if (context.kind === 'group') {
     const group = groupVoiceState.groups.find((g) => g.id === context.id);
@@ -6535,6 +7572,8 @@ function groupVoiceUpdatePreview(context, message) {
 }
 function groupVoiceAppendMessage(context, message) {
   if (!message) return;
+  if (context && context.kind === 'public'
+    && !groupVoicePublicEnabled()) return;
   groupVoiceMarkSeen(message.id);
   const existing = message.id
     ? groupVoiceState.messages.findIndex((x) => x.id === message.id) : -1;
@@ -6833,9 +7872,11 @@ function groupVoicePumpAttachmentQueue() {
     });
   }
 }
-// Image previews load lazily (max two at a time) from the
-// device-token attachment endpoint; offline they stay as a
-// file card with a retry, from cached history metadata.
+// Photo bytes load only on tap (View photo / Download /
+// Load photo retry), max two at a time, from the device-token
+// attachment endpoint; until then the message stays a file
+// card. No inline auto-load preview (v4.9.335 cancels the
+// v4.9.334 lazy thumbnail).
 function groupVoiceEnsureAttachmentPreview(message) {
   if (!message || !message.id || !groupVoiceIsImageMessage(message)) return;
   if (groupVoiceState.attachmentUrls[message.id]
@@ -6872,6 +7913,8 @@ async function groupVoiceDownloadAttachment(message) {
   groupVoiceRender();
   return true;
 }
+// Full view on View photo tap: fetch on tap if needed, then
+// open the photo full-size in a new tab.
 async function groupVoiceOpenAttachment(message) {
   if (!message) return false;
   const url = groupVoiceState.attachmentUrls[message.id]
@@ -7073,6 +8116,8 @@ async function groupVoiceDeleteMessage(message) {
   }
 }
 function groupVoiceRender() {
+  // Cached off applies before any list render (no flash).
+  groupVoiceApplyCachedPublicEnabled();
   const els = groupVoiceEnsureUi();
   if (!els || els.modal.style.display === 'none') { groupVoiceRenderCallBar(); return; }
   const context = groupVoiceContext();
@@ -7146,7 +8191,9 @@ function groupVoiceRenderGroupList(els) {
     if (lastAt) out.push(groupVoiceFormatTime(lastAt));
     return out.join(' · ');
   };
-  // Public channel: every active device + Admin.
+  // Public channel: every active device + Admin. While the
+  // admin has Public off, heading and row are omitted entirely.
+  if (groupVoicePublicEnabled()) {
   heading('Public');
   const room = groupVoiceState.publicRoom;
   const publicLive = !!(groupVoiceState.activeCalls.public
@@ -7165,6 +8212,7 @@ function groupVoiceRenderGroupList(els) {
     ],
     () => { void groupVoiceOpenContext('public', 'public', false); },
     groupVoiceAvatar((room && room.name) || 'Public', 'public', 40));
+  }
   // Groups.
   heading('Groups');
   if (groupVoiceState.loadingGroups && !groupVoiceState.groups.length) {
@@ -7691,6 +8739,34 @@ function groupVoiceRenderGroupDetail(els, context) {
   }
   els.body.scrollTop = els.body.scrollHeight;
 }
+// Comfortable message box (v4.9.332): full-width textarea on
+// its own row (toolbar icons below it can never squeeze it),
+// 60px minimum (~2 lines), auto-grows with content to a 132px
+// maximum (~5 lines), then scrolls internally. 16px font also
+// stops mobile browsers zooming in on focus.
+const GROUP_VOICE_COMPOSER_MIN_HEIGHT = 60;
+const GROUP_VOICE_COMPOSER_MAX_HEIGHT = 132;
+const GROUP_VOICE_TEXTAREA_CSS = 'display:block;width:100%;max-width:100%;'
+  + 'box-sizing:border-box;border:1px solid var(--border,#ddd);'
+  + 'border-radius:14px;padding:11px 13px;font-size:16px;line-height:1.45;'
+  + 'font-family:inherit;min-height:' + GROUP_VOICE_COMPOSER_MIN_HEIGHT + 'px;'
+  + 'max-height:' + GROUP_VOICE_COMPOSER_MAX_HEIGHT + 'px;'
+  + 'resize:none;overflow-x:hidden;overflow-y:hidden;'
+  + 'overflow-wrap:anywhere;word-break:break-word;'
+  + 'background:var(--surface,#fff);color:var(--text-main,#111);';
+function groupVoiceAutoGrowComposerInput(input) {
+  if (!input || !input.style) return 0;
+  input.style.height = 'auto';
+  // scrollHeight covers content + padding; +2 for the borders
+  // under box-sizing:border-box.
+  const needed = (Number(input.scrollHeight) || 0) + 2;
+  const height = Math.max(GROUP_VOICE_COMPOSER_MIN_HEIGHT,
+    Math.min(needed, GROUP_VOICE_COMPOSER_MAX_HEIGHT));
+  input.style.height = height + 'px';
+  input.style.overflowY = needed > GROUP_VOICE_COMPOSER_MAX_HEIGHT
+    ? 'auto' : 'hidden';
+  return height;
+}
 function groupVoiceRenderComposer(force) {
   const els = groupVoiceState.els;
   if (!els) return;
@@ -7728,6 +8804,7 @@ function groupVoiceRenderComposer(force) {
     chip.appendChild(clear);
     els.composer.appendChild(chip);
   }
+  let autoGrowInput = null;
   const rec = groupVoiceState.recording;
   const preview = groupVoiceState.recordPreview;
   const attachmentDraft = groupVoiceState.attachmentDraft;
@@ -7753,12 +8830,11 @@ function groupVoiceRenderComposer(force) {
       'font-size:12px;color:var(--text-sub,#52525b);margin-top:2px;',
       groupVoiceFormatBytes(attachmentDraft.size) + ' · '
         + attachmentDraft.mimeType + ' · limit 5 MiB'));
-    const caption = groupVoiceEl('input',
-      'width:100%;border:1px solid var(--border,#ddd);border-radius:10px;'
-      + 'padding:10px 12px;font-size:14px;min-height:40px;box-sizing:border-box;'
-      + 'background:var(--surface,#fff);color:var(--text-main,#111);margin-top:8px;');
+    const caption = groupVoiceEl('textarea',
+      GROUP_VOICE_TEXTAREA_CSS + 'margin-top:8px;');
     caption.id = 'groupVoiceCaptionInput';
-    caption.type = 'text';
+    caption.rows = 2;
+    autoGrowInput = caption;
     caption.placeholder = 'Caption (optional)…';
     caption.maxLength = Number(groupVoiceState.limits
       && groupVoiceState.limits.textMaxChars) > 0
@@ -7767,9 +8843,10 @@ function groupVoiceRenderComposer(force) {
     caption.disabled = !!attachmentDraft.sending;
     caption.addEventListener('input', () => {
       attachmentDraft.caption = caption.value;
+      groupVoiceAutoGrowComposerInput(caption);
     });
     caption.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
+      if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         void groupVoiceSendAttachment();
       }
@@ -7859,12 +8936,11 @@ function groupVoiceRenderComposer(force) {
     row.append(sendBtn, discardBtn);
   } else {
     const key = groupVoiceContextKey(context);
-    const input = groupVoiceEl('input',
-      'flex:1;min-width:0;border:1px solid var(--border,#ddd);border-radius:10px;'
-      + 'padding:10px 12px;font-size:14px;min-height:40px;box-sizing:border-box;'
-      + 'background:var(--surface,#fff);color:var(--text-main,#111);');
+    const input = groupVoiceEl('textarea', GROUP_VOICE_TEXTAREA_CSS);
     input.id = 'groupVoiceTextInput';
-    input.type = 'text';
+    input.rows = 2;
+    input.setAttribute('aria-label', 'Message');
+    autoGrowInput = input;
     input.placeholder = groupVoiceState.replyTo ? 'Reply…' : 'Message…';
     input.maxLength = Number(groupVoiceState.limits
       && groupVoiceState.limits.textMaxChars) > 0
@@ -7872,20 +8948,24 @@ function groupVoiceRenderComposer(force) {
     input.value = groupVoiceState.textDrafts[key] || '';
     input.addEventListener('input', () => {
       groupVoiceState.textDrafts[key] = input.value;
+      groupVoiceAutoGrowComposerInput(input);
     });
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
+      // Enter sends; Shift+Enter inserts a new line.
+      if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         void groupVoiceSendText(input.value);
       }
     });
-    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY);
+    const sendBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY
+      + 'flex:none;margin-left:auto;padding:8px 16px;min-height:42px;max-width:100%;');
     groupVoiceSetLabel(sendBtn, 'send', 'Send');
     sendBtn.type = 'button';
     sendBtn.addEventListener('click', () => {
       void groupVoiceSendText(input.value);
     });
-    const recordBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    const recordBtn = groupVoiceEl('button', GROUP_VOICE_BTN
+      + 'flex:0 1 auto;padding:8px 10px;min-height:42px;max-width:100%;');
     groupVoiceSetLabel(recordBtn, 'mic',
       groupVoiceState.replyTo ? 'Reply' : 'Voice');
     recordBtn.type = 'button';
@@ -7903,26 +8983,42 @@ function groupVoiceRenderComposer(force) {
       return fileInput;
     };
     const photoInput = makeFileInput(GROUP_CHAT_IMAGE_ACCEPT);
-    const photoBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    const photoBtn = groupVoiceEl('button', GROUP_VOICE_BTN
+      + 'flex:0 1 auto;padding:8px 10px;min-height:42px;max-width:100%;');
     groupVoiceSetLabel(photoBtn, 'camera', 'Photo');
     photoBtn.type = 'button';
     photoBtn.title = 'Attach a photo (max 5 MiB)';
     photoBtn.addEventListener('click', () => photoInput.click());
     const fileInput = makeFileInput(GROUP_CHAT_FILE_ACCEPT);
-    const fileBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    const fileBtn = groupVoiceEl('button', GROUP_VOICE_BTN
+      + 'flex:0 1 auto;padding:8px 10px;min-height:42px;max-width:100%;');
     groupVoiceSetLabel(fileBtn, 'paperclip', 'File');
     fileBtn.type = 'button';
     fileBtn.title = 'Attach a file (max 5 MiB; PDF, documents, audio, video)';
     fileBtn.addEventListener('click', () => fileInput.click());
-    const locationBtn = groupVoiceEl('button', GROUP_VOICE_BTN);
+    const locationBtn = groupVoiceEl('button', GROUP_VOICE_BTN
+      + 'flex:0 1 auto;padding:8px 10px;min-height:42px;max-width:100%;');
     groupVoiceSetLabel(locationBtn, 'pin', 'Location');
     locationBtn.type = 'button';
     locationBtn.title = 'Share current location';
     locationBtn.addEventListener('click', () => groupVoiceStageCurrentLocation());
-    row.append(input, sendBtn, recordBtn, photoBtn, fileBtn, locationBtn,
+    // Textarea gets the full composer width on its own row;
+    // Photo/File/Location/Voice/Send sit in a wrapping toolbar
+    // below it, so the icons can never squeeze the message box
+    // and nothing overflows on a narrow phone.
+    const toolbar = groupVoiceEl('div',
+      'display:flex;gap:6px;align-items:center;flex-wrap:wrap;'
+      + 'width:100%;max-width:100%;box-sizing:border-box;margin-top:8px;');
+    toolbar.append(photoBtn, fileBtn, locationBtn, recordBtn, sendBtn,
       photoInput, fileInput);
+    const composerBox = groupVoiceEl('div',
+      'width:100%;max-width:100%;box-sizing:border-box;min-width:0;');
+    composerBox.append(input, toolbar);
+    row.appendChild(composerBox);
   }
   els.composer.appendChild(row);
+  // Size to any restored draft now that it is in the DOM.
+  if (autoGrowInput) groupVoiceAutoGrowComposerInput(autoGrowInput);
 }
 function groupVoicePickMimeType() {
   try {
@@ -7962,6 +9058,8 @@ function groupVoiceMicErrorMessage(err) {
 }
 async function groupVoiceStartRecording() {
   if (groupVoiceState.recording) return;
+  const recordingContext = groupVoiceContext();
+  if (!recordingContext) return;
   if (typeof MediaRecorder === 'undefined') {
     groupVoiceState.error = 'Voice recording is not supported in this browser.';
     groupVoiceRender();
@@ -7973,6 +9071,11 @@ async function groupVoiceStartRecording() {
     const callStream = groupVoiceState.call.joined
       ? groupVoiceState.call.localStream : null;
     const stream = callStream || await groupVoiceGetMicStream();
+    if (recordingContext.kind === 'public'
+      && !groupVoicePublicEnabled()) {
+      if (!callStream) stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     const mimeType = groupVoicePickMimeType();
     const recorder = new MediaRecorder(stream, Object.assign(
       mimeType ? { mimeType } : {}, { audioBitsPerSecond: 32000 }));
@@ -7991,6 +9094,10 @@ async function groupVoiceStartRecording() {
       const type = recorder.mimeType || mimeType || 'audio/webm';
       const blob = new Blob(rec.chunks, { type });
       groupVoiceState.recording = null;
+      if (rec.discarded) {
+        groupVoiceRender();
+        return;
+      }
       if (blob.size && durationMs >= 400) {
         groupVoiceState.recordPreview = {
           blob, mimeType: type, durationMs,
@@ -8099,8 +9206,13 @@ function groupVoiceRenderCallBar() {
     + 'font-weight:800;min-width:120px;');
   callHead.appendChild(groupVoiceAvatar(call.groupName || 'Group',
     call.kind, 30));
+  const callingGroup = call.isCaller && call.kind === 'group'
+    && (call.joining || call.ringingOut);
   callHead.appendChild(groupVoiceEl('span', 'min-width:0;',
-    (call.joining ? 'Joining ' : 'Live · ') + (call.groupName || 'Group')
+    (call.joining
+      ? (callingGroup ? 'Calling group · ' : 'Joining ')
+      : (call.ringingOut ? 'Ringing · ' : 'Live · '))
+    + (call.groupName || 'Group')
     + (call.startedAt ? ' · ' + groupVoiceFormatDuration(Date.now() - call.startedAt) : '')));
   head.appendChild(callHead);
   const muteBtn = groupVoiceEl('button', GROUP_VOICE_BTN + 'padding:8px 12px;');
@@ -8109,7 +9221,8 @@ function groupVoiceRenderCallBar() {
   muteBtn.type = 'button';
   muteBtn.setAttribute('aria-pressed', call.muted ? 'true' : 'false');
   muteBtn.addEventListener('click', () => groupVoiceToggleMute());
-  const leaveBtn = groupVoiceEl('button', GROUP_VOICE_BTN_DANGER + 'padding:8px 12px;', 'Leave');
+  const leaveBtn = groupVoiceEl('button', GROUP_VOICE_BTN_DANGER + 'padding:8px 12px;',
+    callingGroup ? 'End call' : 'Leave');
   leaveBtn.type = 'button';
   leaveBtn.addEventListener('click', () => groupVoiceLeaveCall(true));
   head.append(muteBtn, leaveBtn);
@@ -8136,7 +9249,9 @@ function groupVoiceRenderCallBar() {
   if (!peers.length) {
     chips.appendChild(groupVoiceEl('span',
       'font-size:12px;color:var(--text-sub,#52525b);padding:4px 2px;',
-      call.joinAcked ? 'Waiting for others to join…' : 'Connecting…'));
+      callingGroup
+        ? 'Ringing group members — waiting for members to join…'
+        : (call.joinAcked ? 'Waiting for others to join…' : 'Connecting…')));
   }
   for (const peer of peers) {
     chips.appendChild(chip(
@@ -8144,6 +9259,18 @@ function groupVoiceRenderCallBar() {
       peer.speaking && !peer.muted, peer.muted));
   }
   els.callBar.appendChild(chips);
+  // Keep an in-call banner honest when ringing starts/stops
+  // while the sheet is closed.
+  if (groupVoiceState.bannerMode === 'in-call'
+    && groupVoiceState.bannerTarget
+    && groupVoiceState.bannerTarget.kind === call.kind
+    && groupVoiceState.bannerTarget.id === call.roomId
+    && els.banner.style.display !== 'none') {
+    groupVoiceSetLabel(els.bannerText, 'mic', call.ringingOut
+      ? 'Ringing ' + (call.groupName || 'Group')
+        + ' — waiting for members to join'
+      : 'You are in the call in ' + (call.groupName || 'Group'), 17);
+  }
 }
 function groupVoiceCallRoomFields() {
   const call = groupVoiceState.call;
@@ -8168,9 +9295,12 @@ async function groupVoiceJoinCall(target) {
       || (target.call && target.call.sessionId) || '',
     startedAt: target.startedAt
       || (target.call && target.call.startedAt) || null,
+    startedBy: target.startedBy || target.caller
+      || (target.call && target.call.startedBy) || null,
     iceServers: target.iceServers,
     limits: target.limits,
   });
+  if (t.kind === 'public' && !groupVoicePublicEnabled()) return false;
   if (call.joined && call.kind === t.kind && call.roomId === t.id) return true;
   if (call.joined) groupVoiceLeaveCall(true);
   if (typeof RTCPeerConnection === 'undefined') {
@@ -8178,7 +9308,23 @@ async function groupVoiceJoinCall(target) {
     groupVoiceRender();
     return false;
   }
+  const joinSeq = ++call.joinSeq;
   call.joining = true;
+  // Joining a known session means others were in the call:
+  // if the roster then shows us alone, everyone left and a
+  // non-caller call ends instead of waiting forever
+  // (v4.9.334). Caller (v4.9.335): a fresh join with no
+  // session starts the call, as does rejoining a session
+  // startedBy us; a caller alone in a group then keeps
+  // ringing instead of auto-ending. call_joined startedBy
+  // corrects this if the server session raced us.
+  call.hadPeers = !!t.sessionId;
+  call.isCaller = !t.sessionId || groupVoiceStartedByIsSelf(t.startedBy);
+  groupVoiceStopRingingOut();
+  call.declinedIds = {};
+  call.allDeclined = false;
+  call.ringRejoinAt = 0;
+  call.peers = {};
   call.kind = t.kind;
   call.roomId = t.id;
   call.peer = t.peer || '';
@@ -8187,13 +9333,40 @@ async function groupVoiceJoinCall(target) {
   call.groupName = t.name;
   groupVoiceState.error = '';
   groupVoiceRender();
+  let stream = null;
   try {
-    call.localStream = await groupVoiceGetMicStream();
+    stream = await groupVoiceGetMicStream();
+    if (joinSeq !== call.joinSeq || !call.joining
+      || call.kind !== t.kind || call.roomId !== t.id) {
+      // The call ended / was left while mic setup ran: do not
+      // resurrect it with the late stream.
+      stream.getTracks().forEach((track) => track.stop());
+      return false;
+    }
+    call.localStream = stream;
+    if (t.kind === 'public' && !groupVoicePublicEnabled()) {
+      // Public was turned off while the mic prompt was open.
+      call.localStream.getTracks().forEach((track) => track.stop());
+      call.localStream = null;
+      call.joining = false;
+      call.kind = '';
+      call.roomId = '';
+      call.peer = '';
+      call.hadPeers = false;
+      call.isCaller = false;
+      groupVoiceStopRingingOut();
+      groupVoiceRender();
+      return false;
+    }
   } catch (err) {
+    if (joinSeq !== call.joinSeq) return false;
     call.joining = false;
     call.kind = '';
     call.roomId = '';
     call.peer = '';
+    call.hadPeers = false;
+    call.isCaller = false;
+    groupVoiceStopRingingOut();
     groupVoiceState.error = groupVoiceMicErrorMessage(err);
     groupVoiceRender();
     return false;
@@ -8210,6 +9383,9 @@ async function groupVoiceJoinCall(target) {
   groupVoiceState.activeCalls[call.roomId] = t;
   groupVoiceHideBanner(false, true);
   groupVoiceStartSpeakingWatch();
+  // Caller alone in a group: ringing starts now (fresh ring
+  // window), before the join ack even lands.
+  groupVoiceUpdateRingingOut();
   groupVoiceSendJoin();
   groupVoiceRefreshButton();
   groupVoiceRender();
@@ -8251,10 +9427,27 @@ function groupVoiceToggleMute() {
     { muted: call.muted }));
   groupVoiceRenderCallBar();
 }
-function groupVoiceLeaveCall(notifyServer) {
-  groupVoiceStopRinging();
+function groupVoiceLeaveCall(notifyServer, options) {
   const call = groupVoiceState.call;
   if (!call.joined && !call.joining) return;
+  // Cancel any in-flight join for this call (mic setup may
+  // still be running) so it cannot resurrect the call.
+  call.joinSeq++;
+  // Ringing/banner for this room end with the call (in-call
+  // banner included); another room's ringing keeps going.
+  if (groupVoiceState.ringing
+    && groupVoiceState.ringing.key === call.kind + ':' + call.roomId) {
+    groupVoiceStopRinging();
+  }
+  if (groupVoiceState.bannerTarget
+    && groupVoiceState.bannerTarget.kind === call.kind
+    && groupVoiceState.bannerTarget.id === call.roomId) {
+    if (groupVoiceState.els) {
+      groupVoiceState.els.banner.style.display = 'none';
+    }
+    groupVoiceState.bannerTarget = null;
+    groupVoiceState.bannerMode = 'join';
+  }
   const target = {
     kind: call.kind, id: call.roomId, peer: call.peer,
     name: call.groupName, sessionId: call.sessionId,
@@ -8263,8 +9456,12 @@ function groupVoiceLeaveCall(notifyServer) {
   if (notifyServer && call.roomId) {
     groupVoiceSocketSend(Object.assign(
       { type: 'call_leave' }, groupVoiceCallRoomFields()));
-    // Manual leave suppresses auto-rejoin for this session only.
-    groupVoiceSuppressSession(target);
+    // Manual leave suppresses auto-rejoin for this session
+    // only. An automatic end (everyone left) passes
+    // suppress:false so a new call can auto-join at once.
+    if (!options || options.suppress !== false) {
+      groupVoiceSuppressSession(target);
+    }
     if (groupVoiceState.pendingAutoCall
       && groupVoiceState.pendingAutoCall.id === call.roomId) {
       groupVoiceState.pendingAutoCall = null;
@@ -8301,6 +9498,14 @@ function groupVoiceLeaveCall(notifyServer) {
   call.startedAt = 0;
   call.joinAcked = false;
   call.joinAttempts = 0;
+  call.hadPeers = false;
+  // Caller leaving/ending is a real end: ring window and
+  // decline state clear with the call (v4.9.335).
+  call.isCaller = false;
+  groupVoiceStopRingingOut();
+  call.declinedIds = {};
+  call.allDeclined = false;
+  call.ringRejoinAt = 0;
   call.iceServers = null;
   call.limits = null;
   groupVoiceRefreshButton();
@@ -8313,11 +9518,16 @@ function groupVoiceClosePeer(peerId) {
   if (peer.pc) { try { peer.pc.close(); } catch (_) {} }
   if (peer.audioEl) { try { peer.audioEl.remove(); } catch (_) {} }
   delete call.peers[peerId];
+  // Last peer gone: a ringing caller re-enters the ring
+  // window here; endIfAlone then keeps it instead of ending.
+  // (LeaveCall closes peers too, then resets ringingOut.)
+  if (call.joined) groupVoiceUpdateRingingOut();
 }
 function groupVoiceEnsurePeer(peerInfo, shouldOffer) {
   const call = groupVoiceState.call;
   const peerId = String(peerInfo.participantId || peerInfo.id || peerInfo.deviceId);
   if (!peerId || groupVoiceIsSelfId(peerId)) return null;
+  call.hadPeers = true;
   let peer = call.peers[peerId];
   if (peer) {
     if (peerInfo.name) peer.name = peerInfo.name;
@@ -8341,6 +9551,8 @@ function groupVoiceEnsurePeer(peerInfo, shouldOffer) {
     analyser: null, levelSpeaking: false,
   };
   call.peers[peerId] = peer;
+  // A peer present stops the caller ring window.
+  groupVoiceUpdateRingingOut();
   if (call.localStream) {
     call.localStream.getTracks().forEach((track) => pc.addTrack(track, call.localStream));
   }
@@ -8536,14 +9748,72 @@ function groupVoiceHandleSocketMessage(message) {
     if (!message || typeof message !== 'object') return;
     const kind = groupVoiceSocketKind(message.type);
     if (!kind) return;
+    if (kind === 'public_room_updated') {
+      // Toggle event only: hide/show from state in hand, no
+      // public/unread reload fetch (v4.9.335).
+      groupVoiceApplyPublicPayload(message);
+      return;
+    }
+    groupVoiceApplyCachedPublicEnabled();
+    // Any other socket payload carrying publicEnabled
+    // (directory/auth-style views) applies it for free.
+    if (typeof message.publicEnabled === 'boolean') {
+      groupVoiceApplyPublicPayload(message);
+    }
+    if (!groupVoicePublicEnabled()) {
+      const nested = (message.message && typeof message.message === 'object')
+        ? message.message : {};
+      const eventKind = String(message.conversationType
+        || message.roomType || nested.conversationType || '').toLowerCase();
+      const eventId = String(message.conversationId || message.roomId
+        || nested.conversationId || '');
+      // Public message/call events are ignored while off;
+      // group and DM events continue normally below.
+      if (eventKind === 'public' || eventId === 'public') return;
+    }
     const call = groupVoiceState.call;
     const modalOpen = !!(groupVoiceState.els
       && groupVoiceState.els.modal.style.display !== 'none');
     const target = groupVoiceTargetFromCallFields(message);
     const inTargetRoom = !!(target && call.joined
       && call.kind === target.kind && call.roomId === target.id);
+    const inCallRoom = !!(target && (call.joined || call.joining)
+      && call.kind === target.kind && call.roomId === target.id);
+    // Roster others (null when the event carries no roster):
+    // a known-empty roster in a call that had others means
+    // everyone left, so a non-caller call ends automatically.
+    const rosterOthers = () => (Array.isArray(message.participants)
+      ? message.participants.map(groupVoiceNormalizePeer)
+        .filter((peerInfo) => peerInfo
+          && !groupVoiceIsSelfId(peerInfo.participantId))
+      : null);
+    // Server startedBy is caller truth (v4.9.335): it
+    // confirms a self-started call and demotes us when the
+    // session we raced into was started by someone else.
+    const syncCaller = () => {
+      const startedBy = message.startedBy || message.caller;
+      if (inCallRoom && startedBy && typeof startedBy === 'object') {
+        call.isCaller = groupVoiceStartedByIsSelf(startedBy);
+      }
+    };
+    // Alone handling: a caller ringing the group is KEPT
+    // (returns false = not ended, caller renders ringing);
+    // a non-caller who had peers ends as v4.9.334.
+    const endIfAlone = () => {
+      if (!call.joined || Object.keys(call.peers).length) return false;
+      syncCaller();
+      if (groupVoiceKeepCallerRinging(target)) return false;
+      if (call.hadPeers) {
+        groupVoiceEndCall(target, {
+          notifyServer: true, errorText: 'The call ended.',
+        });
+        return true;
+      }
+      return false;
+    };
     if (kind === 'joined') {
       if (!call.joined || !inTargetRoom) return;
+      syncCaller();
       call.joinAcked = true;
       if (call.joinTimer) clearTimeout(call.joinTimer);
       if (message.selfId) call.selfId = String(message.selfId);
@@ -8556,13 +9826,24 @@ function groupVoiceHandleSocketMessage(message) {
       if (ice) call.iceServers = ice;
       const limits = groupVoiceNormalizeLimits(message.limits);
       if (limits) call.limits = limits;
-      groupVoiceNoteActiveCall(target, true);
       // We are the joiner: offer to every existing participant
       // (the roster also lists self; EnsurePeer skips it).
-      const participants = (Array.isArray(message.participants)
-        ? message.participants : [])
-        .map(groupVoiceNormalizePeer).filter(Boolean);
-      for (const peerInfo of participants) {
+      // Reconcile against the roster: peers who left while we
+      // were disconnected are closed, and a roster with only
+      // us in a call that had others ends the call (this is
+      // also the reconnect-into-an-empty-room case).
+      const others = rosterOthers();
+      if (others) {
+        const rosterIds = new Set(
+          others.map((peerInfo) => peerInfo.participantId));
+        for (const peerId of Object.keys(call.peers)) {
+          if (!rosterIds.has(peerId)) groupVoiceClosePeer(peerId);
+        }
+        if (!others.length && endIfAlone()) return;
+      }
+      if (groupVoiceNoteCallDecline(message, target)) return;
+      groupVoiceNoteActiveCall(target, true);
+      for (const peerInfo of others || []) {
         const peer = groupVoiceEnsurePeer(peerInfo, true);
         if (peer) void groupVoiceMakeOffer(peer, false);
       }
@@ -8572,6 +9853,9 @@ function groupVoiceHandleSocketMessage(message) {
     if (kind === 'peer_joined') {
       const peerInfo = groupVoiceNormalizePeer(message.participant);
       if (!peerInfo || !target) return;
+      if (inCallRoom && message.sessionId && call.sessionId
+        && String(message.sessionId) !== String(call.sessionId)) return;
+      syncCaller();
       groupVoiceNoteActiveCall(target, true);
       if (inTargetRoom) {
         // They are the joiner — they offer, we only answer.
@@ -8586,9 +9870,49 @@ function groupVoiceHandleSocketMessage(message) {
     }
     if (kind === 'peer_left') {
       const leftId = String(message.participantId || '');
-      if (call.joined && leftId && call.peers[leftId]) {
-        groupVoiceClosePeer(leftId);
+      if (inCallRoom && message.sessionId && call.sessionId
+        && String(message.sessionId) !== String(call.sessionId)) return;
+      if (inCallRoom) {
+        syncCaller();
+        if (leftId && groupVoiceIsSelfId(leftId)) {
+          // The server says we are out (removed/replaced):
+          // end locally even for a ringing caller.
+          groupVoiceEndCall(target, { errorText: 'The call ended.' });
+          return;
+        }
+        if (leftId && call.peers[leftId]) groupVoiceClosePeer(leftId);
+        const others = rosterOthers();
+        if (others) {
+          const rosterIds = new Set(
+            others.map((peerInfo) => peerInfo.participantId));
+          for (const peerId of Object.keys(call.peers)) {
+            if (!rosterIds.has(peerId) || peerId === leftId) {
+              groupVoiceClosePeer(peerId);
+            }
+          }
+        }
+        if (String(message.reason || '') === 'declined'
+          && groupVoiceNoteCallDecline(message, target, leftId)) return;
+        if (groupVoiceNoteCallDecline(message, target)) return;
+        // Last other participant left: a non-caller call ends
+        // on its own; a ringing caller keeps ringing the
+        // group instead of dying in an empty room (v4.9.335).
+        if (endIfAlone()) return;
         groupVoiceRenderCallBar();
+        return;
+      }
+      // Not in the call: a peer_left that empties the room (or
+      // says inactive) ends its ringing/banner/active state
+      // even without a separate call_ended.
+      if (target) {
+        const others = rosterOthers();
+        const remaining = others
+          ? others.filter((peerInfo) => peerInfo.participantId !== leftId)
+          : null;
+        if (message.active === false
+          || (remaining && !remaining.length)) {
+          groupVoiceEndCall(target);
+        }
       }
       return;
     }
@@ -8625,15 +9949,24 @@ function groupVoiceHandleSocketMessage(message) {
       if (!target) return;
       const active = kind === 'call_invite' ? true : message.active === true;
       if (active) {
+        syncCaller();
+        if (inTargetRoom
+          && groupVoiceNoteCallDecline(message, target)) return;
         groupVoiceNoteActiveCall(target, true);
         if (inTargetRoom) {
           if (message.sessionId) call.sessionId = String(message.sessionId);
           if (message.startedAt) call.startedAtRaw = message.startedAt;
-          const participants = (Array.isArray(message.participants)
-            ? message.participants : [])
-            .map(groupVoiceNormalizePeer).filter(Boolean);
-          for (const peerInfo of participants) {
-            groupVoiceEnsurePeer(peerInfo, false);
+          const others = rosterOthers();
+          if (others) {
+            const rosterIds = new Set(
+              others.map((peerInfo) => peerInfo.participantId));
+            for (const peerId of Object.keys(call.peers)) {
+              if (!rosterIds.has(peerId)) groupVoiceClosePeer(peerId);
+            }
+            for (const peerInfo of others) {
+              groupVoiceEnsurePeer(peerInfo, false);
+            }
+            if (endIfAlone()) return;
           }
           groupVoiceRenderCallBar();
         } else {
@@ -8641,115 +9974,191 @@ function groupVoiceHandleSocketMessage(message) {
           // in another call shows the banner only.
           void groupVoiceMaybeAutoJoinCall(target);
         }
+      } else if (inTargetRoom
+        && (syncCaller(), !['group_deleted', 'removed',
+          'removed_from_group', 'public_disabled', 'device_deleted']
+          .includes(String(message.reason || '')))
+        && groupVoiceKeepCallerRinging(target, { resend: true })) {
+        // Inactive is not call_ended for a ringing caller:
+        // keep ringing and re-join to re-ring the group if
+        // the server room vanished (v4.9.335).
       } else {
-        const wasInRoom = inTargetRoom && call.joinAcked;
-        if (groupVoiceState.ringing
-          && groupVoiceState.ringing.key === target.kind + ':' + target.id) {
-          groupVoiceStopRinging();
-          groupVoiceHideBanner();
-        }
-        groupVoiceNoteActiveCall(target, false);
-        if (wasInRoom) {
-          groupVoiceLeaveCall(false);
-          groupVoiceState.error = 'The call ended.';
-          groupVoiceRender();
-        }
+        // Inactive ends the room whether or not our join was
+        // acked yet: call state, ringing, banner, activeCalls,
+        // pending/auto-joining and suppression all clear.
+        groupVoiceEndCall(target, { errorText: 'The call ended.' });
       }
       groupVoiceRefreshButton();
       if (modalOpen) groupVoiceRender();
       return;
     }
-    if (kind === 'call_ended') {
-      groupVoiceStopRinging();
-      if (target) groupVoiceNoteActiveCall(target, false);
-      if (call.joined && (!target || inTargetRoom)) {
-        groupVoiceLeaveCall(false);
-        groupVoiceState.error = 'The call ended.';
+    if (kind === 'call_declined' || kind === 'call_all_declined') {
+      if (inCallRoom && message.sessionId && call.sessionId
+        && String(message.sessionId) !== String(call.sessionId)) return;
+      syncCaller();
+      if (inCallRoom) {
+        const singleId = message.participantId
+          || (message.declinedBy && (message.declinedBy.id
+            || message.declinedBy.participantId
+            || message.declinedBy.deviceId))
+          || message.from || '';
+        const declineMessage = kind === 'call_all_declined'
+          ? Object.assign({}, message, { allDeclined: true }) : message;
+        groupVoiceNoteCallDecline(declineMessage, target,
+          singleId ? String(singleId) : '');
+      } else if (kind === 'call_all_declined' || message.allDeclined) {
+        // Not in the call and everyone declined: clear any
+        // ringing/banner/pending for that room.
+        groupVoiceEndCall(target);
       }
-      groupVoiceRefreshButton();
-      groupVoiceRender();
+      return;
+    }
+    if (kind === 'call_timeout') {
+      // Server ring timeout ends even a ringing caller call.
+      groupVoiceEndCall(target, {
+        errorText: 'No one joined — the call ended.',
+      });
+      return;
+    }
+    if (kind === 'call_ended') {
+      // Server call_ended ends even a ringing caller call.
+      // Full cleanup for the ended room/session (target may
+      // be missing: EndCall derives it from the live call,
+      // banner, pending call or ringing state).
+      groupVoiceEndCall(target, { errorText: 'The call ended.' });
       return;
     }
     if (kind === 'message') {
-      const incoming = groupVoiceNormalizeMessage(message.message);
+      // (v4.9.333) Shape tolerance: canonical
+      // {type:'chat_message_created', conversationType,
+      // conversationId, groupId, conversation, message}, plus
+      // data/payload nesting or the message fields at top
+      // level. A neighbouring shape must still popup.
+      const rawMessage = (message.message
+        && typeof message.message === 'object') ? message.message
+        : ((message.data && message.data.message)
+          || (message.payload && message.payload.message)
+          || ((message.id || message.messageId) ? message : null));
+      const incoming = groupVoiceNormalizeMessage(rawMessage);
       if (!incoming) return;
-      // Legacy voice_message_created duplicates the chat event
-      // for group voice: dedupe by message id.
-      if (groupVoiceState.seenMessageIds[incoming.id]) return;
-      const convType = String(message.conversationType
+      const convObj = (message.conversation
+        && typeof message.conversation === 'object')
+        ? message.conversation
+        : ((rawMessage && rawMessage.conversation) || {});
+      let convType = String(message.conversationType
+        || message.roomType || convObj.type || convObj.kind
         || incoming.conversationType || '').toLowerCase();
       const convId = String(message.conversationId
+        || message.roomId || convObj.id || convObj.conversationId
         || incoming.conversationId || '');
+      const groupId = String(message.groupId
+        || incoming.groupId || '');
+      if (!convType) {
+        convType = convId === 'public' ? 'public'
+          : (convId.startsWith('dm:') ? 'dm'
+            : (groupId ? 'group' : ''));
+      }
       let context = null;
       if (convType === 'public' || convId === 'public') {
-        context = { kind: 'public', id: 'public', peer: '' };
-      } else if (convType === 'dm') {
-        const peerRaw = message.conversation && message.conversation.peer
-          ? groupVoiceNormalizeDevice(message.conversation.peer) : null;
+        context = { kind: 'public', id: 'public', peer: '',
+          name: 'Public' };
+      } else if (convType === 'dm' || convId.startsWith('dm:')) {
+        const peerRaw = convObj.peer
+          ? groupVoiceNormalizeDevice(convObj.peer) : null;
+        const peer = (peerRaw && peerRaw.peerId)
+          || String(message.peer || convObj.peerId || '')
+          || groupVoicePeerFromDmId(convId);
         context = {
-          kind: 'dm', id: convId,
-          peer: (peerRaw && peerRaw.peerId)
-            || groupVoicePeerFromDmId(convId),
-          name: groupVoiceCleanText(
-            message.conversation && message.conversation.name),
+          kind: 'dm',
+          id: convId || groupVoiceDmConversationId(peer),
+          peer,
+          name: groupVoiceCleanText(convObj.name || message.name),
         };
-      } else if (convType === 'group' || message.groupId || incoming.groupId) {
+      } else if (convType === 'group' || groupId) {
         context = {
           kind: 'group',
-          id: String(message.groupId || incoming.groupId || convId),
+          id: String(groupId || convId),
           peer: '',
+          name: groupVoiceCleanText(message.groupName
+            || convObj.name || message.name),
         };
       }
-      if (!context || !context.id) return;
+      if (!context || (!context.id && !context.peer)) return;
+      if (context.kind === 'public' && !groupVoicePublicEnabled()) {
+        return;
+      }
       const current = groupVoiceContext();
-      const isCurrent = current
-        && groupVoiceContextKey(context) === groupVoiceContextKey(current);
+      const isCurrent = !!(current
+        && (groupVoiceContextKey(context)
+          === groupVoiceContextKey(current)
+          || (context.kind === 'dm' && current.kind === 'dm'
+            && context.peer && context.peer === current.peer)));
       // Own = sender is this device. Never trust incoming.mine on
       // a socket broadcast: older servers sent the sender-relative
       // view (mine:true) to every recipient, so every incoming
       // message looked like our own and the popup was suppressed.
-      const ownMessage = groupVoiceIsSelfId(incoming.senderId);
+      const ownMessage = groupVoiceIsSelfId(incoming.senderId)
+        || groupVoiceIsSelfId(incoming.senderDeviceId);
       incoming.mine = ownMessage;
+      // (v4.9.333) Seen != notified. History/poll loads mark
+      // seen, so the old seen-return silently ate the popup
+      // whenever a poll fetched the message before the socket
+      // event landed (and the legacy duplicate after it).
+      // Seen now only guards the unread count; the popup is
+      // deduped by notified id, so chat+legacy duplicates pop
+      // once and a seen-but-never-notified message still pops.
+      const alreadySeen = !!groupVoiceState.seenMessageIds[incoming.id];
+      const alreadyNotified = groupVoiceWasNotified(incoming.id);
+      groupVoiceMarkSeen(incoming.id);
+      const popup = () => {
+        if (ownMessage || alreadyNotified) return;
+        groupVoiceShowMessageToast(context, incoming);
+        groupVoiceMarkNotified(incoming.id);
+      };
       if (isCurrent && modalOpen) {
         groupVoiceAppendMessage(context, incoming);
         groupVoiceRender();
         void groupVoiceMarkRead();
         // Popup even for the open conversation (sheet may be
         // behind the form / not actually being looked at).
-        if (!ownMessage) {
-          groupVoiceMarkSeen(incoming.id);
-          groupVoiceShowMessageToast(context, incoming);
-        }
+        // Only own messages are suppressed.
+        popup();
       } else if (!ownMessage) {
-        groupVoiceMarkSeen(incoming.id);
         groupVoiceUpdatePreview(context, incoming);
-        let counted = false;
-        if (context.kind === 'group') {
-          const group = groupVoiceState.groups.find((g) => g.id === context.id);
-          if (group) { group.unreadCount++; counted = true; }
-        } else if (context.kind === 'public') {
-          if (groupVoiceState.publicRoom) {
-            groupVoiceState.publicRoom.unreadCount++;
-            counted = true;
+        if (!alreadySeen) {
+          let counted = false;
+          if (context.kind === 'group') {
+            const group = groupVoiceState.groups
+              .find((g) => g.id === context.id);
+            if (group) { group.unreadCount++; counted = true; }
+          } else if (context.kind === 'public') {
+            if (groupVoiceState.publicRoom) {
+              groupVoiceState.publicRoom.unreadCount++;
+              counted = true;
+            }
+          } else {
+            const conversation = groupVoiceState.conversations
+              .find((c) => c.id === context.id
+                || c.peerId === context.peer);
+            if (conversation) {
+              conversation.unreadCount++;
+              counted = true;
+            }
           }
-        } else {
-          const conversation = groupVoiceState.conversations
-            .find((c) => c.id === context.id || c.peerId === context.peer);
-          if (conversation) { conversation.unreadCount++; counted = true; }
-        }
-        if (!counted) groupVoiceState.unread++;
-        if (groupVoiceState.serverUnread !== null) {
-          groupVoiceState.serverUnread++;
+          if (!counted) groupVoiceState.unread++;
+          if (groupVoiceState.serverUnread !== null) {
+            groupVoiceState.serverUnread++;
+          }
         }
         groupVoiceCacheAppendMessage(context, incoming);
         groupVoiceRefreshButton();
-        groupVoiceShowMessageToast(context, incoming);
+        popup();
         void groupVoiceLoadUnread();
         if (modalOpen && !current) groupVoiceRender();
       } else {
-        groupVoiceMarkSeen(incoming.id);
         groupVoiceUpdatePreview(context, incoming);
         groupVoiceCacheAppendMessage(context, incoming);
+        groupVoiceMarkNotified(incoming.id);
       }
       return;
     }
@@ -8824,11 +10233,8 @@ function groupVoiceHandleSocketMessage(message) {
       if (!groupId) return;
       groupVoiceState.groups = groupVoiceState.groups
         .filter((g) => g.id !== groupId);
-      groupVoiceNoteActiveCall({ kind: 'group', id: groupId }, false);
-      if (call.joined && call.kind === 'group' && call.roomId === groupId) {
-        groupVoiceLeaveCall(false);
-        groupVoiceState.error = 'You were removed from this group.';
-      }
+      groupVoiceEndCall({ kind: 'group', id: groupId },
+        { errorText: 'You were removed from this group.' });
       if (groupVoiceState.openGroupId === groupId) {
         groupVoiceState.openKind = '';
         groupVoiceState.openGroupId = '';
@@ -8858,31 +10264,93 @@ function groupVoiceHandleSocketMessage(message) {
 }
 let groupVoiceSocketAuthedOnce = false;
 function groupVoiceOnSocketAuthed() {
-  const reconnected = groupVoiceSocketAuthedOnce;
   groupVoiceSocketAuthedOnce = true;
   // Signaling reconnect: re-join the live call so peers/server
   // see us again; existing peer connections keep their media.
   const call = groupVoiceState.call;
-  if (call.joined) {
+  if (call.joined && call.kind === 'public'
+    && !groupVoicePublicEnabled()) {
+    groupVoiceLeaveCall(false);
+  } else if (call.joined) {
     call.joinAcked = false;
     call.joinAttempts = 0;
     groupVoiceSendJoin();
   } else if (groupVoiceState.pendingAutoCall) {
+    // Revalidate against the lists first: if everyone left
+    // while we were disconnected, the inactive list entry
+    // ends the room and clears this pending call instead of
+    // auto-joining an ended session. A still-active entry
+    // auto-joins from the list load itself.
     const pending = groupVoiceState.pendingAutoCall;
-    groupVoiceState.pendingAutoCall = null;
-    void groupVoiceMaybeAutoJoinCall(pending);
+    void groupVoiceLoadAllLists(true).then(() => {
+      if (groupVoiceState.pendingAutoCall === pending
+        && !groupVoiceState.call.joined) {
+        groupVoiceState.pendingAutoCall = null;
+        void groupVoiceMaybeAutoJoinCall(pending);
+      }
+    }).catch(() => {});
   }
-  // Offline sync: messages that arrived while disconnected get
-  // one summary popup after reconnect (live ones toast singly).
-  void groupVoiceLoadUnread().then((total) => {
-    if (reconnected && typeof total === 'number' && total > 0) {
-      groupVoiceShowMessageToast(
-        { kind: 'public', id: 'public', peer: '', name: 'Messages' },
-        { senderName: 'Messages', kind: 'text',
-          text: total + ' unread message(s) — tap to open' });
-    }
-  });
+  // Offline -> online sync (v4.9.333): EVERY auth runs it —
+  // reconnect and first auth after a panel reopen alike (the
+  // old reconnect-only gate ate the reopen case). After
+  // unread/lists/history sync, summary + latest missed pop
+  // together, deduped by notified id/summary key.
+  void groupVoiceSyncMissedPopups();
   groupVoiceRefreshButton();
+}
+// Socket disconnect (v4.9.334). Transient drop: ringing for
+// an incoming call stops and its banner hides, but the call
+// is kept as pendingAutoCall so reconnect revalidates it
+// against the lists (ended while away -> cleared, still
+// live -> auto-join/banner again). A joined call is kept
+// for the reconnect re-join; if everyone left meanwhile, the
+// re-join roster / inactive list ends it. Final disconnect
+// (deactivation / use another key): the call ends and every
+// call state, banner, ringing, activeCall and suppression
+// clears, so a later activation starts clean.
+function groupVoiceOnSocketDisconnected(final) {
+  try {
+    const state = groupVoiceState;
+    if (final) {
+      groupVoiceStopRingingOut();
+      groupVoiceEndCall(null);
+      state.activeCalls = {};
+      state.suppressedSessions = {};
+      state.leftRooms = {};
+      state.pendingAutoCall = null;
+      state.autoJoiningKey = '';
+      groupVoiceStopRinging();
+      if (state.bannerTarget) groupVoiceHideBanner();
+      for (const group of state.groups) {
+        groupVoiceClearListCallFlags({ kind: 'group', id: group.id });
+      }
+      for (const conversation of state.conversations) {
+        groupVoiceClearListCallFlags(
+          { kind: 'dm', id: conversation.id, peer: conversation.peerId });
+      }
+      groupVoiceClearListCallFlags({ kind: 'public', id: 'public' });
+      groupVoiceRefreshButton();
+      groupVoiceRender();
+      return;
+    }
+    state.autoJoiningKey = '';
+    if (state.call.joined) state.call.joinAcked = false;
+    if (state.bannerTarget && state.bannerMode !== 'in-call') {
+      if (!state.pendingAutoCall) {
+        state.pendingAutoCall = state.bannerTarget;
+      }
+      groupVoiceStopRinging();
+      if (state.els) state.els.banner.style.display = 'none';
+      state.bannerTarget = null;
+      state.bannerMode = 'join';
+    } else if (state.ringing) {
+      groupVoiceStopRinging();
+    }
+    groupVoiceRefreshButton();
+    if (state.els && state.els.modal.style.display !== 'none') {
+      groupVoiceRender();
+    }
+  } catch (_) {}
 }
 function groupVoiceOnDeviceBlocked() {
   try {
@@ -8896,6 +10364,7 @@ function groupVoiceOnDeviceBlocked() {
 }
 function groupVoiceInit() {
   try {
+    groupVoiceApplyCachedPublicEnabled();
     groupVoiceEnsureUi();
     groupVoiceMaybeShowMicPermissionPage();
     void groupVoiceMaybeAutoAskMicrophone();
@@ -8903,7 +10372,11 @@ function groupVoiceInit() {
       groupVoiceUnlockRingAudio, { passive: true });
     document.addEventListener('keydown', groupVoiceUnlockRingAudio);
     groupVoiceRefreshButton();
-    void groupVoiceLoadUnread();
+    // Panel reopen / first online (v4.9.333): missed summary +
+    // latest popup from unread/history sync even before the
+    // socket auths; auth re-runs it and dedupe prevents a
+    // double pop. No unread -> one unread fetch only.
+    void groupVoiceSyncMissedPopups();
     // Token appears/disappears with activation; keep the pill in
     // sync without touching the activation flow. Unread total
     // refreshes at most once a minute from here (socket events
@@ -9835,6 +11308,24 @@ function handleIncomingMessages(e) {
     try { localStorage.setItem('fc_pro_theme', theme); } catch (_) {}
     const themeBtn = $('themeToggleBtn');
     if (themeBtn) themeBtn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+    return;
+  }
+  if (e.data.action === 'FC_OPEN_MESSAGE') {
+    // Host-page popup tap (v4.9.333): drawer already opened by
+    // the bookmarklet; open Messages at that conversation.
+    const ctx = (e.data.context && typeof e.data.context === 'object')
+      ? e.data.context : null;
+    if (typeof groupVoiceOpen === 'function') {
+      if (ctx && ['group', 'public', 'dm'].includes(ctx.kind)) {
+        void groupVoiceOpen({
+          kind: ctx.kind, id: String(ctx.id || ''),
+          peer: String(ctx.peer || ''),
+          name: String(ctx.name || ''),
+        }, false);
+      } else {
+        void groupVoiceOpen();
+      }
+    }
     return;
   }
   if (e.data.action === 'FC_HELPER_SWITCH_STATE') {

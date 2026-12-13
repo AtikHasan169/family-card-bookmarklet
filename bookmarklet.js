@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.331';
+  const FC_PANEL_VERSION = '4.9.335';
   const FC_HELPER_VERSION = 'helper-v53';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -925,11 +925,94 @@
   trigger.addEventListener('click', toggleSheet);
   fcTimeout(() => { if (!isOpen) toggleSheet(); }, 100);
 
+  // (v4.9.333) Host-page message popup: the panel toast lives
+  // inside the drawer iframe, invisible while the drawer is
+  // closed (visibility:hidden + translated off-screen) — the
+  // live popup "not showing" while filling the form. The panel
+  // mirrors every popup here; show it on the bhata page only
+  // while the drawer is closed (open drawer already shows the
+  // in-panel toast). Summary + latest stack, neither replaces
+  // the other. Tap opens the drawer at that conversation.
+  function showHostMessagePopup(data) {
+    if (isOpen) return;
+    const slot = data.slot === 'summary' ? 'summary'
+      : (data.slot === 'latest' ? 'latest' : 'live');
+    const id = slot === 'summary'
+      ? 'fc-host-toast-summary' : 'fc-host-toast';
+    let toast = document.getElementById(id);
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = id;
+      toast.setAttribute('role', 'status');
+      root.appendChild(toast);
+    }
+    toast.dataset.contextKind = String(
+      (data.context && data.context.kind) || '');
+    toast.style.cssText = 'position:fixed;left:10px;right:10px;'
+      + 'top:' + (slot === 'latest' ? '76px' : '10px') + ';'
+      + 'z-index:2147483000;pointer-events:auto;display:flex;'
+      + 'align-items:center;gap:10px;color:#fff;border-radius:14px;'
+      + 'background:linear-gradient(145deg,rgba(30,41,59,.94),'
+      + 'rgba(15,23,42,.96));border:1px solid rgba(148,163,184,.45);'
+      + 'backdrop-filter:blur(16px) saturate(1.4);'
+      + '-webkit-backdrop-filter:blur(16px) saturate(1.4);'
+      + 'padding:10px 12px;box-shadow:0 14px 36px rgba(15,23,42,.4);'
+      + 'font-size:13px;cursor:pointer;visibility:visible;opacity:1;';
+    toast.textContent = '';
+    const text = document.createElement('div');
+    text.style.cssText = 'flex:1;min-width:0;line-height:1.4;';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-weight:800;white-space:nowrap;'
+      + 'overflow:hidden;text-overflow:ellipsis;';
+    title.textContent = String(data.title || 'Messages');
+    const body = document.createElement('div');
+    body.style.cssText = 'opacity:.85;white-space:nowrap;'
+      + 'overflow:hidden;text-overflow:ellipsis;';
+    body.textContent = String(data.body || '');
+    text.append(title, body);
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.setAttribute('aria-label', 'Dismiss notification');
+    dismiss.textContent = '×';
+    dismiss.style.cssText = 'border:1px solid rgba(255,255,255,.35);'
+      + 'background:rgba(255,255,255,.08);color:#fff;'
+      + 'border-radius:10px;padding:7px 9px;cursor:pointer;'
+      + 'min-height:36px;min-width:36px;font-size:15px;';
+    const hide = () => { toast.style.display = 'none'; };
+    dismiss.addEventListener('click', (e) => {
+      if (e && e.stopPropagation) e.stopPropagation();
+      hide();
+    });
+    toast.append(text, dismiss);
+    toast.onclick = () => {
+      hide();
+      if (!isOpen) toggleSheet();
+      sendToPanel({ action: 'FC_OPEN_MESSAGE',
+        context: data.context || null });
+    };
+    if (toast._fcHideTimer) clearTimeout(toast._fcHideTimer);
+    toast._fcHideTimer = fcTimeout(hide, 8000);
+  }
+  function hideHostMessagePopups(contextKind) {
+    for (const id of ['fc-host-toast', 'fc-host-toast-summary']) {
+      const toast = document.getElementById(id);
+      if (toast && (!contextKind
+        || toast.dataset.contextKind === contextKind)) {
+        toast.style.display = 'none';
+        if (toast._fcHideTimer) clearTimeout(toast._fcHideTimer);
+      }
+    }
+  }
+
   fcOnWindow('message', (event) => {
     if (event.source !== iframe.contentWindow || !event.data) return;
     if (panelOrigin && panelOrigin !== 'null' && event.origin !== panelOrigin) return;
 
     const data = event.data;
+    if (data.action === 'FC_MESSAGE_POPUP') showHostMessagePopup(data);
+    if (data.action === 'FC_MESSAGE_POPUP_HIDE') {
+      hideHostMessagePopups(String(data.contextKind || ''));
+    }
     if (data.action === 'FC_CLOSE_SHEET') { setLastMode('ai'); closeSheet(); }
     if (data.action === 'FC_PANEL_MODE') setLastMode(data.mode);
     if (data.action === 'FC_REQUEST_BHATA_PAGE_INFO') pushBhataPageInfo(true);
