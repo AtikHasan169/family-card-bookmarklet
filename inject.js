@@ -194,6 +194,11 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v155: direct halnagad tabs derive from programme flags exactly
+  // like website visibleTabDefs (personal_info,address,image,
+  // family_card_info + conditional bank/nominee/eligibility/family/
+  // cash); disabled tabs are skipped/not applicable, never POSTed
+  // (Nominee 422 Invalid save_tab, v4.9.280).
   // v154: halnagad family_card_info uses the website's exact
   // singular allowance_program_additional_field_id shape;
   // dropdown option in values_id, value=pivot.value||''. Bank
@@ -214,7 +219,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v154';
+  const FC_INJECT_ACTUAL_VERSION = 'v155';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14683,6 +14688,50 @@
       || head.mfs_provider_id || 0);
     return { payload, missing, accountType: 1, providerId };
   }
+  // (v155) Exact website visibleTabDefs for direct halnagad:
+  // programDetails = shown.program || shown.main_program; base tabs
+  // personal_info,address,image,family_card_info, then conditional
+  // bank (is_bank_mfs_mandatory=1), nominee (is_nominee_enabled
+  // undefined/null/'' or 1), eligibility (pmt_status=1),
+  // family_members (is_family_member_enabled=1), cash_usage
+  // (is_cash_usage_enabled=1); consent is the final step.
+  function fcReqHalnagadTabs(shown) {
+    const prog = (shown && (shown.program || shown.main_program)) || {};
+    const tabs = ['personal_info','address','image','family_card_info'];
+    const disabled = [];
+    const conditional = [
+      ['bank_mfs_info', Number(prog.is_bank_mfs_mandatory) === 1,
+        'is_bank_mfs_mandatory'],
+      ['nominee', prog.is_nominee_enabled === undefined
+        || prog.is_nominee_enabled === null
+        || prog.is_nominee_enabled === ''
+        || Number(prog.is_nominee_enabled) === 1, 'is_nominee_enabled'],
+      ['eligibility', Number(prog.pmt_status) === 1, 'pmt_status'],
+      ['family_members', Number(prog.is_family_member_enabled) === 1,
+        'is_family_member_enabled'],
+      ['cash_usage', Number(prog.is_cash_usage_enabled) === 1,
+        'is_cash_usage_enabled'],
+    ];
+    for (const [tab, enabled, flag] of conditional) {
+      if (enabled) tabs.push(tab);
+      else disabled.push({ tab, flag });
+    }
+    return { tabs, disabled, program: prog };
+  }
+  // (v155) Website eligibility payload: buildPmtPayload() returns
+  // null when pmtFirstEditAllowed is false (or no PMT values), so
+  // buildTabPayload sends only token/save_tab/finalize (+
+  // shifting_cause on finalize). Otherwise pmt_values + house_size
+  // + scores + no_of_room ride together.
+  function fcReqEligibilityFields(shown, pmtValues, house) {
+    if (!shown || !shown.pmt_first_edit_allowed
+        || !Array.isArray(pmtValues) || !pmtValues.length) return {};
+    return { pmt_values: pmtValues,
+      house_size: house.house_size,
+      per_room_score: house.per_room_score ?? null,
+      no_of_people_score: house.no_of_people_score ?? null,
+      no_of_room: house.no_of_room ?? null };
+  }
   async function fcReqHalnagadDirect(ctx, payload, eligibility) {
     fcReqThrowIfCancelled('halnagad eligibility');
     const vm = ctx.vm;
@@ -14725,6 +14774,7 @@
     let shown;
     try { shown = await show(); } catch (e) { throw fcReqError('halnagad show', e); }
     const ben = shown.beneficiary || {};
+    const halTabs = fcReqHalnagadTabs(shown);
     const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
     const existing = payload._fcExistingDraft || { kind: '' };
     const corrKeys = fcReqCorrectionKeys(payload);
@@ -14813,7 +14863,7 @@
       ? payload.cash_usages : (ben.cash_usages || []))
       .filter((r) => Number(r.amount) > 0)
       .map((r) => ({ lookup_id: Number(r.lookup_id), amount: Number(r.amount),
-        other_detail: r.other_detail || null }));
+        other_detail: String(r.other_detail || '').trim() || null }));
     const tabPayload = async (tab, finalize) => {
       const a = { token: access, save_tab: tab, finalize: !!finalize };
       if (tab === 'image') {
@@ -14853,13 +14903,13 @@
           nominee_date_of_birth: null, nominee_address: null,
           nominee_relation_with_beneficiary: null, nominee_nationality: null });
       } else if (tab === 'eligibility') {
-        if (shown.pmt_first_edit_allowed && pmtValues.length) {
-          a.pmt_values = pmtValues;
-          a.house_size = defs.house_size || head.house_size || ben.house_size || memberRows.length;
-          a.per_room_score = ben.per_room_score ?? null;
-          a.no_of_people_score = ben.no_of_people_score ?? null;
-          a.no_of_room = defs.no_of_room || head.no_of_room || ben.no_of_room || null;
-        }
+        Object.assign(a, fcReqEligibilityFields(shown, pmtValues, {
+          house_size: defs.house_size || head.house_size
+            || ben.house_size || memberRows.length,
+          per_room_score: ben.per_room_score ?? null,
+          no_of_people_score: ben.no_of_people_score ?? null,
+          no_of_room: defs.no_of_room || head.no_of_room
+            || ben.no_of_room || null }));
         if (finalize) a.shifting_cause = 'Family Card information update (halnagad)';
       } else if (tab === 'family_members') {
         a.family_members = memberRows;
@@ -14898,20 +14948,23 @@
       bankCtx.branches = bankCtx.currentUser.bank_branches;
     }
     const bankBuilt = fcReqBankPayload(head, ben, defs, bankCtx);
-    if (bankBuilt.missing.length) {
+    if (halTabs.tabs.includes('bank_mfs_info') && bankBuilt.missing.length) {
       fcReqStep('bank_mfs_info', 'bank_mfs_info', 'failed',
         'missing bank/MFS fields: ' + bankBuilt.missing.join(', '));
       throw fcReqError('bank_mfs_info', new Error(
         'missing bank/MFS fields before save: '
         + bankBuilt.missing.join(', ')));
     }
-    const tabs = ['image','personal_info','address','family_card_info','bank_mfs_info','nominee','eligibility','family_members','cash_usage'];
-    fcReqStep('image', 'image', 'pending', 'direct save_tab + /show read-back', { silent: true });
+    const tabs = halTabs.tabs;
+    for (const tab of tabs) {
+      fcReqStep(tab, tab, 'pending', 'direct save_tab + /show read-back', { silent: true });
+    }
     for (const f of ['image','signature','house_image']) {
       fcReqStep('photo-' + f, f, 'pending', 'halnagad image tab', { silent: true });
     }
-    for (const tab of tabs.slice(1)) {
-      fcReqStep(tab, tab, 'pending', 'direct save_tab + /show read-back', { silent: true });
+    for (const d of halTabs.disabled) {
+      fcReqStep(d.tab, d.tab, 'skipped',
+        'not applicable — programme ' + d.flag + ' disabled, not sent');
     }
     fcReqStep('readback', 'Read-back', 'pending', 'halnagad /show after every tab', { silent: true });
     fcReqStep('consent', 'Consent / final', 'pending',

@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.279-live';
+const CURRENT_VERSION_TAG = 'v4.9.280-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.279-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v154';
+const EXPECTED_INJECTOR_VERSION = 'v155';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -19267,7 +19267,7 @@ function startRequestProgressPopup(resumeSeed) {
       : (key === 'benefit-decision' && benefitDone) ? 'normal · no benefit' : '',
   }));
   if (known) {
-    for (const tab of ['image','personal_info','address','family_card_info',
+    for (const tab of ['personal_info','address','image','family_card_info',
         'bank_mfs_info','nominee','eligibility','family_members','cash_usage']) {
       steps.push({ key: tab, label: requestProgressLabel(tab),
         status: 'pending', detail: 'direct save_tab + /show read-back' });
