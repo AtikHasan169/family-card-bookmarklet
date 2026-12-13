@@ -194,6 +194,12 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v159: Tab View visual DOM proof is rendered-field-only:
+  // family_card_info programme fields prove in model/DOM, while
+  // name_bn/name_en absent/disabled/header-only prove in model +
+  // /show read-back, never as a DOM mismatch. Address postcode
+  // fills both sides (panel/default/existing) and same-address
+  // tick derives after both sides when same (v4.9.284).
   // v158: Tab View photo proof is model + loaded non-placeholder
   // preview (data/blob/https/gateway/stored equivalence), with
   // bounded DOM repair; brittle DOM string equality no longer
@@ -239,7 +245,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v158';
+  const FC_INJECT_ACTUAL_VERSION = 'v159';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14139,6 +14145,109 @@
       return text;
     } catch (_) { return ''; }
   }
+  // (v159) Rendered-field-only DOM proof. A tab pane renders only
+  // some payload fields (family_card_info renders programme
+  // fields; name_bn/name_en live in the header/model and may be
+  // absent or disabled there). Absent/disabled/header-only fields
+  // prove in the model checks + /show read-back, never as a DOM
+  // mismatch. Only an enabled, visible input/select/textarea
+  // whose label matches the field can fail DOM proof, and a
+  // rendered text input is repaired (filled) before failing.
+  const FC_REQ_VISUAL_FIELD_LABELS = [
+    [/name_bn$/, /name.*bangla|bangla.*name|বাংলা.*নাম|নাম.*বাংলা|নাম \(বাংলা\)/i],
+    [/name_en$/, /name.*english|english.*name|ইংরেজি.*নাম|নাম.*ইংরেজি|নাম \(ইংরেজি\)/i],
+    [/father_name_bn$/, /father.*bangla|পিতা.*বাংলা|বাবা.*বাংলা/i],
+    [/mother_name_bn$/, /mother.*bangla|মাতা.*বাংলা|মা.*বাংলা/i],
+    [/spouse_name_bn$/, /husband.*bangla|spouse.*bangla|স্বামী.*বাংলা/i],
+    [/spouse_name_en$/, /husband.*english|spouse.*english|স্বামী.*ইংরেজি/i],
+    [/nominee_bn$/, /nominee.*bangla|মনোনীত.*বাংলা/i],
+    [/nominee_en$/, /nominee.*english|মনোনীত.*ইংরেজি/i],
+    [/mobile$/, /mobile|মোবাইল/i],
+    [/post_code$/, /post\s*code|postal|postcode|পোস্ট\s*কোড|পোষ্ট\s*কোড/i],
+    [/permanent_address$/, /permanent.*address|স্থায়ী.*ঠিকানা/i],
+    [/address$/, /address|ঠিকানা|গ্রাম/i],
+    [/other_detail$/, /other|অন্যান্য/i],
+  ];
+  function fcReqVisualFieldPattern(field) {
+    const f = String(field || '');
+    for (const [re, label] of FC_REQ_VISUAL_FIELD_LABELS) {
+      if (re.test(f)) return label;
+    }
+    return null;
+  }
+  function fcReqVisualElVisible(el) {
+    if (!el || el.disabled) return false;
+    try {
+      const st = String((el.getAttribute && el.getAttribute('style')) || '');
+      if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(st)) return false;
+      if (el.type === 'hidden') return false;
+      const rects = typeof el.getClientRects === 'function'
+        ? el.getClientRects() : null;
+      if (rects && rects.length) return true;
+      if (el.offsetParent) return true;
+      // Test doubles / not-yet-laid-out nodes: no layout API means
+      // treat as rendered; real hidden nodes carry display:none
+      // or a hidden ancestor pane already filtered by pane pick.
+      return !rects && !('offsetParent' in el);
+    } catch (_) { return false; }
+  }
+  function fcReqVisualElLabel(el) {
+    const parts = [];
+    try {
+      parts.push(el.getAttribute && el.getAttribute('aria-label') || '');
+      parts.push(el.placeholder || '', el.name || '', el.id || '');
+      const wrap = typeof el.closest === 'function'
+        ? el.closest('.v-input,.v-text-field,.v-select,.form-group') : null;
+      if (wrap) {
+        const lab = typeof wrap.querySelector === 'function'
+          ? wrap.querySelector('label,.v-label') : null;
+        parts.push(lab ? (lab.innerText || lab.textContent || '') : '');
+        if (!lab) parts.push(String(wrap.innerText || '').slice(0, 120));
+      }
+      if (el.labels && el.labels[0]) {
+        parts.push(el.labels[0].innerText || el.labels[0].textContent || '');
+      }
+    } catch (_) {}
+    return parts.join(' ');
+  }
+  function fcReqVisualRenderedInputs(pane, field) {
+    const pattern = fcReqVisualFieldPattern(field);
+    if (!pattern || !pane || typeof pane.querySelectorAll !== 'function') {
+      return [];
+    }
+    const out = [];
+    for (const el of pane.querySelectorAll('input,textarea,select')) {
+      if (!fcReqVisualElVisible(el)) continue;
+      if (pattern.test(fcReqVisualElLabel(el))) out.push(el);
+    }
+    return out;
+  }
+  function fcReqVisualRepairDom(pane, textChecks) {
+    let repaired = 0;
+    for (const c of textChecks || []) {
+      const want = String(c.value || '').trim();
+      if (!want) continue;
+      for (const el of fcReqVisualRenderedInputs(pane, c.field)) {
+        const tag = String(el.tagName || '').toUpperCase();
+        if (tag === 'SELECT') continue;
+        const cur = String(el.value || '').trim();
+        const norm = (s) => (typeof toEnDigits === 'function'
+          ? toEnDigits(s) : s).replace(/\s+/g, ' ');
+        if (norm(cur) === norm(want)) continue;
+        try {
+          el.value = want;
+          for (const type of ['input', 'change']) {
+            try {
+              el.dispatchEvent(typeof Event === 'function'
+                ? new Event(type, { bubbles: true }) : { type });
+            } catch (_) {}
+          }
+          repaired++;
+        } catch (_) {}
+      }
+    }
+    return repaired;
+  }
   function fcReqVisualDomMismatches(pane, textChecks) {
     const text = fcReqVisualDomText(pane);
     const bad = [];
@@ -14147,9 +14256,36 @@
       if (!want) continue;
       const normWant = (typeof toEnDigits === 'function'
         ? toEnDigits(want) : want).replace(/\s+/g, ' ');
-      if (!text.includes(normWant)) bad.push(c.field + ' (visible DOM)');
+      if (text.includes(normWant)) continue;
+      // Not in pane text: fail only when this field is actually
+      // rendered as an enabled visible control on this tab.
+      if (fcReqVisualRenderedInputs(pane, c.field).length) {
+        bad.push(c.field + ' (visible DOM)');
+      }
     }
     return bad;
+  }
+  // Same-address tick repair: after both sides are filled, tick
+  // the rendered checkbox once if unchecked (website handler
+  // copies permanent -> collection; sides already equal, so the
+  // copy is a no-op and only the flag/DOM state changes).
+  function fcReqVisualTickSameAddress(vm) {
+    try {
+      const root = vm && vm.$el;
+      if (!root || typeof root.querySelectorAll !== 'function') return false;
+      for (const box of root.querySelectorAll('input[type="checkbox"]')) {
+        if (box.checked || box.disabled) continue;
+        const label = fcReqVisualElLabel(box)
+          + ' ' + String((box.closest && box.closest('label,.v-input,.v-checkbox')
+            || {}).innerText || '');
+        if (/same|একই/i.test(label)) {
+          if (typeof box.click === 'function') box.click();
+          else box.checked = true;
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
   }
 
   // (v158) Photo visual proof. The v282 DOM text check searched
@@ -14625,6 +14761,7 @@
     if (!bad.length && built.textChecks && built.textChecks.length) {
       let domBad = fcReqVisualDomMismatches(pane, built.textChecks);
       if (domBad.length) {
+        fcReqVisualRepairDom(pane, built.textChecks);
         try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
         await new Promise((r) => setTimeout(r, 400));
         domBad = fcReqVisualDomMismatches(
@@ -14717,7 +14854,9 @@
           fcReqVisualSet(vm, addr, k, p[k]);
           if (k in form) fcReqVisualSet(vm, form, k, p[k]);
         }
+        // Both sides filled first; tick only then, when same.
         vm.sameAsPermanent = !!Number(p.same_as_permanent);
+        if (vm.sameAsPermanent) fcReqVisualTickSameAddress(vm);
       };
     } else if (tab === 'image') {
       for (const f of ['image', 'signature', 'house_image']) {
@@ -15160,6 +15299,31 @@
         if (src.branch_name !== undefined) {
           fcReqVisualSet(vm, data, 'branch_name', src.branch_name);
         }
+      };
+    } else if (moduleName === 'address') {
+      const post = String(src.post_code || src.permanent_post_code || '')
+        .replace(/[^0-9০-৯]/g, '');
+      if (post) {
+        for (const k of ['post_code', 'permanent_post_code']) {
+          if (!textChecks.some((c) => c.field === k)) {
+            textChecks.push({ field: k, value: post });
+          }
+        }
+      }
+      const same = Number(src.same_as_permanent) ? 1 : 0;
+      fcReqVisualCheck(checks, 'address.same_as_permanent', same,
+        () => (vm.sameAsPermanent ? 1 : 0));
+      const baseApply = apply;
+      apply = () => {
+        baseApply();
+        if (post) {
+          if (!data.post_code) fcReqVisualSet(vm, data, 'post_code', post);
+          if (!data.permanent_post_code) {
+            fcReqVisualSet(vm, data, 'permanent_post_code', post);
+          }
+        }
+        vm.sameAsPermanent = !!same;
+        if (same) fcReqVisualTickSameAddress(vm);
       };
     } else if (moduleName === 'consent') {
       fcReqVisualCheck(checks, 'is_declaration_consented', 1,
@@ -16857,14 +17021,107 @@
       !names.en && 'Husband name (English) missing'].filter(Boolean);
   }
 
+  // (v159) Direct halnagad address payload. Postcode fills BOTH
+  // sides from panel head, panel default (form_defaults.post_code
+  // / area preset), or existing beneficiary value; village text
+  // likewise. When panel says same (or sides match with address
+  // evidence and no explicit 0), both sides mirror and
+  // same_as_permanent=1 so the website tick shows checked.
+  // Explicit 0 / differing sides never cross-fill.
+  function fcReqAddressPayload(payload, ben) {
+    const head = (payload && payload.head) || {};
+    const defs = (payload && payload.form_defaults) || {};
+    ben = ben || {};
+    const keys = ['permanent_division_id','permanent_district_id','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_post_code','permanent_address','permanent_mobile','division_id','district_id','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_union','ward_id_pouro','ward_id_dist','post_code','address'];
+    const out = {};
+    for (const k of keys) {
+      const panelKey = k.startsWith('permanent_')
+        ? 'permanent_address_' + k.slice(10) : 'address_' + k;
+      out[k] = head[panelKey] !== undefined && head[panelKey] !== ''
+        ? head[panelKey]
+        : (head[k] !== undefined && head[k] !== '' ? head[k]
+          : (ben[k] !== undefined ? ben[k] : null));
+    }
+    const digits = (v) => (typeof toEnDigits === 'function'
+      ? toEnDigits(String(v || '')) : String(v || ''))
+      .replace(/\D+/g, '');
+    const post = digits(head.address_post_code)
+      || digits(head.permanent_address_post_code)
+      || digits(head.post_code) || digits(head.permanent_post_code)
+      || digits(defs.post_code)
+      || digits(ben.post_code) || digits(ben.permanent_post_code);
+    if (post) {
+      if (!digits(out.post_code)) out.post_code = post;
+      if (!digits(out.permanent_post_code)) out.permanent_post_code = post;
+    }
+    if (!out.permanent_address) {
+      out.permanent_address = head.permanent_address_text
+        || ben.permanent_address || defs.village || '';
+    }
+    if (!out.address) {
+      out.address = head.address_text || ben.address || defs.village || '';
+    }
+    const explicit = (typeof panelAddressExplicitSameFlag === 'function')
+      ? panelAddressExplicitSameFlag(payload) : null;
+    const panelSame = explicit === true
+      || (explicit === null && typeof panelAddressSame === 'function'
+        && panelAddressSame(payload));
+    const pairs = (typeof ADDRESS_SIDE_PAIRS !== 'undefined')
+      ? ADDRESS_SIDE_PAIRS : [];
+    const differ = pairs.some(([perm, coll]) => {
+      const a = out[perm], b = out[coll];
+      return a !== null && a !== undefined && String(a).trim() !== ''
+        && b !== null && b !== undefined && String(b).trim() !== ''
+        && String(a).trim() !== String(b).trim();
+    });
+    const same = explicit === false ? false
+      : (panelSame && !differ)
+        || (!differ && !!(out.address || out.permanent_address)
+          && pairs.length > 0
+          && pairs.every(([perm, coll]) =>
+            String(out[perm] ?? '') === String(out[coll] ?? '')));
+    if (same) {
+      for (const [perm, coll] of pairs) {
+        const v = (out[perm] !== null && out[perm] !== undefined
+          && String(out[perm]).trim() !== '') ? out[perm] : out[coll];
+        if (v !== null && v !== undefined && String(v).trim() !== '') {
+          out[perm] = v; out[coll] = v;
+        }
+      }
+      if (post && digits(out.post_code) === digits(out.permanent_post_code)) {
+        out.post_code = post; out.permanent_post_code = post;
+      }
+    }
+    out.same_as_permanent = same ? 1 : 0;
+    return out;
+  }
   // Halnagad tab presence proof from /show.
   function fcReqHalTabProof(tab, shown, payload, memberRows) {
     const ben = (shown && shown.beneficiary) || {};
     if (tab === 'image') return !!(ben.image && ben.signature && ben.house_image);
     if (tab === 'personal_info') return !!(ben.mobile || ben.spouse_name_bn
       || ben.father_name_bn);
-    if (tab === 'address') return !!(ben.permanent_division_id
-      || ben.division_id || ben.permanent_address || ben.address);
+    if (tab === 'address') {
+      if (!(ben.permanent_division_id || ben.division_id
+        || ben.permanent_address || ben.address)) return false;
+      // Resume proof is exact for postcode/tick: a previously
+      // saved address with blank postcode or unticked same flag
+      // must re-save, not skip (Rupali screenshot).
+      try {
+        const want = fcReqAddressPayload(payload, ben);
+        const dig = (v) => String(v || '').replace(/[^0-9০-৯]/g, '')
+          .replace(/[০-৯]/g, (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c));
+        if (want.post_code && (dig(ben.post_code) !== dig(want.post_code)
+            || dig(ben.permanent_post_code) !== dig(want.post_code))) {
+          return false;
+        }
+        if (Number(want.same_as_permanent) === 1
+            && ben.same_as_permanent !== undefined
+            && ben.same_as_permanent !== null
+            && Number(ben.same_as_permanent) !== 1) return false;
+      } catch (_) {}
+      return true;
+    }
     if (tab === 'family_card_info') {
       const fields = ben.additional_fields || [];
       const ids = new Set(fields.filter((f) => f && f.pivot
@@ -17229,16 +17486,7 @@
         'missing programme fields before save: '
         + allowanceBuilt.missing.join(', ')));
     }
-    const addressKeys = ['permanent_division_id','permanent_district_id','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_post_code','permanent_address','permanent_mobile','division_id','district_id','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_union','ward_id_pouro','ward_id_dist','post_code','address'];
-    const addressPayload = { same_as_permanent: Number(head.same_as_permanent || defs.same_as_permanent || 0) ? 1 : 0 };
-    for (const k of addressKeys) {
-      const panelKey = k.startsWith('permanent_')
-        ? 'permanent_address_' + k.slice(10) : 'address_' + k;
-      addressPayload[k] = head[panelKey] !== undefined && head[panelKey] !== ''
-        ? head[panelKey] : (ben[k] !== undefined ? ben[k] : null);
-    }
-    if (!addressPayload.permanent_address) addressPayload.permanent_address = head.permanent_address_text || ben.permanent_address || '';
-    if (!addressPayload.address) addressPayload.address = head.address_text || ben.address || '';
+    const addressPayload = fcReqAddressPayload(payload, ben);
     // (v156) Complete derived PMT (see fcReqPmtValues): shown
     // definitions when /show carries them, else the live halnagad
     // VM's PMTVariables, else the wanted set.
@@ -17401,7 +17649,12 @@
       // Resume from eligibility: completed prior tabs skip on
       // their saved+read-back step record; eligibility itself
       // skips only on exact saved PMT values proof.
-      const canSkip = ((resume.completed.has(tab) && tab !== 'eligibility')
+      // Address/Family Card Info completed steps skip only on
+      // exact /show proof (postcode+tick / programme values_id);
+      // otherwise Resume re-saves that tab and continues.
+      const proofGated = tab === 'address' || tab === 'family_card_info';
+      const canSkip = (((resume.completed.has(tab)
+            && tab !== 'eligibility' && (!proofGated || tabProof)))
           || (tabProof && (resume.completed.has(tab)
             || existing.kind === 'halnagad'
             || resume.completedSteps.length)))
@@ -17496,6 +17749,31 @@
         if (rows.length && rows.length < memberRows.length) {
           throw fcReqError('halnagad readback family_members',
             new Error('member count mismatch ' + rows.length + '/' + memberRows.length));
+        }
+      }
+      if (tab === 'address') {
+        const wantPost = String(addressPayload.post_code || '');
+        const gotPost = String(ben2.post_code || '');
+        const gotPermPost = String(ben2.permanent_post_code || '');
+        const normPost = (s) => (typeof toEnDigits === 'function'
+          ? toEnDigits(s) : s).replace(/\D+/g, '');
+        if (wantPost && (normPost(gotPost) !== normPost(wantPost)
+            || normPost(gotPermPost) !== normPost(wantPost))) {
+          fcReqStep(tab, tab, 'failed',
+            'post code read-back blank/mismatch (post_code='
+            + (gotPost || 'blank') + ', permanent_post_code='
+            + (gotPermPost || 'blank') + ')');
+          throw fcReqError('halnagad readback address', new Error(
+            'post code missing or mismatch on /show read-back'));
+        }
+        if (ben2.same_as_permanent !== undefined
+            && ben2.same_as_permanent !== null
+            && Number(ben2.same_as_permanent)
+              !== Number(addressPayload.same_as_permanent)) {
+          fcReqStep(tab, tab, 'failed',
+            'same_as_permanent read-back mismatch');
+          throw fcReqError('halnagad readback address', new Error(
+            'same_as_permanent mismatch on /show read-back'));
         }
       }
       if (tab === 'family_card_info'
