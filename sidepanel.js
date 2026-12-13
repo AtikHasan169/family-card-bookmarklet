@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.335-live';
+const CURRENT_VERSION_TAG = 'v4.9.336-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -4470,6 +4470,8 @@ const groupVoiceState = {
   attachmentDraft: null, locationDraft: null,
   micPermission: 'unknown', micDenied: false, micRequesting: false,
   micAutoAsked: false, micNotice: '', ringing: null,
+  notifyPermission: 'unknown', notifyRequesting: false,
+  notifyAttempted: false, notifyNotice: '',
   attachmentUrls: {}, attachmentLoading: {}, attachmentErrors: {},
   attachmentQueue: [], attachmentActiveLoads: 0, attachmentFetches: {},
   historyNotice: '', historyCachedAt: 0, listsFromCache: false,
@@ -5604,6 +5606,8 @@ const GROUP_VOICE_ICON_PATHS = {
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   reply: '<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>'
+    + '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
 };
 function groupVoiceIcon(name, size) {
   const px = size || 16;
@@ -6217,16 +6221,152 @@ function groupVoiceNotifyBeep() {
     osc.stop(now + 0.2);
   } catch (_) {}
 }
+// Notification permission (v4.9.336): same pattern as the
+// microphone. Auto-ask once per panel session when Messages
+// first opens and permission is 'default'; a visible Enable
+// notifications card stays in Messages while permission is
+// not granted, tapping it re-asks from that user gesture, and
+// a denied / dismissed / suppressed prompt (cross-origin
+// bhata iframe) links to the panel permission page
+// (?notify=1) on the panel origin. The in-panel popup, beep,
+// vibration and unread badge never depend on this permission;
+// a system Notification fires only when granted and hidden.
+function groupVoiceNotificationPermissionState() {
+  try {
+    if (typeof Notification === 'undefined'
+      || !Notification.requestPermission) return 'unsupported';
+    return String(Notification.permission || 'default');
+  } catch (_) {
+    return 'unsupported';
+  }
+}
+// Refresh the cached state only (no render, no request): a
+// grant made on the permission page is picked up when
+// Messages reopens, the panel regains focus, or any render
+// runs. Returns true when the state changed.
+function groupVoiceRefreshNotificationPermission() {
+  const state = groupVoiceState;
+  const permission = groupVoiceNotificationPermissionState();
+  const changed = state.notifyPermission !== permission;
+  state.notifyPermission = permission;
+  if (permission === 'granted') state.notifyNotice = '';
+  return changed;
+}
+async function groupVoiceRequestNotifications() {
+  const state = groupVoiceState;
+  if (state.notifyRequesting) return false;
+  groupVoiceRefreshNotificationPermission();
+  if (state.notifyPermission === 'granted') {
+    groupVoiceRender();
+    return true;
+  }
+  if (state.notifyPermission === 'unsupported') {
+    state.notifyNotice = 'System notifications are not '
+      + 'supported in this browser. The in-panel popup still '
+      + 'shows new messages.';
+    groupVoiceRender();
+    return false;
+  }
+  state.notifyRequesting = true;
+  state.notifyAttempted = true;
+  state.notifyNotice = '';
+  groupVoiceRender();
+  try {
+    const asked = Notification.requestPermission();
+    if (asked && typeof asked.then === 'function') await asked;
+  } catch (_) {}
+  state.notifyRequesting = false;
+  groupVoiceRefreshNotificationPermission();
+  if (state.notifyPermission === 'denied') {
+    state.notifyNotice = 'Notifications are blocked for the '
+      + 'panel site. Open the panel permission page below, '
+      + 'allow Notifications for atikhasan169.github.io there, '
+      + 'then come back and tap Enable notifications (retry). '
+      + 'The in-panel popup still shows new messages.';
+  } else if (state.notifyPermission !== 'granted') {
+    state.notifyNotice = 'No prompt appeared, or it was '
+      + 'dismissed. Tap Enable notifications (retry), or open '
+      + 'the panel permission page below and allow '
+      + 'Notifications for atikhasan169.github.io there. The '
+      + 'in-panel popup still shows new messages.';
+  }
+  groupVoiceRender();
+  return state.notifyPermission === 'granted';
+}
 function groupVoiceMaybeRequestNotificationPermission() {
   try {
+    groupVoiceRefreshNotificationPermission();
     if (groupVoiceNotifyPermissionAsked) return;
-    if (typeof Notification === 'undefined'
-      || !Notification.requestPermission) return;
-    if (Notification.permission !== 'default') return;
+    if (groupVoiceState.notifyPermission !== 'default') return;
     groupVoiceNotifyPermissionAsked = true;
-    const asked = Notification.requestPermission();
-    if (asked && asked.catch) asked.catch(() => {});
+    void groupVoiceRequestNotifications();
   } catch (_) {}
+}
+function groupVoiceRenderNotificationCard(els) {
+  const state = groupVoiceState;
+  groupVoiceRefreshNotificationPermission();
+  if (state.notifyPermission === 'granted') return;
+  const unsupported = state.notifyPermission === 'unsupported';
+  const denied = state.notifyPermission === 'denied';
+  const card = groupVoiceEl('div',
+    'background:linear-gradient(145deg,rgba(254,243,199,.75),rgba(255,251,235,.6));'
+    + 'backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);'
+    + 'color:#78350f;border:1px solid rgba(217,119,6,.35);'
+    + 'border-radius:14px;padding:11px 12px;font-size:13px;'
+    + 'line-height:1.5;margin-bottom:10px;');
+  const head = groupVoiceEl('div',
+    'display:flex;align-items:center;gap:7px;font-weight:800;');
+  groupVoiceSetLabel(head, 'bell', unsupported
+    ? 'System notifications are not supported'
+    : 'Notifications are not allowed yet');
+  card.appendChild(head);
+  card.appendChild(groupVoiceEl('div', 'margin-top:2px;',
+    unsupported
+      ? 'This browser cannot show system notifications for '
+        + 'the panel. The in-panel popup still shows new '
+        + 'messages, with sound and vibration where available.'
+      : 'Allow notifications so new messages can alert you '
+        + 'when the panel is hidden. Tap Enable notifications '
+        + 'and choose Allow. The in-panel popup works either '
+        + 'way.'));
+  if (state.notifyNotice && !unsupported) {
+    card.appendChild(groupVoiceEl('div', 'margin-top:4px;',
+      state.notifyNotice));
+  }
+  if (!unsupported) {
+    const row = groupVoiceEl('div',
+      'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;');
+    const enableBtn = groupVoiceEl('button', GROUP_VOICE_BTN_PRIMARY);
+    groupVoiceSetLabel(enableBtn, 'bell', state.notifyRequesting
+      ? 'Asking…'
+      : (denied || state.notifyAttempted
+        ? 'Enable notifications (retry)' : 'Enable notifications'));
+    enableBtn.type = 'button';
+    enableBtn.disabled = !!state.notifyRequesting;
+    enableBtn.addEventListener('click', () => {
+      void groupVoiceRequestNotifications();
+    });
+    row.appendChild(enableBtn);
+    if (denied || state.notifyAttempted) {
+      const link = groupVoiceEl('a', GROUP_VOICE_BTN
+        + 'text-decoration:none;display:inline-flex;align-items:center;',
+        'Open panel permission page');
+      link.href = groupVoicePanelPermissionUrl('notify');
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      row.appendChild(link);
+    }
+    card.appendChild(row);
+    if (denied || state.notifyAttempted) {
+      card.appendChild(groupVoiceEl('div', 'margin-top:8px;',
+        'No prompt appeared? Open the panel permission page, '
+        + 'tap Enable notifications there and Allow for '
+        + 'atikhasan169.github.io (or allow Notifications in '
+        + "that site's settings), then come back here and tap "
+        + 'Enable notifications (retry).'));
+    }
+  }
+  els.body.appendChild(card);
 }
 // --- Popup notified dedupe (v4.9.333) ---
 function groupVoiceNotifiedLoad() {
@@ -6526,16 +6666,17 @@ async function groupVoiceMicPermission() {
 // (atikhasan169.github.io), where Allow can be granted for that
 // origin, then Retry here. Never loop: one auto-ask per panel
 // session, further tries only from the button.
-function groupVoicePanelPermissionUrl() {
+function groupVoicePanelPermissionUrl(kind) {
+  const param = kind === 'notify' ? 'notify' : 'mic';
   try {
     const url = new URL(window.location.href);
     url.search = '';
     url.hash = '';
-    url.searchParams.set('mic', '1');
+    url.searchParams.set(param, '1');
     return url.href;
   } catch (_) {
     return 'https://atikhasan169.github.io/family-card-bookmarklet/'
-      + 'sidepanel.html?mic=1';
+      + 'sidepanel.html?' + param + '=1';
   }
 }
 async function groupVoiceRequestMicrophone() {
@@ -6652,28 +6793,35 @@ function groupVoiceRenderMicCard(els) {
   }
   els.body.appendChild(card);
 }
-// Top-level panel permission page (?mic=1): opened from the
-// denied card in its own tab on the panel origin, where the
-// browser prompt / site settings actually apply.
+// Top-level panel permission page (?mic=1 / ?notify=1,
+// v4.9.336): opened from the denied card in its own tab on
+// the panel origin, where the browser prompt / site settings
+// actually apply.
 function groupVoiceMaybeShowMicPermissionPage() {
   try {
-    if (!/[?&]mic=1(?:&|$)/.test(String(window.location.search || ''))) {
-      return false;
+    const search = String(window.location.search || '');
+    const micPage = /[?&]mic=1(?:&|$)/.test(search);
+    const notifyPage = /[?&]notify=1(?:&|$)/.test(search);
+    if (!micPage && !notifyPage) return false;
+    if (document.getElementById('fcMicPermissionPage')
+      || document.getElementById('fcNotifyPermissionPage')) {
+      return true;
     }
-    if (document.getElementById('fcMicPermissionPage')) return true;
     const wrap = groupVoiceEl('div',
       'position:fixed;inset:0;z-index:2147483647;'
       + 'background:linear-gradient(180deg,#dbeafe 0%,#eef2ff 45%,#f1f5f9 100%);'
       + 'color:#0f172a;display:flex;align-items:center;'
       + 'justify-content:center;padding:20px;box-sizing:border-box;'
       + 'font-family:system-ui,sans-serif;');
-    wrap.id = 'fcMicPermissionPage';
+    wrap.id = micPage ? 'fcMicPermissionPage'
+      : 'fcNotifyPermissionPage';
     const card = groupVoiceEl('div',
       'max-width:420px;width:100%;border:1px solid rgba(100,116,139,.35);'
       + 'background:linear-gradient(180deg,rgba(255,255,255,.88),rgba(241,245,249,.82));'
       + 'backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);'
       + 'border-radius:18px;padding:20px;line-height:1.55;'
       + 'box-shadow:0 18px 50px rgba(15,23,42,.18);');
+    if (micPage) {
     const permHead = groupVoiceEl('div',
       'display:flex;align-items:center;gap:9px;font-size:18px;font-weight:800;');
     permHead.appendChild(groupVoiceAvatar('Microphone', 'message', 36));
@@ -6703,6 +6851,59 @@ function groupVoiceMaybeShowMicPermissionPage() {
           + 'then tap Enable microphone (retry).';
     });
     card.appendChild(btn);
+    }
+    if (notifyPage) {
+      const notifyHead = groupVoiceEl('div',
+        'display:flex;align-items:center;gap:9px;font-size:18px;'
+        + 'font-weight:800;' + (micPage ? 'margin-top:20px;' : ''));
+      notifyHead.appendChild(groupVoiceAvatar('Notifications', 'message', 36));
+      notifyHead.appendChild(groupVoiceEl('span', '',
+        'Enable notifications'));
+      card.appendChild(notifyHead);
+      groupVoiceRefreshNotificationPermission();
+      const notifyStatus = groupVoiceEl('div',
+        'margin-top:8px;font-size:14px;',
+        groupVoiceState.notifyPermission === 'granted'
+          ? 'Notifications are already allowed for '
+            + 'atikhasan169.github.io. Go back to the '
+            + 'bhata.gov.bd panel and open Messages.'
+          : groupVoiceState.notifyPermission === 'unsupported'
+            ? 'System notifications are not supported in this '
+              + 'browser. The in-panel popup still shows new '
+              + 'messages.'
+            : 'Family Card Pro new-message alerts need '
+              + 'notification permission for '
+              + 'atikhasan169.github.io. Tap the button and '
+              + 'choose Allow.');
+      card.appendChild(notifyStatus);
+      if (groupVoiceState.notifyPermission !== 'unsupported') {
+        const notifyBtn = groupVoiceEl('button',
+          GROUP_VOICE_BTN_PRIMARY + 'margin-top:14px;width:100%;',
+          groupVoiceState.notifyPermission === 'granted'
+            ? 'Notifications allowed ✓' : 'Enable notifications');
+        notifyBtn.type = 'button';
+        notifyBtn.addEventListener('click', async () => {
+          notifyBtn.disabled = true;
+          notifyBtn.textContent = 'Asking…';
+          const ok = await groupVoiceRequestNotifications();
+          notifyBtn.disabled = false;
+          notifyBtn.textContent = ok
+            ? 'Notifications allowed ✓'
+            : 'Enable notifications (retry)';
+          notifyStatus.textContent = ok
+            ? 'Notifications allowed for '
+              + 'atikhasan169.github.io. Go back to the '
+              + 'bhata.gov.bd panel, open Messages and tap '
+              + 'Enable notifications (retry) if it still shows.'
+            : 'Still not allowed. Open this site\'s settings '
+              + '(lock / tune icon beside the address), set '
+              + 'Notifications to Allow for '
+              + 'atikhasan169.github.io, then tap Enable '
+              + 'notifications (retry).';
+        });
+        card.appendChild(notifyBtn);
+      }
+    }
     wrap.appendChild(card);
     document.body.appendChild(wrap);
     return true;
@@ -8138,6 +8339,7 @@ function groupVoiceRender() {
       groupVoiceState.error));
   }
   groupVoiceRenderMicCard(els);
+  groupVoiceRenderNotificationCard(els);
   if (!context) groupVoiceRenderGroupList(els);
   else groupVoiceRenderGroupDetail(els, context);
   groupVoiceRenderCallBar();
@@ -10370,6 +10572,23 @@ function groupVoiceInit() {
     void groupVoiceMaybeAutoAskMicrophone();
     document.addEventListener('pointerdown',
       groupVoiceUnlockRingAudio, { passive: true });
+    // Permission granted on the ?notify=1 page while this panel
+    // stayed open: reflect it on focus / visibility return
+    // (v4.9.336). State read only, no request, no fetch.
+    const refreshNotifyOnReturn = () => {
+      try {
+        const changed = groupVoiceRefreshNotificationPermission();
+        const els = groupVoiceState.els;
+        if (changed && els && els.modal
+          && els.modal.style.display !== 'none') {
+          groupVoiceRender();
+        }
+      } catch (_) {}
+    };
+    window.addEventListener('focus', refreshNotifyOnReturn);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshNotifyOnReturn();
+    });
     document.addEventListener('keydown', groupVoiceUnlockRingAudio);
     groupVoiceRefreshButton();
     // Panel reopen / first online (v4.9.333): missed summary +
