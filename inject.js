@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v164';
+  const FC_INJECT_ACTUAL_VERSION = 'v165';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -15929,6 +15929,75 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new File([bytes], name || 'photo.jpg', { type: m[1] });
   }
+  // (v165) Photo-later direct upload: draft id created by the
+  // earlier modules must reach owner AND media VM (website reads
+  // draftId/data.draft_id, not only editingDraftId), response
+  // path shapes vary, and exact server errors must survive.
+  function fcReqPhotoPathFrom(body) {
+    if (typeof body === 'string' && body.trim()
+        && !body.trim().startsWith('data:')) return body.trim();
+    if (!body || typeof body !== 'object') return null;
+    for (const k of ['path','file_path','stored_path','media_path','url']) {
+      if (typeof body[k] === 'string' && body[k].trim()) return body[k].trim();
+    }
+    return fcReqPhotoPathFrom(body.data)
+      || fcReqPhotoPathFrom(body.media) || null;
+  }
+  function fcReqPropagateDraftId(draftId, vms) {
+    if (!draftId) return;
+    for (const v of (vms || [])) {
+      if (!v || (typeof v !== 'object' && typeof v !== 'function')) continue;
+      try { v.editingDraftId = draftId; } catch (_) {}
+      try { v.draftId = draftId; } catch (_) {}
+      try { if (v.data && typeof v.data === 'object') v.data.draft_id = draftId; } catch (_) {}
+      try { if (v.application && typeof v.application === 'object') v.application.draft_id = draftId; } catch (_) {}
+    }
+  }
+  function fcReqPhotoErrorText(e) {
+    const status = e && e.response && e.response.status;
+    let msg = '';
+    try { msg = fcReqServerErrorText(e) || ''; } catch (_) {}
+    if (!msg) msg = (e && e.message) || String(e || 'upload failed');
+    return (status ? 'HTTP ' + status + ': ' : '') + msg;
+  }
+  async function fcReqUploadDirectPhoto(owner, slot, im) {
+    let lastErr = null; let attemptsMade = 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      attemptsMade = attempt + 1;
+      if (attempt > 0) {
+        let wait = attempt === 1 ? 700 : 1800;
+        try { const seam = Number(window.__FC_PHOTO_RETRY_MS__);
+          if (Number.isFinite(seam) && seam >= 0 && seam < wait) wait = seam; } catch (_) {}
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+      }
+      try {
+        // Same normalization as real-owner: JPEG <=204800 always.
+        const file = await pulledPhotoToFile(owner, im.dataUrl, slot,
+          { forceJpeg: true });
+        if (!file || !file.size) throw new Error('photo bytes empty');
+        if (file.size > 204800) throw new Error(
+          'photo still ' + file.size + ' bytes after compression (limit 204800)');
+        const res = await owner.uploadMediaField(slot, file);
+        const path = fcReqPhotoPathFrom(res)
+          || (owner.data && typeof owner.data[slot] === 'string'
+            && !owner.data[slot].startsWith('data:') ? owner.data[slot] : null);
+        if (!path) throw new Error('media upload returned no stored path'
+          + (res && res.message ? ': ' + res.message : ''));
+        if (owner.data) owner.data[slot] = path;
+        return path;
+      } catch (e) {
+        lastErr = e;
+        const status = e && e.response && e.response.status;
+        const definite = status === 422 || status === 400
+          || /422|validation|file type|too large|format not|unsupported|corrupt|re-add/i
+            .test(fcReqPhotoErrorText(e));
+        if (definite || attempt === 2) break;
+      }
+    }
+    throw new Error(fcReqPhotoErrorText(lastErr)
+      + ' (tried ' + attemptsMade + ' time'
+      + (attemptsMade === 1 ? '' : 's') + ')');
+  }
   async function fcReqCompressDataUrl(dataUrl, maxBytes) {
     const raw = String(dataUrl || '');
     if (!raw.startsWith('data:image/')) return raw;
@@ -16009,9 +16078,11 @@
       if (owner.editingDraftId) fd.append('draft_id', String(owner.editingDraftId));
       const res = await owner.$axios.post(fcReqApiUrl(owner,
         'family-card/applications/media-upload'), fd, { timeout: 120000 });
-      const body = (res && res.data) || {};
-      const path = body.path || body.file_path || body.url
-        || (body.data && (body.data.path || body.data.file_path || body.data.url)) || null;
+      const body = (res && res.data !== undefined) ? res.data : res;
+      if (body && body.success === false) {
+        throw new Error(fcReqServerErrorText(body) || 'media upload rejected');
+      }
+      const path = fcReqPhotoPathFrom(body);
       if (path) owner.data[field] = path;
       return path;
     };
@@ -20997,7 +21068,7 @@
     if (fcReqResult) fcReqResultPatch({ draftId: String(id),
       draftIdMasked: fcReqMaskId(id), openKind: 'draft',
       score: fcReqScoreFrom(body) ?? fcReqResult.score });
-    try { owner.editingDraftId = id; } catch (_) {}
+    if (typeof fcReqPropagateDraftId === 'function') fcReqPropagateDraftId(id, [owner]);
     try {
       if (body.sync_hashes) owner.draftSyncHashes = { ...(owner.draftSyncHashes || {}), ...body.sync_hashes };
       if (typeof owner.applyDraftSyncHashesFromResponse === 'function') owner.applyDraftSyncHashesFromResponse(body);
@@ -21456,8 +21527,41 @@
           }
         }
         const nodesNow = getVueNodes();
-        photoResults = await uploadPulledPhotos(payload,
-          nodesNow.vmHead || owner, nodesNow.allVms || [owner]);
+        if (typeof fcReqPropagateDraftId === 'function') {
+          fcReqPropagateDraftId(draftId,
+            [owner, mediaVm, nodesNow.vmHead, ...(nodesNow.allVms || [])]);
+        }
+        // Resume: slots already stored on the draft (read-back
+        // proof) and not deliberately replaced are not re-uploaded.
+        const landedSlots = ['image','signature','house_image'].filter((slot) => {
+          const im = fcReqPanelPhoto(payload, slot);
+          return proof['photo-' + slot] && !(im && im.replace)
+            && (resume.completed.has('photo-' + slot)
+              || resume.photos.includes(slot)
+              || resume.completed.has('photos'));
+        });
+        if (landedSlots.length && preReadback) {
+          const root0 = preReadback.data || preReadback.application || preReadback;
+          for (const slot of landedSlots) {
+            const stored0 = root0[slot] || (root0.media && root0.media[slot])
+              || (root0.photos && root0.photos[slot]);
+            if (stored0 && owner.data) owner.data[slot] = stored0;
+          }
+        }
+        const uploadPayload = landedSlots.length
+          ? { ...payload, images: (payload.images || []).filter((x) => {
+              const k = String((x && x.slot) || '').toLowerCase();
+              const slot = k === 'applicant' || k === 'photo' ? 'image'
+                : k === 'sign' ? 'signature'
+                : k === 'house' ? 'house_image' : k;
+              return !landedSlots.includes(slot);
+            }) }
+          : payload;
+        photoResults = uploadPayload.images && uploadPayload.images.length
+          ? await uploadPulledPhotos(uploadPayload,
+              nodesNow.vmHead || owner, nodesNow.allVms || [owner],
+              { draftId })
+          : { uploaded: 0, failed: [], slots: [] };
         {
           const slots = {}; let done = 0;
           const failed = [...((photoResults && photoResults.failed) || [])];
@@ -21517,6 +21621,7 @@
           }
         }
       } else {
+        if (typeof fcReqPropagateDraftId === 'function') fcReqPropagateDraftId(draftId, [owner, mediaVm]);
         const failed = []; const slots = {}; let uploaded = 0;
         for (const slot of ['image','signature','house_image']) {
           fcReqThrowIfCancelled('photo-' + slot);
@@ -21524,8 +21629,9 @@
               && (resume.completed.has('photo-' + slot)
                 || resume.photos.includes(slot)
                 || existing.kind === 'normal')) {
-            const im0 = (payload.images || []).find((x) => x && x.replace);
-            if (!im0) {
+            const im0 = fcReqPanelPhoto(payload, slot);
+            const replacing = !!(im0 && im0.replace);
+            if (!replacing) {
               if (fcReqVisualEnabled()) {
                 const stored0 = owner.data && owner.data[slot];
                 if (stored0) await fcReqVisualNormalPhoto(slot, stored0,
@@ -21554,9 +21660,7 @@
               await fcReqVisualNormalPhoto(slot, im.dataUrl,
                 { expectedId: headId });
             }
-            const file = fcReqDataUrlToFile(im.dataUrl, slot + '.jpg');
-            const path = file && await owner.uploadMediaField(slot, file);
-            if (!path) throw new Error('media upload returned no path');
+            const path = await fcReqUploadDirectPhoto(owner, slot, im);
             if (fcReqVisualEnabled()) {
               await fcReqVisualNormalPhoto(slot, path,
                 { phase: 'saved', expectedId: headId });
@@ -21564,8 +21668,9 @@
             slots[slot] = true; uploaded++;
             fcReqStep('photo-' + slot, slot, 'done', 'uploaded once');
           } catch (e) {
-            failed.push({ slot, message: (e && e.message) || String(e) }); slots[slot] = false;
-            fcReqStep('photo-' + slot, slot, 'failed', (e && e.message) || e);
+            const exactMsg = fcReqPhotoErrorText(e);
+            failed.push({ slot, message: exactMsg }); slots[slot] = false;
+            fcReqStep('photo-' + slot, slot, 'failed', exactMsg);
           }
           fcReqResultPatch({ photos: { done: uploaded, total: 3, slots } });
         }
@@ -21576,10 +21681,11 @@
         ((photoResults && photoResults.failed) || []).length ? 'failed' : 'done',
         ((fcReqResult && fcReqResult.photos.done) || 0) + '/3');
       const photoFailed = ((photoResults && photoResults.failed) || [])
-        .map((f) => f && f.slot).filter(Boolean);
+        .filter((f) => f && f.slot)
+        .map((f) => f.slot + ': ' + (f.message || 'upload failed'));
       if (photoFailed.length) {
         throw fcReqError('photos', new Error(
-          'photo upload failed: ' + photoFailed.join(', ')));
+          'photo upload failed: ' + photoFailed.join('; ')));
       }
       // Live bundle may name the media module 'media'; saved bundle
       // proves 'photos'. Try proven name, then the live alias once.
@@ -24503,6 +24609,10 @@
       return summary;
     }
     fcInstallUploadGate(mediaVm);
+    if (photoOpts.draftId && typeof fcReqPropagateDraftId === 'function') {
+      fcReqPropagateDraftId(photoOpts.draftId,
+        [mediaVm, vmHead, ...(allVms || [])]);
+    }
     const photoHeadId = fcPayloadHeadId(payload);
     if (photoHeadId) {
       const livePhoto = fcLiveIdentityState(allVms, photoHeadId);
