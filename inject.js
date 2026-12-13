@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v190';
+  const FC_INJECT_ACTUAL_VERSION = 'v193';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -20751,7 +20751,7 @@
     }
     return { driver, siteKey };
   }
-  // (v190) A visible website Turnstile widget is authoritative
+  // (v190/v191) A visible website Turnstile widget is authoritative
   // even if captcha-config is slow/fails or its shape changes:
   // never fall back to mews image/OCR while it is on screen.
   // Current app.js renders a manual "I'm not a robot" Cloudflare
@@ -20976,7 +20976,7 @@
     });
     return true;
   }
-  // (v189) Wait for the already-visible website Turnstile
+  // (v189/v191) Wait for the already-visible website Turnstile
   // widget (interaction-only/manual button) and submit its
   // token through the same answer path. Stop/state change ends
   // the wait immediately; no image/OCR is ever started.
@@ -21039,6 +21039,98 @@
       }
     } catch (_) {}
     return '';
+  }
+  // (v191) Direct Request Turnstile order: when the website
+  // Verification form is already on screen, fill ONLY the partial
+  // Verification tuple (type, Bangla/English name, NID/BRN, DOB;
+  // gender/captcha untouched) and prove it visibly BEFORE the
+  // restored v298 direct Turnstile overlay is rendered. Draft/Submit
+  // still do not navigate/open tabs: no visible form means the
+  // direct overlay path proceeds without page writes. Tab View
+  // keeps its own open-form partial fill before this same wait.
+  async function fcRequestPartialVerificationFill(payload, reason) {
+    if (fcRequestCancelled) {
+      const stopped = new Error('stopped by user — not submitted');
+      stopped.stage = 'user-stopped'; throw stopped;
+    }
+    const verification = fcVerificationFromPayload(payload);
+    const expectedId = (typeof fcPayloadHeadId === 'function'
+      ? fcPayloadHeadId(payload) : '')
+      || String(verification.verification_number || '').replace(/\D+/g, '');
+    if (typeof fcTabViewHalnagadOpenFor === 'function'
+        && fcTabViewHalnagadOpenFor(expectedId)) {
+      return { skipped: true, alreadyVerified: true,
+        websiteHalnagad: true, formFound: true, missing: [] };
+    }
+    const vm = typeof fcVerificationVm === 'function'
+      ? fcVerificationVm() : null;
+    const dom = typeof fcTabViewVerificationDomState === 'function'
+      ? fcTabViewVerificationDomState() : { formVisible: !!vm };
+    if (!vm || !dom.formVisible
+        || typeof fcFillVerificationOnly !== 'function') {
+      return { skipped: true, formFound: false, missing: [] };
+    }
+    fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+      captchaStage: 'verification-filling', captchaSource: 'direct',
+      captchaDriver: 'turnstile', captchaManualOnly: true,
+      captchaStatus: 'Filling Verification type, name, '
+        + (verification.verification_type === 2 ? 'BRN' : 'NID')
+        + ' and date of birth before Turnstile…',
+      message: 'Request: filling Verification before Turnstile…' });
+    try { window.__FC_SYNTHETIC_VMS__ = []; } catch (_) {}
+    const fill = await fcFillVerificationOnly(verification, expectedId,
+      { requestMode: true, forceTuple: true });
+    if (fcRequestCancelled) {
+      const stopped = new Error('stopped by user — not submitted');
+      stopped.stage = 'user-stopped'; throw stopped;
+    }
+    if (fill && fill.verifiedMismatch) {
+      const e = new Error('website form is already verified for a '
+        + 'different person — Request stopped, not submitted');
+      e.stage = 'website-verified-mismatch'; throw e;
+    }
+    if (!fill || !fill.formFound) {
+      const e = new Error('website verification form not found '
+        + '(website-form-not-found) — Request stopped, not submitted');
+      e.stage = 'website-form-not-found'; throw e;
+    }
+    if (fill.missing && fill.missing.length) {
+      const e = new Error('website verification missing: '
+        + fill.missing.join(', ')
+        + ' — Request stopped before Turnstile, not submitted');
+      e.stage = 'website-verification-missing'; throw e;
+    }
+    try {
+      const liveVm = fcVerificationVm();
+      if (liveVm && liveVm.data && (liveVm.data.program_id === undefined
+          || liveVm.data.program_id === null
+          || liveVm.data.program_id === '')) {
+        setReactive(liveVm, liveVm.data, 'program_id',
+          fcCaptchaProgramId(payload, liveVm));
+      }
+    } catch (_) {}
+    if (!fill.alreadyVerified
+        && typeof fcTabViewPartialProof === 'function') {
+      try { await fcTabViewPartialProof(payload); }
+      catch (proofError) {
+        const e = new Error(String((proofError && proofError.message)
+          || proofError).replace('Tab View stopped', 'Request stopped'));
+        e.stage = (proofError && proofError.stage)
+          || 'website-verification-field-missing';
+        throw e;
+      }
+    }
+    if (fcRequestCancelled) {
+      const stopped = new Error('stopped by user — not submitted');
+      stopped.stage = 'user-stopped'; throw stopped;
+    }
+    fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+      captchaStage: 'verification-filled', captchaSource: 'direct',
+      captchaDriver: 'turnstile', captchaManualOnly: true,
+      captchaStatus: 'Verification filled — complete the Turnstile '
+        + 'checkbox on the page; verification continues automatically.',
+      message: 'Request: Verification filled — complete Turnstile…' });
+    return { ...fill, partialVerificationFilled: true, reason: reason || '' };
   }
   function fcCaptchaDirectParse(body) {
     const roots = [];
@@ -21128,35 +21220,58 @@
     // Refresh/rejection force a config recheck for driver switch.
     const load = async (forceConfig) => {
       const visibleTurnstile = fcVisibleTurnstile();
+      let partialVerification = null;
+      if (visibleTurnstile.visible) {
+        // Fill/prove partial Verification before captcha-config,
+        // progress minimize, checkbox instruction or token wait.
+        partialVerification = await fcRequestPartialVerificationFill(
+          payload, 'direct-visible-turnstile');
+      }
       let config = null; let configError = null;
-      try {
-        const configPromise = fcCaptchaConfig(vm, !!forceConfig);
-        // (v190) Driver check must complete promptly: visible
-        // Turnstile waits at most 800ms for config (site-key
-        // only) and never mews-fallbacks; otherwise config gets
-        // 4s before the bounded mews probe, so Preparing can
-        // never sit pending on a slow captcha-config.
-        let configTimedOut = false;
-        config = await Promise.race([configPromise,
-          new Promise((resolve) => setTimeout(() => {
-            configTimedOut = true; resolve(null);
-          }, visibleTurnstile.visible ? 800 : 4000))]);
-        if (configTimedOut) {
-          configError = new Error(visibleTurnstile.visible
-            ? 'captcha-config slow — visible Turnstile widget used'
-            : 'captcha-config slow (captcha-config-timeout)');
-          configPromise.catch(() => {});
-        }
-      } catch (e) { configError = e; }
+      // (v192, restored v298/v173) Direct driver selection is
+      // config-first and waits for captcha-config: when it says
+      // Turnstile, its site_key renders our own explicit overlay
+      // widget on the bhata page (fcTurnstileRenderDirect) and the
+      // render callback supplies the token. The later visible-
+      // website-widget shortcut (800ms config race + wait for the
+      // website checkbox token) is removed from the main path.
+      try { config = await fcCaptchaConfig(vm, !!forceConfig); }
+      catch (e) { configError = e; }
       if (fcRequestCancelled) {
         const stopped = new Error('stopped by user — not submitted');
         stopped.stage = 'user-stopped'; throw stopped;
       }
-      if (visibleTurnstile.visible
-          || (config && config.driver === 'turnstile')) {
+      if (config && config.driver === 'turnstile') {
+        if (!partialVerification) {
+          // Later fix preserved: partial Verification fill/proof
+          // before the restored direct overlay/token callback.
+          partialVerification = await fcRequestPartialVerificationFill(
+            payload, 'direct-config-turnstile');
+        }
         return { driver: 'turnstile',
-          siteKey: (config && config.siteKey) || visibleTurnstile.siteKey || '',
-          websiteWidget: !!visibleTurnstile.visible,
+          siteKey: config.siteKey || visibleTurnstile.siteKey || '',
+          // Own overlay whenever config gave a site_key, even if
+          // the website form widget is also visible (v298 flow).
+          // No site_key + visible widget is the only fallback to
+          // waiting for the website token (later no-mews guard).
+          websiteWidget: !(config.siteKey || visibleTurnstile.siteKey),
+          turnstileFlow: (config.siteKey || visibleTurnstile.siteKey)
+            ? 'v298-direct-overlay' : 'visible-widget-fallback',
+          partialVerification,
+          image: '', token: '' };
+      }
+      if (visibleTurnstile.visible) {
+        // Later fix preserved only for config failure / driver
+        // disagreement: never fetch mews image/OCR while a
+        // Turnstile widget is on screen.
+        return { driver: 'turnstile',
+          siteKey: visibleTurnstile.siteKey || '',
+          websiteWidget: !visibleTurnstile.siteKey,
+          turnstileFlow: visibleTurnstile.siteKey
+            ? 'v298-direct-overlay' : 'visible-widget-fallback',
+          partialVerification,
+          configFallback: configError
+            ? String(configError.message || configError) : '',
           image: '', token: '' };
       }
       try {
@@ -21181,14 +21296,20 @@
     const direct = { image: state.image, vm, source: 'direct',
       driver: state.driver, siteKey: state.siteKey,
       websiteWidget: !!state.websiteWidget,
+      turnstileFlow: state.turnstileFlow || '',
+      partialVerification: state.partialVerification || null,
       configFallback: state.configFallback || '',
       refresh: async () => {
         const fresh = await load(true);
         state.driver = fresh.driver; state.siteKey = fresh.siteKey;
         state.websiteWidget = !!fresh.websiteWidget;
+        state.turnstileFlow = fresh.turnstileFlow || '';
+        state.partialVerification = fresh.partialVerification || null;
         state.image = fresh.image; state.token = fresh.token;
         direct.driver = fresh.driver; direct.siteKey = fresh.siteKey;
         direct.websiteWidget = !!fresh.websiteWidget;
+        direct.turnstileFlow = fresh.turnstileFlow || '';
+        direct.partialVerification = fresh.partialVerification || null;
         direct.image = fresh.image;
         direct.configFallback = fresh.configFallback || '';
         if (fresh.driver !== 'turnstile') fcTurnstileRemoveOverlay();
@@ -21209,11 +21330,13 @@
           const head = (payload && payload.head) || {};
           const genderId = Number(head.gender_id || head.gender) || 24;
           const res = await vm.$axios.post(fcReqApiUrl(vm,
-            '/global/online-application/verify-nid'), {
-            // (v189) Current app.js contract: captcha_value,
-            // captcha_token and exact captcha_driver, plus
-            // nid/dob/gender/mobile/source. Legacy identity keys
-            // ride along for programme/benefit response handling.
+            // (v193) Exact working v298 route. Real Turnstile run
+            // proved the renamed verify route returns
+            // route-not-found under api/v1; do not rename this.
+            '/global/online-application/card-verification'), {
+            // captcha_value/captcha_token + exact captcha_driver,
+            // plus nid/dob/gender/mobile/source. Legacy identity
+            // keys ride along for programme/benefit handling.
             nid: verification.verification_number,
             dob: verification.dob,
             gender: genderId, gender_id: genderId,
@@ -21854,16 +21977,26 @@
     // widget is completed manually on the form; its token is
     // captured/synced from the website model/hidden response and
     // the website Verify click sends it. No image mirror, no OCR.
-    let websiteDriver = '';
-    try {
-      const ctxW = fcApiContext();
-      if (ctxW.vm) {
-        websiteDriver = (await fcCaptchaConfig(ctxW.vm, false)).driver;
-      }
-    } catch (_) { websiteDriver = ''; }
-    if (websiteDriver === 'turnstile'
-        || document.querySelector(
-          '.cf-turnstile, input[name="cf-turnstile-response"]')) {
+    // (v191) Partial Verification was filled/proved above, before
+    // driver check/minimize. A visible manual Turnstile button
+    // (.captcha--turnstile, no .cf-turnstile/input yet) is
+    // authoritative and config wait is bounded, so Tab View can
+    // never fall into image capture while Turnstile is on screen.
+    const visibleWebsiteTurnstile = fcVisibleTurnstile();
+    let websiteDriver = visibleWebsiteTurnstile.visible ? 'turnstile' : '';
+    if (!websiteDriver) {
+      try {
+        const ctxW = fcApiContext();
+        if (ctxW.vm) {
+          const configW = await Promise.race([
+            fcCaptchaConfig(ctxW.vm, false),
+            new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+          ]);
+          websiteDriver = (configW && configW.driver) || '';
+        }
+      } catch (_) { websiteDriver = ''; }
+    }
+    if (websiteDriver === 'turnstile' || visibleWebsiteTurnstile.visible) {
       if (st) st.driver = 'turnstile';
       fcReqStep('captcha-image', 'Turnstile captcha', 'done',
         'website Turnstile widget shown', { silent: true });
@@ -22169,12 +22302,14 @@
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
           captchaStage: 'turnstile-waiting', captchaSource: st.source,
           captchaArmed: true, captchaRefreshing: false,
-          captchaManualOnly: true, progressMinimize: true,
-          captchaStatus: 'Complete the Turnstile checkbox shown on the page — verification continues automatically. Stop cancels.',
-          message: 'Request: complete the Turnstile checkbox on the page…' });
+          captchaManualOnly: true, progressExpand: true,
+          captchaStatus: 'Complete the Turnstile captcha shown on the page — verification continues automatically. Stop cancels.',
+          message: 'Request: complete the Turnstile captcha on the page…' });
         try {
-          if (direct.websiteWidget) await fcTurnstileWaitExisting(st);
-          else await fcTurnstileRenderDirect(st, direct.siteKey);
+          // Restored v298: render/reset our explicit overlay with
+          // the config site_key; callback token submits the answer.
+          if (direct.siteKey) await fcTurnstileRenderDirect(st, direct.siteKey);
+          else await fcTurnstileWaitExisting(st);
         }
         catch (e) {
           fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
@@ -22327,12 +22462,11 @@
           captchaStage: 'turnstile-waiting',
           captchaSource: st.source || 'direct', captchaArmed: true,
           captchaRefreshing: false, captchaClearAnswer: true,
-          captchaManualOnly: true, progressMinimize: true,
+          captchaManualOnly: true, progressExpand: true,
           captchaStatus: 'Fresh Turnstile shown — complete it on the page to verify.',
           message: 'Request: complete the fresh Turnstile captcha…' });
-        if (direct.websiteWidget && !direct.siteKey) {
-          await fcTurnstileWaitExisting(st);
-        } else await fcTurnstileRenderDirect(st, direct.siteKey);
+        if (direct.siteKey) await fcTurnstileRenderDirect(st, direct.siteKey);
+        else await fcTurnstileWaitExisting(st);
         return true;
       }
       st.driver = (direct && direct.driver) || 'mews';
@@ -22565,7 +22699,7 @@
     fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'done',
       st.answerSource + ' answer submitted', { silent: true });
     fcReqStep('verification', 'Verification', 'running',
-      st.source === 'website' ? 'website Verify' : 'direct verify-nid');
+      st.source === 'website' ? 'website Verify' : 'direct card-verification');
     fcReqResultPatch({ captcha: { method: st.answerSource,
       stage: st.answerSource === 'ocr' ? 'ocr-filled' : 'manual-filled',
       driver: st.driver || '', attempt: st.attempt,

@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.325-live';
+const CURRENT_VERSION_TAG = 'v4.9.328-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.325-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v190';
+const EXPECTED_INJECTOR_VERSION = 'v193';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2238,14 +2238,16 @@ function updateRoomPenaltyLabels(data) {
 }
 function updatePmtScoreLine() {
   if (typeof document === 'undefined') return;
-  // (v4.9.324) Clear any stale bottom-dock text first (restored
-  // session / mode switch / old panel DOM): incomplete PMT text
-  // must never remain under the Request button in any mode.
+  // (v4.9.326) PMT is head-card only. Remove any stale bottom
+  // dock node from restored session / mode switch / old panel DOM
+  // so no complete or incomplete PMT text can remain under the
+  // Request button in any state or mode.
   try {
     const staleDock = document.getElementById('pmtScoreDockLine');
     if (staleDock) {
       staleDock.textContent = ''; staleDock.title = '';
-      staleDock.style.display = 'none';
+      if (staleDock.style) staleDock.style.display = 'none';
+      if (typeof staleDock.remove === 'function') staleDock.remove();
     }
   } catch (_) {}
   const data = typeof state !== 'undefined' ? state.lastExtracted : null;
@@ -2296,19 +2298,6 @@ function updatePmtScoreLine() {
         + formatPmtScoreEffect(pmtChildrenCountScore(defs.children_under_18));
     }
   }
-  const dock = document.getElementById('pmtScoreDockLine');
-  if (dock) {
-    // (v4.9.323) The bottom dock shows only a complete PMT score.
-    // Incomplete/missing details stay in the head card, not under
-    // the Request button.
-    const showDock = !!(calc && calc.complete);
-    dock.textContent = showDock
-      ? 'PMT স্কোর: ' + pmtCalculatedScoreText(calc)
-        + (band ? ' · ' + band.range + ' ' + band.label : '') : '';
-    dock.style.display = showDock ? 'block' : 'none';
-    dock.style.color = band ? band.color : '';
-    dock.title = showDock ? title : '';
-  }
 }
 // --- end PMT leftover picks ---
 
@@ -2353,9 +2342,8 @@ const HEAD_FIELDS = [
   { key: 'is_ssnp_covered', label: 'SSNP covered? (সামাজিক নিরাপত্তা)', type: 'yesno_select' },
   { key: 'facilities_ids', label: 'Govt Card(s)', type: 'card_multi' },
   { key: 'is_dss_training_or_financial_benefit', label: 'DSS training/benefit?', type: 'yesno_select' },
-  // (v4.9.323) PMT score/incomplete list lives in the head card.
-  // The bottom dock shows only the complete score, never the
-  // incomplete/missing list under the Request button.
+  // (v4.9.326) PMT score/incomplete list lives only in the head
+  // card. There is no bottom-dock PMT line in any state/mode.
   { key: 'pmt_score_total', label: 'PMT স্কোর', type: 'pmt_score' },
   // (v4.9.257) No DSS benefit details (বিবরণ) panel field: an
   // existing website/imported value rides the record pass-through
