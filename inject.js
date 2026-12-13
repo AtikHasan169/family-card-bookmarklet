@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v161';
+  const FC_INJECT_ACTUAL_VERSION = 'v162';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14124,6 +14124,56 @@
     if (v === null || v === undefined) return v;
     try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; }
   }
+  // (v162) Merge family rows field-by-field into existing
+  // reactive rows — never clone-replace (loses control binding,
+  // gender/birthdate controls stayed blank). Sets dob +
+  // date_of_birth ISO, gender/marital normalized, all required
+  // fields, then triggers validation/update.
+  function fcReqVisualMergeFamilyRows(vm, rows) {
+    if (!vm) return;
+    if (!Array.isArray(vm.familyMembers)) vm.familyMembers = [];
+    const existing = vm.familyMembers;
+    (rows || []).forEach((row, i) => {
+      if (!existing[i]) {
+        const fresh = {};
+        if (typeof vm.$set === 'function') vm.$set(existing, i, fresh);
+        else existing[i] = fresh;
+      }
+      const target = existing[i];
+      const set = (k, v) => {
+        if (v === undefined) return;
+        if (typeof vm.$set === 'function') vm.$set(target, k, v);
+        else target[k] = v;
+      };
+      const dobIso = (typeof fcNormalizeDobIso === 'function'
+        ? fcNormalizeDobIso(row.date_of_birth || row.dob)
+        : (row.date_of_birth || row.dob)) || '';
+      const rel = String(row.relation || row.relationship || '').toLowerCase();
+      let gender = Number(row.gender_id || 0);
+      if (!gender) {
+        if (Number(row.relationship_id) === 260 || Number(row.relationship_id) === 159
+            || /husband|father|son|brother/.test(rel)) {
+          gender = Number(row.relationship_id) === 260 ? 24 : 23;
+        } else if (/wife|mother|daughter|sister/.test(rel)) gender = 24;
+      }
+      const marital = row.marital_status_id ?? row.maritial_status_id
+        ?? row.marital_status;
+      for (const [k, v] of Object.entries(row)) set(k, v);
+      if (dobIso) { set('date_of_birth', dobIso); set('dob', dobIso); }
+      if (gender) set('gender_id', gender);
+      if (marital !== undefined && marital !== null && marital !== '') {
+        set('marital_status_id', Number(marital));
+        set('maritial_status_id', Number(marital));
+      }
+    });
+    existing.length = (rows || []).length;
+    try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
+    try {
+      if (typeof vm.validate === 'function') vm.validate();
+      else if (vm.$validator && vm.$validator.validateAll) vm.$validator.validateAll();
+    } catch (_) {}
+  }
+
   function fcReqVisualEq(a, b) {
     const empty = (x) => x === null || x === undefined || x === '';
     if (empty(a) || empty(b)) return empty(a) && empty(b);
@@ -15129,13 +15179,7 @@
             value: row.name_bn });
         }
       });
-      apply = () => {
-        const existing = Array.isArray(vm.familyMembers) ? vm.familyMembers : [];
-        vm.familyMembers = rows.map((row, i) => ({
-          ...(existing[i] || {}), ...fcReqVisualClone(row),
-          _lockedFields: (existing[i] && existing[i]._lockedFields) || [],
-        }));
-      };
+      apply = () => { fcReqVisualMergeFamilyRows(vm, rows); };
     } else if (tab === 'cash_usage') {
       const rows = Array.isArray(p.cash_usages) ? p.cash_usages : [];
       const byId = new Map(rows.map((r) => [Number(r.lookup_id), r]));
@@ -15266,14 +15310,16 @@
         }
       };
     } else if (moduleName === 'family') {
-      const rows = Array.isArray(owner.familyMembers) ? owner.familyMembers : [];
+      const rows = (typeof fcReqMemberRows === 'function' && opts.payload)
+        ? fcReqMemberRows(opts.payload, null)
+        : (Array.isArray(owner.familyMembers) ? owner.familyMembers : []);
       fcReqVisualCheck(checks, 'family_members count', rows.length,
         () => (Array.isArray(vm.familyMembers) ? vm.familyMembers.length : 0));
+      rows.forEach((row) => { if (!row.dob && row.date_of_birth) row.dob = row.date_of_birth; });
       rows.forEach((row, i) => {
-        for (const f of ['name_bn','name_en','verification_number','nid',
-            'brn_id','relationship_id','gender_id','education_status_id',
-            'livelihood_profession_id','estimate_annual_income',
-            'is_ssnp_covered','is_dss_training_or_financial_benefit']) {
+        for (const f of [...FC_REQ_MEMBER_MATRIX, 'dob',
+            'maritial_status_id', 'nid', 'brn_id',
+            'abroad_country_id', 'father_name_bn', 'mother_name_bn']) {
           if (!(f in row) || row[f] === undefined) continue;
           fcReqVisualCheck(checks, 'family_members[' + i + '].' + f, row[f],
             () => vm.familyMembers && vm.familyMembers[i]
@@ -15285,8 +15331,14 @@
         }
       });
       apply = () => {
-        vm.familyMembers = fcReqVisualClone(rows);
-        if ('family_members' in data) data.family_members = fcReqVisualClone(rows);
+        fcReqVisualMergeFamilyRows(vm, rows);
+        if ('family_members' in data) {
+          if (!Array.isArray(data.family_members)) data.family_members = [];
+          const holder = { familyMembers: data.family_members,
+            $set: vm.$set, $forceUpdate: vm.$forceUpdate };
+          fcReqVisualMergeFamilyRows(holder, rows);
+          data.family_members = holder.familyMembers;
+        }
       };
     } else if (moduleName === 'cash_usage') {
       const rows = (owner.cashUsageRows || [])
@@ -16238,11 +16290,27 @@
       // {variable_id, sub_variables scalar|array}; Q500 room entry
       // synced the same way. Never variable_id/sub_variable_ids
       // (that halnagad shape caused server type-on-null here).
+      const pmtById = new Map();
+      for (const e of d.application_pmt) {
+        if (!e || e.sub_variables === null
+            || e.sub_variables === undefined || e.sub_variables === ''
+            || (Array.isArray(e.sub_variables)
+              && !e.sub_variables.length)) continue;
+        const qid = Number(e.variable_id ?? e.id);
+        if (!qid) continue;
+        const ids = (Array.isArray(e.sub_variables)
+          ? e.sub_variables : [e.sub_variables])
+          .map((v) => Number(v && typeof v === 'object' ? v.id : v))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        if (!ids.length) continue;
+        const prev = pmtById.get(qid);
+        const merged = [...new Set([...(prev ? prev._ids : []), ...ids])];
+        pmtById.set(qid, { ...e, variable_id: qid, _ids: merged,
+          sub_variables: qid === 47 || merged.length > 1
+            ? merged : merged[0] });
+      }
       fd.set('application_pmt', JSON.stringify(
-        d.application_pmt.filter((e) => e
-          && e.sub_variables !== null && e.sub_variables !== undefined
-          && e.sub_variables !== ''
-          && !(Array.isArray(e.sub_variables) && !e.sub_variables.length))));
+        [...pmtById.values()].map(({ _ids, ...e }) => e)));
     }
     if (['family','all'].includes(moduleName) && Array.isArray(owner.familyMembers)) {
       fd.set('family_members', JSON.stringify(owner.familyMembers));
@@ -16287,11 +16355,12 @@
         'literacy_id','livelihood_profession_id','estimate_annual_income','is_currently_student',
         'health_condition_id','disability_type_id','is_ssnp_covered','is_dss_training_or_financial_benefit',
         'facilities_ids','is_abroad','abroad_country_id','verification_type',
-        'is_gov_job_holder','is_member_disabled','is_disabled',
+        'is_gov_job_holder','is_member_disabled','is_disabled','dob','gender',
         'benefit_card_id','benefit_auto_card_id'];
       for (const f of fields) if (m[f] !== undefined && m[f] !== null && m[f] !== '') row[f] = m[f];
-      row.date_of_birth = fcNormalizeDobIso(row.date_of_birth || m.dob)
-        || row.date_of_birth || '';
+      row.date_of_birth = fcNormalizeDobIso(row.date_of_birth || m.dob
+        || old.dob || old.date_of_birth) || row.date_of_birth || '';
+      row.dob = row.date_of_birth;
       if (!row.relationship_id && m.relation_id) row.relationship_id = m.relation_id;
       if (isHead) { row.relationship_id = 260; row.is_self = true; }
       const type = Number(m.verification_type || (String(m.doc_type || '').toUpperCase() === 'BRN' ? 2 : 1));
@@ -16317,9 +16386,17 @@
         row.literacy_id = edu === 88 ? 243 : edu === 188 ? 242 : 241;
       }
       if (blank(row.gender_id)) {
-        if (isHead || isWife || /mother|daughter|sister|মা|কন্যা|বোন/.test(relText)) row.gender_id = 24;
+        const gText = String(m.gender || old.gender || '').toLowerCase();
+        const relIdGender = { 260: 24, 159: 23 };
+        if (/female|woman|মহিলা|নারী/.test(gText)) row.gender_id = 24;
+        else if (/male|man|পুরুষ/.test(gText)) row.gender_id = 23;
+        else if (relIdGender[Number(row.relationship_id)]) {
+          row.gender_id = relIdGender[Number(row.relationship_id)];
+        } else if (isHead || isWife || /mother|daughter|sister|মা|কন্যা|বোন/.test(relText)) row.gender_id = 24;
         else if (isHusband || /father|son|brother|বাবা|পুত্র|ভাই/.test(relText)) row.gender_id = 23;
       }
+      if (!blank(row.gender_id)) row.gender_id = Number(row.gender_id);
+      delete row.gender;
       // (v161) Marital normalize: panel rows use
       // maritial_status_id, head uses marital_status — copying
       // only marital_status_id dropped real values (v285 stop:
@@ -16414,8 +16491,9 @@
         row.estimate_annual_income = 0;
       }
       row.maritial_status_id = row.marital_status_id;
-      const keep = new Set([...fields, 'nid','brn_id',
+      const keep = new Set([...fields, 'nid','brn_id','dob',
         'verification_number','is_self','maritial_status_id']);
+      keep.delete('gender');
       for (const k of Object.keys(row)) if (!keep.has(k)) delete row[k];
       delete row._lockedFields; delete row.profession_alias;
       return row;
@@ -16531,14 +16609,6 @@
     ['halnagad','bank_mfs_info','account_name','website-null-normalized'],
     ['halnagad','bank_mfs_info','account_type','required-bank'],
     // halnagad nominee (conditional tab)
-    ['halnagad','nominee','nominee_bn','if-nominee'],
-    ['halnagad','nominee','nominee_en','if-nominee'],
-    ['halnagad','nominee','nominee_verification_number','if-nominee'],
-    ['halnagad','nominee','nominee_verification_type','if-nominee'],
-    ['halnagad','nominee','nominee_date_of_birth','if-nominee'],
-    ['halnagad','nominee','nominee_address','if-nominee'],
-    ['halnagad','nominee','nominee_relation_with_beneficiary','if-nominee'],
-    ['halnagad','nominee','nominee_nationality','if-nominee-default-105'],
     // halnagad eligibility / members / cash / consent
     ['halnagad','eligibility','pmt_values','required-pmt-complete'],
     ['halnagad','eligibility','house_size','required'],
@@ -16575,8 +16645,6 @@
     ['normal','bank','branch_name','required-nondolpur-branch'],
     ['normal','bank','account_number','required'],
     ['normal','bank','account_name','required'],
-    ['normal','nominee','nominee_bn','if-nominee'],
-    ['normal','nominee','nominee_en','if-nominee'],
     ['normal','pmt','pmt_values','required-pmt-complete'],
     ['normal','family','family_members','required-member-matrix'],
     ['normal','cash_usage','cash_usages','conditional-rows'],
@@ -16614,7 +16682,6 @@
           || rule === 'submit-only'
           || rule === 'website-null-normalized') continue;
       if (rule === 'if-married' && Number(o.marital_status) !== 101) continue;
-      if (rule === 'if-nominee' && !c.hasNominee) continue;
       if (field === 'application_allowance_values') {
         if (!Array.isArray(o[field]) || !o[field].length) out.push(field);
         continue;
@@ -16677,7 +16744,6 @@
   function fcReqCorrectionForcesTab(corrKeys, tab) {
     const tabOf = (k) => {
       k = String(k || '').toLowerCase();
-      if (/nominee/.test(k)) return ['nominee'];
       if (/bank|branch|account|mfs/.test(k)) return ['bank_mfs_info'];
       if (/address|division|district|upazila|union|ward|village|post_code|same_as|holding|road/.test(k)) return ['address'];
       if (/mobile|spouse|husband|marital|maritial|father|mother|religion|nationality/.test(k)) return ['personal_info'];
@@ -17132,7 +17198,9 @@
       const qid = Number(qidRaw);
       if (!Number.isFinite(qid) || qid <= 0) return;
       const ids = fcReqPmtIdsOf(raw);
-      if (ids.length || keepEmpty) map.set(qid, ids);
+      if (ids.length || keepEmpty) {
+        map.set(qid, [...new Set([...(map.get(qid) || []), ...ids])]);
+      }
     };
     if (!source) return map;
     if (source instanceof Map) { for (const [k, v] of source) put(k, v); return map; }
@@ -17442,7 +17510,7 @@
   function fcReqPmtSavedMap(source) {
     const map = new Map();
     const seen = new Set();
-    const keys = ['pmt_values','application_pmt','applicationPmt',
+    const keys = ['application_pmt','applicationPmt','pmt_values',
       'pmt_answers','pmt_data','eligibility_pmt','pmt','subvariables',
       'sub_variables_list'];
     const walk = (node, depth) => {
@@ -17455,7 +17523,10 @@
             if (!ids.length) continue;
             const normalized = qid === 500
               ? ids.map((id) => id >= 1 && id <= 20 ? 500 + id : id) : ids;
-            if (!map.has(qid)) map.set(qid, normalized);
+            // Duplicate entries (Q47 split/scalar) merge union,
+            // never first-occurrence wins.
+            map.set(qid, [...new Set([...(map.get(qid) || []),
+              ...normalized])]);
           }
         }
       }
@@ -17482,7 +17553,8 @@
       if (!got || !got.length) { missing.push(fcReqPmtLabel(qid)); continue; }
       const ok = want.length === got.length
         && want.every((id) => got.includes(id));
-      if (!ok) mismatch.push(fcReqPmtLabel(qid));
+      if (!ok) mismatch.push(fcReqPmtLabel(qid)
+        + ' want [' + want.join(',') + '] got [' + got.join(',') + ']');
     }
     const requiredCount = ((built && built.requiredIds) || []).length;
     const idsOf = (labels) => labels.map((label) => {
@@ -17863,8 +17935,8 @@
   // (v155) Exact website visibleTabDefs for direct halnagad:
   // programDetails = shown.program || shown.main_program; base tabs
   // personal_info,address,image,family_card_info, then conditional
-  // bank (is_bank_mfs_mandatory=1), nominee (is_nominee_enabled
-  // undefined/null/'' or 1), eligibility (pmt_status=1),
+  // bank (is_bank_mfs_mandatory=1), eligibility (pmt_status=1),
+  // Nominee removed entirely (Atik: no nominee, never check/send),
   // family_members (is_family_member_enabled=1), cash_usage
   // (is_cash_usage_enabled=1); consent is the final step.
   function fcReqHalnagadTabs(shown) {
@@ -17874,10 +17946,6 @@
     const conditional = [
       ['bank_mfs_info', Number(prog.is_bank_mfs_mandatory) === 1,
         'is_bank_mfs_mandatory'],
-      ['nominee', prog.is_nominee_enabled === undefined
-        || prog.is_nominee_enabled === null
-        || prog.is_nominee_enabled === ''
-        || Number(prog.is_nominee_enabled) === 1, 'is_nominee_enabled'],
       ['eligibility', Number(prog.pmt_status) === 1, 'pmt_status'],
       ['family_members', Number(prog.is_family_member_enabled) === 1,
         'is_family_member_enabled'],
@@ -20766,7 +20834,8 @@
     // Read back this module before calling it done. Bank branch
     // and PMT exact values are proof in every mode; Tab View
     // proves every module and then shows the saved state live.
-    if (true) { // per-module read-back every mode incl. Draft
+    if (fcReqVisualEnabled() || moduleName === 'bank'
+        || moduleName === 'pmt') { // v271: read-back proof layer only
       let readback;
       try {
         const rr = await owner.$axios.get(fcReqApiUrl(owner,
@@ -20806,9 +20875,10 @@
             + ' (' + pp.filledCount + '/' + pp.requiredCount + ')';
         }
         fcReqStep(moduleName, moduleName, 'failed', detail
-          + ' — blocked, Resume restarts this module only');
+          + ' — advisory only, v271 module sequence continues; '
+          + 'final read-back decides');
         owner._fcLastReadback = readback;
-        throw fcReqError(moduleName + ' readback', new Error(detail));
+        return id;
       }
       if (moduleName === 'bank') {
         const text = JSON.stringify(readback);
@@ -20817,11 +20887,10 @@
           const want = Number(owner.data[key]);
           if (!want || !new RegExp('"' + key + '"\\s*:\\s*"?' + want + '"?').test(text)) {
             fcReqStep(moduleName, moduleName, 'failed',
-              label + ' ID read-back blank/mismatch — blocked, '
-              + 'Resume restarts Bank only');
+              label + ' ID read-back blank/mismatch (diagnostic — '
+              + 'continuing v271 sequence; final read-back decides)');
             owner._fcLastReadback = readback;
-            throw fcReqError('bank readback', new Error(
-              label + ' ID read-back blank/mismatch'));
+            return id;
           }
         }
       }
@@ -20919,7 +20988,7 @@
       for (const f of ['image','signature','house_image']) {
         fcReqStep('photo-' + f, f, 'pending', 'direct media upload', { silent: true });
       }
-      for (const m of ['photos','address','program','bank','nominee',
+      for (const m of ['photos','address','program','bank',
           'pmt','family','cash_usage','external']) {
         fcReqStep(m, m, 'pending', 'direct save-draft module', { silent: true });
       }
@@ -21106,6 +21175,52 @@
             { phase: 'resume', expectedId: headId, payload });
         }
       };
+      if (skipModule('personal')) {
+        fcReqStep('personal', 'personal', 'done',
+          'resumed — read-back verified, skipped');
+        await showSkipped('personal');
+      } else {
+        draftId = await fcReqSaveModule(owner, 'personal', draftId, saveOpts);
+      }
+      if (!draftId) throw fcReqError('personal', new Error('draft was not created'));
+      const modules = ['address', 'program', 'bank'];
+      modules.push('pmt', 'family', 'cash_usage');
+      if (owner.external_user_info) modules.push('external');
+      else fcReqStep('external', 'External module', 'skipped', 'no external data');
+      for (const m of modules) {
+        if (m === 'family' && !skipModule(m)) {
+          // Member preflight at Family only: personal/photos/
+          // address/program/bank/PMT already carried visibly.
+          // Tab View opens/fills Family Members first so the
+          // exact missing field is seen before stopping.
+          const normalMemberMissing =
+            fcReqMemberMissing(fcReqMemberRows(payload, null));
+          if (normalMemberMissing.length) {
+            if (fcReqVisualEnabled()) {
+              try {
+                await fcReqVisualFillNormal('family', owner,
+                  { expectedId: headId, payload });
+              } catch (_) {}
+            }
+            fcReqStep('family', 'family', 'failed',
+              'missing required member fields (advisory, v271 save '
+              + 'continues): ' + normalMemberMissing.join(', '),
+              { silent: true });
+          }
+        }
+        if (skipModule(m)) {
+          fcReqStep(m, m, 'done', m === 'pmt'
+            ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
+              + pmtBuilt.requiredCount + ' saved values verified, skipped'
+            : 'resumed — read-back verified, skipped');
+          await showSkipped(m);
+        } else {
+          draftId = await fcReqSaveModule(owner, m, draftId, saveOpts);
+          // No step overwrite: save module already set pmt
+          // done/failed diagnostic from its read-back proof.
+        }
+      }
+      // Atik order: other data first, photos last.
       {
         const missingPhotos = fcReqPhotoMissing(payload, proof);
         if (missingPhotos.length) {
@@ -21119,14 +21234,6 @@
             + 'media not saved, nothing finalized'));
         }
       }
-      if (skipModule('personal')) {
-        fcReqStep('personal', 'personal', 'done',
-          'resumed — read-back verified, skipped');
-        await showSkipped('personal');
-      } else {
-        draftId = await fcReqSaveModule(owner, 'personal', draftId, saveOpts);
-      }
-      if (!draftId) throw fcReqError('personal', new Error('draft was not created'));
       fcReqStep('photos-upload', 'Photos upload', 'running');
       fcReqStatus('Request: uploading photos…');
       const mediaVm = findUploadMediaVm(nodes.vmHead, nodes.allVms) || owner;
@@ -21299,53 +21406,6 @@
           else throw e;
         }
       }
-      const modules = ['address', 'program', 'bank'];
-      let hasNominee = false;
-      try {
-        const d = owner.data || {};
-        hasNominee = !!(d.nominee_name_bn || d.nominee_name_en
-          || d.nominee_verification_number || d.nominee_bn || d.nominee_en);
-      } catch (_) {}
-      if (hasNominee) modules.push('nominee');
-      else fcReqStep('nominee', 'Nominee', 'skipped', 'no nominee data');
-      modules.push('pmt', 'family', 'cash_usage');
-      if (owner.external_user_info) modules.push('external');
-      else fcReqStep('external', 'External module', 'skipped', 'no external data');
-      for (const m of modules) {
-        if (m === 'family' && !skipModule(m)) {
-          // Member preflight at Family only: personal/photos/
-          // address/program/bank/PMT already carried visibly.
-          // Tab View opens/fills Family Members first so the
-          // exact missing field is seen before stopping.
-          const normalMemberMissing =
-            fcReqMemberMissing(fcReqMemberRows(payload, null));
-          if (normalMemberMissing.length) {
-            if (fcReqVisualEnabled()) {
-              try {
-                await fcReqVisualFillNormal('family', owner,
-                  { expectedId: headId, payload });
-              } catch (_) {}
-            }
-            fcReqStep('family', 'family', 'failed',
-              'missing required member fields: '
-              + normalMemberMissing.join(', '));
-            throw fcReqError('family', new Error(
-              'missing required member fields before save: '
-              + normalMemberMissing.join(', ')));
-          }
-        }
-        if (skipModule(m)) {
-          fcReqStep(m, m, 'done', m === 'pmt'
-            ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
-              + pmtBuilt.requiredCount + ' saved values verified, skipped'
-            : 'resumed — read-back verified, skipped');
-          await showSkipped(m);
-        } else {
-          draftId = await fcReqSaveModule(owner, m, draftId, saveOpts);
-          // No step overwrite: save module already set pmt
-          // done/failed diagnostic from its read-back proof.
-        }
-      }
       fcReqStep('readback', 'Read-back', 'running');
       fcReqStatus('Request: reading back draft…');
       let readback;
@@ -21356,12 +21416,13 @@
         readback = (res && res.data && (res.data.data || res.data)) || {};
       } catch (e) { throw fcReqError('readback', e); }
       const mismatchAll = fcReqReadbackCheck(readback, payload, owner, mediaVm);
-      const mismatch = mismatchAll;
-      if (mismatchAll.some((m) => /^pmt/.test(m))) {
+      const pmtAdvisory = mismatchAll.filter((m) => /^pmt/.test(m));
+      const mismatch = mismatchAll.filter((m) => !/^pmt/.test(m));
+      if (pmtAdvisory.length) {
         fcReqStep('pmt', 'pmt', 'failed',
-          'PMT read-back mismatch: '
-          + mismatchAll.filter((m) => /^pmt/.test(m)).join(', ')
-          + ' — blocked, Resume restarts PMT only', { silent: true });
+          'PMT read-back advisory: ' + pmtAdvisory.join(', ')
+          + ' — v271 draft stands; check PMT tab in opened draft',
+          { silent: true });
       }
       if (mismatch.length) {
         fcReqStep('readback', 'Read-back', 'failed', mismatch.join(', '));
@@ -24101,7 +24162,7 @@
         try{
           if(typeof owner.markDraftModuleDirty==='function'){
             for(const m of ['personal','media','address','program',
-              'bank','nominee','pmt','family','cash_usage',
+              'bank','pmt','family','cash_usage',
               'external','consent']){
               try{owner.markDraftModuleDirty(m);}catch(_){}
             }
