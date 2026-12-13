@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.315-live';
+const CURRENT_VERSION_TAG = 'v4.9.316-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -8708,6 +8708,12 @@ try {
 } catch (e) {}
 function saveSessionStateNow() {
   try {
+    // (v4.9.316) Final family graph before save, after
+    // every filled benefit/derived value.
+    if (state.lastExtracted
+        && typeof fcRunFamilyGraph === 'function') {
+      fcRunFamilyGraph(state.lastExtracted);
+    }
     if (state.lastExtracted) sanitizeBenefitCardsInData(state.lastExtracted);
     const payload = {
       head: state.head,
@@ -8967,9 +8973,12 @@ function fcWidowBenefitEvidence(person) {
   const ev = String(person.marital_evidence || '').trim().toLowerCase();
   if (['widow', 'বিধবা'].includes(ev)) return 'widow';
   if (['widower', 'বিপত্নীক'].includes(ev)) return 'widower';
-  const program = typeof benefitProgramTextOf === 'function'
-    ? benefitProgramTextOf(person)
-    : String(person.benefit_program || person.current_program || '');
+  // (v4.9.316) Real benefit checks put the programme in
+  // benefit_status_program while benefit_program stays blank.
+  const program = [typeof benefitProgramTextOf === 'function'
+      ? benefitProgramTextOf(person) : '',
+    person.benefit_status_program, person.benefit_program,
+    person.current_program].filter(Boolean).join(' ');
   if (/বিধবা|widow/i.test(program)) return 'widow';
   if (/বিপত্নীক|widower/i.test(program)) return 'widower';
   return '';
@@ -9265,13 +9274,16 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
     members.forEach((o, oi) => {
       if (oi === i || !unknownRelations.has(canonicalRelationName(o.relation))) return;
       const oAge = calculateAgeFractional(o.dob);
-      if (age === null || oAge === null || oAge - age < 15) return;
+      // (v4.9.316) Exact parent-name chain tolerates a
+      // 12+ gap: real mother-in-law/husband DOBs gave
+      // 14.6 years, under the old hard 15 cutoff.
+      if (age === null || oAge === null || oAge - age < 12) return;
       if (o.gender !== 'Male'
           && !fcBestNameMatch(namesOf(o),
             [head.mother_name_bn, head.mother_name_en]).exact) {
         const mm = fcBestNameMatch(namesOf(o),
           [m.mother_name_bn, m.mother_name_en]);
-        if (mm.exact || mm.near) {
+        if (mm.exact || (mm.near && oAge - age >= 15)) {
           motherInLawIndex = oi;
           chainScore = Math.max(chainScore, mm.exact ? 35 : 25);
         }
@@ -9281,7 +9293,7 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
             [head.father_name_bn, head.father_name_en]).exact) {
         const fm = fcBestNameMatch(namesOf(o),
           [m.father_name_bn, m.father_name_en]);
-        if (fm.exact || fm.near) {
+        if (fm.exact || (fm.near && oAge - age >= 15)) {
           fatherInLawIndex = oi;
           chainScore = Math.max(chainScore, fm.exact ? 35 : 25);
         }
@@ -9402,7 +9414,7 @@ function fcAssignChildRelations(data) {
 // never blocks relation assignment; explicit non-Married
 // head marital and hand picks always win. Unknown
 // relations only are assigned.
-function fcRunFamilyGraph(data, opts) {
+function fcRunFamilyGraphPass(data, opts) {
   if (!data || !data.head || !Array.isArray(data.family_members)) {
     return null;
   }
@@ -9460,6 +9472,32 @@ function fcRunFamilyGraph(data, opts) {
   }
   if (typeof applyChildParentNames === 'function') {
     applyChildParentNames(data);
+  }
+  return inferred;
+}
+// (v4.9.316) Iterate the graph until stable: spouse
+// assignment can unlock in-laws, in-laws unlock
+// grandparents/widow marital, children unlock parent
+// names. Bounded passes, hand picks never move.
+function fcRunFamilyGraph(data, opts) {
+  let inferred = null;
+  for (let pass = 0; pass < 4; pass++) {
+    const before = JSON.stringify([
+      data && data.head && [data.head.spouse_name_bn,
+        data.head.spouse_name_en, data.head.marital_status],
+      ((data && data.family_members) || []).map((m) => m && [
+        m.relation, m.relationship_id, m.marital_status,
+        m.maritial_status_id, m.father_name_bn, m.mother_name_bn,
+        m.father_name_en, m.mother_name_en])]);
+    inferred = fcRunFamilyGraphPass(data, opts);
+    const after = JSON.stringify([
+      data && data.head && [data.head.spouse_name_bn,
+        data.head.spouse_name_en, data.head.marital_status],
+      ((data && data.family_members) || []).map((m) => m && [
+        m.relation, m.relationship_id, m.marital_status,
+        m.maritial_status_id, m.father_name_bn, m.mother_name_bn,
+        m.father_name_en, m.mother_name_en])]);
+    if (before === after) break;
   }
   return inferred;
 }
@@ -15920,7 +15958,14 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder) {
     const prevMarital = old.maritial_status_id ?? old.marital_status;
     const newEvidence = !blank(rawRec.marital_evidence)
       || hasCorr('marital_status') || hasCorr('maritial_status_id');
+    const graphWidow = !isHead
+      && ['widow_benefit_evidence', 'parent_spouse_absent']
+        .includes(person.marital_source)
+      && [103, 276].includes(Number(
+        person.maritial_status_id || person.marital_status || 0));
     if (!blank(prevMarital) && !newEvidence
+        && !(graphWidow && old.marital_hand_pick !== true
+          && old.marital_inference !== 'explicit')
         && (old.marital_hand_pick === true
           || old.marital_inference === 'explicit'
           || (!isHead && blank(rawRec.maritial_status_id)
@@ -16975,6 +17020,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // before recalculateHouseholdSummary derives blank-only.
   const fcRekeys315 = fcPreservePersonValues(
     result, raw, prev, preserveOrder);
+  // (v4.9.316) Preserve overlay can restore hand values
+  // that unlock/block graph steps; run graph again so
+  // spouse -> in-law -> widow order settles after it.
+  fcRunFamilyGraph(result, {
+    explicitMarital: result.head.marital_inference === 'explicit'
+      ? result.head.marital_status : 0
+  });
   recalculateHouseholdSummary(result);
 
   if (raw && raw.full_form_dump && typeof raw.full_form_dump === 'object') {
@@ -17062,6 +17114,20 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     fcRekeyPersonId(result, rk.oldKey, rk.newKey, rk.dob, rk.doc_type);
   }
   sanitizeBenefitCardsInData(result);
+  // (v4.9.316) Final family graph after ALL AI fields,
+  // benefit values, corrections, halnagad merge and
+  // derived values are filled — relation recognition
+  // changes then, before panel render/save. Iterative
+  // until stable inside fcRunFamilyGraph; hand picks win.
+  fcRunFamilyGraph(result, {
+    explicitMarital: result.head.marital_inference === 'explicit'
+      ? result.head.marital_status : 0
+  });
+  recalculateHouseholdSummary(result);
+  fcRunFamilyGraph(result, {
+    explicitMarital: result.head.marital_inference === 'explicit'
+      ? result.head.marital_status : 0
+  });
   return result;
 }
 
@@ -18135,6 +18201,12 @@ function buildCashUsageCard(data) {
 }
 
 function renderExtractedCards(data) {
+  // (v4.9.316) Final family graph before panel render:
+  // benefit checks/derived values may have filled after
+  // the AI answer, so unrecognised relations change then.
+  if (data && typeof fcRunFamilyGraph === 'function') {
+    fcRunFamilyGraph(data);
+  }
   // (v4.9.239) Invariant before DOM build, every render/open.
   if (data) sanitizeBenefitCardsInData(data);
   const container = $('visualCards');
