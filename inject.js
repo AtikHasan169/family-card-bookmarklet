@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v188';
+  const FC_INJECT_ACTUAL_VERSION = 'v189';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14601,6 +14601,9 @@
   // payload is included, and IDs are never logged or sent elsewhere.
   let fcReqResult = null;
   let fcRequestCancelled = false;
+  // (v189) Stop can arrive before the payload/result starts
+  // (race): remember the run so a late dispatch never starts.
+  const fcRequestCancelledRuns = new Set();
   function fcReqThrowIfCancelled(stage) {
     if (fcRequestCancelled) {
       throw fcReqError(stage || 'user-stop',
@@ -16080,8 +16083,19 @@
         stage: 'user-stopped', error: 'stopped by user' } });
     try {
       const st = (typeof fcCaptchaOcrState !== 'undefined') ? fcCaptchaOcrState : null;
-      if (st && st.direct && st.direct.reject) {
-        st.direct.reject(new Error('stopped by user — not submitted'));
+      if (st) {
+        st.generation = (st.generation || 0) + 1;
+        st.submitted = true; st.refreshing = false;
+        if (st.elapsedTimer) clearInterval(st.elapsedTimer);
+        if (st.timeoutTimer) clearTimeout(st.timeoutTimer);
+        if (st.direct && st.direct.reject) {
+          st.direct.reject(new Error('stopped by user — not submitted'));
+        }
+        // Settle the awaiting verify promise immediately.
+        if (typeof st.onError === 'function') {
+          const onError = st.onError; st.onError = null;
+          onError(new Error('stopped by user — not submitted'));
+        }
       }
       if (typeof fcCaptchaOcrState !== 'undefined') fcCaptchaOcrState = null;
       try { fcTurnstileRemoveOverlay(); } catch (_) {}
@@ -16095,9 +16109,17 @@
   fcOnWindow(fcEvent('REQUEST_STOP'), (event) => {
     const d = (event && event.detail) || {};
     const run = Number(d._progressRun || d.requestRun || d.run || 0);
-    if (!run || !fcReqResult
-        || Number(fcReqResult._progressRun || 0) !== run) return;
-    fcCancelRequestByUser();
+    if (!run) return;
+    fcRequestCancelledRuns.add(run);
+    if (fcRequestCancelledRuns.size > 20) {
+      fcRequestCancelledRuns.delete(fcRequestCancelledRuns.values().next().value);
+    }
+    if (fcReqResult
+        && Number(fcReqResult._progressRun || 0) === run) {
+      fcCancelRequestByUser();
+    } else if (!fcReqResult || fcReqResult.status !== 'running') {
+      fcRequestCancelled = true;
+    }
   });
   function fcReqMaskId(v) {
     const d = String(v === undefined || v === null ? '' : v).replace(/\D+/g, '');
@@ -16524,8 +16546,8 @@
   }
   function fcReqStepLabel(key, label) {
     const labels = {
-      preparing: 'Preparing', 'captcha-image': 'Captcha image',
-      'captcha-ocr': 'Captcha OCR / manual', verification: 'Verification',
+      preparing: 'Preparing', 'captcha-image': 'Captcha',
+      'captcha-ocr': 'Captcha manual', verification: 'Verification',
       'benefit-decision': 'Benefit / halnagad decision',
       'halnagad-eligibility': 'Halnagad eligibility',
       prepare: 'Prepare form data', personal: 'Personal module',
@@ -16543,13 +16565,20 @@
       bank_mfs_info: 'Bank / MFS tab', eligibility: 'Eligibility tab',
       family_members: 'Family Members tab',
     };
+    if ((key === 'captcha-image' || key === 'captcha-ocr')
+        && label && label !== key) return label;
     if (labels[key]) return labels[key];
     if (label && label !== key) return label;
     return String(key || 'Step').replace(/[_-]+/g, ' ')
       .replace(/\b\w/g, (c) => c.toUpperCase());
   }
   function fcReqResultStart(payload, mode, opts) {
-    if (!(opts && opts.keepCancel)) fcRequestCancelled = false;
+    const startRun = Number((payload && payload._fcRequestRun) || 0);
+    fcRequestCancelled = !!(startRun
+      && fcRequestCancelledRuns.has(startRun));
+    if (!(opts && opts.keepCancel) && !fcRequestCancelled) {
+      fcRequestCancelled = false;
+    }
     const head = (payload && payload.head) || {};
     const headId = String(fcPayloadHeadId(payload) || '').replace(/\D+/g, '');
     const maskedId = fcReqMaskId(headId);
@@ -16599,7 +16628,7 @@
         })())
         || (isBrn
           ? { method: 'none', stage: 'brn-no-captcha', attempt: 0 }
-          : { method: 'pending', stage: 'fetching-captcha', attempt: 0 }),
+          : { method: 'pending', stage: 'checking-captcha-driver', attempt: 0 }),
       verification: (prev && prev.verification) || 'pending',
       photos: (prev && prev.photos) || { done: 0, total: 3, slots: {} },
       steps, readback: (prev && prev.readback) || { status: 'pending', detail: '' },
@@ -20691,23 +20720,69 @@
     const roots = [];
     const queue = [body];
     const seen = new Set();
-    while (queue.length && roots.length < 20) {
+    while (queue.length && roots.length < 40) {
       const cur = queue.shift();
       if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
       seen.add(cur); roots.push(cur);
-      for (const k of ['data', 'result', 'config', 'captcha']) {
-        if (cur[k] && typeof cur[k] === 'object') queue.push(cur[k]);
+      const values = Array.isArray(cur) ? cur : Object.values(cur);
+      for (const v of values) {
+        if (v && typeof v === 'object') queue.push(v);
       }
     }
     let driver = ''; let siteKey = '';
+    const normDriver = (raw) => {
+      const v = String(raw || '').trim().toLowerCase()
+        .replace(/[\s-]+/g, '_');
+      if (['turnstile','cloudflare','cloudflare_turnstile',
+          'cf_turnstile'].includes(v)) return 'turnstile';
+      if (['mews','image','image_captcha','math'].includes(v)) return 'mews';
+      return '';
+    };
     for (const r of roots) {
-      driver = driver || String(r.driver || r.captcha_driver
-        || r.type || '').trim().toLowerCase();
+      if (Array.isArray(r)) continue;
+      driver = driver || normDriver(r.driver || r.captcha_driver
+        || r.captchaDriver || r.type || r.captcha_type
+        || r.captchaType || r.provider || '');
       siteKey = siteKey || String(r.site_key || r.siteKey
-        || r.turnstile_site_key || '').trim();
+        || r.turnstile_site_key || r.turnstileSiteKey
+        || r.turnstile_sitekey || r.sitekey || '').trim();
     }
-    if (driver !== 'turnstile' && driver !== 'mews') driver = '';
     return { driver, siteKey };
+  }
+  // (v189) A visible website Turnstile widget is authoritative
+  // even if captcha-config is slow/fails or its shape changes:
+  // never fall back to mews image/OCR while it is on screen.
+  function fcVisibleTurnstile() {
+    try {
+      const els = document.querySelectorAll(
+        '.cf-turnstile, [data-sitekey], input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
+      let siteKey = '';
+      for (const el of els) {
+        const key = el.getAttribute && (el.getAttribute('data-sitekey')
+          || el.getAttribute('data-site-key') || '');
+        if (key) siteKey = String(key).trim();
+        const rect = el.getBoundingClientRect
+          ? el.getBoundingClientRect() : null;
+        const style = window.getComputedStyle
+          ? window.getComputedStyle(el) : null;
+        const visible = (!style || (style.display !== 'none'
+            && style.visibility !== 'hidden'))
+          && (!rect || (rect.width > 0 && rect.height > 0));
+        const isWidget = el.classList && el.classList.contains('cf-turnstile')
+          || /challenges\.cloudflare\.com/.test(String(el.src || ''))
+          || !!key;
+        if (visible && isWidget) return { visible: true, siteKey };
+        if (el.name === 'cf-turnstile-response' && siteKey) {
+          return { visible: true, siteKey };
+        }
+      }
+      // Hidden response input alone still proves the component
+      // mounted Turnstile (interaction-only may be collapsed).
+      if (document.querySelector('input[name="cf-turnstile-response"]')) {
+        return { visible: true, siteKey };
+      }
+    } catch (_) {}
+    return { visible: false, siteKey: '' };
   }
   async function fcCaptchaConfig(vm, force) {
     const now = Date.now();
@@ -20728,7 +20803,8 @@
           + 'captcha-config response (captcha-config-shape)');
         e.stage = 'captcha-config-shape'; throw e;
       }
-      if (value.driver === 'turnstile' && !value.siteKey) {
+      if (value.driver === 'turnstile' && !value.siteKey
+          && !fcVisibleTurnstile().visible) {
         const e = new Error('Turnstile site_key missing in '
           + 'captcha-config response (captcha-config-shape)');
         e.stage = 'captcha-config-shape'; throw e;
@@ -20876,6 +20952,39 @@
     });
     return true;
   }
+  // (v189) Wait for the already-visible website Turnstile
+  // widget (interaction-only/manual button) and submit its
+  // token through the same answer path. Stop/state change ends
+  // the wait immediately; no image/OCR is ever started.
+  async function fcTurnstileWaitExisting(st) {
+    const generation = st.generation;
+    const started = Date.now();
+    let lastEmit = 0;
+    while (Date.now() - started < 300000 && !fcRequestCancelled
+        && fcCaptchaOcrState === st && generation === st.generation
+        && !st.submitted) {
+      const token = fcWebsiteTurnstileToken();
+      if (token) {
+        window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'),
+          { detail: { answer: token, attempt: st.attempt,
+              source: 'manual', captchaDriver: 'turnstile' } }));
+        return true;
+      }
+      if (Date.now() - lastEmit > 5000) {
+        lastEmit = Date.now();
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-waiting', captchaSource: st.source,
+          captchaManualOnly: true, progressMinimize: true,
+          captchaElapsedMs: Date.now() - started,
+          captchaRemainingMs: Math.max(0, 300000 - (Date.now() - started)),
+          captchaStatus: 'Complete the Turnstile captcha on the page — verification continues automatically. Stop cancels.',
+          message: 'Request: waiting for manual Turnstile completion…' });
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    return false;
+  }
   function fcWebsiteTurnstileToken() {
     try {
       const hidden = document.querySelector(
@@ -20951,6 +21060,10 @@
     const fetchMewsOnce = async () => {
       let lastError = null;
       for (let attempt = 1; attempt <= 5; attempt++) {
+        if (fcRequestCancelled) {
+          const stopped = new Error('stopped by user — not submitted');
+          stopped.stage = 'user-stopped'; throw stopped;
+        }
         try {
           const res = await vm.$axios.get('/captcha',
             { timeout: 15000,
@@ -20970,7 +21083,7 @@
               || status === 429)
             || (lastError.stage === 'captcha-response-shape'
               && attempt < 2);
-          if (!retryable || attempt === 5) throw lastError;
+          if (!retryable || attempt === 5 || fcRequestCancelled) throw lastError;
           await new Promise((r) => setTimeout(r,
             status === 429 ? 5000 * attempt : attempt * 1000));
         }
@@ -20982,11 +21095,31 @@
     // falls back to one mews probe (bounded retries inside);
     // Refresh/rejection force a config recheck for driver switch.
     const load = async (forceConfig) => {
+      const visibleTurnstile = fcVisibleTurnstile();
       let config = null; let configError = null;
-      try { config = await fcCaptchaConfig(vm, !!forceConfig); }
-      catch (e) { configError = e; }
-      if (config && config.driver === 'turnstile') {
-        return { driver: 'turnstile', siteKey: config.siteKey,
+      try {
+        const configPromise = fcCaptchaConfig(vm, !!forceConfig);
+        // (v189) Visible Turnstile: do not sit in Preparing for
+        // the full config timeout, and never mews-fallback.
+        config = visibleTurnstile.visible
+          ? await Promise.race([configPromise,
+              new Promise((resolve) => setTimeout(() => resolve(null), 3500))])
+          : await configPromise;
+        if (!config && visibleTurnstile.visible) {
+          configError = new Error('captcha-config slow — visible '
+            + 'Turnstile widget used');
+          configPromise.catch(() => {});
+        }
+      } catch (e) { configError = e; }
+      if (fcRequestCancelled) {
+        const stopped = new Error('stopped by user — not submitted');
+        stopped.stage = 'user-stopped'; throw stopped;
+      }
+      if (visibleTurnstile.visible
+          || (config && config.driver === 'turnstile')) {
+        return { driver: 'turnstile',
+          siteKey: (config && config.siteKey) || visibleTurnstile.siteKey || '',
+          websiteWidget: !!visibleTurnstile.visible,
           image: '', token: '' };
       }
       try {
@@ -21010,12 +21143,15 @@
     const state = await load(!!opts.forceConfig);
     const direct = { image: state.image, vm, source: 'direct',
       driver: state.driver, siteKey: state.siteKey,
+      websiteWidget: !!state.websiteWidget,
       configFallback: state.configFallback || '',
       refresh: async () => {
         const fresh = await load(true);
         state.driver = fresh.driver; state.siteKey = fresh.siteKey;
+        state.websiteWidget = !!fresh.websiteWidget;
         state.image = fresh.image; state.token = fresh.token;
         direct.driver = fresh.driver; direct.siteKey = fresh.siteKey;
+        direct.websiteWidget = !!fresh.websiteWidget;
         direct.image = fresh.image;
         direct.configFallback = fresh.configFallback || '';
         if (fresh.driver !== 'turnstile') fcTurnstileRemoveOverlay();
@@ -21033,15 +21169,28 @@
           }
         }
         try {
+          const head = (payload && payload.head) || {};
+          const genderId = Number(head.gender_id || head.gender) || 24;
           const res = await vm.$axios.post(fcReqApiUrl(vm,
-            '/global/online-application/card-verification'), {
-            program_id: fcCaptchaProgramId(payload, vm), gender_id: 24,
+            '/global/online-application/verify-nid'), {
+            // (v189) Current app.js contract: captcha_value,
+            // captcha_token and exact captcha_driver, plus
+            // nid/dob/gender/mobile/source. Legacy identity keys
+            // ride along for programme/benefit response handling.
+            nid: verification.verification_number,
+            dob: verification.dob,
+            gender: genderId, gender_id: genderId,
+            mobile: (typeof fcPanelMobile === 'function'
+              ? fcPanelMobile(payload) : ''),
+            source: 'online-application',
+            captcha_driver: state.driver,
+            program_id: fcCaptchaProgramId(payload, vm),
             verification_type: verification.verification_type,
             verification_number: verification.verification_number,
             date_of_birth: verification.dob,
-            // Exact driver keys: Turnstile token rides in
-            // captcha_value with captcha_token empty; mews sends
-            // its captcha_token plus the typed/OCR answer.
+            // Turnstile token rides in captcha_value with
+            // captcha_token empty; mews sends its captcha_token
+            // plus the typed/OCR answer.
             captcha_token: state.driver === 'turnstile' ? '' : state.token,
             captcha_value: answer, name_en: verification.name_en,
             name_bn: verification.name_bn },
@@ -21679,9 +21828,9 @@
         || document.querySelector(
           '.cf-turnstile, input[name="cf-turnstile-response"]')) {
       if (st) st.driver = 'turnstile';
-      fcReqStep('captcha-image', 'Captcha', 'done',
+      fcReqStep('captcha-image', 'Turnstile captcha', 'done',
         'website Turnstile widget shown', { silent: true });
-      fcReqStep('captcha-ocr', 'Captcha', 'running',
+      fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'running',
         'waiting for manual website Turnstile completion');
       fcReqResultPatch({ captcha: { method: 'manual',
         stage: 'website-turnstile-waiting', driver: 'turnstile',
@@ -21716,7 +21865,7 @@
         }
         const tokenW = fcWebsiteTurnstileToken();
         if (tokenW) {
-          fcReqStep('captcha-ocr', 'Captcha', 'done',
+          fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'done',
             'website Turnstile completed — token synced',
             { silent: true });
           fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
@@ -21809,9 +21958,14 @@
       window.__FC_LAST_CAPTCHA__ = { maskedId: fcReqMaskId(st.headId),
         method, stage: 'accepted', attempt: st.attempt, at: Date.now() };
     } catch (_) {}
-    fcReqStep('captcha-image', 'Captcha image', 'done',
-      st.source === 'website' ? 'website captcha' : 'direct /captcha', { silent: true });
-    fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'done', method + ' accepted', { silent: true });
+    fcReqStep('captcha-image', st.driver === 'turnstile'
+      ? 'Turnstile captcha' : 'Captcha image', 'done',
+      st.driver === 'turnstile' ? 'Turnstile completed'
+        : st.source === 'website' ? 'website captcha' : 'direct /captcha',
+      { silent: true });
+    fcReqStep('captcha-ocr', st.driver === 'turnstile'
+      ? 'Complete Turnstile manually' : 'Captcha OCR / manual', 'done',
+      method + ' accepted', { silent: true });
     fcReqStep('verification', 'Verification', 'done',
       outcome && outcome.alreadyBeneficiary ? 'already beneficiary/applied' : 'verified');
     fcReqResultPatch({ verification: outcome && outcome.alreadyBeneficiary
@@ -21852,37 +22006,39 @@
     fcReqStep('preparing', 'Preparing', 'done',
       website ? 'Tab View: website form + partial Verification'
         : 'current page API context', { silent: true });
-    fcReqStep('captcha-image', 'Captcha image', 'running',
-      website ? 'website-captcha-waiting' : 'fetching-captcha', { silent: true });
-    fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'pending', 'waiting for image', { silent: true });
+    fcReqStep('captcha-image', 'Captcha', 'running',
+      'checking captcha type (Turnstile / image)', { silent: true });
+    fcReqStep('captcha-ocr', 'Captcha manual', 'pending',
+      'waiting for captcha type', { silent: true });
     fcReqResultPatch({ captcha: { method: 'pending',
-        stage: website ? 'website-captcha-waiting' : 'fetching-captcha',
+        stage: 'checking-captcha-driver',
         attempt: st.attempt, source: st.source }, verification: 'pending' });
     fcCaptchaEmit({ captchaOcrRequest: true, captchaImage: '',
       captchaAttempt: st.attempt,
-      captchaStage: website ? 'website-captcha-waiting' : 'fetching-captcha',
+      captchaStage: 'checking-captcha-driver',
       captchaSource: st.source,
       captchaElapsedMs: 0, captchaArmed: true, captchaRefreshing: false,
-      captchaStatus: website
-        ? 'Tab View: opening website form — website captcha will mirror here; manual answer stays open.'
-        : 'Fetching captcha… 0s (direct /captcha) — manual answer stays open.',
-      message: website ? 'Tab View: opening website form…'
-        : 'Request: fetching captcha on current page…' });
+      captchaStatus: 'Checking captcha type… Turnstile/manual or image answer will show.',
+      message: website ? 'Tab View: checking captcha type…'
+        : 'Request: checking captcha type on current page…' });
     st.elapsedTimer = setInterval(() => {
       if (fcCaptchaOcrState !== st || st.image || st.submitted || st.fetchFailed) return;
       const elapsed = Date.now() - st.at;
       fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
         captchaAttempt: st.attempt,
-        captchaStage: st.refreshing
-          ? (st.source === 'website' ? 'website-captcha-refreshing' : 'captcha-refreshing')
-          : (st.source === 'website' ? 'website-captcha-waiting' : 'fetching-captcha'),
+        captchaStage: st.driver === 'turnstile' ? 'turnstile-waiting'
+          : st.refreshing
+            ? (st.source === 'website' ? 'website-captcha-refreshing' : 'captcha-refreshing')
+            : 'checking-captcha-driver',
+        captchaDriver: st.driver || '',
         captchaSource: st.source,
         captchaElapsedMs: elapsed,
         captchaRemainingMs: Math.max(0, (st.deadlineAt || 0) - Date.now()),
         captchaRefreshing: !!st.refreshing,
-        message: (st.source === 'website'
-          ? 'Tab View: waiting for website captcha… '
-          : 'Request: fetching captcha… ') + Math.round(elapsed / 1000) + 's' });
+        message: (st.driver === 'turnstile'
+          ? 'Request: waiting for manual Turnstile completion… '
+          : 'Request: checking captcha type… ')
+          + Math.round(elapsed / 1000) + 's' });
     }, 1000);
     // Idle timeout only: each rejection/retry re-arms it, so
     // manual retries are unlimited until Stop or 3 idle minutes.
@@ -21965,9 +22121,9 @@
         st.direct = direct; st.driver = 'turnstile';
         st.image = ''; st.fingerprint = '';
         if (st.elapsedTimer) clearInterval(st.elapsedTimer);
-        fcReqStep('captcha-image', 'Captcha', 'done',
+        fcReqStep('captcha-image', 'Turnstile captcha', 'done',
           'Turnstile widget shown on page', { silent: true });
-        fcReqStep('captcha-ocr', 'Captcha', 'running',
+        fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'running',
           'waiting for manual Turnstile completion');
         fcReqResultPatch({ captcha: { method: 'manual',
           stage: 'turnstile-waiting', driver: 'turnstile',
@@ -21976,10 +22132,13 @@
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
           captchaStage: 'turnstile-waiting', captchaSource: st.source,
           captchaArmed: true, captchaRefreshing: false,
-          captchaManualOnly: true, progressExpand: true,
+          captchaManualOnly: true, progressMinimize: true,
           captchaStatus: 'Complete the Turnstile captcha shown on the page — verification continues automatically. Stop cancels.',
           message: 'Request: complete the Turnstile captcha on the page…' });
-        try { await fcTurnstileRenderDirect(st, direct.siteKey); }
+        try {
+          if (direct.websiteWidget) await fcTurnstileWaitExisting(st);
+          else await fcTurnstileRenderDirect(st, direct.siteKey);
+        }
         catch (e) {
           fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
             captchaAttempt: st.attempt, captchaDriver: 'turnstile',
@@ -22078,8 +22237,11 @@
     const generation = st.generation;
     const website = st.source === 'website';
     const refreshStage = website ? 'website-captcha-refreshing' : 'captcha-refreshing';
-    fcReqStep('captcha-image', 'Captcha image', 'running', refreshStage, { silent: true });
-    fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'pending', 'stale OCR/answer cancelled');
+    fcReqStep('captcha-image', st.driver === 'turnstile'
+      ? 'Turnstile captcha' : 'Captcha', 'running', refreshStage, { silent: true });
+    fcReqStep('captcha-ocr', st.driver === 'turnstile'
+      ? 'Complete Turnstile manually' : 'Captcha manual', 'pending',
+      'stale answer cancelled');
     fcReqResultPatch({ captcha: { method: 'pending', stage: refreshStage,
       error: reason || '', attempt: st.attempt, source: st.source || 'direct' } });
     fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: st.image || '',
@@ -22115,9 +22277,9 @@
         st.direct = direct; st.driver = 'turnstile';
         st.image = ''; st.fingerprint = '';
         st.attempt++; st.at = Date.now(); st.refreshing = false;
-        fcReqStep('captcha-image', 'Captcha', 'done',
+        fcReqStep('captcha-image', 'Turnstile captcha', 'done',
           'fresh Turnstile widget shown', { silent: true });
-        fcReqStep('captcha-ocr', 'Captcha', 'running',
+        fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'running',
           'waiting for manual Turnstile completion');
         fcReqResultPatch({ status: 'running', stopStage: '', error: '',
           captcha: { method: 'manual', stage: 'turnstile-waiting',
@@ -22128,10 +22290,12 @@
           captchaStage: 'turnstile-waiting',
           captchaSource: st.source || 'direct', captchaArmed: true,
           captchaRefreshing: false, captchaClearAnswer: true,
-          captchaManualOnly: true, progressExpand: true,
+          captchaManualOnly: true, progressMinimize: true,
           captchaStatus: 'Fresh Turnstile shown — complete it on the page to verify.',
           message: 'Request: complete the fresh Turnstile captcha…' });
-        await fcTurnstileRenderDirect(st, direct.siteKey);
+        if (direct.websiteWidget && !direct.siteKey) {
+          await fcTurnstileWaitExisting(st);
+        } else await fcTurnstileRenderDirect(st, direct.siteKey);
         return true;
       }
       st.driver = (direct && direct.driver) || 'mews';
@@ -22213,7 +22377,7 @@
       if (typeof st.resetCaptchaTimeout === 'function') {
         st.resetCaptchaTimeout();
       }
-      fcReqStep('captcha-ocr', 'Captcha', 'running',
+      fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'running',
         'Turnstile rejected — fresh widget, complete again');
       fcReqResultPatch({ status: 'running', stopStage: '', error: '',
         captcha: { method: 'manual', stage: 'turnstile-rejected-retry',
@@ -22364,7 +22528,7 @@
     fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'done',
       st.answerSource + ' answer submitted', { silent: true });
     fcReqStep('verification', 'Verification', 'running',
-      st.source === 'website' ? 'website Verify' : 'direct card-verification');
+      st.source === 'website' ? 'website Verify' : 'direct verify-nid');
     fcReqResultPatch({ captcha: { method: st.answerSource,
       stage: st.answerSource === 'ocr' ? 'ocr-filled' : 'manual-filled',
       attempt: st.attempt, source: st.source || 'direct' },
@@ -22400,6 +22564,17 @@
     payload._fcRequestMode = true;
     fcReqVisualReset(payload);
     fcReqResultStart(payload, modeHint || 'normal');
+    if (fcRequestCancelled) {
+      fcReqResultPatch({ status: 'stopped', stopStage: 'user-stop',
+        error: 'Stopped by user — not submitted.' });
+      const stoppedDetail = fcReqFinalDetail({
+        version: FC_INJECT_VERSION, success: false, requestMode: true,
+        consent: 'manual', consentMissing: [],
+        message: 'Request stopped by user — not submitted.' });
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+        { detail: stoppedDetail }));
+      return stoppedDetail;
+    }
     try {
       halnagadSeqStop = true; seqStopExplicit = true;
       suppressFallbackRefill = true;

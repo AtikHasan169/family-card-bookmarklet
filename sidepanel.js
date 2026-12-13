@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.323-live';
+const CURRENT_VERSION_TAG = 'v4.9.324-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.323-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v187';
+const EXPECTED_INJECTOR_VERSION = 'v189';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2238,6 +2238,16 @@ function updateRoomPenaltyLabels(data) {
 }
 function updatePmtScoreLine() {
   if (typeof document === 'undefined') return;
+  // (v4.9.324) Clear any stale bottom-dock text first (restored
+  // session / mode switch / old panel DOM): incomplete PMT text
+  // must never remain under the Request button in any mode.
+  try {
+    const staleDock = document.getElementById('pmtScoreDockLine');
+    if (staleDock) {
+      staleDock.textContent = ''; staleDock.title = '';
+      staleDock.style.display = 'none';
+    }
+  } catch (_) {}
   const data = typeof state !== 'undefined' ? state.lastExtracted : null;
   updateRoomPenaltyLabels(data);
   const calc = data ? computePmtCalculatedScore(data) : null;
@@ -3182,6 +3192,9 @@ function paintRequestMode() {
         : 'Draft: pure request draft, stay on current page, not submitted';
   }
   try { if (typeof renderRequestResultCard === 'function') renderRequestResultCard(); } catch (_) {}
+  // (v4.9.324) Mode switch/restored Tab View: repaint PMT so a
+  // stale incomplete dock line can never survive under the button.
+  try { if (typeof updatePmtScoreLine === 'function') updatePmtScoreLine(); } catch (_) {}
 }
 let nidCheckEnabled = false;
 try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catch (_) {}
@@ -25391,7 +25404,7 @@ function ensureRequestCaptchaBox(detail) {
       + 'background:var(--surface-muted);box-shadow:0 10px 28px rgba(0,0,0,.28);';
     const hint = document.createElement('div');
     hint.dataset.captchaHint = '1';
-    hint.textContent = 'Fetching captcha… 0s — or type the answer and tap Verify.';
+    hint.textContent = 'Checking captcha type… Turnstile/manual or image answer will appear here.';
     hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
     box.appendChild(hint);
     const ph = document.createElement('div');
@@ -25474,7 +25487,12 @@ function ensureRequestCaptchaBox(detail) {
     const remainS = detail.captchaRemainingMs !== undefined
       ? Math.max(0, Math.round(Number(detail.captchaRemainingMs || 0) / 1000))
       : null;
-    hint.textContent = 'Fetching captcha… '
+    hint.textContent = (detail.captchaStage === 'checking-captcha-driver'
+        ? 'Checking captcha type… '
+        : detail.captchaDriver === 'turnstile'
+          || box.dataset.captchaDriver === 'turnstile'
+          ? 'Waiting for manual Turnstile completion… '
+          : 'Fetching captcha… ')
       + Math.max(0, Math.round(Number(detail.captchaElapsedMs || 0) / 1000))
       + 's elapsed'
       + (remainS !== null ? ' · ' + remainS + 's remaining' : '')
@@ -25605,7 +25623,7 @@ function showRequestCaptchaImmediately() {
   }
   const website = fillMode === 'tabview';
   const box = ensureRequestCaptchaBox({
-    captchaStage: website ? 'website-captcha-waiting' : 'fetching-captcha',
+    captchaStage: 'checking-captcha-driver',
     captchaSource: website ? 'website' : 'direct',
     _progressRun: requestProgressExplicitRun });
   if (!box) return null;
@@ -25613,8 +25631,8 @@ function showRequestCaptchaImmediately() {
   requestProgressCaptchaStartedAt = Date.now();
   armRequestCaptchaWatchdog(box, 0);
   setStatus(website
-    ? 'Tab View: opening website form — website captcha will mirror here; manual answer open.'
-    : 'Request: fetching captcha — manual answer is open in the progress popup.', 'idle');
+    ? 'Tab View: checking captcha type — Turnstile/manual or website image will show.'
+    : 'Request: checking captcha type — Turnstile/manual or image answer will show.', 'idle');
   return box;
 }
 async function runRequestCaptchaOcr(detail) {
@@ -26344,15 +26362,15 @@ function wireRequestResultCard() {
 // minimize with reopen pill, same popup becomes the final Result.
 const REQUEST_PROGRESS_CORE = [
   ['preparing', 'Preparing'],
-  ['captcha-image', 'Captcha image'],
-  ['captcha-ocr', 'Captcha OCR / manual'],
+  ['captcha-image', 'Captcha'],
+  ['captcha-ocr', 'Captcha manual'],
   ['verification', 'Verification'],
   ['benefit-decision', 'Benefit / halnagad decision'],
 ];
 function requestProgressLabel(key, label) {
   const labels = {
-    preparing: 'Preparing', 'captcha-image': 'Captcha image',
-    'captcha-ocr': 'Captcha OCR / manual', verification: 'Verification',
+    preparing: 'Preparing', 'captcha-image': 'Captcha',
+    'captcha-ocr': 'Captcha manual', verification: 'Verification',
     'benefit-decision': 'Benefit / halnagad decision',
     'halnagad-eligibility': 'Halnagad eligibility',
     prepare: 'Prepare form data', personal: 'Personal module',
@@ -26413,30 +26431,53 @@ function normalizeRequestProgressSteps(r) {
       byKey.set(key, step);
     }
   }
+  const captcha = (r && r.captcha) || {};
+  const stage = String(captcha.stage || '');
+  // (v4.9.324) Driver-aware captcha labels: Turnstile/manual is
+  // never shown as image/OCR; unknown driver is generic Captcha.
+  const captchaLabels = (captcha.driver === 'turnstile'
+      || /turnstile/.test(stage))
+    ? { 'captcha-image': 'Turnstile captcha',
+        'captcha-ocr': 'Complete Turnstile manually' }
+    : (captcha.driver === 'mews'
+        || ['ocr-reading','ocr-filled','manual-filled','typed-wins',
+            'answer-rejected-retry','answer-rejected-manual'].includes(stage))
+      ? { 'captcha-image': 'Captcha image',
+          'captcha-ocr': 'Captcha OCR / manual' }
+      : { 'captcha-image': 'Captcha', 'captcha-ocr': 'Captcha manual' };
   const set = (key, status, detail) => {
     const step = byKey.get(key); if (!step) return;
     if (status) step.status = status;
     if (detail !== undefined) step.detail = detail;
-    step.label = requestProgressLabel(key, step.label);
+    step.label = captchaLabels[key] || requestProgressLabel(key, step.label);
   };
-  const captcha = (r && r.captcha) || {};
-  const stage = String(captcha.stage || '');
   const final = requestProgressIsFinal(r);
   if (stage === 'brn-no-captcha') {
     set('captcha-image', 'skipped', 'BRN — no captcha');
     set('captcha-ocr', 'skipped', 'BRN — no captcha');
+  } else if (/turnstile/.test(stage)
+      && !['turnstile-script-failed'].includes(stage)) {
+    set('captcha-image', 'done', 'Turnstile widget shown on page');
+    set('captcha-ocr', 'running',
+      'waiting for manual Turnstile completion · ' + stage);
   } else if (stage === 'accepted') {
-    set('captcha-image', 'done', captcha.source || 'image received');
+    set('captcha-image', 'done', captcha.driver === 'turnstile'
+      ? 'Turnstile completed' : (captcha.source || 'image received'));
     set('captcha-ocr', 'done', (captcha.method || 'manual') + ' accepted');
   } else if (['ocr-reading', 'ocr-filled', 'manual-filled', 'typed-wins'].includes(stage)) {
     set('captcha-image', 'done', captcha.source || 'image received');
     if (byKey.get('captcha-ocr').status !== 'done') {
       set('captcha-ocr', 'running', stage);
     }
-  } else if (['fetching-captcha', 'capturing-image', 'waiting', 'waiting-image',
+  } else if (['checking-captcha-driver', 'fetching-captcha',
+      'capturing-image', 'waiting', 'waiting-image',
       'captcha-fetch-retrying', 'captcha-refreshing'].includes(stage)) {
     if (byKey.get('captcha-image').status !== 'done') {
-      set('captcha-image', 'running', stage);
+      set('captcha-image', 'running', stage === 'checking-captcha-driver'
+        ? 'checking captcha type (Turnstile / image)' : stage);
+    }
+    if (byKey.get('captcha-ocr').status !== 'done') {
+      set('captcha-ocr', 'pending', 'waiting for captcha type');
     }
   } else if (stage && !['pending'].includes(stage)) {
     if (byKey.get('captcha-image').status === 'running') {
@@ -26496,7 +26537,10 @@ function normalizeRequestProgressSteps(r) {
       } else if (step.status === 'pending') step.status = 'skipped';
     }
   }
-  for (const step of steps) step.label = requestProgressLabel(step.key, step.label);
+  for (const step of steps) {
+    step.label = captchaLabels[step.key]
+      || requestProgressLabel(step.key, step.label);
+  }
   return steps;
 }
 function requestProgressStoppedSteps(steps) {
@@ -26676,7 +26720,7 @@ function startRequestProgressPopup(resumeSeed) {
       : isBrn ? { method: 'none', stage: 'brn-no-captcha', attempt: 0,
           source: tabVisualEnabled ? 'website' : 'direct' }
       : { method: 'pending',
-          stage: tabVisualEnabled ? 'website-captcha-waiting' : 'fetching-captcha',
+          stage: 'checking-captcha-driver',
           attempt: 0, source: tabVisualEnabled ? 'website' : 'direct' },
     verification: preflightErrors.length ? 'not started — preflight failed'
       : (resumeSeed && resumeSeed.verificationDone) ? 'verified' : 'pending',
@@ -26806,20 +26850,27 @@ function renderRequestProgressPopup() {
   const sub = $('requestProgressSub');
   if (sub) {
     const captchaStage = r.captcha && r.captcha.stage;
-    const fetching = ['fetching-captcha', 'capturing-image', 'waiting',
-      'waiting-image', 'captcha-fetch-retrying', 'captcha-refreshing',
+    const fetching = ['checking-captcha-driver', 'fetching-captcha',
+      'capturing-image', 'waiting', 'waiting-image',
+      'captcha-fetch-retrying', 'captcha-refreshing',
       'website-form-opening', 'website-form-waiting',
       'website-captcha-waiting', 'website-captcha-refreshing',
       'website-captcha-not-mounted'].includes(captchaStage);
+    const turnstileWaiting = r.captcha && (r.captcha.driver === 'turnstile'
+      || /turnstile/.test(String(captchaStage || '')));
     sub.textContent = final
       ? (r.status + ' · ' + requestProgressElapsedText())
       : fetching
-        ? (String(captchaStage).startsWith('website-')
-            ? 'Website captcha… ' : 'Fetching captcha… ')
+        ? (captchaStage === 'checking-captcha-driver'
+            ? 'Checking captcha type… '
+            : String(captchaStage).startsWith('website-')
+              ? 'Website captcha… ' : 'Fetching captcha… ')
           + Math.max(0, Math.round(
             (Date.now() - (requestProgressCaptchaStartedAt || requestProgressStartedAt)) / 1000))
           + 's · ' + captchaStage + ' · total ' + requestProgressElapsedText()
-        : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
+        : turnstileWaiting && !final
+          ? 'Complete Turnstile manually · ' + requestProgressElapsedText()
+          : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
   }
   const stepsEl = $('requestProgressSteps');
   if (stepsEl) {
@@ -26950,6 +27001,13 @@ function stopRequestProgressPopup() {
   postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
   try { halnagadAutoStartToken = null; } catch (_) {}
   const r = requestResultState || { steps: [] };
+  try {
+    const captchaBox = document.querySelector('[data-request-captcha-box="1"]');
+    if (captchaBox && captchaBox._fcOcrAbort) captchaBox._fcOcrAbort.abort();
+    if (captchaBox && captchaBox._fcCaptchaWatch) {
+      clearTimeout(captchaBox._fcCaptchaWatch);
+    }
+  } catch (_) {}
   removeRequestCaptchaBox();
   saveRequestResult({ ...r, status: 'stopped', stopStage: 'user-stop',
     error: 'Stopped by user — not submitted.',
