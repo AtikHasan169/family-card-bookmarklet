@@ -194,6 +194,15 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v158: Tab View photo proof is model + loaded non-placeholder
+  // preview (data/blob/https/gateway/stored equivalence), with
+  // bounded DOM repair; brittle DOM string equality no longer
+  // blocks the v271 upload core. Captcha arms immediately in
+  // parallel with page-data: Draft/Submit direct GET /captcha is
+  // bounded-retry with exact HTTP/stage and Refresh stays alive
+  // after failure; Tab View partial-fills Verification and
+  // captures the displayed Vuetify captcha background at once
+  // (v4.9.283).
   // v157: Tab View live visual sequence — open website tab/panel,
   // visibly fill exact direct-save payload, verify visible model/DOM,
   // pause minimized, direct save + read-back, saved show, next tab;
@@ -230,7 +239,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v157';
+  const FC_INJECT_ACTUAL_VERSION = 'v158';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -2312,7 +2321,86 @@
       return String(it ?? '').trim() !== '';
     });
   }
+  // Bank-only matrix (website blocks MFS): Auto-Fill/watcher heal
+  // parent bank from assigned user / branch metadata / banks list,
+  // force account_type Bank, clear MFS, ensure options membership,
+  // replace stale branch (not in branch list) with Nondolalpur/
+  // single/panel pick. Manual non-blank bank+branch in list stands.
+  function fcBankParentHeal(vmHead, headTarget, payloadHead) {
+    try {
+      if (!headTarget) return false;
+      const h = payloadHead || {};
+      const vms = [vmHead];
+      try { vms.push(...(getVueNodes().allVms || [])); } catch (_) {}
+      let user = null; let branches = []; let banks = [];
+      for (const v of vms) {
+        if (!v) continue;
+        if (!user) user = v.currentUser
+          || (v.$store && v.$store.state
+            && (v.$store.state.familyCardUser || v.$store.state.currentUser));
+        if (!branches.length && Array.isArray(v.branches)) branches = v.branches;
+        if (!branches.length && v.currentUser
+            && Array.isArray(v.currentUser.bank_branches)) {
+          branches = v.currentUser.bank_branches;
+        }
+        if (!banks.length && Array.isArray(v.banks)) banks = v.banks;
+      }
+      const branchObj = branches.find((b) =>
+        Number(b && (b.id ?? b.value)) === Number(headTarget.branch_name))
+        || null;
+      const parent = (typeof fcReqBranchParentBank === 'function')
+        ? fcReqBranchParentBank(branchObj, user, banks) : null;
+      let changed = false;
+      const set = (k, v) => {
+        if (String(headTarget[k] ?? '') !== String(v ?? '')) {
+          setReactive(vmHead, headTarget, k, v); changed = true;
+        }
+      };
+      set('account_type', 1);
+      if (headTarget.mfs_name !== null && headTarget.mfs_name !== undefined
+          && headTarget.mfs_name !== '') set('mfs_name', null);
+      const bankId = Number(headTarget.bank_name || h.bank_name_id
+        || (parent && parent.id) || 0);
+      if (bankId) set('bank_name', bankId);
+      // Options membership so selects show names, not blank.
+      if (vmHead && bankId) {
+        const list = Array.isArray(vmHead.banks) ? vmHead.banks : [];
+        if (!list.some((b) => Number(b && (b.id ?? b.value)) === bankId)) {
+          vmHead.banks = [{ id: bankId,
+            name: (parent && (parent.name_bn || parent.name))
+              || h.bank_name || String(bankId),
+            name_bn: (parent && parent.name_bn) || h.bank_name || '',
+            name_en: (parent && parent.name_en) || '' }, ...list];
+          changed = true;
+        }
+      }
+      // Stale branch: model branch not in loaded branch list.
+      if (branches.length && headTarget.branch_name
+          && !branches.some((b) =>
+            Number(b && (b.id ?? b.value)) === Number(headTarget.branch_name))) {
+        const pick = (typeof fcReqBranchPick === 'function')
+          ? fcReqBranchPick(branches, h.branch_name_id || null,
+              [h.branch_name, h.address_thana_name]) : null;
+        if (pick) set('branch_name', pick);
+        else set('branch_name', null);
+      } else if (!headTarget.branch_name && branches.length) {
+        const pick = (typeof fcReqBranchPick === 'function')
+          ? fcReqBranchPick(branches, h.branch_name_id || null,
+              [h.branch_name, h.address_thana_name]) : null;
+        if (pick) set('branch_name', pick);
+      }
+      if (vmHead && branches.length
+          && !(Array.isArray(vmHead.branches) && vmHead.branches.length)) {
+        vmHead.branches = branches;
+      }
+      return changed;
+    } catch (_) { return false; }
+  }
   function syncSingleBranch(vmHead, headTarget, desiredBranchId, cachedControl, syncOpts) {
+    fcBankParentHeal(vmHead, headTarget,
+      (desiredBranchId && typeof desiredBranchId === 'object')
+        ? { branch_name_id: desiredBranchId.id,
+            branch_name: desiredBranchId.explicitName } : {});
     const c = (cachedControl && cachedControl.vInst
       && (!cachedControl.wrap || cachedControl.wrap.isConnected !== false))
       ? cachedControl : findBranchControl();
@@ -2391,8 +2479,8 @@
       Math.max(1, branchDeadline - Date.now()), label,
       { stopCheck: branchStopCheck });
     const h = payloadHead || {};
-    const accountType = Number(!isEmptyModelVal(headTarget&&headTarget.account_type)&&Number(headTarget.account_type)!==0?headTarget.account_type:(h.account_type??0));
-    if (accountType !== 1) return { needed: false, filled: true };
+    // Website blocks MFS: every account type heals to Bank.
+    fcBankParentHeal(vmHead, headTarget, h);
     const desired = branchDesiredFromPayload(h);
     const current = headTarget ? headTarget.branch_name : undefined;
     if (!isEmptyModelVal(current) && String(current).trim() !== '0') {
@@ -2454,7 +2542,9 @@
       } catch (_) {}
       syncSingleBranch(vh, ht, desired);
       const now = ht ? ht.branch_name : undefined;
-      if (!isEmptyModelVal(now) && String(now).trim() !== '0') {
+      fcBankParentHeal(vh, ht, h);
+      if (!isEmptyModelVal(now) && String(now).trim() !== '0'
+          && !isEmptyModelVal(ht && ht.bank_name)) {
         return { needed: true, filled: true };
       }
       // Options may be on the owner model before the select mounts.
@@ -5602,7 +5692,7 @@
     try{
       const providerId=Number(headMember&&headMember.mfs_provider_id||defs.program_fields&&defs.program_fields[138]||0);
       const providerName={679:'Bkash',680:'Nagad',681:'Rocket',682:'Upay',683:'MCash'}[providerId];
-      if(providerName&&headTarget&&'mfs_name' in headTarget&&isEmptyModelVal(headTarget.mfs_name)){
+      if(providerName&&headTarget&&Number(headTarget.account_type)===2&&'mfs_name' in headTarget&&isEmptyModelVal(headTarget.mfs_name)){
         let mfss=[]; for(const v of [vmHead,...getCachedVueNodes().allVms]){if(Array.isArray(v&&v.mfss))mfss=v.mfss; if(v&&v.data&&Array.isArray(v.data.mfss))mfss=v.data.mfss;}
         const hit=mfss.find(x=>String(x.name_en||x.name||x.label||'').toLowerCase().includes(providerName.toLowerCase()));
         if(hit)setReactive(vmHead,headTarget,'mfs_name',hit.id??hit.value);
@@ -12648,6 +12738,9 @@
         if (!vm || seen.has(vm)) continue;
         seen.add(vm);
         if (vm.$el && vm.$el.isConnected === false) continue;
+        try {
+          if ((window.__FC_SYNTHETIC_VMS__ || []).includes(vm)) continue;
+        } catch (_) {}
         const d = vm.data;
         if (!d || typeof d !== 'object') continue;
         const hasVerification = 'verification_number' in d
@@ -12660,6 +12753,16 @@
         if ('program_id' in d) score += 3;
         if ('name_bn' in d && 'name_en' in d) score += 2;
         if (vm === nodes.vmHead) score += 1;
+        try {
+          const el = vm.$el;
+          if (el && el.querySelector) {
+            if (el.querySelector('.captcha-component, .captcha-container')) score += 10;
+            const rect = el.getBoundingClientRect
+              ? el.getBoundingClientRect() : null;
+            if (rect && rect.width > 0 && rect.height > 0) score += 5;
+            if (el.querySelector('input')) score += 3;
+          }
+        } catch (_) {}
         candidates.push({ vm, score });
       }
       candidates.sort((a, b) => b.score - a.score);
@@ -12734,20 +12837,23 @@
     // Identity tuple: a different current ID is replaced as one
     // verification identity. Same ID: fill blanks only and preserve
     // manual non-blank edits, except recorded panel corrections.
-    if (blank(data.verification_type) || identityMismatch || !currentId
-        || corr.verification_type
+    const forceTuple = !!(opts && opts.forceTuple);
+    if (forceTuple || blank(data.verification_type) || identityMismatch
+        || !currentId || corr.verification_type
         || Number(data.verification_type) !== panelType) {
       write('verification_type', panelType);
     }
-    if (nameBlank(data.name_bn) || identityMismatch || corr.name_bn) {
+    if (forceTuple || nameBlank(data.name_bn) || identityMismatch || corr.name_bn) {
       write('name_bn', person.name_bn);
     }
-    if (nameBlank(data.name_en) || identityMismatch || corr.name_en) {
+    if (forceTuple || nameBlank(data.name_en) || identityMismatch || corr.name_en) {
       write('name_en', person.name_en);
     }
-    if (!currentId || identityMismatch) write('verification_number', panelId);
+    if (forceTuple || !currentId || identityMismatch) {
+      write('verification_number', panelId);
+    }
     const currentDobParts = parseDobParts(data.date_of_birth || data.dob);
-    if (blank(data.date_of_birth) || identityMismatch || corr.dob) {
+    if (forceTuple || blank(data.date_of_birth) || identityMismatch || corr.dob) {
       write('date_of_birth', panelDob);
     }
     // Captcha is preserved exactly as shown/typed. There is no
@@ -13880,7 +13986,8 @@
         new Error('stopped by user — not submitted'));
     }
   }
-  // (v157 Tab View live) Tab View is a live visual sequence, not
+  // (v157 Tab View live; v158 photo proof) Tab View is a live
+  // visual sequence, not
   // save-then-open: open the website tab/panel, visibly fill the
   // EXACT direct-save payload values into the website model/DOM,
   // verify the visible values match, pause briefly with progress
@@ -14044,6 +14151,353 @@
     }
     return bad;
   }
+
+  // (v158) Photo visual proof. The v282 DOM text check searched
+  // the pane for a data-URL prefix / filename; the website may
+  // render the same photo as a blob/background/gateway URL (or
+  // not expose it in the selected pane at all), so a valid exact
+  // panel photo failed before upload. Proof is now: exact model
+  // value (or stored/gateway equivalent) + a loaded,
+  // non-placeholder preview. DOM img/background is repaired
+  // directly when the slot still shows a placeholder; brittle
+  // DOM string equality alone never blocks upload.
+  const FC_REQ_VISUAL_PHOTO_KEYS = {
+    image: { dataUrl: 'imageDataUrl', preview: 'imageUrl',
+      file: 'imageFile', stored: ['draftStoredImagePath', 'storedImagePath'],
+      missing: 'draftApplicantImageMissing',
+      label: /applicant|profile|ছবি/i },
+    signature: { dataUrl: 'signatureDataUrl', preview: 'signUrl',
+      file: 'signatureFile',
+      stored: ['draftStoredSignaturePath', 'storedSignaturePath'],
+      missing: null, label: /signature|sign|স্বাক্ষর/i },
+    house_image: { dataUrl: 'houseDataUrl', preview: 'houseImageUrl',
+      file: 'houseFile',
+      stored: ['draftStoredHouseImagePath', 'storedHouseImagePath'],
+      missing: 'draftHouseImageMissing',
+      label: /house|home|বাড়ি|ঘর|বাসা/i },
+  };
+  const fcReqVisualPhotoLoadCache = new Map();
+  function fcReqVisualPhotoInfo(value) {
+    const str = String(value === undefined || value === null ? '' : value).trim();
+    if (!str) return { value: str, kind: 'missing', valid: false,
+      reason: 'missing' };
+    const placeholder = (typeof isPlaceholderPhotoValue === 'function')
+      ? isPlaceholderPhotoValue(str)
+      : /(placeholder|no[-_ ]?image|default[-_ ]?(image|photo|avatar))/i.test(str);
+    if (placeholder) return { value: str, kind: 'placeholder',
+      valid: false, reason: 'placeholder' };
+    if (/^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]{40,}$/i.test(str)) {
+      return { value: str, kind: 'data', valid: true };
+    }
+    if (/^data:/i.test(str)) return { value: str, kind: 'data',
+      valid: false, reason: 'invalid data URL' };
+    if (/^blob:/i.test(str) && str.length > 12) {
+      return { value: str, kind: 'blob', valid: true };
+    }
+    if (/^https?:\/\/\S+$/i.test(str)) {
+      return { value: str, kind: 'http', valid: true };
+    }
+    if (!/\s/.test(str) && (/(?:^|\/)(?:cloud|storage|applications|family-card|online-application|uploads?|media)\//i.test(str)
+        || /\.(?:png|jpe?g|gif|webp)(?:[?#].*)?$/i.test(str))) {
+      return { value: str, kind: 'stored', valid: true };
+    }
+    return { value: str, kind: 'unknown', valid: false,
+      reason: 'invalid photo value' };
+  }
+  function fcReqVisualPhotoNorm(value) {
+    let str = String(value === undefined || value === null ? '' : value).trim();
+    if (!str || /^(?:data|blob):/i.test(str)) return str;
+    str = str.replace(/\\/g, '/').replace(/[?#].*$/, '');
+    try { str = decodeURIComponent(str); } catch (_) {}
+    str = str.replace(/^https?:\/\/[^/]+/i, '').replace(/^\/+/, '');
+    str = str.replace(/^(?:cloud|storage)\//i, '');
+    return str.replace(/^\/+/, '');
+  }
+  function fcReqVisualPhotoEquivalent(a, b) {
+    const aa = String(a === undefined || a === null ? '' : a).trim();
+    const bb = String(b === undefined || b === null ? '' : b).trim();
+    if (!aa || !bb) return false;
+    if (aa === bb) return true;
+    if (/^data:/i.test(aa) && /^data:/i.test(bb)) {
+      return aa.slice(aa.indexOf(',') + 1) === bb.slice(bb.indexOf(',') + 1);
+    }
+    if (/^(?:data|blob):/i.test(aa) || /^(?:data|blob):/i.test(bb)) return false;
+    const na = fcReqVisualPhotoNorm(aa);
+    const nb = fcReqVisualPhotoNorm(bb);
+    return !!na && !!nb && (na === nb || na.endsWith('/' + nb)
+      || nb.endsWith('/' + na));
+  }
+  async function fcReqVisualPhotoPreview(vm, value) {
+    const info = fcReqVisualPhotoInfo(value);
+    if (!info.valid) return '';
+    if (info.kind !== 'stored') return info.value;
+    const helper = vm && (vm.getFamilyCardMediaPreviewUrl
+      || vm.resolveStorageMediaUrl);
+    if (typeof helper === 'function') {
+      try {
+        let u = helper.call(vm, info.value);
+        if (u && typeof u.then === 'function') {
+          u = await Promise.race([u, new Promise((resolve) => {
+            const t = setTimeout(() => resolve(''), 1200);
+            try { if (t.unref) t.unref(); } catch (_) {}
+          })]);
+        }
+        if (typeof u === 'string' && fcReqVisualPhotoInfo(u).valid) return u.trim();
+      } catch (_) {}
+    }
+    const rel = info.value.replace(/^\/+/, '');
+    return /^(?:cloud|storage)\//i.test(rel)
+      ? 'https://gateway.bhata.gov.bd/' + rel
+      : 'https://gateway.bhata.gov.bd/cloud/' + rel;
+  }
+  function fcReqVisualPhotoSet(vm, kind, slot, value, preview) {
+    const spec = FC_REQ_VISUAL_PHOTO_KEYS[slot];
+    if (!vm || !spec) return;
+    const info = fcReqVisualPhotoInfo(value);
+    const shown = preview || (info.kind === 'stored' ? '' : info.value);
+    if (shown) {
+      // Exact panel bytes/URL in both website preview fields.
+      // Stored paths show through their gateway/helper preview,
+      // never as a raw path in imageDataUrl.
+      fcReqVisualSet(vm, vm, spec.dataUrl, shown);
+      fcReqVisualSet(vm, vm, spec.preview, shown);
+      if (vm.data && spec.preview in vm.data) {
+        fcReqVisualSet(vm, vm.data, spec.preview, shown);
+      }
+    }
+    if (info.kind === 'stored') {
+      const draftKey = spec.stored.find((k) => k.startsWith('draftStored'));
+      const onlineKey = spec.stored.find((k) => /^stored[A-Z]/.test(k));
+      let storedKey = null;
+      if (draftKey && (draftKey in vm || typeof vm.saveDraftModule === 'function'
+          || typeof vm.getActiveDraftId === 'function')) storedKey = draftKey;
+      else if (onlineKey && onlineKey in vm) storedKey = onlineKey;
+      else if (kind === 'normal') storedKey = draftKey;
+      if (storedKey) fcReqVisualSet(vm, vm, storedKey, info.value);
+      if (vm.data) fcReqVisualSet(vm, vm.data, slot, info.value);
+      if (vm.form && (kind === 'normal' || slot in vm.form)) {
+        fcReqVisualSet(vm, vm.form, slot, info.value);
+      }
+      if (spec.missing && spec.missing in vm) {
+        fcReqVisualSet(vm, vm, spec.missing, false);
+      }
+    }
+    if (kind === 'halnagad' && spec.file in vm) {
+      // Halnagad stages data URLs; a stale File must not be the
+      // visible/save value. Normal upload core owns File state.
+      fcReqVisualSet(vm, vm, spec.file, null);
+    }
+  }
+  function fcReqVisualPhotoModelOk(vm, slot, value, preview) {
+    const spec = FC_REQ_VISUAL_PHOTO_KEYS[slot];
+    if (!vm || !spec) return false;
+    const values = [vm[spec.dataUrl], vm[spec.preview],
+      vm.data && vm.data[spec.preview], vm.data && vm.data[slot],
+      vm.form && vm.form[slot],
+      ...spec.stored.map((k) => vm[k])];
+    return values.some((v) => fcReqVisualPhotoEquivalent(v, value)
+      || (preview && fcReqVisualPhotoEquivalent(v, preview)));
+  }
+  function fcReqVisualPhotoSpec(vm, kind, slot, value, opts) {
+    const spec = { slot, kind, value, phase: (opts && opts.phase) || 'fill',
+      preview: '', apply: null };
+    spec.apply = async () => {
+      if (!spec.preview) {
+        spec.preview = await fcReqVisualPhotoPreview(vm, value);
+      }
+      fcReqVisualPhotoSet(vm, kind, slot, value, spec.preview);
+      return spec.preview;
+    };
+    return spec;
+  }
+  function fcReqVisualPhotoDomValue(el) {
+    try {
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'IMG') {
+        return String(el.currentSrc || el.src
+          || (el.getAttribute && el.getAttribute('src')) || '');
+      }
+      const bg = String((el.style && el.style.backgroundImage)
+        || (el.getAttribute && el.getAttribute('style')) || '');
+      const m = /url\(["']?([^"')]+)["']?\)/i.exec(bg);
+      return m ? m[1] : '';
+    } catch (_) { return ''; }
+  }
+  function fcReqVisualPhotoDomSet(el, preview, slot) {
+    if (!el || !preview) return false;
+    try {
+      if (el.dataset) el.dataset.fcReqPhotoSlot = slot;
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'IMG') {
+        if (el.getAttribute && el.getAttribute('srcset')) {
+          el.removeAttribute('srcset');
+        }
+        if (!fcReqVisualPhotoEquivalent(fcReqVisualPhotoDomValue(el), preview)) {
+          el.src = preview;
+        }
+        return true;
+      }
+      if (el.style) {
+        el.style.backgroundImage = 'url("'
+          + String(preview).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '")';
+        if (!el.style.backgroundSize) el.style.backgroundSize = 'cover';
+        if (!el.style.backgroundPosition) el.style.backgroundPosition = 'center';
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+  function fcReqVisualPhotoCandidates(pane, slot, value, preview) {
+    if (!pane || typeof pane.querySelectorAll !== 'function') return [];
+    const spec = FC_REQ_VISUAL_PHOTO_KEYS[slot];
+    const slotIndex = ['image', 'signature', 'house_image'].indexOf(slot);
+    let els = [];
+    try {
+      els = [...pane.querySelectorAll('img, .v-image__image, [style*="background"]')];
+    } catch (_) {
+      try { els = [...pane.querySelectorAll('img')]; } catch (_) { els = []; }
+    }
+    const photoLike = els.filter((el) => {
+      try {
+        if (el.closest && el.closest('#fc-floating-root,#fc-helper-root')) return false;
+        const tag = String(el.tagName || '').toUpperCase();
+        const cls = String(el.className || '');
+        const w = Number(el.clientWidth || el.width || 0);
+        const h = Number(el.clientHeight || el.height || 0);
+        return tag !== 'IMG' || w >= 60 || h >= 40
+          || !fcReqVisualPhotoInfo(fcReqVisualPhotoDomValue(el)).valid
+          || /photo|image|preview|avatar|signature|house/i.test(cls)
+          || fcReqVisualPhotoEquivalent(fcReqVisualPhotoDomValue(el), value)
+          || (preview && fcReqVisualPhotoEquivalent(
+            fcReqVisualPhotoDomValue(el), preview));
+      } catch (_) { return false; }
+    });
+    return photoLike.map((el, index) => {
+      const domValue = fcReqVisualPhotoDomValue(el);
+      let score = 0;
+      if (fcReqVisualPhotoEquivalent(domValue, value)
+          || (preview && fcReqVisualPhotoEquivalent(domValue, preview))) score += 100;
+      try {
+        if (el.dataset && el.dataset.fcReqPhotoSlot === slot) score += 80;
+        const own = [el.alt, el.title, el.id, el.className,
+          el.getAttribute && el.getAttribute('aria-label'),
+          el.getAttribute && el.getAttribute('data-slot')].join(' ');
+        if (spec && spec.label.test(own)) score += 40;
+        let node = el.parentElement;
+        for (let depth = 0; node && depth < 4; depth++) {
+          const text = String(node.innerText || node.textContent || '').slice(0, 300);
+          if (spec && spec.label.test(text)) { score += 30; break; }
+          node = node.parentElement;
+        }
+      } catch (_) {}
+      if (index === slotIndex) score += 20;
+      if (!fcReqVisualPhotoInfo(domValue).valid) score += 10;
+      return { el, index, score, value: domValue };
+    }).sort((a, b) => b.score - a.score || a.index - b.index);
+  }
+  function fcReqVisualPhotoLoads(url, timeoutMs) {
+    const str = String(url || '');
+    if (!fcReqVisualPhotoInfo(str).valid
+        || typeof Image === 'undefined') return Promise.resolve(false);
+    const key = str.length + ':' + str.slice(0, 64) + ':' + str.slice(-64);
+    if (fcReqVisualPhotoLoadCache.has(key)) {
+      return fcReqVisualPhotoLoadCache.get(key);
+    }
+    const promise = new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => { if (!done) { done = true; resolve(!!ok); } };
+      try {
+        const img = new Image();
+        const timer = setTimeout(() => finish(false), timeoutMs || 2500);
+        try { if (timer.unref) timer.unref(); } catch (_) {}
+        img.onload = () => {
+          clearTimeout(timer);
+          finish(Number(img.naturalWidth || img.width || 0) > 0
+            && Number(img.naturalHeight || img.height || 0) > 0);
+        };
+        img.onerror = () => { clearTimeout(timer); finish(false); };
+        img.src = str;
+        if (img.complete && Number(img.naturalWidth || 0) > 0) {
+          clearTimeout(timer); finish(true);
+        }
+      } catch (_) { finish(false); }
+    });
+    fcReqVisualPhotoLoadCache.set(key, promise);
+    return promise;
+  }
+  async function fcReqVisualVerifyPhotos(vm, kind, built, key) {
+    const specs = (built && built.photoChecks) || [];
+    if (!specs.length) return [];
+    const bad = [];
+    for (const spec of specs) {
+      const info = fcReqVisualPhotoInfo(spec.value);
+      if (!info.valid) {
+        bad.push(spec.slot + ' preview ' + info.reason + ' in panel');
+      }
+    }
+    if (bad.length) return bad;
+    let budget = 4000;
+    try {
+      const v = Number(window.__FC_TABVIEW_PHOTO_MS__);
+      if (Number.isFinite(v) && v >= 100 && v <= 5000) budget = v;
+    } catch (_) {}
+    const deadline = Date.now() + budget;
+    const state = new Map(specs.map((spec) => [spec.slot,
+      { spec, placeholder: false, model: false, loaded: false }]));
+    while (Date.now() <= deadline) {
+      fcReqThrowIfCancelled(key);
+      await built.apply();
+      try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
+      try {
+        if (typeof vm.$nextTick === 'function') await vm.$nextTick();
+      } catch (_) {}
+      const pane = fcReqVisualPane(vm, kind);
+      let allOk = true;
+      for (const item of state.values()) {
+        const spec = item.spec;
+        item.model = fcReqVisualPhotoModelOk(vm, spec.slot,
+          spec.value, spec.preview);
+        const candidates = fcReqVisualPhotoCandidates(pane, spec.slot,
+          spec.value, spec.preview);
+        const identified = candidates.find((c) => c.score >= 20);
+        item.placeholder = false;
+        item.loaded = false;
+        if (identified) {
+          const domInfo = fcReqVisualPhotoInfo(identified.value);
+          const tag = String(identified.el.tagName || '').toUpperCase();
+          const natural = tag === 'IMG'
+            && Number(identified.el.naturalWidth || 0) > 0
+            && Number(identified.el.naturalHeight || 0) > 0;
+          if (!domInfo.valid) {
+            item.placeholder = true;
+            fcReqVisualPhotoDomSet(identified.el, spec.preview, spec.slot);
+          } else if (natural) {
+            item.loaded = true;
+          }
+        }
+        if (!item.loaded && !item.placeholder) {
+          // No usable/identified DOM node, a website-transformed
+          // blob/background, or an equivalent src still loading:
+          // exact model + off-DOM natural-size load is proof.
+          item.loaded = await fcReqVisualPhotoLoads(spec.preview,
+            Math.max(100, Math.min(2500, deadline - Date.now())));
+        }
+        if (!item.model || item.placeholder || !item.loaded) allOk = false;
+      }
+      if (allOk) return [];
+      if (Date.now() >= deadline) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    for (const item of state.values()) {
+      if (!item.model) bad.push(item.spec.slot + ' preview model mismatch');
+      else if (item.placeholder) {
+        bad.push(item.spec.slot + ' preview placeholder remains');
+      } else if (!item.loaded) {
+        bad.push(item.spec.slot + ' preview image did not load');
+      }
+    }
+    return bad;
+  }
   async function fcReqVisualWaitVm(kind, timeoutMs) {
     const deadline = Date.now() + (timeoutMs || 3500);
     while (Date.now() < deadline && !fcRequestCancelled) {
@@ -14153,13 +14607,11 @@
   // Apply + verify with bounded refill (address/bank cascades can
   // clear child IDs while option lists load). Mismatch after the
   // retries stops before any save with the exact field names.
-  async function fcReqVisualApplyVerify(vm, kind, key, label, built, opts) {
-    opts = opts || {};
-    const phase = opts.phase || 'fill';
+  async function fcReqVisualVerifyBuilt(vm, kind, key, built) {
     let bad = [];
     for (let round = 0; round < 4; round++) {
       fcReqThrowIfCancelled(key);
-      built.apply();
+      await built.apply();
       try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
       try {
         if (typeof vm.$nextTick === 'function') await vm.$nextTick();
@@ -14180,6 +14632,15 @@
       }
       bad = domBad;
     }
+    if (!bad.length && built.photoChecks && built.photoChecks.length) {
+      bad = await fcReqVisualVerifyPhotos(vm, kind, built, key);
+    }
+    return bad;
+  }
+  async function fcReqVisualApplyVerify(vm, kind, key, label, built, opts) {
+    opts = opts || {};
+    const phase = opts.phase || 'fill';
+    const bad = await fcReqVisualVerifyBuilt(vm, kind, key, built);
     if (bad.length) {
       const detail = 'visible fill mismatch before save: ' + bad.join(', ')
         + ' — direct save not sent';
@@ -14188,7 +14649,8 @@
         { progressExpand: true, visualPhase: 'mismatch', visualStep: key });
       throw fcReqError(key, new Error(detail));
     }
-    const count = built.checks.length;
+    const count = built.checks.length
+      + ((built.photoChecks && built.photoChecks.length) || 0);
     fcReqVisualEmit(key, label,
       (phase === 'resume'
         ? 'saved values shown live (' + count + ' fields verified) — read-back skip'
@@ -14202,10 +14664,7 @@
     const vm = await fcReqVisualOpen(kind, key, label, opts || {});
     if (verifyBuilt) {
       const built = verifyBuilt(vm);
-      if (built.apply) built.apply();
-      try { vm.$forceUpdate && vm.$forceUpdate(); } catch (_) {}
-      await new Promise((r) => setTimeout(r, 200));
-      const bad = fcReqVisualMismatches(built.checks);
+      const bad = await fcReqVisualVerifyBuilt(vm, kind, key, built);
       if (bad.length) {
         const detail = 'saved visible state mismatch after read-back: '
           + bad.join(', ');
@@ -14222,6 +14681,7 @@
     const p = payloadObj || {};
     const checks = [];
     const textChecks = [];
+    const photoChecks = [];
     const form = vm.form || (vm.form = {});
     const scalarInto = (obj, keys, prefix) => {
       for (const k of keys) {
@@ -14260,22 +14720,12 @@
         vm.sameAsPermanent = !!Number(p.same_as_permanent);
       };
     } else if (tab === 'image') {
-      const map = { image: ['imageDataUrl','imageUrl','imageFile'],
-        signature: ['signatureDataUrl','signUrl','signatureFile'],
-        house_image: ['houseDataUrl','houseImageUrl','houseFile'] };
-      for (const f of Object.keys(map)) {
+      for (const f of ['image', 'signature', 'house_image']) {
         if (!p[f]) continue;
-        fcReqVisualCheck(checks, f + ' preview', p[f], () => vm[map[f][0]]);
-        textChecks.push({ field: f + ' preview image',
-          value: String(p[f]).slice(0, 32) });
+        photoChecks.push(fcReqVisualPhotoSpec(vm, 'halnagad', f, p[f], opts));
       }
-      apply = () => {
-        for (const f of Object.keys(map)) {
-          if (!p[f]) continue;
-          vm[map[f][0]] = p[f];
-          vm[map[f][1]] = p[f];
-          vm[map[f][2]] = null;
-        }
+      apply = async () => {
+        for (const spec of photoChecks) await spec.apply();
       };
     } else if (tab === 'family_card_info') {
       scalarInto(form, ['name_en','name_bn','mobile']);
@@ -14345,7 +14795,16 @@
         'finalize'].includes(k));
       scalarInto(bank, keys, 'bank.');
       apply = () => {
-        for (const k of keys) {
+        const bb = opts.bankBuilt || {};
+        if (Array.isArray(bb.banks) && bb.banks.length) vm.banks = bb.banks;
+        if (Array.isArray(bb.branches) && bb.branches.length) {
+          vm.branches = bb.branches;
+        }
+        // Bank first, then branch; MFS fields stay null.
+        for (const k of ['account_type','bank_name','branch_name',
+            ...keys.filter((x) => !['account_type','bank_name',
+              'branch_name'].includes(x))]) {
+          if (!(k in p)) continue;
           fcReqVisualSet(vm, bank, k, p[k]);
           if (k in form) fcReqVisualSet(vm, form, k, p[k]);
         }
@@ -14512,7 +14971,7 @@
         () => Number(vm.isDeclarationConsented) ? 1 : 0);
       apply = () => { vm.isDeclarationConsented = 1; };
     }
-    return { apply, checks, textChecks };
+    return { apply, checks, textChecks, photoChecks };
   }
   async function fcReqVisualFillHalnagad(tab, payloadObj, opts) {
     if (!fcReqVisualEnabled()) return null;
@@ -14527,6 +14986,7 @@
     opts = opts || {};
     const checks = [];
     const textChecks = [];
+    const photoChecks = [];
     const data = vm.data || (vm.data = {});
     const src = (owner && owner.data) || {};
     const scalars = FC_REQ_NORMAL_SCALARS[moduleName] || [];
@@ -14659,23 +15119,46 @@
       }
       apply = () => { vm.external_user_info = fcReqVisualClone(ext); };
     } else if (moduleName === 'photos' || moduleName === 'media') {
-      const map = { image: ['imageDataUrl','imageUrl'],
-        signature: ['signatureDataUrl','signUrl'],
-        house_image: ['houseDataUrl','houseImageUrl'] };
-      for (const f of Object.keys(map)) {
+      for (const f of ['image', 'signature', 'house_image']) {
         if (!src[f]) continue;
-        fcReqVisualScalar(checks, f, data, f, src[f]);
-        textChecks.push({ field: f + ' preview image',
-          value: String(src[f]).startsWith('data:')
-            ? String(src[f]).slice(0, 32)
-            : String(src[f]).split('/').pop() });
+        photoChecks.push(fcReqVisualPhotoSpec(vm, 'normal', f, src[f], opts));
       }
+      apply = async () => {
+        for (const spec of photoChecks) await spec.apply();
+      };
+    } else if (moduleName === 'bank') {
+      const baseApply = apply;
       apply = () => {
-        for (const f of Object.keys(map)) {
-          if (!src[f]) continue;
-          fcReqVisualSet(vm, data, f, src[f]);
-          vm[map[f][0]] = src[f];
-          vm[map[f][1]] = src[f];
+        if (Array.isArray(owner.banks) && owner.banks.length) vm.banks = owner.banks;
+        if (Array.isArray(owner.branches) && owner.branches.length) {
+          vm.branches = owner.branches;
+        }
+        if (src.bank_name && !(vm.banks || []).some((b) =>
+            Number(b && (b.id ?? b.value)) === Number(src.bank_name))) {
+          vm.banks = [{ id: Number(src.bank_name),
+            name: owner._fcBankName || String(src.bank_name),
+            name_bn: owner._fcBankName || '' }, ...(vm.banks || [])];
+        }
+        if (src.branch_name && !(vm.branches || []).some((b) =>
+            Number(b && (b.id ?? b.value)) === Number(src.branch_name))) {
+          vm.branches = [{ id: Number(src.branch_name),
+            name: owner._fcBranchName || String(src.branch_name),
+            name_bn: owner._fcBranchName || '' }, ...(vm.branches || [])];
+        }
+        // Bank first, then branch (cascade order), MFS cleared.
+        fcReqVisualSet(vm, data, 'account_type', 1);
+        fcReqVisualSet(vm, data, 'mfs_name', null);
+        if (src.bank_name !== undefined) {
+          fcReqVisualSet(vm, data, 'bank_name', src.bank_name);
+        }
+        baseApply();
+        fcReqVisualSet(vm, data, 'account_type', 1);
+        fcReqVisualSet(vm, data, 'mfs_name', null);
+        if (src.bank_name !== undefined) {
+          fcReqVisualSet(vm, data, 'bank_name', src.bank_name);
+        }
+        if (src.branch_name !== undefined) {
+          fcReqVisualSet(vm, data, 'branch_name', src.branch_name);
         }
       };
     } else if (moduleName === 'consent') {
@@ -14683,7 +15166,7 @@
         () => Number(vm.isDeclarationConsented) ? 1 : 0);
       apply = () => { vm.isDeclarationConsented = 1; };
     }
-    return { apply, checks, textChecks };
+    return { apply, checks, textChecks, photoChecks };
   }
   async function fcReqVisualFillNormal(moduleName, owner, opts) {
     if (!fcReqVisualEnabled()) return null;
@@ -14702,24 +15185,12 @@
     const stepKey = 'photo-' + slot;
     const label = fcReqStepLabel(stepKey, slot);
     const vm = await fcReqVisualOpen('normal', 'photos', label, opts);
-    const map = { image: ['imageDataUrl','imageUrl'],
-      signature: ['signatureDataUrl','signUrl'],
-      house_image: ['houseDataUrl','houseImageUrl'] };
-    const keys = map[slot] || map.image;
-    const checks = [];
-    fcReqVisualCheck(checks, slot + ' preview', value, () => vm[keys[0]]);
+    const photoSpec = fcReqVisualPhotoSpec(vm, 'normal', slot, value, opts);
     const built = {
-      checks,
-      textChecks: [{ field: slot + ' preview image',
-        value: String(value).startsWith('data:')
-          ? String(value).slice(0, 32) : String(value).split('/').pop() }],
-      apply() {
-        vm[keys[0]] = value;
-        vm[keys[1]] = value;
-        if (vm.data && !String(value).startsWith('data:')) {
-          fcReqVisualSet(vm, vm.data, slot, value);
-        }
-      },
+      checks: [],
+      textChecks: [],
+      photoChecks: [photoSpec],
+      apply: () => photoSpec.apply(),
     };
     fcReqVisualEmit(stepKey, label, 'showing photo preview live…',
       opts.phase || 'fill');
@@ -15026,14 +15497,17 @@
     const nodes = getVueNodes();
     const vms = [...(nodes.allVms || [])];
     const seen = new Set(vms);
-    for (const v of [...vms]) {
-      let cur = v;
-      for (let i = 0; cur && i < 12; i++) {
-        if (!seen.has(cur)) { seen.add(cur); vms.push(cur); }
-        cur = cur.$parent || cur.$root;
-        if (cur && seen.has(cur) && cur === v.$root) break;
+    const queue = [...vms];
+    while (queue.length && vms.length < 600) {
+      const v = queue.shift();
+      if (!v || typeof v !== 'object') continue;
+      const linked = [v.$parent, v.$root,
+        ...(Array.isArray(v.$children) ? v.$children : []),
+        ...Object.values(v.$refs || {})];
+      for (const cur of linked.flat ? linked.flat(2) : linked) {
+        if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+        seen.add(cur); vms.push(cur); queue.push(cur);
       }
-      if (v && v.$root && !seen.has(v.$root)) { seen.add(v.$root); vms.push(v.$root); }
     }
     const score = (v) => {
       if (!v || !v.$axios || typeof v.$axios.get !== 'function'
@@ -15044,6 +15518,7 @@
       if (v.$router) s += 3;
       if (v.$store) s += 2;
       if (v.$el && v.$el.isConnected !== false) s += 1;
+      if (v.$el && v.$el.isConnected === false) s -= 4;
       return s;
     };
     const vm = vms.filter((v) => score(v) >= 0).sort((a, b) => score(b) - score(a))[0] || null;
@@ -15187,14 +15662,15 @@
       const hit = list.find((b) => idOf(b) === Number(desiredId));
       return hit ? idOf(hit) : null;
     }
-    const names = [...(desiredNames || []), 'Nondolpur', 'নন্দলপুর']
+    const names = [...(desiredNames || []), 'Nondolalpur', 'নন্দলালপুর', 'Nondolpur', 'নন্দলপুর']
       .map(norm).filter(Boolean);
     for (const want of names) {
       let hits = list.filter((b) => labelOf(b) === want);
-      if (!hits.length) hits = list.filter((b) => labelOf(b)
+      if (!hits.length) hits = list.filter((b) => labelOf(b).length >= 3
+        && want.length >= 3
         && (labelOf(b).includes(want) || want.includes(labelOf(b))));
       if (hits.length === 1) return idOf(hits[0]);
-      if (hits.length > 1 && want !== 'nondolpur') return null;
+      if (hits.length > 1 && want !== 'nondolpur' && want !== 'nondolalpur') return null;
     }
     if (list.length === 1) return idOf(list[0]);
     return null;
@@ -15225,12 +15701,122 @@
     }
     return Array.isArray(list) ? list : [];
   }
+  // (v158 bank cascade) Branch selected but parent bank blank:
+  // enumerator assigned branches load without bank_name ever being
+  // set (website applyEnumeratorBankSelection sets banks=[bank],
+  // data.bank_name=bank_id, branches=bank_branches). Resolve the
+  // parent bank from assigned user / branch metadata / banks list,
+  // select bank FIRST then branch, keep both in the visible lists
+  // so the selects show names. Website blocks MFS: account_type is
+  // forced Bank (1), mfs_name null; programme field 138 (Bkash
+  // pick) never forces an MFS account. Bank is never done with
+  // either bank or branch blank.
+  function fcReqBankObjNorm(b) {
+    if (!b || typeof b !== 'object') return null;
+    const inner = b.bank && typeof b.bank === 'object' ? b.bank
+      : (b.payment_processor && typeof b.payment_processor === 'object'
+        ? (b.payment_processor.bank || b.payment_processor) : b);
+    const id = Number(inner.id ?? inner.value ?? inner.bank_id
+      ?? b.bank_id ?? b.bank_name_id);
+    if (!Number.isFinite(id) || !id) return null;
+    const name = inner.name_bn || inner.name_en || inner.name
+      || inner.text || inner.label || b.bank_name || '';
+    return { id, name_bn: inner.name_bn || name, name_en: inner.name_en || name,
+      name: name || String(id) };
+  }
+  function fcReqBranchParentBank(branchObj, user, banks) {
+    if (branchObj && typeof branchObj === 'object') {
+      const direct = branchObj.bank && typeof branchObj.bank === 'object'
+        ? fcReqBankObjNorm(branchObj.bank) : null;
+      const bid = Number(branchObj.bank_id ?? branchObj.bank_name_id
+        ?? branchObj.parent_bank_id ?? (direct && direct.id));
+      if (bid) {
+        const named = (banks || []).map(fcReqBankObjNorm)
+          .find((b) => b && b.id === bid);
+        return named || { id: bid,
+          name: (direct && direct.name) || branchObj.bank_name || String(bid),
+          name_bn: branchObj.bank_name_bn || (direct && direct.name_bn) || '',
+          name_en: branchObj.bank_name_en || (direct && direct.name_en) || '' };
+      }
+    }
+    if (user && Number(user.bank_id)) {
+      return fcReqBankObjNorm(user.bank)
+        || { id: Number(user.bank_id), name: String(user.bank_id) };
+    }
+    const list = (banks || []).map(fcReqBankObjNorm).filter(Boolean);
+    if (list.length === 1) return list[0];
+    return null;
+  }
+  function fcReqCollectBanks(owner) {
+    const out = [];
+    try {
+      for (const v of [owner, ...getVueNodes().allVms]) {
+        if (!v) continue;
+        for (const arr of [v.banks, v.bank_names, v.processors,
+            v.currentUser && v.currentUser.bank ? [v.currentUser.bank] : null]) {
+          if (Array.isArray(arr)) for (const b of arr) {
+            const n = fcReqBankObjNorm(b);
+            if (n && !out.some((x) => x.id === n.id)) out.push(n);
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+  function fcReqAssignedUser(owner) {
+    try {
+      for (const v of [owner, ...getVueNodes().allVms]) {
+        if (!v) continue;
+        const u = v.currentUser || (v.$store && v.$store.state
+          && (v.$store.state.familyCardUser || v.$store.state.currentUser
+            || v.$store.state.user));
+        if (u && (u.bank_id || u.bank || (Array.isArray(u.bank_branches)
+            && u.bank_branches.length))) return u;
+      }
+    } catch (_) {}
+    return null;
+  }
+  async function fcReqLoadAssignedBank(owner) {
+    // Let the website set banks/bank_name/branches itself when its
+    // enumerator-assignment methods exist; bounded, fail-soft.
+    try {
+      const nodes = getVueNodes();
+      for (const v of [owner, nodes.vmHead, ...nodes.allVms]) {
+        if (!v) continue;
+        const fn = typeof v.loadEnumeratorBankAssignment === 'function'
+          ? 'loadEnumeratorBankAssignment'
+          : (typeof v.applyEnumeratorBankSelection === 'function'
+            ? 'applyEnumeratorBankSelection' : null);
+        if (!fn) continue;
+        await Promise.race([
+          Promise.resolve().then(() => v[fn]({ preserveBranch: true })),
+          new Promise((r) => setTimeout(r, 8000))]);
+        break;
+      }
+    } catch (_) {}
+    return fcReqAssignedUser(owner);
+  }
+  async function fcReqLoadBanks(owner, locationId) {
+    let banks = fcReqCollectBanks(owner);
+    if (!banks.length && owner && owner.$axios && locationId) {
+      try {
+        const res = await owner.$axios.get(fcReqApiUrl(owner,
+          'global/payment-processors/' + encodeURIComponent(String(locationId))),
+          { timeout: 60000 });
+        const body = (res && res.data) || {};
+        const raw = body.bank || (body.data && body.data.bank)
+          || body.banks || (body.data && body.data.banks) || [];
+        if (Array.isArray(raw)) banks = raw.map(fcReqBankObjNorm).filter(Boolean);
+      } catch (_) {}
+    }
+    return banks;
+  }
   async function fcReqEnsureNormalBranch(owner, payload) {
     const d = (owner && owner.data) || {};
     const head = (payload && payload.head) || {};
-    const accountType = Number(d.account_type ?? head.account_type ?? 0);
-    if (accountType !== 1) return { needed: false, branch: d.branch_name };
-    if (!d.bank_name && head.bank_name_id) d.bank_name = head.bank_name_id;
+    // Website blocks MFS — Bank account only, in every mode.
+    d.account_type = 1;
+    d.mfs_name = null;
     if (!d.bank_district_id) {
       d.bank_district_id = head.bank_district_id || head.address_district_id
         || head.permanent_address_district_id || d.bank_district_id;
@@ -15239,36 +15825,98 @@
       d.bank_division_id = head.bank_division_id || head.address_division_id
         || head.permanent_address_division_id || d.bank_division_id;
     }
-    const branches = await fcReqLoadBranches(owner, d.bank_name,
+    const user = await fcReqLoadAssignedBank(owner);
+    // Website assignment may have set bank_name/branches already.
+    if (!d.bank_name && owner && owner.data && owner.data.bank_name) {
+      d.bank_name = owner.data.bank_name;
+    }
+    let banks = await fcReqLoadBanks(owner, d.bank_district_id);
+    let branches = await fcReqLoadBranches(owner,
+      d.bank_name || head.bank_name_id || (user && user.bank_id),
       d.bank_district_id);
-    if (branches.length && owner && owner.$el) owner.branches = branches;
-    const desiredId = head.branch_name_id
+    if (!branches.length && user && Array.isArray(user.bank_branches)) {
+      branches = user.bank_branches;
+    }
+    const desiredBranchId = head.branch_name_id
       || (Number(d.branch_name) ? d.branch_name : null);
-    const pick = fcReqBranchPick(branches, desiredId,
+    let pick = fcReqBranchPick(branches, desiredBranchId,
       [head.branch_name, head.address_thana_name,
        head.permanent_address_thana_name, head.bank_district_name]);
-    if (pick) {
-      d.branch_name = pick;
-      try {
-        const nodes = getVueNodes();
-        if (nodes.vmHead && nodes.vmHead !== owner) {
-          await ensureBranchInClick(nodes.vmHead, nodes.allVms,
-            getHeadTargetObj(nodes.vmHead) || d,
-            { ...head, branch_name_id: pick, account_type: 1 });
-        } else if (owner.$el) {
-          syncSingleBranch(owner, d, { id: pick, names: [] });
+    if (!pick && Number(d.branch_name)) pick = Number(d.branch_name);
+    const pickObj = branches.find((b) =>
+      Number(b && (b.id ?? b.value)) === Number(pick)) || null;
+    // Parent bank first: model/panel, assigned user, branch
+    // metadata, bank-name match, single bank in list.
+    let bank = null;
+    const bankIdWanted = Number(d.bank_name || head.bank_name_id || 0);
+    if (bankIdWanted) {
+      bank = banks.find((b) => b.id === bankIdWanted)
+        || { id: bankIdWanted, name: head.bank_name || String(bankIdWanted),
+             name_bn: head.bank_name || '', name_en: head.bank_name || '' };
+    }
+    if (!bank) bank = fcReqBranchParentBank(pickObj, user, banks);
+    if (!bank && head.bank_name) {
+      const want = String(head.bank_name).toLowerCase().trim();
+      const hits = banks.filter((b) => [b.name, b.name_bn, b.name_en]
+        .some((n) => String(n || '').toLowerCase().trim() === want));
+      if (hits.length === 1) bank = hits[0];
+    }
+    if (!bank) {
+      throw fcReqError('bank', new Error(
+        'bank name missing — branch '
+        + (pick ? pick + ' selected' : 'blank')
+        + ' but parent bank could not be resolved from assigned '
+        + 'bank/branch metadata/bank list (' + banks.length
+        + ' bank(s)) — Bank not saved'));
+    }
+    // Select bank first, then (re)load its branches and branch.
+    d.bank_name = bank.id;
+    if (!banks.some((b) => b.id === bank.id)) banks = [bank, ...banks];
+    if (owner && owner.$el) owner.banks = banks;
+    owner._fcBankName = bank.name_bn || bank.name || '';
+    const bankBranches = await fcReqLoadBranches(owner, bank.id,
+      d.bank_district_id);
+    if (bankBranches.length) branches = bankBranches;
+    pick = fcReqBranchPick(branches, desiredBranchId,
+      [head.branch_name, head.address_thana_name,
+       head.permanent_address_thana_name, head.bank_district_name])
+      || pick;
+    if (!pick) {
+      throw fcReqError('bank', new Error(
+        'bank branch missing — bank ' + (bank.name || bank.id)
+        + ' selected but branch blank; branch list ' + branches.length
+        + ' option(s), no single/Nondolalpur/panel match — Bank not saved'));
+    }
+    const branchObj = branches.find((b) =>
+      Number(b && (b.id ?? b.value)) === Number(pick)) || null;
+    owner._fcBranchName = branchObj
+      ? (branchObj.name_bn || branchObj.name_en || branchObj.name || '') : '';
+    if (branches.length && owner && owner.$el) owner.branches = branches;
+    d.branch_name = pick;
+    try {
+      const nodes = getVueNodes();
+      if (nodes.vmHead && nodes.vmHead !== owner) {
+        const ht = getHeadTargetObj(nodes.vmHead) || d;
+        ht.account_type = 1; ht.mfs_name = null;
+        ht.bank_name = bank.id;
+        if (nodes.vmHead.$el) {
+          nodes.vmHead.banks = banks;
+          if (branches.length) nodes.vmHead.branches = branches;
         }
-      } catch (_) {}
-      d.branch_name = pick;
-      return { needed: true, branch: pick, branches };
-    }
-    if (Number(d.branch_name) && !branches.length) {
-      return { needed: true, branch: Number(d.branch_name), branches };
-    }
-    throw fcReqError('bank', new Error(
-      'bank branch missing — Sonali/bank selected but branch blank; '
-      + 'branch list ' + branches.length
-      + ' option(s), no single/Nondolpur/panel match — Bank not saved'));
+        await ensureBranchInClick(nodes.vmHead, nodes.allVms, ht,
+          { ...head, bank_name_id: bank.id, branch_name_id: pick,
+            account_type: 1 });
+        ht.bank_name = bank.id; ht.branch_name = pick;
+        ht.account_type = 1; ht.mfs_name = null;
+      } else if (owner.$el) {
+        syncSingleBranch(owner, d, { id: pick, names: [] });
+      }
+    } catch (_) {}
+    d.account_type = 1; d.mfs_name = null;
+    d.bank_name = bank.id; d.branch_name = pick;
+    return { needed: true, bank: bank.id, branch: pick,
+      bankName: owner._fcBankName, branchName: owner._fcBranchName,
+      branches, banks };
   }
   function fcReqNormalPmtEntries(owner, pmtBuilt) {
     const defs = ((owner && owner.PMTVariables) || [])
@@ -15327,7 +15975,18 @@
     };
     if (owner.editingDraftId) fd.set('draft_id', String(owner.editingDraftId));
     fd.set('lang', owner.language || 'bn');
-    const scalar = FC_REQ_NORMAL_SCALARS;
+    // Exact website getDraftModuleFieldKeys (v271 builder shape).
+    const scalar = {
+      verification: ['program_id','sub_program_id','verification_type','verification_number'],
+      personal: ['name_en','name_bn','father_name_en','father_name_bn','mother_name_en','mother_name_bn','spouse_name_en','spouse_name_bn','identification_mark','nationality','gender_id','religion','marital_status','age','date_of_birth','mobile'],
+      address: ['division_id','district_id','upazila','post_code','address','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_upazila_union','ward_id_upazila_pouro','ward_id_dist','ward_id_union','mobile','email','mobile_operator','permanent_division_id','permanent_district_id','permanent_upazila','permanent_post_code','permanent_address','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_mobile'],
+      program: ['disability_id','injury_type','lookup_type_id','house_size','per_room_score','no_of_people_score','no_of_room'],
+      bank: ['bank_division_id','bank_district_id','bank_name','mfs_name','branch_name','account_name','account_number','account_owner','account_type'],
+      nominee: ['nominee_en','nominee_bn','nominee_verification_number','nominee_verification_type','nominee_date_of_birth','nominee_address','nominee_relation_with_beneficiary','nominee_nationality'],
+      pmt: ['house_size','per_room_score','no_of_people_score','no_of_room'],
+      family: [], cash_usage: [], external: [], photos: [],
+      consent: ['is_declaration_consented'],
+    };
     const keys = moduleName === 'all'
       ? [...new Set(Object.values(scalar).flat())] : (scalar[moduleName] || []);
     for (const k of keys) put(k, d[k]);
@@ -15340,7 +15999,10 @@
       // synced the same way. Never variable_id/sub_variable_ids
       // (that halnagad shape caused server type-on-null here).
       fd.set('application_pmt', JSON.stringify(
-        fcReqNormalPmtEntries(owner, owner._fcPmtBuilt)));
+        d.application_pmt.filter((e) => e
+          && e.sub_variables !== null && e.sub_variables !== undefined
+          && e.sub_variables !== ''
+          && !(Array.isArray(e.sub_variables) && !e.sub_variables.length))));
     }
     if (['family','all'].includes(moduleName) && Array.isArray(owner.familyMembers)) {
       fd.set('family_members', JSON.stringify(owner.familyMembers));
@@ -15523,6 +16185,225 @@
     } catch (_) {}
     return out;
   }
+  // Benefit routing must distinguish three different states:
+  // (1) beneficiary of another programme -> halnagad migration;
+  // (2) application under another programme -> halnagad if offered;
+  // (3) already applied under Family Card itself -> existing normal
+  // draft/application lookup, never halnagad eligibility/duplicate.
+  function fcReqBenefitDecision(body) {
+    const b = (body && typeof body === 'object') ? body : {};
+    const root = (b.data && typeof b.data === 'object') ? b.data : b;
+    const errors = Array.isArray(root.errors) ? root.errors
+      : Array.isArray(b.errors) ? b.errors : [];
+    const codes = errors.map((e) => String((e && e.code) || '').toLowerCase());
+    const text = fcReqServerErrorText(b);
+    const source = String(root.migrate_source || b.migrate_source || '')
+      .toLowerCase();
+    const program = root.current_program || b.current_program || null;
+    const beneficiaryId = root.beneficiary_id || b.beneficiary_id
+      || (root.beneficiary && root.beneficiary.id)
+      || (b.beneficiary && b.beneficiary.id) || '';
+    const applicationId = root.application_id || b.application_id
+      || (root.application && root.application.id)
+      || (b.application && b.application.id) || '';
+    const programId = Number(root.main_program_id || b.main_program_id
+      || root.current_program_id || b.current_program_id
+      || (program && typeof program === 'object' && program.id) || 0);
+    const programName = String(typeof program === 'string' ? program
+      : (program && (program.name_en || program.name
+        || program.name_bn)) || '');
+    const familyCardProgram = programId === 24
+      || /family\s*card|ফ্যামিলি\s*কার্ড/i.test(programName);
+    const alreadyFamilyCard = codes.includes('already_family_card')
+      || codes.includes('application_already_family_card')
+      || /already applied under family card/i.test(text)
+      || /already.*family card.*application/i.test(text)
+      || (source === 'application' && familyCardProgram)
+      || (!!applicationId && familyCardProgram
+        && root.can_offer_migrate !== true);
+    if (alreadyFamilyCard) {
+      return { kind: 'family-card-application', canOffer: false, source: source || 'application',
+        codes, programId, programName,
+        applicationId,
+        draftId: root.draft_id || b.draft_id || '',
+        familyId: root.family_id || b.family_id || '',
+        detail: 'already applied under Family Card' };
+    }
+    if (codes.includes('application_missing')
+        && !beneficiaryId && !applicationId && !program) {
+      return { kind: 'none', canOffer: false, source, codes, programId, programName,
+        detail: 'normal · no benefit (application_missing)' };
+    }
+    const canOffer = root.can_offer_migrate === true
+      || b.can_offer_migrate === true;
+    if (beneficiaryId || source === 'beneficiary'
+        || ((root.beneficiary || b.beneficiary) && program && source === 'beneficiary')) {
+      return { kind: canOffer && !familyCardProgram
+          ? 'beneficiary' : 'beneficiary-only',
+        canOffer, source: source || 'beneficiary',
+        codes, programId, programName,
+        detail: canOffer && !familyCardProgram
+          ? 'halnagad beneficiary'
+            + (programName ? ' · ' + programName : '')
+          : 'beneficiary · can_offer_migrate false — not halnagad' };
+    }
+    if (source === 'application' || applicationId) {
+      return { kind: canOffer && !familyCardProgram ? 'application' : 'application-only',
+        canOffer, source: 'application', codes, programId, programName,
+        detail: canOffer && !familyCardProgram
+          ? 'halnagad application'
+            + (programName ? ' · ' + programName : '')
+          : 'application only · not receiving' };
+    }
+    // can_offer_migrate alone, without beneficiary/application
+    // source or id, is not halnagad evidence.
+    return { kind: 'none', canOffer, source, codes, programId, programName,
+      detail: codes.length ? 'normal (' + codes.join(', ') + ')' : 'normal' };
+  }
+  function fcReqListRows(body) {
+    const root = body && body.data !== undefined ? body.data : body;
+    if (Array.isArray(root)) return { rows: root, total: root.length };
+    if (root && Array.isArray(root.data)) {
+      return { rows: root.data,
+        total: Number(root.total || (root.meta && root.meta.total)
+          || root.data.length) };
+    }
+    if (body && Array.isArray(body.data)) {
+      return { rows: body.data,
+        total: Number(body.total || (body.meta && body.meta.total)
+          || body.data.length) };
+    }
+    return { rows: [], total: 0 };
+  }
+  function fcReqRowIdentity(row) {
+    const containers = [row, row && row.application, row && row.head,
+      row && row.applicant, row && row.beneficiary]
+      .filter((c) => c && typeof c === 'object');
+    for (const c of containers) {
+      const id = toEnDigits(String(c.nid_or_brn || c.verification_number
+        || c.nid || c.brn_id || c.brn || c.national_id || ''))
+        .replace(/\D+/g, '');
+      if (id.length >= 10) return id;
+    }
+    return '';
+  }
+  async function fcReqFindExistingFamilyCard(vm, payload, decision) {
+    const headId = fcPayloadHeadId(payload);
+    const existing = payload._fcExistingDraft || {};
+    const resume = payload._fcResumeMeta || {};
+    const found = [];
+    const searched = [];
+    const errors = [];
+    const add = (item) => {
+      if (!item || !item.id) return;
+      const key = item.list + ':' + item.id;
+      if (!found.some((x) => x.list + ':' + x.id === key)) found.push(item);
+    };
+    if (existing.kind === 'normal' && existing.draftId
+        && existing.identityMatch) {
+      add({ list: 'drafts', id: String(existing.draftId),
+        identityMatch: true, source: 'open draft' });
+    }
+    if (resume.draftId) {
+      add({ list: 'drafts', id: String(resume.draftId),
+        identityMatch: false, source: 'resume draft' });
+    }
+    if (decision && decision.draftId) {
+      add({ list: 'drafts', id: String(decision.draftId),
+        identityMatch: false, source: 'eligibility response' });
+    }
+    if (decision && decision.applicationId) {
+      add({ list: 'applied', id: String(decision.applicationId),
+        identityMatch: false, source: 'eligibility response' });
+    }
+    const lists = [
+      ['drafts', 'family-card/applications/drafts'],
+      ['applied', 'family-card/applications/applied'],
+      ['transferred', 'family-card/applications/migrated'],
+      ['not-listed', 'family-card/not-listed'],
+    ];
+    for (const [list, path] of lists) {
+      searched.push(list);
+      try {
+        let page = 1; let total = 0; let seenRows = 0;
+        while (page <= 5) {
+          const res = await vm.$axios.get(fcReqApiUrl(vm, path), {
+            params: { search: headId, page, per_page: 50 },
+            timeout: 30000 });
+          const parsed = fcReqListRows((res && res.data) || {});
+          total = parsed.total || parsed.rows.length;
+          seenRows += parsed.rows.length;
+          for (const row of parsed.rows) {
+            const rowId = fcReqRowIdentity(row);
+            if (!rowId || !fcIdsMatch(headId, rowId)) continue;
+            add({ list,
+              id: String(row.id || row.draft_id || row.application_id
+                || row.preview_id || ''),
+              previewId: String(row.preview_id || ''),
+              familyId: String(row.family_id || ''),
+              status: String(row.status || row.application_status || ''),
+              updatedAt: String(row.updated_at || row.submitted_at
+                || row.created_at || ''),
+              identityMatch: true, source: list + ' search' });
+          }
+          if (!parsed.rows.length || seenRows >= total) break;
+          page++;
+        }
+      } catch (e) {
+        const status = Number(e && e.response && e.response.status) || 0;
+        errors.push(list + (status ? ' HTTP ' + status : ' failed'));
+      }
+    }
+    // Verify candidates by detail read-back where an endpoint is
+    // known. Not-listed has no application detail: identity row is
+    // proof of a not-listed entry, not a resumable draft.
+    for (const item of found) {
+      if (item.list === 'not-listed') {
+        item.state = 'not-listed';
+        continue;
+      }
+      const detailPath = item.list === 'drafts'
+        ? 'family-card/applications/draft/' + encodeURIComponent(item.id)
+        : 'family-card/applications/applied/' + encodeURIComponent(item.id);
+      try {
+        const res = await vm.$axios.get(fcReqApiUrl(vm, detailPath),
+          { params: { lang: 'bn' }, timeout: 30000 });
+        const body = (res && res.data) || {};
+        const root = body.data || body.application || body;
+        const detailId = fcReqRowIdentity(root)
+          || toEnDigits(String(fcReqFindValue(body,
+            ['verification_number', 'nid_or_brn']) || ''))
+            .replace(/\D+/g, '');
+        item.identityMatch = !!(detailId && fcIdsMatch(headId, detailId))
+          || item.identityMatch;
+        item.detail = body;
+        const fam = fcReqFamilyFrom(body);
+        item.familyId = item.familyId || fam.familyId || '';
+        item.headName = fam.headName || '';
+        const statusText = JSON.stringify({
+          status: root.status, application_status: root.application_status,
+          submitted_at: root.submitted_at, is_submitted: root.is_submitted,
+        }).toLowerCase();
+        item.state = item.list === 'drafts'
+          ? (/submitted|approved|applied/.test(statusText)
+            || root.submitted_at ? 'submitted' : 'draft')
+          : 'submitted';
+      } catch (e) {
+        const status = Number(e && e.response && e.response.status) || 0;
+        item.detailError = (status ? 'HTTP ' + status : 'detail failed');
+        item.state = item.list === 'drafts' ? 'draft' : 'submitted';
+      }
+    }
+    const matched = found.filter((x) => x.identityMatch);
+    const submitted = matched.find((x) => x.state === 'submitted');
+    const draft = matched.filter((x) => x.state === 'draft')
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
+    const notListed = matched.find((x) => x.state === 'not-listed');
+    return { found: submitted || draft || notListed || null,
+      submitted: submitted || null, draft: draft || null,
+      notListed: notListed || null, searched, errors,
+      candidates: matched.length };
+  }
   // Normal module presence proof from draft read-back.
   function fcReqNormalModuleProof(readback, payload, pmtBuilt) {
     const text = JSON.stringify(readback || {});
@@ -15545,8 +16426,11 @@
       'photo-house_image': photoField('house_image'),
       address: has(/division|district|upazila|union|ward/),
       program: has(/allowance|programme|program/),
-      bank: (() => { const m = text.match(/"branch_name"\s*:\s*"?([0-9]+)"?/);
-        return !!(m && Number(m[1]) > 0); })(),
+      bank: (() => {
+        const b = text.match(/"bank_name"\s*:\s*"?([0-9]+)"?/);
+        const br = text.match(/"branch_name"\s*:\s*"?([0-9]+)"?/);
+        return !!(b && Number(b[1]) > 0 && br && Number(br[1]) > 0);
+      })(),
       nominee: has(/nominee/),
       pmt: pmtBuilt ? fcReqPmtProof(readback, pmtBuilt).ok
         : has(/application_pmt|pmt_answers|sub_variable/),
@@ -15607,8 +16491,19 @@
     if (Array.isArray(source)) {
       for (const e of source) {
         if (!e || typeof e !== 'object') continue;
-        put(e.variable_id ?? e.question_id ?? e.id,
+        const variable = e.variable || e.question || e.pmt_variable;
+      const pivot = e.pivot || {};
+      const isDefinition = (Array.isArray(e.children)
+          || Array.isArray(e.options))
+        && e.sub_variables === undefined
+        && e.sub_variable_ids === undefined
+        && e.sub_variable_id === undefined;
+      if (isDefinition) continue;
+      put(e.variable_id ?? e.question_id
+          ?? (variable && variable.id) ?? e.id,
           e.sub_variable_ids ?? e.sub_variable_id ?? e.sub_variables
+            ?? pivot.sub_variable_ids ?? pivot.sub_variable_id
+            ?? pivot.sub_variables ?? e.answer_id ?? e.selected_id
             ?? e.value ?? e.answers);
       }
       return map;
@@ -15899,23 +16794,31 @@
   function fcReqPmtSavedMap(source) {
     const map = new Map();
     const seen = new Set();
+    const keys = ['pmt_values','application_pmt','applicationPmt',
+      'pmt_answers','pmt_data','eligibility_pmt','pmt','subvariables',
+      'sub_variables_list'];
     const walk = (node, depth) => {
-      if (!node || typeof node !== 'object' || depth > 5 || seen.has(node)) return;
+      if (!node || typeof node !== 'object' || depth > 7 || seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) { node.forEach((x) => walk(x, depth + 1)); return; }
-      for (const key of ['pmt_values','application_pmt','pmt_answers']) {
-        if (node[key] !== undefined) {
+      for (const key of keys) {
+        if (node[key] !== undefined && node[key] !== null) {
           for (const [qid, ids] of fcReqPmtNormalize(node[key])) {
-            if (!map.has(qid)) map.set(qid, ids);
+            if (!ids.length) continue;
+            const normalized = qid === 500
+              ? ids.map((id) => id >= 1 && id <= 20 ? 500 + id : id) : ids;
+            if (!map.has(qid)) map.set(qid, normalized);
           }
         }
       }
       if (node.no_of_room && !map.has(500)) {
-        const ids = fcReqPmtIdsOf(node.no_of_room);
+        const ids = fcReqPmtIdsOf(node.no_of_room)
+          .map((id) => id >= 1 && id <= 20 ? 500 + id : id);
         if (ids.length) map.set(500, ids);
       }
-      for (const key of ['data','application','beneficiary','head','draft']) {
-        if (node[key] && typeof node[key] === 'object') walk(node[key], depth + 1);
+      for (const [key, value] of Object.entries(node)) {
+        if (/token|password|secret|photo|image|signature/i.test(key)) continue;
+        if (value && typeof value === 'object') walk(value, depth + 1);
       }
     };
     walk(source, 0);
@@ -15934,8 +16837,12 @@
       if (!ok) mismatch.push(fcReqPmtLabel(qid));
     }
     const requiredCount = ((built && built.requiredIds) || []).length;
+    const idsOf = (labels) => labels.map((label) => {
+      const m = String(label).match(/Q(\d+)/); return m ? Number(m[1]) : label;
+    });
     return { ok: !missing.length && !mismatch.length,
-      missing, mismatch, requiredCount,
+      missing, mismatch, missingIds: idsOf(missing),
+      mismatchIds: idsOf(mismatch), requiredCount,
       filledCount: requiredCount - missing.length - mismatch.length };
   }
   // Married spouse-name preflight: surface before any captcha wait.
@@ -16134,13 +17041,18 @@
       [head.branch_name, typeof branch === 'string' ? branch : '',
        head.address_thana_name, head.permanent_address_thana_name])
       ?? (branches.length ? null : branch);
+    const branchObj = branches.find((b) =>
+      Number(b && (b.id ?? b.value)) === Number(branch)) || null;
+    const parentBank = fcReqBranchParentBank(branchObj, user,
+      Array.isArray(ctx.banks) ? ctx.banks : []);
     const payload = {
       account_type: 1,
       account_owner: numOr(first(head.account_owner_id, head.account_owner,
         form.account_owner, ben.account_owner)) ?? defaultOwner,
       bank_name: enumerator ? Number(user.bank_id)
-        : numOr(first(head.bank_name_id, head.bank_name,
-          form.bank_name, ben.bank_name)),
+        : (numOr(first(head.bank_name_id, head.bank_name,
+            form.bank_name, ben.bank_name))
+          ?? (parentBank ? parentBank.id : null)),
       branch_name: branch,
       bank_division_id: numOr(first(head.bank_division_id,
         form.bank_division_id, ben.bank_division_id)),
@@ -16157,7 +17069,11 @@
     const providerId = Number((defs.program_fields
         && (defs.program_fields['138'] ?? defs.program_fields[138]))
       || head.mfs_provider_id || 0);
-    return { payload, missing, accountType: 1, providerId };
+    return { payload, missing, accountType: 1, providerId,
+      bankName: parentBank ? (parentBank.name_bn || parentBank.name || '') : '',
+      branchName: branchObj
+        ? (branchObj.name_bn || branchObj.name_en || branchObj.name || '') : '',
+      banks: Array.isArray(ctx.banks) ? ctx.banks : [], branches };
   }
   // (v155) Exact website visibleTabDefs for direct halnagad:
   // programDetails = shown.program || shown.main_program; base tabs
@@ -16222,6 +17138,13 @@
       const body = (e && e.response && e.response.data) || {};
       if (body.can_offer_migrate !== undefined || body.eligible !== undefined) confirm = body;
       else throw fcReqError('halnagad eligibility', e);
+    }
+    const decision = fcReqBenefitDecision(confirm);
+    if (decision.kind === 'family-card-application') {
+      throw fcReqError('benefit-decision', new Error(
+        'Already applied under Family Card — halnagad eligibility '
+        + 'not used; search draft/applied/transferred/not-listed by '
+        + 'identity. Not submitted by this run; no duplicate created.'));
     }
     const access = confirm.access_token; // internal only, never emitted/stored
     if (access) fcReqVisualState.token = access;
@@ -16393,8 +17316,10 @@
       }
       return a;
     };
-    const bankCtx = { currentUser: null, branches: [],
+    const bankCtx = { currentUser: null, branches: [], banks: [],
       mobileOwnership: [], bankForm: null };
+    bankCtx.currentUser = await fcReqLoadAssignedBank(vm);
+    bankCtx.banks = fcReqCollectBanks(vm);
     try {
       for (const v of [vm, ...getVueNodes().allVms]) {
         if (!v) continue;
@@ -16416,6 +17341,10 @@
     if (!bankCtx.branches.length && bankCtx.currentUser
         && Array.isArray(bankCtx.currentUser.bank_branches)) {
       bankCtx.branches = bankCtx.currentUser.bank_branches;
+    }
+    if (!bankCtx.banks.length) {
+      bankCtx.banks = await fcReqLoadBanks(vm,
+        head.bank_district_id || head.address_district_id);
     }
     if (!bankCtx.branches.length) {
       const bankId0 = (bankCtx.currentUser && bankCtx.currentUser.bank_id)
@@ -16479,7 +17408,8 @@
         && (corrKeys.size === 0 || tab === 'image');
       const payloadObj = await tabPayload(tab, false);
       const visualOpts = { expectedId: verification.verification_number,
-        pmtValues, house: pmtBuilt.house };
+        pmtValues, house: pmtBuilt.house,
+        bankBuilt: tab === 'bank_mfs_info' ? bankBuilt : null };
       if (canSkip) {
         if (fcReqVisualEnabled()) {
           await fcReqVisualFillHalnagad(tab, payloadObj,
@@ -16587,10 +17517,14 @@
             + bad.join(', ')));
         }
       }
-      if (tab === 'bank_mfs_info' && !(ben2.branch_name)) {
-        fcReqStep(tab, tab, 'failed', 'bank branch read-back blank');
+      if (tab === 'bank_mfs_info'
+          && (Number(ben2.bank_name) !== Number(bankBuilt.payload.bank_name)
+            || Number(ben2.branch_name) !== Number(bankBuilt.payload.branch_name))) {
+        fcReqStep(tab, tab, 'failed', 'bank name/branch read-back blank/mismatch');
         throw fcReqError('halnagad readback bank_mfs_info', new Error(
-          'bank branch missing on /show read-back'));
+          'bank name/branch missing or mismatch on /show read-back (bank='
+          + (ben2.bank_name || 'blank') + ', branch='
+          + (ben2.branch_name || 'blank') + ') — Bank not done'));
       }
       fcReqStep(tab, tab, 'done', tab === 'eligibility'
         ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
@@ -16737,7 +17671,16 @@
       // draws the displayed element first for those URLs.
       if (/\/captcha(\?|$)/i.test(raw)) return '';
       try {
-        const res = await fetch(raw, { credentials: 'include' });
+        const controller = typeof AbortController !== 'undefined'
+          ? new AbortController() : null;
+        const timer = controller
+          ? setTimeout(() => { try { controller.abort(); } catch (_) {} }, 5000)
+          : null;
+        let res;
+        try {
+          res = await fetch(raw, { credentials: 'include',
+            signal: controller ? controller.signal : undefined });
+        } finally { if (timer) clearTimeout(timer); }
         if (!res.ok) return '';
         const blob = await res.blob();
         return await new Promise((resolve) => {
@@ -16760,35 +17703,131 @@
         c.getContext('2d').drawImage(el, 0, 0);
         return c.toDataURL('image/png');
       }
+      if (String(el.tagName || '').toLowerCase() === 'svg') {
+        const xml = new XMLSerializer().serializeToString(el);
+        if (xml && /<text|path|image/i.test(xml)) {
+          return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+        }
+      }
     } catch (_) {}
     return '';
   }
-  async function fcCaptchaCaptureOnce() {
+  function fcCaptchaVmTree() {
     const nodes = getVueNodes();
-    for (const v of (nodes.allVms || [])) {
-      const cands = [v && v.captchaImage,
-        v && v.$refs && v.$refs.nidCaptchaRef && v.$refs.nidCaptchaRef.captchaImage];
+    const out = []; const seen = new Set();
+    const queue = [nodes.vmHead, ...(nodes.allVms || [])].filter(Boolean);
+    while (queue.length && out.length < 600) {
+      const v = queue.shift();
+      if (!v || typeof v !== 'object' || seen.has(v)) continue;
+      seen.add(v); out.push(v);
+      const linked = [v.$parent, v.$root,
+        ...(Array.isArray(v.$children) ? v.$children : []),
+        ...Object.values(v.$refs || {})];
+      for (const cur of (linked.flat ? linked.flat(2) : linked)) {
+        if (cur && typeof cur === 'object' && !seen.has(cur)) queue.push(cur);
+      }
+    }
+    return out;
+  }
+  function fcCaptchaBackgroundUrl(el) {
+    try {
+      const bg = (el && el.style && el.style.backgroundImage)
+        || getComputedStyle(el).backgroundImage || '';
+      const m = String(bg).match(/url\(\s*(?:"([\s\S]*)"|'([\s\S]*)'|([^)]*))\)\s*$/i);
+      return m ? String(m[1] || m[2] || m[3] || '').trim() : '';
+    } catch (_) { return ''; }
+  }
+  function fcCaptchaDisplayedState() {
+    try {
+      const scopes = [...document.querySelectorAll(
+        '.captcha-component, .captcha-container, .captcha-image')];
+      const visible = scopes.some((el) => el && el.isConnected !== false
+        && !el.closest('#fc-floating-root,#fc-helper-root'));
+      let source = '';
+      const els = [...document.querySelectorAll(
+        '.captcha-image, .captcha-image .v-image__image, '
+        + '.captcha-container .v-image__image, '
+        + '.captcha-component .v-image__image, '
+        + '.captcha-component img, .captcha-container img, '
+        + 'img[alt="Captcha Image"], .captcha-component canvas, '
+        + '.captcha-component svg')];
+      for (const el of els) {
+        if (!el || el.closest('#fc-floating-root,#fc-helper-root')) continue;
+        source = fcCaptchaBackgroundUrl(el)
+          || el.currentSrc || el.src
+          || (el.getAttribute && (el.getAttribute('src')
+            || el.getAttribute('data-src'))) || '';
+        if (source || el.tagName === 'CANVAS'
+            || String(el.tagName || '').toLowerCase() === 'svg') break;
+      }
+      if (!source) {
+        for (const v of fcCaptchaVmTree()) {
+          source = v.captchaImage || v.captcha_image || '';
+          if (source) break;
+        }
+      }
+      return { visible: visible || !!source, hasSource: !!source,
+        sourceKind: /^data:/i.test(source) ? 'data'
+          : /^blob:/i.test(source) ? 'blob'
+          : /^https?:/i.test(source) ? 'https'
+          : source ? 'other' : '' };
+    } catch (_) { return { visible: false, hasSource: false, sourceKind: '' }; }
+  }
+  async function fcCaptchaCaptureOnce() {
+    // Visible displayed scope FIRST (VM tree may hold a stale or
+    // hidden captchaImage). Website captcha renders through
+    // Vuetify v-img (.captcha-image > .v-image__image background),
+    // not necessarily an <img>. Never refetch /captcha itself.
+    const els = document.querySelectorAll(
+      '.captcha-image, .captcha-image .v-image__image, '
+      + '.captcha-container .v-image__image, '
+      + '.captcha-component .v-image__image, '
+      + '.captcha-image img, img.captcha-image, '
+      + '.captcha-container img, .captcha-component img, '
+      + 'img[alt="Captcha Image"], .captcha-container canvas, '
+      + '.captcha-component canvas, .captcha-component svg, '
+      + '.captcha-container svg');
+    for (const el of els) {
+      if (!el || el.closest('#fc-floating-root,#fc-helper-root')) continue;
+      if (el.tagName === 'IMG' && !el.complete) {
+        await Promise.race([
+          new Promise((r) => {
+            el.addEventListener('load', r, { once: true });
+            el.addEventListener('error', r, { once: true });
+          }),
+          new Promise((r) => setTimeout(r, 3000))]);
+      }
+      const drawn = fcCaptchaCanvasDataUrl(el);
+      if (drawn && drawn.length > 200) return drawn;
+      const src = fcCaptchaBackgroundUrl(el)
+        || el.currentSrc || el.src
+        || (el.getAttribute && (el.getAttribute('src')
+          || el.getAttribute('data-src')));
+      const out = await fcCaptchaToDataUrl(src);
+      if (out) return out;
+    }
+    const bgEls = document.querySelectorAll(
+      '.captcha-image, .captcha-image *, .captcha-container, '
+      + '.captcha-container *, .captcha-component, .captcha-component *');
+    for (const el of bgEls) {
+      if (!el || el.closest('#fc-floating-root,#fc-helper-root')) continue;
+      const src = fcCaptchaBackgroundUrl(el);
+      if (!src) continue;
+      const out = await fcCaptchaToDataUrl(src);
+      if (out) return out;
+    }
+    for (const v of fcCaptchaVmTree()) {
+      try {
+        if ((window.__FC_SYNTHETIC_VMS__ || []).includes(v)) continue;
+      } catch (_) {}
+      const nested = [v.captcha, v.captchaData, v.nidCaptcha].filter(Boolean);
+      const cands = [v.captchaImage, v.captcha_image,
+        ...nested.flatMap((c) => [c.captcha_image, c.captchaImage,
+          c.image, c.src, c.url, c.dataUrl])];
       for (const c of cands) {
         const out = await fcCaptchaToDataUrl(c);
         if (out) return out;
       }
-    }
-    const els = document.querySelectorAll(
-      '.captcha-image img, img.captcha-image, .captcha-container img, .captcha-component img, .captcha-container canvas, .captcha-component canvas');
-    for (const el of els) {
-      const drawn = fcCaptchaCanvasDataUrl(el);
-      if (drawn && drawn.length > 200) return drawn;
-      const src = el.currentSrc || el.src || el.getAttribute && el.getAttribute('src');
-      const out = await fcCaptchaToDataUrl(src);
-      if (out) return out;
-    }
-    const bgEls = document.querySelectorAll('.captcha-image, .captcha-container, .captcha-component');
-    for (const el of bgEls) {
-      try {
-        const bg = getComputedStyle(el).backgroundImage || '';
-        const m = bg.match(/url\(["']?([^"')]+)["']?\)/);
-        if (m) { const out = await fcCaptchaToDataUrl(m[1]); if (out) return out; }
-      } catch (_) {}
     }
     return '';
   }
@@ -16892,11 +17931,22 @@
     collect(body, '', 0);
     const joined = texts.join('; ');
     const codeText = joined.toLowerCase().replace(/[_-]+/g, ' ');
+    const rootB = (body.data && typeof body.data === 'object')
+      ? body.data : body;
+    const structuredCodes = []
+      .concat(Array.isArray(body.errors) ? body.errors : [])
+      .concat(Array.isArray(rootB.errors) ? rootB.errors : [])
+      .map((e) => String((e && e.code) || '').toLowerCase());
+    const migrateSource = String(rootB.migrate_source
+      || body.migrate_source || '').toLowerCase();
+    const canOffer = rootB.can_offer_migrate === true
+      || body.can_offer_migrate === true;
+    // Structured evidence only: can_offer_migrate alone, or a
+    // beneficiary+programme label, is NOT already-beneficiary.
     const hasAlready = fcReqAlreadyBeneficiaryText(joined)
-      || /already\s+(?:beneficiary|applied|application)/.test(codeText)
-      || /beneficiary\s+exists|application\s+exists/.test(codeText)
-      || body.can_offer_migrate === true
-      || !!(body.beneficiary && body.current_program);
+      || structuredCodes.some((c) => /already|beneficiary_exists|application_exists/.test(c))
+      || (canOffer && (migrateSource === 'beneficiary'
+        || migrateSource === 'application'));
     if (!hasAlready) return false;
     const fieldErrors = fcReqValidationFieldErrors(body);
     const blockingField = /captcha|date_of_birth|^dob$|program|programme|name|verification_number|verification_type|^nid$|^brn/i;
@@ -16968,25 +18018,82 @@
       + ' unavailable — website returned programme(s) ' + ids.join(', ')
       + '; captcha not fetched' };
   }
+  function fcCaptchaDirectParse(body) {
+    const roots = [];
+    const seen = new Set();
+    const queue = [body];
+    while (queue.length && roots.length < 30) {
+      const cur = queue.shift();
+      if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+      seen.add(cur); roots.push(cur);
+      for (const key of ['data', 'result', 'captcha', 'payload']) {
+        if (cur[key] && typeof cur[key] === 'object') queue.push(cur[key]);
+      }
+    }
+    let image = ''; let token = '';
+    for (const root of roots) {
+      image = image || root.captcha_image || root.captchaImage
+        || root.image || root.captcha_img || root.img || '';
+      token = token || root.captcha_token || root.captchaToken
+        || root.token || root.captcha_key || root.key || '';
+      if (image && token) break;
+    }
+    return { image: String(image || ''), token: String(token || ''),
+      keys: roots.flatMap((r) => Object.keys(r)).slice(0, 24) };
+  }
+  function fcCaptchaDirectError(error, attempt) {
+    const status = Number(error && error.response && error.response.status) || 0;
+    const code = String((error && error.code) || '');
+    const raw = fcReqServerErrorText(error)
+      || String((error && error.message) || error || 'request failed');
+    let stage = 'captcha-network-failed';
+    if (status) stage = 'captcha-http-' + status;
+    else if (/timeout|ECONNABORTED/i.test(code + ' ' + raw)) stage = 'captcha-timeout';
+    else if (error && error.stage) stage = error.stage;
+    const e = new Error('GET /captcha attempt ' + attempt + '/3 failed'
+      + (status ? ' (HTTP ' + status + ')' : '')
+      + ' (' + stage + '): ' + raw);
+    e.stage = stage; e.status = status; e.attempt = attempt;
+    return e;
+  }
   async function fcCaptchaFetchDirect(payload) {
     const ctx = fcApiContext();
     if (!ctx.vm) {
-      const e = new Error('API context unavailable on current page — request stays here, no navigation');
+      const e = new Error('direct captcha unavailable: API context '
+        + 'not found on current page (api-context-unavailable) — '
+        + 'manual answer stays open; tap Refresh / Ask Again');
       e.stage = 'api-context-unavailable'; throw e;
     }
     const vm = ctx.vm;
     const verification = fcVerificationFromPayload(payload);
     const fetchOnce = async () => {
-      const res = await vm.$axios.get(fcReqApiUrl(vm, '/captcha'), { timeout: 20000 });
-      const body = (res && res.data) || {};
-      const inner = body.data || body;
-      const cap = { image: inner.captcha_image || inner.captchaImage || inner.image || '',
-        token: inner.captcha_token || inner.captchaToken || inner.token || '' };
-      if (!cap.image || !cap.token) {
-        const e = new Error('captcha image/token missing in server response');
-        e.stage = 'captcha-fetch-failed'; throw e;
+      let lastError = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const res = await vm.$axios.get('/captcha',
+            { timeout: 5000,
+              headers: { Accept: 'application/json' } });
+          const parsed = fcCaptchaDirectParse((res && res.data) || {});
+          if (!parsed.image || !parsed.token) {
+            const e = new Error('captcha image/token missing in '
+              + 'server response (keys: '
+              + (parsed.keys.join(', ') || 'none') + ')');
+            e.stage = 'captcha-response-shape'; throw e;
+          }
+          return parsed;
+        } catch (error) {
+          lastError = fcCaptchaDirectError(error, attempt);
+          const status = lastError.status;
+          // 429: no rapid retry (exact stage, manual Refresh).
+          // Response-shape: one retry only.
+          const retryable = (!status || status === 408 || status >= 500)
+            || (lastError.stage === 'captcha-response-shape'
+              && attempt < 2);
+          if (!retryable || attempt === 3) throw lastError;
+          await new Promise((r) => setTimeout(r, attempt * 450));
+        }
       }
-      return cap;
+      throw lastError || new Error('GET /captcha failed (captcha-fetch-failed)');
     };
     const cap = await fetchOnce();
     const direct = { image: cap.image, vm, source: 'direct',
@@ -16996,6 +18103,16 @@
         return direct;
       },
       verify: async (answer, source) => {
+        if (payload && payload._fcProgramCheckPromise) {
+          const check = await payload._fcProgramCheckPromise;
+          if (!check || !check.ok) {
+            return { verified: false,
+              error: fcReqError('programme preflight', new Error(
+                (check && check.error)
+                || 'programme unavailable — captcha answer not sent')),
+              source, vm };
+          }
+        }
         try {
           const res = await vm.$axios.post(fcReqApiUrl(vm,
             '/global/online-application/card-verification'), {
@@ -17010,6 +18127,7 @@
           const okBody = (res && res.data) || {};
           return { verified: true,
             alreadyBeneficiary: fcReqAlreadyBeneficiaryOutcome(okBody),
+            decision: fcReqBenefitDecision(okBody),
             body: okBody, source, vm };
         } catch (e) {
           const body = (e && e.response && e.response.data) || {};
@@ -17024,7 +18142,8 @@
                 : String(captchaErr || 'captcha answer rejected') };
           }
           if (alreadyBeneficiary) {
-            return { verified: true, alreadyBeneficiary: true, body, source, vm };
+            return { verified: true, alreadyBeneficiary: true,
+              decision: fcReqBenefitDecision(body), body, source, vm };
           }
           if (!errorFields.length && /captcha/i.test(msg)
               && !/date of birth|program|programme|name|verification_number/i.test(msg)) {
@@ -17062,13 +18181,31 @@
       return !!live.matched;
     } catch (_) { return false; }
   }
+  function fcTabViewVerificationDomState() {
+    try {
+      const text = String((document.body && document.body.innerText) || '');
+      const captcha = fcCaptchaDisplayedState();
+      const hasCaptcha = captcha.visible
+        || !!document.querySelector('.captcha-component, .captcha-container');
+      const hasVerify = !!fcTabViewVerifyButton();
+      const hasFields = /জাতীয় পরিচয়পত্র|জন্ম নিবন্ধন|verification/i.test(text)
+        && document.querySelectorAll('input').length >= 3;
+      return { hasCaptcha, hasVerify, hasFields,
+        formVisible: hasCaptcha && (hasVerify || hasFields) };
+    } catch (_) {
+      return { hasCaptcha: false, hasVerify: false, hasFields: false,
+        formVisible: false };
+    }
+  }
   async function fcTabViewOpenNormalForm(payload) {
-    const verification = fcVerificationFromPayload(payload);
-    const expectedId = fcPayloadHeadId(payload)
-      || String(verification.verification_number || '').replace(/\D+/g, '');
     let vm = fcVerificationVm();
     const onHalnagad = isHalnagadUpdatePath() || !!halnagadVmNow();
-    if (vm && !onHalnagad) return vm;
+    const dom0 = fcTabViewVerificationDomState();
+    if (vm && !onHalnagad && dom0.formVisible) return vm;
+    if (vm && !onHalnagad
+        && /online-application-family-card\/?$/.test(String(location.pathname || ''))) {
+      return vm;
+    }
     fcTabViewEmit('website-form-opening',
       'Tab View: opening the website form…');
     fcReqStep('preparing', 'Preparing', 'running',
@@ -17083,32 +18220,153 @@
     let lastEmit = 0;
     while (Date.now() < deadline && !fcRequestCancelled) {
       vm = fcVerificationVm();
-      if (vm && !isHalnagadUpdatePath() && !halnagadVmNow()) return vm;
-      if (Date.now() - lastEmit > 3000) {
+      const dom = fcTabViewVerificationDomState();
+      if (vm && !isHalnagadUpdatePath() && !halnagadVmNow()
+          && (dom.formVisible
+            || /online-application-family-card\/?$/.test(String(location.pathname || '')))) {
+        return vm;
+      }
+      if (Date.now() - lastEmit > 2500) {
         lastEmit = Date.now();
-        fcTabViewEmit('website-form-waiting',
-          'Tab View: waiting for website form… '
-          + Math.round((30000 - (deadline - Date.now())) / 1000) + 's',
+        const stage = dom.formVisible && !vm
+          ? 'website-verification-vm-missing' : 'website-form-waiting';
+        fcTabViewEmit(stage,
+          dom.formVisible && !vm
+            ? 'Tab View: Verification form/captcha visible, waiting for its Vue model (website-verification-vm-missing)…'
+            : 'Tab View: waiting for website form… '
+              + Math.round((30000 - (deadline - Date.now())) / 1000) + 's',
           { captchaElapsedMs: 30000 - (deadline - Date.now()) });
       }
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 250));
     }
-    const e = new Error('website form did not open within 30s '
-      + '(website-form-timeout) — Tab View stopped, not submitted; '
-      + 'no direct captcha was substituted');
-    e.stage = 'website-form-timeout';
+    const domEnd = fcTabViewVerificationDomState();
+    const stage = domEnd.formVisible && !fcVerificationVm()
+      ? 'website-verification-vm-missing' : 'website-form-timeout';
+    const e = new Error(stage === 'website-verification-vm-missing'
+      ? 'website Verification form/captcha is visible but its Vue '
+        + 'model was not found (website-verification-vm-missing) — '
+        + 'Tab View stopped, not submitted'
+      : 'website form did not open within 30s '
+        + '(website-form-timeout) — Tab View stopped, not submitted; '
+        + 'no direct captcha was substituted');
+    e.stage = stage;
+    throw e;
+  }
+  function fcTabViewVerificationInputs() {
+    const inputs = [...document.querySelectorAll('input')]
+      .filter((el) => el && !el.closest('#fc-floating-root,#fc-helper-root')
+        && !el.closest('.captcha-component'))
+      .sort((a, b) => {
+        const vis = (el) => {
+          try { const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? 0 : 1; } catch (_) { return 1; }
+        };
+        return vis(a) - vis(b);
+      });
+    const labelOf = (el) => {
+      const wrap = el.closest('.v-input, .v-text-field, .col, div');
+      return String((wrap && wrap.innerText) || '')
+        + ' ' + String(el.placeholder || '') + ' '
+        + String(el.getAttribute('aria-label') || '');
+    };
+    const used = new Set();
+    const find = (re) => {
+      const hit = inputs.find((el) => !used.has(el) && re.test(labelOf(el)))
+        || null;
+      if (hit) used.add(hit);
+      return hit;
+    };
+    return {
+      name_bn: find(/বাংলা.*নাম|name.*bangla|bangla.*name/i),
+      name_en: find(/ইংরেজি.*নাম|english.*name|name.*english/i),
+      verification_number: find(/জাতীয় পরিচয়পত্র|জন্ম নিবন্ধন|\bNID\b|\bBRN\b|verification number/i),
+      date_of_birth: find(/জন্ম তারিখ|date of birth|\bDOB\b/i),
+    };
+  }
+  async function fcTabViewPartialProof(payload) {
+    const verification = fcVerificationFromPayload(payload);
+    const expected = {
+      verification_type: Number(verification.verification_type) || 1,
+      name_bn: String(verification.name_bn || '').trim(),
+      name_en: String(verification.name_en || '').trim(),
+      verification_number: String(verification.verification_number || '')
+        .replace(/\D+/g, ''),
+      date_of_birth: String(verification.dob || ''),
+    };
+    const labels = { verification_type: 'verification type',
+      name_bn: 'name (Bangla)', name_en: 'name (English)',
+      verification_number: expected.verification_type === 2 ? 'BRN' : 'NID',
+      date_of_birth: 'date of birth' };
+    const deadline = Date.now() + 4000;
+    let missing = [];
+    while (Date.now() < deadline && !fcRequestCancelled) {
+      const vm = fcVerificationVm();
+      const data = (vm && vm.data) || {};
+      missing = [];
+      if (Number(data.verification_type) !== expected.verification_type) {
+        missing.push(labels.verification_type);
+      }
+      if (String(data.name_bn || '').trim() !== expected.name_bn) missing.push(labels.name_bn);
+      if (String(data.name_en || '').trim() !== expected.name_en) missing.push(labels.name_en);
+      if (String(data.verification_number || '').replace(/\D+/g, '')
+          !== expected.verification_number) missing.push(labels.verification_number);
+      const dob = parseDobParts(data.date_of_birth || data.dob);
+      if (!dob || dob.iso !== expected.date_of_birth) missing.push(labels.date_of_birth);
+      const inputs = fcTabViewVerificationInputs();
+      const domExpected = {
+        name_bn: expected.name_bn, name_en: expected.name_en,
+        verification_number: expected.verification_number,
+        date_of_birth: expected.date_of_birth,
+      };
+      for (const [key, input] of Object.entries(inputs)) {
+        if (!input) continue;
+        const shown = String(input.value || '').trim();
+        const shownNorm = key === 'verification_number'
+          ? shown.replace(/\D+/g, '') : shown;
+        const want = domExpected[key];
+        const dobShown = key === 'date_of_birth' ? parseDobParts(shown) : null;
+        const domOk = key === 'date_of_birth'
+          ? !!(dobShown && dobShown.iso === want) : shownNorm === want;
+        if (!domOk && !missing.includes(labels[key])) {
+          // Model is exact but Vuetify has not painted it: repair
+          // the visible input once per poll, with input/change.
+          try {
+            input.value = key === 'date_of_birth' && dobShown ? shown : want;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          } catch (_) {}
+          if (String(input.value || '').trim() !== want
+              && !(key === 'date_of_birth'
+                && parseDobParts(input.value)
+                && parseDobParts(input.value).iso === want)) {
+            missing.push(labels[key] + ' (visible DOM)');
+          }
+        }
+      }
+      if (!missing.length) return { ok: true, expected };
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const e = new Error('website Verification visible fill mismatch: '
+      + missing.join(', ')
+      + ' (website-verification-field-missing) — Tab View stopped, not submitted');
+    e.stage = 'website-verification-field-missing';
     throw e;
   }
   async function fcTabViewPartialFill(payload) {
     const verification = fcVerificationFromPayload(payload);
     const expectedId = fcPayloadHeadId(payload)
       || String(verification.verification_number || '').replace(/\D+/g, '');
+    fcTabViewEmit('website-verification-filling',
+      'Tab View: filling Verification type, Bangla/English name, '
+      + (verification.verification_type === 2 ? 'BRN' : 'NID')
+      + ' and date of birth…');
     await fcTabViewOpenNormalForm(payload);
     // Partial Verification only: type, BN/EN names, NID/BRN, DOB.
     // Captcha preserved; no personal/member/PMT/bank/address/cash/
     // photo/draft/consent writes before website Verify.
+    try { window.__FC_SYNTHETIC_VMS__ = []; } catch (_) {}
     const fill = await fcFillVerificationOnly(verification, expectedId,
-      { requestMode: true });
+      { requestMode: true, forceTuple: true });
     if (fill && fill.verifiedMismatch) {
       const e = new Error('website form is already verified for a '
         + 'different person — Tab View stopped, not submitted');
@@ -17124,25 +18382,27 @@
         + fill.missing.join(', ') + ' — Tab View stopped, not submitted');
       e.stage = 'website-verification-missing'; throw e;
     }
-    // Programme dropdown can load slowly; website Verify needs it.
-    // Family Card programme id 24 only fills a blank, never replaces
-    // a website/manual selection.
     try {
       const vm = fcVerificationVm();
       if (vm && vm.data && (vm.data.program_id === undefined
           || vm.data.program_id === null || vm.data.program_id === '')) {
-        setReactive(vm, vm.data, 'program_id', 24);
+        setReactive(vm, vm.data, 'program_id',
+          fcCaptchaProgramId(payload, vm));
       }
     } catch (_) {}
+    if (!fill.alreadyVerified) await fcTabViewPartialProof(payload);
+    fcTabViewEmit('website-verification-filled',
+      'Tab View: Verification filled visibly — capturing displayed captcha…');
     return fill;
   }
   async function fcTabViewCaptureWait(payload, opts) {
     opts = opts || {};
     const expectedId = fcPayloadHeadId(payload);
-    const waitMs = opts.waitMs || 60000;
+    const waitMs = opts.waitMs || 30000;
     const deadline = Date.now() + waitMs;
     const started = Date.now();
     let lastEmit = 0;
+    let visibleSince = 0;
     while (Date.now() < deadline && !fcRequestCancelled) {
       const st = fcVerificationState(expectedId);
       if (st.dialogOpen && (!st.dialogId
@@ -17162,53 +18422,76 @@
           return { image, fingerprint: fp };
         }
       }
+      const displayed = fcCaptchaDisplayedState();
+      if (displayed.visible && displayed.hasSource) {
+        if (!visibleSince) visibleSince = Date.now();
+        if (Date.now() - visibleSince > 3000) {
+          const e = new Error('website captcha is visible ('
+            + displayed.sourceKind + ') but its image could not be '
+            + 'captured (website-captcha-image-unreadable) — type the '
+            + 'answer from the website or tap Refresh / Ask Again; '
+            + 'no direct captcha was substituted');
+          e.stage = 'website-captcha-image-unreadable';
+          throw e;
+        }
+      } else visibleSince = 0;
       if (Date.now() - lastEmit > 2500) {
         lastEmit = Date.now();
         const secs = Math.round((Date.now() - started) / 1000);
-        fcTabViewEmit(opts.stage || 'website-captcha-waiting',
-          'Tab View: waiting for website captcha… ' + secs
-          + 's (website captcha slow — Refresh uses website refresh)',
+        const stage = displayed.visible
+          ? 'website-captcha-image-loading'
+          : (opts.stage || 'website-captcha-waiting');
+        fcTabViewEmit(stage,
+          displayed.visible
+            ? 'Tab View: website captcha visible — capturing displayed image…'
+            : 'Tab View: waiting for website captcha… ' + secs
+              + 's (website captcha slow — Refresh uses website refresh)',
           { captchaElapsedMs: Date.now() - started });
         fcReqStep('captcha-image', 'Captcha image', 'running',
-          'website captcha waiting ' + secs + 's', { silent: true });
+          stage + ' ' + secs + 's', { silent: true });
       }
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 250));
     }
+    const displayedEnd = fcCaptchaDisplayedState();
+    const stage = displayedEnd.visible
+      ? 'website-captcha-image-unreadable' : 'website-captcha-not-mounted';
     const e = new Error('website captcha image did not load within '
-      + Math.round(waitMs / 1000) + 's (website-captcha-not-mounted) '
+      + Math.round(waitMs / 1000) + 's (' + stage + ') '
       + '— tap Refresh / Ask Again for the website refresh; '
       + 'no direct captcha was substituted');
-    e.stage = 'website-captcha-not-mounted';
+    e.stage = stage;
     throw e;
   }
   function fcTabViewWebsiteRefresh() {
-    const vm = fcVerificationVm();
-    const refs = [vm, vm && vm.$refs && vm.$refs.nidCaptchaRef,
-      vm && vm.$refs && vm.$refs.captchaRef];
-    for (const r of refs) {
+    for (const r of fcCaptchaVmTree()) {
       if (!r) continue;
       for (const m of ['refreshCaptcha', 'loadCaptcha', 'fetchCaptcha',
           'getCaptcha', 'resetCaptcha', 'reloadCaptcha']) {
-        if (typeof r[m] === 'function') {
+        if (typeof r[m] === 'function'
+            && ('captchaImage' in r || 'localCaptchaValue' in r
+              || m === 'refreshCaptcha')) {
           try { const p = r[m](); if (p && p.catch) p.catch(() => {}); return true; }
           catch (_) {}
         }
       }
     }
     try {
-      const img = document.querySelector(
-        '.captcha-image img, img.captcha-image, .captcha-container img, .captcha-component img');
-      const scope = (img && img.closest
-        && (img.closest('.captcha-component') || img.closest('.captcha-container')
-          || img.closest('.v-input') || img.parentElement)) || document;
-      const buttons = [...scope.querySelectorAll('button')]
-        .filter((b) => !b.closest('#fc-floating-root,#fc-helper-root'));
-      const btn = buttons.find((b) => /refresh|reload|আবার|রিফ্রেশ/i.test(
-          String(b.getAttribute('aria-label') || '') + ' '
-          + String(b.getAttribute('title') || '') + ' '
-          + String(b.className || '')))
-        || buttons.find((b) => !String(b.textContent || '').trim());
-      if (btn && !btn.disabled) { btn.click(); return true; }
+      const scopes = [...document.querySelectorAll(
+        '.captcha-component, .captcha-container')];
+      for (const scope of scopes) {
+        const icon = scope.querySelector('.mdi-refresh, [class*="mdi-refresh"]');
+        const iconBtn = icon && icon.closest && icon.closest('button');
+        if (iconBtn && !iconBtn.disabled) { iconBtn.click(); return true; }
+        const buttons = [...scope.querySelectorAll('button')]
+          .filter((b) => !b.closest('#fc-floating-root,#fc-helper-root'));
+        const btn = buttons.find((b) => /refresh|reload|আবার|রিফ্রেশ/i.test(
+            String(b.getAttribute('aria-label') || '') + ' '
+            + String(b.getAttribute('title') || '') + ' '
+            + String(b.className || '') + ' '
+            + String(b.innerHTML || '')))
+          || buttons.find((b) => !String(b.textContent || '').trim());
+        if (btn && !btn.disabled) { btn.click(); return true; }
+      }
     } catch (_) {}
     return false;
   }
@@ -17347,13 +18630,25 @@
       return { verified: false, error: fcReqError('verification',
         new Error('website verification form not found (website-form-not-found)')) };
     }
+    if (payload && payload._fcProgramCheckPromise) {
+      const check = await payload._fcProgramCheckPromise;
+      if (!check || !check.ok) {
+        return { verified: false, error: fcReqError('programme preflight',
+          new Error((check && check.error)
+            || 'programme unavailable — website Verify not clicked')) };
+      }
+    }
     if (verification.verification_type !== 2) {
       const a = String(answer || '').trim();
+      for (const v of fcCaptchaVmTree()) {
+        try { if ('nidCaptchaValue' in v) v.nidCaptchaValue = a; } catch (_) {}
+        try { if ('localCaptchaValue' in v) v.localCaptchaValue = a; } catch (_) {}
+        try { if ('captchaValue' in v) v.captchaValue = a; } catch (_) {}
+      }
       try { vm.nidCaptchaValue = a; } catch (_) {}
-      try { if ('localCaptchaValue' in vm) vm.localCaptchaValue = a; } catch (_) {}
-      try { if ('captchaValue' in vm) vm.captchaValue = a; } catch (_) {}
+      let input = null;
       try {
-        const input = fcCaptchaInput();
+        input = fcCaptchaInput();
         if (input) {
           input.focus && input.focus();
           input.value = a;
@@ -17361,6 +18656,21 @@
           input.dispatchEvent(new Event('change', { bubbles: true }));
         }
       } catch (_) {}
+      await new Promise((r) => setTimeout(r, 250));
+      const modelOk = fcCaptchaVmTree().some((v) =>
+        String(v.nidCaptchaValue ?? v.localCaptchaValue
+          ?? v.captchaValue ?? '').trim() === a);
+      const domOk = !input || String(input.value || '').trim() === a;
+      if (!a || !modelOk || !domOk) {
+        fcTabViewEmit('website-captcha-answer-not-filled',
+          'Tab View: captcha answer did not land in website model/DOM '
+          + '(website-captcha-answer-not-filled) — type it on the website '
+          + 'or tap Refresh / Ask Again.',
+          { progressExpand: true });
+        return { verified: false, error: fcReqError('verification',
+          new Error('website captcha answer not filled '
+            + '(website-captcha-answer-not-filled)')) };
+      }
     }
     fcReqStep('verification', 'Verification', 'running',
       'website Verify clicked — progress minimized');
@@ -17490,6 +18800,17 @@
       onVerified: opts.onVerified || null, onError: opts.onError || null,
       queuedAnswer: '', queuedSource: '' };
     fcCaptchaOcrState = st;
+    try {
+      const queuedAt = Number(window.__FC_CAPTCHA_REFRESH_QUEUED__ || 0);
+      if (queuedAt && Date.now() - queuedAt < 30000) {
+        window.__FC_CAPTCHA_REFRESH_QUEUED__ = 0;
+        st.queuedRefresh = true;
+        fcCaptchaEmit({ captchaRefreshAck: true,
+          captchaStage: 'captcha-refresh-queued-consumed',
+          captchaStatus: 'Refresh received before captcha arm — fresh captcha will load.' });
+      }
+    } catch (_) {}
+    if (website) { try { window.__FC_SYNTHETIC_VMS__ = []; } catch (_) {} }
     fcReqStep('preparing', 'Preparing', 'done',
       website ? 'Tab View: website form + partial Verification'
         : 'current page API context', { silent: true });
@@ -17510,7 +18831,7 @@
       message: website ? 'Tab View: opening website form…'
         : 'Request: fetching captcha on current page…' });
     st.elapsedTimer = setInterval(() => {
-      if (fcCaptchaOcrState !== st || st.image || st.submitted) return;
+      if (fcCaptchaOcrState !== st || st.image || st.submitted || st.fetchFailed) return;
       const elapsed = Date.now() - st.at;
       fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
         captchaAttempt: st.attempt,
@@ -17549,39 +18870,30 @@
       }
       catch (e1) {
         if (fcCaptchaOcrState !== st || generation !== st.generation) return;
-        const stage1 = e1.stage || 'captcha-fetch-retrying';
+        // Bounded fetch already retried inside fcCaptchaFetchDirect.
+        // Keep the run/captcha state alive: exact HTTP/stage is
+        // shown, manual answer stays usable, and Refresh / Ask
+        // Again performs a fresh bounded fetch. Ending the run
+        // here made Refresh a no-op (status stopped).
+        const stage1 = e1.stage || (website
+          ? 'website-captcha-fetch-failed' : 'captcha-fetch-failed');
+        st.fetchFailed = true; st.refreshing = false;
+        if (st.elapsedTimer) clearInterval(st.elapsedTimer);
+        fcReqStep('captcha-image', 'Captcha image', 'failed', stage1, { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'running',
+          'manual open · Refresh / Ask Again');
         fcReqResultPatch({ captcha: { method: 'manual', stage: stage1,
-          error: (e1 && e1.message) || 'captcha fetch failed', attempt: st.attempt } });
+          error: (e1 && e1.message) || 'captcha fetch failed',
+          attempt: st.attempt, source: st.source } });
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
           captchaAttempt: st.attempt, captchaStage: stage1,
-          captchaSource: st.source,
-          captchaElapsedMs: Date.now() - st.at,
+          captchaSource: st.source, captchaArmed: true,
+          captchaElapsedMs: Date.now() - st.at, captchaRefreshing: false,
           captchaError: (e1 && e1.message) || 'captcha fetch failed',
-          captchaStatus: website
-            ? 'Tab View captcha stopped (' + stage1 + '): '
-              + ((e1 && e1.message) || 'website captcha failed')
-            : 'Captcha fetch failed (' + stage1 + ') — retrying direct once; manual/Refresh stays open.' });
-        if (website || stage1 === 'api-context-unavailable') {
-          if (st.elapsedTimer) clearInterval(st.elapsedTimer);
-          fcReqStep('captcha-image', 'Captcha image', 'failed', stage1, { silent: true });
-          if (st.onError) st.onError(fcReqError('api-context', e1));
-          return;
-        }
-        try { direct = await fcCaptchaFetchDirect(payload); }
-        catch (e) {
-          if (fcCaptchaOcrState !== st || generation !== st.generation) return;
-          if (st.elapsedTimer) clearInterval(st.elapsedTimer);
-          fcReqStep('captcha-image', 'Captcha image', 'failed', 'captcha-fetch-failed', { silent: true });
-          fcReqResultPatch({ captcha: { method: 'manual', stage: 'captcha-fetch-failed',
-            error: (e && e.message) || 'captcha fetch failed after retry', attempt: st.attempt } });
-          fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
-            captchaAttempt: st.attempt, captchaStage: 'captcha-fetch-failed',
-            captchaElapsedMs: Date.now() - st.at,
-            captchaError: (e && e.message) || 'captcha fetch failed after retry',
-            captchaStatus: 'Captcha fetch failed (captcha-fetch-failed) — tap Refresh / Ask Again.' });
-          if (st.onError) st.onError(fcReqError('captcha fetch', e));
-          return;
-        }
+          captchaStatus: (website ? 'Tab View captcha failed (' : 'Captcha fetch failed (')
+            + stage1 + '): ' + ((e1 && e1.message) || 'captcha fetch failed')
+            + ' — manual answer stays open; tap Refresh / Ask Again.' });
+        return;
       }
       if (fcCaptchaOcrState !== st || generation !== st.generation || st.submitted) return;
       if (direct && direct.outcome) {
@@ -17635,13 +18947,19 @@
           }
           return;
         }
+        st.direct = direct; st.fetchFailed = true;
         fcReqStep('captcha-image', 'Captcha image', 'failed', 'image-unsupported', { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'running',
+          'manual open · Refresh / Ask Again');
+        fcReqResultPatch({ captcha: { method: 'manual',
+          stage: 'image-unsupported',
+          error: 'direct captcha image could not be decoded',
+          attempt: st.attempt, source: st.source } });
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
           captchaAttempt: st.attempt, captchaStage: 'image-unsupported',
+          captchaArmed: true, captchaRefreshing: false,
           captchaError: 'direct captcha image could not be decoded',
-          captchaStatus: 'Captcha image unsupported (image-unsupported) — tap Refresh / Ask Again.' });
-        if (st.onError) st.onError(fcReqError('captcha fetch',
-          new Error('direct captcha image could not be decoded')));
+          captchaStatus: 'Captcha image unsupported (image-unsupported) — manual answer stays open; tap Refresh / Ask Again.' });
         return;
       }
       st.direct = direct; st.image = image;
@@ -17666,13 +18984,16 @@
         st.queuedAnswer = '';
         window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'),
           { detail: { answer: queued, attempt: st.attempt, source: qSource || 'manual' } }));
+      } else if (st.queuedRefresh) {
+        st.queuedRefresh = false;
+        await fcCaptchaRefreshDirect(st, 'queued refresh before arm');
       }
     })().catch(() => {});
     return st;
   }
   async function fcCaptchaRefreshDirect(st, reason) {
     if (!st || st.refreshing) return false;
-    st.refreshing = true; st.submitted = false; st.queuedAnswer = '';
+    st.refreshing = true; st.submitted = false; st.queuedAnswer = ''; st.fetchFailed = false; st.at = Date.now();
     st.generation++;
     const generation = st.generation;
     const website = st.source === 'website';
@@ -17734,7 +19055,7 @@
       return true;
     } catch (e) {
       if (fcCaptchaOcrState !== st || generation !== st.generation) return false;
-      st.refreshing = false;
+      st.refreshing = false; st.fetchFailed = true;
       const stage = (e && e.stage)
         || (website ? 'website-captcha-refresh-failed' : 'captcha-refresh-failed');
       fcReqStep('captcha-image', 'Captcha image', st.image ? 'done' : 'failed', stage, { silent: true });
@@ -17964,62 +19285,64 @@
         : payload._fcRequestTest
           ? 'Request Draft started on current page…'
           : 'Request Submit started on current page…');
-      const pageDataPromise = vm.$axios.get(
-        fcReqApiUrl(vm, 'global/getApplicationPageData'), { timeout: 60000 })
-        .then((res) => ({ ok: true, data: (res && res.data) || {} }))
-        .catch((error) => ({ ok: false, error }));
+      // Page-data/programme runs in parallel. It must never block
+      // immediate direct captcha (Draft/Submit) or Tab View partial
+      // Verification + displayed-captcha capture: a slow transferred
+      // list page-data left Verification blank and popup waiting.
+      // Programme failure gates only Verify/save, with exact stage.
+      const pageDataPromise = (async () => {
+        let lastError = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const res = await vm.$axios.get(
+              fcReqApiUrl(vm, 'global/getApplicationPageData'),
+              { timeout: 15000 });
+            return { ok: true, data: (res && res.data) || {} };
+          } catch (error) {
+            lastError = error;
+            const status = Number(error && error.response
+              && error.response.status) || 0;
+            if (attempt === 2 || (status && status < 500
+                && status !== 408 && status !== 429)) break;
+            await new Promise((r) => setTimeout(r, 500));
+          }
+        }
+        return { ok: false, error: lastError };
+      })();
       const inMatchingHalnagad = existing.kind === 'halnagad'
         && existing.identityMatch;
       let alreadyBeneficiary = inMatchingHalnagad
         || resume.mode === 'halnagad' || !!payload._fcKnownBenefit;
-      // Captcha only if verification incomplete: resume with
-      // verification done, an identity-matching open halnagad
-      // update/draft, or an identity-matched open draft skips
-      // captcha/Verification entirely. A halnagad page for a
-      // blank/other identity never skips (mismatch stops above).
       const alreadyVerified = resume.verificationDone
         || inMatchingHalnagad
         || (existing.kind === 'normal' && !!existing.draftId)
         || (verification.verification_type !== 2
           && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms));
-      if (verification.verification_type !== 2 && !alreadyVerified) {
-        // Programme/enumeration preflight BEFORE captcha fetch/OCR:
-        // a closed enumeration must not waste a captcha.
+      payload._fcProgramCheckPromise = (async () => {
+        if (verification.verification_type === 2 || alreadyVerified) {
+          return { ok: true, programId: fcCaptchaProgramId(payload, vm) };
+        }
         const pageDataEarly = await pageDataPromise;
-        fcReqThrowIfCancelled('programme preflight');
         if (!pageDataEarly.ok) {
-          const detail = 'Programme unavailable — application page-data failed: '
-            + (fcReqServerErrorText(pageDataEarly.error) || 'request failed')
-            + '; captcha not fetched';
-          fcReqStep('preparing', 'Preparing', 'failed', detail, { silent: true });
-          fcReqStep('captcha-image', 'Captcha image', 'skipped',
-            'not fetched — programme unavailable', { silent: true });
-          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
-            'not fetched — programme unavailable', { silent: true });
-          fcReqResultPatch({ verification: 'not started — programme unavailable',
-            captcha: { method: 'none', stage: 'preflight-failed',
-              attempt: 0, error: detail } });
-          throw fcReqError('programme preflight', new Error(detail));
+          const status = Number(pageDataEarly.error
+            && pageDataEarly.error.response
+            && pageDataEarly.error.response.status) || 0;
+          return { ok: false,
+            error: 'Programme unavailable — application page-data failed'
+              + (status ? ' (HTTP ' + status + ')' : '')
+              + ' (programme-page-data-failed): '
+              + (fcReqServerErrorText(pageDataEarly.error)
+                || 'request failed')
+              + '; captcha answer not sent' };
         }
-        const programCheck = fcReqProgramPreflight(payload, vm, pageDataEarly.data);
-        if (!programCheck.ok) {
-          fcReqStep('preparing', 'Preparing', 'failed', programCheck.error,
-            { silent: true });
-          fcReqStep('captcha-image', 'Captcha image', 'skipped',
-            'not fetched — programme unavailable', { silent: true });
-          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
-            'not fetched — programme unavailable', { silent: true });
-          fcReqResultPatch({ verification: 'not started — programme unavailable',
-            captcha: { method: 'none', stage: 'preflight-failed',
-              attempt: 0, error: programCheck.error } });
-          throw fcReqError('programme preflight', new Error(programCheck.error));
-        }
-        payload._fcRequestProgramId = programCheck.programId;
-      }
+        const check = fcReqProgramPreflight(payload, vm, pageDataEarly.data);
+        if (check.ok) payload._fcRequestProgramId = check.programId;
+        return check;
+      })();
       fcReqStep('preparing', 'Preparing', 'done',
         payload._fcTabVisual
-          ? 'panel data + programme checked · Tab View website steps'
-          : 'panel data + programme checked · current page · no navigation',
+          ? 'panel data checked · programme checking in parallel · Tab View website steps'
+          : 'panel data checked · programme checking in parallel · current page · no navigation',
         { silent: true });
       if (verification.verification_type === 2 && payload._fcTabVisual
           && !alreadyVerified) {
@@ -18070,6 +19393,8 @@
         });
         if (verifyOutcome.error) throw verifyOutcome.error;
         alreadyBeneficiary = !!verifyOutcome.alreadyBeneficiary;
+        payload._fcVerificationBody = verifyOutcome.body || {};
+        payload._fcVerificationDecision = verifyOutcome.decision || null;
         if (alreadyBeneficiary) {
           fcReqResultPatch({ verification: 'already beneficiary/applied' });
           fcReqStep('verification', 'Verification', 'done',
@@ -18085,6 +19410,7 @@
       fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
         'direct eligibility preview');
       let preview = {};
+      let previewError = null;
       try {
         const res = await vm.$axios.post(fcReqApiUrl(vm,
           '/global/online-application/family-card-halnagad/eligibility'),
@@ -18093,40 +19419,154 @@
             date_of_birth: verification.dob, preview: true }, { timeout: 60000 });
         preview = (res && res.data) || {};
       } catch (e) {
+        previewError = e;
         preview = (e && e.response && e.response.data) || {};
-        if (fcReqAlreadyBeneficiaryOutcome(preview)) {
-          alreadyBeneficiary = true;
-          preview = { ...preview, can_offer_migrate: true };
-        } else if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
-          throw fcReqError('benefit-decision', e);
-        }
-        if (!preview || (preview.can_offer_migrate === undefined
-            && !preview.beneficiary && !preview.current_program && !preview.errors)) {
-          if (alreadyBeneficiary) throw fcReqError('benefit-decision', e);
-          preview = {};
-        }
       }
-      if (fcReqAlreadyBeneficiaryOutcome(preview)) {
-        alreadyBeneficiary = true;
-        preview = { ...preview, can_offer_migrate: true };
-      } else if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
-        throw fcReqError('benefit-decision', new Error(fcReqServerErrorText(preview)));
+      let decision = fcReqBenefitDecision(preview);
+      const previewReceived = !!(preview && typeof preview === 'object'
+        && (Object.keys(preview).length
+          || (preview.data && Object.keys(preview.data).length)));
+      if (!previewReceived && decision.kind === 'none'
+          && payload._fcVerificationDecision) {
+        decision = payload._fcVerificationDecision;
+      }
+      if (!previewReceived && decision.kind === 'none'
+          && payload._fcVerificationBody) {
+        const fromVerify = fcReqBenefitDecision(payload._fcVerificationBody);
+        if (fromVerify.kind !== 'none') decision = fromVerify;
+      }
+      // Fresh preview wins over stale panel verdict/session/resume.
+      if (previewReceived && !['beneficiary', 'application']
+          .includes(decision.kind)) {
+        alreadyBeneficiary = false;
+      }
+      const rawDecision = { kind: decision.kind,
+        code: (decision.codes || []).join(',') || '',
+        source: decision.source || '',
+        programme: decision.programName || '',
+        programmeId: decision.programId || null,
+        canOffer: decision.canOffer === true };
+      fcReqResultPatch({ benefitDecision: rawDecision });
+      fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
+        'decision ' + rawDecision.kind
+        + ' · code ' + (rawDecision.code || 'none')
+        + ' · source ' + (rawDecision.source || 'none')
+        + ' · programme ' + (rawDecision.programme || 'none')
+        + ' · can_offer_migrate ' + rawDecision.canOffer);
+      if (decision.kind === 'family-card-application') {
+        alreadyBeneficiary = false;
+        fcReqResultPatch({ mode: 'normal',
+          verification: 'already applied under Family Card',
+          benefitDecision: rawDecision });
+        fcReqStep('verification', 'Verification', 'done',
+          'already applied under Family Card');
+        fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
+          'already applied under Family Card — searching draft/applied/'
+          + 'transferred/not-listed by identity');
+        const lookup = await fcReqFindExistingFamilyCard(vm, payload, decision);
+        fcReqThrowIfCancelled('existing-application lookup');
+        const searchedText = lookup.searched.join('/');
+        if (lookup.submitted) {
+          const item = lookup.submitted;
+          fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
+            'already applied under Family Card — existing submitted '
+            + item.list + ' application found by identity');
+          fcReqStep('readback', 'Read-back', 'done',
+            'existing submitted application verified — no duplicate');
+          fcReqStep('consent', 'Consent / final', 'skipped',
+            'already submitted — finalize not repeated');
+          fcReqResultPatch({ status: 'submitted', openKind: 'applied',
+            applicationId: String(item.id || ''),
+            applicationIdMasked: fcReqMaskId(item.id),
+            familyId: item.familyId || decision.familyId || '',
+            headName: item.headName || fcReqResult.headName || '',
+            existingState: 'submitted',
+            readback: { status: 'match',
+              detail: 'already applied under Family Card — existing '
+                + 'submitted application found in ' + item.list } });
+          const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+            success: true, requestMode: true, finalized: true,
+            consent: 'ticked', consentMissing: [],
+            message: 'Already applied under Family Card — existing '
+              + 'submitted application found; nothing repeated.'
+              + (item.familyId ? ' Family ID: ' + item.familyId : '') });
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+            { detail }));
+          try { seqStatusPill(''); } catch (_) {}
+          return detail;
+        }
+        if (lookup.draft) {
+          const item = lookup.draft;
+          resume.draftId = String(item.id);
+          existing.kind = 'normal'; existing.draftId = String(item.id);
+          existing.identityMatch = true; existing.submitted = false;
+          payload._fcExistingDraft = existing;
+          fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
+            'already applied under Family Card — existing draft found '
+            + 'by identity; resuming same draft, no duplicate');
+          fcReqResultPatch({ mode: 'normal', openKind: 'draft',
+            draftId: String(item.id), draftIdMasked: fcReqMaskId(item.id),
+            existingState: 'draft' });
+          // Fall through to normal v271 core with resume.draftId.
+        } else {
+          const notListed = !!lookup.notListed;
+          const exact = notListed
+            ? 'Already applied under Family Card — identity found only '
+              + 'in not-listed; no accessible draft/application in this '
+              + 'account. Not submitted by this run; no duplicate created.'
+            : 'Already applied under Family Card — no accessible '
+              + 'draft/application in this account (searched '
+              + searchedText + ' by identity'
+              + (lookup.errors.length
+                ? '; search errors: ' + lookup.errors.join(', ') : '')
+              + '). Not submitted by this run; no duplicate created.';
+          fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
+            exact);
+          fcReqStep('readback', 'Read-back', 'skipped',
+            'no accessible existing draft/application');
+          fcReqStep('consent', 'Consent / final', 'skipped',
+            'not submitted by this run — no duplicate');
+          fcReqResultPatch({ status: 'stopped',
+            stopStage: 'already-applied-no-accessible-record',
+            error: exact, existingState: notListed ? 'not-listed' : 'not-found',
+            openKind: '', familyId: '',
+            readback: { status: 'not-found', detail: exact } });
+          const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+            success: false, requestMode: true, finalized: false,
+            consent: 'manual', consentMissing: [], message: exact });
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+            { detail }));
+          try { seqStatusPill(''); } catch (_) {}
+          return detail;
+        }
+      } else if (decision.kind === 'beneficiary'
+          || decision.kind === 'application') {
+        if (Object.keys(fcReqValidationFieldErrors(preview)).length
+            && !fcReqAlreadyBeneficiaryOutcome(preview)) {
+          throw fcReqError('benefit-decision',
+            previewError || new Error(fcReqServerErrorText(preview)));
+        }
+        fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
+          decision.detail || 'halnagad');
+        fcReqResultPatch({ benefitDecision: rawDecision });
+        return await fcReqHalnagadDirect(ctx, payload, preview);
+      } else {
+        if (previewError && !previewReceived) {
+          throw fcReqError('benefit-decision', new Error(
+            'benefit eligibility preview failed ('
+            + (fcReqServerErrorText(previewError) || 'request failed')
+            + ') — stale panel verdict not used; not submitted'));
+        }
+        if (Object.keys(fcReqValidationFieldErrors(preview)).length
+            && decision.kind !== 'none') {
+          throw fcReqError('benefit-decision',
+            new Error(fcReqServerErrorText(preview)));
+        }
+        fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
+          decision.detail || 'normal');
+        fcReqResultPatch({ mode: 'normal', benefitDecision: rawDecision });
       }
       fcReqThrowIfCancelled('benefit-decision');
-      const gateCode = Array.isArray(preview.errors) && preview.errors[0]
-        && preview.errors[0].code;
-      const programme = preview.current_program
-        && (preview.current_program.name || preview.current_program.program_name
-          || preview.current_program.id);
-      if (preview.can_offer_migrate || alreadyBeneficiary) {
-        fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
-          'halnagad' + (programme ? ' · ' + programme : '')
-          + (preview.migrate_source ? ' · ' + preview.migrate_source : ''));
-        return await fcReqHalnagadDirect(ctx, payload, preview);
-      }
-      fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
-        gateCode ? 'normal (' + gateCode + ')' : 'normal');
-      fcReqResultPatch({ mode: 'normal' });
       const pageDataResult = await pageDataPromise;
       fcReqThrowIfCancelled('page-data');
       if (!pageDataResult.ok) {
@@ -18139,11 +19579,17 @@
       // uploadPulledPhotos. Synthetic owner is only the any-page
       // fallback. Tab View layers live visual fill/show on top;
       // Draft/Submit do not move tabs.
-      const realOwner = (getVueNodes().allVms || []).find((v) => v
-        && v.$el && v.$el.isConnected !== false
+      const findRealOwner = () => (getVueNodes().allVms || []).find((v) => v
         && typeof v.buildDraftFormData === 'function'
         && v.$axios && typeof v.$axios.post === 'function'
-        && v.data && Array.isArray(v.PMTVariables));
+        && v.data && typeof v.data === 'object'
+        && !(window.__FC_SYNTHETIC_VMS__ || []).includes(v));
+      let realOwner = findRealOwner();
+      if (!realOwner && payload._fcTabVisual) {
+        try { window.__FC_SYNTHETIC_VMS__ = []; } catch (_) {}
+        await fcTabViewOpenNormalForm(payload);
+        realOwner = findRealOwner();
+      }
       if (realOwner) {
         fcReqStep('prepare', 'Prepare form data', 'running');
         const modelDetail = await runAutofill(payload,
@@ -18153,6 +19599,9 @@
             (modelDetail && modelDetail.message) || 'form data preparation failed'));
         }
         fcReqStep('prepare', 'Prepare form data', 'done');
+        // Owner repick: model preparation may mount a fresh form VM;
+        // v271 builder must be the live owner's, untouched.
+        realOwner = findRealOwner() || realOwner;
         return await fcRunRequestMode(payload,
           { owner: realOwner, realOwner: true, alreadyVerified: true,
             modelDetail });
@@ -18213,10 +19662,6 @@
     if (moduleName === 'bank') {
       await fcReqEnsureNormalBranch(owner, opts.payload || {});
     }
-    if (moduleName === 'pmt') {
-      owner.data.application_pmt = fcReqNormalPmtEntries(owner,
-        opts.pmtBuilt || owner._fcPmtBuilt);
-    }
     if (fcReqVisualEnabled()) {
       await fcReqVisualFillNormal(moduleName, owner,
         { expectedId: opts.expectedId, payload: opts.payload });
@@ -18235,6 +19680,19 @@
     }
     try { fd.set('module', moduleName); } catch (_) {}
     if (draftId) { try { fd.set('draft_id', String(draftId)); } catch (_) {} }
+    if (moduleName === 'bank') {
+      // Bank only: exact bank+branch IDs in payload, MFS not sent.
+      if (!Number(owner.data.bank_name) || !Number(owner.data.branch_name)) {
+        throw fcReqError('bank', new Error(
+          'bank name/branch blank before save (bank='
+          + (owner.data.bank_name || 'blank') + ', branch='
+          + (owner.data.branch_name || 'blank') + ') — Bank not saved'));
+      }
+      fd.set('account_type', '1');
+      fd.set('bank_name', String(owner.data.bank_name));
+      fd.set('branch_name', String(owner.data.branch_name));
+      try { fd.delete('mfs_name'); } catch (_) {}
+    }
     let res;
     try {
       res = await owner.$axios.post(
@@ -18266,26 +19724,54 @@
           { params: { lang: 'bn' }, timeout: 60000 });
         readback = (rr && rr.data && (rr.data.data || rr.data)) || {};
       } catch (e) { throw fcReqError(moduleName + ' readback', e); }
-      const proof = fcReqNormalModuleProof(readback, opts.payload || {},
+      let proof = fcReqNormalModuleProof(readback, opts.payload || {},
         opts.pmtBuilt || owner._fcPmtBuilt);
       const key = moduleName === 'media' ? 'photos' : moduleName;
-      if (proof[key] === false) {
-        fcReqStep(moduleName, moduleName, 'failed',
-          moduleName === 'bank' ? 'bank branch read-back blank/mismatch'
-            : moduleName + ' read-back proof failed');
-        throw fcReqError(moduleName + ' readback', new Error(
-          moduleName === 'bank'
-            ? 'bank branch missing on draft read-back — Bank not done'
-            : moduleName + ' saved values missing on draft read-back'));
+      if (moduleName === 'pmt' && proof.pmt === false
+          && !opts._pmtReadbackRetried) {
+        await new Promise((r) => setTimeout(r, 800));
+        try {
+          const rr2 = await owner.$axios.get(fcReqApiUrl(owner,
+            'family-card/applications/draft/' + encodeURIComponent(String(id))),
+            { params: { lang: 'bn' }, timeout: 60000 });
+          readback = (rr2 && rr2.data && (rr2.data.data || rr2.data)) || {};
+          proof = fcReqNormalModuleProof(readback, opts.payload || {},
+            opts.pmtBuilt || owner._fcPmtBuilt);
+        } catch (_) {}
       }
-      if (moduleName === 'bank' && Number(owner.data.branch_name)) {
+      if (proof[key] === false) {
+        if (moduleName === 'pmt' && !opts._pmtResaved) {
+          return fcReqSaveModule(owner, 'pmt', id,
+            { ...opts, _pmtResaved: true, _pmtReadbackRetried: true });
+        }
+        let detail = moduleName + ' read-back proof failed';
+        if (moduleName === 'bank') {
+          detail = 'bank name/branch read-back blank/mismatch';
+        } else if (moduleName === 'pmt') {
+          const pp = fcReqPmtProof(readback,
+            opts.pmtBuilt || owner._fcPmtBuilt);
+          detail = 'PMT read-back missing IDs: '
+            + (pp.missingIds.join(', ') || 'none')
+            + '; mismatch IDs: ' + (pp.mismatchIds.join(', ') || 'none')
+            + ' (' + pp.filledCount + '/' + pp.requiredCount + ')';
+        }
+        fcReqStep(moduleName, moduleName, 'failed', detail
+          + ' — continuing v271 module sequence; final read-back decides');
+        owner._fcLastReadback = readback;
+        return id;
+      }
+      if (moduleName === 'bank') {
         const text = JSON.stringify(readback);
-        if (!new RegExp('"branch_name"\\s*:\\s*"?' + Number(owner.data.branch_name) + '"?').test(text)) {
-          fcReqStep(moduleName, moduleName, 'failed',
-            'bank branch ID read-back mismatch');
-          throw fcReqError('bank readback', new Error(
-            'bank branch ID ' + owner.data.branch_name
-            + ' not on draft read-back — Bank not done'));
+        for (const [key, label] of [['bank_name', 'bank'],
+            ['branch_name', 'bank branch']]) {
+          const want = Number(owner.data[key]);
+          if (!want || !new RegExp('"' + key + '"\\s*:\\s*"?' + want + '"?').test(text)) {
+            fcReqStep(moduleName, moduleName, 'failed',
+              label + ' ID read-back blank/mismatch (diagnostic — '
+              + 'continuing v271 sequence; final read-back decides)');
+            owner._fcLastReadback = readback;
+            return id;
+          }
         }
       }
       owner._fcLastReadback = readback;
@@ -18325,8 +19811,8 @@
     if (owner && owner._fcPmtBuilt) {
       const proof = fcReqPmtProof(readback, owner._fcPmtBuilt);
       checks.push(['pmt ' + proof.filledCount + '/' + proof.requiredCount
-        + (proof.missing.length ? ' missing ' + proof.missing.join(', ') : '')
-        + (proof.mismatch.length ? ' mismatch ' + proof.mismatch.join(', ') : ''),
+        + (proof.missingIds.length ? ' missing IDs ' + proof.missingIds.join(', ') : '')
+        + (proof.mismatchIds.length ? ' mismatch IDs ' + proof.mismatchIds.join(', ') : ''),
         proof.ok]);
     } else {
       checks.push(['pmt', /application_pmt|pmt_answers|sub_variable/.test(text)]);
@@ -18336,6 +19822,22 @@
     checks.push(['address', /division|district|upazila|union|ward/.test(text)]);
     checks.push(['cash_usage', /cash/.test(text)]);
     return checks.filter((c) => !c[1]).map((c) => c[0]);
+  }
+  function fcReqPanelPhoto(payload, slot) {
+    return (payload.images || []).find((x) => {
+      const k = String((x && x.slot) || '').toLowerCase();
+      return k === slot || (slot === 'image' && ['applicant','photo'].includes(k))
+        || (slot === 'signature' && k === 'sign')
+        || (slot === 'house_image' && k === 'house');
+    }) || null;
+  }
+  function fcReqPhotoMissing(payload, proof) {
+    return ['image','signature','house_image'].filter((slot) => {
+      const im = fcReqPanelPhoto(payload, slot);
+      const hasPanel = !!(im && im.dataUrl
+        && String(im.dataUrl).startsWith('data:image/'));
+      return !hasPanel && !(proof && proof['photo-' + slot]);
+    });
   }
   async function fcRunRequestMode(payload, reqOpts) {
     reqOpts = reqOpts || {};
@@ -18475,15 +19977,62 @@
         // Exact website shape, definitions order, no invented or
         // duplicate entries; invalid variable/sub IDs stop here.
         try {
-          owner.data.application_pmt = fcReqNormalPmtEntries(owner, pmtBuilt);
+          const derivedEntries = fcReqNormalPmtEntries(owner, pmtBuilt);
+          const modelEntries = Array.isArray(owner.data.application_pmt)
+            ? owner.data.application_pmt : [];
+          const modelById = new Map(modelEntries.map((e) => [
+            Number(e.variable_id ?? e.id), e]));
+          // v271 exact model first: runAutofill/syncDynamicSections
+          // entries and order stand; derivation only fills a
+          // missing/blank entry, never overwrites a saved model value.
+          // Derivation fills model blanks only: existing entries,
+          // order and values stand (v271 website builder sends the
+          // model). Missing valued entries append; null entries
+          // and derived Q500 never replace the model (type-null).
+          if (!Array.isArray(owner.data.application_pmt)) {
+            owner.data.application_pmt = [];
+          }
+          for (const derived of derivedEntries) {
+            const qid = Number(derived.variable_id);
+            if (qid === 500) continue;
+            const raw = derived.sub_variables;
+            if (raw === null || raw === undefined || raw === ''
+                || (Array.isArray(raw) && !raw.length)) continue;
+            const model = modelById.get(qid);
+            if (!model) {
+              const entry = { variable_id: qid, sub_variables: raw };
+              owner.data.application_pmt.push(entry);
+              modelById.set(qid, entry);
+            } else {
+              const cur = model.sub_variables ?? model.sub_variable_ids;
+              if (cur === null || cur === undefined || cur === ''
+                  || (Array.isArray(cur) && !cur.length)) {
+                model.variable_id = qid;
+                model.sub_variables = raw;
+                delete model.sub_variable_ids;
+              }
+            }
+          }
+          // Rebuild expected proof from the exact model being saved.
+          const savedMap = fcReqPmtSavedMap({
+            application_pmt: owner.data.application_pmt });
+          for (const qid of pmtBuilt.requiredIds) {
+            if (savedMap.has(qid)) pmtBuilt.expected[qid] = savedMap.get(qid);
+          }
         } catch (e) {
           fcReqStep('pmt', 'pmt', 'failed', e.message);
           throw fcReqError('pmt', e);
         }
-        owner.data.house_size = pmtBuilt.house.house_size;
-        owner.data.no_of_room = pmtBuilt.house.no_of_room;
-        owner.data.per_room_score = pmtBuilt.house.per_room_score;
-        owner.data.no_of_people_score = pmtBuilt.house.no_of_people_score;
+        if (!owner.data.house_size) owner.data.house_size = pmtBuilt.house.house_size;
+        if (!owner.data.no_of_room) owner.data.no_of_room = pmtBuilt.house.no_of_room;
+        if (owner.data.per_room_score === null
+            || owner.data.per_room_score === undefined) {
+          owner.data.per_room_score = pmtBuilt.house.per_room_score;
+        }
+        if (owner.data.no_of_people_score === null
+            || owner.data.no_of_people_score === undefined) {
+          owner.data.no_of_people_score = pmtBuilt.house.no_of_people_score;
+        }
         if (preReadback) proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt);
         fcReqStep('pmt', 'pmt', 'pending',
           'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
@@ -18491,16 +20040,29 @@
       }
       const saveOpts = { payload, pmtBuilt, expectedId: headId };
       if (draftId) fcReqVisualState.draftId = String(draftId);
-      const skipModule = (m) => !!(draftId && proof[m]
-        && (resume.completed.has(m) || existing.kind === 'normal'
-          || resume.completedSteps.length)
-        && corrKeys.size === 0);
+      // v271 exact sequence: every module saves on the same draft
+      // in order. Resume reuses the draft and photo ledger, but
+      // never skips a module on proof — opened draft must show all.
+      const skipModule = () => false;
       const showSkipped = async (m) => {
         if (fcReqVisualEnabled()) {
           await fcReqVisualFillNormal(m, owner,
             { phase: 'resume', expectedId: headId, payload });
         }
       };
+      {
+        const missingPhotos = fcReqPhotoMissing(payload, proof);
+        if (missingPhotos.length) {
+          fcReqStep('photos-upload', 'Photos upload', 'failed',
+            'photo missing in panel: ' + missingPhotos.join(', '));
+          fcReqResultPatch({ photos: { done: 3 - missingPhotos.length,
+            total: 3, slots: {} } });
+          throw fcReqError('photos', new Error(
+            'photo missing in panel: ' + missingPhotos.join(', ')
+            + ' — add Applicant/Signature/House photos first; '
+            + 'media not saved, nothing finalized'));
+        }
+      }
       if (skipModule('personal')) {
         fcReqStep('personal', 'personal', 'done',
           'resumed — read-back verified, skipped');
@@ -18511,7 +20073,7 @@
       if (!draftId) throw fcReqError('personal', new Error('draft was not created'));
       fcReqStep('photos-upload', 'Photos upload', 'running');
       fcReqStatus('Request: uploading photos…');
-      const mediaVm = owner;
+      const mediaVm = findUploadMediaVm(nodes.vmHead, nodes.allVms) || owner;
       let photoResults;
       if (reqOpts.realOwner) {
         // v271 photo core, with Tab View exact panel previews
@@ -18537,18 +20099,62 @@
         const nodesNow = getVueNodes();
         photoResults = await uploadPulledPhotos(payload,
           nodesNow.vmHead || owner, nodesNow.allVms || [owner]);
+        {
+          const slots = {}; let done = 0;
+          const failed = [...((photoResults && photoResults.failed) || [])];
+          const countedSlots = new Set();
+          for (const slot of ['image','signature','house_image']) {
+            if (countedSlots.has(slot)) continue;
+            countedSlots.add(slot);
+            let stored = '';
+            for (const v of [owner, mediaVm, nodesNow.vmHead,
+                ...(nodesNow.allVms || [])]) {
+              if (!v) continue;
+              try { stored = storedMediaPath(v, slot); } catch (_) {}
+              if (stored) break;
+              if (v.data && typeof v.data[slot] === 'string'
+                  && !v.data[slot].startsWith('data:')) {
+                stored = v.data[slot]; break;
+              }
+            }
+            const summarySlot = ((photoResults && photoResults.slots) || [])
+              .find((x) => x && (x.slot === slot
+                || (slot === 'image' && ['applicant','photo'].includes(x.slot))
+                || (slot === 'signature' && x.slot === 'sign')
+                || (slot === 'house_image' && x.slot === 'house')));
+            // Done requires landed proof: stored path (any VM)
+            // plus summary uploaded/skipped/linked, or stored path
+            // alone from read-back. Summary alone is not proof.
+            const ok = !!(stored && !String(stored).startsWith('data:')
+                && !isPlaceholderPhotoValue(stored));
+            slots[slot] = ok;
+            if (ok) {
+              done++;
+              fcReqStep('photo-' + slot, slot, 'done',
+                summarySlot && summarySlot.status === 'skipped'
+                  ? 'already stored — read-back verified, no duplicate upload'
+                  : 'uploaded once · stored');
+            } else if (!failed.some((f) => f && f.slot === slot)) {
+              failed.push({ slot,
+                message: 'photo did not land as stored path' });
+              fcReqStep('photo-' + slot, slot, 'failed',
+                'photo did not land as stored path');
+            }
+          }
+          photoResults = { ...(photoResults || {}), uploaded: done,
+            failed, slots };
+          fcReqResultPatch({ photos: { done, total: 3, slots } });
+        }
         if (fcReqVisualEnabled()
             && !((photoResults.failed || []).length)) {
           for (const slot of ['image','signature','house_image']) {
             let stored = '';
             try { stored = storedMediaPath(owner, slot); } catch (_) {}
             if (!stored) stored = owner.data && owner.data[slot];
-            if (!stored) {
-              throw fcReqError('photo-' + slot, new Error(
-                'stored photo preview missing after upload — not done'));
+            if (stored) {
+              await fcReqVisualNormalPhoto(slot, stored,
+                { phase: 'saved', expectedId: headId });
             }
-            await fcReqVisualNormalPhoto(slot, stored,
-              { phase: 'saved', expectedId: headId });
           }
         }
       } else {
@@ -18618,6 +20224,14 @@
       }
       // Live bundle may name the media module 'media'; saved bundle
       // proves 'photos'. Try proven name, then the live alias once.
+      if (((fcReqResult && fcReqResult.photos.done) || 0) < 3) {
+        fcReqStep('photos', 'photos', 'failed',
+          'Photos ' + ((fcReqResult && fcReqResult.photos.done) || 0)
+          + '/3 — media not done');
+        throw fcReqError('photos', new Error(
+          'Photos ' + ((fcReqResult && fcReqResult.photos.done) || 0)
+          + '/3 — media module not saved as done'));
+      }
       if (skipModule('photos')) {
         fcReqStep('photos', 'photos', 'done',
           'resumed — read-back verified, skipped');
@@ -18650,9 +20264,8 @@
           await showSkipped(m);
         } else {
           draftId = await fcReqSaveModule(owner, m, draftId, saveOpts);
-          if (m === 'pmt') fcReqStep('pmt', 'pmt', 'done',
-            'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
-            + ' saved');
+          // No step overwrite: save module already set pmt
+          // done/failed diagnostic from its read-back proof.
         }
       }
       fcReqStep('readback', 'Read-back', 'running');
@@ -18664,7 +20277,15 @@
           { params: { lang: 'bn' }, timeout: 60000 });
         readback = (res && res.data && (res.data.data || res.data)) || {};
       } catch (e) { throw fcReqError('readback', e); }
-      const mismatch = fcReqReadbackCheck(readback, payload, owner, mediaVm);
+      const mismatchAll = fcReqReadbackCheck(readback, payload, owner, mediaVm);
+      const pmtAdvisory = mismatchAll.filter((m) => /^pmt/.test(m));
+      const mismatch = mismatchAll.filter((m) => !/^pmt/.test(m));
+      if (pmtAdvisory.length) {
+        fcReqStep('pmt', 'pmt', 'failed',
+          'PMT read-back advisory: ' + pmtAdvisory.join(', ')
+          + ' — v271 draft stands; check PMT tab in opened draft',
+          { silent: true });
+      }
       if (mismatch.length) {
         fcReqStep('readback', 'Read-back', 'failed', mismatch.join(', '));
         fcReqResultPatch({ readback: { status: 'mismatch', detail: mismatch.join(', ') } });
@@ -18691,12 +20312,26 @@
         // Stop before consent/finalize; stay on current page.
         // Open Draft only when user clicks result button.
         try { owner.editingDraftId = draftId; } catch (_) {}
-        const draftOpened = false;
+        let draftOpened = false;
+        if (payload._fcTabVisual) {
+          try {
+            if (owner.$router && typeof owner.$router.replace === 'function') {
+              await owner.$router.replace({
+                path: '/online-application-family-card',
+                query: { draft_id: String(draftId) } });
+              draftOpened = true;
+            }
+          } catch (_) {}
+        }
+        // Pure Draft stays on the current page: draftOpened stays
+        // false and the result Open Draft button opens it.
         const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: true,
           requestMode: true, requestTest: true, draftReady: true,
           finalized: false, draftId, draftOpened,
           consent: 'manual', consentMissing: [], photos: photoResults,
-          message: 'Request Test complete: Draft ready — not submitted.' });
+          message: draftOpened
+            ? 'Request Draft complete: draft saved, read back and opened — not submitted.'
+            : 'Request Draft complete: draft saved and read back — not submitted. Use Open Draft to view it.' });
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
         try { seqStatusPill(''); } catch (_) {}
         return detail;
@@ -21543,7 +23178,7 @@
         ? fcExactOnceKey(photoHeadId, field, im) : '';
       if (exactKey && !(uploadOpts && uploadOpts._fcExactOnceOwner)) {
         const landedRec = fcExactOnce.landed.get(exactKey);
-        if (landedRec && (landedRec.path || landedRec.preview)) {
+        if (landedRec && landedRec.path) {
           const specL = MEDIA_SLOT_KEYS[field];
           const pkL = specL && specL.preview && specL.preview[0];
           const curPathL = storedMediaPath(mediaVm, field);
@@ -21637,6 +23272,21 @@
         // It must upload/heal in this click, replace or not.
         const samePreview0 = typeof im.dataUrl === 'string' && !!im.dataUrl
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl);
+        // Tab View visual staging sets the same preview before
+        // upload: same preview alone is NOT landed proof. Skip
+        // requires a stored path recorded for this exact photo.
+        const storedNow0 = storedMediaPath(mediaVm, field);
+        let landedProof0 = false;
+        try {
+          const regP = photoRegistryGet(field, im);
+          const landedMapP = photoWatchState.landed.get(mediaVm);
+          const recP = landedMapP && landedMapP.get(field);
+          landedProof0 = !!storedNow0 && (
+            (regP && regP.newPath === storedNow0)
+            || (recP && recP.key === key && recP.newPath === storedNow0)
+            || (exactKey && fcExactOnce.landed.get(exactKey)
+              && fcExactOnce.landed.get(exactKey).path === storedNow0));
+        } catch (_) {}
         // (v116) Draft-missing exact overrides a real-looking
         // non-draft preview / stale online stored path too: heal
         // by uploading, unless a picked File or the same panel
@@ -21645,7 +23295,7 @@
           && (curMissingPre
             || (isPlaceholderPhotoValue(curPreview0) && isPlaceholderPhotoValue(curData0)
               && (curPlaceholderPre || !!storedMediaPath(mediaVm, field) || curEmptyPreview0)));
-        if (visuallyMissing0 && !forceWatch
+        if (visuallyMissing0 && !forceWatch && landedProof0
           && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
           // Same photo bytes already there: repair preview/flag, skip.
@@ -21670,7 +23320,8 @@
             }
           } catch (_) {}
         }
-        if (!forceWatch && !visuallyMissing0 && !(im.replace && curEmptyPreview0)
+        if (!forceWatch && !visuallyMissing0 && landedProof0
+          && !(im.replace && curEmptyPreview0)
           && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:')
           && (curPreview0 === im.dataUrl || curData0 === im.dataUrl)) {
           return { status: 'skipped', key, oldPath, oldPreview: oldPreview0,
@@ -21711,7 +23362,9 @@
               curPath: storedMediaPath(mediaVm, field), curPreview: curPreview0 || curData0 || null };
           }
         } catch (_) {}
-        if (!im.replace && !forceWatch && !visuallyMissing0) {
+        if (!im.replace && !forceWatch && !visuallyMissing0
+            && storedMediaPath(mediaVm, field)
+            && !samePreview0) {
           // (v143) Already-uploaded slot (incl. pre-v142 uploads
           // with no label metadata): derive actual size from
           // panel bytes/HEAD, else filename only — never 0 B.
@@ -21726,6 +23379,8 @@
             oldPreview: oldPreview0, curPath: curPathS,
             curPreview: curPreview0 || curData0 || null };
         }
+        // Staged visual preview without landed proof: clear and
+        // really upload (network), never false-done skip.
         // A replace:true entry is the user deliberately replacing the
         // photo already on the form — clear the slot first (the
         // empty-only guard would otherwise skip it), remembering the

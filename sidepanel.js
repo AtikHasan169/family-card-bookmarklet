@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.282-live';
+const CURRENT_VERSION_TAG = 'v4.9.283-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.282-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v157';
+const EXPECTED_INJECTOR_VERSION = 'v158';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2340,12 +2340,19 @@ function knownHalnagadBenefitForHead(record) {
     const migratable = ['benefit', 'not_receiving', 'application'];
     const stored = (typeof storedBenefitVerdictFor === 'function')
       ? storedBenefitVerdictFor(head) : null;
-    if (stored && stored.verdict && migratable.includes(stored.verdict)) {
-      return { verdict: stored.verdict,
-        program: stored.program || stored.statusSource || '', source: 'stored' };
+    if (stored && stored.verdict) {
+      // Fresh stored verdict is authoritative. Only a migratable
+      // beneficiary/application (can_offer_migrate true, non-Family
+      // programme) arms halnagad; none/application_only/Family Card
+      // application never falls through to stale record evidence.
+      if (migratable.includes(stored.verdict)
+          && stored.migratable === true && stored.canOffer === true
+          && (!stored.at || Date.now() - Number(stored.at) <= 1800000)) {
+        return { verdict: stored.verdict,
+          program: stored.program || stored.statusSource || '', source: 'stored' };
+      }
+      return null;
     }
-    // Stored none/unverifiable vs strong record evidence below:
-    // evidence wins (stale none must not push normal form).
     const program = String(head.benefit_status_program || head.benefit_program
       || (typeof benefitProgramTextOf === 'function' ? benefitProgramTextOf(head) : '') || '').trim();
     const source = String(head.benefit_status_source || '').trim().toLowerCase();
@@ -2356,9 +2363,9 @@ function knownHalnagadBenefitForHead(record) {
       return { verdict: (code === null || code === 1) ? 'benefit' : 'not_receiving',
         program, source: 'record' };
     }
-    if (source === 'application' && (program || code !== null)) {
-      return { verdict: 'application', program, source: 'record' };
-    }
+    // Record application source alone is not halnagad evidence:
+    // can_offer_migrate + non-Family programme must come from a
+    // fresh preview verdict above.
     // Hand-picked SSNP/card alone is not known benefit evidence.
     if (program && head.benefit_ssnp_auto === true) {
       return { verdict: 'benefit', program, source: 'record' };
@@ -2433,7 +2440,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
     person.benefit_program = stored.program || '';
     if (!Number(person.benefit_card_id || 0)) person.benefit_card_id = Number(stored.cardId || 0) || benefitAutoCardIdFromProgram(person.benefit_program);
   }
-  if (stored && (stored.verdict === 'not_receiving' || stored.verdict === 'application')) {
+  if (stored && (['not_receiving','application','application_only','family_card_application'].includes(stored.verdict))) {
     person.benefit_status_code = stored.statusCode ?? null;
     person.benefit_status_label = stored.statusLabel || '';
     person.benefit_status_source = stored.statusSource || '';
@@ -6294,45 +6301,76 @@ function classifyBenefitResult(input) {
   const inp = input || {};
   const payload = (inp.payload && typeof inp.payload === 'object' && !Array.isArray(inp.payload)) ? inp.payload : null;
   if (!payload) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
-  const cp = payload.current_program;
+  const root = (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
+    ? payload.data : payload;
+  const cp = root.current_program || payload.current_program;
   const programBn = cp && typeof cp === 'object' ? String(cp.name_bn || '') : '';
-  const programEn = cp && typeof cp === 'object' ? String(cp.name_en || '') : (typeof cp === 'string' ? cp : '');
+  const programEn = cp && typeof cp === 'object' ? String(cp.name_en || cp.name || '') : (typeof cp === 'string' ? cp : '');
   const program = (programBn || programEn).trim();
-  const mainId = Number(payload.main_program_id || (cp && typeof cp === 'object' ? cp.id : 0) || 0);
+  const mainId = Number(root.main_program_id || payload.main_program_id
+    || (cp && typeof cp === 'object' ? cp.id : 0) || 0);
   const rawStatus = cp && typeof cp === 'object' ? cp.status : null;
   const statusCode = (rawStatus === null || rawStatus === undefined || rawStatus === '')
     ? null : Number(rawStatus);
+  const errCodes = (Array.isArray(root.errors) ? root.errors
+    : Array.isArray(payload.errors) ? payload.errors : [])
+    .map(e => String((e && e.code) || '').toLowerCase()).filter(Boolean);
+  const source = String(root.migrate_source || payload.migrate_source || '').toLowerCase();
+  const canOffer = root.can_offer_migrate === true || payload.can_offer_migrate === true;
+  const beneficiaryId = root.beneficiary_id || payload.beneficiary_id || null;
+  const applicationId = root.application_id || payload.application_id || null;
+  const familyCardProgram = mainId === 24
+    || /family\s*card|ফ্যামিলি\s*কার্ড/i.test(programBn + ' ' + programEn);
+  const raw = { code: errCodes.join(',') || '', source,
+    programme: program, programmeId: mainId || null, canOffer };
   const isDisabilityProgram = mainId === 3 || /প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|disabilit|disabled/i.test(programBn + ' ' + programEn);
   const cardId = benefitCardId(programBn + ' ' + programEn) || (isDisabilityProgram ? 162 : 0);
-  if (payload.beneficiary_id || payload.migrate_source === 'beneficiary') {
-    // (v4.9.250) Only Active (1) is receiving. Inactive/Waiting/
-    // Deleted do not count. Missing status keeps legacy benefit
-    // behaviour (older confirmed payloads carry no status).
+  // Already applied under Family Card itself is never halnagad.
+  if (errCodes.includes('already_family_card')
+      || errCodes.includes('application_already_family_card')
+      || (familyCardProgram && (source === 'application' || applicationId))) {
+    return { verdict: 'family_card_application', program, programEn,
+      cardId: 0, isDisability: false, mainProgramId: mainId,
+      statusCode, statusLabel: benefitStatusLabel('application', statusCode),
+      statusSource: 'application', canOffer: false, migratable: false, raw };
+  }
+  // application_missing with null beneficiary/application/programme
+  // is normal/no benefit, even if a stale source says application.
+  if (errCodes.includes('application_missing')
+      && !beneficiaryId && !applicationId && !cp) {
+    return { verdict: 'none', program: '', programEn: '', cardId: 0,
+      isDisability: false, mainProgramId: mainId, canOffer: false,
+      migratable: false, raw: { ...raw, programme: '', source } };
+  }
+  if (beneficiaryId || source === 'beneficiary') {
+    const migratable = canOffer && !familyCardProgram;
     if (statusCode !== null && statusCode !== 1) {
       return { verdict: 'not_receiving', program, programEn, cardId: 0,
         isDisability: false, mainProgramId: mainId,
         statusCode, statusLabel: benefitStatusLabel('beneficiary', statusCode),
-        statusSource: 'beneficiary' };
+        statusSource: 'beneficiary', canOffer, migratable, raw };
     }
     return { verdict: 'benefit', program, programEn, cardId,
       isDisability: isDisabilityProgram, mainProgramId: mainId,
       statusCode, statusLabel: benefitStatusLabel('beneficiary', statusCode),
-      statusSource: 'beneficiary' };
+      statusSource: 'beneficiary', canOffer, migratable, raw };
   }
-  const errCodes = Array.isArray(payload.errors) ? payload.errors.map(e => e && e.code) : [];
-  if (errCodes.includes('application_missing')) {
-    return { verdict: 'none', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
-  }
-  if (payload.application_id || payload.migrate_source === 'application' || payload.can_offer_migrate) {
-    return { verdict: 'application', program, programEn, cardId: 0,
-      isDisability: false, mainProgramId: mainId,
-      statusCode, statusLabel: benefitStatusLabel('application', statusCode),
-      statusSource: 'application' };
+  if (applicationId || source === 'application') {
+    const migratable = canOffer && !familyCardProgram;
+    return { verdict: migratable ? 'application' : 'application_only',
+      program, programEn, cardId: 0, isDisability: false,
+      mainProgramId: mainId, statusCode,
+      statusLabel: benefitStatusLabel('application', statusCode),
+      statusSource: 'application', canOffer, migratable, raw };
   }
   if (Number(inp.status || 0) === 200 || Number(inp.status || 0) === 422) {
-    return { verdict: 'none', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
+    return { verdict: 'none', program, programEn, cardId: 0,
+      isDisability: false, mainProgramId: mainId, canOffer: false,
+      migratable: false, raw };
   }
-  return { verdict: 'unverifiable', program, programEn, cardId: 0, isDisability: false, mainProgramId: mainId };
+  return { verdict: 'unverifiable', program, programEn, cardId: 0,
+    isDisability: false, mainProgramId: mainId, canOffer,
+    migratable: false, raw };
 }
 function stampBenefitStatus(rec, result) {
   if (!rec || !result) return;
@@ -6404,7 +6442,7 @@ function clearAutoBenefitCard(rec) {
 }
 function settleBenefitRecord(record, out) {
   if (!record || !out) return out;
-  if (out.verdict === 'none' || out.verdict === 'application'
+  if (['none','application','application_only','family_card_application'].includes(out.verdict)
       || out.verdict === 'not_receiving') {
     record.benefit_program = ''; record.benefit_card_id = 0;
     record.benefit_is_disability = false;
@@ -18892,6 +18930,17 @@ function mergeRequestResultCaptcha(captcha) {
   saveRequestResult({ ...base, captcha: { ...(base.captcha || {}), ...captcha },
     updatedAt: new Date().toISOString() });
 }
+function benefitDecisionText(r) {
+  const d = r && r.benefitDecision;
+  if (!d) return '';
+  if (typeof d === 'string') return d;
+  return (d.kind || 'none')
+    + ' · code ' + (d.code || 'none')
+    + ' · source ' + (d.source || 'none')
+    + ' · programme ' + (d.programme || 'none')
+    + (d.programmeId ? ' (' + d.programmeId + ')' : '')
+    + ' · can_offer_migrate ' + (d.canOffer === true);
+}
 function requestResultCopyText(r) {
   if (!r) return '';
   const lines = ['Family Card Request Result'];
@@ -18907,6 +18956,8 @@ function requestResultCopyText(r) {
     + ((r.captcha && r.captcha.stage) ? ' (' + r.captcha.stage + ')' : '')
     + ((r.captcha && r.captcha.error) ? ' — ' + r.captcha.error : ''));
   lines.push('Verification: ' + (r.verification || 'pending'));
+  if (benefitDecisionText(r)) lines.push('Benefit decision: ' + benefitDecisionText(r));
+  if (r.existingState) lines.push('Existing state: ' + r.existingState);
   if (r.photos) lines.push('Photos: ' + (r.photos.done || 0) + '/' + (r.photos.total || 3));
   for (const s of (r.steps || [])) {
     lines.push('- ' + s.label + ': ' + s.status + (s.detail ? ' — ' + s.detail : ''));
@@ -18958,6 +19009,8 @@ function renderRequestResultCard() {
     + ((r.captcha && r.captcha.stage) ? ' · ' + requestResultEscape(r.captcha.stage) : '')
     + ((r.captcha && r.captcha.error) ? ' — ' + requestResultEscape(r.captcha.error) : '') + '</div>');
   rows.push('<div><b>Verification:</b> ' + requestResultEscape(r.verification || 'pending') + '</div>');
+  if (benefitDecisionText(r)) rows.push('<div><b>Benefit decision:</b> ' + requestResultEscape(benefitDecisionText(r)) + '</div>');
+  if (r.existingState) rows.push('<div><b>Existing state:</b> ' + requestResultEscape(r.existingState) + '</div>');
   rows.push('<div><b>Photos:</b> ' + requestResultEscape((r.photos && r.photos.done) || 0)
     + '/' + requestResultEscape((r.photos && r.photos.total) || 3) + '</div>');
   if (Array.isArray(r.steps) && r.steps.length) {
