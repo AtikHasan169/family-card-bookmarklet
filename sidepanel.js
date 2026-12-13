@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.275-live';
+const CURRENT_VERSION_TAG = 'v4.9.277-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.275-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v150';
+const EXPECTED_INJECTOR_VERSION = 'v152';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -4654,8 +4654,13 @@ function handleIncomingMessages(e) {
       } catch (_) {}
     };
     if (!tok) { ack(false, 'no auto-start token', false); return; }
+    if (tok.requestMode && typeof isExplicitRequestRun === 'function'
+        && !isExplicitRequestRun(tok._progressRun)) {
+      halnagadAutoStartToken = null;
+      ack(false, 'stale request run', false); return;
+    }
     if (tok.requestMode && requestProgressCancelledRun
-        && requestProgressCancelledRun === requestProgressActiveRun) {
+        && requestProgressCancelledRun === tok._progressRun) {
       halnagadAutoStartToken = null;
       ack(false, 'stopped by user', false); return;
     }
@@ -4738,7 +4743,8 @@ function handleIncomingMessages(e) {
         }
         setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
         try {
-          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual, autoStartAck: {
+          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual,
+            _progressRun: tok.requestMode ? tok._progressRun : 0, autoStartAck: {
             id: detail.id, ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
           if (dispatched !== true) {
@@ -4807,10 +4813,12 @@ function handleIncomingMessages(e) {
       halnagadAutoStartToken = null;
       postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
       setStatus('Verify succeeded but no halnagad offer appeared — filling normal form.', 'err');
-      if (!(tokF.requestMode && requestProgressCancelledRun
-          && requestProgressCancelledRun === requestProgressActiveRun)) {
+      if (!tokF.requestMode
+          || (typeof isExplicitRequestRun === 'function'
+            && isExplicitRequestRun(tokF._progressRun)
+            && requestProgressCancelledRun !== tokF._progressRun)) {
         sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest, tabVisual: !!tokF.tabVisual,
-          _progressRun: requestProgressActiveRun });
+          _progressRun: tokF.requestMode ? tokF._progressRun : 0 });
       }
     }
   }
@@ -4820,9 +4828,20 @@ function handleIncomingMessages(e) {
   }
 
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
-    if (e.data.detail && e.data.detail.requestResult) {
-      saveRequestResult(e.data.detail.requestResult);
-      const rr = e.data.detail.requestResult;
+    // (v4.9.276) Request popup/captcha/result events are accepted
+    // ONLY for the explicit run started by the Request button.
+    // Auto-Fill (trigger false) and stale injector events (no run
+    // or an old run) never create/open/update the popup.
+    const detail0 = e.data.detail || {};
+    const requestEvent = !!(detail0.requestMode || detail0.requestResult
+      || detail0.requestProgress || detail0.captchaOcrRequest
+      || detail0.captchaImageUpdate || detail0.captchaStatus);
+    const activeRequestEvent = requestEvent
+      && typeof isActiveRequestEvent === 'function'
+      && isActiveRequestEvent(detail0);
+    if (activeRequestEvent && detail0.requestResult) {
+      saveRequestResult(detail0.requestResult);
+      const rr = detail0.requestResult;
       const cstage = String((rr.captcha && rr.captcha.stage) || '');
       if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(cstage)
           || (['draft-ready', 'submitted'].includes(rr.status))
@@ -4833,39 +4852,52 @@ function handleIncomingMessages(e) {
         removeRequestCaptchaBox();
       }
     }
-    if (e.data.detail && e.data.detail.captchaOcrRequest && requestModeEnabled) {
-      void runRequestCaptchaOcr(e.data.detail);
+    if (detail0.captchaOcrRequest) {
+      if (activeRequestEvent) void runRequestCaptchaOcr(detail0);
       return;
     }
-    if (e.data.detail && (e.data.detail.captchaImageUpdate || e.data.detail.captchaStatus)
-        && requestModeEnabled) {
-      updateRequestCaptchaBox(e.data.detail);
-      if (!e.data.detail.requestProgress) return;
+    if (detail0.captchaImageUpdate || detail0.captchaStatus) {
+      if (activeRequestEvent) updateRequestCaptchaBox(detail0);
+      if (!detail0.requestProgress) return;
     }
-    if (e.data.detail && e.data.detail.version) noteInjectorVersion(e.data.detail.version);
-    if (e.data.detail && e.data.detail.requestProgress && requestModeEnabled) {
-      if (e.data.detail.message) setStatus(e.data.detail.message, 'idle');
+    if (detail0.version) noteInjectorVersion(detail0.version);
+    if (detail0.requestProgress) {
+      if (activeRequestEvent && detail0.message) setStatus(detail0.message, 'idle');
       return;
     }
-    if (e.data.detail && e.data.detail.verificationOnly) {
-      const vd = e.data.detail;
-      if (typeof noteRequestProgressVerificationOnly === 'function') {
-        noteRequestProgressVerificationOnly(vd);
-      }
-      if (vd.armOnlyFailed || vd.continuationCancelled) {
-        halnagadAutoStartToken = null;
-        postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
-        if (typeof failRequestProgressPopup === 'function') {
+    if (detail0.verificationOnly) {
+      const vd = detail0;
+      // Popup note/fail only for the explicit Request run. Plain
+      // Auto-Fill verificationOnly is status + halnagad arm only.
+      if (activeRequestEvent && vd.requestMode) {
+        if (typeof noteRequestProgressVerificationOnly === 'function') {
+          noteRequestProgressVerificationOnly(vd);
+        }
+        if ((vd.armOnlyFailed || vd.continuationCancelled)
+            && typeof failRequestProgressPopup === 'function') {
           failRequestProgressPopup('verification', vd.message
             || 'Verification could not be armed — not submitted.');
         }
       }
-      setStatus(vd.message || (vd.success
-        ? 'Verification filled — press Verify. Full Auto-Fill will continue automatically.'
-        : 'Verification could not be filled — press Auto-Fill again.'),
-        vd.success ? 'ok' : 'err');
+      if (vd.armOnlyFailed || vd.continuationCancelled) {
+        // Auto-Fill arm failure clears its token; a stale Request
+        // event must not clear the current run's token.
+        if (!vd.requestMode || activeRequestEvent) {
+          halnagadAutoStartToken = null;
+          postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
+        }
+      }
+      if (!vd.requestMode || activeRequestEvent) {
+        setStatus(vd.message || (vd.success
+          ? 'Verification filled — press Verify. Full Auto-Fill will continue automatically.'
+          : 'Verification could not be filled — press Auto-Fill again.'),
+          vd.success ? 'ok' : 'err');
+      }
       return;
     }
+    // Stale Request result/progress with no other payload: ignore
+    // completely instead of falling into the Auto-Fill status path.
+    if (requestEvent && !activeRequestEvent) return;
     // (v4.9.166) Photo failure/deferred is not a green success.
     const photoBad = !!(e.data.detail && e.data.detail.photos
       && ((Array.isArray(e.data.detail.photos.failed) && e.data.detail.photos.failed.length)
@@ -18001,6 +18033,27 @@ async function ocrCaptchaImage(imageInput) {
 let requestCaptchaBoxSeq = 0;
 let requestProgressRunSeq = 0;
 let requestProgressActiveRun = 0;
+// (v4.9.276) Explicit Request run: set ONLY by
+// startRequestProgressPopup(), which only the Request button
+// calls. Auto-Fill and stale injector events carry no matching
+// run, so they can never create/open/update the popup.
+let requestProgressExplicitRun = 0;
+function requestEventRun(detail) {
+  if (!detail || typeof detail !== 'object') return 0;
+  const direct = Number(detail._progressRun || detail.requestRun
+    || detail.run || 0);
+  if (direct) return direct;
+  const rr = detail.requestResult;
+  return rr && typeof rr === 'object' ? Number(rr._progressRun || 0) : 0;
+}
+function isExplicitRequestRun(run) {
+  const n = Number(run || 0);
+  return !!n && n === requestProgressExplicitRun
+    && n === requestProgressActiveRun;
+}
+function isActiveRequestEvent(detail) {
+  return isExplicitRequestRun(requestEventRun(detail));
+}
 let requestProgressCancelledRun = 0;
 let requestProgressMinimized = false;
 let requestProgressFinished = false;
@@ -18045,6 +18098,10 @@ function armRequestCaptchaWatchdog(box, attempt) {
 }
 function ensureRequestCaptchaBox(detail) {
   detail = detail || {};
+  // Captcha box exists only inside an explicit Request run.
+  if (!isExplicitRequestRun(requestProgressExplicitRun)) return null;
+  const detailRun = requestEventRun(detail);
+  if (detailRun && !isExplicitRequestRun(detailRun)) return null;
   let box = document.querySelector('[data-request-captcha-box="1"]');
   const attemptIn = detail.captchaAttempt === undefined
     ? null : Number(detail.captchaAttempt || 0);
@@ -18113,7 +18170,9 @@ function ensureRequestCaptchaBox(detail) {
       }
       submitted = true; box.dataset.submitted = '1';
       postToParent({ action: 'FC_CAPTCHA_ANSWER',
-        detail: { answer: a, attempt, source: source || 'manual' } });
+        detail: { answer: a, attempt, source: source || 'manual',
+          _progressRun: requestProgressExplicitRun,
+          requestRun: requestProgressExplicitRun } });
       hint.textContent = source === 'ocr'
         ? 'Captcha OCR filled — verifying…' : 'Captcha manual answer sent — verifying…';
       setStatus('Captcha sent (' + (source === 'ocr' ? 'OCR' : 'manual') + ') — verifying…', 'idle');
@@ -18171,6 +18230,7 @@ function ensureRequestCaptchaBox(detail) {
   return box;
 }
 function requestCaptchaRefresh(box) {
+  if (!isExplicitRequestRun(requestProgressExplicitRun)) return false;
   box = box || document.querySelector('[data-request-captcha-box="1"]');
   if (!box) return false;
   const refreshBtn = box.querySelector('[data-captcha-refresh="1"]');
@@ -18192,7 +18252,9 @@ function requestCaptchaRefresh(box) {
       error: '', attempt: Number(box.dataset.attempt || 0) });
   }
   const posted = postToParent({ action: 'FC_CAPTCHA_REFRESH',
-    detail: { attempt: Number(box.dataset.attempt || 0) } }) === true;
+    detail: { attempt: Number(box.dataset.attempt || 0),
+      _progressRun: requestProgressExplicitRun,
+      requestRun: requestProgressExplicitRun } }) === true;
   if (!posted) {
     if (refreshBtn) { refreshBtn.disabled = false; refreshBtn.textContent = 'Refresh / Ask Again'; }
     if (hint) hint.textContent = 'Captcha refresh failed (captcha-refresh-failed) — manual answer stays open.';
@@ -18217,14 +18279,16 @@ function requestCaptchaRefresh(box) {
   return true;
 }
 function showRequestCaptchaImmediately() {
-  if (!requestModeEnabled || !state.lastExtracted) return null;
+  if (!isExplicitRequestRun(requestProgressExplicitRun)
+      || !state.lastExtracted) return null;
   try {
     const v = (typeof verificationIdentityForHead === 'function')
       ? verificationIdentityForHead(state.lastExtracted) : null;
     if (v && v.verification_type === 2) { removeRequestCaptchaBox(); return null; }
   } catch (_) {}
-  if (typeof ensureRequestProgressPopup === 'function') ensureRequestProgressPopup();
-  const box = ensureRequestCaptchaBox({ captchaStage: 'fetching-captcha' });
+  const box = ensureRequestCaptchaBox({ captchaStage: 'fetching-captcha',
+    _progressRun: requestProgressExplicitRun });
+  if (!box) return null;
   box.dataset.seq = String(++requestCaptchaBoxSeq);
   requestProgressCaptchaStartedAt = Date.now();
   armRequestCaptchaWatchdog(box, 0);
@@ -18232,8 +18296,10 @@ function showRequestCaptchaImmediately() {
   return box;
 }
 async function runRequestCaptchaOcr(detail) {
+  if (!isActiveRequestEvent(detail)) return;
   const attempt = Number(detail.captchaAttempt || 0);
   const box = ensureRequestCaptchaBox(detail);
+  if (!box) return;
   const seq = Number(box.dataset.seq || 0);
   if (!detail.captchaImage) {
     armRequestCaptchaWatchdog(box, attempt);
@@ -18287,6 +18353,7 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
   box._fcCaptchaSubmit(result.answer, 'ocr');
 }
 function updateRequestCaptchaBox(detail) {
+  if (!isActiveRequestEvent(detail)) return;
   const stage = String(detail.captchaStage || '');
   if (typeof ensureRequestProgressPopup === 'function'
       && !['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
@@ -18301,6 +18368,7 @@ function updateRequestCaptchaBox(detail) {
     removeRequestCaptchaBox(); return;
   }
   const box = ensureRequestCaptchaBox(detail);
+  if (!box) return;
   const attempt = Number(detail.captchaAttempt || 0);
   if (['input-not-found', 'fill-failed', 'verify-button-unavailable',
        'answer-rejected', 'captcha-fetch-failed'].includes(stage)
@@ -18401,6 +18469,7 @@ function clearRequestResult(reason) {
   requestResultState = null;
   requestProgressHeadBinding = '';
   requestProgressActiveRun = 0;
+  requestProgressExplicitRun = 0;
   requestProgressCancelledRun = 0;
   requestProgressMinimized = false;
   requestProgressFinished = true;
@@ -18482,6 +18551,9 @@ function saveRequestResult(r) {
   if (!clean) return;
   const prev = requestResultState;
   const incomingRun = Number(clean._progressRun || 0);
+  // A result stamped with another run is stale: never resurrect
+  // or update the popup/card from it.
+  if (incomingRun && !isExplicitRequestRun(incomingRun)) return;
   if (requestResultSuppressedRun
       && (incomingRun === requestResultSuppressedRun
         || (!incomingRun && requestResultSuppressedBinding
@@ -18547,7 +18619,9 @@ function saveRequestResult(r) {
 }
 function mergeRequestResultCaptcha(captcha) {
   const base = requestResultState;
-  if (!base || !base._headBinding
+  if (!isExplicitRequestRun(requestProgressExplicitRun)
+      || !base || Number(base._progressRun || 0) !== requestProgressExplicitRun
+      || !base._headBinding
       || base._headBinding !== requestResultHeadBinding()) return;
   saveRequestResult({ ...base, captcha: { ...(base.captcha || {}), ...captcha },
     updatedAt: new Date().toISOString() });
@@ -18856,6 +18930,7 @@ function startRequestProgressPopup() {
       : 'Head date of birth missing');
   }
   requestProgressActiveRun = ++requestProgressRunSeq;
+  requestProgressExplicitRun = requestProgressActiveRun;
   requestProgressCancelledRun = 0;
   requestResultSuppressedRun = 0;
   requestResultSuppressedBinding = '';
@@ -18928,40 +19003,21 @@ function startRequestProgressPopup() {
   return requestProgressActiveRun;
 }
 function ensureRequestProgressPopup(detail) {
-  if (!requestModeEnabled) return null;
-  if (requestProgressActiveRun && !requestProgressFinished) {
-    if (requestProgressHeadBinding
-        && requestProgressHeadBinding !== requestResultHeadBinding()) {
-      clearRequestResult('head-changed');
-      return null;
-    }
-    renderRequestProgressPopup(); return requestProgressActiveRun;
+  // (v4.9.276) Never creates/resurrects a run. Only the Request
+  // button starts one; this merely renders the explicit run.
+  if (!isExplicitRequestRun(requestProgressExplicitRun)) return null;
+  const detailRun = requestEventRun(detail);
+  if (detailRun && !isExplicitRequestRun(detailRun)) return null;
+  if (requestProgressHeadBinding
+      && requestProgressHeadBinding !== requestResultHeadBinding()) {
+    clearRequestResult('head-changed');
+    return null;
   }
-  if (requestResultState && requestResultState.status === 'running'
-      && requestResultState.stopStage !== 'api-context') {
-    if (!requestResultState._headBinding
-        || requestResultState._headBinding !== requestResultHeadBinding()) {
-      reconcileRequestResultWithPanel('stale-running-result', { final: true });
-      return null;
-    }
-    requestProgressActiveRun = ++requestProgressRunSeq;
-    requestProgressCancelledRun = 0;
-    requestResultSuppressedRun = 0;
-    requestResultSuppressedBinding = '';
-    requestProgressHeadBinding = requestResultState._headBinding;
-    requestProgressMinimized = false;
-    requestProgressFinished = false;
-    requestProgressStartedAt = Date.now();
-    requestProgressCaptchaStartedAt = Date.now();
-    saveRequestResult({ ...requestResultState,
-      _progressRun: requestProgressActiveRun });
-    openRequestProgressPopup();
-    startRequestProgressTimer();
-    return requestProgressActiveRun;
-  }
-  return startRequestProgressPopup();
+  renderRequestProgressPopup();
+  return requestProgressActiveRun;
 }
 function openRequestProgressPopup() {
+  if (!isExplicitRequestRun(requestProgressExplicitRun)) return;
   const modal = $('requestProgressModal');
   if (!modal) return;
   requestProgressMinimized = false;
@@ -18988,6 +19044,7 @@ function closeRequestProgressPopup(force) {
   requestProgressMinimized = false;
   requestProgressFinished = true;
   requestProgressActiveRun = 0;
+  requestProgressExplicitRun = 0;
   requestProgressHeadBinding = '';
   if (requestProgressTimer) clearInterval(requestProgressTimer);
   requestProgressTimer = 0;
@@ -19004,7 +19061,7 @@ function startRequestProgressTimer() {
 }
 function renderRequestProgressPopup() {
   const modal = $('requestProgressModal');
-  if (!modal || !requestProgressActiveRun) return;
+  if (!modal || !isExplicitRequestRun(requestProgressExplicitRun)) return;
   const r = requestResultState || { status: 'running', steps: [] };
   const steps = normalizeRequestProgressSteps(r);
   const final = requestProgressIsFinal(r);
@@ -19133,7 +19190,8 @@ function renderRequestProgressPopup() {
   }
 }
 function stopRequestProgressPopup() {
-  if (!requestProgressActiveRun || requestProgressIsFinal(requestResultState)) return;
+  if (!isExplicitRequestRun(requestProgressExplicitRun)
+      || requestProgressIsFinal(requestResultState)) return;
   if (requestProgressHeadBinding
       && requestProgressHeadBinding !== requestResultHeadBinding()) {
     clearRequestResult('head-changed'); return;
@@ -19153,7 +19211,7 @@ function stopRequestProgressPopup() {
   setStatus('Request stopped by user — not submitted.', 'err');
 }
 function failRequestProgressPopup(stage, message) {
-  if (!requestProgressActiveRun) return;
+  if (!isExplicitRequestRun(requestProgressExplicitRun)) return;
   if (requestProgressHeadBinding
       && requestProgressHeadBinding !== requestResultHeadBinding()) {
     clearRequestResult('head-changed'); return;
@@ -19171,7 +19229,9 @@ function failRequestProgressPopup(stage, message) {
   openRequestProgressPopup();
 }
 function noteRequestProgressVerificationOnly(detail) {
-  if (!requestModeEnabled) return;
+  // Explicit Request run only; Auto-Fill verificationOnly and
+  // stale events never reach the popup.
+  if (!detail || !detail.requestMode || !isActiveRequestEvent(detail)) return;
   if (!ensureRequestProgressPopup(detail)) return;
   const r = requestResultState || { steps: [] };
   const steps = mergeRequestProgressSteps(r.steps, [
@@ -19231,6 +19291,9 @@ function wireRequestProgressPopup() {
 }
 
 function sendAutofillPayload(opts) {
+  // Request payloads dispatch only for the explicit Request run.
+  if (opts && opts.requestMode
+      && !isExplicitRequestRun(opts._progressRun)) return false;
   if (opts && opts.requestMode && opts._progressRun
       && requestProgressCancelledRun === opts._progressRun) return false;
   // (v4.9.266) Convert panel blob photos to dataURL bytes first.
@@ -19302,12 +19365,12 @@ function sendAutofillPayload(opts) {
       const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
       halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
         fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
-        knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual) } : null;
+        knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
       const verification = (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null;
       const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
         id, verdict: known.verdict, program: known.program || '',
-        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), autoStart: { id, fingerprint } }) === true;
+        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -19355,11 +19418,11 @@ function sendAutofillPayload(opts) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
-      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual) } : null;
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
-  if (opts && opts.requestMode) { payload._fcRequestMode = true; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; }
+  if (opts && opts.requestMode) { payload._fcRequestMode = true; payload._fcRequestRun = opts._progressRun; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; }
   // Unified pre-Verify partial: every panel Auto-Fill carries the
   // verification subset + benefit verdict. Injector writes only
   // verification on an unverified normal form, then continues full
@@ -19382,13 +19445,13 @@ function sendAutofillPayload(opts) {
     halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
       fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
       knownBenefit: true, verdict: known.verdict, program: known.program,
-      requestMode: true, requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual } : null;
+      requestMode: true, requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, _progressRun: opts._progressRun } : null;
     const verification = (typeof verificationIdentityForHead === 'function')
       ? verificationIdentityForHead(state.lastExtracted) : null;
     const postedGate = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
       id, verdict: known.verdict, program: known.program || '',
       armOnly: true, verification, requestMode: true,
-      requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, payload,
+      requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, _progressRun: opts._progressRun, requestRun: opts._progressRun, payload,
       autoStart: { id, fingerprint } }) === true;
     if (postedGate) {
       setStatus('Benefit known — Request mode starting…', 'idle');
@@ -19411,8 +19474,14 @@ function sendAutofillPayload(opts) {
 async function triggerFormAutofill(requestMode) {
   let progressRun = 0;
   if (requestMode) {
-    progressRun = requestProgressActiveRun && !requestProgressFinished
-      ? requestProgressActiveRun : startRequestProgressPopup();
+    // Only the Request button starts the explicit run/popup.
+    // triggerFormAutofill(true) without it dispatches nothing;
+    // triggerFormAutofill(false) never touches the popup.
+    if (!isExplicitRequestRun(requestProgressExplicitRun)) {
+      setStatus('Press Request Draft/Submit to start request mode.', 'err');
+      return;
+    }
+    progressRun = requestProgressExplicitRun;
     showRequestCaptchaImmediately();
   }
   const stopped = () => !!(requestMode && progressRun

@@ -194,12 +194,17 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v152: already-beneficiary/applied verification responses route
+  // to halnagad even inside a field-error container (v4.9.277).
+  // v151: Request popup events carry the explicit panel run ID;
+  // Auto-Fill verificationOnly is stamped requestMode:false/run 0
+  // so it can never open the Request progress popup (v4.9.276).
   // v150: panel Request Result lifecycle is head-bound (v4.9.275);
   // v149: request progress popup stream (one-by-one steps), parallel
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v150';
+  const FC_INJECT_ACTUAL_VERSION = 'v152';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -12506,6 +12511,10 @@
         success: stopReason ? false : base.success !== false,
         consent: requestFinalDone ? 'ticked' : 'manual', consentMissing: [],
         requestMode: !!(payload && payload._fcRequestMode),
+        _progressRun: (payload && payload._fcRequestMode)
+          ? Number(payload._fcRequestRun || 0) : 0,
+        requestRun: (payload && payload._fcRequestMode)
+          ? Number(payload._fcRequestRun || 0) : 0,
         requestTest: !!requestTestDone, finalized: !!requestFinalDone,
         draftReady: !!requestTestDone,
         requestResult: (payload && payload._fcRequestMode) ? fcReqResultClone() : undefined,
@@ -12793,7 +12802,7 @@
       try {
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
           detail: { version: FC_INJECT_VERSION, success: false,
-            verificationOnly: true, preVerify: true,
+            verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
             continuationCancelled: true,
             message: 'Verification continuation cancelled (' + (reason || 'cancelled')
               + ') — press Auto-Fill again when ready.' }
@@ -13075,6 +13084,7 @@
       const reqPayload = d.payload || null;
       if (!reqPayload) {
         fcReqResultStart({ head: { nid: halnagadGate.id },
+          _fcRequestRun: Number(d._progressRun || d.requestRun || 0),
           _fcRequestTest: !!d.requestTest, _fcTabVisual: !!d.tabVisual }, 'halnagad');
         fcReqStep('preparing', 'Preparing', 'failed', 'request payload missing', { silent: true });
         fcReqResultPatch({ status: 'stopped', stopStage: 'preparing',
@@ -13085,6 +13095,8 @@
         return;
       }
       reqPayload._fcRequestMode = true;
+      reqPayload._fcRequestRun = Number(d._progressRun || d.requestRun
+        || reqPayload._fcRequestRun || 0);
       if (d.requestTest) reqPayload._fcRequestTest = true;
       if (d.tabVisual) reqPayload._fcTabVisual = true;
       void fcRunRequestAnyPage(reqPayload, 'halnagad');
@@ -13117,7 +13129,7 @@
             halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
             window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
               detail: { version: FC_INJECT_VERSION, success: false,
-                verificationOnly: true, armOnlyFailed: true,
+                verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, armOnlyFailed: true,
                 message: 'Benefit known, but the form is already verified for a different person — halnagad was not armed. Open a fresh form and press Auto-Fill.' }
             }));
             return;
@@ -13127,7 +13139,7 @@
           if (!tok) {
             window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
               detail: { version: FC_INJECT_VERSION, success: false,
-                verificationOnly: true, armOnlyFailed: true,
+                verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, armOnlyFailed: true,
                 message: 'Benefit known, but halnagad could not be armed — tap the bookmarklet again.' }
             }));
             return;
@@ -13172,7 +13184,7 @@
           }
           window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
             detail: { version: FC_INJECT_VERSION, success,
-              verificationOnly: true, armOnly: true,
+              verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, armOnly: true,
               verificationChanged: fill ? fill.changed : [],
               verificationMissing: fill ? fill.missing : [],
               captchaNeeded: !!(fill && fill.captchaNeeded), message }
@@ -13181,7 +13193,7 @@
           if (generation === fcArmOnlyGeneration) {
             window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
               detail: { version: FC_INJECT_VERSION, success: false,
-                verificationOnly: true,
+                verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0,
                 message: 'Benefit known, but verification fill failed — press Auto-Fill again.' }
             }));
           }
@@ -13561,7 +13573,7 @@
         if (expectedId) fcArmPreVerifyContinuation(payload, fill);
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
           detail: { version: FC_INJECT_VERSION, success: false,
-            verificationOnly: true, preVerify: true,
+            verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
             verificationMissing: ['verification form'],
             message: 'Verification form not found — nothing else was filled. Open the verification tab, press Verify, and full Auto-Fill will continue automatically.' }
         }));
@@ -13572,7 +13584,7 @@
           { dispatch: false, clearAutoStart: true });
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
           detail: { version: FC_INJECT_VERSION, success: false,
-            verificationOnly: true, preVerify: true, armOnlyFailed: true,
+            verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true, armOnlyFailed: true,
             message: 'Form is already verified for a different person — nothing was filled. Open a fresh form and press Auto-Fill.' }
         }));
         return;
@@ -13595,7 +13607,7 @@
           { dispatch: false, clearAutoStart: true });
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
           detail: { version: FC_INJECT_VERSION, success: false,
-            verificationOnly: true, preVerify: true, armOnlyFailed: true,
+            verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true, armOnlyFailed: true,
             message: 'Form identity does not match the panel person — nothing else was filled. Open the correct form and press Auto-Fill.' }
         }));
         return;
@@ -13620,7 +13632,7 @@
           fcSetPreVerifyRecord(recD);
           window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
             detail: { version: FC_INJECT_VERSION, success: true,
-              verificationOnly: true, preVerify: true,
+              verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
               message: 'Verification already done — halnagad offer is open; normal fill is paused.' }
           }));
           return;
@@ -13659,7 +13671,7 @@
       }
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success,
-          verificationOnly: true, preVerify: true,
+          verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
           verificationChanged: fill.changed || [],
           verificationMissing: fill.missing || [],
           captchaNeeded: !!fill.captchaNeeded, message }
@@ -13812,7 +13824,13 @@
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
     try { seqStatusPill(''); } catch (_) {}
   }
-  fcOnWindow(fcEvent('REQUEST_STOP'), () => fcCancelRequestByUser());
+  fcOnWindow(fcEvent('REQUEST_STOP'), (event) => {
+    const d = (event && event.detail) || {};
+    const run = Number(d._progressRun || d.requestRun || d.run || 0);
+    if (!run || !fcReqResult
+        || Number(fcReqResult._progressRun || 0) !== run) return;
+    fcCancelRequestByUser();
+  });
   function fcReqMaskId(v) {
     const d = String(v === undefined || v === null ? '' : v).replace(/\D+/g, '');
     return d ? '•••' + d.slice(-4) : '';
@@ -13901,8 +13919,10 @@
     if (!(opts && opts.keepCancel)) fcRequestCancelled = false;
     const head = (payload && payload.head) || {};
     const maskedId = fcReqMaskId(fcPayloadHeadId(payload));
+    const requestRun = Number((payload && payload._fcRequestRun) || 0);
     const prev = (fcReqResult && fcReqResult.status === 'running'
-      && fcReqResult.maskedId === maskedId) ? fcReqResult : null;
+      && fcReqResult.maskedId === maskedId
+      && Number(fcReqResult._progressRun || 0) === requestRun) ? fcReqResult : null;
     const verification = (typeof fcVerificationFromPayload === 'function')
       ? fcVerificationFromPayload(payload) : {};
     const isBrn = Number(verification.verification_type) === 2;
@@ -13921,6 +13941,7 @@
     const steps = prev && Array.isArray(prev.steps) && prev.steps.length
       ? prev.steps : core;
     fcReqResult = {
+      _progressRun: requestRun,
       mode: mode || (prev && prev.mode) || 'normal',
       test: !!(payload && payload._fcRequestTest),
       visual: !!(payload && payload._fcTabVisual),
@@ -13976,6 +13997,8 @@
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
           detail: { version: FC_INJECT_VERSION, success: true,
             requestMode: true, requestProgress: true,
+            _progressRun: Number(fcReqResult._progressRun || 0),
+            requestRun: Number(fcReqResult._progressRun || 0),
             message: 'Request: ' + step.label + ' — ' + step.status
               + (step.detail ? ' (' + step.detail + ')' : ''),
             requestResult: fcReqResultClone() } }));
@@ -13993,12 +14016,16 @@
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success: true,
           requestMode: true, requestProgress: true, message,
+          _progressRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+          requestRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
           requestResult: fcReqResultClone(), ...(extra || {}) }
       }));
     } catch (_) {}
   }
   function fcReqFinalDetail(base) {
-    return { ...(base || {}), requestResult: fcReqResultClone() };
+    const run = Number((fcReqResult && fcReqResult._progressRun) || 0);
+    return { ...(base || {}), _progressRun: run, requestRun: run,
+      requestResult: fcReqResultClone() };
   }
   async function fcReqLookupFamily(vm, ids) {
     // Family ID + Head Name: finalize response first (caller), else
@@ -14711,6 +14738,8 @@
   function fcCaptchaEmit(detail) {
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { version: FC_INJECT_VERSION, success: true, requestMode: true,
+        _progressRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+        requestRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
         requestResult: fcReqResultClone(), ...detail } }));
   }
   function fcReqServerErrorText(errOrBody) {
@@ -14756,6 +14785,76 @@
     const errors = body && body.errors;
     if (!errors || typeof errors !== 'object' || Array.isArray(errors)) return {};
     return errors;
+  }
+  // (v152) Card-verification can reject a normal application with
+  // HTTP 422 and put "You are already a beneficiary. Can not apply
+  // again" inside body.errors (sometimes under verification_number).
+  // That is a successful identity outcome for halnagad routing, not
+  // a verification failure. Detect it from the full message/errors/
+  // codes regardless of the field-error container. A separate real
+  // captcha/DOB/programme/name/ID validation message still blocks:
+  // e.g. wrong captcha + already-beneficiary must refresh captcha,
+  // and invalid DOB + already-beneficiary must fail exact.
+  function fcReqAlreadyBeneficiaryText(text) {
+    const t = String(text || '').toLowerCase().replace(/[_-]+/g, ' ');
+    return /already\s+(?:a\s+)?(?:beneficiary|applied|application)/.test(t)
+      || /already\s+(?:have|has)\s+(?:an?\s+)?(?:application|applied)/.test(t)
+      || /application\s+already\s+(?:exists|submitted|applied)/.test(t)
+      || /(?:beneficiary|application)\s+already\s+exists/.test(t)
+      || /\b(?:can\s*not|cannot|can'?t)\s+apply\s+again\b/.test(t)
+      || /ইতিমধ্যে|ইতোমধ্যে/.test(t) && /উপকারভোগী|আবেদন/.test(t)
+      || /আবার\s+আবেদন\s+করতে\s+পারবেন\s+না/.test(t)
+      || /আবেদন\s+করা\s+হয়েছে/.test(t)
+      || /উপকারভোগী\s+হিসেবে/.test(t);
+  }
+  function fcReqAlreadyBeneficiaryOutcome(body) {
+    if (!body || typeof body !== 'object') return false;
+    const texts = [];
+    const collect = (value, key, depth) => {
+      if (depth > 6 || value === null || value === undefined) return;
+      if (typeof value === 'string' || typeof value === 'number') {
+        texts.push(String(value));
+        return;
+      }
+      if (Array.isArray(value)) {
+        value.forEach((item) => collect(item, key, depth + 1));
+        return;
+      }
+      if (typeof value === 'object') {
+        for (const [k, v] of Object.entries(value)) {
+          if (/token|password|secret|authorization|photo|image|signature|address|mobile|account/i.test(k)) continue;
+          collect(v, k, depth + 1);
+        }
+      }
+    };
+    collect(body, '', 0);
+    const joined = texts.join('; ');
+    const codeText = joined.toLowerCase().replace(/[_-]+/g, ' ');
+    const hasAlready = fcReqAlreadyBeneficiaryText(joined)
+      || /already\s+(?:beneficiary|applied|application)/.test(codeText)
+      || /beneficiary\s+exists|application\s+exists/.test(codeText)
+      || body.can_offer_migrate === true
+      || !!(body.beneficiary && body.current_program);
+    if (!hasAlready) return false;
+    const fieldErrors = fcReqValidationFieldErrors(body);
+    const blockingField = /captcha|date_of_birth|^dob$|program|programme|name|verification_number|verification_type|^nid$|^brn/i;
+    for (const [field, value] of Object.entries(fieldErrors)) {
+      const messages = (Array.isArray(value) ? value : [value])
+        .map((item) => String((item && (item.message || item.error || item.detail || item.code)) || item || ''));
+      const separate = messages.filter((message) => message
+        && !fcReqAlreadyBeneficiaryText(message));
+      if (separate.length && blockingField.test(field)) return false;
+    }
+    const separateTexts = texts.filter((text) => text
+      && !fcReqAlreadyBeneficiaryText(text));
+    const blockingText = separateTexts.join('; ');
+    if (/captcha[^;]*(?:incorrect|invalid|required|mismatch|wrong|expired)/i.test(blockingText)
+        || /(?:date of birth|dob)[^;]*(?:valid|required|mismatch|invalid|incorrect)/i.test(blockingText)
+        || /(?:program|programme)[^;]*(?:required|invalid|unavailable|missing|closed)/i.test(blockingText)
+        || /(?:name|verification number|nid|brn)[^;]*(?:required|invalid|mismatch|incorrect|missing)/i.test(blockingText)) {
+      return false;
+    }
+    return true;
   }
   function fcCaptchaProgramId(payload, vm) {
     if (payload && Number(payload._fcRequestProgramId) > 0) {
@@ -14845,32 +14944,35 @@
             name_bn: verification.name_bn },
             { headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
               timeout: 60000 });
-          return { verified: true, body: (res && res.data) || {}, source, vm };
+          const okBody = (res && res.data) || {};
+          return { verified: true,
+            alreadyBeneficiary: fcReqAlreadyBeneficiaryOutcome(okBody),
+            body: okBody, source, vm };
         } catch (e) {
           const body = (e && e.response && e.response.data) || {};
           const fieldErrors = fcReqValidationFieldErrors(body);
           const errorFields = Object.keys(fieldErrors);
           const captchaErr = fieldErrors.captcha_value;
           const msg = fcReqServerErrorText(e);
-          if (captchaErr && errorFields.length === 1) {
+          const alreadyBeneficiary = fcReqAlreadyBeneficiaryOutcome(body);
+          if (captchaErr && (errorFields.length === 1 || alreadyBeneficiary)) {
             return { captchaRejected: true,
               error: Array.isArray(captchaErr) ? captchaErr.join('; ')
                 : String(captchaErr || 'captcha answer rejected') };
           }
+          if (alreadyBeneficiary) {
+            return { verified: true, alreadyBeneficiary: true, body, source, vm };
+          }
           if (!errorFields.length && /captcha/i.test(msg)
               && !/date of birth|program|programme|name|verification_number/i.test(msg)) {
             return { captchaRejected: true, error: msg || 'captcha answer rejected' };
-          }
-          if (/already.*(beneficiary|applied|application)|উপকারভোগী|আবেদন করেছেন/i.test(msg)
-              && !errorFields.length) {
-            return { verified: true, alreadyBeneficiary: true, body, source, vm };
           }
           return { verified: false, error: fcReqError('verification', e), source, vm };
         }
       } };
     return direct;
   }
-  function fcCaptchaMarkAccepted(st, source) {
+  function fcCaptchaMarkAccepted(st, source, outcome) {
     const method = source === 'ocr' ? 'ocr' : 'manual';
     try {
       window.__FC_LAST_CAPTCHA__ = { maskedId: fcReqMaskId(st.headId),
@@ -14878,8 +14980,10 @@
     } catch (_) {}
     fcReqStep('captcha-image', 'Captcha image', 'done', 'direct /captcha', { silent: true });
     fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'done', method + ' accepted', { silent: true });
-    fcReqStep('verification', 'Verification', 'done', 'verified');
-    fcReqResultPatch({ verification: 'verified',
+    fcReqStep('verification', 'Verification', 'done',
+      outcome && outcome.alreadyBeneficiary ? 'already beneficiary/applied' : 'verified');
+    fcReqResultPatch({ verification: outcome && outcome.alreadyBeneficiary
+        ? 'already beneficiary/applied' : 'verified',
       captcha: { method, stage: 'accepted', attempt: st.attempt, source: 'direct' } });
     fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
       captchaAttempt: st.attempt, captchaStage: 'accepted',
@@ -15068,7 +15172,11 @@
       attempt: st.attempt } });
     return fcCaptchaRefreshDirect(st, reason || 'captcha answer rejected');
   }
-  fcOnWindow(fcEvent('CAPTCHA_REFRESH'), async () => {
+  fcOnWindow(fcEvent('CAPTCHA_REFRESH'), async (event) => {
+    const d = (event && event.detail) || {};
+    const run = Number(d._progressRun || d.requestRun || 0);
+    if (!run || !fcReqResult
+        || Number(fcReqResult._progressRun || 0) !== run) return;
     const st = fcCaptchaOcrState;
     if (!st || !fcReqResult || fcReqResult.status !== 'running') {
       try { window.__FC_CAPTCHA_REFRESH_QUEUED__ = Date.now(); } catch (_) {}
@@ -15078,6 +15186,11 @@
   });
   fcOnWindow(fcEvent('CAPTCHA_ANSWER'), async (event) => {
     const d = (event && event.detail) || {};
+    const run = Number(d._progressRun || d.requestRun || 0);
+    // Internal queued-answer dispatch carries no run; it belongs
+    // to the live captcha state. Panel answers must match the run.
+    if (run && (!fcReqResult
+        || Number(fcReqResult._progressRun || 0) !== run)) return;
     const st = fcCaptchaOcrState;
     if (!st || st.submitted || st.refreshing) return;
     if (Number(d.attempt || 0) !== Number(st.attempt || 0)) return;
@@ -15111,7 +15224,7 @@
     }
     if (outcome && outcome.verified) {
       if (st.timeoutTimer) clearTimeout(st.timeoutTimer);
-      fcCaptchaMarkAccepted(st, st.answerSource);
+      fcCaptchaMarkAccepted(st, st.answerSource, outcome);
       if (st.onVerified) st.onVerified(outcome);
       return;
     }
@@ -15261,7 +15374,10 @@
         preview = (res && res.data) || {};
       } catch (e) {
         preview = (e && e.response && e.response.data) || {};
-        if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
+        if (fcReqAlreadyBeneficiaryOutcome(preview)) {
+          alreadyBeneficiary = true;
+          preview = { ...preview, can_offer_migrate: true };
+        } else if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
           throw fcReqError('benefit-decision', e);
         }
         if (!preview || (preview.can_offer_migrate === undefined
@@ -15270,7 +15386,10 @@
           preview = {};
         }
       }
-      if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
+      if (fcReqAlreadyBeneficiaryOutcome(preview)) {
+        alreadyBeneficiary = true;
+        preview = { ...preview, can_offer_migrate: true };
+      } else if (Object.keys(fcReqValidationFieldErrors(preview)).length) {
         throw fcReqError('benefit-decision', new Error(fcReqServerErrorText(preview)));
       }
       fcReqThrowIfCancelled('benefit-decision');
@@ -15408,8 +15527,10 @@
   }
   async function fcRunRequestMode(payload, reqOpts) {
     reqOpts = reqOpts || {};
-    if (!fcReqResult || fcReqResult.status !== 'running') fcReqResultStart(payload, 'normal');
-    else fcReqResultPatch({ mode: 'normal' });
+    if (!fcReqResult || fcReqResult.status !== 'running'
+        || Number(fcReqResult._progressRun || 0) !== Number(payload._fcRequestRun || 0)) {
+      fcReqResultStart(payload, 'normal');
+    } else fcReqResultPatch({ mode: 'normal' });
     const headId = fcPayloadHeadId(payload);
     try {
       let nodes = getVueNodes();
