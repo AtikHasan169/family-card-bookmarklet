@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.277-live';
+const CURRENT_VERSION_TAG = 'v4.9.278-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.277-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v152';
+const EXPECTED_INJECTOR_VERSION = 'v153';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -458,7 +458,7 @@ function applyMemberProfessionSelection(rec, value) {
     delete rec.profession_alias;
     rec.livelihood_profession_id = value === '' ? undefined : Number(value);
     if (wasBideshi) rec.is_abroad = 0;
-    rec.is_gov_job_holder = Number(rec.livelihood_profession_id) === 213 ? 1 : 0;
+    applyGovHolderForProfession(rec, false);
   }
   return rec.livelihood_profession_id;
 }
@@ -516,7 +516,7 @@ function applyHeadProfessionSelection(rec, value) {
     delete rec.profession_alias;
     rec.profession = Number(value);
     rec.livelihood_profession_id = HEAD_TO_LIVELIHOOD_PROFESSION[Number(value)];
-    rec.is_gov_job_holder = Number(rec.livelihood_profession_id) === 213 ? 1 : 0;
+    applyGovHolderForProfession(rec, true);
   }
   return rec.profession;
 }
@@ -566,7 +566,7 @@ function syncHeadProfession(rec) {
   }
   rec.profession = prof;
   rec.livelihood_profession_id = liv;
-  rec.is_gov_job_holder = Number(liv) === 213 ? 1 : 0;
+  applyGovHolderForProfession(rec, true);
   return rec;
 }
 
@@ -604,7 +604,7 @@ const INCOME_ROLL_STEP = 5000;
 const PROFESSION_ALIASES = {
   mpo_teacher: {
     value: 'mpo_teacher', label: 'এমপিওভুক্ত শিক্ষক / MPO Teacher',
-    memberProfessionId: 212, headProfessionId: 107, govJobHolder: 0, income: 260000
+    memberProfessionId: 212, headProfessionId: 107, govJobHolder: 1, income: 260000
   },
   government_teacher: {
     value: 'government_teacher', label: 'সরকারি শিক্ষক / Government Teacher',
@@ -654,7 +654,7 @@ function applyProfessionAliasToRecord(rec, value, isHead) {
   rec.profession_alias = def.value;
   rec.livelihood_profession_id = def.memberProfessionId;
   if (isHead || 'profession' in rec) rec.profession = def.headProfessionId;
-  rec.is_gov_job_holder = def.govJobHolder;
+  applyGovHolderForProfession(rec, isHead);
   return true;
 }
 function resolveProfessionAlias(rawAlias, prevAlias, recLike, isHead, opts) {
@@ -670,6 +670,84 @@ function resolveProfessionAlias(rawAlias, prevAlias, recLike, isHead, opts) {
   // Import/old JSON: compatible generic ids alone never infer it.
   if (o.source === 'pull' || !o.preserveOrder) return prev;
   return '';
+}
+
+// Government Job Holder (v4.9.278): segmented Yes/No under
+// profession for teacher aliases, Private Job (212), Govt Job
+// (213) and head Service (107). Defaults: MPO/Non-MPO/Private No,
+// Government Teacher/Govt Job Yes. A hand pick is stored per
+// profession key and wins for that profession; changing profession
+// resets to that profession's mapping (or its stored hand pick).
+function govHolderProfessionKey(rec, isHead) {
+  if (!rec) return '';
+  const alias = normalizeProfessionAlias(rec.profession_alias);
+  if (alias) return alias;
+  const liv = Number(rec.livelihood_profession_id || 0);
+  if (liv === 212 || liv === 213) return String(liv);
+  if (isHead && Number(rec.profession || 0) === 107) return '107';
+  return '';
+}
+function govHolderRelevant(rec, isHead) {
+  return !!govHolderProfessionKey(rec, isHead);
+}
+function govHolderDefault(rec, isHead) {
+  // Exact website field: সরকারি চাকুরিজীবী/MPO ভুক্ত শিক্ষক কি-না.
+  // MPO Teacher Yes, Government Teacher/Govt Job Yes, Non-MPO No.
+  // User can change Yes/No; hand pick wins for that profession.
+  const def = professionAliasDef(rec && rec.profession_alias);
+  if (def) return def.govJobHolder;
+  if (Number(rec && rec.livelihood_profession_id) === 213) return 1;
+  return 0;
+}
+function govHolderMissing(rec, isHead) {
+  return false; // defaults exist; user can change Yes/No
+}
+function govHolderMissingList(record) {
+  const out = [];
+  if (!record) return out;
+  if (govHolderMissing(record.head, true)) {
+    out.push('Head '+ 'সরকারি চাকুরিজীবী/MPO ভুক্ত শিক্ষক কি-না / Whether a Government Employee / MPO-Enlisted Teacher or Not? — choose Yes/No ('
+      + (normalizeProfessionAlias(record.head.profession_alias) === 'mpo_teacher'
+        ? 'MPO Teacher' : 'Government Teacher') + ')');
+  }
+  for (const m of (record.family_members || [])) {
+    if (govHolderMissing(m, false)) {
+      out.push((m.name_en || m.name_bn || m.relation || 'Member')
+        + ' সরকারি চাকুরিজীবী/MPO ভুক্ত শিক্ষক কি-না / Whether a Government Employee / MPO-Enlisted Teacher or Not? — choose Yes/No ('
+        + (normalizeProfessionAlias(m.profession_alias) === 'mpo_teacher'
+          ? 'MPO Teacher' : 'Government Teacher') + ')');
+    }
+  }
+  return out;
+}
+function applyGovHolderForProfession(rec, isHead) {
+  if (!rec) return 0;
+  const key = govHolderProfessionKey(rec, isHead);
+  const picks = (rec.gov_job_holder_picks
+    && typeof rec.gov_job_holder_picks === 'object')
+    ? rec.gov_job_holder_picks : null;
+  if (key && picks && (picks[key] === 0 || picks[key] === 1)) {
+    rec.is_gov_job_holder = picks[key];
+  } else if (rec.is_gov_job_holder === 0 || rec.is_gov_job_holder === 1
+      || rec.is_gov_job_holder === '0' || rec.is_gov_job_holder === '1') {
+    // Existing saved/imported value remains selected.
+    rec.is_gov_job_holder = Number(rec.is_gov_job_holder);
+  } else {
+    rec.is_gov_job_holder = govHolderDefault(rec, isHead);
+  }
+  return rec.is_gov_job_holder;
+}
+function setGovHolderPick(rec, isHead, value) {
+  if (!rec) return;
+  const key = govHolderProfessionKey(rec, isHead);
+  rec.is_gov_job_holder = Number(value) === 1 ? 1 : 0;
+  if (key) {
+    if (!rec.gov_job_holder_picks
+        || typeof rec.gov_job_holder_picks !== 'object') {
+      rec.gov_job_holder_picks = {};
+    }
+    rec.gov_job_holder_picks[key] = rec.is_gov_job_holder;
+  }
 }
 function professionAliasIncomeMid(rec) {
   const def = rec ? professionAliasDef(rec.profession_alias) : null;
@@ -2638,7 +2716,7 @@ function paintRequestMode() {
     if (svg) rb.appendChild(svg);
     rb.appendChild(document.createTextNode(label));
     rb.title = fillMode === 'tabview'
-      ? 'Tab View: direct request draft; website tabs open visually, not submitted'
+      ? 'Tab View: website captcha/Verify/popup visible, then visual tabs; draft, not submitted'
       : fillMode === 'submit'
         ? 'Submit: pure request final submit, stay on current page'
         : 'Draft: pure request draft, stay on current page, not submitted';
@@ -4018,7 +4096,22 @@ function initApp() {
     if (extractionController) extractionController.abort();
   });
   $('autofillBtn').addEventListener('click', () => triggerFormAutofill(false));
-  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', () => { if (requestModeEnabled) { startRequestProgressPopup(); if (!(requestResultState && requestResultState.stopStage === 'preflight')) triggerFormAutofill(true); } }); }
+  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', async () => {
+    if (!requestModeEnabled) return;
+    if (!state.lastExtracted || !state.lastExtracted.head) {
+      // Open existing draft + empty panel: pull draft data first.
+      if (!(await ensureInjectorVersionOk())) {
+        setStatus('Panel empty and injector updating — tap the bookmarklet again, then Request.', 'err');
+        return;
+      }
+      pendingRequestAfterPull = true;
+      postToParent({ action: 'FC_PULL_DRAFT' });
+      setStatus('Panel empty — pulling open draft first, then Request…', 'loading');
+      return;
+    }
+    startRequestProgressPopup();
+    if (!(requestResultState && requestResultState.stopStage === 'preflight')) triggerFormAutofill(true);
+  }); }
 
   $('copyJsonBtn').addEventListener('click', async () => {
     if (!state.lastExtracted) return;
@@ -5049,8 +5142,20 @@ function handleIncomingMessages(e) {
         ? ` + ${pulled.length} draft photo(s)`
         : (missing.length ? ` (photos not found: ${missing.join(', ')})` : '');
       setStatus(`Pulled Head + ${state.lastExtracted.family_members.length} member(s) & all website tabs${imgNote}!`, 'ok');
+      if (pendingRequestAfterPull) {
+        pendingRequestAfterPull = false;
+        startRequestProgressPopup();
+        if (!(requestResultState && requestResultState.stopStage === 'preflight')) {
+          void triggerFormAutofill(true);
+        }
+      }
     } else {
-      setStatus(res.message || 'Could not pull draft data.', 'err');
+      if (pendingRequestAfterPull) {
+        pendingRequestAfterPull = false;
+        setStatus('Panel empty and open draft could not be pulled: '
+          + (res.message || 'no draft data on this page')
+          + ' — open the draft form, or extract/import family data first. Not submitted.', 'err');
+      } else setStatus(res.message || 'Could not pull draft data.', 'err');
     }
   }
 }
@@ -8215,6 +8320,10 @@ function syncStudentFlag(record, isHead, force) {
 // normalizeOutput, when a profession is set, does the profession win.
 function govtJobFlagForRecord(record) {
   if (!record) return 0;
+  const key = typeof govHolderProfessionKey === 'function'
+    ? govHolderProfessionKey(record, false) : '';
+  const picks = record.gov_job_holder_picks;
+  if (key && picks && (picks[key] === 0 || picks[key] === 1)) return picks[key];
   const aliasDef = typeof professionAliasDef === 'function' ? professionAliasDef(record.profession_alias) : null;
   if (aliasDef) return aliasDef.govJobHolder;
   const prof = record.livelihood_profession_id;
@@ -8228,6 +8337,10 @@ function govtJobFlagForRecord(record) {
 function syncGovtJobFlag(record) {
   if (!record) return false;
   const want = govtJobFlagForRecord(record);
+  if (want === null) {
+    if (record.is_gov_job_holder === null) return false;
+    record.is_gov_job_holder = null; return true;
+  }
   if (Number(record.is_gov_job_holder) === want) return false;
   record.is_gov_job_holder = want;
   return true;
@@ -9468,6 +9581,62 @@ function displayTextValue(v) {
 function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange, isHeadCard) {
   const notifyChange = (key, value) => { if (typeof onChange === 'function') onChange(key, value); };
   let inputEl;
+  // সরকারি চাকুরিজীবী/MPO ভুক্ত শিক্ষক কি-না segmented Yes/No under
+  // profession (v4.9.278), compact existing design.
+  const wrapGovHolderRow = (isHead) => {
+    const sel = inputEl;
+    const row = document.createElement('div');
+    row.setAttribute('data-gov-holder-row', '1');
+    row.style.cssText = 'display:flex; align-items:center; gap:6px; margin-top:4px;';
+    const label = document.createElement('span');
+    label.textContent = 'সরকারি চাকুরিজীবী/MPO ভুক্ত শিক্ষক কি-না / Whether a Government Employee / MPO-Enlisted Teacher or Not?';
+    label.style.cssText = 'font-size:11px; font-weight:600; color:var(--muted); flex:1; min-width:0;';
+    const seg = document.createElement('div');
+    seg.style.cssText = 'display:flex; border:1px solid var(--border); border-radius:5px; overflow:hidden;';
+    const btns = [1, 0].map((val) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = val ? 'Yes' : 'No';
+      b.setAttribute('data-gov-holder', String(val));
+      b.style.cssText = 'padding:3px 12px; font-size:11px; font-weight:700; border:0; cursor:pointer; background:var(--surface-muted); color:var(--muted);';
+      b.addEventListener('click', () => {
+        setGovHolderPick(targetObj, isHead, val);
+        row._refresh();
+        if (onUpdateMeta) onUpdateMeta();
+        syncJsonOutput();
+        notifyChange('is_gov_job_holder', val);
+        notifyChange('gov_job_holder_picks',
+          { ...(targetObj.gov_job_holder_picks || {}) });
+      });
+      seg.appendChild(b);
+      return b;
+    });
+    row.append(label, seg);
+    row._refresh = () => {
+      row.style.display = govHolderRelevant(targetObj, isHead) ? 'flex' : 'none';
+      const cur = (targetObj.is_gov_job_holder === 0
+          || targetObj.is_gov_job_holder === 1
+          || targetObj.is_gov_job_holder === '0'
+          || targetObj.is_gov_job_holder === '1')
+        ? Number(targetObj.is_gov_job_holder) : null;
+      btns.forEach((b) => {
+        const active = Number(b.getAttribute('data-gov-holder')) === cur;
+        b.style.background = active ? 'var(--accent, #2563eb)' : 'var(--surface-muted)';
+        b.style.color = active ? '#fff' : 'var(--muted)';
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    };
+    row._refresh();
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'width:100%; min-width:0;';
+    wrap.append(sel, row);
+    inputEl = wrap;
+  };
+  const refreshGovHolderRow = () => {
+    const row = cardContainer
+      && cardContainer.querySelector('[data-gov-holder-row="1"]');
+    if (row && row._refresh) row._refresh();
+  };
   if (f.type === 'rel_select') {
     inputEl = document.createElement('select');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
@@ -10126,7 +10295,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       notifyChange('profession', targetObj.profession === undefined ? null : Number(targetObj.profession));
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : Number(targetObj.livelihood_profession_id));
       notifyChange('profession_alias', targetObj.profession_alias || '');
-      notifyChange('is_gov_job_holder', Number(targetObj.is_gov_job_holder) === 1 ? 1 : 0);
+      notifyChange('is_gov_job_holder', targetObj.is_gov_job_holder === null || targetObj.is_gov_job_holder === undefined ? null : Number(targetObj.is_gov_job_holder));
+      refreshGovHolderRow();
       if (String(targetObj.estimate_annual_income ?? '') !== String(curIncome ?? '')) notifyChange('estimate_annual_income', targetObj.estimate_annual_income);
     });
     // (v4.9.168) Re-selecting the SAME profession fires no change
@@ -10151,6 +10321,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     };
     inputEl.addEventListener('focus', refillHeadIncome);
     inputEl.addEventListener('click', refillHeadIncome);
+    wrapGovHolderRow(true);
   } else if (f.type === 'livelihood_select') {
     // Member livelihood (type-44 list). The injector reads
     // livelihood_profession_id from the member record on Auto-Fill,
@@ -10249,12 +10420,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // the card needs refreshing — the value rides to the form on
       // Auto-Fill.
       syncGovtJobFlag(targetObj);
+      refreshGovHolderRow();
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : targetObj.livelihood_profession_id);
       notifyChange('profession_alias', targetObj.profession_alias || '');
-      notifyChange('is_gov_job_holder', Number(targetObj.is_gov_job_holder) === 1 ? 1 : 0);
+      notifyChange('is_gov_job_holder', targetObj.is_gov_job_holder === null || targetObj.is_gov_job_holder === undefined ? null : Number(targetObj.is_gov_job_holder));
       if (String(targetObj.estimate_annual_income ?? '') !== String(oldIncome ?? '')) notifyChange('estimate_annual_income', targetObj.estimate_annual_income);
       // Record the profession-driven abroad flip too, so a refill
       // lands abroad No (or Yes) over the pulled state.
@@ -10276,6 +10448,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     };
     inputEl.addEventListener('focus', refillMemberIncome);
     inputEl.addEventListener('click', refillMemberIncome);
+    wrapGovHolderRow(false);
   } else if (f.type === 'marital_select') {
     // Head marital status (type-32 list). Sets both spellings: the
     // panel's `marital_status` (head form) and the site's typo
@@ -14212,7 +14385,26 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       });
     if (resolvedHeadAlias) head.profession_alias = resolvedHeadAlias;
     else delete head.profession_alias;
+    const headPicks = (h.gov_job_holder_picks
+        && typeof h.gov_job_holder_picks === 'object')
+      ? h.gov_job_holder_picks
+      : (sameHead0 && prev.head.gov_job_holder_picks
+        && typeof prev.head.gov_job_holder_picks === 'object')
+        ? prev.head.gov_job_holder_picks
+        : (raw?.corrections?.head?.gov_job_holder_picks
+          && typeof raw.corrections.head.gov_job_holder_picks === 'object')
+          ? raw.corrections.head.gov_job_holder_picks : null;
+    if (headPicks) head.gov_job_holder_picks = { ...headPicks };
     syncHeadProfession(head);
+    const carriedHeadGov = (h.is_gov_job_holder === 0 || h.is_gov_job_holder === 1
+        || h.is_gov_job_holder === '0' || h.is_gov_job_holder === '1')
+      ? Number(h.is_gov_job_holder) : null;
+    if (carriedHeadGov !== null && preserveOrder
+        && head.is_gov_job_holder !== null
+        && carriedHeadGov !== head.is_gov_job_holder
+        && govHolderRelevant(head, true)) {
+      setGovHolderPick(head, true, carriedHeadGov);
+    }
   }
   if (h.marital_status !== undefined && h.marital_status !== null && String(h.marital_status).trim() !== '') {
     head.marital_status = maritalIdForGender(legacyId(h.marital_status, typeof MARITAL_OPTIONS !== 'undefined' ? MARITAL_OPTIONS : null), head.gender || h.gender);
@@ -14763,10 +14955,25 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // a pulled Yes is never clobbered by a blank. The 0 is explicit,
     // never a falsy drop — the injector's payload check is
     // `=== 0 || === 1` for this reason.
-    if (entry.profession_alias) {
-      entry.is_gov_job_holder = professionAliasDef(entry.profession_alias).govJobHolder;
-    } else if (!preserveOrder && memberProfSet) {
-      entry.is_gov_job_holder = Number(entry.livelihood_profession_id) === 213 ? 1 : 0;
+    const carriedPicks = (m && m.gov_job_holder_picks
+        && typeof m.gov_job_holder_picks === 'object')
+      ? m.gov_job_holder_picks
+      : (prevM2 && prevM2.gov_job_holder_picks
+        && typeof prevM2.gov_job_holder_picks === 'object')
+        ? prevM2.gov_job_holder_picks : null;
+    if (carriedPicks) entry.gov_job_holder_picks = { ...carriedPicks };
+    if (entry.profession_alias || memberProfSet) {
+      const carriedGov = (m && (m.is_gov_job_holder === 0 || m.is_gov_job_holder === 1
+          || m.is_gov_job_holder === '0' || m.is_gov_job_holder === '1'))
+        ? Number(m.is_gov_job_holder) : null;
+      applyGovHolderForProfession(entry, false);
+      if (carriedGov !== null && preserveOrder
+          && entry.is_gov_job_holder !== null
+          && carriedGov !== entry.is_gov_job_holder
+          && govHolderRelevant(entry, false)) {
+        // Imported/pulled value differing from mapping = hand pick.
+        setGovHolderPick(entry, false, carriedGov);
+      }
     } else if (m?.is_gov_job_holder === 0 || m?.is_gov_job_holder === 1 || m?.is_gov_job_holder === '0' || m?.is_gov_job_holder === '1') {
       entry.is_gov_job_holder = Number(m.is_gov_job_holder);
     } else if (prevM2 && (prevM2.is_gov_job_holder === 0 || prevM2.is_gov_job_holder === 1 || prevM2.is_gov_job_holder === '0' || prevM2.is_gov_job_holder === '1')) {
@@ -15335,7 +15542,7 @@ const HEAD_ONLY_KEYS = [
 // again. The corrections are cleared on a successful fill (see the
 // FC_AUTOFILL_RESPONSE handler), so a later hand-change on the form
 // is never overwritten by a stale one.
-const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'profession_alias', 'livelihood_profession_id', 'estimate_annual_income', 'is_gov_job_holder', 'marital_status', 'is_currently_student'];
+const HEAD_CORRECTION_KEYS = ['education_status_id', 'profession', 'profession_alias', 'livelihood_profession_id', 'estimate_annual_income', 'is_gov_job_holder', 'gov_job_holder_picks', 'marital_status', 'is_currently_student'];
 const HEAD_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn', 'mother_name_en'];
 // Mobile (v4.9.171): same text-correction path — halnagad locks the
 // head mobile, so a hand-edited number never landed without one.
@@ -15423,7 +15630,7 @@ function recordHeadCorrection(key, value, fromPicker) {
 // the correction. The corrections are cleared on a successful fill (see
 // the FC_AUTOFILL_RESPONSE handler), so a later hand-change on the form
 // is never overwritten by a stale one.
-const MEMBER_CORRECTION_KEYS = ['education_status_id', 'livelihood_profession_id', 'profession_alias', 'estimate_annual_income', 'is_gov_job_holder', 'maritial_status_id', 'literacy_id', 'health_condition_id', 'disability_type_id', 'is_currently_student'];
+const MEMBER_CORRECTION_KEYS = ['education_status_id', 'livelihood_profession_id', 'profession_alias', 'estimate_annual_income', 'is_gov_job_holder', 'gov_job_holder_picks', 'maritial_status_id', 'literacy_id', 'health_condition_id', 'disability_type_id', 'is_currently_student'];
 const MEMBER_NAME_CORRECTION_KEYS = ['name_bn', 'name_en', 'father_name_bn', 'mother_name_bn'];
 function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   if (!memberRecord) return;
@@ -18286,13 +18493,21 @@ function showRequestCaptchaImmediately() {
       ? verificationIdentityForHead(state.lastExtracted) : null;
     if (v && v.verification_type === 2) { removeRequestCaptchaBox(); return null; }
   } catch (_) {}
-  const box = ensureRequestCaptchaBox({ captchaStage: 'fetching-captcha',
+  if (pendingRequestResumeMeta && pendingRequestResumeMeta.verificationDone) {
+    removeRequestCaptchaBox(); return null;
+  }
+  const website = fillMode === 'tabview';
+  const box = ensureRequestCaptchaBox({
+    captchaStage: website ? 'website-captcha-waiting' : 'fetching-captcha',
+    captchaSource: website ? 'website' : 'direct',
     _progressRun: requestProgressExplicitRun });
   if (!box) return null;
   box.dataset.seq = String(++requestCaptchaBoxSeq);
   requestProgressCaptchaStartedAt = Date.now();
   armRequestCaptchaWatchdog(box, 0);
-  setStatus('Request: fetching captcha — manual answer is open in the progress popup.', 'idle');
+  setStatus(website
+    ? 'Tab View: opening website form — website captcha will mirror here; manual answer open.'
+    : 'Request: fetching captcha — manual answer is open in the progress popup.', 'idle');
   return box;
 }
 async function runRequestCaptchaOcr(detail) {
@@ -18355,11 +18570,23 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
 function updateRequestCaptchaBox(detail) {
   if (!isActiveRequestEvent(detail)) return;
   const stage = String(detail.captchaStage || '');
+  if (detail.progressMinimize
+      || stage === 'website-verifying' || stage === 'website-halnagad-popup') {
+    // Website Verify / halnagad popup must be visible: minimize
+    // progress (reopen pill stays).
+    if (typeof minimizeRequestProgressPopup === 'function') {
+      minimizeRequestProgressPopup();
+    }
+  } else if (detail.progressExpand
+      && typeof openRequestProgressPopup === 'function') {
+    openRequestProgressPopup();
+  }
   if (typeof ensureRequestProgressPopup === 'function'
       && !['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
     ensureRequestProgressPopup(detail);
   }
   if (['image-not-found', 'captcha-fetch-failed', 'captcha-refresh-failed',
+       'website-captcha-not-mounted', 'website-captcha-refresh-failed',
        'answer-rejected'].includes(stage)
       && typeof openRequestProgressPopup === 'function') {
     openRequestProgressPopup();
@@ -18609,6 +18836,22 @@ function saveRequestResult(r) {
       }
     }
   }
+  clean.resume = {
+    fillMode: clean.fillMode || (clean.visual ? 'tabview'
+      : clean.test ? 'draft' : 'submit'),
+    mode: clean.mode || 'normal',
+    test: !!clean.test, visual: !!clean.visual,
+    draftId: clean.draftId || '',
+    completedSteps: (clean.steps || [])
+      .filter((s) => s.status === 'done').map((s) => s.key),
+    failedStep: clean.stopStage || ((clean.steps || [])
+      .find((s) => s.status === 'failed') || {}).key || '',
+    verificationDone: /verified|already beneficiary/i
+      .test(String(clean.verification || '')),
+    photos: Object.keys((clean.photos && clean.photos.slots) || {})
+      .filter((k) => clean.photos.slots[k]),
+    updatedAt: clean.updatedAt || new Date().toISOString(),
+  };
   requestResultState = clean;
   try {
     const { _restoredPrevious, ...persisted } = clean;
@@ -18688,6 +18931,7 @@ function renderRequestResultCard() {
   rows.push('<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable')
     + ' <span style="color:var(--muted)">(' + requestResultEscape(r.maskedId || '•••') + ')</span></div>');
   rows.push('<div><b>Captcha:</b> ' + requestResultEscape((r.captcha && r.captcha.method) || 'pending')
+    + ((r.captcha && r.captcha.source) ? ' · ' + requestResultEscape(r.captcha.source) : '')
     + ((r.captcha && r.captcha.stage) ? ' · ' + requestResultEscape(r.captcha.stage) : '')
     + ((r.captcha && r.captcha.error) ? ' — ' + requestResultEscape(r.captcha.error) : '') + '</div>');
   rows.push('<div><b>Verification:</b> ' + requestResultEscape(r.verification || 'pending') + '</div>');
@@ -18719,6 +18963,9 @@ function renderRequestResultCard() {
     + requestResultEscape(requestResultLocalTime(r.updatedAt) || r.updatedAt) + '</div>');
   const body = $('requestResultBody');
   if (body) body.innerHTML = rows.join('');
+  const resumeBtn = $('requestResultResumeBtn');
+  if (resumeBtn) resumeBtn.style.display
+    = requestResumeAvailable(r) ? '' : 'none';
   const openBtn = $('requestResultOpenBtn');
   if (openBtn) {
     const canOpen = !!(r.openKind && (r.draftId || r.applicationId || r.familyId));
@@ -18746,6 +18993,11 @@ function wireRequestResultCard() {
         detail: { kind: r.openKind || 'draft', draftId: r.draftId || '',
           applicationId: r.applicationId || '', familyId: r.familyId || '' } });
     });
+  }
+  const resumeBtn = $('requestResultResumeBtn');
+  if (resumeBtn && !resumeBtn._fcWired) {
+    resumeBtn._fcWired = true;
+    resumeBtn.addEventListener('click', startRequestResume);
   }
   const clearBtn = $('requestResultClearBtn');
   if (clearBtn && !clearBtn._fcWired) {
@@ -18906,7 +19158,54 @@ function requestProgressElapsedText() {
     ? Math.max(0, Math.round((Date.now() - requestProgressStartedAt) / 1000)) : 0;
   return secs + 's';
 }
-function startRequestProgressPopup() {
+
+let pendingRequestResumeMeta = null;
+let pendingRequestAfterPull = false;
+function requestResumeAvailable(r) {
+  if (!r || !r._headBinding
+      || r._headBinding !== requestResultHeadBinding()) return false;
+  if (r.status === 'submitted' || r.status === 'draft-ready') return false;
+  if (r.status === 'stopped') return true;
+  // Panel reload mid-run: restored running result, no explicit run.
+  if (r.status === 'running' && r._restoredPrevious
+      && !requestProgressExplicitRun) return true;
+  return false;
+}
+function requestResumeMetaOf(r) {
+  const m = (r && r.resume) || {};
+  return {
+    fillMode: m.fillMode || (r.visual ? 'tabview' : r.test ? 'draft' : 'submit'),
+    mode: m.mode || r.mode || 'normal',
+    test: m.test !== undefined ? !!m.test : !!r.test,
+    visual: m.visual !== undefined ? !!m.visual : !!r.visual,
+    draftId: m.draftId || r.draftId || '',
+    completedSteps: Array.isArray(m.completedSteps) ? m.completedSteps
+      : (r.steps || []).filter((s) => s.status === 'done').map((s) => s.key),
+    failedStep: m.failedStep || r.stopStage || '',
+    verificationDone: m.verificationDone !== undefined
+      ? !!m.verificationDone
+      : /verified|already beneficiary/i.test(String(r.verification || '')),
+    photos: Array.isArray(m.photos) ? m.photos : [],
+  };
+}
+function startRequestResume() {
+  const r = requestResultState;
+  if (!requestResumeAvailable(r)) {
+    setStatus('Resume is not available for this result.', 'err'); return;
+  }
+  const meta = requestResumeMetaOf(r);
+  if (['draft', 'tabview', 'submit'].includes(meta.fillMode)) {
+    fillMode = meta.fillMode;
+    try { localStorage.setItem('fc_pro_fill_mode', fillMode); } catch (_) {}
+    if (typeof paintRequestMode === 'function') paintRequestMode();
+  }
+  pendingRequestResumeMeta = meta;
+  startRequestProgressPopup(meta);
+  if (!(requestResultState && requestResultState.stopStage === 'preflight')) {
+    void triggerFormAutofill(true, meta);
+  } else pendingRequestResumeMeta = null;
+}
+function startRequestProgressPopup(resumeSeed) {
   if (!requestModeEnabled) return null;
   const record = state.lastExtracted || {};
   const head = record.head || {};
@@ -18929,6 +19228,7 @@ function startRequestProgressPopup() {
       ? 'Head date of birth invalid — use a real date (DD/MM/YYYY)'
       : 'Head date of birth missing');
   }
+  for (const miss of (typeof govHolderMissingList === 'function' ? govHolderMissingList(record) : [])) preflightErrors.push(miss);
   requestProgressActiveRun = ++requestProgressRunSeq;
   requestProgressExplicitRun = requestProgressActiveRun;
   requestProgressCancelledRun = 0;
@@ -18939,14 +19239,24 @@ function startRequestProgressPopup() {
   requestProgressFinished = false;
   requestProgressStartedAt = Date.now();
   requestProgressCaptchaStartedAt = Date.now();
+  const resumeDone = new Set((resumeSeed && resumeSeed.completedSteps) || []);
   const steps = REQUEST_PROGRESS_CORE.map(([key, label]) => ({
     key, label,
     status: preflightErrors.length
       ? (key === 'preparing' ? 'failed' : 'skipped')
+      : resumeDone.has(key) ? 'done'
+      : (resumeSeed && resumeSeed.verificationDone
+          && (key === 'captcha-image' || key === 'captcha-ocr'
+            || key === 'verification')) ? 'done'
       : key === 'preparing' ? 'running'
       : (isBrn && (key === 'captcha-image' || key === 'captcha-ocr')) ? 'skipped'
       : (key === 'benefit-decision' && benefitDone) ? 'done' : 'pending',
-    detail: preflightErrors.length && key === 'preparing'
+    detail: resumeDone.has(key)
+      ? 'resumed — already done, will read-back verify & skip'
+      : (resumeSeed && resumeSeed.verificationDone
+          && key.startsWith('captcha-'))
+        ? 'resumed — verification done, captcha skipped'
+      : preflightErrors.length && key === 'preparing'
       ? preflightErrors.join('; ')
       : preflightErrors.length && key.startsWith('captcha-')
       ? 'not fetched — fix preflight first'
@@ -18974,20 +19284,32 @@ function startRequestProgressPopup() {
   saveRequestResult({
     _progressRun: requestProgressActiveRun, _headBinding: requestProgressHeadBinding,
     _restoredPrevious: false,
-    mode, visual: !!tabVisualEnabled, test: !!requestTestEnabled,
+    mode: (resumeSeed && resumeSeed.mode) || mode,
+    fillMode, visual: !!tabVisualEnabled, test: !!requestTestEnabled,
     familyId: '', headName: String(head.name_en || head.name_bn || ''),
     maskedId: verification && verification.verification_number
       ? '•••' + String(verification.verification_number).replace(/\D+/g, '').slice(-4) : '•••',
     captcha: preflightErrors.length
       ? { method: 'none', stage: 'preflight-failed', attempt: 0,
           error: preflightErrors.join('; ') }
-      : isBrn ? { method: 'none', stage: 'brn-no-captcha', attempt: 0 }
-      : { method: 'pending', stage: 'fetching-captcha', attempt: 0 },
-    verification: preflightErrors.length ? 'not started — preflight failed' : 'pending',
-    photos: { done: 0, total: 3, slots: {} },
+      : (resumeSeed && resumeSeed.verificationDone)
+        ? { method: 'none', stage: 'resumed-verified', attempt: 0,
+            source: tabVisualEnabled ? 'website' : 'direct' }
+      : isBrn ? { method: 'none', stage: 'brn-no-captcha', attempt: 0,
+          source: tabVisualEnabled ? 'website' : 'direct' }
+      : { method: 'pending',
+          stage: tabVisualEnabled ? 'website-captcha-waiting' : 'fetching-captcha',
+          attempt: 0, source: tabVisualEnabled ? 'website' : 'direct' },
+    verification: preflightErrors.length ? 'not started — preflight failed'
+      : (resumeSeed && resumeSeed.verificationDone) ? 'verified' : 'pending',
+    photos: { done: resumeSeed && resumeSeed.photos
+        ? resumeSeed.photos.length : 0, total: 3,
+      slots: Object.fromEntries(((resumeSeed && resumeSeed.photos) || [])
+        .map((k) => [k, true])) },
     steps, readback: { status: 'pending', detail: '' },
     status: preflightErrors.length ? 'stopped' : 'running',
-    score: null, draftId: '', draftIdMasked: '', applicationId: '',
+    score: null, draftId: (resumeSeed && resumeSeed.draftId) || '',
+    draftIdMasked: '', applicationId: '',
     applicationIdMasked: '', openKind: '',
     error: preflightErrors.length
       ? 'Preflight failed before captcha: ' + preflightErrors.join('; ')
@@ -18997,7 +19319,10 @@ function startRequestProgressPopup() {
     updatedAt: new Date().toISOString(),
   });
   openRequestProgressPopup();
-  if (!isBrn && !preflightErrors.length) showRequestCaptchaImmediately();
+  if (!isBrn && !preflightErrors.length
+      && !(resumeSeed && resumeSeed.verificationDone)) {
+    showRequestCaptchaImmediately();
+  }
   else removeRequestCaptchaBox();
   startRequestProgressTimer();
   return requestProgressActiveRun;
@@ -19078,17 +19403,22 @@ function renderRequestProgressPopup() {
     ? (r.status === 'submitted' ? 'Request Result — Submitted'
       : r.status === 'draft-ready' ? 'Request Result — Draft Ready'
       : 'Request Result — Not Submitted')
+    : r.visual ? 'Tab View Draft Progress'
     : (r.test ? 'Request Draft Progress' : 'Request Submit Progress');
   const sub = $('requestProgressSub');
   if (sub) {
     const captchaStage = r.captcha && r.captcha.stage;
     const fetching = ['fetching-captcha', 'capturing-image', 'waiting',
-      'waiting-image', 'captcha-fetch-retrying', 'captcha-refreshing']
-      .includes(captchaStage);
+      'waiting-image', 'captcha-fetch-retrying', 'captcha-refreshing',
+      'website-form-opening', 'website-form-waiting',
+      'website-captcha-waiting', 'website-captcha-refreshing',
+      'website-captcha-not-mounted'].includes(captchaStage);
     sub.textContent = final
       ? (r.status + ' · ' + requestProgressElapsedText())
       : fetching
-        ? 'Fetching captcha… ' + Math.max(0, Math.round(
+        ? (String(captchaStage).startsWith('website-')
+            ? 'Website captcha… ' : 'Fetching captcha… ')
+          + Math.max(0, Math.round(
             (Date.now() - (requestProgressCaptchaStartedAt || requestProgressStartedAt)) / 1000))
           + 's · ' + captchaStage + ' · total ' + requestProgressElapsedText()
         : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
@@ -19158,6 +19488,9 @@ function renderRequestProgressPopup() {
   }
   const copyBtn = $('requestProgressCopyBtn');
   if (copyBtn) copyBtn.style.display = final ? '' : 'none';
+  const resumeBtn = $('requestProgressResumeBtn');
+  if (resumeBtn) resumeBtn.style.display
+    = final && requestResumeAvailable(r) ? '' : 'none';
   const doneBtn = $('requestProgressDoneBtn');
   if (doneBtn) doneBtn.style.display = final ? '' : 'none';
   const clearBtn = $('requestProgressClearBtn');
@@ -19264,6 +19597,8 @@ function wireRequestProgressPopup() {
     clearRequestResult('user-clear');
     setStatus('Request result cleared.', 'ok');
   });
+  const resumeBtn = $('requestProgressResumeBtn');
+  if (resumeBtn) resumeBtn.addEventListener('click', startRequestResume);
   const pill = $('requestProgressReopen');
   if (pill) pill.addEventListener('click', openRequestProgressPopup);
   const copyBtn = $('requestProgressCopyBtn');
@@ -19422,7 +19757,7 @@ function sendAutofillPayload(opts) {
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
-  if (opts && opts.requestMode) { payload._fcRequestMode = true; payload._fcRequestRun = opts._progressRun; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; }
+  if (opts && opts.requestMode) { payload._fcRequestMode = true; payload._fcRequestRun = opts._progressRun; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; if (opts.resumeMeta) payload._fcResume = opts.resumeMeta; }
   // Unified pre-Verify partial: every panel Auto-Fill carries the
   // verification subset + benefit verdict. Injector writes only
   // verification on an unverified normal form, then continues full
@@ -19471,7 +19806,7 @@ function sendAutofillPayload(opts) {
   return true;
 }
 
-async function triggerFormAutofill(requestMode) {
+async function triggerFormAutofill(requestMode, resumeMeta) {
   let progressRun = 0;
   if (requestMode) {
     // Only the Request button starts the explicit run/popup.
@@ -19490,6 +19825,16 @@ async function triggerFormAutofill(requestMode) {
     if (requestMode) failRequestProgressPopup('preparing',
       'No family data in panel — extract or pull first. Not submitted.');
     return;
+  }
+  {
+    const govMissing = typeof govHolderMissingList === 'function' ? govHolderMissingList(state.lastExtracted) : [];
+    if (govMissing.length) {
+      const msg = 'Missing: ' + govMissing.join('; ')
+        + ' — choose on the card first. Not submitted.';
+      if (requestMode) failRequestProgressPopup('preparing', msg);
+      setStatus(msg, 'err');
+      return;
+    }
   }
   if (!(await ensureInjectorVersionOk())) {
     if (requestMode && !stopped()) failRequestProgressPopup('preparing',
@@ -19523,7 +19868,9 @@ async function triggerFormAutofill(requestMode) {
   }
   sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode,
     requestTest: !!requestMode && requestTestEnabled,
-    tabVisual: !!requestMode && tabVisualEnabled, _progressRun: progressRun });
+    tabVisual: !!requestMode && tabVisualEnabled, _progressRun: progressRun,
+    resumeMeta: requestMode ? (resumeMeta || pendingRequestResumeMeta) : null });
+  if (requestMode) pendingRequestResumeMeta = null;
 }
 
 // EXPORT_FILENAME_START
