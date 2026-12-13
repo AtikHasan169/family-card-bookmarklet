@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v165';
+  const FC_INJECT_ACTUAL_VERSION = 'v166';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -6072,7 +6072,8 @@
     const by=new Map(); for(const u of (payload&&Array.isArray(payload.cash_usages)?payload.cash_usages:[])){
       const id=Number(u&&(u.lookup_id??u.id)); if(!(id>=266&&id<=274))continue;
       const amt=Math.max(0,Math.round(Number(u.amount||0)||0));
-      const prev=by.get(id); by.set(id,{amount:prev?Math.max(prev.amount,amt):amt,other_detail:String(u.other_detail||(prev&&prev.other_detail)||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0,detail_provided:'other_detail' in u});
+      if(!(amt>0))continue; // (v166) panel 0 preserves website existing
+      const prev=by.get(id); by.set(id,{amount:prev?Math.max(prev.amount,amt):amt,other_detail:String(u.other_detail||(prev&&prev.other_detail)||'').trim()||null,explicit_zero:false,detail_provided:'other_detail' in u});
     } return by;
   }
   function normalizeAccountNumber(v,isMfs){
@@ -6545,13 +6546,13 @@
   // the panel must not claim the total is definitely wrong.
   function effectiveCashUsage(vmHead, allVms, payload) {
     const wants = canonicalCashWants(payload);
-    const owners=[]; for(const v of [vmHead,...(allVms||[])]) if(v&&Array.isArray(v.cashUsageRows)&&!owners.includes(v))owners.push(v);
+    const owners=[]; for(const v of [vmHead,...(allVms||[])]) if(v&&(Array.isArray(v.cashUsageRows)||v===vmHead)&&!owners.includes(v))owners.push(v);
     const owner=owners[0]||vmHead;
     if(!owner)return{wants,owner:null,owners,rows:[],effectiveTotal:null,cashVerified:false,cap:Number(payload&&payload.cash_usage_cap)||2500,unmatched:[...wants.keys()]};
     for(const o of owners) if((!o.cashUsageRows.length)&&typeof o.ensureCashUsageRows==='function')try{o.ensureCashUsageRows();}catch(_){}
     const rows=Array.isArray(owner.cashUsageRows)?owner.cashUsageRows:[];
     const cap=Number(owner.cashUsageCapOverride||owner.cash_usage_cap||payload&&payload.cash_usage_cap||2500)||2500;
-    if(!rows.length)return{wants,owner,owners,rows,effectiveTotal:null,cashVerified:false,cap,unmatched:[...wants.keys()]};
+    if(!rows.length&&!wants.size)return{wants,owner,owners,rows,effectiveTotal:null,cashVerified:false,cap,unmatched:[]};
     let effectiveTotal=0; const seen=new Set();
     for(const row of rows){const lid=Number(row.lookup_id||0);seen.add(lid);const w=wants.get(lid);effectiveTotal+=w?w.amount:Math.max(0,Number(row.amount||0)||0);}
     return{wants,owner,owners,rows,effectiveTotal,cashVerified:true,cap,unmatched:[...wants.keys()].filter(id=>!seen.has(id))};
@@ -6560,6 +6561,17 @@
     const background=!!(syncOpts&&syncOpts.background); const eff=effectiveCashUsage(vmHead,allVms,payload);
     if(!eff.wants.size||!eff.owner)return{filled:0,total:0,effectiveTotal:eff.effectiveTotal,cashVerified:eff.cashVerified,cap:eff.cap,unmatched:eff.unmatched};
     let filled=0,total=0;
+    // (v166) Cash tab may never have hydrated rows (Request photo-
+    // later / direct): create missing category rows on every owner
+    // so buildCashUsagesPayload/FormData actually carries Tk2500.
+    for(const owner of eff.owners){
+      if(!Array.isArray(owner.cashUsageRows))owner.cashUsageRows=[];
+      for(const [lid,w] of eff.wants){
+        if(!owner.cashUsageRows.some(r=>Number(r&&r.lookup_id)===lid)){
+          owner.cashUsageRows.push({lookup_id:lid,amount:0,other_detail:''});
+        }
+      }
+    }
     for(const owner of eff.owners){ for(const row of owner.cashUsageRows||[]){const w=eff.wants.get(Number(row.lookup_id||0));if(!w)continue;
       if((!background||!Number(row.amount||0))&&Number(row.amount||0)!==w.amount)setReactive(owner,row,'amount',w.amount);
       if(w.detail_provided&&(!background||isEmptyModelVal(row.other_detail))&&String(row.other_detail||'')!==(w.other_detail||''))setReactive(owner,row,'other_detail',w.other_detail);
@@ -15277,7 +15289,8 @@
         }
       }
       fcReqVisualCheck(checks, 'cash_usage total',
-        rows.reduce((s, r) => s + Number(r.amount || 0), 0),
+        fcReqCashRowsMerge(rows, vm.cashUsageRows || [])
+          .reduce((s, r) => s + Number(r.amount || 0), 0),
         () => (vm.cashUsageRows || []).reduce(
           (s, r) => s + Number(r.amount || 0), 0));
       apply = () => {
@@ -15285,8 +15298,8 @@
         if (existing.length) {
           vm.cashUsageRows = existing.map((row) => {
             const want = byId.get(Number(row.lookup_id));
-            return { ...row, amount: want ? Number(want.amount) : 0,
-              other_detail: want ? (want.other_detail || '') : '' };
+            return want ? { ...row, amount: Number(want.amount),
+              other_detail: want.other_detail || '' } : { ...row };
           });
           for (const r of rows) {
             if (!vm.cashUsageRows.some((x) => Number(x.lookup_id)
@@ -15434,7 +15447,8 @@
           });
       }
       fcReqVisualCheck(checks, 'cash_usage total',
-        rows.reduce((s, r) => s + Number(r.amount || 0), 0),
+        fcReqCashRowsMerge(rows, vm.cashUsageRows || [])
+          .reduce((s, r) => s + Number(r.amount || 0), 0),
         () => (vm.cashUsageRows || []).reduce(
           (s, r) => s + Number(r.amount || 0), 0));
       apply = () => {
@@ -15442,8 +15456,8 @@
         if (existing.length) {
           vm.cashUsageRows = existing.map((row) => {
             const want = byId.get(Number(row.lookup_id));
-            return { ...row, amount: want ? Number(want.amount) : 0,
-              other_detail: want ? (want.other_detail || '') : '' };
+            return want ? { ...row, amount: Number(want.amount),
+              other_detail: want.other_detail || '' } : { ...row };
           });
           for (const r of rows) {
             if (!vm.cashUsageRows.some((x) => Number(x.lookup_id)
@@ -15949,6 +15963,7 @@
       if (!v || (typeof v !== 'object' && typeof v !== 'function')) continue;
       try { v.editingDraftId = draftId; } catch (_) {}
       try { v.draftId = draftId; } catch (_) {}
+      try { v.draftApplicationId = draftId; } catch (_) {}
       try { if (v.data && typeof v.data === 'object') v.data.draft_id = draftId; } catch (_) {}
       try { if (v.application && typeof v.application === 'object') v.application.draft_id = draftId; } catch (_) {}
     }
@@ -15960,7 +15975,71 @@
     if (!msg) msg = (e && e.message) || String(e || 'upload failed');
     return (status ? 'HTTP ' + status + ': ' : '') + msg;
   }
-  async function fcReqUploadDirectPhoto(owner, slot, im) {
+  // (v166) Land a direct-POST stored path on owner + media VM:
+  // draftStored*/stored* keys, data[slot], missing flag, upload
+  // state — the same keys storedMediaPath/media module read.
+  function fcReqSetStoredPhoto(vms, slot, path) {
+    const keys = { image: ['draftStoredImagePath','storedImagePath','draftApplicantImageMissing'],
+      signature: ['draftStoredSignaturePath','storedSignaturePath',null],
+      house_image: ['draftStoredHouseImagePath','storedHouseImagePath','draftHouseImageMissing'] }[slot];
+    for (const v of (vms || [])) {
+      if (!v || (typeof v !== 'object' && typeof v !== 'function')) continue;
+      try { if (v.data && typeof v.data === 'object') v.data[slot] = path; } catch (_) {}
+      try { if (v.form && typeof v.form === 'object') v.form[slot] = path; } catch (_) {}
+      if (keys) {
+        try { v[keys[0]] = path; } catch (_) {}
+        try { v[keys[1]] = path; } catch (_) {}
+        if (keys[2]) { try { v[keys[2]] = false; } catch (_) {} }
+      }
+      try { if (typeof v.setStoredMediaPath === 'function') v.setStoredMediaPath(slot, path); } catch (_) {}
+      try { if (v.mediaUploadState) v.mediaUploadState[slot] =
+        { status: 'success', progress: 100, error: null, file: null }; } catch (_) {}
+      try { if (typeof v.markDraftModuleDirty === 'function') v.markDraftModuleDirty('media'); } catch (_) {}
+    }
+  }
+  // (v166) Cash merge/proof: panel amount>0 wins its category,
+  // panel 0/blank preserves website existing (Tk2500 stands),
+  // amounts never auto-changed.
+  function fcReqCashRowsMerge(panelRows, existingRows) {
+    const by = new Map();
+    for (const r of (existingRows || [])) {
+      const id = Number(r && (r.lookup_id ?? r.id));
+      if (!(id >= 266 && id <= 274) || !(Number(r.amount) > 0)) continue;
+      by.set(id, { lookup_id: id, amount: Math.round(Number(r.amount)),
+        other_detail: String(r.other_detail || '').trim() || null });
+    }
+    for (const r of (panelRows || [])) {
+      const id = Number(r && (r.lookup_id ?? r.id));
+      if (!(id >= 266 && id <= 274) || !(Number(r.amount) > 0)) continue;
+      by.set(id, { lookup_id: id, amount: Math.round(Number(r.amount)),
+        other_detail: String(r.other_detail || '').trim() || null });
+    }
+    return [...by.values()].sort((a, b) => a.lookup_id - b.lookup_id);
+  }
+  function fcReqCashProof(gotRows, wantRows) {
+    const got = new Map((gotRows || []).filter((r) => Number(r && r.amount) > 0)
+      .map((r) => [Number(r.lookup_id ?? r.id), r]));
+    const want = fcReqCashRowsMerge(wantRows, []);
+    const bad = want.filter((w) => {
+      const g = got.get(w.lookup_id);
+      return !g || Math.round(Number(g.amount)) !== w.amount
+        || String(g.other_detail || '').trim() !== String(w.other_detail || '').trim();
+    }).map((w) => w.lookup_id);
+    return { ok: bad.length === 0, bad,
+      total: want.reduce((s2, r) => s2 + r.amount, 0) };
+  }
+  function fcReqCashRowsFromReadback(readback) {
+    const roots = [readback, readback && readback.data,
+      readback && readback.application,
+      readback && readback.data && readback.data.application].filter(Boolean);
+    for (const r of roots) {
+      if (Array.isArray(r.cash_usages)) return r.cash_usages;
+      if (Array.isArray(r.cashUsageRows)) return r.cashUsageRows;
+    }
+    return [];
+  }
+  async function fcReqUploadDirectPhoto(owner, slot, im, opts) {
+    const o = opts || {};
     let lastErr = null; let attemptsMade = 0;
     for (let attempt = 0; attempt < 3; attempt++) {
       attemptsMade = attempt + 1;
@@ -15977,13 +16056,36 @@
         if (!file || !file.size) throw new Error('photo bytes empty');
         if (file.size > 204800) throw new Error(
           'photo still ' + file.size + ' bytes after compression (limit 204800)');
-        const res = await owner.uploadMediaField(slot, file);
+        let res;
+        if (o.directPost) {
+          // (v166) Bypass website uploadMediaField (returned
+          // null/no stored path): direct authenticated POST,
+          // same endpoint/FormData the website itself sends.
+          if (!owner.$axios || typeof owner.$axios.post !== 'function') {
+            throw new Error('direct media upload unavailable: no authenticated axios');
+          }
+          const fd = new FormData();
+          fd.append('file', file); fd.append('field', slot);
+          const did = o.draftId || owner.editingDraftId || owner.draftId
+            || owner.draftApplicationId
+            || (owner.data && owner.data.draft_id) || null;
+          if (did) fd.append('draft_id', String(did));
+          const httpRes = await owner.$axios.post(fcReqApiUrl(owner,
+            'family-card/applications/media-upload'), fd, { timeout: 120000 });
+          res = (httpRes && httpRes.data !== undefined) ? httpRes.data : httpRes;
+          if (res && res.success === false) {
+            throw new Error(fcReqServerErrorText(res) || 'media upload rejected');
+          }
+        } else {
+          res = await owner.uploadMediaField(slot, file);
+        }
         const path = fcReqPhotoPathFrom(res)
-          || (owner.data && typeof owner.data[slot] === 'string'
+          || (!o.directPost && owner.data && typeof owner.data[slot] === 'string'
             && !owner.data[slot].startsWith('data:') ? owner.data[slot] : null);
         if (!path) throw new Error('media upload returned no stored path'
           + (res && res.message ? ': ' + res.message : ''));
         if (owner.data) owner.data[slot] = path;
+        if (o.vms) fcReqSetStoredPhoto(o.vms, slot, path);
         return path;
       } catch (e) {
         lastErr = e;
@@ -17340,9 +17442,9 @@
           && ids.every((id) => digits.includes(id));
       })(),
       cash_usage: (() => {
-        const rows = (payload && payload.cash_usages) || [];
-        return !rows.length || rows.every((r) =>
-          digits.includes(String(r.lookup_id)));
+        const wantC = fcReqCashRowsMerge(payload && payload.cash_usages, []);
+        if (!wantC.length) return true;
+        return fcReqCashProof(fcReqCashRowsFromReadback(readback), wantC).ok;
       })(),
       external: has(/external/),
     };
@@ -17959,8 +18061,11 @@
         || r.nid || r.brn_id || '').replace(/\D+/g, ''));
       return wantIds.every((id) => !id || gotIds.includes(id));
     }
-    if (tab === 'cash_usage') return !!((ben.cash_usages || []).length
-      || ((payload && payload.cash_usages) || []).length === 0);
+    if (tab === 'cash_usage') {
+      const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
+        ben.cash_usages || []);
+      return fcReqCashProof(ben.cash_usages || [], wantC).ok;
+    }
     return false;
   }
   // (v154) Canonical programme additional-field values for direct
@@ -18303,11 +18408,8 @@
     const pmtBuilt = fcReqPmtValues(shown, ben, payload, memberRows,
       { definitions: pmtDefinitions });
     const pmtValues = pmtBuilt.values;
-    const cashRows = (payload.cash_usages && payload.cash_usages.length
-      ? payload.cash_usages : (ben.cash_usages || []))
-      .filter((r) => Number(r.amount) > 0)
-      .map((r) => ({ lookup_id: Number(r.lookup_id), amount: Number(r.amount),
-        other_detail: String(r.other_detail || '').trim() || null }));
+    const cashRows = fcReqCashRowsMerge(payload.cash_usages,
+      ben.cash_usages || []);
     const tabPayload = async (tab, finalize) => {
       const a = { token: access, save_tab: tab, finalize: !!finalize };
       if (tab === 'image') {
@@ -18719,11 +18821,15 @@
         throw fcReqError('halnagad readback nominee', new Error(
           'nominee blank on /show read-back'));
       }
-      if (tab === 'cash_usage' && cashRows.length
-          && !(ben2.cash_usages || []).length) {
-        fcReqStep(tab, tab, 'failed', 'cash usage read-back blank');
-        throw fcReqError('halnagad readback cash_usage', new Error(
-          'cash usages blank on /show read-back'));
+      if (tab === 'cash_usage' && cashRows.length) {
+        const cp = fcReqCashProof(ben2.cash_usages || [], cashRows);
+        if (!cp.ok) {
+          fcReqStep(tab, tab, 'failed',
+            'cash usage read-back mismatch lookup ' + cp.bad.join(','));
+          throw fcReqError('halnagad readback cash_usage', new Error(
+            'cash usages mismatch on /show read-back lookup '
+            + cp.bad.join(',') + ' (want total ' + cp.total + ')'));
+        }
       }
       fcReqStep(tab, tab, 'done', tab === 'eligibility'
         ? (pmtMissingAdvisory
@@ -21190,7 +21296,14 @@
     checks.push(['programme', /allowance|programme|program/.test(text)]);
     checks.push(['bank', /bank|mfs|account/.test(text)]);
     checks.push(['address', /division|district|upazila|union|ward/.test(text)]);
-    checks.push(['cash_usage', /cash/.test(text)]);
+    {
+      const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
+        owner && owner.cashUsageRows);
+      const cp = fcReqCashProof(fcReqCashRowsFromReadback(readback), wantC);
+      checks.push(['cash_usage' + (cp.ok ? ' total ' + cp.total
+        : ' mismatch lookup ' + cp.bad.join(',') + ' want total ' + cp.total),
+        cp.ok]);
+    }
     return checks.filter((c) => !c[1]).map((c) => c[0]);
   }
   function fcReqPanelPhoto(payload, slot) {
@@ -21257,6 +21370,10 @@
       }
       fcReqStep('prepare', 'Prepare form data', 'done');
       const owner = reqOpts.owner || reqOpts.syntheticOwner;
+      // (v166) Cash Tk2500 must land on owner rows even when the
+      // cash tab never hydrated / model prep skipped it.
+      try { syncCashUsage(owner, [owner, ...(getVueNodes().allVms || [])],
+        payload); } catch (_) {}
       const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
       const existing = payload._fcExistingDraft || { kind: '' };
       const corrKeys = fcReqCorrectionKeys(payload);
@@ -21564,44 +21681,84 @@
           : { uploaded: 0, failed: [], slots: [] };
         {
           const slots = {}; let done = 0;
-          const failed = [...((photoResults && photoResults.failed) || [])];
-          const countedSlots = new Set();
-          for (const slot of ['image','signature','house_image']) {
-            if (countedSlots.has(slot)) continue;
-            countedSlots.add(slot);
-            let stored = '';
+          let failed = [...((photoResults && photoResults.failed) || [])];
+          const aliasOf = (k) => { const x = String(k || '').toLowerCase();
+            return x === 'applicant' || x === 'photo' ? 'image'
+              : x === 'sign' ? 'signature'
+              : x === 'house' ? 'house_image' : x; };
+          const storedOf = (slot) => {
             for (const v of [owner, mediaVm, nodesNow.vmHead,
                 ...(nodesNow.allVms || [])]) {
               if (!v) continue;
+              let stored = '';
               try { stored = storedMediaPath(v, slot); } catch (_) {}
-              if (stored) break;
+              if (stored && !String(stored).startsWith('data:')
+                  && !isPlaceholderPhotoValue(stored)) return stored;
               if (v.data && typeof v.data[slot] === 'string'
-                  && !v.data[slot].startsWith('data:')) {
-                stored = v.data[slot]; break;
+                  && v.data[slot] && !v.data[slot].startsWith('data:')
+                  && !isPlaceholderPhotoValue(v.data[slot])) return v.data[slot];
+            }
+            return '';
+          };
+          for (const slot of ['image','signature','house_image']) {
+            let stored = storedOf(slot);
+            const summarySlot = ((photoResults && photoResults.slots) || [])
+              .find((x) => x && aliasOf(x.slot) === slot);
+            // Exact underlying reason from uploadPulledPhotos,
+            // never replaced by the generic stored-path text.
+            const underlying = failed.filter((f) => f && aliasOf(f.slot) === slot)
+              .map((f) => f.message).filter(Boolean).join('; ')
+              || (summarySlot && summarySlot.message) || '';
+            if (!stored && !landedSlots.includes(slot)) {
+              // (v166) Website upload returned null / no stored
+              // path (or skipped without landing): one direct
+              // POST fallback per slot. Landed/read-back slots
+              // above never reach here, so no duplicate upload.
+              const im = fcReqPanelPhoto(payload, slot);
+              if (im && im.dataUrl) {
+                fcReqStep('photo-' + slot, slot, 'running',
+                  'direct media upload fallback');
+                try {
+                  stored = await fcReqUploadDirectPhoto(owner, slot, im, {
+                    directPost: true, draftId,
+                    vms: [owner, mediaVm, nodesNow.vmHead,
+                      ...(nodesNow.allVms || [])] });
+                } catch (e) {
+                  const exact = fcReqPhotoErrorText(e);
+                  const msg = (underlying
+                    ? underlying + '; direct fallback: ' + exact
+                    : 'website upload returned no stored path'
+                      + (summarySlot && summarySlot.status
+                        ? ' (status ' + summarySlot.status + ')' : '')
+                      + '; direct fallback: ' + exact);
+                  failed = failed.filter((f) => !(f && aliasOf(f.slot) === slot));
+                  failed.push({ slot, message: msg });
+                  slots[slot] = false;
+                  fcReqStep('photo-' + slot, slot, 'failed', msg);
+                  continue;
+                }
               }
             }
-            const summarySlot = ((photoResults && photoResults.slots) || [])
-              .find((x) => x && (x.slot === slot
-                || (slot === 'image' && ['applicant','photo'].includes(x.slot))
-                || (slot === 'signature' && x.slot === 'sign')
-                || (slot === 'house_image' && x.slot === 'house')));
-            // Done requires landed proof: stored path (any VM)
-            // plus summary uploaded/skipped/linked, or stored path
-            // alone from read-back. Summary alone is not proof.
-            const ok = !!(stored && !String(stored).startsWith('data:')
-                && !isPlaceholderPhotoValue(stored));
+            const ok = !!stored;
             slots[slot] = ok;
             if (ok) {
               done++;
+              failed = failed.filter((f) => !(f && aliasOf(f.slot) === slot));
               fcReqStep('photo-' + slot, slot, 'done',
-                summarySlot && summarySlot.status === 'skipped'
+                landedSlots.includes(slot)
                   ? 'already stored — read-back verified, no duplicate upload'
-                  : 'uploaded once · stored');
-            } else if (!failed.some((f) => f && f.slot === slot)) {
-              failed.push({ slot,
-                message: 'photo did not land as stored path' });
-              fcReqStep('photo-' + slot, slot, 'failed',
-                'photo did not land as stored path');
+                  : summarySlot && summarySlot.status === 'skipped'
+                    ? 'already stored — read-back verified, no duplicate upload'
+                    : 'uploaded once · stored');
+            } else if (!failed.some((f) => f && aliasOf(f.slot) === slot)) {
+              const msg = underlying
+                || 'website upload returned no stored path'
+                  + (summarySlot && summarySlot.status
+                    ? ' (status ' + summarySlot.status + ')' : '');
+              failed.push({ slot, message: msg });
+              fcReqStep('photo-' + slot, slot, 'failed', msg);
+            } else {
+              fcReqStep('photo-' + slot, slot, 'failed', underlying);
             }
           }
           photoResults = { ...(photoResults || {}), uploaded: done,
