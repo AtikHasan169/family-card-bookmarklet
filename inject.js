@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v167';
+  const FC_INJECT_ACTUAL_VERSION = 'v168';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -6891,6 +6891,13 @@
       const spouseBand = EDU_ID_TO_BAND[spouseEduId];
       if (spouseBand !== undefined) derivedPmt.set(18, PMT_EDU_BAND[18][spouseBand]);
     }
+    // (v168) abroadPeople was used but never declared: every
+    // option sync threw ReferenceError, surfacing as Draft
+    // completeness "option sync error: abroadPeople is not
+    // defined" even with all modules/photos/read-back matched.
+    // Head + members, head counted once (fcProgramCountsFromPeople
+    // dedups the head row / same verification number).
+    const abroadPeople = [headMember, ...(targetMemberList || [])].filter(Boolean);
     const abroadCounts = fcProgramCountsFromPeople(abroadPeople);
     const abroadByGender = { male: abroadCounts.abroadMale, female: abroadCounts.abroadFemale, hijra: abroadCounts.abroadHijra, total: abroadCounts.abroadTotal };
     derivedPmt.set(29, abroadByGender.total?275:276);
