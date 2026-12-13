@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.313-live';
+const CURRENT_VERSION_TAG = 'v4.9.314-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -8860,6 +8860,304 @@ function fcBestNameMatch(names, targets) {
   }
   return best;
 }
+// (v4.9.314) Spouse age band, both directions. diff =
+// candidateAge - headAge. Husband older 0-15 / wife older
+// 0-5 is normal; husband older 16-20 / wife older 6-10 is
+// uncertain (strong name/children evidence required);
+// beyond that is out (no assignment; explicit relation is
+// kept with an age warning, never silently changed).
+function fcSpouseAgeBand(headFemale, diff) {
+  if (diff === null || diff === undefined || Number.isNaN(diff)) return null;
+  if (headFemale) {
+    if (diff >= -5 && diff <= 15) return 'normal';
+    if ((diff > 15 && diff <= 20) || (diff < -5 && diff >= -10)) return 'uncertain';
+    return 'out';
+  }
+  if (diff >= -15 && diff <= 5) return 'normal';
+  if ((diff < -15 && diff >= -20) || (diff > 5 && diff <= 10)) return 'uncertain';
+  return 'out';
+}
+// (v4.9.314) Known-relation age consistency. A known/manual
+// relation with a wrong age is flagged, never silently
+// changed. Parent-child minimum 15 (strong 18+), siblings
+// within 25, grandparents/grandchildren two generations.
+function fcRelationAgeWarnings(data) {
+  const warnings = [];
+  const head = (data && data.head) || {};
+  const members = Array.isArray(data && data.family_members)
+    ? data.family_members.filter(Boolean) : [];
+  const headAge = calculateAgeFractional(head.dob);
+  if (headAge === null) return warnings;
+  const byRel = (rel) => members.find((m) =>
+    canonicalRelationName(m.relation) === rel);
+  const spouse = byRel('Husband') || byRel('Wife');
+  const spouseAge = spouse ? calculateAgeFractional(spouse.dob) : null;
+  const sons = members.filter((m) => canonicalRelationName(m.relation) === 'Son');
+  const daughters = members.filter((m) => canonicalRelationName(m.relation) === 'Daughter');
+  const r1 = (n) => Math.round(n * 10) / 10;
+  members.forEach((m, idx) => {
+    const rel = canonicalRelationName(m.relation);
+    const age = calculateAgeFractional(m.dob);
+    if (!rel || age === null) return;
+    const diff = age - headAge;
+    const push = (severity, message) => warnings.push(
+      { index: idx, relation: rel, severity, message });
+    const parentGap = (gap, who) => {
+      if (gap < 15) push('medium', rel + ' বয়সের পার্থক্য ' + r1(gap)
+        + ' বছর (' + who + '), কমপক্ষে ১৫ হওয়ার কথা — যাচাই করুন');
+      else if (gap < 18) push('low', rel + ' বয়সের পার্থক্য ' + r1(gap)
+        + ' বছর (' + who + '), ১৮+ হলে শক্ত প্রমাণ — যাচাই করুন');
+    };
+    if (rel === 'Husband' || rel === 'Wife') {
+      const band = fcSpouseAgeBand(head.gender !== 'Male', diff);
+      if (band === 'out') push('medium', rel + ' বয়সের পার্থক্য ' + r1(diff)
+        + ' বছর স্বামী/স্ত্রীর স্বাভাবিক সীমার বাইরে — যাচাই করুন');
+      else if (band === 'uncertain') push('low', rel + ' বয়সের পার্থক্য '
+        + r1(diff) + ' বছর অস্বাভাবিক — নাম/সন্তানের প্রমাণ যাচাই করুন');
+    } else if (['Father', 'Mother', 'Father-in-law', 'Mother-in-law'].includes(rel)) {
+      parentGap(diff, 'প্রধানের তুলনায়');
+      if ((rel === 'Father-in-law' || rel === 'Mother-in-law')
+          && spouseAge !== null) parentGap(age - spouseAge, 'স্বামী/স্ত্রীর তুলনায়');
+    } else if (rel === 'Son' || rel === 'Daughter') {
+      parentGap(-diff, 'প্রধানের তুলনায়');
+      if (spouseAge !== null) parentGap(spouseAge - age, 'স্বামী/স্ত্রীর তুলনায়');
+    } else if (['Brother', 'Sister', 'Brother-in-law', 'Sister-in-law'].includes(rel)) {
+      if (Math.abs(diff) > 25) push('low', rel + ' বয়সের পার্থক্য '
+        + r1(Math.abs(diff)) + ' বছর, ভাইবোনের ক্ষেত্রে বেশি — যাচাই করুন');
+    } else if (rel === 'Grandfather' || rel === 'Grandmother') {
+      if (diff < 30) push('medium', rel + ' বয়সের পার্থক্য ' + r1(diff)
+        + ' বছর, দুই প্রজন্মের জন্য কম — যাচাই করুন');
+      else if (diff < 35) push('low', rel + ' বয়সের পার্থক্য ' + r1(diff)
+        + ' বছর — যাচাই করুন');
+    } else if (rel === 'Grandson' || rel === 'Granddaughter') {
+      if (-diff < 30) push('medium', rel + ' বয়সের পার্থক্য ' + r1(-diff)
+        + ' বছর, দুই প্রজন্মের জন্য কম — যাচাই করুন');
+      else if (-diff < 35) push('low', rel + ' বয়সের পার্থক্য ' + r1(-diff)
+        + ' বছর — যাচাই করুন');
+    } else if (rel === 'Daughter-in-law' || rel === 'Son-in-law') {
+      if (-diff < 10) push('low', rel + ' প্রধানের তুলনায় মাত্র '
+        + r1(-diff) + ' বছর ছোট — যাচাই করুন');
+      const anchor = rel === 'Daughter-in-law'
+        ? (sons.length === 1 ? sons[0] : null)
+        : (daughters.length === 1 ? daughters[0] : null);
+      if (anchor) {
+        const anchorAge = calculateAgeFractional(anchor.dob);
+        if (anchorAge !== null) {
+          const band = fcSpouseAgeBand(rel === 'Son-in-law', age - anchorAge);
+          if (band === 'out') push('medium', rel + ' ও '
+            + (rel === 'Daughter-in-law' ? 'ছেলের' : 'মেয়ের')
+            + ' বয়সের পার্থক্য স্বামী/স্ত্রীর সীমার বাইরে — যাচাই করুন');
+          else if (band === 'uncertain') push('low', rel + ' ও '
+            + (rel === 'Daughter-in-law' ? 'ছেলের' : 'মেয়ের')
+            + ' বয়সের পার্থক্য অস্বাভাবিক — যাচাই করুন');
+        }
+      }
+    }
+  });
+  return warnings;
+}
+// (v4.9.314) Widow/widower benefit-programme evidence:
+// a বিধবা ভাতা programme (or explicit marital_evidence)
+// + adult age + no spouse candidate around spouse age
+// => Widow 103 / Widower 276, never Unmarried 102 and
+// never the relation-derived Married default. A hand
+// pick / correction always wins.
+function fcWidowBenefitEvidence(person) {
+  if (!person) return '';
+  const ev = String(person.marital_evidence || '').trim().toLowerCase();
+  if (['widow', 'বিধবা'].includes(ev)) return 'widow';
+  if (['widower', 'বিপত্নীক'].includes(ev)) return 'widower';
+  const program = typeof benefitProgramTextOf === 'function'
+    ? benefitProgramTextOf(person)
+    : String(person.benefit_program || person.current_program || '');
+  if (/বিধবা|widow/i.test(program)) return 'widow';
+  if (/বিপত্নীক|widower/i.test(program)) return 'widower';
+  return '';
+}
+function applyMemberMaritalEvidence(data) {
+  const changed = [];
+  if (!data || !Array.isArray(data.family_members)) return changed;
+  const members = data.family_members.filter(Boolean);
+  const corrMembers = (data.corrections && data.corrections.members) || {};
+  members.forEach((m, idx) => {
+    const evidence = fcWidowBenefitEvidence(m);
+    if (!evidence || m.marital_hand_pick) return;
+    const corr = corrMembers[String(m.nid_or_brn || '')];
+    if (corr && (corr.marital_status !== undefined
+        || corr.maritial_status_id !== undefined)) return;
+    const rel = canonicalRelationName(m.relation);
+    if (['Husband', 'Wife', 'Daughter-in-law', 'Son-in-law'].includes(rel)) return;
+    const age = calculateAgeFractional(m.dob);
+    if (age === null || age < 18) return;
+    const female = evidence === 'widow' ? m.gender !== 'Male' : m.gender === 'Male';
+    if (!female) return;
+    const spouseGender = evidence === 'widow' ? 'Male' : 'Female';
+    const hasCandidate = members.some((o) => {
+      if (o === m || (o.gender && o.gender !== spouseGender)) return false;
+      const oRel = canonicalRelationName(o.relation);
+      if (!['', 'Auto', 'Other Relative', 'Non-Relative', 'Other',
+        'Husband', 'Wife', 'Father', 'Mother',
+        'Father-in-law', 'Mother-in-law'].includes(oRel)) return false;
+      const oAge = calculateAgeFractional(o.dob);
+      return oAge !== null
+        && fcSpouseAgeBand(evidence === 'widow', oAge - age) === 'normal';
+    });
+    if (hasCandidate) return;
+    const current = Number(m.maritial_status_id || m.marital_status || 0);
+    if (current && ![101, 102, 103, 276].includes(current)) return;
+    const want = evidence === 'widow' ? 103 : 276;
+    if (current !== want) {
+      m.marital_status = want; m.maritial_status_id = want;
+      changed.push(idx);
+    }
+    m.marital_source = 'widow_benefit_evidence';
+  });
+  // Parent pairs: Father+Mother / Father-in-law+Mother-in-law
+  // both present at spouse age => Married. One present with
+  // spouse absent (no candidate) => Widow/Widower.
+  const byRel = (rel) => members.find((m) =>
+    canonicalRelationName(m.relation) === rel);
+  const setMarital = (m, want, source) => {
+    if (!m || m.marital_hand_pick) return;
+    const corr = corrMembers[String(m.nid_or_brn || '')];
+    if (corr && (corr.marital_status !== undefined
+        || corr.maritial_status_id !== undefined)) return;
+    const current = Number(m.maritial_status_id || m.marital_status || 0);
+    if (current && ![101, 102, 103, 276].includes(current)) return;
+    if (current !== want) {
+      m.marital_status = want; m.maritial_status_id = want;
+      changed.push(members.indexOf(m));
+    }
+    m.marital_source = source;
+  };
+  [['Father', 'Mother'], ['Father-in-law', 'Mother-in-law'],
+   ['Grandfather', 'Grandmother']].forEach(([fRel, mRel]) => {
+    const father = byRel(fRel), mother = byRel(mRel);
+    const fAge = father ? calculateAgeFractional(father.dob) : null;
+    const mAge = mother ? calculateAgeFractional(mother.dob) : null;
+    if (father && mother && fAge !== null && mAge !== null) {
+      const band = fcSpouseAgeBand(true, fAge - mAge);
+      if (band === 'normal' || band === 'uncertain') {
+        if (!fcWidowBenefitEvidence(mother)) setMarital(mother, 101, 'parent_pair');
+        if (!fcWidowBenefitEvidence(father)) setMarital(father, 101, 'parent_pair');
+        return;
+      }
+    }
+    // Single parent, spouse absent: widow/widower when adult
+    // and no unknown spouse-age candidate is present.
+    [[mother, 'Female', 103], [father, 'Male', 276]].forEach(([p, gender, want]) => {
+      if (!p || (father && mother)) return;
+      const age = calculateAgeFractional(p.dob);
+      if (age === null || age < 35) return;
+      const spouseGender = gender === 'Female' ? 'Male' : 'Female';
+      const hasCandidate = members.some((o) => {
+        if (o === p || (o.gender && o.gender !== spouseGender)) return false;
+        const oRel = canonicalRelationName(o.relation);
+        if (!['', 'Auto', 'Other Relative', 'Non-Relative', 'Other'].includes(oRel)) return false;
+        const oAge = calculateAgeFractional(o.dob);
+        return oAge !== null
+          && fcSpouseAgeBand(gender === 'Female', oAge - age) === 'normal';
+      });
+      if (!hasCandidate) setMarital(p, want, 'parent_spouse_absent');
+    });
+  });
+  return changed;
+}
+// (v4.9.314) Head father/mother assignment: unknown
+// member whose name exact/near-matches head father_name /
+// mother_name with parent-age gap >= 15 => Father/Mother.
+// Distinguished from in-laws: head-parent name match wins
+// Father/Mother; spouse-parent chain wins in-law. Manual
+// relation never overwritten.
+function fcAssignHeadParents(data) {
+  const assigned = [];
+  if (!data || !data.head || !Array.isArray(data.family_members)) return assigned;
+  const head = data.head;
+  const headAge = calculateAgeFractional(head.dob);
+  if (headAge === null) return assigned;
+  const unknown = new Set(['', 'Auto', 'Other Relative', 'Non-Relative', 'Other']);
+  const targets = [
+    { rel: 'Father', gender: 'Male',
+      names: [head.father_name_bn, head.father_name_en] },
+    { rel: 'Mother', gender: 'Female',
+      names: [head.mother_name_bn, head.mother_name_en] }
+  ];
+  for (const t of targets) {
+    if (data.family_members.some((m) =>
+        canonicalRelationName(m.relation) === t.rel)) continue;
+    let best = null;
+    data.family_members.forEach((m, i) => {
+      if (!unknown.has(canonicalRelationName(m.relation))) return;
+      if (m.gender && m.gender !== t.gender) return;
+      const age = calculateAgeFractional(m.dob);
+      if (age === null || age - headAge < 15) return;
+      const match = fcBestNameMatch([m.name_bn, m.name_en], t.names);
+      if (!match.near) return;
+      const score = (match.exact ? 100 : 70) + Math.min(age - headAge, 40);
+      if (!best || score > best.score) best = { i, score };
+    });
+    if (best) {
+      const m = data.family_members[best.i];
+      m.relation = t.rel;
+      if (typeof RELATION_ID_MAP !== 'undefined') {
+        m.relationship_id = RELATION_ID_MAP[t.rel] || m.relationship_id;
+      }
+      assigned.push({ index: best.i, relation: t.rel });
+    }
+  }
+  return assigned;
+}
+// (v4.9.314) Dada/nana + dadi/nani: website generic
+// Grandfather 173 / Grandmother 174. Assign unknown
+// member age head+35 with parent-name chain: candidate
+// name matches Father/Mother/Father-in-law/Mother-in-law
+// member's father_name (grandfather) or mother_name
+// (grandmother), and candidate is 15+ older than that
+// intermediate parent. Manual relation never overwritten.
+function fcAssignGrandparents(data) {
+  const assigned = [];
+  if (!data || !data.head || !Array.isArray(data.family_members)) return assigned;
+  const headAge = calculateAgeFractional(data.head.dob);
+  if (headAge === null) return assigned;
+  const unknown = new Set(['', 'Auto', 'Other Relative', 'Non-Relative', 'Other']);
+  const intermediates = data.family_members.filter((m) =>
+    ['Father', 'Mother', 'Father-in-law', 'Mother-in-law']
+      .includes(canonicalRelationName(m.relation)));
+  if (!intermediates.length) return assigned;
+  const targets = [
+    { rel: 'Grandfather', gender: 'Male', keyBn: 'father_name_bn', keyEn: 'father_name_en' },
+    { rel: 'Grandmother', gender: 'Female', keyBn: 'mother_name_bn', keyEn: 'mother_name_en' }
+  ];
+  for (const t of targets) {
+    if (data.family_members.some((m) =>
+        canonicalRelationName(m.relation) === t.rel)) continue;
+    let best = null;
+    data.family_members.forEach((m, i) => {
+      if (!unknown.has(canonicalRelationName(m.relation))) return;
+      if (m.gender && m.gender !== t.gender) return;
+      const age = calculateAgeFractional(m.dob);
+      if (age === null || age - headAge < 35) return;
+      for (const p of intermediates) {
+        const pAge = calculateAgeFractional(p.dob);
+        if (pAge === null || age - pAge < 15) continue;
+        const match = fcBestNameMatch([m.name_bn, m.name_en],
+          [p[t.keyBn], p[t.keyEn]]);
+        if (!match.near) continue;
+        const score = (match.exact ? 100 : 70) + Math.min(age - headAge, 50);
+        if (!best || score > best.score) best = { i, score };
+      }
+    });
+    if (best) {
+      const m = data.family_members[best.i];
+      m.relation = t.rel;
+      if (typeof RELATION_ID_MAP !== 'undefined') {
+        m.relationship_id = RELATION_ID_MAP[t.rel] || m.relationship_id;
+      }
+      assigned.push({ index: best.i, relation: t.rel });
+    }
+  }
+  return assigned;
+}
 function inferHeadMaritalFromEvidence(data, explicitId) {
   const head = (data && data.head) || {};
   const members = Array.isArray(data && data.family_members)
@@ -8869,8 +9167,12 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
     ? Number(explicitId) : 0;
   const explicit = explicitRaw === 103 && head.gender === 'Male' ? 276
     : explicitRaw === 276 && head.gender !== 'Male' ? 103 : explicitRaw;
-  if (explicit) return { status: 'explicit', marital: explicit,
-    candidateIndex: -1, evidenceScore: 100,
+  // Explicit non-Married wins outright; explicit Married
+  // still runs relation assignment below (husband/in-law
+  // may still be Other Relative).
+  if (explicit && explicit !== 101) return { status: 'explicit',
+    marital: explicit, candidateIndex: -1, evidenceScore: 100,
+    fatherInLawIndex: -1, motherInLawIndex: -1,
     reason: 'explicit/manual marital evidence wins' };
   const namesOf = (p) => [p && p.name_bn, p && p.name_en].filter(Boolean);
   const headAge = calculateAgeFractional(head.dob);
@@ -8889,8 +9191,7 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
     if (!explicitSpouse && !unknownRelations.has(rel)) return;
     const age = calculateAgeFractional(m.dob);
     const diff = (headAge !== null && age !== null) ? age - headAge : null;
-    const inSpouseAge = diff !== null && (headFemale
-      ? (diff >= 0 && diff <= 15) : (diff >= 0 && diff <= 5));
+    const ageBand = fcSpouseAgeBand(headFemale, diff);
     if (m.gender && m.gender !== spouseGender) return;
     const sibFather = fcNameMatch(m.father_name_bn, head.father_name_bn);
     const sibMother = fcNameMatch(m.mother_name_bn, head.mother_name_bn);
@@ -8910,7 +9211,7 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
       [m.spouse_name_bn, m.spouse_name_en]);
     if (candSpouse.exact) { score += 60; reasons.push('candidate spouse name exact'); }
     else if (candSpouse.near) { score += 45; reasons.push('candidate spouse name near'); }
-    let parentScore = 0;
+    let parentScore = 0, childOtherExactBlank = false;
     children.forEach((c) => {
       const candParent = fcBestNameMatch(namesOf(m), headFemale
         ? [c.father_name_bn, c.father_name_en]
@@ -8918,6 +9219,10 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
       const headParent = fcBestNameMatch(namesOf(head), headFemale
         ? [c.mother_name_bn, c.mother_name_en]
         : [c.father_name_bn, c.father_name_en]);
+      const candParentBlank = !(headFemale
+        ? (c.father_name_bn || c.father_name_en)
+        : (c.mother_name_bn || c.mother_name_en));
+      if (headParent.exact && candParentBlank) childOtherExactBlank = true;
       let pair = 0;
       if (candParent.exact && headParent.exact) pair = 90;
       else if ((candParent.exact && headParent.near)
@@ -8934,20 +9239,78 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
           ? 'father+mother one exact one near (strong)'
           : 'child parent-name evidence');
     }
-    if (!(explicitSpouse || inSpouseAge || score >= 80)) return;
-    if (inSpouseAge && ageCandidate < 0) ageCandidate = i;
+    // Chain: children mother=head (exact) with father blank
+    // — the spouse-age candidate is the missing father.
+    if (childOtherExactBlank) {
+      score += 35;
+      reasons.push('children other-parent exact, candidate-parent blank');
+    }
+    // Chain: candidate's own mother/father present in the
+    // family (exact/near name, parent-age gap >= 15) —
+    // that person is the mother/father-in-law.
+    let motherInLawIndex = -1, fatherInLawIndex = -1, chainScore = 0;
+    members.forEach((o, oi) => {
+      if (oi === i || !unknownRelations.has(canonicalRelationName(o.relation))) return;
+      const oAge = calculateAgeFractional(o.dob);
+      if (age === null || oAge === null || oAge - age < 15) return;
+      if (o.gender !== 'Male'
+          && !fcBestNameMatch(namesOf(o),
+            [head.mother_name_bn, head.mother_name_en]).exact) {
+        const mm = fcBestNameMatch(namesOf(o),
+          [m.mother_name_bn, m.mother_name_en]);
+        if (mm.exact || mm.near) {
+          motherInLawIndex = oi;
+          chainScore = Math.max(chainScore, mm.exact ? 35 : 25);
+        }
+      }
+      if (o.gender !== 'Female'
+          && !fcBestNameMatch(namesOf(o),
+            [head.father_name_bn, head.father_name_en]).exact) {
+        const fm = fcBestNameMatch(namesOf(o),
+          [m.father_name_bn, m.father_name_en]);
+        if (fm.exact || fm.near) {
+          fatherInLawIndex = oi;
+          chainScore = Math.max(chainScore, fm.exact ? 35 : 25);
+        }
+      }
+    });
+    if (chainScore) {
+      score += chainScore;
+      reasons.push('candidate parent present (in-law chain)');
+    }
+    if (ageBand === 'normal') { score += 10; reasons.push('spouse age normal'); }
+    else if (ageBand === 'uncertain') reasons.push('spouse age uncertain band');
+    else if (ageBand === 'out' && !explicitSpouse) return;
+    const threshold = ageBand === 'uncertain' && !explicitSpouse ? 70 : 50;
+    if (!explicitSpouse && ageBand !== 'normal' && ageBand !== 'uncertain'
+        && score < 80) return;
+    if ((ageBand === 'normal' || ageBand === 'uncertain') && ageCandidate < 0) {
+      ageCandidate = i;
+    }
     if (!best || score > best.evidenceScore) {
-      best = { status: score >= 50 ? 'candidate_evidence' : 'uncertain',
-        marital: score >= 50 ? 101 : null, candidateIndex: i,
-        evidenceScore: score, inSpouseAge,
+      best = { status: score >= threshold ? 'candidate_evidence' : 'uncertain',
+        marital: score >= threshold ? 101 : null, candidateIndex: i,
+        evidenceScore: score, ageBand, diff,
+        fatherInLawIndex, motherInLawIndex,
         reason: reasons.join('; ') || 'spouse-age candidate without evidence' };
     }
   });
-  if (best && best.marital === 101) return best;
+  if (best && best.marital === 101) {
+    if (explicit === 101) return { ...best, status: 'explicit',
+      reason: 'explicit Married; relation assigned: ' + best.reason };
+    return best;
+  }
+  if (explicit === 101) {
+    return { status: 'explicit', marital: 101,
+      candidateIndex: -1, evidenceScore: 100,
+      fatherInLawIndex: -1, motherInLawIndex: -1,
+      reason: 'explicit Married; no spouse candidate assigned' };
+  }
   if (ageCandidate >= 0 || best) {
     return { status: 'uncertain', marital: null,
       candidateIndex: best ? best.candidateIndex : ageCandidate,
       evidenceScore: best ? best.evidenceScore : 0,
+      fatherInLawIndex: -1, motherInLawIndex: -1,
       reason: 'spouse-age candidate without strong evidence — manual' };
   }
   const familyContext = children.length > 0 || members.length >= 2;
@@ -8957,10 +9320,12 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
         : 'widower_no_candidate',
       marital: headFemale ? 103 : 276,
       candidateIndex: -1, evidenceScore: 0,
+      fatherInLawIndex: -1, motherInLawIndex: -1,
       reason: 'no spouse candidate around spouse age; adult head with children/family context' };
   }
   return { status: 'uncertain', marital: null, candidateIndex: -1,
-    evidenceScore: 0, reason: 'young/no children or missing age — manual' };
+    evidenceScore: 0, fatherInLawIndex: -1, motherInLawIndex: -1,
+    reason: 'young/no children or missing age — manual' };
 }
 
 function maritalIdForAgeGenderRel(age, gender, relation, isHead, hasSpouse, flags) {
@@ -9819,6 +10184,9 @@ function recalculateHouseholdSummary(data) {
       dobDerivedAge.set(data.head, { age: calculateAgeYears(data.head.dob), ageFrac: calculateAgeFractional(data.head.dob) });
     }
   }
+  if (typeof applyMemberMaritalEvidence === 'function') {
+    applyMemberMaritalEvidence(data);
+  }
   if (Array.isArray(data.family_members)) {
     data.family_members.forEach((m) => {
       if (deriveFromDob(m, false, hasSpouse, flags).length) {
@@ -9827,6 +10195,16 @@ function recalculateHouseholdSummary(data) {
     });
   }
   applyChildParentNames(data);
+  if (typeof fcRelationAgeWarnings === 'function') {
+    const ageWarnings = fcRelationAgeWarnings(data);
+    data.relation_age_warnings = ageWarnings;
+    (data.family_members || []).forEach((m, i) => {
+      const mine = ageWarnings.filter((w) => w.index === i)
+        .map((w) => w.message);
+      if (mine.length) m.relation_age_warning = mine.join(' | ');
+      else delete m.relation_age_warning;
+    });
+  }
   if (data.head && data.head.marital_inference === 'uncertain'
       && !(data.corrections && data.corrections.head
         && data.corrections.head.marital_status !== undefined
@@ -11361,6 +11739,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const v = e.target.value;
       const mv = v === '' ? undefined : maritalIdForGender(Number(v), cardGender);
       targetObj.marital_status = mv;
+      targetObj.marital_hand_pick = true;
       delete targetObj.marital_inference;
       delete targetObj.marital_inference_reason;
       targetObj.maritial_status_id = mv;
@@ -15103,7 +15482,7 @@ RELATION / MARITAL EVIDENCE RULE:
 - Do NOT return any gender field. Gender is derived by the panel from relation.
 - Extract facts/evidence only. Do NOT infer Husband/Wife, father-in-law/mother-in-law, sibling, or marital status from age, children, names, or presence/absence; panel code builds the family graph and decides.
 - Set "relation": "Husband"/"Wife"/"Father-in-law"/"Mother-in-law"/"Brother"/"Sister" only when explicitly proved. Otherwise use the explicit relation printed, or "Other Relative".
-- Set head "marital_evidence" only when explicitly printed/proved: "married", "widow", "widower", "divorced", "unmarried", or "separated"; otherwise "".
+- Set "marital_evidence" (head and each member) only when explicitly printed/proved: "married", "widow", "widower", "divorced", "unmarried", or "separated"; otherwise "".
 - Copy printed spouse and in-law names into spouse_name_bn/en, father_in_law_name_bn/en, mother_in_law_name_bn/en when present; otherwise "".
 - Copy every person's father_name_bn/mother_name_bn exactly as printed; these parent-pair facts are evidence.
 - For children in Section 2 where Specified Relation is "Auto", set "relation": "Son" for boys (মোঃ, MD.) or "relation": "Daughter" for girls (মোছাঃ, MST., খাতুন, বেগম).
@@ -15127,7 +15506,7 @@ JSON SCHEMA:
   },
   "family_members": [
     {
-      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "spouse_name_bn": "", "spouse_name_en": "", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
+      "relation": "Husband", "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "mother_name_bn": "", "nid_or_brn": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "spouse_name_bn": "", "spouse_name_en": "", "is_disabled": 0, "profession_alias": "", "source_images": ["S1_1"]
     }
   ]
 }`;
@@ -15650,6 +16029,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       name_en: stripNonEnglishName(formatEnglishName(rawNameEn)),
       father_name_bn: isDigitsOnlyName(m?.father_name_bn) ? '' : stripLatinLetters(s(m?.father_name_bn)),
       mother_name_bn: isDigitsOnlyName(m?.mother_name_bn) ? '' : stripLatinLetters(s(m?.mother_name_bn)),
+      marital_evidence: s(m?.marital_evidence),
+      marital_hand_pick: m?.marital_hand_pick === true,
       spouse_name_bn: s(m?.spouse_name_bn || m?.husband_name_bn),
       spouse_name_en: stripNonEnglishName(formatEnglishName(m?.spouse_name_en || m?.husband_name_en)),
       nid_or_brn: cleanMemId,
@@ -16065,17 +16446,35 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       result.head.marital_status = undefined;
       result.head.maritial_status_id = undefined;
     }
-    if (inferred.status === 'candidate_evidence' && inferred.candidateIndex >= 0) {
+    if (inferred.candidateIndex >= 0 && inferred.marital === 101) {
+      const unknownRel = (p) => ['', 'Auto', 'Other Relative',
+        'Non-Relative', 'Other'].includes(canonicalRelationName(p.relation));
       const cand = result.family_members[inferred.candidateIndex];
-      if (cand && !['Husband', 'Wife'].includes(canonicalRelationName(cand.relation))) {
+      if (cand && unknownRel(cand)) {
         cand.relation = result.head.gender === 'Male' ? 'Wife' : 'Husband';
         cand.relationship_id = RELATION_ID_MAP[cand.relation] || cand.relationship_id;
       }
       if (cand && !result.head.spouse_name_bn) result.head.spouse_name_bn = cand.name_bn || '';
       if (cand && !result.head.spouse_name_en) result.head.spouse_name_en = cand.name_en || '';
+      // Candidate's present parent = father/mother-in-law
+      // (unknown relation only; manual relation wins).
+      [['motherInLawIndex', 'Mother-in-law'],
+       ['fatherInLawIndex', 'Father-in-law']].forEach(([key, rel]) => {
+        const p = result.family_members[inferred[key]];
+        if (p && unknownRel(p)) {
+          p.relation = rel;
+          p.relationship_id = RELATION_ID_MAP[rel] || p.relationship_id;
+        }
+      });
     }
     if (inferred.marital && inferred.marital !== 101) {
       result.head.spouse_name_bn = ''; result.head.spouse_name_en = '';
+    }
+    if (typeof fcAssignHeadParents === 'function') {
+      fcAssignHeadParents(result);
+    }
+    if (typeof fcAssignGrandparents === 'function') {
+      fcAssignGrandparents(result);
     }
   }
   recalculateHouseholdSummary(result);

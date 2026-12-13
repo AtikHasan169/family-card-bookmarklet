@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v51';
+    var HELPER_VERSION = 'helper-v52';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -57,7 +57,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 13;
+    var AUDIT_SCHEMA_VERSION = 14;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1940,6 +1940,108 @@
             if ((father && auditNameMatchesAny(father, inLawNames))
                 || (mother && auditNameMatchesAny(mother, inLawNames))) {
               add('medium', label + ': বাবা/মায়ের নামে শ্বশুরবাড়ির নাম দেওয়া আছে; নিজের বাবা-মায়ের নাম হবে');
+            }
+          }
+        });
+      })();
+      // (helper-v52) Relation age consistency: spouse band
+      // both directions (husband older 0-15 / wife older
+      // 0-5 normal; 16-20 / 6-10 uncertain; beyond out),
+      // parent-child min 15 (strong 18), siblings within
+      // 25, grandparents/grandchildren two generations,
+      // in-law spouse band vs son/daughter. Known relation
+      // with wrong age is flagged, never silently changed.
+      (function auditRelationAges() {
+        function relIdOf(m) {
+          var id = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+          return id || AUDIT_RELATION_IDS[m.relation] || 0;
+        }
+        function ageOf(m) {
+          var info = auditDobInfo(m);
+          return info.status === 'valid' ? ageFromDob(info.iso) : null;
+        }
+        function spouseBand(headFemale, diff) {
+          if (diff === null || diff === undefined) return null;
+          if (headFemale) {
+            if (diff >= -5 && diff <= 15) return 'normal';
+            if ((diff > 15 && diff <= 20) || (diff < -5 && diff >= -10)) return 'uncertain';
+            return 'out';
+          }
+          if (diff >= -15 && diff <= 5) return 'normal';
+          if ((diff < -15 && diff >= -20) || (diff > 5 && diff <= 10)) return 'uncertain';
+          return 'out';
+        }
+        var headRow = members.find(function (m) { return relIdOf(m) === 260; });
+        var headAge = ageOf(headRow || head);
+        if (headAge === null) return;
+        var headGender = Number(pick(head, ['gender_id', 'gender'])
+          || (headRow && pick(headRow, ['gender_id', 'gender'])) || 24);
+        var spouse = members.find(function (m) {
+          return relIdOf(m) === 159 || relIdOf(m) === 186;
+        });
+        var spouseAge = spouse ? ageOf(spouse) : null;
+        var sons = members.filter(function (m) { return relIdOf(m) === 160; });
+        var daughters = members.filter(function (m) { return relIdOf(m) === 161; });
+        function r1(n) { return Math.round(n * 10) / 10; }
+        members.forEach(function (m, idx) {
+          var rel = relIdOf(m);
+          if (!rel || rel === 260) return;
+          var age = ageOf(m);
+          if (age === null) return;
+          var label = 'সদস্য ' + (idx + 1)
+            + (pick(m, ['name_en', 'name_bn', 'name'])
+              ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+          var diff = age - headAge;
+          function parentGap(gap, who) {
+            if (gap < 15) add('medium', label + ': সম্পর্কের তুলনায় বয়সের পার্থক্য '
+              + r1(gap) + ' বছর (' + who + '), কমপক্ষে ১৫ হওয়ার কথা');
+            else if (gap < 18) add('low', label + ': সম্পর্কের তুলনায় বয়সের পার্থক্য '
+              + r1(gap) + ' বছর (' + who + '), ১৮+ হলে শক্ত প্রমাণ');
+          }
+          if (rel === 159 || rel === 186) {
+            var band = spouseBand(headGender !== 23, diff);
+            if (band === 'out') add('medium', label
+              + ': স্বামী/স্ত্রীর বয়সের পার্থক্য ' + r1(diff)
+              + ' বছর স্বাভাবিক সীমার বাইরে');
+            else if (band === 'uncertain') add('low', label
+              + ': স্বামী/স্ত্রীর বয়সের পার্থক্য ' + r1(diff)
+              + ' বছর অস্বাভাবিক, প্রমাণ যাচাই দরকার');
+          } else if ([157, 158, 177, 178].indexOf(rel) >= 0) {
+            parentGap(diff, 'প্রধানের তুলনায়');
+            if ((rel === 177 || rel === 178) && spouseAge !== null) {
+              parentGap(age - spouseAge, 'স্বামী/স্ত্রীর তুলনায়');
+            }
+          } else if (rel === 160 || rel === 161) {
+            parentGap(-diff, 'প্রধানের তুলনায়');
+            if (spouseAge !== null) parentGap(spouseAge - age, 'স্বামী/স্ত্রীর তুলনায়');
+          } else if ([175, 176, 179, 180].indexOf(rel) >= 0) {
+            if (Math.abs(diff) > 25) add('low', label
+              + ': ভাইবোনের বয়সের পার্থক্য ' + r1(Math.abs(diff)) + ' বছর বেশি');
+          } else if (rel === 173 || rel === 174) {
+            if (diff < 30) add('medium', label
+              + ': দাদা/দাদীর বয়সের পার্থক্য ' + r1(diff) + ' বছর, দুই প্রজন্মের জন্য কম');
+            else if (diff < 35) add('low', label
+              + ': দাদা/দাদীর বয়সের পার্থক্য ' + r1(diff) + ' বছর যাচাই দরকার');
+          } else if (rel === 183 || rel === 184) {
+            if (-diff < 30) add('medium', label
+              + ': নাতি/নাতনির বয়সের পার্থক্য ' + r1(-diff) + ' বছর, দুই প্রজন্মের জন্য কম');
+            else if (-diff < 35) add('low', label
+              + ': নাতি/নাতনির বয়সের পার্থক্য ' + r1(-diff) + ' বছর যাচাই দরকার');
+          } else if (rel === 182 || rel === 187) {
+            if (-diff < 10) add('low', label
+              + ': প্রধানের তুলনায় মাত্র ' + r1(-diff) + ' বছর ছোট');
+            var anchor = rel === 182
+              ? (sons.length === 1 ? sons[0] : null)
+              : (daughters.length === 1 ? daughters[0] : null);
+            if (anchor) {
+              var anchorAge = ageOf(anchor);
+              if (anchorAge !== null) {
+                var band2 = spouseBand(rel === 187, age - anchorAge);
+                if (band2 === 'out') add('medium', label
+                  + ': ছেলে/মেয়ের সঙ্গে বয়সের পার্থক্য স্বামী/স্ত্রীর সীমার বাইরে');
+                else if (band2 === 'uncertain') add('low', label
+                  + ': ছেলে/মেয়ের সঙ্গে বয়সের পার্থক্য অস্বাভাবিক');
+              }
             }
           }
         });
