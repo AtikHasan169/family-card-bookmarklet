@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.273-live';
+const CURRENT_VERSION_TAG = 'v4.9.274-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.273-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v148';
+const EXPECTED_INJECTOR_VERSION = 'v149';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -214,12 +214,12 @@ function positionHelperSwitchDroplet() {
     // (v4.9.239) No droplet layout work while the camera opens
     // (the navbar is frozen under the modal); unfreeze reschedules.
     if (typeof panelCameraOpening !== 'undefined' && panelCameraOpening) return;
-    const sw = document.getElementById('helperSwitch');
-    if (!sw) return;
-    const active = sw.querySelector('.helper-switch-btn.active');
-    if (!active || !active.offsetWidth) return;
-    sw.style.setProperty('--drop-x', Math.max(0, active.offsetLeft - 2) + 'px');
-    sw.style.setProperty('--drop-scale', String(active.offsetWidth / 34));
+    document.querySelectorAll('.helper-switch').forEach((sw) => {
+      const active = sw.querySelector('.helper-switch-btn.active');
+      if (!active || !active.offsetWidth) return;
+      sw.style.setProperty('--drop-x', Math.max(0, active.offsetLeft - 2) + 'px');
+      sw.style.setProperty('--drop-scale', String(active.offsetWidth / 34));
+    });
   } catch (_) {}
 }
 function scheduleHelperSwitchDroplet() {
@@ -2595,34 +2595,53 @@ try { banglishEnabled = localStorage.getItem('fc_pro_banglish') !== '0'; } catch
 // sessions. On = the Check NID button shows beside প্রধান করুন and
 // extracted NIDs are auto-checked after extraction; off = no button,
 // no auto-check, no probe of the dummy proxy at all.
+// (v4.9.274) One persisted Draft | Tab View | Submit switch,
+// styled exactly like AI|Helper. Draft = pure request draft/test
+// stop; Tab View = direct request draft + visual tabs; Submit =
+// pure request final. Auto-Fill remains a separate button.
+// Default Draft. Migration: tabvisual/tab_view -> tabview;
+// submit or old Request Test Off -> submit; otherwise draft.
+let fillMode = 'draft';
+try {
+  const savedFillMode = localStorage.getItem('fc_pro_fill_mode');
+  if (['draft','tabview','submit'].includes(savedFillMode)) fillMode = savedFillMode;
+  else if (savedFillMode === 'tabvisual'
+      || localStorage.getItem('fc_pro_tab_visual') === '1') fillMode = 'tabview';
+  else if (localStorage.getItem('fc_pro_request_test') === '0') fillMode = 'submit';
+  else fillMode = 'draft';
+  localStorage.setItem('fc_pro_fill_mode', fillMode);
+} catch (_) {}
 let requestModeEnabled = true;
-try { requestModeEnabled = localStorage.getItem('fc_pro_request_mode') !== '0'; } catch (_) {}
-// (v4.9.273) Request Test default ON for draft testing: save/read
-// back only, never consent/finalize. Stored '0' enables direct final.
-let requestTestEnabled = true;
-try { requestTestEnabled = localStorage.getItem('fc_pro_request_test') !== '0'; } catch (_) {}
+let tabVisualEnabled = fillMode === 'tabview';
+let requestTestEnabled = fillMode !== 'submit';
 function paintRequestMode() {
+  requestModeEnabled = true;
+  tabVisualEnabled = fillMode === 'tabview';
+  requestTestEnabled = fillMode !== 'submit';
+  const sw = $('fillModeSwitch');
+  if (sw) sw.dataset.mode = fillMode;
+  document.querySelectorAll('[data-fill-mode]').forEach((btn) => {
+    const active = btn.dataset.fillMode === fillMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  try { if (typeof scheduleHelperSwitchDroplet === 'function') scheduleHelperSwitchDroplet(); } catch (_) {}
+  const ab = $('autofillBtn');
+  if (ab) ab.style.display = '';
   const rb = $('requestBtn');
   if (rb) {
-    rb.style.display = requestModeEnabled ? '' : 'none';
-    const label = requestTestEnabled ? 'Request Draft' : 'Request Submit';
+    rb.style.display = '';
+    const label = fillMode === 'tabview' ? 'Tab View Draft'
+      : fillMode === 'submit' ? 'Request Submit' : 'Request Draft';
     const svg = rb.querySelector('svg');
     rb.textContent = '';
     if (svg) rb.appendChild(svg);
     rb.appendChild(document.createTextNode(label));
-    rb.title = requestTestEnabled
-      ? 'Request Test: save/read back draft only, no consent or final submit'
-      : 'Request-based direct final submit after captcha Verify and read-back';
-  }
-  const tb = $('requestToggleBtn');
-  if (tb) { tb.textContent = requestModeEnabled ? 'Request: On' : 'Request: Off';
-    tb.setAttribute('aria-pressed', requestModeEnabled ? 'true' : 'false'); }
-  const tt = $('requestTestToggleBtn');
-  if (tt) { tt.textContent = requestTestEnabled ? 'Request Test: On' : 'Request Test: Off';
-    tt.setAttribute('aria-pressed', requestTestEnabled ? 'true' : 'false');
-    tt.style.display = requestModeEnabled ? '' : 'none'; }
-  if (!requestModeEnabled) {
-    document.querySelectorAll('[data-request-captcha-box="1"]').forEach((el) => el.remove());
+    rb.title = fillMode === 'tabview'
+      ? 'Tab View: direct request draft; website tabs open visually, not submitted'
+      : fillMode === 'submit'
+        ? 'Submit: pure request final submit, stay on current page'
+        : 'Draft: pure request draft, stay on current page, not submitted';
   }
   try { if (typeof renderRequestResultCard === 'function') renderRequestResultCard(); } catch (_) {}
 }
@@ -3998,8 +4017,8 @@ function initApp() {
   $('stopExtractBtn').addEventListener('click', () => {
     if (extractionController) extractionController.abort();
   });
-  $('autofillBtn').addEventListener('click', triggerFormAutofill);
-  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', () => { if (requestModeEnabled) { showRequestCaptchaImmediately(); triggerFormAutofill(true); } }); }
+  $('autofillBtn').addEventListener('click', () => triggerFormAutofill(false));
+  { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', () => { if (requestModeEnabled) { startRequestProgressPopup(); triggerFormAutofill(true); } }); }
 
   $('copyJsonBtn').addEventListener('click', async () => {
     if (!state.lastExtracted) return;
@@ -4304,22 +4323,18 @@ function initApp() {
   paintNidCheckBtn();
   if (typeof wireRequestResultCard === 'function') wireRequestResultCard();
   paintRequestMode();
-  { const rtb = $('requestToggleBtn');
-    if (rtb) rtb.addEventListener('click', () => {
-      requestModeEnabled = !requestModeEnabled;
-      try { localStorage.setItem('fc_pro_request_mode', requestModeEnabled ? '1' : '0'); } catch (_) {}
+  document.querySelectorAll('[data-fill-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      fillMode = btn.dataset.fillMode;
+      try { localStorage.setItem('fc_pro_fill_mode', fillMode); } catch (_) {}
       paintRequestMode();
-      setStatus(requestModeEnabled ? ('Request mode on — ' + (requestTestEnabled ? 'Request Draft' : 'Request Submit') + ' shows beside Auto-Fill.') : 'Request mode off — Auto-Fill only.', 'ok');
-    }); }
-  { const rtt = $('requestTestToggleBtn');
-    if (rtt) rtt.addEventListener('click', () => {
-      requestTestEnabled = !requestTestEnabled;
-      try { localStorage.setItem('fc_pro_request_test', requestTestEnabled ? '1' : '0'); } catch (_) {}
-      paintRequestMode();
-      setStatus(requestTestEnabled
-        ? 'Request Test on — Request Draft saves/read-backs only; not submitted.'
-        : 'Request Test off — Request Submit will send the final submit.', 'ok');
-    }); }
+      setStatus(fillMode === 'tabview'
+        ? 'Tab View — direct request draft; website tabs open visually.'
+        : fillMode === 'submit'
+          ? 'Submit — pure request final submit; stay on current page.'
+          : 'Draft — pure request draft; stay on current page, not submitted.', 'ok');
+    });
+  });
   if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
     nidCheckEnabled = !nidCheckEnabled;
     try { localStorage.setItem('fc_pro_nid_check', nidCheckEnabled ? '1' : '0'); } catch (_) {}
@@ -4632,6 +4647,11 @@ function handleIncomingMessages(e) {
       } catch (_) {}
     };
     if (!tok) { ack(false, 'no auto-start token', false); return; }
+    if (tok.requestMode && requestProgressCancelledRun
+        && requestProgressCancelledRun === requestProgressActiveRun) {
+      halnagadAutoStartToken = null;
+      ack(false, 'stopped by user', false); return;
+    }
     // Duplicate ask after a lost ACK: re-ACK, never redispatch.
     if (tok.used) {
       if (detail.ackNonce && tok.ackNonce && detail.ackNonce === tok.ackNonce
@@ -4711,7 +4731,7 @@ function handleIncomingMessages(e) {
         }
         setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
         try {
-          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, autoStartAck: {
+          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual, autoStartAck: {
             id: detail.id, ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
           if (dispatched !== true) {
@@ -4780,7 +4800,11 @@ function handleIncomingMessages(e) {
       halnagadAutoStartToken = null;
       postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
       setStatus('Verify succeeded but no halnagad offer appeared — filling normal form.', 'err');
-      sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest });
+      if (!(tokF.requestMode && requestProgressCancelledRun
+          && requestProgressCancelledRun === requestProgressActiveRun)) {
+        sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest, tabVisual: !!tokF.tabVisual,
+          _progressRun: requestProgressActiveRun });
+      }
     }
   }
   if (e.data.action === 'FC_WEBSITE_TOAST') {
@@ -4788,13 +4812,6 @@ function handleIncomingMessages(e) {
     if (toastText) setStatus('Website: ' + toastText, 'err');
   }
 
-  if (e.data.action === 'FC_REQUEST_RESUME') {
-    if (requestModeEnabled && state.lastExtracted) {
-      setStatus('Request: form opened — resuming the same request…', 'idle');
-      void triggerFormAutofill(true);
-    }
-    return;
-  }
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
     if (e.data.detail && e.data.detail.requestResult) {
       saveRequestResult(e.data.detail.requestResult);
@@ -4819,11 +4836,22 @@ function handleIncomingMessages(e) {
       if (!e.data.detail.requestProgress) return;
     }
     if (e.data.detail && e.data.detail.version) noteInjectorVersion(e.data.detail.version);
+    if (e.data.detail && e.data.detail.requestProgress && requestModeEnabled) {
+      if (e.data.detail.message) setStatus(e.data.detail.message, 'idle');
+      return;
+    }
     if (e.data.detail && e.data.detail.verificationOnly) {
       const vd = e.data.detail;
+      if (typeof noteRequestProgressVerificationOnly === 'function') {
+        noteRequestProgressVerificationOnly(vd);
+      }
       if (vd.armOnlyFailed || vd.continuationCancelled) {
         halnagadAutoStartToken = null;
         postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
+        if (typeof failRequestProgressPopup === 'function') {
+          failRequestProgressPopup('verification', vd.message
+            || 'Verification could not be armed — not submitted.');
+        }
       }
       setStatus(vd.message || (vd.success
         ? 'Verification filled — press Verify. Full Auto-Fill will continue automatically.'
@@ -17939,12 +17967,22 @@ async function ocrCaptchaImage(imageInput) {
   }
 }
 let requestCaptchaBoxSeq = 0;
-// (v4.9.273) Manual captcha is created synchronously on the
-// Request click, before injector/API work, and pinned directly
-// above the bottom dock (absolute in the panel, like the dock)
-// so scrolled content can never hide it. The same box is reused
-// when the injector arms / the image lands: typed or queued
-// manual answers are never lost, OCR never overwrites typing.
+let requestProgressRunSeq = 0;
+let requestProgressActiveRun = 0;
+let requestProgressCancelledRun = 0;
+let requestProgressMinimized = false;
+let requestProgressFinished = false;
+let requestProgressStartedAt = 0;
+let requestProgressTimer = 0;
+let requestProgressCaptchaStartedAt = 0;
+// (v4.9.274) Manual captcha is created synchronously on the
+// Request click, before injector/API work, inside the centered
+// progress popup (fixed above its scrolling steps) so scrolled
+// panel content can never hide it. The same box is reused when
+// the injector arms / the image lands: typed or queued manual
+// answers are never lost, OCR never overwrites typing. Refresh /
+// Ask Again cancels stale OCR + answer and fetches a fresh direct
+// captcha; manual input remains available throughout.
 function requestCaptchaDockBottom() {
   const dock = document.querySelector('.bottom-dock');
   return ((dock && dock.offsetHeight) || 96) + 8;
@@ -17963,7 +18001,7 @@ function armRequestCaptchaWatchdog(box, attempt) {
     if (img && img.getAttribute('src')) return;
     const hint = box.querySelector('[data-captcha-hint="1"]');
     if (hint) hint.textContent = 'Captcha image still not loaded (captcha-wait-timeout) — manual answer stays open; it will send when the captcha is ready.';
-    setStatus('Captcha wait timeout — manual answer is open above the buttons.', 'err');
+    setStatus('Captcha wait timeout — manual answer is open in the progress popup.', 'err');
     if (typeof mergeRequestResultCaptcha === 'function') {
       mergeRequestResultCaptcha({ method: 'manual', stage: 'captcha-wait-timeout',
         error: 'captcha image not loaded within 25s', attempt });
@@ -17997,7 +18035,7 @@ function ensureRequestCaptchaBox(detail) {
       + 'background:var(--surface-muted);box-shadow:0 10px 28px rgba(0,0,0,.28);';
     const hint = document.createElement('div');
     hint.dataset.captchaHint = '1';
-    hint.textContent = 'Captcha: loading image — or type the answer and tap Verify.';
+    hint.textContent = 'Fetching captcha… 0s — or type the answer and tap Verify.';
     hint.style.cssText = 'font-size:11px;color:var(--muted);width:100%;';
     box.appendChild(hint);
     const ph = document.createElement('div');
@@ -18011,6 +18049,12 @@ function ensureRequestCaptchaBox(detail) {
     img.alt = 'Captcha'; img.dataset.captchaImg = '1';
     img.style.cssText = 'height:36px;border-radius:4px;background:#fff;display:none;';
     box.appendChild(img);
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button'; refreshBtn.className = 'btn btn-xs';
+    refreshBtn.dataset.captchaRefresh = '1';
+    refreshBtn.textContent = 'Refresh / Ask Again';
+    refreshBtn.title = 'Cancel the stale captcha/OCR and fetch a fresh direct captcha';
+    box.appendChild(refreshBtn);
     const input = document.createElement('input');
     input.placeholder = 'Captcha answer'; input.dataset.captchaInput = '1';
     input.autocomplete = 'off';
@@ -18046,15 +18090,27 @@ function ensureRequestCaptchaBox(detail) {
     };
     box._fcCaptchaSubmitted = () => submitted;
     btn.addEventListener('click', () => box._fcCaptchaSubmit(input.value, 'manual'));
+    refreshBtn.addEventListener('click', () => requestCaptchaRefresh(box));
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') box._fcCaptchaSubmit(input.value, 'manual'); });
     box.append(input, btn);
-    const dock = document.querySelector('.bottom-dock');
-    if (dock && dock.parentNode) dock.parentNode.insertBefore(box, dock);
-    else document.body.appendChild(box);
   }
-  box.style.bottom = requestCaptchaDockBottom() + 'px';
+  const captchaSlot = document.getElementById('requestProgressCaptchaSlot');
+  if (captchaSlot && box.parentNode !== captchaSlot) captchaSlot.appendChild(box);
+  else if (!captchaSlot && !box.parentNode) document.body.appendChild(box);
+  box.style.bottom = '';
   const hint = box.querySelector('[data-captcha-hint="1"]');
-  if (detail.captchaStatus && hint) hint.textContent = detail.captchaStatus;
+  const refreshBtn0 = box.querySelector('[data-captcha-refresh="1"]');
+  if (refreshBtn0 && detail.captchaRefreshing !== undefined) {
+    refreshBtn0.disabled = !!detail.captchaRefreshing;
+    refreshBtn0.textContent = detail.captchaRefreshing
+      ? 'Refreshing…' : 'Refresh / Ask Again';
+  }
+  if (detail.captchaElapsedMs !== undefined && hint && !detail.captchaImage) {
+    hint.textContent = 'Fetching captcha… '
+      + Math.max(0, Math.round(Number(detail.captchaElapsedMs || 0) / 1000))
+      + 's (' + (detail.captchaStage || 'fetching-captcha')
+      + ') — manual answer stays open.';
+  } else if (detail.captchaStatus && hint) hint.textContent = detail.captchaStatus;
   else if (detail.captchaStage === 'image-not-found' && hint) {
     hint.textContent = 'Captcha image not found yet — manual answer is open; image will appear when loaded.';
   } else if (detail.captchaImage && hint
@@ -18071,13 +18127,59 @@ function ensureRequestCaptchaBox(detail) {
     if (ph) ph.style.display = 'none';
     if (box._fcCaptchaWatch) clearTimeout(box._fcCaptchaWatch);
   }
-  try { box.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+  // Captcha slot is fixed inside the popup; no panel scroll needed.
   if (box._fcCaptchaArmed && box._fcQueuedAnswer
       && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     const queued = box._fcQueuedAnswer; box._fcQueuedAnswer = '';
     box._fcCaptchaSubmit(queued, 'manual');
   }
   return box;
+}
+function requestCaptchaRefresh(box) {
+  box = box || document.querySelector('[data-request-captcha-box="1"]');
+  if (!box) return false;
+  const refreshBtn = box.querySelector('[data-captcha-refresh="1"]');
+  if (refreshBtn && refreshBtn.disabled) return false;
+  // Cancel stale OCR/answer first: seq bump makes any in-flight OCR
+  // result stale; input + queued/submitted answer are cleared.
+  box.dataset.seq = String(++requestCaptchaBoxSeq);
+  const seq = Number(box.dataset.seq || 0);
+  const input = box.querySelector('[data-captcha-input="1"]');
+  if (input) input.value = '';
+  box._fcQueuedAnswer = '';
+  if (box._fcCaptchaResetSubmitted) box._fcCaptchaResetSubmitted();
+  if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = 'Refreshing…'; }
+  const hint = box.querySelector('[data-captcha-hint="1"]');
+  if (hint) hint.textContent = 'Fetching fresh captcha (captcha-refreshing)… manual answer stays open.';
+  requestProgressCaptchaStartedAt = Date.now();
+  if (typeof mergeRequestResultCaptcha === 'function') {
+    mergeRequestResultCaptcha({ method: 'pending', stage: 'captcha-refreshing',
+      error: '', attempt: Number(box.dataset.attempt || 0) });
+  }
+  const posted = postToParent({ action: 'FC_CAPTCHA_REFRESH',
+    detail: { attempt: Number(box.dataset.attempt || 0) } }) === true;
+  if (!posted) {
+    if (refreshBtn) { refreshBtn.disabled = false; refreshBtn.textContent = 'Refresh / Ask Again'; }
+    if (hint) hint.textContent = 'Captcha refresh failed (captcha-refresh-failed) — manual answer stays open.';
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: 'manual', stage: 'captcha-refresh-failed',
+        error: 'captcha refresh could not reach the form', attempt: Number(box.dataset.attempt || 0) });
+    }
+    return false;
+  }
+  setTimeout(() => {
+    if (!box.isConnected || Number(box.dataset.seq || 0) !== seq) return;
+    const btnNow = box.querySelector('[data-captcha-refresh="1"]');
+    if (!btnNow || !btnNow.disabled) return;
+    btnNow.disabled = false; btnNow.textContent = 'Refresh / Ask Again';
+    const hintNow = box.querySelector('[data-captcha-hint="1"]');
+    if (hintNow) hintNow.textContent = 'Captcha refresh timed out (captcha-refresh-timeout) — manual answer stays open; tap Refresh again.';
+    if (typeof mergeRequestResultCaptcha === 'function') {
+      mergeRequestResultCaptcha({ method: 'manual', stage: 'captcha-refresh-timeout',
+        error: 'fresh captcha not received within 20s', attempt: Number(box.dataset.attempt || 0) });
+    }
+  }, 20000);
+  return true;
 }
 function showRequestCaptchaImmediately() {
   if (!requestModeEnabled || !state.lastExtracted) return null;
@@ -18086,10 +18188,12 @@ function showRequestCaptchaImmediately() {
       ? verificationIdentityForHead(state.lastExtracted) : null;
     if (v && v.verification_type === 2) { removeRequestCaptchaBox(); return null; }
   } catch (_) {}
-  const box = ensureRequestCaptchaBox({ captchaStage: 'waiting-image' });
+  if (typeof ensureRequestProgressPopup === 'function') ensureRequestProgressPopup();
+  const box = ensureRequestCaptchaBox({ captchaStage: 'fetching-captcha' });
   box.dataset.seq = String(++requestCaptchaBoxSeq);
+  requestProgressCaptchaStartedAt = Date.now();
   armRequestCaptchaWatchdog(box, 0);
-  setStatus('Request: captcha loading — manual answer is open above the buttons.', 'idle');
+  setStatus('Request: fetching captcha — manual answer is open in the progress popup.', 'idle');
   return box;
 }
 async function runRequestCaptchaOcr(detail) {
@@ -18137,6 +18241,7 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
     if (hint) hint.textContent = 'Captcha OCR stopped (' + result.stage + '): '
       + result.error + ' — type the answer and tap Verify.';
     setStatus('Captcha OCR ' + result.stage + ': ' + result.error + ' — manual answer is open.', 'err');
+    if (typeof openRequestProgressPopup === 'function') openRequestProgressPopup();
     if (typeof mergeRequestResultCaptcha === 'function') {
       mergeRequestResultCaptcha({ method: 'manual', stage: result.stage,
         error: result.error, attempt });
@@ -18148,6 +18253,15 @@ async function runRequestCaptchaOcrOnBox(box, image, attempt, seq) {
 }
 function updateRequestCaptchaBox(detail) {
   const stage = String(detail.captchaStage || '');
+  if (typeof ensureRequestProgressPopup === 'function'
+      && !['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
+    ensureRequestProgressPopup(detail);
+  }
+  if (['image-not-found', 'captcha-fetch-failed', 'captcha-refresh-failed',
+       'answer-rejected'].includes(stage)
+      && typeof openRequestProgressPopup === 'function') {
+    openRequestProgressPopup();
+  }
   if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
     removeRequestCaptchaBox(); return;
   }
@@ -18197,11 +18311,35 @@ function sanitizeRequestResultClient(r) {
   return clean;
 }
 function saveRequestResult(r) {
-  const clean = sanitizeRequestResultClient(r);
+  let clean = sanitizeRequestResultClient(r);
   if (!clean) return;
+  const prev = requestResultState;
+  if (requestProgressActiveRun && prev
+      && prev._progressRun === requestProgressActiveRun
+      && (clean._progressRun === undefined
+        || clean._progressRun === requestProgressActiveRun)) {
+    clean = { ...prev, ...clean, _progressRun: requestProgressActiveRun,
+      steps: mergeRequestProgressSteps(prev.steps, clean.steps) };
+    if (requestProgressCancelledRun === requestProgressActiveRun
+        && clean.status === 'running') {
+      clean.status = 'stopped'; clean.stopStage = 'user-stop';
+      clean.error = prev.error || 'Stopped by user — not submitted.';
+      clean.steps = requestProgressStoppedSteps(clean.steps);
+    }
+  }
+  if (/verified|already beneficiary/i.test(String(clean.verification || ''))
+      && clean.captcha && ['pending', 'waiting', 'fetching-captcha',
+        'capturing-image', 'ocr-reading'].includes(clean.captcha.stage)) {
+    clean.captcha = { ...clean.captcha,
+      method: ['ocr', 'manual'].includes(clean.captcha.method)
+        ? clean.captcha.method : 'verified',
+      stage: 'accepted', error: '' };
+  }
+  clean.steps = normalizeRequestProgressSteps(clean);
   requestResultState = clean;
   try { localStorage.setItem(REQUEST_RESULT_KEY, JSON.stringify(clean)); } catch (_) {}
   renderRequestResultCard();
+  if (typeof renderRequestProgressPopup === 'function') renderRequestProgressPopup();
 }
 function mergeRequestResultCaptcha(captcha) {
   const base = requestResultState || { mode: 'normal', status: 'running', steps: [] };
@@ -18212,7 +18350,8 @@ function requestResultCopyText(r) {
   if (!r) return '';
   const lines = ['Family Card Request Result'];
   lines.push('Mode: ' + (r.mode || 'normal') + (r.test ? ' (Request Test / draft)' : ''));
-  lines.push('Family ID: ' + (r.familyId || 'unavailable'));
+  lines.push('Family ID: ' + (r.familyId || 'unavailable')
+    + (!r.familyId && r.familyIdSource ? ' (' + r.familyIdSource + ')' : ''));
   lines.push('Head Name: ' + (r.headName || 'unavailable'));
   lines.push('Head ID: ' + (r.maskedId || '•••'));
   lines.push('Captcha: ' + ((r.captcha && r.captcha.method) || 'pending')
@@ -18247,7 +18386,7 @@ function renderRequestResultCard() {
   const badge = $('requestResultBadge');
   if (badge) badge.textContent = r.status || 'running';
   const stepIcon = (s) => s === 'done' ? '✓' : s === 'failed' ? '✕'
-    : s === 'running' ? '…' : '○';
+    : s === 'skipped' ? '–' : s === 'running' ? '…' : '○';
   const rows = [];
   rows.push('<div><b>Mode:</b> ' + requestResultEscape(r.mode || 'normal')
     + (r.test ? ' · Request Test (draft)' : ' · Request Submit') + '</div>');
@@ -18314,8 +18453,492 @@ function wireRequestResultCard() {
     });
   }
   renderRequestResultCard();
+  wireRequestProgressPopup();
 }
+// (v4.9.274) Request progress popup: one-by-one steps in real
+// sequence, captcha fixed inside, Stop while running, explicit
+// minimize with reopen pill, same popup becomes the final Result.
+const REQUEST_PROGRESS_CORE = [
+  ['preparing', 'Preparing'],
+  ['captcha-image', 'Captcha image'],
+  ['captcha-ocr', 'Captcha OCR / manual'],
+  ['verification', 'Verification'],
+  ['benefit-decision', 'Benefit / halnagad decision'],
+];
+function requestProgressLabel(key, label) {
+  const labels = {
+    preparing: 'Preparing', 'captcha-image': 'Captcha image',
+    'captcha-ocr': 'Captcha OCR / manual', verification: 'Verification',
+    'benefit-decision': 'Benefit / halnagad decision',
+    'halnagad-eligibility': 'Halnagad eligibility',
+    prepare: 'Prepare form data', personal: 'Personal module',
+    'photo-image': 'Applicant photo', 'photo-signature': 'Signature photo',
+    'photo-house_image': 'House photo', 'photos-upload': 'Photos upload',
+    photos: 'Photos / media module', media: 'Photos / media module',
+    address: 'Address module', program: 'Programme module',
+    bank: 'Bank / MFS module', nominee: 'Nominee',
+    pmt: 'PMT module', family: 'Family members module',
+    cash_usage: 'Cash usage module', external: 'External module',
+    readback: 'Read-back', consent: 'Consent / final',
+    finalize: 'Final Submit', image: 'Image tab',
+    personal_info: 'Personal Info tab', family_card_info: 'Family Card Info tab',
+    bank_mfs_info: 'Bank / MFS tab', eligibility: 'Eligibility tab',
+    family_members: 'Family Members tab',
+  };
+  if (labels[key]) return labels[key];
+  if (label && label !== key) return label;
+  return String(key || 'Step').replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function requestProgressIsFinal(r) {
+  if (!r) return false;
+  if (r.status === 'submitted' || r.status === 'draft-ready') return true;
+  return r.status === 'stopped';
+}
+function mergeRequestProgressSteps(prevSteps, nextSteps) {
+  const order = [];
+  const byKey = new Map();
+  const add = (step, incoming) => {
+    if (!step || !step.key) return;
+    const key = step.key === 'media' ? 'photos' : step.key;
+    if (!byKey.has(key)) { byKey.set(key, { ...step, key }); order.push(key); }
+    else if (incoming) byKey.set(key, { ...byKey.get(key), ...step, key });
+  };
+  (prevSteps || []).forEach((step) => add(step, false));
+  (nextSteps || []).forEach((step) => add(step, true));
+  const coreKeys = REQUEST_PROGRESS_CORE.map(([key]) => key);
+  const ordered = [...coreKeys.filter((key) => byKey.has(key)),
+    ...order.filter((key) => !coreKeys.includes(key))];
+  return ordered.map((key) => byKey.get(key));
+}
+function normalizeRequestProgressSteps(r) {
+  const steps = mergeRequestProgressSteps([], r && r.steps);
+  const byKey = new Map(steps.map((step) => [step.key, step]));
+  for (const [key, label] of REQUEST_PROGRESS_CORE) {
+    if (!byKey.has(key)) {
+      const step = { key, label, status: 'pending', detail: '' };
+      steps.splice(REQUEST_PROGRESS_CORE.findIndex(([k]) => k === key), 0, step);
+      byKey.set(key, step);
+    }
+  }
+  const set = (key, status, detail) => {
+    const step = byKey.get(key); if (!step) return;
+    if (status) step.status = status;
+    if (detail !== undefined) step.detail = detail;
+    step.label = requestProgressLabel(key, step.label);
+  };
+  const captcha = (r && r.captcha) || {};
+  const stage = String(captcha.stage || '');
+  const final = requestProgressIsFinal(r);
+  if (stage === 'brn-no-captcha') {
+    set('captcha-image', 'skipped', 'BRN — no captcha');
+    set('captcha-ocr', 'skipped', 'BRN — no captcha');
+  } else if (stage === 'accepted') {
+    set('captcha-image', 'done', captcha.source || 'image received');
+    set('captcha-ocr', 'done', (captcha.method || 'manual') + ' accepted');
+  } else if (['ocr-reading', 'ocr-filled', 'manual-filled', 'typed-wins'].includes(stage)) {
+    set('captcha-image', 'done', captcha.source || 'image received');
+    if (byKey.get('captcha-ocr').status !== 'done') {
+      set('captcha-ocr', 'running', stage);
+    }
+  } else if (['fetching-captcha', 'capturing-image', 'waiting', 'waiting-image',
+      'captcha-fetch-retrying', 'captcha-refreshing'].includes(stage)) {
+    if (byKey.get('captcha-image').status !== 'done') {
+      set('captcha-image', 'running', stage);
+    }
+  } else if (stage && !['pending'].includes(stage)) {
+    if (byKey.get('captcha-image').status === 'running') {
+      set('captcha-image', 'failed', stage);
+    }
+    if (byKey.get('captcha-ocr').status !== 'done') {
+      set('captcha-ocr', 'running', 'manual open · ' + stage);
+    }
+  }
+  const verification = String((r && r.verification) || '');
+  if (/verified|already beneficiary/i.test(verification)) {
+    set('verification', 'done', verification);
+    if (stage !== 'brn-no-captcha') {
+      set('captcha-image', 'done', byKey.get('captcha-image').detail || 'image received');
+      set('captcha-ocr', 'done', (captcha.method || 'manual') + ' accepted');
+    }
+  } else if (verification === 'verifying') set('verification', 'running', 'verifying');
+  else if (verification === 'failed') set('verification', 'failed', stage || 'failed');
+  if (final && r.status !== 'stopped') {
+    for (const step of steps) {
+      if (step.status === 'pending' || step.status === 'running') {
+        step.status = step.key === 'consent' && r.status === 'draft-ready'
+          ? 'skipped' : 'done';
+        if (step.key === 'consent' && r.status === 'draft-ready') {
+          step.detail = 'skipped — Request Test draft only';
+        }
+      }
+    }
+  }
+  if (final && r.status === 'stopped') {
+    let failedSeen = steps.some((step) => step.status === 'failed');
+    for (const step of steps) {
+      if (step.status === 'running') {
+        step.status = failedSeen ? 'skipped' : 'failed';
+        if (!failedSeen) { step.detail = r.stopStage || 'stopped'; failedSeen = true; }
+      } else if (step.status === 'pending') step.status = 'skipped';
+    }
+  }
+  for (const step of steps) step.label = requestProgressLabel(step.key, step.label);
+  return steps;
+}
+function requestProgressStoppedSteps(steps) {
+  let failedSeen = (steps || []).some((step) => step.status === 'failed');
+  return (steps || []).map((step) => {
+    if (step.status === 'running') {
+      if (!failedSeen) { failedSeen = true; return { ...step, status: 'failed', detail: 'stopped by user' }; }
+      return { ...step, status: 'skipped' };
+    }
+    if (step.status === 'pending') return { ...step, status: 'skipped' };
+    return step;
+  });
+}
+function requestProgressElapsedText() {
+  const secs = requestProgressStartedAt
+    ? Math.max(0, Math.round((Date.now() - requestProgressStartedAt) / 1000)) : 0;
+  return secs + 's';
+}
+function startRequestProgressPopup() {
+  if (!requestModeEnabled) return null;
+  const record = state.lastExtracted || {};
+  const head = record.head || {};
+  let verification = null;
+  try { verification = verificationIdentityForHead(record); } catch (_) {}
+  const isBrn = verification && verification.verification_type === 2;
+  let known = null; let stored = null;
+  try { known = knownHalnagadBenefitForHead(record); } catch (_) {}
+  try { stored = storedBenefitVerdictFor(head); } catch (_) {}
+  const benefitDone = !!(known || (stored && stored.verdict === 'none'));
+  const mode = known ? 'halnagad' : 'normal';
+  requestProgressActiveRun = ++requestProgressRunSeq;
+  requestProgressCancelledRun = 0;
+  requestProgressMinimized = false;
+  requestProgressFinished = false;
+  requestProgressStartedAt = Date.now();
+  requestProgressCaptchaStartedAt = Date.now();
+  const steps = REQUEST_PROGRESS_CORE.map(([key, label]) => ({
+    key, label,
+    status: key === 'preparing' ? 'running'
+      : (isBrn && (key === 'captcha-image' || key === 'captcha-ocr')) ? 'skipped'
+      : (key === 'benefit-decision' && benefitDone) ? 'done' : 'pending',
+    detail: key === 'preparing' ? 'checking panel data'
+      : (isBrn && key.startsWith('captcha-')) ? 'BRN — no captcha'
+      : (key === 'benefit-decision' && known)
+        ? 'halnagad · ' + (known.program || known.verdict || 'benefit known')
+      : (key === 'benefit-decision' && benefitDone) ? 'normal · no benefit' : '',
+  }));
+  if (known) {
+    for (const tab of ['image','personal_info','address','family_card_info',
+        'bank_mfs_info','nominee','eligibility','family_members','cash_usage']) {
+      steps.push({ key: tab, label: requestProgressLabel(tab),
+        status: 'pending', detail: 'direct save_tab + /show read-back' });
+    }
+    for (const f of ['image','signature','house_image']) {
+      steps.push({ key: 'photo-' + f, label: requestProgressLabel('photo-' + f),
+        status: 'pending', detail: 'halnagad image tab' });
+    }
+    steps.push({ key: 'readback', label: 'Read-back', status: 'pending',
+      detail: 'halnagad /show after every tab' });
+    steps.push({ key: 'consent', label: 'Consent / final', status: 'pending',
+      detail: requestTestEnabled ? 'skipped in Request Test' : 'direct finalize=true' });
+  }
+  saveRequestResult({
+    _progressRun: requestProgressActiveRun, mode, visual: !!tabVisualEnabled, test: !!requestTestEnabled,
+    familyId: '', headName: String(head.name_en || head.name_bn || ''),
+    maskedId: verification && verification.verification_number
+      ? '•••' + String(verification.verification_number).replace(/\D+/g, '').slice(-4) : '•••',
+    captcha: isBrn ? { method: 'none', stage: 'brn-no-captcha', attempt: 0 }
+      : { method: 'pending', stage: 'fetching-captcha', attempt: 0 },
+    verification: 'pending', photos: { done: 0, total: 3, slots: {} },
+    steps, readback: { status: 'pending', detail: '' }, status: 'running',
+    score: null, draftId: '', draftIdMasked: '', applicationId: '',
+    applicationIdMasked: '', openKind: '', error: '', stopStage: '',
+    finalizeResponse: null, startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  openRequestProgressPopup();
+  if (!isBrn) showRequestCaptchaImmediately();
+  else removeRequestCaptchaBox();
+  startRequestProgressTimer();
+  return requestProgressActiveRun;
+}
+function ensureRequestProgressPopup(detail) {
+  if (!requestModeEnabled) return null;
+  if (requestProgressActiveRun && !requestProgressFinished) {
+    renderRequestProgressPopup(); return requestProgressActiveRun;
+  }
+  if (requestResultState && requestResultState.status === 'running'
+      && requestResultState.stopStage !== 'api-context') {
+    requestProgressActiveRun = ++requestProgressRunSeq;
+    requestProgressCancelledRun = 0;
+    requestProgressMinimized = false;
+    requestProgressFinished = false;
+    requestProgressStartedAt = Date.now();
+    requestProgressCaptchaStartedAt = Date.now();
+    saveRequestResult({ ...requestResultState,
+      _progressRun: requestProgressActiveRun });
+    openRequestProgressPopup();
+    startRequestProgressTimer();
+    return requestProgressActiveRun;
+  }
+  return startRequestProgressPopup();
+}
+function openRequestProgressPopup() {
+  const modal = $('requestProgressModal');
+  if (!modal) return;
+  requestProgressMinimized = false;
+  modal.classList.add('open');
+  const pill = $('requestProgressReopen');
+  if (pill) pill.classList.remove('show');
+  renderRequestProgressPopup();
+}
+function minimizeRequestProgressPopup() {
+  const modal = $('requestProgressModal');
+  if (modal) modal.classList.remove('open');
+  requestProgressMinimized = true;
+  renderRequestProgressPopup();
+}
+function closeRequestProgressPopup(force) {
+  const r = requestResultState;
+  if (!force && requestProgressActiveRun && !requestProgressIsFinal(r)) {
+    minimizeRequestProgressPopup(); return;
+  }
+  const modal = $('requestProgressModal');
+  if (modal) modal.classList.remove('open');
+  const pill = $('requestProgressReopen');
+  if (pill) pill.classList.remove('show');
+  requestProgressMinimized = false;
+  requestProgressFinished = true;
+  requestProgressActiveRun = 0;
+  if (requestProgressTimer) clearInterval(requestProgressTimer);
+  requestProgressTimer = 0;
+}
+function startRequestProgressTimer() {
+  if (requestProgressTimer) clearInterval(requestProgressTimer);
+  requestProgressTimer = setInterval(() => {
+    if (!requestProgressActiveRun || requestProgressIsFinal(requestResultState)) {
+      clearInterval(requestProgressTimer); requestProgressTimer = 0;
+      renderRequestProgressPopup(); return;
+    }
+    renderRequestProgressPopup();
+  }, 500);
+}
+function renderRequestProgressPopup() {
+  const modal = $('requestProgressModal');
+  if (!modal || !requestProgressActiveRun) return;
+  const r = requestResultState || { status: 'running', steps: [] };
+  const steps = normalizeRequestProgressSteps(r);
+  const final = requestProgressIsFinal(r);
+  if (final && !requestProgressFinished) {
+    requestProgressFinished = true;
+    removeRequestCaptchaBox();
+    openRequestProgressPopup();
+    return;
+  }
+  const current = steps.find((step) => step.status === 'running')
+    || steps.find((step) => step.status === 'failed');
+  const title = $('requestProgressTitle');
+  if (title) title.textContent = final
+    ? (r.status === 'submitted' ? 'Request Result — Submitted'
+      : r.status === 'draft-ready' ? 'Request Result — Draft Ready'
+      : 'Request Result — Not Submitted')
+    : (r.test ? 'Request Draft Progress' : 'Request Submit Progress');
+  const sub = $('requestProgressSub');
+  if (sub) {
+    const captchaStage = r.captcha && r.captcha.stage;
+    const fetching = ['fetching-captcha', 'capturing-image', 'waiting',
+      'waiting-image', 'captcha-fetch-retrying', 'captcha-refreshing']
+      .includes(captchaStage);
+    sub.textContent = final
+      ? (r.status + ' · ' + requestProgressElapsedText())
+      : fetching
+        ? 'Fetching captcha… ' + Math.max(0, Math.round(
+            (Date.now() - (requestProgressCaptchaStartedAt || requestProgressStartedAt)) / 1000))
+          + 's · ' + captchaStage + ' · total ' + requestProgressElapsedText()
+        : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
+  }
+  const stepsEl = $('requestProgressSteps');
+  if (stepsEl) {
+    stepsEl.innerHTML = steps.map((step) => {
+      const cls = step.status === 'running' ? 'current' : step.status;
+      const icon = step.status === 'running'
+        ? '<span class="request-step-spinner" aria-label="running"></span>'
+        : step.status === 'done' ? '✓' : step.status === 'failed' ? '✕'
+        : step.status === 'skipped' ? '–' : '○';
+      return '<div class="request-progress-step ' + cls + '" data-step-key="'
+        + requestResultEscape(step.key) + '"><span class="request-step-icon">'
+        + icon + '</span><span>' + requestResultEscape(step.label)
+        + (step.detail ? '<span class="request-step-detail">'
+          + requestResultEscape(step.detail) + '</span>' : '')
+        + '</span></div>';
+    }).join('');
+    const currentEl = stepsEl.querySelector('.request-progress-step.current,.request-progress-step.failed');
+    if (currentEl) {
+      stepsEl.scrollTop = Math.max(0, currentEl.offsetTop - stepsEl.offsetTop - 36);
+    }
+  }
+  const finalEl = $('requestProgressFinal');
+  if (finalEl) {
+    finalEl.classList.toggle('show', final);
+    if (final) {
+      finalEl.innerHTML =
+        '<div><b>Status:</b> ' + requestResultEscape(r.status)
+        + (r.test ? ' · Request Test (draft)' : '') + '</div>'
+        + '<div><b>Family ID:</b> ' + requestResultEscape(r.familyId || 'unavailable')
+        + (!r.familyId && r.familyIdSource
+          ? ' <span style="color:var(--muted)">(' + requestResultEscape(r.familyIdSource) + ')</span>' : '')
+        + '</div>'
+        + '<div><b>Head Name:</b> ' + requestResultEscape(r.headName || 'unavailable') + '</div>'
+        + '<div><b>Head ID:</b> ' + requestResultEscape(r.maskedId || '•••') + '</div>'
+        + '<div><b>Score:</b> ' + requestResultEscape(
+            r.score === null || r.score === undefined || r.score === '' ? 'unavailable' : r.score) + '</div>'
+        + '<div><b>Captcha:</b> ' + requestResultEscape((r.captcha && r.captcha.method) || 'pending')
+        + ((r.captcha && r.captcha.stage) ? ' · ' + requestResultEscape(r.captcha.stage) : '') + '</div>'
+        + '<div><b>Verification:</b> ' + requestResultEscape(r.verification || 'pending') + '</div>'
+        + '<div><b>Photos:</b> ' + requestResultEscape((r.photos && r.photos.done) || 0)
+        + '/' + requestResultEscape((r.photos && r.photos.total) || 3) + '</div>'
+        + '<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
+        + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>'
+        + (r.error ? '<div style="color:var(--danger,#dc2626)"><b>Stopped at '
+          + requestResultEscape(r.stopStage || 'error') + ':</b> '
+          + requestResultEscape(r.error) + '</div>' : '')
+        + (r.finalizeResponse
+          ? '<details><summary><b>Submitted server response</b></summary><pre>'
+            + requestResultEscape(JSON.stringify(r.finalizeResponse, null, 2)) + '</pre></details>'
+          : r.test ? '<div><b>Submitted response:</b> none — draft only, not submitted.</div>' : '');
+    } else finalEl.innerHTML = '';
+  }
+  const stopBtn = $('requestProgressStopBtn');
+  if (stopBtn) stopBtn.style.display = final ? 'none' : '';
+  const openBtn = $('requestProgressOpenBtn');
+  if (openBtn) {
+    const canOpen = final && !!(r.openKind && (r.draftId || r.applicationId || r.familyId));
+    openBtn.style.display = canOpen ? '' : 'none';
+    openBtn.textContent = r.openKind === 'applied' ? 'Open Applied' : 'Open Draft';
+  }
+  const copyBtn = $('requestProgressCopyBtn');
+  if (copyBtn) copyBtn.style.display = final ? '' : 'none';
+  const doneBtn = $('requestProgressDoneBtn');
+  if (doneBtn) doneBtn.style.display = final ? '' : 'none';
+  const minBtn = $('requestProgressMinimizeBtn');
+  if (minBtn) minBtn.style.display = final ? 'none' : '';
+  const closeBtn = $('requestProgressCloseBtn');
+  if (closeBtn) {
+    closeBtn.title = final ? 'Close request result' : 'Minimize request progress';
+    closeBtn.setAttribute('aria-label', closeBtn.title);
+  }
+  const pill = $('requestProgressReopen');
+  const pillText = $('requestProgressReopenText');
+  if (pill) {
+    const showPill = requestProgressMinimized && !modal.classList.contains('open');
+    pill.classList.toggle('show', showPill);
+    if (showPill) {
+      const dock = document.querySelector('.bottom-dock');
+      pill.style.bottom = (((dock && dock.offsetHeight) || 96) + 8) + 'px';
+      const captchaStage = r.captcha && r.captcha.stage;
+      const captchaNeeded = !final && captchaStage
+        && !['accepted', 'brn-no-captcha'].includes(captchaStage)
+        && steps.some((step) => step.key === 'captcha-ocr'
+          && ['running', 'pending'].includes(step.status));
+      if (pillText) pillText.textContent = final
+        ? 'Request finished — view result'
+        : captchaNeeded ? 'Captcha needed — view progress'
+        : 'Request running — view progress';
+    }
+  }
+}
+function stopRequestProgressPopup() {
+  if (!requestProgressActiveRun || requestProgressIsFinal(requestResultState)) return;
+  requestProgressCancelledRun = requestProgressActiveRun;
+  postToParent({ action: 'FC_REQUEST_STOP', detail: { run: requestProgressActiveRun } });
+  postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
+  try { halnagadAutoStartToken = null; } catch (_) {}
+  const r = requestResultState || { steps: [] };
+  removeRequestCaptchaBox();
+  saveRequestResult({ ...r, status: 'stopped', stopStage: 'user-stop',
+    error: 'Stopped by user — not submitted.',
+    captcha: { ...(r.captcha || {}), method: 'manual', stage: 'user-stopped',
+      error: 'stopped by user' },
+    steps: requestProgressStoppedSteps(normalizeRequestProgressSteps(r)) });
+  openRequestProgressPopup();
+  setStatus('Request stopped by user — not submitted.', 'err');
+}
+function failRequestProgressPopup(stage, message) {
+  if (!requestProgressActiveRun) return;
+  const r = requestResultState || { steps: [] };
+  const steps = normalizeRequestProgressSteps(r).map((step) => {
+    if (step.key === stage || (stage === 'verification'
+        && step.key === 'verification')) {
+      return { ...step, status: 'failed', detail: message || stage };
+    }
+    return step.status === 'pending' ? { ...step, status: 'skipped' } : step;
+  });
+  saveRequestResult({ ...r, status: 'stopped', stopStage: stage || 'request',
+    error: message || 'Request failed — not submitted.', steps });
+  openRequestProgressPopup();
+}
+function noteRequestProgressVerificationOnly(detail) {
+  if (!requestModeEnabled) return;
+  ensureRequestProgressPopup(detail);
+  const r = requestResultState || { steps: [] };
+  const steps = mergeRequestProgressSteps(r.steps, [
+    { key: 'preparing', label: 'Preparing', status: 'done',
+      detail: detail.verificationMissing && detail.verificationMissing.length
+        ? 'missing: ' + detail.verificationMissing.join(', ') : 'verification filled' },
+    { key: 'captcha-image', label: 'Captcha image',
+      status: detail.captchaNeeded ? 'running' : 'pending',
+      detail: detail.captchaNeeded ? 'fetching-captcha' : '' },
+    { key: 'verification', label: 'Verification', status: 'running',
+      detail: detail.captchaNeeded ? 'waiting for captcha' : 'waiting for Verify' },
+  ]);
+  saveRequestResult({ ...r, steps,
+    verification: detail.captchaNeeded ? 'waiting for captcha' : 'waiting for Verify' });
+}
+function wireRequestProgressPopup() {
+  const modal = $('requestProgressModal');
+  if (!modal || modal._fcWired) return;
+  modal._fcWired = true;
+  const minBtn = $('requestProgressMinimizeBtn');
+  if (minBtn) minBtn.addEventListener('click', minimizeRequestProgressPopup);
+  const closeBtn = $('requestProgressCloseBtn');
+  if (closeBtn) closeBtn.addEventListener('click', () => closeRequestProgressPopup(false));
+  const stopBtn = $('requestProgressStopBtn');
+  if (stopBtn) stopBtn.addEventListener('click', stopRequestProgressPopup);
+  const doneBtn = $('requestProgressDoneBtn');
+  if (doneBtn) doneBtn.addEventListener('click', () => closeRequestProgressPopup(true));
+  const pill = $('requestProgressReopen');
+  if (pill) pill.addEventListener('click', openRequestProgressPopup);
+  const copyBtn = $('requestProgressCopyBtn');
+  if (copyBtn) copyBtn.addEventListener('click', async () => {
+    const text = requestResultCopyText(requestResultState);
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) { postToParent({ action: 'FC_COPY_TEXT', text }); }
+    setStatus('Request result copied.', 'ok');
+  });
+  const openBtn = $('requestProgressOpenBtn');
+  if (openBtn) openBtn.addEventListener('click', () => {
+    const r = requestResultState || {};
+    postToParent({ action: 'FC_OPEN_REQUEST_RESULT',
+      detail: { kind: r.openKind || 'draft', draftId: r.draftId || '',
+        applicationId: r.applicationId || '', familyId: r.familyId || '' } });
+  });
+  modal.addEventListener('click', (event) => {
+    if (event.target === modal) closeRequestProgressPopup(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && modal.classList.contains('open')) {
+      closeRequestProgressPopup(false);
+    }
+  });
+}
+
 function sendAutofillPayload(opts) {
+  if (opts && opts.requestMode && opts._progressRun
+      && requestProgressCancelledRun === opts._progressRun) return false;
   // (v4.9.266) Convert panel blob photos to dataURL bytes first.
   if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {
     convertBlobPhotosInState().then((r) => {
@@ -18385,12 +19008,12 @@ function sendAutofillPayload(opts) {
       const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
       halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
         fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
-        knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest) } : null;
+        knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual) } : null;
       const verification = (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null;
       const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
         id, verdict: known.verdict, program: known.program || '',
-        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), autoStart: { id, fingerprint } }) === true;
+        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), autoStart: { id, fingerprint } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -18438,11 +19061,11 @@ function sendAutofillPayload(opts) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
-      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest) } : null;
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual) } : null;
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
-  if (opts && opts.requestMode) { payload._fcRequestMode = true; if (opts.requestTest) payload._fcRequestTest = true; }
+  if (opts && opts.requestMode) { payload._fcRequestMode = true; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; }
   // Unified pre-Verify partial: every panel Auto-Fill carries the
   // verification subset + benefit verdict. Injector writes only
   // verification on an unverified normal form, then continues full
@@ -18465,13 +19088,13 @@ function sendAutofillPayload(opts) {
     halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
       fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
       knownBenefit: true, verdict: known.verdict, program: known.program,
-      requestMode: true, requestTest: !!opts.requestTest } : null;
+      requestMode: true, requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual } : null;
     const verification = (typeof verificationIdentityForHead === 'function')
       ? verificationIdentityForHead(state.lastExtracted) : null;
     const postedGate = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
       id, verdict: known.verdict, program: known.program || '',
       armOnly: true, verification, requestMode: true,
-      requestTest: !!opts.requestTest, payload,
+      requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, payload,
       autoStart: { id, fingerprint } }) === true;
     if (postedGate) {
       setStatus('Benefit known — Request mode starting…', 'idle');
@@ -18492,14 +19115,33 @@ function sendAutofillPayload(opts) {
 }
 
 async function triggerFormAutofill(requestMode) {
-  if (requestMode) showRequestCaptchaImmediately();
-  if (!state.lastExtracted) return;
+  let progressRun = 0;
+  if (requestMode) {
+    progressRun = requestProgressActiveRun && !requestProgressFinished
+      ? requestProgressActiveRun : startRequestProgressPopup();
+    showRequestCaptchaImmediately();
+  }
+  const stopped = () => !!(requestMode && progressRun
+    && requestProgressCancelledRun === progressRun);
+  if (!state.lastExtracted) {
+    if (requestMode) failRequestProgressPopup('preparing',
+      'No family data in panel — extract or pull first. Not submitted.');
+    return;
+  }
   if (!(await ensureInjectorVersionOk())) {
+    if (requestMode && !stopped()) failRequestProgressPopup('preparing',
+      'Injector is updating — tap the bookmarklet again. Not submitted.');
     setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
     return;
   }
+  if (stopped()) return;
   // (v4.9.136) Device activation gate (see runExtraction).
-  if (typeof deviceEnsureAllowed === 'function' && !(await deviceEnsureAllowed())) return;
+  if (typeof deviceEnsureAllowed === 'function' && !(await deviceEnsureAllowed())) {
+    if (requestMode && !stopped()) failRequestProgressPopup('preparing',
+      'Device activation did not allow this request — not submitted.');
+    return;
+  }
+  if (stopped()) return;
   handleAreaPresetChange();
   // NID/BRN check (v4.9.47): warn about a wrong-length ID before
   // filling — the card already flags it, but name it here too so a
@@ -18516,7 +19158,9 @@ async function triggerFormAutofill(requestMode) {
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
-  sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode, requestTest: !!requestMode && requestTestEnabled });
+  sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode,
+    requestTest: !!requestMode && requestTestEnabled,
+    tabVisual: !!requestMode && tabVisualEnabled, _progressRun: progressRun });
 }
 
 // EXPORT_FILENAME_START

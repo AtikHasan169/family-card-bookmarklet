@@ -470,6 +470,7 @@
         linear-gradient(180deg, rgba(63,63,70,.96), rgba(9,9,11,.94));
       box-shadow: inset 0 1px 0 rgba(255,255,255,.42), inset 0 -1px 0 rgba(0,0,0,.35), 0 5px 12px -6px rgba(9,9,11,.75);
     }
+    #fillModeSwitch[data-mode="tabview"] .helper-switch-droplet,
     #helperSwitch[data-mode="helper"] .helper-switch-droplet {
       background:
         radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.62), rgba(255,255,255,0) 72%),
@@ -590,10 +591,12 @@
       border-color: rgba(255,255,255,.2);
       box-shadow: inset 0 1px 0 rgba(255,255,255,.24), inset 0 -1px 0 rgba(0,0,0,.35), 0 6px 16px -10px rgba(0,0,0,.8);
     }
-    html[data-theme="dark"] #aiTabBtn.active { background: transparent; color: #09090b; }
+    html[data-theme="dark"] #aiTabBtn.active, html[data-theme="dark"] #fillModeSwitch .helper-switch-btn.active { background: transparent; color: #09090b; }
+    html[data-theme="dark"] #fillModeSwitch[data-mode="tabview"] .helper-switch-btn.active { color: #fff; }
     html[data-theme="dark"] .helper-switch-droplet {
       background: radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.72), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(250,250,250,.96), rgba(212,212,216,.92));
     }
+    html[data-theme="dark"] #fillModeSwitch[data-mode="tabview"] .helper-switch-droplet,
     html[data-theme="dark"] #helperSwitch[data-mode="helper"] .helper-switch-droplet {
       background: radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.62), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(96,165,250,.96), rgba(37,99,235,.92));
     }
@@ -2351,6 +2354,69 @@
         margin:0 !important; padding:12px 14px 14px !important; border:none !important;
       }
     }
+    /* Request progress popup (v4.9.274): centered inside the panel;
+       captcha stays fixed above the internally scrolling steps. */
+    #requestProgressModal { z-index:120; align-items:center; justify-content:center;
+      background:rgba(15,23,42,.58); padding:10px; }
+    #requestProgressModal .request-progress-card { width:min(520px,calc(100vw - 20px));
+      max-height:calc(100vh - 20px); display:flex; flex-direction:column; overflow:hidden;
+      background:linear-gradient(180deg,#f8fafc,#e2e8f0); color:#0f172a;
+      border:1px solid #94a3b8; border-radius:14px;
+      box-shadow:0 22px 55px rgba(15,23,42,.42); }
+    html[data-theme="dark"] #requestProgressModal .request-progress-card {
+      background:linear-gradient(180deg,#1e293b,#0f172a); color:#f8fafc; border-color:#475569; }
+    .request-progress-head { display:flex; align-items:flex-start; gap:8px;
+      padding:12px 14px 9px; background:linear-gradient(135deg,#0f2a43,#1e3a5f); color:#fff; }
+    .request-progress-head h3 { margin:0; font-size:15px; line-height:1.25; }
+    .request-progress-sub { margin-top:2px; font-size:11.5px; color:#cbd5e1; }
+    .request-progress-head .icon-btn { margin-left:auto; flex:0 0 auto; background:#334155;
+      border-color:#64748b; color:#fff; }
+    #requestProgressCaptchaSlot { flex:0 0 auto; padding:8px 12px 0; }
+    #requestProgressCaptchaSlot:empty { display:none; }
+    #requestProgressCaptchaSlot [data-request-captcha-box="1"] { position:relative !important;
+      left:auto !important; right:auto !important; bottom:auto !important; width:100%; }
+    .request-progress-steps { flex:1 1 auto; min-height:120px; overflow-y:auto;
+      padding:10px 14px; scrollbar-width:thin; }
+    .request-progress-step { display:grid; grid-template-columns:24px 1fr; gap:8px;
+      align-items:start; padding:6px 7px; border-radius:8px; color:#64748b; }
+    html[data-theme="dark"] .request-progress-step { color:#94a3b8; }
+    .request-progress-step.current { background:rgba(37,99,235,.12); color:#0f172a; font-weight:650; }
+    html[data-theme="dark"] .request-progress-step.current { color:#f8fafc; }
+    .request-progress-step.done { color:#166534; }
+    html[data-theme="dark"] .request-progress-step.done { color:#86efac; }
+    .request-progress-step.failed { background:rgba(220,38,38,.1); color:#b91c1c; font-weight:650; }
+    html[data-theme="dark"] .request-progress-step.failed { color:#fca5a5; }
+    .request-progress-step.skipped { opacity:.68; }
+    .request-step-icon { width:20px; height:20px; display:grid; place-items:center;
+      border:1px solid currentColor; border-radius:50%; font-size:12px; line-height:1; }
+    .request-step-spinner { width:14px; height:14px; border:2px solid #93c5fd;
+      border-top-color:#1d4ed8; border-radius:50%; animation:spin .7s linear infinite; }
+    .request-step-detail { display:block; margin-top:1px; font-size:11px;
+      font-weight:500; color:#64748b; overflow-wrap:anywhere; }
+    html[data-theme="dark"] .request-step-detail { color:#a8b3c2; }
+    .request-progress-final { flex:0 0 auto; display:none; margin:0 12px 10px;
+      padding:10px 12px; border:1px solid #94a3b8; border-radius:10px;
+      background:rgba(255,255,255,.72); font-size:12px; line-height:1.55; }
+    html[data-theme="dark"] .request-progress-final { background:rgba(15,23,42,.72); border-color:#475569; }
+    .request-progress-final.show { display:block; }
+    .request-progress-final pre { max-height:150px; overflow:auto; white-space:pre-wrap;
+      word-break:break-word; font-size:11px; }
+    .request-progress-actions { flex:0 0 auto; display:flex; gap:8px; flex-wrap:wrap;
+      padding:10px 12px 12px; border-top:1px solid #cbd5e1; background:rgba(226,232,240,.72); }
+    html[data-theme="dark"] .request-progress-actions { border-top-color:#334155;
+      background:rgba(15,23,42,.72); }
+    .request-progress-actions .btn { flex:1 1 auto; }
+    #requestProgressReopen { position:absolute; left:12px; right:12px; z-index:90;
+      display:none; align-items:center; justify-content:center; gap:8px;
+      padding:9px 12px; border:1px solid #475569; border-radius:999px;
+      background:linear-gradient(135deg,#0f2a43,#1e3a5f); color:#fff;
+      font:inherit; font-size:12.5px; font-weight:700; cursor:pointer;
+      box-shadow:0 12px 30px rgba(15,23,42,.38); }
+    #requestProgressReopen.show { display:flex; }
+    @media (prefers-reduced-motion: reduce) {
+      .request-step-spinner { animation:none !important; }
+    }
+
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
@@ -2380,8 +2446,11 @@
       <button type="button" class="btn btn-xs nav-pill btn-ic ic-refresh-indigo" id="updateCheckBtn" title="Check for script updates">Update</button>
       <button type="button" class="btn btn-xs nav-pill" id="banglishToggleBtn" aria-pressed="true" title="Banglish on/off — when on, typing a Bangla name fills the English name automatically; when off, the English fields stay blank for hand-typing">Banglish: On</button>
       <button type="button" class="btn btn-xs nav-pill" id="nidCheckToggleBtn" aria-pressed="false" title="NID/BRN check on/off — when on, a Check NID / Check BRN button shows beside প্রধান করুন and extracted NIDs and BRNs are checked automatically after extraction; when off, nothing is checked. On the live site, set the proxy address in Settings (gear) first">NID/BRN যাচাই: Off</button>
-      <button type="button" class="btn btn-xs nav-pill" id="requestToggleBtn" aria-pressed="true" title="Request mode on/off — when on, Request Draft/Submit shows beside Auto-Fill; when off, it and captcha/progress visuals are hidden and Auto-Fill is unchanged">Request: On</button>
-      <button type="button" class="btn btn-xs nav-pill" id="requestTestToggleBtn" aria-pressed="true" title="Request Test on/off — when on, Request Draft saves and reads back the draft but does not consent or finalize; when off, Request Submit sends the final submit">Request Test: On</button>
+      <div class="helper-switch" id="fillModeSwitch" data-mode="draft" role="tablist" aria-label="Request mode"><span class="helper-switch-droplet" aria-hidden="true"></span>
+        <button type="button" class="helper-switch-btn active" data-fill-mode="draft" role="tab" aria-selected="true" title="Draft: pure request draft, stay on current page, not submitted">Draft</button>
+        <button type="button" class="helper-switch-btn" data-fill-mode="tabview" role="tab" aria-selected="false" title="Tab View: direct request draft, website tabs open visually">Tab View</button>
+        <button type="button" class="helper-switch-btn" data-fill-mode="submit" role="tab" aria-selected="false" title="Submit: pure request final submit, stay on current page">Submit</button>
+      </div>
       </div>
       <div class="nav-status">
       <button type="button" class="btn btn-xs nav-pill" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="display:none;">সব যাচাই</button>
@@ -2621,6 +2690,32 @@
     <button type="button" class="btn" id="requestBtn" disabled title="Request Test: save/read back draft only, no consent or final submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="M22 2 15 22l-4-9-9-4Z"></path></svg>Request Draft</button>
     <div class="credit-line">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div>
   </footer>
+
+  <button type="button" id="requestProgressReopen" aria-label="Reopen request progress">
+    <span id="requestProgressReopenText">Request running — view progress</span>
+  </button>
+
+  <div class="modal dialog-modal" id="requestProgressModal" role="dialog" aria-modal="true" aria-labelledby="requestProgressTitle">
+    <div class="request-progress-card">
+      <div class="request-progress-head">
+        <div>
+          <h3 id="requestProgressTitle">Request Progress</h3>
+          <div class="request-progress-sub" id="requestProgressSub">Preparing…</div>
+        </div>
+        <button type="button" class="icon-btn" id="requestProgressMinimizeBtn" title="Minimize request progress" aria-label="Minimize request progress">−</button>
+        <button type="button" class="icon-btn" id="requestProgressCloseBtn" title="Close request progress" aria-label="Close request progress">×</button>
+      </div>
+      <div id="requestProgressCaptchaSlot"></div>
+      <div class="request-progress-steps" id="requestProgressSteps" aria-live="polite"></div>
+      <div class="request-progress-final" id="requestProgressFinal"></div>
+      <div class="request-progress-actions">
+        <button type="button" class="btn btn-danger" id="requestProgressStopBtn">Stop</button>
+        <button type="button" class="btn" id="requestProgressOpenBtn" style="display:none">Open Draft</button>
+        <button type="button" class="btn" id="requestProgressCopyBtn" style="display:none">Copy Result</button>
+        <button type="button" class="btn btn-accent" id="requestProgressDoneBtn" style="display:none">Close</button>
+      </div>
+    </div>
+  </div>
 
   <div class="modal" id="cropModal" role="dialog" aria-modal="true" aria-label="Crop image">
     <div style="display:flex; align-items:center; gap:8px; margin:0 0 8px;">
