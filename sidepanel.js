@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.281-live';
+const CURRENT_VERSION_TAG = 'v4.9.282-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.281-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v156';
+const EXPECTED_INJECTOR_VERSION = 'v157';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -4956,6 +4956,14 @@ function handleIncomingMessages(e) {
     if (detail0.version) noteInjectorVersion(detail0.version);
     if (detail0.requestProgress) {
       if (activeRequestEvent && detail0.message) setStatus(detail0.message, 'idle');
+      if (activeRequestEvent && detail0.progressMinimize
+          && typeof minimizeRequestProgressPopup === 'function') {
+        minimizeRequestProgressPopup();
+      } else if (activeRequestEvent && detail0.progressExpand
+          && !detail0.visualPhase
+          && typeof openRequestProgressPopup === 'function') {
+        openRequestProgressPopup();
+      }
       return;
     }
     if (detail0.verificationOnly) {
@@ -19533,7 +19541,10 @@ function renderRequestProgressPopup() {
       if (pillText) pillText.textContent = final
         ? 'Request finished — view result'
         : captchaNeeded ? 'Captcha needed — view progress'
-        : 'Request running — view progress';
+        : r.visual && current
+          ? ('Tab View live — ' + current.label
+            + (current.detail ? ': ' + current.detail : ''))
+          : 'Request running — view progress';
     }
   }
 }

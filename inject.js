@@ -194,6 +194,10 @@
   // over across injector replacement/rerun, stale cached VM
   // rescan, fresh budget per Auto-Fill, saving-gate cap, broader
   // halnagad detection/signals, 30-minute watcher window.
+  // v157: Tab View live visual sequence — open website tab/panel,
+  // visibly fill exact direct-save payload, verify visible model/DOM,
+  // pause minimized, direct save + read-back, saved show, next tab;
+  // mismatch stops before save. Pull seqOpts leak removed (v4.9.282).
   // v156: direct halnagad/normal PMT builds the complete derived
   // set (ethnic/area/size/children/age/education/abroad/Q22/defaults/
   // home/rooms + panel picks) with panel-correction > derived-fact >
@@ -226,7 +230,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v156';
+  const FC_INJECT_ACTUAL_VERSION = 'v157';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13876,86 +13880,857 @@
         new Error('stopped by user — not submitted'));
     }
   }
-  // (v149 Tab Visual) Direct saves are unchanged. Only when the
-  // panel selected Tab Visual does the website move visually to
-  // the corresponding form panel/halnagad tab after each direct
-  // save+read-back completes. Pure Request never enters here.
-  // Visual work is queued, bounded and best-effort: it never
-  // blocks, fails or retries a direct save, and Stop cancels it.
+  // (v157 Tab View live) Tab View is a live visual sequence, not
+  // save-then-open: open the website tab/panel, visibly fill the
+  // EXACT direct-save payload values into the website model/DOM,
+  // verify the visible values match, pause briefly with progress
+  // minimized, then send the same direct save request and read
+  // back before showing the saved state and moving on. A visible
+  // mismatch stops BEFORE the save with the exact field. No
+  // website Next click (that would duplicate the direct save).
+  // Draft/Submit never enter here (visual flag off).
+  const FC_REQ_NORMAL_SCALARS = {
+    verification: ['program_id','sub_program_id','verification_type','verification_number'],
+    personal: ['name_en','name_bn','father_name_bn','father_name_en','mother_name_bn','mother_name_en','spouse_name_bn','spouse_name_en','identification_mark','nationality','gender_id','religion','marital_status','age','date_of_birth','mobile','education_status','profession'],
+    address: ['permanent_division_id','permanent_district_id','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_dist','permanent_ward_id_city','permanent_ward_id_pouro','permanent_ward_id_union','permanent_post_code','permanent_address','division_id','district_id','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_dist','ward_id_city','ward_id_pouro','ward_id_union','post_code','address','mobile','email','mobile_operator','permanent_mobile','same_as_permanent'],
+    program: ['disability_id','injury_type','lookup_type_id','house_size','per_room_score','no_of_people_score','no_of_room'],
+    bank: ['bank_division_id','bank_district_id','bank_name','mfs_name','branch_name','account_name','account_number','account_owner','account_type'],
+    nominee: ['nominee_en','nominee_bn','nominee_verification_number','nominee_verification_type','nominee_date_of_birth','nominee_address','nominee_relation_with_beneficiary','nominee_nationality'],
+    pmt: ['house_size','per_room_score','no_of_people_score','no_of_room'],
+    consent: [],
+  };
   let fcReqVisualState = { enabled: false, token: '', draftId: '', navigated: '' };
-  let fcReqVisualQueue = Promise.resolve();
   function fcReqVisualReset(payload) {
     fcReqVisualState = { enabled: !!(payload && payload._fcTabVisual),
       token: '', draftId: '', navigated: '' };
-    fcReqVisualQueue = Promise.resolve();
   }
-  async function fcReqVisualWaitVm(kind) {
-    const deadline = Date.now() + 3500;
+  function fcReqVisualEnabled() {
+    return !!(fcReqVisualState.enabled && fcReqResult && fcReqResult.visual);
+  }
+  function fcReqVisualDelayMs(phase) {
+    try {
+      const v = Number(window.__FC_TABVIEW_PAUSE_MS__);
+      if (Number.isFinite(v) && v >= 0 && v <= 3000) return v;
+    } catch (_) {}
+    return phase === 'fill' ? 950 : 650;
+  }
+  async function fcReqVisualPause(phase, stepKey) {
+    let left = fcReqVisualDelayMs(phase);
+    while (left > 0) {
+      fcReqThrowIfCancelled(stepKey || 'tab-view');
+      const slice = Math.min(50, left);
+      await new Promise((r) => setTimeout(r, slice));
+      left -= slice;
+    }
+    fcReqThrowIfCancelled(stepKey || 'tab-view');
+  }
+  function fcReqVisualEmit(stepKey, label, detail, phase) {
+    fcReqStep(stepKey, label, 'running', detail, { silent: true });
+    fcReqStatus('Tab View: ' + label + ' — ' + detail,
+      { progressMinimize: true, visualPhase: phase || 'fill',
+        visualStep: stepKey });
+  }
+  function fcReqVisualClone(v) {
+    if (v === null || v === undefined) return v;
+    try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; }
+  }
+  function fcReqVisualEq(a, b) {
+    const empty = (x) => x === null || x === undefined || x === '';
+    if (empty(a) || empty(b)) return empty(a) && empty(b);
+    if (Array.isArray(a) || Array.isArray(b)) {
+      const aa = (Array.isArray(a) ? a : [a]).map(String).sort();
+      const bb = (Array.isArray(b) ? b : [b]).map(String).sort();
+      return aa.length === bb.length && aa.every((x, i) => x === bb[i]);
+    }
+    if (typeof a === 'boolean' || typeof b === 'boolean') {
+      return Number(a) === Number(b);
+    }
+    const na = Number(a), nb = Number(b);
+    if (String(a).trim() !== '' && String(b).trim() !== ''
+        && Number.isFinite(na) && Number.isFinite(nb)
+        && /^[+-]?[\d.]+$/.test(String(a).trim())
+        && /^[+-]?[\d.]+$/.test(String(b).trim())) return na === nb;
+    return String(a).trim() === String(b).trim();
+  }
+  function fcReqVisualSet(vm, obj, key, val) {
+    if (!obj || typeof obj !== 'object') return;
+    if (val === undefined) val = null;
+    if (vm && typeof vm.$set === 'function') {
+      try { vm.$set(obj, key, fcReqVisualClone(val)); return; } catch (_) {}
+    }
+    obj[key] = fcReqVisualClone(val);
+  }
+  function fcReqVisualCheck(checks, field, expected, actualFn) {
+    checks.push({ field, expected, actualFn });
+  }
+  function fcReqVisualScalar(checks, field, obj, key, expected) {
+    fcReqVisualCheck(checks, field, expected,
+      () => (obj ? obj[key] : undefined));
+  }
+  function fcReqVisualMismatches(checks) {
+    const bad = [];
+    for (const c of checks || []) {
+      let actual;
+      try { actual = c.actualFn(); } catch (_) { actual = undefined; }
+      if (!fcReqVisualEq(c.expected, actual)) bad.push(c.field);
+    }
+    return bad;
+  }
+  function fcReqVisualPane(vm, kind) {
+    try {
+      const root = vm && vm.$el;
+      if (!root || typeof root.querySelectorAll !== 'function') return root || null;
+      const visible = (el) => {
+        if (!el) return false;
+        const st = String((el.getAttribute && el.getAttribute('style')) || '');
+        if (/display\s*:\s*none/i.test(st)) return false;
+        return el.offsetParent !== null || el.getClientRects().length > 0
+          || st !== '';
+      };
+      const sels = kind === 'halnagad'
+        ? ['.halnagad-tab-pane', '.halnagad-step-panel']
+        : ['.v-expansion-panel--active', '.v-window-item--active',
+           '.v-tab-item--active'];
+      for (const sel of sels) {
+        const els = [...root.querySelectorAll(sel)].filter(visible);
+        if (els.length) return els[0];
+      }
+      return root;
+    } catch (_) { return (vm && vm.$el) || null; }
+  }
+  function fcReqVisualHighlight(pane) {
+    try {
+      if (!pane || !pane.style) return;
+      const prevOutline = pane.style.outline;
+      const prevShadow = pane.style.boxShadow;
+      pane.style.outline = '3px solid rgba(37,99,235,.85)';
+      pane.style.boxShadow = '0 0 0 4px rgba(37,99,235,.18)';
+      setTimeout(() => {
+        try { pane.style.outline = prevOutline; pane.style.boxShadow = prevShadow; }
+        catch (_) {}
+      }, 1800);
+      if (typeof pane.scrollIntoView === 'function') {
+        pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    } catch (_) {}
+  }
+  function fcReqVisualDomText(pane) {
+    try {
+      if (!pane) return '';
+      const parts = [String(pane.innerText || pane.textContent || '')];
+      if (typeof pane.querySelectorAll === 'function') {
+        for (const el of pane.querySelectorAll('input,textarea,select')) {
+          parts.push(String(el.value || ''));
+        }
+        for (const el of pane.querySelectorAll('img')) {
+          parts.push(String(el.getAttribute && el.getAttribute('src') || ''));
+          parts.push(String(el.alt || ''));
+        }
+      }
+      let text = parts.join(' ').replace(/\s+/g, ' ');
+      if (typeof toEnDigits === 'function') text = toEnDigits(text);
+      return text;
+    } catch (_) { return ''; }
+  }
+  function fcReqVisualDomMismatches(pane, textChecks) {
+    const text = fcReqVisualDomText(pane);
+    const bad = [];
+    for (const c of textChecks || []) {
+      const want = String(c.value || '').trim();
+      if (!want) continue;
+      const normWant = (typeof toEnDigits === 'function'
+        ? toEnDigits(want) : want).replace(/\s+/g, ' ');
+      if (!text.includes(normWant)) bad.push(c.field + ' (visible DOM)');
+    }
+    return bad;
+  }
+  async function fcReqVisualWaitVm(kind, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 3500);
     while (Date.now() < deadline && !fcRequestCancelled) {
       try {
         const nodes = getVueNodes();
         const vms = nodes.allVms || [];
         const vm = kind === 'halnagad'
-          ? vms.find((v) => isHalnagadUpdateVm(v))
+          ? vms.find((v) => isHalnagadUpdateVm(v)
+              && (!v.$el || v.$el.isConnected !== false))
           : vms.find((v) => v && 'panel' in v && !isHalnagadUpdateVm(v)
-              && (v.data || v.form));
+              && (v.data || v.form)
+              && v.$el && v.$el.isConnected !== false);
         if (vm) return vm;
       } catch (_) {}
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 250));
     }
     return null;
   }
-  async function fcReqVisualShowNow(kind, key) {
-    if (!fcReqVisualState.enabled || fcRequestCancelled) return;
-    try {
-      const ctx = fcApiContext();
-      const router = ctx.vm && ctx.vm.$router;
-      if (kind === 'halnagad') {
-        let vm = await fcReqVisualWaitVm('halnagad');
-        if (!vm && fcReqVisualState.token
-            && fcReqVisualState.navigated !== 'halnagad') {
-          fcReqVisualState.navigated = 'halnagad';
-          const path = '/online-application-family-card/update?token='
-            + encodeURIComponent(fcReqVisualState.token) + '&view=1';
-          if (router && typeof router.push === 'function') await router.push(path);
-          vm = await fcReqVisualWaitVm('halnagad');
-        }
-        if (!vm || fcRequestCancelled) return;
-        const info = halnagadTabInfo(vm);
-        const idx = info.keys.indexOf(key);
-        if (idx < 0) return;
+  function fcReqVisualIdentityCheck(vm, kind, expectedId, stepKey) {
+    const want = String(expectedId || '').replace(/\D+/g, '');
+    if (!want || !vm) return;
+    const ben = vm.beneficiary || {};
+    const row0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
+    const candidates = [
+      ben.verification_number || ben.nid || ben.brn_id,
+      vm.form && (vm.form.verification_number || vm.form.nid || vm.form.brn_id),
+      vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id),
+      row0 && (row0.verification_number || row0.nid || row0.brn_id),
+    ].map((x) => String(x || '').replace(/\D+/g, '')).filter((x) => x.length >= 10);
+    if (candidates.length && !candidates.some((id) => fcIdsMatch(id, want))) {
+      throw fcReqError(stepKey, new Error(
+        'Tab View visible form belongs to another person — direct save not sent'));
+    }
+  }
+  async function fcReqVisualOpen(kind, key, label, opts) {
+    opts = opts || {};
+    if (!fcReqVisualEnabled()) return null;
+    fcReqThrowIfCancelled(key);
+    fcReqVisualEmit(key, label, 'opening website tab…', 'opening');
+    const ctx = fcApiContext();
+    const router = ctx.vm && ctx.vm.$router;
+    let vm = await fcReqVisualWaitVm(kind, 1500);
+    if (!vm) {
+      let path = '';
+      if (kind === 'halnagad' && fcReqVisualState.token) {
+        path = '/online-application-family-card/update?token='
+          + encodeURIComponent(fcReqVisualState.token) + '&view=1';
+      } else if (kind === 'normal') {
+        path = fcReqVisualState.draftId
+          ? '/online-application-family-card?draft_id='
+            + encodeURIComponent(fcReqVisualState.draftId)
+          : '/online-application-family-card';
+      }
+      if (path && router && typeof router.push === 'function') {
+        try { await router.push(path); } catch (_) {}
+      }
+      vm = await fcReqVisualWaitVm(kind, 8000);
+    }
+    if (!vm) {
+      throw fcReqError(key, new Error(
+        'Tab View website ' + kind + ' form did not open — direct save not sent'));
+    }
+    fcReqVisualIdentityCheck(vm, kind, opts.expectedId, key);
+    if (kind === 'halnagad') {
+      const info = halnagadTabInfo(vm);
+      const idx = info.keys.indexOf(key);
+      if (idx < 0) {
+        throw fcReqError(key, new Error(
+          'Tab View website tab ' + key + ' is not visible/enabled — direct save not sent'));
+      }
+      const go = () => {
         if (typeof vm.goToTab === 'function') vm.goToTab(idx);
         else if (typeof vm.setActiveTabSilently === 'function') vm.setActiveTabSilently(idx);
         else if ('activeTab' in vm) vm.activeTab = idx;
-      } else {
-        let vm = await fcReqVisualWaitVm('normal');
-        if (!vm && fcReqVisualState.draftId
-            && fcReqVisualState.navigated !== 'normal') {
-          fcReqVisualState.navigated = 'normal';
-          const path = '/online-application-family-card?draft_id='
-            + encodeURIComponent(fcReqVisualState.draftId);
-          if (router && typeof router.push === 'function') await router.push(path);
-          vm = await fcReqVisualWaitVm('normal');
+      };
+      go();
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && halnagadTabInfo(vm).key !== key) {
+        await new Promise((r) => setTimeout(r, 200));
+        if (halnagadTabInfo(vm).key !== key) go();
+      }
+      if (halnagadTabInfo(vm).key !== key) {
+        throw fcReqError(key, new Error(
+          'Tab View website tab ' + key + ' did not become active — direct save not sent'));
+      }
+    } else {
+      const panels = { personal: 0, photos: 1, media: 1, address: 2,
+        program: 3, bank: 4, nominee: 5, pmt: 6, family: 7,
+        cash_usage: 7, external: 7, readback: 7, consent: 7 };
+      const idx = panels[key];
+      if (idx === undefined) {
+        throw fcReqError(key, new Error(
+          'Tab View website panel ' + key + ' is unknown — direct save not sent'));
+      }
+      if ('panel' in vm) vm.panel = [idx];
+      else if (typeof vm.goToTab === 'function') vm.goToTab(idx);
+      else if ('activeTab' in vm) vm.activeTab = idx;
+    }
+    try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
+    try {
+      if (typeof vm.$nextTick === 'function') await vm.$nextTick();
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 250));
+    fcReqVisualHighlight(fcReqVisualPane(vm, kind));
+    return vm;
+  }
+  // Apply + verify with bounded refill (address/bank cascades can
+  // clear child IDs while option lists load). Mismatch after the
+  // retries stops before any save with the exact field names.
+  async function fcReqVisualApplyVerify(vm, kind, key, label, built, opts) {
+    opts = opts || {};
+    const phase = opts.phase || 'fill';
+    let bad = [];
+    for (let round = 0; round < 4; round++) {
+      fcReqThrowIfCancelled(key);
+      built.apply();
+      try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
+      try {
+        if (typeof vm.$nextTick === 'function') await vm.$nextTick();
+      } catch (_) {}
+      await new Promise((r) => setTimeout(r, round === 0 ? 300 : 400));
+      bad = fcReqVisualMismatches(built.checks);
+      if (!bad.length) break;
+    }
+    const pane = fcReqVisualPane(vm, kind);
+    fcReqVisualHighlight(pane);
+    if (!bad.length && built.textChecks && built.textChecks.length) {
+      let domBad = fcReqVisualDomMismatches(pane, built.textChecks);
+      if (domBad.length) {
+        try { if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate(); } catch (_) {}
+        await new Promise((r) => setTimeout(r, 400));
+        domBad = fcReqVisualDomMismatches(
+          fcReqVisualPane(vm, kind), built.textChecks);
+      }
+      bad = domBad;
+    }
+    if (bad.length) {
+      const detail = 'visible fill mismatch before save: ' + bad.join(', ')
+        + ' — direct save not sent';
+      fcReqStep(key, label, 'failed', detail);
+      fcReqStatus('Tab View: ' + label + ' — ' + detail,
+        { progressExpand: true, visualPhase: 'mismatch', visualStep: key });
+      throw fcReqError(key, new Error(detail));
+    }
+    const count = built.checks.length;
+    fcReqVisualEmit(key, label,
+      (phase === 'resume'
+        ? 'saved values shown live (' + count + ' fields verified) — read-back skip'
+        : 'visible values verified (' + count + ' fields) — saving next'),
+      phase);
+    await fcReqVisualPause(phase, key);
+    return { vm, filled: count };
+  }
+  async function fcReqVisualSaved(kind, key, label, verifyBuilt, opts) {
+    if (!fcReqVisualEnabled()) return;
+    const vm = await fcReqVisualOpen(kind, key, label, opts || {});
+    if (verifyBuilt) {
+      const built = verifyBuilt(vm);
+      if (built.apply) built.apply();
+      try { vm.$forceUpdate && vm.$forceUpdate(); } catch (_) {}
+      await new Promise((r) => setTimeout(r, 200));
+      const bad = fcReqVisualMismatches(built.checks);
+      if (bad.length) {
+        const detail = 'saved visible state mismatch after read-back: '
+          + bad.join(', ');
+        fcReqStep(key, label, 'failed', detail);
+        throw fcReqError(key, new Error(detail));
+      }
+      fcReqVisualHighlight(fcReqVisualPane(vm, kind));
+    }
+    fcReqVisualEmit(key, label, 'saved + read-back verified — shown live', 'saved');
+    await fcReqVisualPause('saved', key);
+  }
+  function fcReqVisualHalnagadBuilt(vm, tab, payloadObj, opts) {
+    opts = opts || {};
+    const p = payloadObj || {};
+    const checks = [];
+    const textChecks = [];
+    const form = vm.form || (vm.form = {});
+    const scalarInto = (obj, keys, prefix) => {
+      for (const k of keys) {
+        if (!(k in p)) continue;
+        fcReqVisualScalar(checks, (prefix || '') + k, obj, k, p[k]);
+      }
+    };
+    let apply = () => {};
+    if (tab === 'personal_info') {
+      const keys = ['father_name_bn','father_name_en','mother_name_bn',
+        'mother_name_en','mobile','marital_status','spouse_name_bn',
+        'spouse_name_en','religion','nationality'];
+      scalarInto(form, keys);
+      for (const k of ['father_name_bn','mother_name_bn','spouse_name_bn',
+          'spouse_name_en','mobile']) {
+        if (p[k]) textChecks.push({ field: k, value: p[k] });
+      }
+      apply = () => { for (const k of keys) if (k in p) fcReqVisualSet(vm, form, k, p[k]); };
+    } else if (tab === 'address') {
+      const addr = vm.addressForm || (vm.addressForm = {});
+      const keys = Object.keys(p).filter((k) => !['token','save_tab',
+        'finalize','same_as_permanent'].includes(k));
+      scalarInto(addr, keys, 'address.');
+      fcReqVisualCheck(checks, 'address.same_as_permanent',
+        Number(p.same_as_permanent) ? 1 : 0,
+        () => (vm.sameAsPermanent ? 1 : 0));
+      for (const k of ['permanent_address','address','permanent_post_code',
+          'post_code']) {
+        if (p[k]) textChecks.push({ field: 'address.' + k, value: p[k] });
+      }
+      apply = () => {
+        for (const k of keys) {
+          fcReqVisualSet(vm, addr, k, p[k]);
+          if (k in form) fcReqVisualSet(vm, form, k, p[k]);
         }
-        if (!vm || fcRequestCancelled) return;
-        const panels = { personal: 0, photos: 1, media: 1, address: 2,
-          program: 3, bank: 4, nominee: 5, pmt: 6, family: 7,
-          cash_usage: 7, external: 7, readback: 7, consent: 7 };
-        const idx = panels[key];
-        if (idx === undefined) return;
-        vm.panel = [idx];
-        if (typeof vm.$forceUpdate === 'function') vm.$forceUpdate();
-        if (vm.$el && typeof vm.$el.scrollIntoView === 'function') {
-          vm.$el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        vm.sameAsPermanent = !!Number(p.same_as_permanent);
+      };
+    } else if (tab === 'image') {
+      const map = { image: ['imageDataUrl','imageUrl','imageFile'],
+        signature: ['signatureDataUrl','signUrl','signatureFile'],
+        house_image: ['houseDataUrl','houseImageUrl','houseFile'] };
+      for (const f of Object.keys(map)) {
+        if (!p[f]) continue;
+        fcReqVisualCheck(checks, f + ' preview', p[f], () => vm[map[f][0]]);
+        textChecks.push({ field: f + ' preview image',
+          value: String(p[f]).slice(0, 32) });
+      }
+      apply = () => {
+        for (const f of Object.keys(map)) {
+          if (!p[f]) continue;
+          vm[map[f][0]] = p[f];
+          vm[map[f][1]] = p[f];
+          vm[map[f][2]] = null;
+        }
+      };
+    } else if (tab === 'family_card_info') {
+      scalarInto(form, ['name_en','name_bn','mobile']);
+      if (p.name_bn) textChecks.push({ field: 'name_bn', value: p.name_bn });
+      if (p.name_en) textChecks.push({ field: 'name_en', value: p.name_en });
+      const values = Array.isArray(p.application_allowance_values)
+        ? p.application_allowance_values : [];
+      const primary = () => {
+        if (!Array.isArray(vm.applicationAllowanceValues)) {
+          vm.applicationAllowanceValues = [];
+        }
+        return vm.applicationAllowanceValues;
+      };
+      for (const e of values) {
+        const fid = Number(e.allowance_program_additional_field_id);
+        fcReqVisualCheck(checks,
+          'programme field ' + fid + ' values_id',
+          e.allowance_program_additional_field_values_id ?? null,
+          () => {
+            const row = primary().find((x) => Number(x
+              && (x.allowance_program_additional_field_id
+                ?? x.allowance_program_additional_fields_id
+                ?? x.field_id ?? x.id)) === fid);
+            return row ? (row.allowance_program_additional_field_values_id
+              ?? null) : undefined;
+          });
+        fcReqVisualCheck(checks, 'programme field ' + fid + ' value',
+          e.value ?? '', () => {
+            const row = primary().find((x) => Number(x
+              && (x.allowance_program_additional_field_id
+                ?? x.allowance_program_additional_fields_id
+                ?? x.field_id ?? x.id)) === fid);
+            return row ? (row.value ?? '') : undefined;
+          });
+      }
+      apply = () => {
+        for (const k of ['name_en','name_bn','mobile']) {
+          if (k in p) fcReqVisualSet(vm, form, k, p[k]);
+        }
+        const arrays = [primary(),
+          ...(typeof fcHalnagadAllowanceArrays === 'function'
+            ? fcHalnagadAllowanceArrays(vm) : [])]
+          .filter((a, i, all) => Array.isArray(a) && all.indexOf(a) === i);
+        for (const arr of arrays) {
+          for (const e of values) {
+            const fid = Number(e.allowance_program_additional_field_id);
+            let row = arr.find((x) => Number(x
+              && (x.allowance_program_additional_field_id
+                ?? x.allowance_program_additional_fields_id
+                ?? x.field_id ?? x.id)) === fid);
+            if (!row) {
+              row = { allowance_program_additional_field_id: fid };
+              arr.push(row);
+            }
+            fcReqVisualSet(vm, row,
+              'allowance_program_additional_field_id', fid);
+            fcReqVisualSet(vm, row, 'value', e.value ?? '');
+            fcReqVisualSet(vm, row,
+              'allowance_program_additional_field_values_id',
+              e.allowance_program_additional_field_values_id ?? null);
+          }
+        }
+      };
+    } else if (tab === 'bank_mfs_info') {
+      const bank = vm.bankForm || (vm.bankForm = {});
+      const keys = Object.keys(p).filter((k) => !['token','save_tab',
+        'finalize'].includes(k));
+      scalarInto(bank, keys, 'bank.');
+      apply = () => {
+        for (const k of keys) {
+          fcReqVisualSet(vm, bank, k, p[k]);
+          if (k in form) fcReqVisualSet(vm, form, k, p[k]);
+        }
+      };
+    } else if (tab === 'nominee') {
+      const nom = vm.nomineeForm || (vm.nomineeForm = {});
+      const keys = Object.keys(p).filter((k) => !['token','save_tab',
+        'finalize'].includes(k));
+      scalarInto(nom, keys, 'nominee.');
+      if (p.nominee_bn) textChecks.push({ field: 'nominee_bn', value: p.nominee_bn });
+      if (p.nominee_en) textChecks.push({ field: 'nominee_en', value: p.nominee_en });
+      apply = () => {
+        for (const k of keys) {
+          fcReqVisualSet(vm, nom, k, p[k]);
+          if (k in form) fcReqVisualSet(vm, form, k, p[k]);
+        }
+      };
+    } else if (tab === 'eligibility') {
+      const expected = (opts.pmtValues && opts.pmtValues.length)
+        ? opts.pmtValues : (p.pmt_values || []);
+      const house = opts.house || {};
+      const rows = () => {
+        if (!Array.isArray(vm.applicationPmt)) vm.applicationPmt = [];
+        return vm.applicationPmt;
+      };
+      for (const e of expected) {
+        const qid = Number(e.variable_id);
+        if (qid === 500) continue;
+        fcReqVisualCheck(checks, 'PMT Q' + qid, e.sub_variable_ids, () => {
+          const row = rows().find((x) => Number(x
+            && (x.variable_id ?? x.id)) === qid);
+          if (!row) return undefined;
+          const v = row.sub_variables ?? row.sub_variable_ids;
+          return Array.isArray(v) ? v : [v];
+        });
+      }
+      const roomExpected = house.no_of_room ?? p.no_of_room
+        ?? ((expected.find((e) => Number(e.variable_id) === 500) || {})
+          .sub_variable_ids || [])[0];
+      if (roomExpected !== undefined && roomExpected !== null) {
+        fcReqVisualCheck(checks, 'PMT Q500 rooms', roomExpected,
+          () => vm.no_of_room ?? form.no_of_room
+            ?? (vm.data && vm.data.no_of_room));
+      }
+      for (const k of ['house_size','per_room_score','no_of_people_score']) {
+        const want = house[k] ?? p[k];
+        if (want !== undefined && want !== null) {
+          fcReqVisualCheck(checks, k, want,
+            () => vm[k] ?? form[k] ?? (vm.data && vm.data[k]));
         }
       }
-      await new Promise((r) => setTimeout(r, 250));
-    } catch (_) { /* visual only: never fail direct save */ }
+      apply = () => {
+        const arr = rows();
+        for (const e of expected) {
+          const qid = Number(e.variable_id);
+          if (qid === 500) continue;
+          let row = arr.find((x) => Number(x
+            && (x.variable_id ?? x.id)) === qid);
+          if (!row) {
+            row = { id: qid, variable_id: qid, sub_variables: null };
+            arr.push(row);
+          }
+          const ids = Array.isArray(e.sub_variable_ids)
+            ? e.sub_variable_ids : [e.sub_variable_ids];
+          const def = (vm.PMTVariables || []).find((d) => Number(d.id) === qid);
+          fcReqVisualSet(vm, row, 'sub_variables',
+            (def && Number(def.field_type) === 2) || ids.length > 1
+              ? [...ids] : ids[0]);
+          fcReqVisualSet(vm, row, 'sub_variable_ids', [...ids]);
+        }
+        for (const k of ['house_size','per_room_score','no_of_people_score']) {
+          const want = house[k] ?? p[k];
+          if (want === undefined || want === null) continue;
+          vm[k] = want;
+          if (k in form) fcReqVisualSet(vm, form, k, want);
+          if (vm.data && k in vm.data) fcReqVisualSet(vm, vm.data, k, want);
+        }
+        if (roomExpected !== undefined && roomExpected !== null) {
+          vm.no_of_room = roomExpected;
+          if ('no_of_room' in form) fcReqVisualSet(vm, form, 'no_of_room', roomExpected);
+          if (vm.data && 'no_of_room' in vm.data) {
+            fcReqVisualSet(vm, vm.data, 'no_of_room', roomExpected);
+          }
+        }
+        if (typeof fcMirrorPmtSubVariableIds === 'function') {
+          fcMirrorPmtSubVariableIds(vm);
+        }
+      };
+    } else if (tab === 'family_members') {
+      const rows = Array.isArray(p.family_members) ? p.family_members : [];
+      const fields = ['name_bn','name_en','verification_number','nid',
+        'brn_id','verification_type','relationship_id','gender_id',
+        'maritial_status_id','marital_status_id','religion_id',
+        'education_status_id','literacy_id','livelihood_profession_id',
+        'estimate_annual_income','is_currently_student',
+        'health_condition_id','disability_type_id','is_ssnp_covered',
+        'is_dss_training_or_financial_benefit','facilities_ids',
+        'is_gov_job_holder','is_member_disabled','is_abroad',
+        'abroad_country_id','date_of_birth','dob'];
+      fcReqVisualCheck(checks, 'family_members count', rows.length,
+        () => (Array.isArray(vm.familyMembers) ? vm.familyMembers.length : 0));
+      rows.forEach((row, i) => {
+        for (const f of fields) {
+          if (!(f in row) || row[f] === undefined) continue;
+          fcReqVisualCheck(checks,
+            'family_members[' + i + '].' + f, row[f],
+            () => vm.familyMembers && vm.familyMembers[i]
+              && vm.familyMembers[i][f]);
+        }
+        if (row.name_bn) {
+          textChecks.push({ field: 'family_members[' + i + '].name_bn',
+            value: row.name_bn });
+        }
+      });
+      apply = () => {
+        const existing = Array.isArray(vm.familyMembers) ? vm.familyMembers : [];
+        vm.familyMembers = rows.map((row, i) => ({
+          ...(existing[i] || {}), ...fcReqVisualClone(row),
+          _lockedFields: (existing[i] && existing[i]._lockedFields) || [],
+        }));
+      };
+    } else if (tab === 'cash_usage') {
+      const rows = Array.isArray(p.cash_usages) ? p.cash_usages : [];
+      const byId = new Map(rows.map((r) => [Number(r.lookup_id), r]));
+      for (const r of rows) {
+        fcReqVisualCheck(checks, 'cash_usage ' + r.lookup_id + ' amount',
+          Number(r.amount), () => {
+            const row = (vm.cashUsageRows || []).find((x) => Number(x.lookup_id)
+              === Number(r.lookup_id));
+            return row ? Number(row.amount || 0) : undefined;
+          });
+        if (r.other_detail) {
+          textChecks.push({ field: 'cash_usage ' + r.lookup_id + ' other_detail',
+            value: r.other_detail });
+        }
+      }
+      fcReqVisualCheck(checks, 'cash_usage total',
+        rows.reduce((s, r) => s + Number(r.amount || 0), 0),
+        () => (vm.cashUsageRows || []).reduce(
+          (s, r) => s + Number(r.amount || 0), 0));
+      apply = () => {
+        const existing = Array.isArray(vm.cashUsageRows) ? vm.cashUsageRows : [];
+        if (existing.length) {
+          vm.cashUsageRows = existing.map((row) => {
+            const want = byId.get(Number(row.lookup_id));
+            return { ...row, amount: want ? Number(want.amount) : 0,
+              other_detail: want ? (want.other_detail || '') : '' };
+          });
+          for (const r of rows) {
+            if (!vm.cashUsageRows.some((x) => Number(x.lookup_id)
+                === Number(r.lookup_id))) {
+              vm.cashUsageRows.push({ lookup_id: Number(r.lookup_id),
+                amount: Number(r.amount), other_detail: r.other_detail || '' });
+            }
+          }
+        } else {
+          vm.cashUsageRows = rows.map((r) => ({
+            lookup_id: Number(r.lookup_id), amount: Number(r.amount),
+            other_detail: r.other_detail || '' }));
+        }
+      };
+    } else if (tab === 'consent') {
+      fcReqVisualCheck(checks, 'is_declaration_consented', 1,
+        () => Number(vm.isDeclarationConsented) ? 1 : 0);
+      apply = () => { vm.isDeclarationConsented = 1; };
+    }
+    return { apply, checks, textChecks };
+  }
+  async function fcReqVisualFillHalnagad(tab, payloadObj, opts) {
+    if (!fcReqVisualEnabled()) return null;
+    opts = opts || {};
+    const label = fcReqStepLabel(tab, tab);
+    const vm = await fcReqVisualOpen('halnagad', tab, label, opts);
+    fcReqVisualEmit(tab, label, 'filling visible fields…', opts.phase || 'fill');
+    return fcReqVisualApplyVerify(vm, 'halnagad', tab, label,
+      fcReqVisualHalnagadBuilt(vm, tab, payloadObj, opts), opts);
+  }
+  function fcReqVisualNormalBuilt(vm, moduleName, owner, opts) {
+    opts = opts || {};
+    const checks = [];
+    const textChecks = [];
+    const data = vm.data || (vm.data = {});
+    const src = (owner && owner.data) || {};
+    const scalars = FC_REQ_NORMAL_SCALARS[moduleName] || [];
+    for (const k of scalars) {
+      if (!(k in src)) continue;
+      fcReqVisualScalar(checks, k, data, k, src[k]);
+    }
+    for (const k of ['name_bn','name_en','spouse_name_bn','spouse_name_en',
+        'mobile','permanent_address','address','nominee_bn','nominee_en']) {
+      if (scalars.includes(k) && src[k]) {
+        textChecks.push({ field: k, value: src[k] });
+      }
+    }
+    let apply = () => {
+      for (const k of scalars) {
+        if (k in src) fcReqVisualSet(vm, data, k, src[k]);
+      }
+    };
+    if (moduleName === 'program') {
+      const values = Array.isArray(src.application_allowance_values)
+        ? src.application_allowance_values : [];
+      for (const e of values) {
+        const fid = Number(e.allowance_program_additional_fields_id
+          ?? e.allowance_program_additional_field_id ?? e.field_id ?? e.id);
+        fcReqVisualCheck(checks, 'programme field ' + fid + ' values_id',
+          e.allowance_program_additional_field_values_id ?? null, () => {
+            const row = (data.application_allowance_values || [])
+              .find((x) => Number(x
+                && (x.allowance_program_additional_fields_id
+                  ?? x.allowance_program_additional_field_id
+                  ?? x.field_id ?? x.id)) === fid);
+            return row ? (row.allowance_program_additional_field_values_id
+              ?? null) : undefined;
+          });
+      }
+      const baseApply = apply;
+      apply = () => {
+        baseApply();
+        data.application_allowance_values = fcReqVisualClone(values);
+        if (Array.isArray(vm.applicationAllowanceValues)) {
+          vm.applicationAllowanceValues = fcReqVisualClone(values);
+        }
+      };
+    } else if (moduleName === 'pmt') {
+      const entries = Array.isArray(src.application_pmt)
+        ? src.application_pmt : [];
+      for (const e of entries) {
+        const qid = Number(e.variable_id ?? e.id);
+        if (!qid || e.sub_variables === null || e.sub_variables === undefined
+            || e.sub_variables === '') continue;
+        fcReqVisualCheck(checks, 'PMT Q' + qid,
+          Array.isArray(e.sub_variables) ? e.sub_variables : [e.sub_variables],
+          () => {
+            const row = (data.application_pmt || []).find((x) => Number(x
+              && (x.variable_id ?? x.id)) === qid);
+            if (!row) return undefined;
+            const v = row.sub_variables ?? row.sub_variable_ids;
+            return Array.isArray(v) ? v : [v];
+          });
+      }
+      const baseApply = apply;
+      apply = () => {
+        baseApply();
+        data.application_pmt = fcReqVisualClone(entries);
+        if (Array.isArray(vm.applicationPmt)) {
+          vm.applicationPmt = fcReqVisualClone(entries);
+        }
+      };
+    } else if (moduleName === 'family') {
+      const rows = Array.isArray(owner.familyMembers) ? owner.familyMembers : [];
+      fcReqVisualCheck(checks, 'family_members count', rows.length,
+        () => (Array.isArray(vm.familyMembers) ? vm.familyMembers.length : 0));
+      rows.forEach((row, i) => {
+        for (const f of ['name_bn','name_en','verification_number','nid',
+            'brn_id','relationship_id','gender_id','education_status_id',
+            'livelihood_profession_id','estimate_annual_income',
+            'is_ssnp_covered','is_dss_training_or_financial_benefit']) {
+          if (!(f in row) || row[f] === undefined) continue;
+          fcReqVisualCheck(checks, 'family_members[' + i + '].' + f, row[f],
+            () => vm.familyMembers && vm.familyMembers[i]
+              && vm.familyMembers[i][f]);
+        }
+        if (row.name_bn) {
+          textChecks.push({ field: 'family_members[' + i + '].name_bn',
+            value: row.name_bn });
+        }
+      });
+      apply = () => {
+        vm.familyMembers = fcReqVisualClone(rows);
+        if ('family_members' in data) data.family_members = fcReqVisualClone(rows);
+      };
+    } else if (moduleName === 'cash_usage') {
+      const rows = (owner.cashUsageRows || [])
+        .filter((r) => Number(r.amount) > 0);
+      const byId = new Map(rows.map((r) => [Number(r.lookup_id), r]));
+      for (const r of rows) {
+        fcReqVisualCheck(checks, 'cash_usage ' + r.lookup_id + ' amount',
+          Number(r.amount), () => {
+            const row = (vm.cashUsageRows || []).find((x) => Number(x.lookup_id)
+              === Number(r.lookup_id));
+            return row ? Number(row.amount || 0) : undefined;
+          });
+      }
+      fcReqVisualCheck(checks, 'cash_usage total',
+        rows.reduce((s, r) => s + Number(r.amount || 0), 0),
+        () => (vm.cashUsageRows || []).reduce(
+          (s, r) => s + Number(r.amount || 0), 0));
+      apply = () => {
+        const existing = Array.isArray(vm.cashUsageRows) ? vm.cashUsageRows : [];
+        if (existing.length) {
+          vm.cashUsageRows = existing.map((row) => {
+            const want = byId.get(Number(row.lookup_id));
+            return { ...row, amount: want ? Number(want.amount) : 0,
+              other_detail: want ? (want.other_detail || '') : '' };
+          });
+          for (const r of rows) {
+            if (!vm.cashUsageRows.some((x) => Number(x.lookup_id)
+                === Number(r.lookup_id))) {
+              vm.cashUsageRows.push(fcReqVisualClone(r));
+            }
+          }
+        } else vm.cashUsageRows = fcReqVisualClone(owner.cashUsageRows || []);
+      };
+    } else if (moduleName === 'external') {
+      const ext = owner.external_user_info || {};
+      for (const k of Object.keys(ext)) {
+        fcReqVisualCheck(checks, 'external.' + k, ext[k],
+          () => vm.external_user_info && vm.external_user_info[k]);
+        if (ext[k]) textChecks.push({ field: 'external.' + k, value: ext[k] });
+      }
+      apply = () => { vm.external_user_info = fcReqVisualClone(ext); };
+    } else if (moduleName === 'photos' || moduleName === 'media') {
+      const map = { image: ['imageDataUrl','imageUrl'],
+        signature: ['signatureDataUrl','signUrl'],
+        house_image: ['houseDataUrl','houseImageUrl'] };
+      for (const f of Object.keys(map)) {
+        if (!src[f]) continue;
+        fcReqVisualScalar(checks, f, data, f, src[f]);
+        textChecks.push({ field: f + ' preview image',
+          value: String(src[f]).startsWith('data:')
+            ? String(src[f]).slice(0, 32)
+            : String(src[f]).split('/').pop() });
+      }
+      apply = () => {
+        for (const f of Object.keys(map)) {
+          if (!src[f]) continue;
+          fcReqVisualSet(vm, data, f, src[f]);
+          vm[map[f][0]] = src[f];
+          vm[map[f][1]] = src[f];
+        }
+      };
+    } else if (moduleName === 'consent') {
+      fcReqVisualCheck(checks, 'is_declaration_consented', 1,
+        () => Number(vm.isDeclarationConsented) ? 1 : 0);
+      apply = () => { vm.isDeclarationConsented = 1; };
+    }
+    return { apply, checks, textChecks };
+  }
+  async function fcReqVisualFillNormal(moduleName, owner, opts) {
+    if (!fcReqVisualEnabled()) return null;
+    opts = opts || {};
+    const stepKey = moduleName === 'media' ? 'photos' : moduleName;
+    const label = fcReqStepLabel(stepKey, moduleName);
+    const vm = await fcReqVisualOpen('normal', moduleName, label, opts);
+    fcReqVisualEmit(stepKey, label, 'filling visible fields…',
+      opts.phase || 'fill');
+    return fcReqVisualApplyVerify(vm, 'normal', stepKey, label,
+      fcReqVisualNormalBuilt(vm, moduleName, owner, opts), opts);
+  }
+  async function fcReqVisualNormalPhoto(slot, value, opts) {
+    if (!fcReqVisualEnabled() || !value) return null;
+    opts = opts || {};
+    const stepKey = 'photo-' + slot;
+    const label = fcReqStepLabel(stepKey, slot);
+    const vm = await fcReqVisualOpen('normal', 'photos', label, opts);
+    const map = { image: ['imageDataUrl','imageUrl'],
+      signature: ['signatureDataUrl','signUrl'],
+      house_image: ['houseDataUrl','houseImageUrl'] };
+    const keys = map[slot] || map.image;
+    const checks = [];
+    fcReqVisualCheck(checks, slot + ' preview', value, () => vm[keys[0]]);
+    const built = {
+      checks,
+      textChecks: [{ field: slot + ' preview image',
+        value: String(value).startsWith('data:')
+          ? String(value).slice(0, 32) : String(value).split('/').pop() }],
+      apply() {
+        vm[keys[0]] = value;
+        vm[keys[1]] = value;
+        if (vm.data && !String(value).startsWith('data:')) {
+          fcReqVisualSet(vm, vm.data, slot, value);
+        }
+      },
+    };
+    fcReqVisualEmit(stepKey, label, 'showing photo preview live…',
+      opts.phase || 'fill');
+    return fcReqVisualApplyVerify(vm, 'normal', stepKey, label, built, opts);
   }
   function fcReqVisualShow(kind, key) {
-    if (!fcReqVisualState.enabled) return;
-    fcReqVisualQueue = fcReqVisualQueue
-      .then(() => fcReqVisualShowNow(kind, key)).catch(() => {});
+    // Legacy post-save show: now only a saved-state show for
+    // consent/final; per-tab/module live fill is explicit above.
+    if (!fcReqVisualEnabled()) return Promise.resolve();
+    return fcReqVisualSaved(kind, key, fcReqStepLabel(key, key), null, {})
+      .catch(() => {});
   }
   function fcCancelRequestByUser() {
     if (!fcReqResult || fcReqResult.status !== 'running') return;
@@ -14361,7 +15136,7 @@
         program_id: 24, sub_program_id: subId, verification_type: 1,
         verification_number: '', name_bn: '', name_en: '', gender_id: 24,
         nationality: 105, application_pmt: pmtVars.filter((v) => Number(v.id) !== 500)
-          .map((v) => ({ id: v.id, variable_id: v.id, sub_variables: null })),
+          .map((v) => ({ variable_id: v.id, sub_variables: null })),
         application_allowance_values: ((subs.find((s) => Number(s.id) === Number(subId)) || program)
           .additional_field || []).map((f) => ({
             allowance_program_additional_fields_id: f.id, value: null,
@@ -14394,6 +15169,156 @@
     };
     return owner;
   }
+
+  function fcReqBranchPick(branches, desiredId, desiredNames) {
+    const list = (Array.isArray(branches) ? branches : []).filter((b) => {
+      const id = b && typeof b === 'object' ? (b.id ?? b.value) : b;
+      return id !== undefined && id !== null && String(id).trim() !== ''
+        && String(id).trim() !== '0';
+    });
+    const idOf = (b) => Number(b && typeof b === 'object' ? (b.id ?? b.value) : b);
+    const norm = (v) => String(v || '').toLowerCase()
+      .replace(/branch|শাখা|bank|ব্যাংক|[-–—_.,()]/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    const labelOf = (b) => norm(b && typeof b === 'object'
+      ? (b.name_bn || b.name_en || b.name || b.text || b.label || '') : b);
+    if (desiredId !== undefined && desiredId !== null && desiredId !== ''
+        && Number.isFinite(Number(desiredId)) && Number(desiredId) !== 0) {
+      const hit = list.find((b) => idOf(b) === Number(desiredId));
+      return hit ? idOf(hit) : null;
+    }
+    const names = [...(desiredNames || []), 'Nondolpur', 'নন্দলপুর']
+      .map(norm).filter(Boolean);
+    for (const want of names) {
+      let hits = list.filter((b) => labelOf(b) === want);
+      if (!hits.length) hits = list.filter((b) => labelOf(b)
+        && (labelOf(b).includes(want) || want.includes(labelOf(b))));
+      if (hits.length === 1) return idOf(hits[0]);
+      if (hits.length > 1 && want !== 'nondolpur') return null;
+    }
+    if (list.length === 1) return idOf(list[0]);
+    return null;
+  }
+  async function fcReqLoadBranches(owner, bankId, districtId) {
+    let list = [];
+    try {
+      for (const v of [owner, ...getVueNodes().allVms]) {
+        if (!v) continue;
+        if (Array.isArray(v.branches) && v.branches.length) { list = v.branches; break; }
+        if (v.currentUser && Array.isArray(v.currentUser.bank_branches)
+            && v.currentUser.bank_branches.length) {
+          list = v.currentUser.bank_branches; break;
+        }
+      }
+    } catch (_) {}
+    if ((!list.length || bankId) && owner && owner.$axios && bankId) {
+      try {
+        const res = await owner.$axios.get(fcReqApiUrl(owner,
+          'global/get-branches/' + encodeURIComponent(String(bankId))),
+          { params: districtId ? { bank_district_id: districtId } : {},
+            timeout: 60000 });
+        const body = (res && res.data) || [];
+        const arr = Array.isArray(body) ? body
+          : (body.data || body.branches || []);
+        if (Array.isArray(arr) && arr.length) list = arr;
+      } catch (_) {}
+    }
+    return Array.isArray(list) ? list : [];
+  }
+  async function fcReqEnsureNormalBranch(owner, payload) {
+    const d = (owner && owner.data) || {};
+    const head = (payload && payload.head) || {};
+    const accountType = Number(d.account_type ?? head.account_type ?? 0);
+    if (accountType !== 1) return { needed: false, branch: d.branch_name };
+    if (!d.bank_name && head.bank_name_id) d.bank_name = head.bank_name_id;
+    if (!d.bank_district_id) {
+      d.bank_district_id = head.bank_district_id || head.address_district_id
+        || head.permanent_address_district_id || d.bank_district_id;
+    }
+    if (!d.bank_division_id) {
+      d.bank_division_id = head.bank_division_id || head.address_division_id
+        || head.permanent_address_division_id || d.bank_division_id;
+    }
+    const branches = await fcReqLoadBranches(owner, d.bank_name,
+      d.bank_district_id);
+    if (branches.length && owner && owner.$el) owner.branches = branches;
+    const desiredId = head.branch_name_id
+      || (Number(d.branch_name) ? d.branch_name : null);
+    const pick = fcReqBranchPick(branches, desiredId,
+      [head.branch_name, head.address_thana_name,
+       head.permanent_address_thana_name, head.bank_district_name]);
+    if (pick) {
+      d.branch_name = pick;
+      try {
+        const nodes = getVueNodes();
+        if (nodes.vmHead && nodes.vmHead !== owner) {
+          await ensureBranchInClick(nodes.vmHead, nodes.allVms,
+            getHeadTargetObj(nodes.vmHead) || d,
+            { ...head, branch_name_id: pick, account_type: 1 });
+        } else if (owner.$el) {
+          syncSingleBranch(owner, d, { id: pick, names: [] });
+        }
+      } catch (_) {}
+      d.branch_name = pick;
+      return { needed: true, branch: pick, branches };
+    }
+    if (Number(d.branch_name) && !branches.length) {
+      return { needed: true, branch: Number(d.branch_name), branches };
+    }
+    throw fcReqError('bank', new Error(
+      'bank branch missing — Sonali/bank selected but branch blank; '
+      + 'branch list ' + branches.length
+      + ' option(s), no single/Nondolpur/panel match — Bank not saved'));
+  }
+  function fcReqNormalPmtEntries(owner, pmtBuilt) {
+    const defs = ((owner && owner.PMTVariables) || [])
+      .filter((d) => Number(d.id ?? d.variable_id) !== 500);
+    if (!defs.length) {
+      throw new Error('PMT variable definitions unavailable — '
+        + 'cannot build exact website application_pmt');
+    }
+    const chosen = new Map();
+    if (pmtBuilt && Array.isArray(pmtBuilt.values)) {
+      for (const v of pmtBuilt.values) {
+        chosen.set(Number(v.variable_id),
+          (v.sub_variable_ids || []).map(Number));
+      }
+    } else {
+      for (const e of ((owner.data && owner.data.application_pmt) || [])) {
+        const qid = Number(e.variable_id ?? e.id);
+        const raw = e.sub_variables ?? e.sub_variable_ids;
+        if (raw === null || raw === undefined || raw === '') continue;
+        chosen.set(qid, (Array.isArray(raw) ? raw : [raw]).map(Number));
+      }
+    }
+    const bad = [];
+    for (const [qid, ids] of chosen) {
+      if (qid === 500) continue;
+      const def = defs.find((d) => Number(d.id ?? d.variable_id) === qid);
+      if (!def) { bad.push('PMT Q' + qid + ' not in PMTVariables'); continue; }
+      const children = def.children || def.options || [];
+      if (Array.isArray(children) && children.length) {
+        const allowed = new Set(children.map((c) => Number(c.id ?? c.value)));
+        for (const id of ids) {
+          if (!allowed.has(id)) bad.push('PMT Q' + qid + ' sub ' + id + ' invalid');
+        }
+      }
+    }
+    if (bad.length) throw new Error(bad.join(', '));
+    const entries = defs.map((def) => {
+      const qid = Number(def.id ?? def.variable_id);
+      const ids = chosen.get(qid) || [];
+      return { variable_id: qid,
+        sub_variables: Number(def.field_type) === 2 ? [...ids]
+          : (ids.length ? ids[0] : null) };
+    });
+    const room = Number((pmtBuilt && pmtBuilt.house
+        && pmtBuilt.house.no_of_room)
+      || (chosen.get(500) || [])[0]
+      || (owner.data && owner.data.no_of_room) || 0);
+    if (room) entries.push({ variable_id: 500, sub_variables: room });
+    return entries;
+  }
   function fcReqBuildDraftFormData(owner, moduleName) {
     const d = owner.data || {}; const fd = new FormData();
     const put = (k, v) => {
@@ -14402,16 +15327,7 @@
     };
     if (owner.editingDraftId) fd.set('draft_id', String(owner.editingDraftId));
     fd.set('lang', owner.language || 'bn');
-    const scalar = {
-      verification: ['program_id','sub_program_id','verification_type','verification_number'],
-      personal: ['name_en','name_bn','father_name_bn','father_name_en','mother_name_bn','mother_name_en','spouse_name_bn','spouse_name_en','identification_mark','nationality','gender_id','religion','marital_status','age','date_of_birth','mobile','education_status','profession'],
-      address: ['permanent_division_id','permanent_district_id','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_dist','permanent_ward_id_city','permanent_ward_id_pouro','permanent_ward_id_union','permanent_post_code','permanent_address','division_id','district_id','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_dist','ward_id_city','ward_id_pouro','ward_id_union','post_code','address','mobile','email','mobile_operator','permanent_mobile','same_as_permanent'],
-      program: ['disability_id','injury_type','lookup_type_id','house_size','per_room_score','no_of_people_score','no_of_room'],
-      bank: ['bank_division_id','bank_district_id','bank_name','mfs_name','branch_name','account_name','account_number','account_owner','account_type'],
-      nominee: ['nominee_en','nominee_bn','nominee_verification_number','nominee_verification_type','nominee_date_of_birth','nominee_address','nominee_relation_with_beneficiary','nominee_nationality'],
-      pmt: ['house_size','per_room_score','no_of_people_score','no_of_room'],
-      consent: [],
-    };
+    const scalar = FC_REQ_NORMAL_SCALARS;
     const keys = moduleName === 'all'
       ? [...new Set(Object.values(scalar).flat())] : (scalar[moduleName] || []);
     for (const k of keys) put(k, d[k]);
@@ -14419,13 +15335,12 @@
       fd.set('application_allowance_values', JSON.stringify(d.application_allowance_values));
     }
     if (['pmt','all'].includes(moduleName) && Array.isArray(d.application_pmt)) {
-      const pmt = d.application_pmt.filter((e) => e && e.sub_variables !== null
-        && e.sub_variables !== undefined && e.sub_variables !== '')
-        .map((e) => ({ variable_id: e.variable_id || e.id,
-          sub_variable_ids: Array.isArray(e.sub_variables) ? e.sub_variables : [e.sub_variables] }));
-      if (d.no_of_room) pmt.push({ variable_id: owner.no_of_room_parent_id || 500,
-        sub_variable_ids: [d.no_of_room] });
-      fd.set('application_pmt', JSON.stringify(pmt));
+      // Exact website buildDraftFormData shape: raw entries
+      // {variable_id, sub_variables scalar|array}; Q500 room entry
+      // synced the same way. Never variable_id/sub_variable_ids
+      // (that halnagad shape caused server type-on-null here).
+      fd.set('application_pmt', JSON.stringify(
+        fcReqNormalPmtEntries(owner, owner._fcPmtBuilt)));
     }
     if (['family','all'].includes(moduleName) && Array.isArray(owner.familyMembers)) {
       fd.set('family_members', JSON.stringify(owner.familyMembers));
@@ -14630,7 +15545,8 @@
       'photo-house_image': photoField('house_image'),
       address: has(/division|district|upazila|union|ward/),
       program: has(/allowance|programme|program/),
-      bank: has(/bank|mfs|account/),
+      bank: (() => { const m = text.match(/"branch_name"\s*:\s*"?([0-9]+)"?/);
+        return !!(m && Number(m[1]) > 0); })(),
       nominee: has(/nominee/),
       pmt: pmtBuilt ? fcReqPmtProof(readback, pmtBuilt).ok
         : has(/application_pmt|pmt_answers|sub_variable/),
@@ -15213,9 +16129,11 @@
       if (branch !== null && !branches.some((b) =>
         Number(b && (b.id ?? b.value)) === Number(branch))) branch = null;
     }
-    if ((branch === null || branch === '') && branches.length === 1) {
-      branch = numOr(branches[0] && (branches[0].id ?? branches[0].value));
-    }
+    branch = fcReqBranchPick(branches,
+      Number(branch) ? branch : null,
+      [head.branch_name, typeof branch === 'string' ? branch : '',
+       head.address_thana_name, head.permanent_address_thana_name])
+      ?? (branches.length ? null : branch);
     const payload = {
       account_type: 1,
       account_owner: numOr(first(head.account_owner_id, head.account_owner,
@@ -15499,6 +16417,15 @@
         && Array.isArray(bankCtx.currentUser.bank_branches)) {
       bankCtx.branches = bankCtx.currentUser.bank_branches;
     }
+    if (!bankCtx.branches.length) {
+      const bankId0 = (bankCtx.currentUser && bankCtx.currentUser.bank_id)
+        || head.bank_name_id || head.bank_name
+        || (bankCtx.bankForm && bankCtx.bankForm.bank_name) || ben.bank_name;
+      const dist0 = head.bank_district_id
+        || (bankCtx.bankForm && bankCtx.bankForm.bank_district_id)
+        || ben.bank_district_id;
+      if (bankId0) bankCtx.branches = await fcReqLoadBranches(vm, bankId0, dist0);
+    }
     const bankBuilt = fcReqBankPayload(head, ben, defs, bankCtx);
     if (halTabs.tabs.includes('bank_mfs_info') && bankBuilt.missing.length) {
       fcReqStep('bank_mfs_info', 'bank_mfs_info', 'failed',
@@ -15521,7 +16448,9 @@
       fcReqStep(tab, tab, 'pending', tab === 'eligibility'
         ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
           + ' derived — direct save_tab + /show read-back'
-        : 'direct save_tab + /show read-back', { silent: true });
+        : (fcReqVisualEnabled()
+          ? 'Tab View live fill → verify visible → direct save_tab + /show read-back'
+          : 'direct save_tab + /show read-back'), { silent: true });
     }
     for (const f of ['image','signature','house_image']) {
       fcReqStep('photo-' + f, f, 'pending', 'halnagad image tab', { silent: true });
@@ -15533,7 +16462,10 @@
     fcReqStep('readback', 'Read-back', 'pending', 'halnagad /show after every tab', { silent: true });
     fcReqStep('consent', 'Consent / final', 'pending',
       payload._fcRequestTest ? 'skipped in Request Test' : 'direct finalize=true', { silent: true });
-    fcReqStatus('Request: halnagad tabs queued on current page…');
+    fcReqStatus(fcReqVisualEnabled()
+      ? 'Tab View: live halnagad tabs — fill visible, verify, save, read back…'
+      : 'Request: halnagad tabs queued on current page…',
+      fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'opening' } : {});
     for (const tab of tabs) {
       fcReqThrowIfCancelled('halnagad ' + tab);
       const tabProof = fcReqHalTabProof(tab, shown, payload, memberRows);
@@ -15545,7 +16477,14 @@
             || existing.kind === 'halnagad'
             || resume.completedSteps.length)))
         && (corrKeys.size === 0 || tab === 'image');
+      const payloadObj = await tabPayload(tab, false);
+      const visualOpts = { expectedId: verification.verification_number,
+        pmtValues, house: pmtBuilt.house };
       if (canSkip) {
+        if (fcReqVisualEnabled()) {
+          await fcReqVisualFillHalnagad(tab, payloadObj,
+            { ...visualOpts, phase: 'resume' });
+        }
         fcReqStep(tab, tab, 'done', tab === 'eligibility'
           ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
             + pmtBuilt.requiredCount + ' saved values verified on /show, skipped'
@@ -15559,24 +16498,31 @@
               { silent: true });
           }
         }
-        fcReqVisualShow('halnagad', tab);
         continue;
       }
       fcReqStep(tab, tab, 'running', tab === 'eligibility'
-        ? 'direct save_tab · PMT ' + pmtBuilt.filledCount + '/'
-          + pmtBuilt.requiredCount
-        : 'direct save_tab');
+        ? (fcReqVisualEnabled() ? 'Tab View live fill · PMT ' : 'direct save_tab · PMT ')
+          + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
+        : (fcReqVisualEnabled() ? 'Tab View live fill → direct save_tab' : 'direct save_tab'));
       if (tab === 'image') {
         for (const f of ['image','signature','house_image']) {
           fcReqStep('photo-' + f, f, 'running', 'saving in image tab', { silent: true });
         }
       }
-      fcReqStatus('Request: saving halnagad ' + tab + '…');
+      if (fcReqVisualEnabled()) {
+        // Live fill + visible verify BEFORE the direct save; the
+        // exact same payloadObj is then POSTed (no website Next).
+        await fcReqVisualFillHalnagad(tab, payloadObj, visualOpts);
+        fcReqStep(tab, tab, 'running',
+          'visible values verified — direct save_tab sending…');
+      }
+      fcReqStatus('Request: saving halnagad ' + tab + '…',
+        fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'saving', visualStep: tab } : {});
       let body;
       try {
         const res = await vm.$axios.post(fcReqApiUrl(vm,
           '/global/online-application/family-card-halnagad/save'),
-          await tabPayload(tab, false), { timeout: 120000 });
+          payloadObj, { timeout: 120000 });
         body = (res && res.data) || {};
         if (!body.status) throw new Error(body.message || 'save failed');
       } catch (e) { fcReqStep(tab, tab, 'failed', (e && e.message) || e); throw fcReqError('halnagad ' + tab, e); }
@@ -15650,8 +16596,13 @@
         ? 'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
           + ' saved + /show read-back'
         : 'saved + /show read-back');
-      fcReqVisualShow('halnagad', tab);
-      fcReqStatus('Request: halnagad ' + tab + ' saved and read back.');
+      if (fcReqVisualEnabled()) {
+        await fcReqVisualSaved('halnagad', tab, fcReqStepLabel(tab, tab),
+          (liveVm) => fcReqVisualHalnagadBuilt(liveVm, tab, payloadObj, visualOpts),
+          visualOpts);
+      }
+      fcReqStatus('Request: halnagad ' + tab + ' saved and read back.',
+        fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'saved', visualStep: tab } : {});
     }
     fcReqStep('readback', 'Read-back', 'done', 'halnagad /show after every tab');
     const famResolved = await fcReqResolveFamily(vm, [shown, ben]);
@@ -15704,7 +16655,13 @@
       }
     }
     fcReqStep('consent', 'consent + finalize', 'running');
-    fcReqStatus('Request: submitting halnagad (finalize=true)…');
+    if (fcReqVisualEnabled()) {
+      await fcReqVisualFillHalnagad('consent',
+        await tabPayload('consent', true),
+        { expectedId: verification.verification_number });
+    }
+    fcReqStatus('Request: submitting halnagad (finalize=true)…',
+      fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'saving', visualStep: 'consent' } : {});
     let finBody;
     try {
       const res = await vm.$axios.post(fcReqApiUrl(vm,
@@ -15726,7 +16683,10 @@
     const fam2 = famResolvedFin;
     const appId = fcReqFindValue(finBody, ['application_id', 'beneficiary_id', 'id']);
     fcReqStep('consent', 'consent + finalize', 'done');
-    fcReqVisualShow('halnagad', 'consent');
+    if (fcReqVisualEnabled()) {
+      await fcReqVisualSaved('halnagad', 'consent', 'Consent / final', null,
+        { expectedId: verification.verification_number });
+    }
     fcReqResultPatch({ status: 'submitted',
       familyId: fam.familyId || fam2.familyId || fcReqResult.familyId || '',
       headName: fam.headName || fam2.headName || fcReqResult.headName || '',
@@ -17173,6 +18133,30 @@
         throw fcReqError('page-data', pageDataResult.error || new Error(
           'application page-data unavailable on current page — no navigation'));
       }
+      // v271 proven core: when the real website form VM is present,
+      // prepare its model with runAutofill(requestModelOnly) and
+      // save through the website's own buildDraftFormData +
+      // uploadPulledPhotos. Synthetic owner is only the any-page
+      // fallback. Tab View layers live visual fill/show on top;
+      // Draft/Submit do not move tabs.
+      const realOwner = (getVueNodes().allVms || []).find((v) => v
+        && v.$el && v.$el.isConnected !== false
+        && typeof v.buildDraftFormData === 'function'
+        && v.$axios && typeof v.$axios.post === 'function'
+        && v.data && Array.isArray(v.PMTVariables));
+      if (realOwner) {
+        fcReqStep('prepare', 'Prepare form data', 'running');
+        const modelDetail = await runAutofill(payload,
+          { inner: true, requestModelOnly: true });
+        if (!modelDetail || modelDetail.success === false) {
+          throw fcReqError('prepare', new Error(
+            (modelDetail && modelDetail.message) || 'form data preparation failed'));
+        }
+        fcReqStep('prepare', 'Prepare form data', 'done');
+        return await fcRunRequestMode(payload,
+          { owner: realOwner, realOwner: true, alreadyVerified: true,
+            modelDetail });
+      }
       const owner = fcReqSyntheticOwner(ctx, pageDataResult.data, payload);
       const subs = owner.sub_programs || [];
       if (subs.length > 1 && !owner.data.sub_program_id) {
@@ -17222,10 +18206,27 @@
       + String(msg).slice(0, 1200)
       + ' — nothing was finalized. Press Request Draft/Submit to retry.');
   }
-  async function fcReqSaveModule(owner, moduleName, draftId) {
+  async function fcReqSaveModule(owner, moduleName, draftId, opts) {
+    opts = opts || {};
     fcReqThrowIfCancelled(moduleName);
-    fcReqStep(moduleName, moduleName, 'running');
-    fcReqStatus('Request: saving ' + moduleName + '…');
+    if (draftId) fcReqVisualState.draftId = String(draftId);
+    if (moduleName === 'bank') {
+      await fcReqEnsureNormalBranch(owner, opts.payload || {});
+    }
+    if (moduleName === 'pmt') {
+      owner.data.application_pmt = fcReqNormalPmtEntries(owner,
+        opts.pmtBuilt || owner._fcPmtBuilt);
+    }
+    if (fcReqVisualEnabled()) {
+      await fcReqVisualFillNormal(moduleName, owner,
+        { expectedId: opts.expectedId, payload: opts.payload });
+    }
+    fcReqStep(moduleName, moduleName, 'running',
+      fcReqVisualEnabled() ? 'visible values verified — direct save sending'
+        : 'direct save-draft module');
+    fcReqStatus('Request: saving ' + moduleName + '…',
+      fcReqVisualEnabled() ? { progressMinimize: true,
+        visualPhase: 'saving', visualStep: moduleName } : {});
     let fd;
     try { fd = owner.buildDraftFormData(moduleName); }
     catch (e) { throw fcReqError(moduleName, e); }
@@ -17243,17 +18244,60 @@
     const body = (res && res.data) || {};
     if (body.success === false) throw fcReqError(moduleName, new Error(body.message || 'save rejected'));
     const id = body.draft_id || (body.data && body.data.draft_id) || draftId || null;
-    fcReqStep(moduleName, moduleName, 'done');
-    if (id) fcReqVisualState.draftId = String(id);
-    fcReqVisualShow('normal', moduleName);
-    if (id && fcReqResult) fcReqResultPatch({ draftId: String(id),
+    if (!id) throw fcReqError(moduleName, new Error('draft id not returned'));
+    fcReqVisualState.draftId = String(id);
+    if (fcReqResult) fcReqResultPatch({ draftId: String(id),
       draftIdMasked: fcReqMaskId(id), openKind: 'draft',
       score: fcReqScoreFrom(body) ?? fcReqResult.score });
-    if (id) { try { owner.editingDraftId = id; } catch (_) {} }
+    try { owner.editingDraftId = id; } catch (_) {}
     try {
       if (body.sync_hashes) owner.draftSyncHashes = { ...(owner.draftSyncHashes || {}), ...body.sync_hashes };
       if (typeof owner.applyDraftSyncHashesFromResponse === 'function') owner.applyDraftSyncHashesFromResponse(body);
     } catch (_) {}
+    // Read back this module before calling it done. Bank branch
+    // and PMT exact values are proof in every mode; Tab View
+    // proves every module and then shows the saved state live.
+    if (fcReqVisualEnabled() || moduleName === 'bank'
+        || moduleName === 'pmt') {
+      let readback;
+      try {
+        const rr = await owner.$axios.get(fcReqApiUrl(owner,
+          'family-card/applications/draft/' + encodeURIComponent(String(id))),
+          { params: { lang: 'bn' }, timeout: 60000 });
+        readback = (rr && rr.data && (rr.data.data || rr.data)) || {};
+      } catch (e) { throw fcReqError(moduleName + ' readback', e); }
+      const proof = fcReqNormalModuleProof(readback, opts.payload || {},
+        opts.pmtBuilt || owner._fcPmtBuilt);
+      const key = moduleName === 'media' ? 'photos' : moduleName;
+      if (proof[key] === false) {
+        fcReqStep(moduleName, moduleName, 'failed',
+          moduleName === 'bank' ? 'bank branch read-back blank/mismatch'
+            : moduleName + ' read-back proof failed');
+        throw fcReqError(moduleName + ' readback', new Error(
+          moduleName === 'bank'
+            ? 'bank branch missing on draft read-back — Bank not done'
+            : moduleName + ' saved values missing on draft read-back'));
+      }
+      if (moduleName === 'bank' && Number(owner.data.branch_name)) {
+        const text = JSON.stringify(readback);
+        if (!new RegExp('"branch_name"\\s*:\\s*"?' + Number(owner.data.branch_name) + '"?').test(text)) {
+          fcReqStep(moduleName, moduleName, 'failed',
+            'bank branch ID read-back mismatch');
+          throw fcReqError('bank readback', new Error(
+            'bank branch ID ' + owner.data.branch_name
+            + ' not on draft read-back — Bank not done'));
+        }
+      }
+      owner._fcLastReadback = readback;
+    }
+    fcReqStep(moduleName, moduleName, 'done',
+      fcReqVisualEnabled() ? 'saved + draft read-back' : '');
+    if (fcReqVisualEnabled()) {
+      await fcReqVisualSaved('normal', moduleName,
+        fcReqStepLabel(moduleName, moduleName),
+        (liveVm) => fcReqVisualNormalBuilt(liveVm, moduleName, owner, opts),
+        { expectedId: opts.expectedId, payload: opts.payload });
+    }
     return id;
   }
   function fcReqReadbackCheck(readback, payload, owner, mediaVm) {
@@ -17311,9 +18355,9 @@
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
         return detail;
       }
-      if (!reqOpts.syntheticOwner) {
+      if (!reqOpts.syntheticOwner && !reqOpts.owner) {
         throw fcReqError('api-context', new Error(
-          'direct synthetic owner unavailable on current page — no navigation'));
+          'direct owner unavailable on current page — no navigation'));
       }
       fcReqResultPatch({ verification: 'verified' });
       fcReqStep('verification', 'Verification', 'done', '', { silent: true });
@@ -17340,7 +18384,7 @@
           (modelDetail && modelDetail.message) || 'form data preparation failed'));
       }
       fcReqStep('prepare', 'Prepare form data', 'done');
-      const owner = reqOpts.syntheticOwner;
+      const owner = reqOpts.owner || reqOpts.syntheticOwner;
       const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
       const existing = payload._fcExistingDraft || { kind: '' };
       const corrKeys = fcReqCorrectionKeys(payload);
@@ -17428,19 +18472,13 @@
           + pmtBuilt.missing.join(', ')));
       }
       {
-        const entries = owner.data.application_pmt
-          || (owner.data.application_pmt = []);
-        for (const v of pmtBuilt.values) {
-          if (v.variable_id === 500) continue;
-          let entry = entries.find((e) => Number(e.variable_id ?? e.id) === v.variable_id);
-          if (!entry) {
-            entry = { id: v.variable_id, variable_id: v.variable_id, sub_variables: null };
-            entries.push(entry);
-          }
-          const def = (owner.PMTVariables || []).find((d) => Number(d.id) === v.variable_id);
-          entry.sub_variables = (def && Number(def.field_type) === 2)
-            || v.sub_variable_ids.length > 1
-            ? [...v.sub_variable_ids] : v.sub_variable_ids[0];
+        // Exact website shape, definitions order, no invented or
+        // duplicate entries; invalid variable/sub IDs stop here.
+        try {
+          owner.data.application_pmt = fcReqNormalPmtEntries(owner, pmtBuilt);
+        } catch (e) {
+          fcReqStep('pmt', 'pmt', 'failed', e.message);
+          throw fcReqError('pmt', e);
         }
         owner.data.house_size = pmtBuilt.house.house_size;
         owner.data.no_of_room = pmtBuilt.house.no_of_room;
@@ -17451,23 +18489,69 @@
           'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
           + ' derived — direct save-draft module', { silent: true });
       }
+      const saveOpts = { payload, pmtBuilt, expectedId: headId };
+      if (draftId) fcReqVisualState.draftId = String(draftId);
       const skipModule = (m) => !!(draftId && proof[m]
         && (resume.completed.has(m) || existing.kind === 'normal'
           || resume.completedSteps.length)
         && corrKeys.size === 0);
+      const showSkipped = async (m) => {
+        if (fcReqVisualEnabled()) {
+          await fcReqVisualFillNormal(m, owner,
+            { phase: 'resume', expectedId: headId, payload });
+        }
+      };
       if (skipModule('personal')) {
         fcReqStep('personal', 'personal', 'done',
           'resumed — read-back verified, skipped');
-        fcReqVisualShow('normal', 'personal');
+        await showSkipped('personal');
       } else {
-        draftId = await fcReqSaveModule(owner, 'personal', draftId);
+        draftId = await fcReqSaveModule(owner, 'personal', draftId, saveOpts);
       }
       if (!draftId) throw fcReqError('personal', new Error('draft was not created'));
       fcReqStep('photos-upload', 'Photos upload', 'running');
       fcReqStatus('Request: uploading photos…');
       const mediaVm = owner;
       let photoResults;
-      {
+      if (reqOpts.realOwner) {
+        // v271 photo core, with Tab View exact panel previews
+        // before upload and stored previews after.
+        if (fcReqVisualEnabled()) {
+          for (const slot of ['image','signature','house_image']) {
+            const im = (payload.images || []).find((x) => {
+              const k = String(x.slot || '').toLowerCase();
+              return k === slot || (slot === 'image' && ['applicant','photo'].includes(k))
+                || (slot === 'signature' && k === 'sign')
+                || (slot === 'house_image' && k === 'house');
+            });
+            if (!im || !im.dataUrl) {
+              if (!(proof['photo-' + slot] && resume.photos.includes(slot))) {
+                throw fcReqError('photo-' + slot, new Error('photo missing in panel'));
+              }
+            } else {
+              await fcReqVisualNormalPhoto(slot, im.dataUrl,
+                { expectedId: headId });
+            }
+          }
+        }
+        const nodesNow = getVueNodes();
+        photoResults = await uploadPulledPhotos(payload,
+          nodesNow.vmHead || owner, nodesNow.allVms || [owner]);
+        if (fcReqVisualEnabled()
+            && !((photoResults.failed || []).length)) {
+          for (const slot of ['image','signature','house_image']) {
+            let stored = '';
+            try { stored = storedMediaPath(owner, slot); } catch (_) {}
+            if (!stored) stored = owner.data && owner.data[slot];
+            if (!stored) {
+              throw fcReqError('photo-' + slot, new Error(
+                'stored photo preview missing after upload — not done'));
+            }
+            await fcReqVisualNormalPhoto(slot, stored,
+              { phase: 'saved', expectedId: headId });
+          }
+        }
+      } else {
         const failed = []; const slots = {}; let uploaded = 0;
         for (const slot of ['image','signature','house_image']) {
           fcReqThrowIfCancelled('photo-' + slot);
@@ -17477,6 +18561,11 @@
                 || existing.kind === 'normal')) {
             const im0 = (payload.images || []).find((x) => x && x.replace);
             if (!im0) {
+              if (fcReqVisualEnabled()) {
+                const stored0 = owner.data && owner.data[slot];
+                if (stored0) await fcReqVisualNormalPhoto(slot, stored0,
+                  { phase: 'resume', expectedId: headId });
+              }
               slots[slot] = true; uploaded++;
               fcReqStep('photo-' + slot, slot, 'done',
                 'resumed — read-back verified, skipped (no duplicate upload)');
@@ -17496,9 +18585,17 @@
             continue;
           }
           try {
+            if (fcReqVisualEnabled()) {
+              await fcReqVisualNormalPhoto(slot, im.dataUrl,
+                { expectedId: headId });
+            }
             const file = fcReqDataUrlToFile(im.dataUrl, slot + '.jpg');
             const path = file && await owner.uploadMediaField(slot, file);
             if (!path) throw new Error('media upload returned no path');
+            if (fcReqVisualEnabled()) {
+              await fcReqVisualNormalPhoto(slot, path,
+                { phase: 'saved', expectedId: headId });
+            }
             slots[slot] = true; uploaded++;
             fcReqStep('photo-' + slot, slot, 'done', 'uploaded once');
           } catch (e) {
@@ -17524,11 +18621,11 @@
       if (skipModule('photos')) {
         fcReqStep('photos', 'photos', 'done',
           'resumed — read-back verified, skipped');
-        fcReqVisualShow('normal', 'photos');
+        await showSkipped('photos');
       } else {
-        try { draftId = await fcReqSaveModule(owner, 'photos', draftId); }
+        try { draftId = await fcReqSaveModule(owner, 'photos', draftId, saveOpts); }
         catch (e) {
-          if (/module/i.test(e.message)) draftId = await fcReqSaveModule(owner, 'media', draftId);
+          if (/module/i.test(e.message)) draftId = await fcReqSaveModule(owner, 'media', draftId, saveOpts);
           else throw e;
         }
       }
@@ -17550,9 +18647,9 @@
             ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
               + pmtBuilt.requiredCount + ' saved values verified, skipped'
             : 'resumed — read-back verified, skipped');
-          fcReqVisualShow('normal', m);
+          await showSkipped(m);
         } else {
-          draftId = await fcReqSaveModule(owner, m, draftId);
+          draftId = await fcReqSaveModule(owner, m, draftId, saveOpts);
           if (m === 'pmt') fcReqStep('pmt', 'pmt', 'done',
             'PMT ' + pmtBuilt.filledCount + '/' + pmtBuilt.requiredCount
             + ' saved');
@@ -17634,7 +18731,7 @@
       fcReqStep('consent', 'Consent / final', 'running', 'direct consent save');
       fcReqStatus('Request: saving consent…');
       try { owner.isDeclarationConsented = 1; } catch (_) {}
-      draftId = await fcReqSaveModule(owner, 'consent', draftId);
+      draftId = await fcReqSaveModule(owner, 'consent', draftId, saveOpts);
       fcReqStep('consent', 'Consent / final', 'running', 'direct finalize');
       fcReqStatus('Request: submitting (finalize)…');
       const fd = new FormData();
@@ -21466,19 +22563,17 @@
       // (panel = [0..7] + waitForFormReady); the pull does it now
       // too, then re-reads the Vue nodes — components re-mount while
       // loading.
-      if (!seqOpts.requestSynthetic) {
-        if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-        if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-      }
+      // Pull always mounts every panel (no synthetic owner here).
+      if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       await waitForFormReady(vmHead, vmMembers);
       const fresh = getVueNodes();
       if (fresh.vmHead) vmHead = fresh.vmHead;
       if (fresh.vmMembers) vmMembers = fresh.vmMembers;
       if (fresh.allVms && fresh.allVms.length) allVms = fresh.allVms;
-      if (!seqOpts.requestSynthetic) {
-        if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-        if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
-      }
+      // Pull always mounts every panel (no synthetic owner here).
+      if (vmHead && 'panel' in vmHead && !sameModelValue(vmHead.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmHead.panel = [0, 1, 2, 3, 4, 5, 6, 7];
+      if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       // (v40) Wait for the draft's program values before reading
       // anything — they land async with the draft data, and reading
       // an empty applicationAllowanceValues reports MFS (and the
