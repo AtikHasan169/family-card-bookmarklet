@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v166';
+  const FC_INJECT_ACTUAL_VERSION = 'v167';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16534,7 +16534,9 @@
       consent: ['is_declaration_consented'],
     };
     const keys = moduleName === 'all'
-      ? [...new Set(Object.values(scalar).flat())] : (scalar[moduleName] || []);
+      ? [...new Set(Object.entries(scalar)
+          .filter(([m]) => m !== 'nominee').flatMap(([, v]) => v))]
+      : (scalar[moduleName] || []);
     for (const k of keys) put(k, d[k]);
     if (['program','all'].includes(moduleName) && Array.isArray(d.application_allowance_values)) {
       fd.set('application_allowance_values', JSON.stringify(d.application_allowance_values));
@@ -21147,6 +21149,25 @@
     }
     try { fd.set('module', moduleName); } catch (_) {}
     if (draftId) { try { fd.set('draft_id', String(draftId)); } catch (_) {} }
+    if (moduleName === 'all') {
+      // (v167) Normal Submit upload-only: ONE complete save.
+      // Stored photo paths + consent ride in module=all; no
+      // nominee (not even checked), no MFS account.
+      for (const f of ['image','signature','house_image']) {
+        const v = owner.data && owner.data[f];
+        if (typeof v === 'string' && v && !v.startsWith('data:')) fd.set(f, v);
+      }
+      fd.set('is_declaration_consented', '1');
+      fd.set('account_type', '1');
+      if (Number(owner.data.bank_name)) fd.set('bank_name', String(owner.data.bank_name));
+      if (Number(owner.data.branch_name)) fd.set('branch_name', String(owner.data.branch_name));
+      for (const k of ['mfs_name','nominee_en','nominee_bn',
+          'nominee_verification_number','nominee_verification_type',
+          'nominee_date_of_birth','nominee_address',
+          'nominee_relation_with_beneficiary','nominee_nationality']) {
+        try { fd.delete(k); } catch (_) {}
+      }
+    }
     if (moduleName === 'bank') {
       // Bank only: exact bank+branch IDs in payload, MFS not sent.
       if (!Number(owner.data.bank_name) || !Number(owner.data.branch_name)) {
@@ -21321,6 +21342,83 @@
         && String(im.dataUrl).startsWith('data:image/'));
       return !hasPanel && !(proof && proof['photo-' + slot]);
     });
+  }
+  // (v167) Normal Submit completeness: EVERY required field is
+  // checked before any photo upload / module=all / finalize.
+  // Draft/Tab keep advisory missing PMT; Submit stops exact.
+  function fcReqSubmitMissing(owner, payload, pmtBuilt, modelDetail, proof) {
+    const d = (owner && owner.data) || {};
+    const out = [];
+    const blank = (v) => v === undefined || v === null
+      || String(v).trim() === '' || String(v).trim() === '0';
+    const need = (v, label) => { if (blank(v)) out.push(label); };
+    need(d.name_bn, 'personal: name (Bangla)');
+    need(d.name_en, 'personal: name (English)');
+    need(d.verification_number, 'personal: NID/BRN number');
+    need(d.date_of_birth, 'personal: date of birth');
+    if (!/^01\d{9}$/.test(String(d.mobile || '').replace(/\D+/g, ''))) {
+      out.push('personal: mobile (11-digit)');
+    }
+    need(d.marital_status, 'personal: marital status');
+    if (Number(d.marital_status) === 101) {
+      need(d.spouse_name_bn, 'personal: spouse name (Bangla)');
+      need(d.spouse_name_en, 'personal: spouse name (English)');
+    }
+    need(d.religion, 'personal: religion');
+    need(d.gender_id, 'personal: gender');
+    if (blank(d.nationality)) d.nationality = 105;
+    need(d.division_id, 'address: division');
+    need(d.district_id, 'address: district');
+    need(d.thana_id, 'address: thana/upazila');
+    need(d.post_code, 'address: post code');
+    need(d.permanent_division_id, 'address: permanent division');
+    need(d.permanent_district_id, 'address: permanent district');
+    need(d.permanent_thana_id, 'address: permanent thana/upazila');
+    need(d.permanent_post_code, 'address: permanent post code');
+    if (![0, 1].includes(Number(d.same_as_permanent))) {
+      out.push('address: same-as-permanent Yes/No');
+    }
+    const allowance = (Array.isArray(d.application_allowance_values)
+        && d.application_allowance_values.length)
+      ? d.application_allowance_values
+      : (owner.applicationAllowanceValues
+        || owner.application_allowance_values || []);
+    if (!Array.isArray(allowance) || !allowance.length) {
+      out.push('programme: application_allowance_values');
+    } else {
+      for (const e of allowance) {
+        const fid = Number(e && (e.allowance_program_additional_fields_id
+          ?? e.allowance_program_additional_field_id
+          ?? e.additional_field_id ?? e.id));
+        const vid = e && (e.allowance_program_additional_field_values_id
+          ?? e.allow_addi_field_values_id
+          ?? (e.pivot && (e.pivot.allow_addi_field_values_id
+            ?? e.pivot.allowance_program_additional_field_values_id)));
+        if (fid && (vid === undefined || vid === null || vid === '')) {
+          out.push('programme: field ' + fid);
+        }
+      }
+    }
+    need(d.bank_name, 'bank: bank name');
+    need(d.branch_name, 'bank: branch');
+    if (pmtBuilt && pmtBuilt.missing && pmtBuilt.missing.length) {
+      out.push(...pmtBuilt.missing.map((m) => 'pmt: ' + m));
+    }
+    out.push(...fcReqMemberMissing(fcReqMemberRows(payload, null))
+      .map((m) => 'family: ' + m));
+    const cash = fcReqCashRowsMerge(payload && payload.cash_usages,
+      owner && owner.cashUsageRows);
+    const cashTotal = cash.reduce((a, r) => a + Number(r.amount || 0), 0);
+    if (cashTotal !== 2500) {
+      out.push('cash_usage: Tk 2500 total (now ' + cashTotal + ')');
+    }
+    for (const slot of fcReqPhotoMissing(payload, proof)) {
+      out.push('photos: ' + slot + ' missing in panel');
+    }
+    for (const x of ((modelDetail && modelDetail.optionUnfilled) || [])) {
+      out.push(String(x));
+    }
+    return [...new Set(out)];
   }
   async function fcRunRequestMode(payload, reqOpts) {
     reqOpts = reqOpts || {};
@@ -21558,18 +21656,47 @@
             { phase: 'resume', expectedId: headId, payload });
         }
       };
-      if (skipModule('personal')) {
+      // (v167) Atik: normal Draft needs save, Submit only
+      // upload type. Draft/Tab: sequential module saves.
+      // Submit: completeness first, photo uploads, ONE
+      // module=all, read-back, consent in all, finalize.
+      const submitUploadOnly = !payload._fcRequestTest;
+      if (submitUploadOnly) {
+        await fcReqEnsureNormalBranch(owner, payload);
+        const submitMissing = fcReqSubmitMissing(owner, payload,
+          pmtBuilt, modelDetail, proof);
+        if (submitMissing.length) {
+          fcReqStep('completeness', 'Completeness check', 'failed',
+            'missing: ' + submitMissing.join('; '));
+          throw fcReqError('completeness', new Error(
+            'missing required fields before Submit upload: '
+            + submitMissing.join('; ')
+            + ' — nothing uploaded, saved or finalized'));
+        }
+        fcReqStep('completeness', 'Completeness check', 'done',
+          'every required field checked');
+        for (const m of ['personal','address','program','bank',
+            'pmt','family','cash_usage','external']) {
+          fcReqStep(m, m, 'skipped',
+            'Submit upload-only — included in one module=all save',
+            { silent: true });
+        }
+      } else if (skipModule('personal')) {
         fcReqStep('personal', 'personal', 'done',
           'resumed — read-back verified, skipped');
         await showSkipped('personal');
       } else {
         draftId = await fcReqSaveModule(owner, 'personal', draftId, saveOpts);
       }
-      if (!draftId) throw fcReqError('personal', new Error('draft was not created'));
-      const modules = ['address', 'program', 'bank'];
-      modules.push('pmt', 'family', 'cash_usage');
-      if (owner.external_user_info) modules.push('external');
-      else fcReqStep('external', 'External module', 'skipped', 'no external data');
+      if (!submitUploadOnly && !draftId) {
+        throw fcReqError('personal', new Error('draft was not created'));
+      }
+      const modules = submitUploadOnly ? [] : ['address', 'program', 'bank'];
+      if (!submitUploadOnly) {
+        modules.push('pmt', 'family', 'cash_usage');
+        if (owner.external_user_info) modules.push('external');
+        else fcReqStep('external', 'External module', 'skipped', 'no external data');
+      }
       for (const m of modules) {
         if (m === 'family' && !skipModule(m)) {
           // Member preflight at Family only: personal/photos/
@@ -21604,7 +21731,8 @@
           // done/failed diagnostic from its read-back proof.
         }
       }
-      // Atik order: other data first, photos last.
+      // Atik order: other data first, photos last. Submit:
+      // completeness already passed, photos upload first here.
       {
         const missingPhotos = fcReqPhotoMissing(payload, proof);
         if (missingPhotos.length) {
@@ -21622,7 +21750,7 @@
       fcReqStatus('Request: uploading photos…');
       const mediaVm = findUploadMediaVm(nodes.vmHead, nodes.allVms) || owner;
       let photoResults;
-      if (reqOpts.realOwner) {
+      if (reqOpts.realOwner && !submitUploadOnly) {
         // v271 photo core, with Tab View exact panel previews
         // before upload and stored previews after.
         if (fcReqVisualEnabled()) {
@@ -21789,6 +21917,13 @@
             const im0 = fcReqPanelPhoto(payload, slot);
             const replacing = !!(im0 && im0.replace);
             if (!replacing) {
+              if (preReadback && owner.data) {
+                const root0 = preReadback.data
+                  || preReadback.application || preReadback;
+                const sv = root0[slot] || (root0.media && root0.media[slot])
+                  || (root0.photos && root0.photos[slot]);
+                if (sv && typeof sv === 'string') owner.data[slot] = sv;
+              }
               if (fcReqVisualEnabled()) {
                 const stored0 = owner.data && owner.data[slot];
                 if (stored0) await fcReqVisualNormalPhoto(slot, stored0,
@@ -21817,7 +21952,9 @@
               await fcReqVisualNormalPhoto(slot, im.dataUrl,
                 { expectedId: headId });
             }
-            const path = await fcReqUploadDirectPhoto(owner, slot, im);
+            const path = await fcReqUploadDirectPhoto(owner, slot, im,
+              submitUploadOnly ? { directPost: true, draftId,
+                vms: [owner, mediaVm] } : undefined);
             if (fcReqVisualEnabled()) {
               await fcReqVisualNormalPhoto(slot, path,
                 { phase: 'saved', expectedId: headId });
@@ -21854,7 +21991,18 @@
           'Photos ' + ((fcReqResult && fcReqResult.photos.done) || 0)
           + '/3 — media module not saved as done'));
       }
-      if (skipModule('photos')) {
+      if (submitUploadOnly) {
+        // ONE complete save-draft module=all (reuse opened
+        // draft_id), consent=1 inside it. No module saves.
+        try { owner.isDeclarationConsented = 1; } catch (_) {}
+        fcReqStep('all', 'Complete form save', 'running',
+          'one save-draft module=all');
+        draftId = await fcReqSaveModule(owner, 'all', draftId, saveOpts);
+        fcReqStep('photos', 'photos', 'done',
+          'stored paths included in module=all');
+        fcReqStep('all', 'Complete form save', 'done',
+          'module=all saved');
+      } else if (skipModule('photos')) {
         fcReqStep('photos', 'photos', 'done',
           'resumed — read-back verified, skipped');
         await showSkipped('photos');
@@ -21875,8 +22023,10 @@
         readback = (res && res.data && (res.data.data || res.data)) || {};
       } catch (e) { throw fcReqError('readback', e); }
       const mismatchAll = fcReqReadbackCheck(readback, payload, owner, mediaVm);
-      const pmtAdvisory = mismatchAll.filter((m) => /^pmt/.test(m));
-      const mismatch = mismatchAll.filter((m) => !/^pmt/.test(m));
+      const pmtAdvisory = submitUploadOnly ? []
+        : mismatchAll.filter((m) => /^pmt/.test(m));
+      const mismatch = submitUploadOnly ? mismatchAll
+        : mismatchAll.filter((m) => !/^pmt/.test(m));
       if (pmtAdvisory.length) {
         fcReqStep('pmt', 'pmt', 'failed',
           'PMT read-back advisory: ' + pmtAdvisory.join(', ')
@@ -21976,7 +22126,8 @@
       }
       fcReqThrowIfCancelled('consent');
       if (resume.failedStep === 'consent' || resume.failedStep === 'finalize'
-          || resume.completed.has('consent')) {
+          || resume.completed.has('consent')
+          || resume.completed.has('all')) {
         // Uncertain finalize: read back before any retry.
         try {
           const chk = await owner.$axios.get(fcReqApiUrl(owner,
@@ -22001,10 +22152,15 @@
           }
         } catch (_) { /* not applied: finalize below */ }
       }
-      fcReqStep('consent', 'Consent / final', 'running', 'direct consent save');
-      fcReqStatus('Request: saving consent…');
       try { owner.isDeclarationConsented = 1; } catch (_) {}
-      draftId = await fcReqSaveModule(owner, 'consent', draftId, saveOpts);
+      if (!submitUploadOnly) {
+        fcReqStep('consent', 'Consent / final', 'running', 'direct consent save');
+        fcReqStatus('Request: saving consent…');
+        draftId = await fcReqSaveModule(owner, 'consent', draftId, saveOpts);
+      } else {
+        fcReqStep('consent', 'Consent / final', 'running',
+          'consent included in module=all — direct finalize');
+      }
       fcReqStep('consent', 'Consent / final', 'running', 'direct finalize');
       fcReqStatus('Request: submitting (finalize)…');
       const fd = new FormData();
