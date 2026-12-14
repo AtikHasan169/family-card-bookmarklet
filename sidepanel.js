@@ -44,7 +44,7 @@ function normalizePhotoDataUrl(value) {
   // form origin cannot resolve a panel-relative path).
   if (v && !/^https?:\/\//i.test(v) && !v.startsWith('blob:')
       && !isPlaceholderPhotoUrl(v)
-      && /^(cloud|storage|family-card|online-application)\//i.test(v.replace(/^\/+/, ''))) {
+      && /^(cloud|storage|family-card|online-application|applications)\//i.test(v.replace(/^\/+/, ''))) {
     const rel = v.replace(/^\/+/, '');
     return (rel.startsWith('cloud/') || rel.startsWith('storage/'))
       ? 'https://gateway.bhata.gov.bd/' + rel
@@ -102,7 +102,8 @@ function dedupePhotoEntries(list) {
     const old = bySlot.get(slot);
     const curOwner = (typeof currentPhotoOwner === 'function') ? currentPhotoOwner() : null;
     const score = (x) => (x.replace ? 2 : 0) + (x.captured || x.source === 'camera' || x.source === 'upload' ? 1 : 0)
-      + (curOwner ? (photoOwnerMatches(x, curOwner) ? 4 : (x.owner && !x.owner.pending ? -4 : 0)) : 0);
+      + (curOwner ? (photoOwnerMatches(x, curOwner) ? 4 : (x.owner && !x.owner.pending ? -4 : 0)) : 0)
+      + (photoSourceProven(x, curOwner) ? 2 : 0);
     if (!old || score(entry) >= score(old)) bySlot.set(slot, entry);
   }
   return [...bySlot.values()];
@@ -182,6 +183,28 @@ function photoOwnerMatches(entry, owner) {
   if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
   return true;
 }
+// (v4.9.347) Pulled-photo source proof: owner stamp alone only
+// proves who the panel claims; an https stored URL's hash proves
+// the URL string, not that the file came from this head's record
+// (mismatched pulled image). Pull stamps sourceProof only after
+// live/record identity proof; it binds owner+slot+URL+record.
+function photoSourceProofValue(entry, owner) {
+  const o = owner || (entry && entry.owner) || {};
+  return photoDataHash(['website-pull', o.docType || 'NID',
+    String(o.id || '').replace(/\D+/g, ''), o.dob || '',
+    normalizePhotoSlot(entry && entry.slot), String((entry && entry.dataUrl) || ''),
+    String((entry && entry.sourceRecord) || '')].join('|'));
+}
+function photoSourceProven(entry, owner) {
+  if (!entry || !entry.dataUrl) return false;
+  const v = String(entry.dataUrl);
+  if (entry.source === 'website-pull') {
+    return !!entry.sourceProof
+      && entry.sourceProof === photoSourceProofValue(entry, owner);
+  }
+  if (/^https:\/\//i.test(v)) return false;
+  return true; // data:image bytes in panel (capture/import/pull bytes)
+}
 function stampPhotoEntry(entry, owner) {
   if (!entry) return entry;
   entry.slot = normalizePhotoSlot(entry.slot) || entry.slot;
@@ -235,7 +258,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.346-live';
+const CURRENT_VERSION_TAG = 'v4.9.347-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -244,7 +267,7 @@ const CURRENT_VERSION_TAG = 'v4.9.346-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v202';
+const EXPECTED_INJECTOR_VERSION = 'v203';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -12353,8 +12376,9 @@ function handleIncomingMessages(e) {
       // a mismatched pulled photo drops, never restamps.
       for (let i = pulled.length - 1; i >= 0; i--) {
         const im = pulled[i];
-        if (im.owner && !im.owner.pending
-            && !photoOwnerMatches({ ...im, hash: im.hash || photoDataHash(im.dataUrl) }, pulledOwner)) {
+        if (!im.owner || im.owner.pending || !im.hash
+            || !photoOwnerMatches(im, pulledOwner)
+            || !photoSourceProven(im, pulledOwner)) {
           pulled.splice(i, 1); continue;
         }
         stampPhotoEntry(im, pulledOwner);
@@ -21611,7 +21635,7 @@ function useCameraShot(b64) {
     if (replacing) {
       replacing.dataUrl = 'data:image/jpeg;base64,' + b64;
       replacing.originalDataUrl = null; // the old original belongs to the old shot
-      replacing.source = 'camera';
+      replacing.source = 'camera'; delete replacing.sourceProof; delete replacing.sourceRecord;
       stampPhotoEntry(replacing, currentPhotoOwner());
       openCropForImage(replacing);
       return;
@@ -23065,6 +23089,7 @@ function setupNativeCropper() {
         // without the flag. A re-cropped pulled photo keeps its flag
         // (unset): it is the form's own photo.
         if (croppedItem.captured || croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
+        if (croppedItem.source === 'website-pull') { croppedItem.source = 'upload'; croppedItem.replace = true; delete croppedItem.sourceProof; delete croppedItem.sourceRecord; }
         // (v4.9.343) Re-crop restamps owner/hash for the new bytes.
         stampPhotoEntry(croppedItem, currentPhotoOwner()
           || (croppedItem.owner && !croppedItem.owner.pending ? croppedItem.owner : null));
@@ -24523,8 +24548,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     result.cash_usages = raw.cash_usages
       .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null }))
       .filter((u) => u.lookup_id > 0 && u.amount > 0);
+    result.cash_usage_source = raw.cash_usage_source === 'generated-weighted'
+      ? 'generated-weighted' : 'explicit';
   } else if (prev && headSamePerson && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
     result.cash_usages = canonicalCashUsages(prev.cash_usages);
+    result.cash_usage_source = prev.cash_usage_source || 'explicit';
   }
   if (raw && Number(raw.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(raw.cash_usage_cap);
   else if (prev && headSamePerson && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
@@ -25648,6 +25676,98 @@ function cashUsageTotal(data) {
 }
 function cashCapOf(data){ const c=Number(data&&data.cash_usage_cap||0); return c>0?c:2500; }
 function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?list:[]).forEach(u=>{ if(!u)return; const id=Number(u.lookup_id??u.id); if(!(id>=266&&id<=274))return; const amt=Math.max(0,Math.round(Number(u.amount||0)||0)); const prev=by.get(id); by.set(id,{lookup_id:id,amount:prev?Math.max(prev.amount,amt):amt,other_detail:String(u.other_detail||(prev&&prev.other_detail)||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0}); }); return [...by.values()].filter(u=>u.amount>0||u.other_detail||u.explicit_zero); }
+// (v4.9.347) Weighted Tk2500 distribution (independent):
+// student baseline Food500 Medical500 Education300 Clothing200
+// Income1000; no student 600/500/0/200/1200; 3+ students
+// Education400 Clothing250 Income850; disabled/elderly
+// Medical+200; large family Food+100/200; rented Housing400;
+// agriculture Food-100 (own produce, remainder to Income).
+// Income is always the remainder; total exactly cap (2500).
+function weightedCashUsages(data) {
+  const cap = cashCapOf(data);
+  const people = [data && data.head,
+    ...((data && data.family_members) || [])].filter(Boolean);
+  const ageOf = (p) => {
+    const m = String((p && (p.dob || p.date_of_birth)) || '')
+      .match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    const now = new Date();
+    let age = now.getFullYear() - Number(m[1]);
+    if (now.getMonth() + 1 < Number(m[2])
+        || (now.getMonth() + 1 === Number(m[2])
+          && now.getDate() < Number(m[3]))) age--;
+    return age;
+  };
+  const students = people.filter((p) => Number(p.is_currently_student) === 1
+    || Number(p.livelihood_profession_id) === 220
+    || Number(p.profession) === 106).length;
+  let food = students ? 500 : 600;
+  let medical = 500;
+  let education = students >= 3 ? 400 : students ? 300 : 0;
+  let clothing = students >= 3 ? 250 : 200;
+  let housing = 0;
+  if (people.some((p) => Number(p.is_disabled) === 1
+      || Number(p.health_condition_id) === 206
+      || (p.disability_type_id !== undefined && p.disability_type_id !== null
+        && String(p.disability_type_id).trim() !== '')
+      || (ageOf(p) !== null && ageOf(p) >= 60))) medical += 200;
+  if (people.length >= 8) food += 200;
+  else if (people.length >= 6) food += 100;
+  const ownership = Number((data && data.head && data.head.pmt_ownership)
+    || (data && data.form_defaults && data.form_defaults.pmt
+      && (data.form_defaults.pmt[571] ?? data.form_defaults.pmt['571']))
+    || 0);
+  if (ownership === 573 || ownership === 574) housing = 400;
+  const agri = people.some((p) => Number(p.livelihood_profession_id) === 210
+    || Number(p.profession) === 151)
+    || Number(data && data.head && data.head.pmt_occupation) === 402;
+  if (agri) food = Math.max(300, food - 100);
+  let income = cap - food - medical - education - clothing - housing;
+  // Keep Income at least 200 by trimming lower-priority rows.
+  const trim = [['housing', () => housing, (v) => { housing = v; }],
+    ['clothing', () => clothing, (v) => { clothing = v; }],
+    ['education', () => education, (v) => { education = v; }],
+    ['medical', () => medical, (v) => { medical = v; }],
+    ['food', () => food, (v) => { food = v; }]];
+  for (const [, get, set] of trim) {
+    if (income >= 200) break;
+    const cut = Math.min(get(), 200 - income);
+    set(get() - cut); income += cut;
+  }
+  if (income < 0) income = 0;
+  const rows = [[266, food], [267, medical], [268, education],
+    [269, housing], [270, clothing], [271, income]]
+    .filter(([, amt]) => amt > 0)
+    .map(([lookup_id, amount]) => ({ lookup_id, amount, other_detail: null }));
+  return rows;
+}
+function isFlatCashDefault(rows) {
+  const list = canonicalCashUsages(rows).filter((u) => u.amount > 0);
+  if (!list.length) return true;
+  if (list.some((u) => u.other_detail)) return false;
+  const total = list.reduce((s, u) => s + u.amount, 0);
+  if (total !== 2500) return false;
+  if (list.length === 1) return true;
+  return list.every((u) => u.amount === list[0].amount);
+}
+// Manual/pulled explicit cash wins. Replace only blank or a
+// generated/flat default; generated rows recompute with family.
+function ensureWeightedCashUsages(data) {
+  if (!data || !data.head) return data;
+  const rows = canonicalCashUsages(data.cash_usages || []);
+  const explicit = data.cash_usage_source === 'explicit'
+    || data.cash_usage_explicit === true;
+  if (rows.length && explicit) { data.cash_usages = rows; return data; }
+  if (rows.length && data.cash_usage_source !== 'generated-weighted'
+      && !isFlatCashDefault(rows)) {
+    data.cash_usages = rows;
+    data.cash_usage_source = 'explicit';
+    return data;
+  }
+  data.cash_usages = weightedCashUsages(data);
+  data.cash_usage_source = 'generated-weighted';
+  return data;
+}
 function cashAutofillWarning(cashInfo, data) {
   if (!cashInfo) return '';
   if (cashInfo.cashVerified && Number(cashInfo.effectiveTotal) !== CASH_USAGE_CAP) {
@@ -25664,6 +25784,7 @@ function cashUsageWarningText(total) {
   return `⚠ প্যানেলে নগদ অর্থ ব্যবহার দেওয়া হয়নি — ওয়েবসাইটে দেওয়া না থাকলে ঠিক ${CASH_USAGE_CAP} টাকা দিতে হবে।`;
 }
 function buildCashUsageCard(data) {
+  ensureWeightedCashUsages(data);
   const card = document.createElement('div');
   card.className = 'record-card';
   const cap = Number(data.cash_usage_cap || CASH_USAGE_CAP) || CASH_USAGE_CAP;
@@ -25736,6 +25857,7 @@ function buildCashUsageCard(data) {
       const maxHere = Math.max(0, cap - others);
       if (v > maxHere) { v = maxHere; amt.value = v ? String(v) : ''; }
       setUsage(opt.id, v);
+      data.cash_usage_source = 'explicit';
       refreshTotal();
       recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
       syncJsonOutput();
@@ -25757,6 +25879,7 @@ function buildCashUsageCard(data) {
       oIn.addEventListener('input', () => {
         const amtV = Number((inputs.get(opt.id) || {}).value || 0) || 0;
         setUsage(opt.id, amtV, oIn.value);
+        data.cash_usage_source = 'explicit';
         recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
         syncJsonOutput();
       });
@@ -25771,6 +25894,7 @@ function buildCashUsageCard(data) {
 }
 
 function renderExtractedCards(data) {
+  if (data) ensureWeightedCashUsages(data);
   // (v4.9.316) Final family graph before panel render:
   // benefit checks/derived values may have filled after
   // the AI answer, so unrecognised relations change then.
@@ -30017,6 +30141,7 @@ function sendAutofillPayload(opts) {
       return false;
     }
   }
+  ensureWeightedCashUsages(state.lastExtracted);
   const payload = { ...state.lastExtracted };
   // (v4.9.343) Record-carried images never ride: only owner/hash
   // proven pulledImages below may set payload.images.
@@ -30050,8 +30175,10 @@ function sendAutofillPayload(opts) {
       if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(dataUrl)) continue;
       if (!sendOwner || !photoOwnerMatches(im, sendOwner)) continue;
       const entry = { slot, name: im.name, dataUrl,
-        owner: { ...sendOwner }, hash: photoDataHash(dataUrl) };
-      if (im.replace || im.captured || im.source === 'camera' || im.source === 'upload') entry.replace = true;
+        owner: { ...(im.owner || sendOwner) }, hash: im.hash || photoDataHash(dataUrl) };
+      if (im.sourceProof) entry.sourceProof = im.sourceProof;
+      if (im.sourceRecord) entry.sourceRecord = im.sourceRecord;
+      if (im.replace) entry.replace = true;
       if (im.captured) entry.captured = true;
       if (im.source) entry.source = im.source;
       bySlot.set(slot, entry);
@@ -30258,7 +30385,7 @@ function exportExtractedJson() {
       other: state.other.map((it) => ({ name: it.name, base64: it.base64 })),
       pulled: (state.pulledImages || [])
         .filter((it) => { const o = currentPhotoOwner(); return o && photoOwnerMatches(it, o); })
-        .map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined, source: it.source || undefined, owner: it.owner, hash: it.hash }))
+        .map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined, source: it.source || undefined, sourceProof: it.sourceProof || undefined, sourceRecord: it.sourceRecord || undefined, owner: it.owner, hash: it.hash }))
     }
   };
   const jsonString = JSON.stringify(exportObj, null, 2);
@@ -30418,12 +30545,14 @@ function restoreImportedImages(images) {
       const importHeadOwner = currentPhotoOwner();
       if (!importHeadOwner) return;
       if (im.owner && !im.owner.pending
-          && !photoOwnerMatches({ ...im, hash: photoDataHash(im.dataUrl) },
-            importHeadOwner)) return;
+          && !photoOwnerMatches(im, importHeadOwner)) return;
       if (im.hash && im.hash !== photoDataHash(im.dataUrl)) return;
       const sameBytes = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === im.slot && it.dataUrl === im.dataUrl);
       if (sameBytes) {
         if (im.replace || im.captured) { sameBytes.replace = true; sameBytes.captured = true; }
+        if (im.source) sameBytes.source = im.source;
+        if (im.sourceProof) sameBytes.sourceProof = im.sourceProof;
+        if (im.sourceRecord) sameBytes.sourceRecord = im.sourceRecord;
         stampPhotoEntry(sameBytes, importHeadOwner);
         return;
       }
@@ -30435,11 +30564,11 @@ function restoreImportedImages(images) {
       if (im.captured) entry.captured = true;
       // (v4.9.163) Keep the capture source across import so a re-crop
       // of an imported capture still marks replace:true (one click).
-      if (im.source === 'camera' || im.source === 'upload') entry.source = im.source;
+      if (im.source === 'camera' || im.source === 'upload'
+          || im.source === 'website-pull') entry.source = im.source;
       else if (im.captured) entry.source = 'camera';
-      const oldSlot = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === entry.slot);
-      if (oldSlot && (oldSlot.replace || oldSlot.captured)
-          && photoOwnerMatches(oldSlot, importHeadOwner)) entry.replace = true;
+      if (im.sourceProof) entry.sourceProof = im.sourceProof;
+      if (im.sourceRecord) entry.sourceRecord = im.sourceRecord;
       stampPhotoEntry(entry, importHeadOwner);
       state.pulledImages = dedupePhotoEntries((state.pulledImages || []).filter((it) => normalizePhotoSlot(it.slot) !== entry.slot).concat(entry));
       restored++;

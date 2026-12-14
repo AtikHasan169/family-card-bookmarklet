@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v202';
+  const FC_INJECT_ACTUAL_VERSION = 'v203';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -6861,6 +6861,13 @@
   }
   function syncCashUsage(vmHead, allVms, payload, syncOpts) {
     const background=!!(syncOpts&&syncOpts.background); const eff=effectiveCashUsage(vmHead,allVms,payload);
+    if (payload && payload.cash_usage_source === 'generated-weighted'
+        && typeof fcCashExplicitRows === 'function'
+        && fcCashExplicitRows(eff.rows)) {
+      return { filled: 0, total: eff.effectiveTotal,
+        effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified,
+        cap: eff.cap, unmatched: [], explicitPreserved: true };
+    }
     if(!eff.wants.size||!eff.owner)return{filled:0,total:0,effectiveTotal:eff.effectiveTotal,cashVerified:eff.cashVerified,cap:eff.cap,unmatched:eff.unmatched};
     let filled=0,total=0;
     // (v166) Cash tab may never have hydrated rows (Request photo-
@@ -16443,6 +16450,13 @@
     if (!o || o.pending || !o.id) {
       return { ok: false, reason: 'photo has no owner identity proof — re-add it for this head' };
     }
+    const wantDoc = String(want.doc_type || want.verification_type || '');
+    const ownerDoc = String(o.docType || '');
+    if (ownerDoc && wantDoc && ownerDoc.toUpperCase() !== wantDoc.toUpperCase()
+        && !(wantDoc === '1' && ownerDoc.toUpperCase() === 'NID')
+        && !(wantDoc === '2' && ownerDoc.toUpperCase() === 'BRN')) {
+      return { ok: false, reason: 'photo owner document type does not match this head' };
+    }
     if (!fcIdsMatch(want.verification_number, o.id)) {
       return { ok: false, reason: 'photo belongs to another family (owner ID mismatch) — re-add it for this head' };
     }
@@ -16457,6 +16471,23 @@
     }
     if (!im.hash || im.hash !== photoFingerprint(im)) {
       return { ok: false, reason: 'photo bytes do not match their owner hash — re-add it for this head' };
+    }
+    // (v203) https pulled URL: hash proves URL string only.
+    // Require Pull source proof binding owner+slot+URL+record;
+    // legacy/mismatched https is exact Missing, never uploaded.
+    const dataUrl = String(im.dataUrl || '');
+    if (/^https:\/\//i.test(dataUrl) || im.source === 'website-pull') {
+      const slot = String(im.slot || '').toLowerCase();
+      const normSlot = slot === 'applicant' || slot === 'photo' ? 'image'
+        : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
+      const proofText = ['website-pull', o.docType || 'NID',
+        String(o.id || '').replace(/\D+/g, ''), o.dob || '', normSlot,
+        dataUrl, String(im.sourceRecord || '')].join('|');
+      const wantProof = photoFingerprint({ dataUrl: proofText });
+      if (im.source !== 'website-pull' || im.sourceProof !== wantProof
+          || !isTrustedPhotoUrl(dataUrl) || isPlaceholderPhotoValue(dataUrl)) {
+        return { ok: false, reason: 'pulled photo source identity not proven — Pull again from this head record or re-add photo' };
+      }
     }
     return { ok: true, reason: '' };
   }
@@ -17393,7 +17424,22 @@
   // (v166) Cash merge/proof: panel amount>0 wins its category,
   // panel 0/blank preserves website existing (Tk2500 stands),
   // amounts never auto-changed.
-  function fcReqCashRowsMerge(panelRows, existingRows) {
+  function fcCashExplicitRows(rows) {
+    const list = (rows || []).filter((r) => Number(r && r.amount) > 0);
+    if (!list.length) return false;
+    if (list.some((r) => String(r.other_detail || '').trim())) return true;
+    const total = list.reduce((s, r) => s + Number(r.amount), 0);
+    if (total !== 2500) return true;
+    if (list.length === 1) return false;
+    return !list.every((r) => Number(r.amount) === Number(list[0].amount));
+  }
+  function fcReqCashRowsMerge(panelRows, existingRows, panelSource) {
+    // Generated weighted panel cash never overwrites explicit
+    // website/beneficiary cash; manual/pulled explicit wins.
+    if (panelSource === 'generated-weighted'
+        && fcCashExplicitRows(existingRows)) {
+      return fcReqCashRowsMerge([], existingRows);
+    }
     const by = new Map();
     for (const r of (existingRows || [])) {
       const id = Number(r && (r.lookup_id ?? r.id));
@@ -17447,8 +17493,27 @@
       }
       try {
         // Same normalization as real-owner: JPEG <=204800 always.
-        const file = await pulledPhotoToFile(owner, im.dataUrl, slot,
-          { forceJpeg: true });
+        let file;
+        try {
+          file = await pulledPhotoToFile(owner, im.dataUrl, slot,
+            { forceJpeg: true });
+        } catch (fetchErr) {
+          // (v203) Owner/source-proven https pulled photo whose
+          // bytes cannot be fetched (gateway CORS): link the
+          // already-stored file by storage key, same as Draft.
+          if (/^https:\/\//i.test(String(im.dataUrl || ''))
+              && typeof linkPulledPhoto === 'function'
+              && linkPulledPhoto(owner, im.dataUrl, slot)) {
+            const key = storageKeyFromPhotoUrl(im.dataUrl);
+            if (key) {
+              if (owner.data) owner.data[slot] = key;
+              fcMarkProvenPhotoPath(owner, slot, key, im);
+              if (o.vms) fcReqSetStoredPhoto(o.vms, slot, key);
+              return key;
+            }
+          }
+          throw fetchErr;
+        }
         if (!file || !file.size) throw new Error('photo bytes empty');
         if (file.size > 204800) throw new Error(
           'photo still ' + file.size + ' bytes after compression (limit 204800)');
@@ -19883,7 +19948,7 @@
     }
     if (tab === 'cash_usage') {
       const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
-        ben.cash_usages || []);
+        ben.cash_usages || [], payload && payload.cash_usage_source);
       return fcReqCashProof(ben.cash_usages || [], wantC).ok;
     }
     return false;
@@ -20215,9 +20280,15 @@
     }
     const head = payload.head || {}; const defs = payload.form_defaults || {};
     const images = {};
+    const halPhotoMissing = [];
     for (const im of (payload.images || [])) {
       // (v200) Halnagad photos owner/hash-proven like normal.
-      if (!fcPhotoOwnerVerdict(payload, im).ok) continue;
+      const verdict = fcPhotoOwnerVerdict(payload, im);
+      if (!verdict.ok) {
+        halPhotoMissing.push(String((im && im.slot) || 'photo')
+          + ' — ' + verdict.reason);
+        continue;
+      }
       const slot = String(im.slot || '').toLowerCase();
       const key = slot === 'applicant' || slot === 'photo' ? 'image'
         : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
@@ -20232,6 +20303,12 @@
         ...(tabBlockedMissing[tab] || []), ...list]);
       fcReqAddMissing(list.map((x) => tab + ': ' + x));
     };
+    if (halPhotoMissing.length) noteTabMissing('image', halPhotoMissing);
+    for (const f of ['image','signature','house_image']) {
+      if (!images[f] && !halPhotoMissing.some((x) => x.startsWith(f + ' '))) {
+        noteTabMissing('image', [f + ' — photo missing in panel']);
+      }
+    }
     const personalWant = fcHalnagadPersonalWant(payload, ben);
     const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn};
     const married = personalWant.married;
@@ -20271,7 +20348,7 @@
       { definitions: pmtDefinitions });
     const pmtValues = pmtBuilt.values;
     const cashRows = fcReqCashRowsMerge(payload.cash_usages,
-      ben.cash_usages || []);
+      ben.cash_usages || [], payload.cash_usage_source);
     const tabPayload = async (tab, finalize) => {
       const a = { token: access, save_tab: tab, finalize: !!finalize };
       if (tab === 'image') {
@@ -20279,7 +20356,15 @@
         // save in ONE image-tab POST + /show read-back.
         await Promise.all(['image','signature','house_image']
           .map(async (f) => {
-            if (images[f]) a[f] = await fcReqCompressDataUrl(images[f], 200000);
+            if (!images[f]) return;
+            let value = images[f];
+            if (!String(value).startsWith('data:image/')) {
+              // (v203) https pulled: fetch bytes, never POST URL raw.
+              const file = await pulledPhotoToFile(vm, value, f,
+                { forceJpeg: true });
+              value = await photoFileToDataUrl(file);
+            }
+            a[f] = await fcReqCompressDataUrl(value, 200000);
           }));
       } else if (tab === 'personal_info') {
         Object.assign(a, {
@@ -20617,7 +20702,8 @@
         const slots = {};
         let done = 0;
         for (const f of ['image','signature','house_image']) {
-          slots[f] = !!(images[f] || ben2[f]); if (slots[f]) done++;
+          slots[f] = !!(ben2[f] && !String(ben2[f]).startsWith('data:'));
+          if (slots[f]) done++;
         }
         fcReqResultPatch({ photos: { done, total: 3, slots } });
         for (const f of ['image','signature','house_image']) {
@@ -21377,8 +21463,8 @@
       () => fcReqTabMissing('address',
         fcReqAddressPayload(payload, (opts && opts.liveBen) || {}), {})
         .map((x) => 'address: ' + x),
-      () => fcReqPhotoMissing(payload, {})
-        .map((slot) => 'photos: ' + slot + ' missing in panel'),
+      () => fcReqPhotoMissingDetails(payload, {})
+        .map((x) => 'photos: ' + x.slot + ' — ' + x.reason),
       () => {
         const rows = fcReqMemberRows(payload, null);
         const built = fcReqPmtValues(null, {}, payload, rows,
@@ -24475,7 +24561,10 @@
     }
     {
       const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
-        owner && owner.cashUsageRows);
+        fcReqCashRowsFromReadback(readback).length
+          ? fcReqCashRowsFromReadback(readback)
+          : owner && owner.cashUsageRows,
+        payload && payload.cash_usage_source);
       const cp = fcReqCashProof(fcReqCashRowsFromReadback(readback), wantC);
       checks.push(['cash_usage' + (cp.ok ? ' total ' + cp.total
         : ' mismatch lookup ' + cp.bad.join(',') + ' want total ' + cp.total),
@@ -24491,14 +24580,22 @@
         || (slot === 'house_image' && k === 'house');
     }) || null;
   }
-  function fcReqPhotoMissing(payload, proof) {
-    return ['image','signature','house_image'].filter((slot) => {
+  function fcReqPhotoMissingDetails(payload, proof) {
+    const out = [];
+    for (const slot of ['image','signature','house_image']) {
+      if (proof && proof['photo-' + slot]) continue;
       const im = fcReqPanelPhoto(payload, slot);
-      const hasPanel = !!(im && im.dataUrl
-        && String(im.dataUrl).startsWith('data:image/')
-        && fcPhotoOwnerVerdict(payload, im).ok);
-      return !hasPanel && !(proof && proof['photo-' + slot]);
-    });
+      if (!im || !im.dataUrl) { out.push({ slot, reason: 'photo missing in panel' }); continue; }
+      const verdict = fcPhotoOwnerVerdict(payload, im);
+      const present = verdict.ok && !isPlaceholderPhotoValue(im.dataUrl)
+        && isTrustedPhotoUrl(im.dataUrl);
+      if (!present) out.push({ slot, reason: verdict.ok
+        ? 'photo URL not trusted — re-add photo' : verdict.reason });
+    }
+    return out;
+  }
+  function fcReqPhotoMissing(payload, proof) {
+    return fcReqPhotoMissingDetails(payload, proof).map((x) => x.slot);
   }
   // (v172) Panel-only labels never gate a site save: abroad
   // country (income only), profession alias, benefit-card pick,
@@ -24579,8 +24676,8 @@
     if (cashTotal !== 2500) {
       out.push('cash_usage: Tk 2500 total (now ' + cashTotal + ')');
     }
-    for (const slot of fcReqPhotoMissing(payload, proof)) {
-      out.push('photos: ' + slot + ' missing in panel');
+    for (const x of fcReqPhotoMissingDetails(payload, proof)) {
+      out.push('photos: ' + x.slot + ' — ' + x.reason);
     }
     for (const x of ((modelDetail && modelDetail.optionUnfilled) || [])) {
       if (!fcReqIsPanelOnlyMissing(x)) out.push(String(x));
@@ -25039,20 +25136,22 @@
       }
       // Atik order: other data first, photos last. Submit:
       // completeness already passed, photos upload first here.
-      const missingPhotoSlots = fcReqPhotoMissing(payload, proof);
+      const missingPhotoDetails = fcReqPhotoMissingDetails(payload, proof);
+      const missingPhotoSlots = missingPhotoDetails.map((x) => x.slot);
       if (missingPhotoSlots.length) {
         // (v202) Missing photo slots collect exact; present
         // slots still upload in parallel, other progress and
         // read-back/completeness continue, finalize gated.
-        fcReqAddMissing(missingPhotoSlots
-          .map((slot) => 'photos: ' + slot + ' missing in panel'));
-        for (const slot of missingPhotoSlots) {
-          fcReqStep('photo-' + slot, slot, 'failed',
-            'photo missing in panel — other photos continue');
+        fcReqAddMissing(missingPhotoDetails
+          .map((x) => 'photos: ' + x.slot + ' — ' + x.reason));
+        for (const x of missingPhotoDetails) {
+          fcReqStep('photo-' + x.slot, x.slot, 'failed',
+            x.reason + ' — other photos continue');
         }
         recordGatherFailure('photos', new Error(
-          'photo missing in panel: ' + missingPhotoSlots.join(', ')),
-          missingPhotoSlots.map((slot) => 'photos: ' + slot));
+          'photo missing: ' + missingPhotoDetails
+            .map((x) => x.slot + ' (' + x.reason + ')').join(', ')),
+          missingPhotoDetails.map((x) => 'photos: ' + x.slot + ' — ' + x.reason));
       }
       fcReqStep('photos-upload', 'Photos upload', 'running');
       fcReqStatus('Request: uploading photos…');
@@ -26173,7 +26272,7 @@
     { key: 'nominee_signature', name: 'Nominee Signature', dataUrls: ['nomineeSignatureDataUrl'], urls: ['nomineeSignUrl'], files: ['nominee_signature'], paths: ['draftStoredNomineeSignaturePath', 'storedNomineeSignaturePath'] }
   ];
 
-  async function collectPulledImages(vmHead, allVms, d) {
+  async function collectPulledImages(vmHead, allVms, d, pulledHead) {
     const mediaVm = findMediaVm(vmHead, allVms);
     // Slots resolve in parallel, each with its own 10s cap — one slow
     // photo no longer eats the whole pull's time (the old code raced
@@ -26193,23 +26292,68 @@
     }));
     // (v200) Stamp pulled photos with the pulled head owner+hash
     // at collection; panel verifies against its pulled head.
-    const pullOwner = (() => {
+    const pullDetail = (() => {
       try {
-        const detail = fcReqHeadDetailFrom(d || {});
-        if (!detail || !detail.id) return null;
-        return { docType: 'NID', id: String(detail.id).replace(/\D+/g, ''),
-          dob: detail.dob || '', nameEn: detail.nameEn || '',
-          nameBn: detail.nameBn || '' };
+        const fromD = fcReqHeadDetailFrom(d || {});
+        if (fromD && fromD.id) return fromD;
+        return fcReqHeadDetailFrom(pulledHead || {}) || fromD;
       } catch (_) { return null; }
     })();
-    const images = results.filter((r) => r.ok).map((r) => ({
-      slot: r.slot, name: r.name, dataUrl: r.dataUrl,
-      owner: pullOwner, hash: photoFingerprint(r) }));
+    const pullOwner = pullDetail && pullDetail.id ? {
+      docType: (pulledHead && pulledHead.doc_type)
+        || (Number(d && d.verification_type) === 2 ? 'BRN' : 'NID'),
+      id: String(pullDetail.id).replace(/\D+/g, ''),
+      dob: pullDetail.dob || '', nameEn: pullDetail.nameEn || '',
+      nameBn: pullDetail.nameBn || '' } : null;
+    // (v203) Stamp only when live form identity proves this
+    // record; a stale media VM / mismatched record never stamps.
+    const livePull = pullOwner
+      ? fcLiveIdentityState([vmHead, ...(allVms || [])], pullOwner.id)
+      : { matched: false };
+    const mediaLive = pullOwner && mediaVm
+      ? fcLiveIdentityState([mediaVm], pullOwner.id) : { status: 'blank' };
+    const sourceProven = !!(pullOwner && livePull.matched
+      && mediaLive.status !== 'mismatch'
+      && (mediaVm === vmHead || mediaLive.status === 'match'));
+    const sourceRecordRaw = String((d && (d.application_id || d.draft_id
+      || d.id)) || (mediaVm && (mediaVm.editingDraftId
+      || mediaVm.draftApplicationId)) || '');
+    const sourceRecord = sourceRecordRaw
+      ? photoFingerprint({ dataUrl: 'record|' + sourceRecordRaw }) : '';
+    const images = [];
+    const sourceMissing = [];
+    for (const r of results.filter((x) => x.ok)) {
+      if (!sourceProven) {
+        sourceMissing.push(r.name
+          + ' (source identity not proven — Pull again from this head record)');
+        continue;
+      }
+      const slotDef = PULLED_IMAGE_SLOTS.find((s) => s.key === r.slot);
+      const dRef = slotDef ? (pickFirst(d, slotDef.paths)
+        || pickFirst(d, slotDef.urls)) : null;
+      if (dRef && typeof dRef === 'string' && !dRef.startsWith('data:')
+          && /^https:\/\//i.test(String(r.dataUrl || ''))
+          && !fcPhotoUrlPathMatches(r.dataUrl, dRef)
+          && storageKeyFromPhotoUrl(r.dataUrl)
+            !== String(dRef).replace(/^\/+/, '').replace(/[?#].*$/, '')) {
+        sourceMissing.push(r.name
+          + ' (pulled photo does not match this record — not stamped)');
+        continue;
+      }
+      const entry = { slot: r.slot, name: r.name, dataUrl: r.dataUrl,
+        owner: pullOwner, hash: photoFingerprint(r),
+        source: 'website-pull', sourceRecord };
+      entry.sourceProof = photoFingerprint({ dataUrl: [
+        'website-pull', pullOwner.docType, pullOwner.id, pullOwner.dob,
+        r.slot, r.dataUrl, sourceRecord].join('|') });
+      images.push(entry);
+    }
     // A slot with no photo on the form is listed by name alone (the
     // normal case — the user never uploaded one). A slot whose photo
     // EXISTS but could not be loaded carries its reason, because that
     // is the case the user needs to act on.
-    const missing = results.filter((r) => !r.ok).map((r) => (r.reason === 'no photo on the form' ? r.name : `${r.name} (${r.reason})`));
+    const missing = [...sourceMissing,
+      ...results.filter((r) => !r.ok).map((r) => (r.reason === 'no photo on the form' ? r.name : `${r.name} (${r.reason})`))];
     return { images, missing };
   }
 
@@ -28579,6 +28723,15 @@
           const manualDifferent = curPathL && landedRec.path
             && curPathL !== landedRec.path
             && !isPlaceholderPhotoValue(curPrevL);
+          // (v203) Differing occupied slot: source-proven panel
+          // photo replaces mismatched website photo; unproven
+          // never reaches here (owner/source gate above).
+          if (manualDifferent && fcPhotoOwnerVerdict(payload, im).ok
+              && !(uploadOpts && uploadOpts._fcReplaceOccupied)) {
+            return uploadOne(im, field, vmOverride, forceWatch,
+              { ...(uploadOpts || {}), _fcExactOnceOwner: true,
+                _fcReplaceOccupied: true });
+          }
           if (!manualDifferent) {
             if (landedRec.path && curPathL !== landedRec.path) {
               try { applyUploadedMedia(mediaVm, field,
@@ -28599,7 +28752,8 @@
               landedRec.path || curPathL,
               landedRec.preview || curPrevL);
           }
-          return { status: 'skipped', key: photoKeyOf(im, field),
+          return { status: 'skipped', proven: !manualDifferent,
+            manualDifferent: !!manualDifferent, key: photoKeyOf(im, field),
             oldPath: curPathL, oldPreview: curPrevL,
             curPath: manualDifferent ? curPathL
               : (landedRec.path || curPathL),
@@ -28773,6 +28927,19 @@
           return { status: 'skipped', key, oldPath,
             oldPreview: oldPreview0, curPath: curPathS,
             curPreview: curPreview0 || curData0 || null };
+        }
+        // (v203) Occupied differing slot: replace only deliberate
+        // replace or source-proven pulled photo. Plain panel photo
+        // never overwrites website/manual photo. Staged same
+        // preview with no stored path still really uploads.
+        const stagedSamePreviewOnly = samePreview0 && !storedNow0 && !pickedFile0;
+        const sourceProvenPulled = im.source === 'website-pull'
+          && fcPhotoOwnerVerdict(payload, im).ok;
+        if (!im.replace && !sourceProvenPulled && !visuallyMissing0
+            && !stagedSamePreviewOnly) {
+          return { status: 'skipped', proven: false, manualDifferent: true,
+            key, oldPath, oldPreview: oldPreview0,
+            curPath: storedNow0, curPreview: curPreview0 || curData0 || null };
         }
         // Staged visual preview without landed proof: clear and
         // really upload (network), never false-done skip.
@@ -29177,10 +29344,12 @@
       const r = photoOutcomes[photoJobIndex];
       if (r.status === 'skipped') {
         summary.skipped++;
-        summary.slots.push({ slot: field, status: 'skipped' });
+        summary.slots.push({ slot: field, status: 'skipped',
+          ...(r.manualDifferent ? { manualDifferent: true,
+            message: 'website photo differs — panel photo not source-proven, left unchanged' } : {}) });
         try {
           const curP = r.curPath || storedMediaPath(mediaVm, field);
-          if (curP) {
+          if (curP && r.proven !== false) {
             await fcEnsurePhotoLabel(mediaVm, field, im, curP,
               r.curPreview || null);
             const ek = fcExactOnceKey(photoHeadId, field, im);
@@ -30030,7 +30199,7 @@
         dom_tabs: []
       };
 
-      const pulled = await collectPulledImages(vmHead, allVms, d);
+      const pulled = await collectPulledImages(vmHead, allVms, d, head);
 
       // Cash usage (v27): amounts already on the form, so the panel
       // can show (and correct) them instead of starting from zero.
