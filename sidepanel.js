@@ -319,7 +319,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.352-live';
+const CURRENT_VERSION_TAG = 'v4.9.353-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -328,7 +328,7 @@ const CURRENT_VERSION_TAG = 'v4.9.352-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v208';
+const EXPECTED_INJECTOR_VERSION = 'v209';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -13705,10 +13705,24 @@ function benefitStatusLabel(source, code) {
   if (!Number.isFinite(n)) return '';
   return (source === 'application' ? APPLICATION_STATUS_LABELS : BENEFICIARY_STATUS_LABELS)[n] || ('Status ' + n);
 }
+function benefitFailureReason(input) {
+  const inp = input || {};
+  const status = Number(inp.status || 0);
+  const kind = String(inp.errorKind || '').toLowerCase();
+  const err = String(inp.error || '').trim();
+  if (kind === 'timeout' || /timeout|abort/i.test(err)) return 'server timeout';
+  if (kind === 'http' || status >= 500) return 'server HTTP ' + (status || 500);
+  if (kind === 'bridge') return err || 'bridge timeout — injector did not reply';
+  if (kind === 'validation' && err) return err;
+  if (kind === 'network') return err || 'network error';
+  if (status && status !== 200 && status !== 422) return 'server HTTP ' + status;
+  if (err) return err;
+  return 'server returned no verdict';
+}
 function classifyBenefitResult(input) {
   const inp = input || {};
   const payload = (inp.payload && typeof inp.payload === 'object' && !Array.isArray(inp.payload)) ? inp.payload : null;
-  if (!payload) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
+  if (!payload) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false, status: Number(inp.status || 0), errorKind: inp.errorKind || '', reason: benefitFailureReason(inp) };
   const root = (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
     ? payload.data : payload;
   const cp = root.current_program || payload.current_program;
@@ -13778,7 +13792,8 @@ function classifyBenefitResult(input) {
   }
   return { verdict: 'unverifiable', program, programEn, cardId: 0,
     isDisability: false, mainProgramId: mainId, canOffer,
-    migratable: false, raw };
+    migratable: false, raw, status: Number(inp.status || 0),
+    errorKind: inp.errorKind || '', reason: benefitFailureReason(inp) };
 }
 function stampBenefitStatus(rec, result) {
   if (!rec || !result) return;
@@ -13975,7 +13990,7 @@ function paintBenefitNote(cardEl, rec, result, opts) {
       cardEl.appendChild(el);
     }
     el.textContent = verdict === 'checking' ? 'Benefit checking…'
-      : verdict === 'unverifiable' ? "Benefit: couldn't verify" : 'Benefit: nai';
+      : verdict === 'unverifiable' ? ("Benefit: couldn't verify — " + ((result && result.reason) || 'server returned no verdict')) : 'Benefit: nai';
     el.style.display = '';
     syncBenefitCardDom(cardEl, rec);
     return;
@@ -14016,7 +14031,7 @@ async function benefitCheckFetch(nid, dob, verificationType) {
     const requestId = 'ben' + (++benefitBridgeSeq) + '-' + Date.now();
     let bridgeSent = false;
     const bridged = await new Promise((resolve) => {
-      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve(null); }, 20000);
+      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve({ status: 0, payload: null, errorKind: 'bridge', error: 'bridge timeout — injector did not reply' }); }, 22000);
       benefitBridgePending.set(requestId, (detail) => { clearTimeout(timer); resolve(detail); });
       bridgeSent = postToParent({ action: 'FC_BENEFIT_CHECK', requestId, nid, verification_type: verificationType, dob: body.date_of_birth });
       if (!bridgeSent) { clearTimeout(timer); benefitBridgePending.delete(requestId); resolve(null); }
@@ -14026,17 +14041,33 @@ async function benefitCheckFetch(nid, dob, verificationType) {
     // injector after the wait: never fire the same eligibility
     // preview again directly. Unverifiable is not cached, so a
     // manual recheck remains a fresh single request.
-    if (bridgeSent) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
+    if (bridgeSent) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false, errorKind: 'bridge', reason: 'bridge timeout — injector did not reply' };
   }
-  try {
-    const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
-    });
-    const payload = await res.json().catch(() => null);
-    return classifyBenefitResult({ status: res.status, payload });
-  } catch (_) {
-    return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
+  let last = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timedOut = false;
+    const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 9000) : null;
+    try {
+      const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      const payload = await res.json().catch(() => null);
+      last = { status: res.status, payload, attempts: attempt,
+        errorKind: res.status >= 500 ? 'http' : '',
+        error: res.status >= 500 ? ('server HTTP ' + res.status) : '' };
+      if (res.status < 500 || attempt === 2) break;
+    } catch (err) {
+      const isTimeout = timedOut || (err && (err.name === 'AbortError' || /abort|timeout/i.test(String(err.message || err))));
+      last = { status: 0, payload: null, attempts: attempt,
+        errorKind: isTimeout ? 'timeout' : 'network',
+        error: isTimeout ? 'server timeout' : ('network error: ' + String(err && err.message || err)) };
+      if (attempt === 2) break;
+    } finally { if (timer) clearTimeout(timer); }
+    await new Promise((resolve) => setTimeout(resolve, 600));
   }
+  return classifyBenefitResult(last || { status: 0, payload: null, errorKind: 'network', error: 'network error' });
 }
 async function checkSingleBenefit(record, cardEl, opts) {
   opts = opts || {};
@@ -14044,7 +14075,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
   const chk = checkIdNumber(identityRecordId(record, !!opts.isHead), record.dob, record.doc_type);
   const dob = chk.ok && chk.value ? parseNidDob(record.dob) : null;
   if (!chk.ok || !chk.value || !dob) {
-    const out = { verdict: 'unverifiable' };
+    const out = { verdict: 'unverifiable', errorKind: 'validation', reason: (chk && chk.warning) || 'valid NID/BRN and DOB required' };
     if (manual) paintBenefitNote(cardEl, record, out, opts);
     return out;
   }

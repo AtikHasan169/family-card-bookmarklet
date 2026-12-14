@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v208';
+  const FC_INJECT_ACTUAL_VERSION = 'v209';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -30425,24 +30425,47 @@
           verification_number: d.nid,
           verification_type: d.verification_type,
           dob: d.dob || d.date_of_birth }, 'Head');
-        if (yearError) { reply({ status: 0, payload: null, error: yearError }); return; }
+        if (yearError) { reply({ status: 0, payload: null, errorKind: 'validation', error: yearError }); return; }
       }
       if (!isoDob) {
-        reply({ status: 0, payload: null,
+        reply({ status: 0, payload: null, errorKind: 'validation',
           error: String(d.dob || d.date_of_birth || '').trim()
             ? 'Head date of birth invalid — use a real date (DD/MM/YYYY)'
             : 'Head date of birth missing' });
         return;
       }
-      const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ verification_number: String(d.nid || ''), verification_type: Number(d.verification_type) === 2 ? 2 : 1, date_of_birth: isoDob, preview: true }),
-      });
-      const payload = await res.json().catch(() => null);
-      reply({ status: res.status, payload });
+      // (v209) Bounded server check: 9s abort per attempt and
+      // one retry only for timeout/network/HTTP 5xx. 200/422
+      // classification is unchanged; exact failure travels back.
+      let last = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        let timedOut = false;
+        const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 9000) : null;
+        try {
+          const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ verification_number: String(d.nid || ''), verification_type: Number(d.verification_type) === 2 ? 2 : 1, date_of_birth: isoDob, preview: true }),
+            ...(ctrl ? { signal: ctrl.signal } : {}),
+          });
+          const payload = await res.json().catch(() => null);
+          last = { status: res.status, payload, attempts: attempt,
+            errorKind: res.status >= 500 ? 'http' : '',
+            error: res.status >= 500 ? ('server HTTP ' + res.status) : '' };
+          if (res.status < 500 || attempt === 2) break;
+        } catch (err) {
+          const isTimeout = timedOut || (err && (err.name === 'AbortError' || /abort|timeout/i.test(String(err.message || err))));
+          last = { status: 0, payload: null, attempts: attempt,
+            errorKind: isTimeout ? 'timeout' : 'network',
+            error: isTimeout ? 'server timeout' : ('network error: ' + String(err && err.message || err)) };
+          if (attempt === 2) break;
+        } finally { if (timer) clearTimeout(timer); }
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+      reply(last || { status: 0, payload: null, errorKind: 'network', error: 'network error', attempts: 2 });
     } catch (err) {
-      reply({ status: 0, payload: null, error: String(err && err.message || err) });
+      reply({ status: 0, payload: null, errorKind: 'bridge', error: 'bridge error: ' + String(err && err.message || err) });
     }
   });
 
