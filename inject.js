@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v212';
+  const FC_INJECT_ACTUAL_VERSION = 'v213';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -18117,7 +18117,7 @@
           file = await pulledPhotoToFile(o.mediaVm || owner, im.dataUrl, slot,
             { forceJpeg: true, timeoutMs: 8000,
               deadline: Date.now() + 45000,
-              stopCheck: () => fcRequestCancelled,
+              stopCheck: () => fcRequestCancelled, vms: o.vms,
               onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
         } catch (fetchErr) {
           // (v208) Download actual bytes and upload the File only.
@@ -21045,7 +21045,7 @@
                 // and no URL/path is sent as the upload.
                 const entry = fcReqPanelPhoto(payload, f);
                 const file = await pulledPhotoToFile(vm, value, f,
-                  { ...photoOpts, forceJpeg: true,
+                  { ...photoOpts, forceJpeg: true, vms: [vm],
                     onByteHash: (hash) => {
                       if (hash && entry) entry.byteHash = hash;
                     } });
@@ -26107,7 +26107,8 @@
           try {
             job.path = await fcReqUploadDirectPhoto(owner, job.slot,
               job.im, submitUploadOnly ? { directPost: true, draftId, payload, mediaVm,
-                vms: [owner, mediaVm] } : { payload });
+                vms: [owner, mediaVm, ...(nodes.allVms || [])] }
+              : { payload, mediaVm, vms: [owner, mediaVm, ...(nodes.allVms || [])] });
           } catch (e) {
             job.error = fcReqPhotoErrorText(e);
           }
@@ -27522,50 +27523,182 @@
         ]);
       } finally { if (timer) clearTimeout(timer); if (poll) clearInterval(poll); }
     };
-    let lastRouteErr = null;
-    const routeFailed = (e) => {
-      lastRouteErr = e;
+    // (v213) Byte-download routes. Live failure: Request Draft
+    // from the list page ran with the synthetic owner (only
+    // $axios, no fetchStorageFile/preview helpers) and the
+    // gateway host serves no CORS to fetch/$axios, so every
+    // route died as a bare "Failed to fetch". Now: scan every
+    // live VM for the site's own fetchers/helpers, try the
+    // storage key on the API host (CORS-allowed, auth
+    // interceptor) and fc host as well as the gateway, then
+    // XHR and <img>+canvas (the site template loads the same
+    // URL in an <img>). Every route error is named exactly.
+    // URL/path is still never sent as the upload.
+    const routeErrs = [];
+    // Route timeout/normalize/hash failure: try next route;
+    // user Stop aborts all routes.
+    const routeFailed = (label, e) => {
       if (e && e.stopped) throw e;
-      // Route timeout/normalize/hash failure: try next route
-      // while overall deadline remains; Stop never falls through.
-      if (Date.now() >= overallDeadline - 250) throw e;
+      const msg = label + ': ' + ((e && e.message) || String(e || 'failed'));
+      if (!routeErrs.includes(msg)) routeErrs.push(msg);
+      if (Date.now() >= overallDeadline - 250) {
+        throw new Error('Could not fetch photo bytes — routes failed ['
+          + routeErrs.join('; ') + ']');
+      }
     };
-    if (trustedPhoto && mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
-      try {
-        const f = await withTimeout(() => mediaVm.fetchStorageFile(dataUrl, name));
-        if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
-      } catch (e) { routeFailed(e); }
+    const candVms = [];
+    const addVm = (v) => {
+      if (v && typeof v === 'object' && !candVms.includes(v)) candVms.push(v);
+    };
+    addVm(mediaVm);
+    ((opts && opts.vms) || []).forEach(addVm);
+    try {
+      if (typeof getVueNodes === 'function') {
+        const n = getVueNodes();
+        addVm(n && n.vmHead);
+        ((n && n.allVms) || []).forEach(addVm);
+      }
+    } catch (_) {}
+    const storageKey = (typeof storageKeyFromPhotoUrl === 'function')
+      ? storageKeyFromPhotoUrl(dataUrl) : null;
+    const variants = [];
+    const addVariant = (label, u) => {
+      if (typeof u === 'string' && /^https:\/\//i.test(u)
+          && !variants.some((x) => x.url === u)) variants.push({ label, url: u });
+    };
+    addVariant('original', dataUrl);
+    if (storageKey) {
+      addVariant('api-cloud', 'https://familycard-api.bhata.gov.bd/cloud/' + storageKey);
+      addVariant('gateway-cloud', 'https://gateway.bhata.gov.bd/cloud/' + storageKey);
+      addVariant('fc-cloud', 'https://fc.bhata.gov.bd/cloud/' + storageKey);
+      addVariant('api-storage', 'https://familycard-api.bhata.gov.bd/storage/' + storageKey);
+      addVariant('gateway-storage', 'https://gateway.bhata.gov.bd/storage/' + storageKey);
+      addVariant('api-v1-cloud', 'https://familycard-api.bhata.gov.bd/api/v1/cloud/' + storageKey);
     }
-    if (trustedPhoto && mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
-      try {
-        const r = await withTimeout((signal) => mediaVm.$axios.get(dataUrl, {
-          responseType: 'blob', ...(signal ? { signal } : {})
-        }));
-        const f = toFile(r && r.data);
-        if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
-      } catch (e) { routeFailed(e); }
-    }
-    const urlVariants = [dataUrl,
-      String(dataUrl).replace('/cloud/', '/storage/'),
-      String(dataUrl).replace('/storage/', '/cloud/')]
-      .filter((u, i, a) => u && a.indexOf(u) === i);
-    for (const candidate of urlVariants) {
-      for (const credentials of ['include', 'omit']) {
-        try {
-          const f = await withTimeout(async (signal) => {
-            const res = await fetch(candidate, {
-              credentials, referrerPolicy: 'no-referrer',
-              ...(signal ? { signal } : {})
-            });
-            return res.ok ? toFile(await res.blob()) : null;
-          });
-          if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
-        } catch (e) { routeFailed(e); }
+    addVariant('cloud-storage-swap', String(dataUrl).replace('/cloud/', '/storage/'));
+    addVariant('storage-cloud-swap', String(dataUrl).replace('/storage/', '/cloud/'));
+    for (const vm of candVms) {
+      for (const fn of ['rewriteMediaGatewayUrl',
+          'getFamilyCardMediaPreviewUrl', 'resolveStorageMediaUrl']) {
+        if (typeof vm[fn] !== 'function') continue;
+        for (const arg of [dataUrl, storageKey]) {
+          if (!arg) continue;
+          try {
+            const u = vm[fn].call(vm, arg);
+            if (typeof u === 'string') addVariant('site-' + fn, u);
+          } catch (_) {}
+        }
       }
     }
-    throw new Error('Could not fetch photo bytes'
-      + (lastRouteErr && lastRouteErr.message
-        ? ': ' + lastRouteErr.message : ''));
+    const tryRoute = async (label, factory) => {
+      try {
+        const f = await withTimeout(factory);
+        if (f && f.size) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
+        routeFailed(label, new Error('empty/non-OK response'));
+      } catch (e) { routeFailed(label, e); }
+      return null;
+    };
+    // (a) Site's own storage fetcher on any live VM.
+    for (const vm of candVms) {
+      if (typeof vm.fetchStorageFile !== 'function') continue;
+      for (const v of variants.slice(0, 3)) {
+        const f = await tryRoute('fetchStorageFile/' + v.label,
+          () => vm.fetchStorageFile(v.url, name));
+        if (f) return f;
+      }
+      break;
+    }
+    // (b) Authenticated $axios blob GET per host variant.
+    const axiosVm = candVms.find((v) => v.$axios
+      && typeof v.$axios.get === 'function');
+    if (axiosVm) {
+      for (const v of variants) {
+        if (!isTrustedPhotoUrl(v.url)) continue;
+        const f = await tryRoute('axios/' + v.label, async (signal) => {
+          const r = await axiosVm.$axios.get(v.url, {
+            responseType: 'blob', ...(signal ? { signal } : {}) });
+          return toFile(r && r.data);
+        });
+        if (f) return f;
+      }
+    }
+    // (c) Plain fetch, credentials include then omit.
+    for (const v of variants) {
+      for (const credentials of ['include', 'omit']) {
+        const f = await tryRoute('fetch-' + credentials + '/' + v.label,
+          async (signal) => {
+            const res = await fetch(v.url, {
+              credentials, referrerPolicy: 'no-referrer',
+              ...(signal ? { signal } : {}) });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return toFile(await res.blob());
+          });
+        if (f) return f;
+      }
+    }
+    // (d) XHR blob (different CORS/credential handling on some
+    // tablet WebViews).
+    if (typeof XMLHttpRequest !== 'undefined') {
+      for (const v of variants.slice(0, 4)) {
+        for (const withCred of [true, false]) {
+          const f = await tryRoute('xhr-' + (withCred ? 'cred' : 'nocred')
+            + '/' + v.label, () => new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', v.url, true);
+            xhr.responseType = 'blob';
+            xhr.withCredentials = withCred;
+            xhr.onload = () => {
+              if (xhr.status >= 200 && xhr.status < 300) resolve(toFile(xhr.response));
+              else reject(new Error('HTTP ' + xhr.status));
+            };
+            xhr.onerror = () => reject(new Error('XHR network/CORS error'));
+            xhr.ontimeout = () => reject(new Error('XHR timed out'));
+            xhr.send();
+          }));
+          if (f) return f;
+        }
+      }
+    }
+    // (e) <img> + canvas: the site template loads this URL in an
+    // <img> fine. crossOrigin=anonymous succeeds only with CORS
+    // headers; without it the canvas is tainted and toBlob
+    // throws — both outcomes are reported exactly.
+    if (typeof Image !== 'undefined' && typeof document !== 'undefined') {
+      for (const v of variants.slice(0, 3)) {
+        for (const cors of ['anonymous', '']) {
+          const f = await tryRoute('img-canvas-' + (cors || 'plain')
+            + '/' + v.label, () => new Promise((resolve, reject) => {
+            const img = new Image();
+            if (cors) img.crossOrigin = cors;
+            img.referrerPolicy = 'no-referrer';
+            img.onload = () => {
+              try {
+                const c = document.createElement('canvas');
+                c.width = img.naturalWidth; c.height = img.naturalHeight;
+                if (!c.width || !c.height) { reject(new Error('image has no size')); return; }
+                c.getContext('2d').drawImage(img, 0, 0);
+                if (typeof c.toBlob === 'function') {
+                  c.toBlob((b) => b ? resolve(toFile(b))
+                    : reject(new Error('canvas toBlob empty (tainted?)')),
+                    'image/jpeg', 0.92);
+                } else {
+                  const du = c.toDataURL('image/jpeg', 0.92);
+                  const bin = atob(du.split(',')[1] || '');
+                  const bytes = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  resolve(toFile(new Blob([bytes], { type: 'image/jpeg' })));
+                }
+              } catch (e) { reject(e); }
+            };
+            img.onerror = () => reject(new Error('image load failed/CORS'));
+            img.src = v.url;
+          }));
+          if (f) return f;
+        }
+      }
+    }
+    throw new Error('Could not fetch photo bytes — routes failed ['
+      + (routeErrs.join('; ') || 'no route available') + ']');
   }
 
   // Storage key of a pulled photo URL, used only to compare a
@@ -29798,7 +29931,7 @@
         }
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
-            { ...photoOpOpts(), forceJpeg: true,
+            { ...photoOpOpts(), forceJpeg: true, vms: [mediaVm, vmHead, ...(allVms || [])],
               onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
           attemptFile = file;
           // (v142) Actual normalized name+size for the label.
