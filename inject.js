@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v200';
+  const FC_INJECT_ACTUAL_VERSION = 'v201';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14700,7 +14700,12 @@
         ? fcNormalizeDobIso(row.date_of_birth || row.dob)
         : (row.date_of_birth || row.dob)) || '';
       const rel = String(row.relation || row.relationship || '').toLowerCase();
-      let gender = Number(row.gender_id || 0);
+      // (v201) Never merge raw panel gender 1/2/3 into the website
+      // model: normalize to lookup 23/24/95 like every direct send.
+      let gender = (row.gender_id !== undefined && row.gender_id !== null
+        && String(row.gender_id).trim() !== '')
+        ? normalizeGenderId(row.gender_id)
+        : (row.gender ? normalizeGenderId(row.gender) : 0);
       if (!gender) {
         if (Number(row.relationship_id) === 260 || Number(row.relationship_id) === 159
             || /husband|father|son|brother/.test(rel)) {
@@ -14711,7 +14716,7 @@
         ?? row.marital_status;
       for (const [k, v] of Object.entries(row)) set(k, v);
       if (dobIso) { set('date_of_birth', dobIso); set('dob', dobIso); }
-      if (gender) set('gender_id', gender);
+      if (gender) { set('gender_id', gender); set('gender', gender); }
       if (marital !== undefined && marital !== null && marital !== '') {
         set('marital_status_id', Number(marital));
         set('maritial_status_id', Number(marital));
@@ -21775,7 +21780,17 @@
         }
         try {
           const head = (payload && payload.head) || {};
-          const genderId = Number(head.gender_id || head.gender) || 24;
+          // (v201) Panel gender_id is internal 1/2/3; the website
+          // card-verification expects lookup ids 23/24/95. Sending
+          // raw 2 failed with "Applicant Gender is not allowed!".
+          // Normalize 1->23, 2->24, 3->95, Female->24; blank head
+          // defaults Female (24), never raw panel values.
+          const rawGender = (head.gender_id !== undefined
+            && head.gender_id !== null && String(head.gender_id).trim() !== '')
+            ? head.gender_id : head.gender;
+          const genderId = (rawGender === undefined || rawGender === null
+            || String(rawGender).trim() === '')
+            ? GENDER_FEMALE : normalizeGenderId(rawGender);
           const res = await vm.$axios.post(fcReqApiUrl(vm,
             // (v193) Exact working v298 route. Real Turnstile run
             // proved the renamed verify route returns

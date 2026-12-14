@@ -235,7 +235,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.344-live';
+const CURRENT_VERSION_TAG = 'v4.9.345-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -244,7 +244,7 @@ const CURRENT_VERSION_TAG = 'v4.9.344-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v200';
+const EXPECTED_INJECTOR_VERSION = 'v201';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -17055,8 +17055,9 @@ function fatherCandidatesFor(data) {
 
 // A son/daughter's parents (v4.9.313): mother is the female
 // head (or Wife member); father is the Husband member (or male
-// head). No husband => child father name stays blank; never
-// borrow head's father or another male relative. Daughter-in-law
+// head). No husband => derivation adds nothing (v4.9.345: a
+// real pulled/printed father name is preserved, never erased);
+// never borrow head's father or another male relative. Daughter-in-law
 // / Son-in-law father+mother are their OWN parents, never the
 // head/husband in-laws.
 function parentNamesFor(data) {
@@ -17103,13 +17104,44 @@ function applyChildParentNames(data) {
       }
     };
     if (rel === 'Son' || rel === 'Daughter') {
-      // Exact: father = husband (blank if no husband),
-      // mother = head/Wife.
-      set('father_name_bn', parents.hasFather ? parents.father : '');
-      set('father_name_en', parents.hasFather ? parents.fatherEn : '');
+      // (v4.9.345) Derivation fills BLANK parent names only:
+      // father = Husband member, mother = head/Wife. A real
+      // pulled/printed parent name is never erased or replaced
+      // just because that parent is not a family member (Pull
+      // erased a Son's real father when no Husband member
+      // existed). Digits-only/placeholder text is not a real
+      // name. The EN half is filled only when the pair is blank
+      // or the present half matches the derived parent, so a
+      // preserved father's name never gains the Husband's EN.
+      const blankName = (v) => {
+        const t = String(v || '').trim();
+        return !t || /^[-\u2014\u2013]+$/.test(t)
+          || (typeof isDigitsOnlyName === 'function' && isDigitsOnlyName(t));
+      };
+      const fillParent = (bnKey, enKey, derivedBn, derivedEn) => {
+        if (!derivedBn && !derivedEn) return;
+        const curBn = blankName(m[bnKey]) ? '' : String(m[bnKey]).trim();
+        const curEn = blankName(m[enKey]) ? '' : String(m[enKey]).trim();
+        const matches = (cur, derived) => !!cur && !!derived
+          && (typeof fcNameMatch === 'function'
+            ? (fcNameMatch(cur, derived).exact || fcNameMatch(cur, derived).near)
+            : cur === derived);
+        if (!curBn && !curEn) {
+          if (derivedBn) set(bnKey, derivedBn);
+          if (derivedEn) set(enKey, derivedEn);
+        } else if (!curEn && matches(curBn, derivedBn) && derivedEn) {
+          set(enKey, derivedEn);
+        } else if (!curBn && matches(curEn, derivedEn) && derivedBn) {
+          set(bnKey, derivedBn);
+        }
+      };
+      if (parents.hasFather) {
+        fillParent('father_name_bn', 'father_name_en',
+          parents.father, parents.fatherEn);
+      }
       if (parents.hasMother) {
-        set('mother_name_bn', parents.mother);
-        set('mother_name_en', parents.motherEn);
+        fillParent('mother_name_bn', 'mother_name_en',
+          parents.mother, parents.motherEn);
       }
     } else if (rel === 'Daughter-in-law' || rel === 'Son-in-law') {
       // Own parents only: clear in-law names wrongly copied
