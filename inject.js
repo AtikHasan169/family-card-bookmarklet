@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v201';
+  const FC_INJECT_ACTUAL_VERSION = 'v202';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16899,8 +16899,111 @@
     return out;
   }
   function fcReqResultClone() {
+    fcReqSyncLists();
     try { return fcReqResult ? JSON.parse(JSON.stringify(fcReqResult)) : null; }
     catch (_) { return null; }
+  }
+  // (v202) Gather model (asyncio.gather style): independent
+  // checks/modules/tabs/photos run together and every outcome is
+  // collected — one failure never cancels the others. Only true
+  // prerequisites (identity, verification, draft creation,
+  // halnagad eligibility/show, consent/finalize) gate dependents.
+  // One missing field never blocks saving the rest of its
+  // page/module where the server allows: available fields are
+  // sent, the missing field is collected exact, and only that
+  // module/tab is marked failed/incomplete if the server rejects
+  // it or read-back cannot prove it. Nothing is invented and an
+  // incomplete application is never finalized.
+  function fcReqUniqueList(items) {
+    const out = []; const seen = new Set();
+    for (const item of (items || [])) {
+      const text = String(item === undefined || item === null ? '' : item).trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text); out.push(text.slice(0, 600));
+    }
+    return out.slice(0, 200);
+  }
+  function fcReqSyncLists() {
+    if (!fcReqResult) return;
+    const steps = Array.isArray(fcReqResult.steps) ? fcReqResult.steps : [];
+    fcReqResult.missing = fcReqUniqueList([
+      ...(Array.isArray(fcReqResult.missing) ? fcReqResult.missing : []),
+      ...(Array.isArray(fcReqResult.advisoryMissing)
+        ? fcReqResult.advisoryMissing : []),
+      ...(Array.isArray(fcReqResult.pmtMissing)
+        ? fcReqResult.pmtMissing.map((x) => 'PMT: ' + x) : []),
+    ]);
+    const labelOf = (s) => s.label + (s.detail ? ' — ' + s.detail : '');
+    fcReqResult.completed = fcReqUniqueList(
+      steps.filter((s) => s.status === 'done').map((s) => s.label));
+    fcReqResult.failed = fcReqUniqueList(
+      steps.filter((s) => s.status === 'failed').map(labelOf));
+    fcReqResult.skipped = fcReqUniqueList(
+      steps.filter((s) => s.status === 'skipped').map(labelOf));
+    fcReqResult.failedSteps = steps
+      .filter((s) => s.status === 'failed').map((s) => s.key);
+    fcReqResult.completedSteps = steps
+      .filter((s) => s.status === 'done').map((s) => s.key);
+  }
+  function fcReqAddMissing(items) {
+    if (!fcReqResult) return [];
+    const list = fcReqUniqueList(Array.isArray(items) ? items : [items]);
+    if (list.length) {
+      fcReqResult.missing = fcReqUniqueList([
+        ...(Array.isArray(fcReqResult.missing) ? fcReqResult.missing : []),
+        ...list]);
+      fcReqResult.updatedAt = new Date().toISOString();
+    }
+    fcReqSyncLists();
+    return list;
+  }
+  async function fcReqGather(jobs) {
+    const list = Array.isArray(jobs) ? jobs : [];
+    const settled = await Promise.allSettled(list.map(async (job) => {
+      fcReqThrowIfCancelled(job && job.key);
+      return job.run();
+    }));
+    return settled.map((outcome, i) => ({
+      key: list[i] && list[i].key,
+      ok: outcome.status === 'fulfilled',
+      value: outcome.status === 'fulfilled' ? outcome.value : undefined,
+      error: outcome.status === 'rejected' ? outcome.reason : null,
+    }));
+  }
+  function fcReqMarkDependentSkipped(reason, exceptKeys) {
+    if (!fcReqResult) return;
+    const except = new Set(exceptKeys || []);
+    for (const step of (fcReqResult.steps || [])) {
+      if (except.has(step.key)) continue;
+      if (step.status === 'pending' || step.status === 'running') {
+        step.status = 'skipped';
+        step.detail = reason || 'blocked by an earlier prerequisite';
+      }
+    }
+    fcReqSyncLists();
+  }
+  function fcReqBlockedReturn(stage, error, reason) {
+    const message = error && error.message ? error.message : String(error || stage);
+    fcReqStep(stage, stage, 'failed', message, { silent: true });
+    fcReqMarkDependentSkipped(reason
+      || ('blocked — ' + stage + ' failed; independent checks collected, '
+        + 'server-dependent save/finalize not attempted'), [stage]);
+    fcReqStep('consent', 'Consent / final', 'skipped',
+      'not finalized — incomplete', { silent: true });
+    fcReqResultPatch({ status: 'stopped', stopStage: stage, error: message,
+      finalizeResponse: null });
+    fcReqSyncLists();
+    const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+      success: false, requestMode: true, finalized: false,
+      consent: 'manual',
+      consentMissing: [...(fcReqResult.missing || [])],
+      message: message + ' — not submitted. Missing: '
+        + ((fcReqResult.missing || []).join('; ') || 'none')
+        + '. Resume retries failed/incomplete only.' });
+    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+      { detail }));
+    try { seqStatusPill(''); } catch (_) {}
+    return detail;
   }
   function fcReqStepLabel(key, label) {
     const labels = {
@@ -17012,6 +17115,13 @@
       openFallbackReason: (prev && prev.openFallbackReason) || '',
       openKind: (prev && prev.openKind) || '',
       error: '', stopStage: '', finalizeResponse: null,
+      missing: prev && Array.isArray(prev.missing) ? [...prev.missing] : [],
+      completed: [], failed: [], skipped: [],
+      completedSteps: [], failedSteps: [],
+      advisoryMissing: prev && Array.isArray(prev.advisoryMissing)
+        ? [...prev.advisoryMissing] : [],
+      pmtMissing: prev && Array.isArray(prev.pmtMissing)
+        ? [...prev.pmtMissing] : [],
       startedAt: (prev && prev.startedAt) || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -17030,6 +17140,7 @@
     if (status) step.status = status;
     if (detail !== undefined) step.detail = String(detail || '').slice(0, 1200);
     fcReqResult.updatedAt = new Date().toISOString();
+    fcReqSyncLists();
     if (!(opts && opts.silent) && fcReqResult.status === 'running') {
       try {
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
@@ -17052,6 +17163,7 @@
         && fcReqResult.status === 'stopped') return;
     Object.assign(fcReqResult, patch || {});
     fcReqResult.updatedAt = new Date().toISOString();
+    fcReqSyncLists();
   }
   function fcReqStatus(message, extra) {
     // Popup only visual movement in request mode.
@@ -17066,8 +17178,13 @@
     } catch (_) {}
   }
   function fcReqFinalDetail(base) {
+    fcReqSyncLists();
     const run = Number((fcReqResult && fcReqResult._progressRun) || 0);
     return { ...(base || {}), _progressRun: run, requestRun: run,
+      missing: fcReqResult ? [...(fcReqResult.missing || [])] : [],
+      completed: fcReqResult ? [...(fcReqResult.completed || [])] : [],
+      failed: fcReqResult ? [...(fcReqResult.failed || [])] : [],
+      skipped: fcReqResult ? [...(fcReqResult.skipped || [])] : [],
       requestResult: fcReqResultClone() };
   }
   async function fcReqLookupFamily(vm, ids, opts) {
@@ -18619,6 +18736,10 @@
       scorePath: String(raw.scorePath || ''),
       completedSteps: steps,
       completed: new Set(steps),
+      failedSteps: Array.isArray(raw.failedSteps)
+        ? raw.failedSteps.map(String).filter(Boolean).slice(0, 60) : [],
+      missing: Array.isArray(raw.missing)
+        ? raw.missing.map(String).filter(Boolean).slice(0, 200) : [],
       failedStep: String(raw.failedStep || ''),
       verificationDone: !!raw.verificationDone,
       mode: String(raw.mode || ''),
@@ -19990,6 +20111,16 @@
     const vm = ctx.vm;
     fcReqResultPatch({ mode: 'halnagad' });
     fcReqStep('halnagad-eligibility', 'Halnagad eligibility', 'running');
+    for (const tab of ['personal_info','address','image',
+        'family_card_info','bank_mfs_info','eligibility',
+        'family_members','cash_usage']) {
+      fcReqStep(tab, tab, 'pending', 'direct save_tab + /show read-back',
+        { silent: true });
+    }
+    fcReqStep('readback', 'Read-back', 'pending',
+      'halnagad /show after every tab', { silent: true });
+    fcReqStep('consent', 'Consent / final', 'pending',
+      'direct finalize=true', { silent: true });
     fcReqStatus('Request: halnagad eligibility…');
     const verification = fcVerificationFromPayload(payload);
     let confirm;
@@ -20004,21 +20135,24 @@
     } catch (e) {
       const body = (e && e.response && e.response.data) || {};
       if (body.can_offer_migrate !== undefined || body.eligible !== undefined) confirm = body;
-      else throw fcReqError('halnagad eligibility', e);
+      else return fcReqBlockedReturn('halnagad-eligibility', e,
+        'blocked — halnagad eligibility is a prerequisite; tabs not attempted');
     }
     const decision = fcReqBenefitDecision(confirm);
     if (decision.kind === 'family-card-application') {
-      throw fcReqError('benefit-decision', new Error(
+      return fcReqBlockedReturn('benefit-decision', new Error(
         'Already applied under Family Card — halnagad eligibility '
         + 'not used; search draft/applied/transferred/not-listed by '
-        + 'identity. Not submitted by this run; no duplicate created.'));
+        + 'identity. Not submitted by this run; no duplicate created.'),
+        'blocked — already Family Card; halnagad tabs not attempted');
     }
     const access = confirm.access_token; // internal only, never emitted/stored
     if (access) fcReqVisualState.token = access;
     if (!confirm.eligible || !access) {
-      throw fcReqError('halnagad eligibility', new Error(
+      return fcReqBlockedReturn('halnagad-eligibility', new Error(
         fcReqServerErrorText(confirm)
-        || 'not eligible to migrate to Family Card'));
+        || 'not eligible to migrate to Family Card'),
+        'blocked — halnagad eligibility is a prerequisite; tabs not attempted');
     }
     fcReqStep('halnagad-eligibility', 'Halnagad eligibility', 'done',
       confirm.migrate_source || 'eligible');
@@ -20033,14 +20167,18 @@
       return body.data;
     }, 'halnagad /show', 'readback');
     let shown;
-    try { shown = await show(); } catch (e) { throw fcReqError('halnagad show', e); }
+    try { shown = await show(); } catch (e) {
+      return fcReqBlockedReturn('readback', e,
+        'blocked — halnagad /show identity prerequisite failed; tabs not attempted');
+    }
     const ben = shown.beneficiary || {};
     const shownVerdict = fcReqIdentityVerdict(payload,
       fcReqHeadDetailFrom(shown));
     if (!shownVerdict.ok) {
-      throw fcReqError('halnagad show', new Error(
+      return fcReqBlockedReturn('readback', new Error(
         shownVerdict.reason + ' — halnagad record not reused, '
-        + 'nothing saved or submitted'));
+        + 'nothing saved or submitted'),
+        'blocked — halnagad identity mismatch; nothing overwritten');
     }
     const halTabs = fcReqHalnagadTabs(shown);
     const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
@@ -20086,31 +20224,32 @@
       if (['image','signature','house_image'].includes(key) && im.dataUrl
           && !images[key]) images[key] = im.dataUrl;
     }
+    const tabBlockedMissing = {};
+    const noteTabMissing = (tab, items) => {
+      const list = fcReqUniqueList(items);
+      if (!list.length) return;
+      tabBlockedMissing[tab] = fcReqUniqueList([
+        ...(tabBlockedMissing[tab] || []), ...list]);
+      fcReqAddMissing(list.map((x) => tab + ': ' + x));
+    };
     const personalWant = fcHalnagadPersonalWant(payload, ben);
     const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn};
     const married = personalWant.married;
     if (!personalWant.maritalStatus) {
-      fcReqStep('personal_info', 'Personal Info tab', 'failed',
-        'Marital status missing in panel');
-      throw fcReqError('personal_info', new Error(
-        'Marital status missing in panel — draft not completed'));
+      noteTabMissing('personal_info', ['Marital status missing in panel']);
     }
     if (married && (!spouseNames.bn || !spouseNames.en)) {
-      const missingSpouse = [!spouseNames.bn && 'Husband name (Bangla) missing',
-        !spouseNames.en && 'Husband name (English) missing'].filter(Boolean).join(', ');
-      fcReqStep('personal_info', 'Personal Info tab', 'failed', missingSpouse);
-      throw fcReqError('personal_info', new Error(missingSpouse
-        + ' — married head, draft not completed'));
+      noteTabMissing('personal_info',
+        [!spouseNames.bn && 'Husband name (Bangla) missing',
+          !spouseNames.en && 'Husband name (English) missing']
+          .filter(Boolean));
     }
     const memberRows = fcReqMemberRows(payload, ben);
     const allowanceBuilt = fcReqAllowanceValues(shown, ben, payload, memberRows);
     const allowance = allowanceBuilt.values;
     if (allowanceBuilt.missing.length) {
-      fcReqStep('family_card_info', 'family_card_info', 'failed',
-        'missing programme fields: ' + allowanceBuilt.missing.join(', '));
-      throw fcReqError('family_card_info', new Error(
-        'missing programme fields before save: '
-        + allowanceBuilt.missing.join(', ')));
+      noteTabMissing('family_card_info', allowanceBuilt.missing
+        .map((x) => 'programme field ' + x));
     }
     const addressPayload = fcReqAddressPayload(payload, ben);
     // (v156) Complete derived PMT (see fcReqPmtValues): shown
@@ -20225,10 +20364,7 @@
       } catch (e) {
         if (!(head.bank_name_id || ben.bank_name)
             || !(head.branch_name_id || ben.branch_name)) {
-          throw fcReqError('bank_mfs_info', new Error(
-            'bank list load failed (network/server): '
-            + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
-            + ' — Resume to retry bank load; bank is not missing'));
+          noteTabMissing('bank_mfs_info', ['bank list load failed — Resume to retry']);
         }
       }
     }
@@ -20244,10 +20380,7 @@
           bankCtx.branches = await fcReqLoadBranches(vm, bankId0, dist0);
         } catch (e) {
           if (!head.branch_name_id && !ben.branch_name) {
-            throw fcReqError('bank_mfs_info', new Error(
-              'branch list load failed (network/server): '
-              + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
-              + ' — Resume to retry branch load; branch is not missing'));
+            noteTabMissing('bank_mfs_info', ['branch list load failed — Resume to retry']);
           }
         }
       }
@@ -20264,17 +20397,11 @@
            head.permanent_address_thana_name],
           head.bank_district_id || ben.bank_district_id);
       } catch (e) {
-        throw fcReqError('bank_mfs_info', new Error(
-          'branch list load failed (network/server): '
-          + (fcReqServerErrorText(e) || (e && e.message) || 'request failed')
-          + ' — Resume to retry branch load; bank is not missing'));
+        noteTabMissing('bank_mfs_info', ['branch list load failed — Resume to retry']);
       }
       if (found && found.ambiguous) {
-        throw fcReqError('bank_mfs_info', new Error(
-          'bank ambiguous — Nondolalpur/panel branch found under '
-          + found.ambiguous.map((h) => (h.bank.name || h.bank.id)
-            + ' (#' + h.bank.id + ')').join(', ')
-          + '; pick the bank in the panel — Bank not saved, no guess'));
+        noteTabMissing('bank_mfs_info', ['bank ambiguous — pick the bank in the panel, no guess']);
+        found = null;
       }
       if (found) {
         bankHead = { ...head, bank_name_id: found.bank.id,
@@ -20284,11 +20411,7 @@
     }
     const bankBuilt = fcReqBankPayload(bankHead, ben, defs, bankCtx);
     if (halTabs.tabs.includes('bank_mfs_info') && bankBuilt.missing.length) {
-      fcReqStep('bank_mfs_info', 'bank_mfs_info', 'failed',
-        'missing bank/MFS fields: ' + bankBuilt.missing.join(', '));
-      throw fcReqError('bank_mfs_info', new Error(
-        'missing bank/MFS fields before save: '
-        + bankBuilt.missing.join(', ')));
+      noteTabMissing('bank_mfs_info', bankBuilt.missing);
     }
     const tabs = halTabs.tabs;
     const pmtMissingAdvisory = tabs.includes('eligibility')
@@ -20338,9 +20461,12 @@
       ? 'Tab View: live halnagad tabs — fill visible, verify, save, read back…'
       : 'Request: halnagad tabs queued on current page…',
       fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'opening' } : {});
-    for (const tab of tabs) {
+    const tabFailures = [];
+    const runHalTab = async (tab) => {
+      let shownTab = shown;
+      const tabMissingList = [...(tabBlockedMissing[tab] || [])];
       fcReqThrowIfCancelled('halnagad ' + tab);
-      const tabProof = fcReqHalTabProof(tab, shown, payload, memberRows);
+      const tabProof = fcReqHalTabProof(tab, shownTab, payload, memberRows);
       // Resume from eligibility: completed prior tabs skip on
       // their saved+read-back step record; eligibility itself
       // skips only on exact saved PMT values proof.
@@ -20376,22 +20502,24 @@
               { silent: true });
           }
         }
-        continue;
+        return { tab, missing: [] };
       }
       const payloadObj = await tabPayload(tab, false);
       {
         const miss = fcReqTabMissing(tab, payloadObj, {
           memberRows, pmtMissing: pmtBuilt.missing,
           pmtMissingAdvisory: true,
-          pmtFirstEditAllowed: !!shown.pmt_first_edit_allowed,
+          pmtFirstEditAllowed: !!shownTab.pmt_first_edit_allowed,
           hasNominee: !!(head.nominee_bn || head.nominee_en
             || ben.nominee_bn || ben.nominee_en) });
         if (miss.length) {
-          fcReqStep(tab, tab, 'failed',
-            'missing required fields: ' + miss.join(', '));
-          throw fcReqError(tab, new Error(
-            'missing required ' + tab + ' fields before save: '
-            + miss.join(', ')));
+          // One missing field does not block this page: save
+          // available fields; only this tab stays incomplete.
+          tabMissingList.push(...miss);
+          fcReqAddMissing(miss.map((x) => tab + ': ' + x));
+          fcReqStep(tab, tab, 'running',
+            'missing: ' + miss.join(', ')
+            + ' — saving available fields, other tabs continue');
         }
       }
       fcReqStep(tab, tab, 'running', tab === 'eligibility'
@@ -20447,7 +20575,7 @@
           try {
             const shownNow = await show();
             if (fcReqHalTabProof(tab, shownNow, payload, memberRows)) {
-              shown = shownNow;
+              shownTab = shownNow;
               body = { status: true, uncertainSaveProved: true };
               fcReqStep(tab, tab, 'running',
                 'uncertain save proved on /show — not resent');
@@ -20461,7 +20589,7 @@
       if (!(body && body.uncertainSaveProved)) {
         let readErr = null;
         for (let attempt = 1; attempt <= saveAttempts; attempt++) {
-          try { shown = await show(); readErr = null; break; }
+          try { shownTab = await show(); readErr = null; break; }
           catch (e) {
             readErr = e;
             if (!fcReqRetryableNetError(e) || attempt === saveAttempts) break;
@@ -20479,7 +20607,7 @@
           throw fcReqError('halnagad readback ' + tab, readErr);
         }
       }
-      const ben2 = shown.beneficiary || {};
+      const ben2 = shownTab.beneficiary || {};
       const idNow = String(ben2.verification_number || ben2.nid || ben2.brn_id || '').replace(/\D+/g, '');
       if (idNow && !fcIdsMatch(idNow, verification.verification_number)) {
         fcReqStep(tab, tab, 'failed', 'identity mismatch on read-back');
@@ -20553,14 +20681,14 @@
         }
       }
       if (tab === 'family_card_info'
-          && !fcReqHalTabProof(tab, shown, payload, memberRows)) {
+          && !fcReqHalTabProof(tab, shownTab, payload, memberRows)) {
         fcReqStep(tab, tab, 'failed',
           'programme values_id read-back incomplete');
         throw fcReqError('halnagad readback family_card_info', new Error(
           'programme additional-field values_id missing on /show read-back'));
       }
-      if (tab === 'eligibility' && shown.pmt_first_edit_allowed) {
-        const proof = fcReqPmtProof(shown, pmtBuilt);
+      if (tab === 'eligibility' && shownTab.pmt_first_edit_allowed) {
+        const proof = fcReqPmtProof(shownTab, pmtBuilt);
         if (!proof.ok) {
           const bad = [...proof.savedMissing.map((x) => x + ' not saved'),
             ...proof.mismatch.map((x) => x + ' mismatch')];
@@ -20622,8 +20750,54 @@
       }
       fcReqStatus('Request: halnagad ' + tab + ' saved and read back.',
         fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'saved', visualStep: tab } : {});
+      if (tabMissingList.length) {
+        fcReqStep(tab, tab, 'failed',
+          'available fields saved — missing: '
+          + fcReqUniqueList(tabMissingList).join(', ')
+          + '; Resume this tab only');
+      }
+      return { tab, missing: fcReqUniqueList(tabMissingList) };
+    };
+    {
+      // Independent tabs gather in parallel; Tab View visual
+      // fill shares the DOM so it is sequential-continue.
+      const jobs = tabs.map((tab) => ({ key: tab,
+        run: () => runHalTab(tab) }));
+      const outcomes = fcReqVisualEnabled()
+        ? await (async () => {
+            const out = [];
+            for (const job of jobs) out.push(...await fcReqGather([job]));
+            return out;
+          })()
+        : await fcReqGather(jobs);
+      for (const outcome of outcomes) {
+        if (!outcome.ok) {
+          if (fcRequestCancelled) throw outcome.error;
+          const message = outcome.error && outcome.error.message
+            ? outcome.error.message : String(outcome.error || outcome.key);
+          tabFailures.push({ key: outcome.key, message });
+          fcReqStep(outcome.key, outcome.key, 'failed',
+            message + ' — other tabs continued');
+        } else if (outcome.value && outcome.value.missing
+            && outcome.value.missing.length) {
+          tabFailures.push({ key: outcome.key,
+            message: 'missing: ' + outcome.value.missing.join(', ') });
+        }
+      }
+      try { shown = await show(); } catch (e) {
+        if (fcRequestCancelled) throw e;
+        tabFailures.push({ key: 'readback',
+          message: (e && e.message) || 'halnagad /show read-back failed' });
+        fcReqStep('readback', 'Read-back', 'failed',
+          tabFailures[tabFailures.length - 1].message);
+      }
     }
-    fcReqStep('readback', 'Read-back', 'done', 'halnagad /show after every tab');
+    fcReqStep('readback', 'Read-back',
+      tabFailures.length ? 'failed' : 'done',
+      tabFailures.length
+        ? 'halnagad /show collected — failed/incomplete: '
+          + tabFailures.map((f) => f.key).join(', ')
+        : 'halnagad /show after every tab');
     fcReqCaptureIds(shown, 'halnagad /show',
       { scoreSource: 'server halnagad /show read-back' });
     fcReqCaptureIds(ben, 'halnagad beneficiary',
@@ -20645,6 +20819,31 @@
         ? 'server halnagad /show read-back'
         : (famResolved.scoreSource || fcReqResult.scoreSource || ''),
       openKind: payload._fcRequestTest ? 'draft' : 'applied' });
+    if (tabFailures.length) {
+      fcReqStep('consent', 'Consent / final', 'skipped',
+        'not finalized — incomplete tabs: '
+        + tabFailures.map((f) => f.key).join(', '));
+      const message = 'Incomplete — available halnagad tabs saved, '
+        + 'not finalized. Failed: '
+        + tabFailures.map((f) => f.key + ': ' + f.message).join('; ')
+        + '. Missing: '
+        + ((fcReqResult.missing || []).join('; ') || 'none')
+        + '. Resume retries failed/incomplete tabs only.';
+      fcReqResultPatch({ status: 'stopped',
+        stopStage: tabFailures[0].key, error: message,
+        finalizeResponse: null, pmtMissing: [...pmtBuilt.missing] });
+      fcReqSyncLists();
+      const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+        success: false, requestMode: true,
+        requestTest: !!payload._fcRequestTest, draftReady: false,
+        finalized: false, consent: 'manual',
+        consentMissing: [...(fcReqResult.missing || [])],
+        pmtMissing: [...pmtBuilt.missing], message });
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+        { detail }));
+      try { seqStatusPill(''); } catch (_) {}
+      return detail;
+    }
     if (payload._fcRequestTest) {
       await fcReqResolvePreviewFromList(vm, payload, 'draft');
       fcReqStep('consent', 'Consent / final', 'skipped',
@@ -20682,13 +20881,15 @@
         ])];
       if (submitMissing.length) {
         fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
-        fcReqStep('consent', 'Consent / final', 'failed',
-          'not finalized — missing manual PMT: '
+        fcReqAddMissing(submitMissing.map((x) => 'PMT: ' + x));
+        fcReqStep('eligibility', 'eligibility', 'failed',
+          'available tabs saved — missing manual PMT: '
           + submitMissing.join(', '));
-        throw fcReqError('consent', new Error(
+        return fcReqBlockedReturn('consent', new Error(
           'missing required PMT before finalize: '
           + submitMissing.join(', ')
-          + ' — nothing finalized; pick in panel and Resume'));
+          + ' — nothing finalized; pick in panel and Resume'),
+          'not finalized — incomplete PMT; Resume Eligibility only');
       }
     }
     fcReqThrowIfCancelled('halnagad finalize');
@@ -21142,6 +21343,60 @@
       errors.push('Programme missing — select a programme before verification');
     }
     return errors;
+  }
+  // (v202) Full preflight gather BEFORE captcha: every local
+  // check runs and all missing items are collected/shown at
+  // once. Hard items (identity/programme/year/gov-holder) block
+  // captcha because verification cannot run without them; soft
+  // missing (member/photo/PMT/address/spouse/cash) is shown and
+  // the run continues — available data still saves, missing is
+  // collected exact, finalize stays gated.
+  function fcReqPreflightAll(payload, vm, opts) {
+    const hard = fcReqPreflightErrors(payload, vm);
+    const missing = [...hard];
+    const head = (payload && payload.head) || {};
+    const checks = [
+      () => fcReqSpousePreflight(payload,
+        (opts && opts.liveBen) || null),
+      () => {
+        const out = [];
+        const mobile = String(head.mobile_number || head.mobile || '')
+          .replace(/\D+/g, '');
+        if (!/^01\d{9}$/.test(mobile)) out.push('personal: mobile (11-digit)');
+        for (const [field, label] of [
+            ['father_name_bn', 'personal: father name (Bangla)'],
+            ['father_name_en', 'personal: father name (English)'],
+            ['mother_name_bn', 'personal: mother name (Bangla)'],
+            ['mother_name_en', 'personal: mother name (English)']]) {
+          if (!String(head[field] || '').trim()) out.push(label);
+        }
+        return out;
+      },
+      () => fcReqMemberMissing(fcReqMemberRows(payload, null))
+        .map((x) => 'family: ' + x),
+      () => fcReqTabMissing('address',
+        fcReqAddressPayload(payload, (opts && opts.liveBen) || {}), {})
+        .map((x) => 'address: ' + x),
+      () => fcReqPhotoMissing(payload, {})
+        .map((slot) => 'photos: ' + slot + ' missing in panel'),
+      () => {
+        const rows = fcReqMemberRows(payload, null);
+        const built = fcReqPmtValues(null, {}, payload, rows,
+          { definitions: [] });
+        return (built.missing || []).map((x) => 'PMT: ' + x);
+      },
+      () => {
+        const cash = fcReqCashRowsMerge(payload && payload.cash_usages, []);
+        const total = cash.reduce((a, r) => a + Number(r.amount || 0), 0);
+        return cash.length && total !== 2500
+          ? ['cash_usage: Tk 2500 total (now ' + total + ')'] : [];
+      },
+    ];
+    for (const check of checks) {
+      try { missing.push(...(check() || [])); } catch (_) {}
+    }
+    return { hard: fcReqUniqueList(hard),
+      missing: fcReqUniqueList(missing) };
   }
   function fcReqProgramPreflight(payload, vm, pageData) {
     const root = (pageData && (pageData.data || pageData)) || {};
@@ -23242,10 +23497,29 @@
           'API context unavailable on current page — request stays here, no navigation'));
       }
       const vm = ctx.vm;
-      const preflightErrors = fcReqPreflightErrors(payload, vm);
-      if (preflightErrors.length) {
-        const detail = preflightErrors.join('; ');
-        fcReqStep('preparing', 'Preparing', 'failed', detail, { silent: true });
+      // (v202) Gather every local check before captcha and show
+      // the full Missing list in progress/result. Hard identity
+      // items block captcha; soft missing continues so available
+      // data can still save (finalize remains gated).
+      let existingEarly = null;
+      try { existingEarly = fcExistingDraftDetect(payload); } catch (_) {}
+      const preflight = fcReqPreflightAll(payload, vm,
+        { liveBen: existingEarly && existingEarly.liveBen });
+      fcReqAddMissing(preflight.missing);
+      if (preflight.missing.length) {
+        fcReqStep('preparing', 'Preparing',
+          preflight.hard.length ? 'failed' : 'running',
+          'missing before captcha: ' + preflight.missing.join('; ')
+            + (preflight.hard.length
+              ? ' — fix hard preflight first'
+              : ' — continuing, available data will save; '
+                + 'finalize gated until complete'),
+          { silent: true });
+        fcReqStatus('Request: preflight missing — '
+          + preflight.missing.join('; '));
+      }
+      if (preflight.hard.length) {
+        const detail = preflight.hard.join('; ');
         fcReqStep('captcha-image', 'Captcha image', 'skipped',
           'not fetched — fix preflight first', { silent: true });
         fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
@@ -23255,15 +23529,18 @@
         fcReqResultPatch({ verification: 'not started — preflight failed',
           captcha: { method: 'none', stage: 'preflight-failed',
             attempt: 0, error: detail } });
-        throw fcReqError('preflight', new Error(
-          'Preflight failed before captcha: ' + detail));
+        return fcReqBlockedReturn('preflight', new Error(
+          'Preflight failed before captcha: ' + detail),
+          'blocked — hard preflight failed; all missing collected');
       }
       const duplicatePerson = fcReqDuplicatePersonInPayload(payload);
       if (duplicatePerson) {
+        fcReqAddMissing([duplicatePerson]);
         fcReqStep('preparing', 'Preparing', 'failed',
           duplicatePerson, { silent: true });
-        throw fcReqError('duplicate-id-different-person',
-          new Error(duplicatePerson));
+        return fcReqBlockedReturn('duplicate-id-different-person',
+          new Error(duplicatePerson),
+          'blocked — duplicate ID, different person; nothing reused');
       }
       const resume = fcReqResumeMeta(payload);
       // Resume IDs/verification are trusted only when bound to
@@ -23296,17 +23573,17 @@
           || (payload._fcPreVerify
             && ['benefit','application','not_receiving']
               .includes(payload._fcPreVerify.verdict));
-        if (spouseMissing.length && benefitRoute) {
+        if (spouseMissing.length) {
+          // (v202) One missing field does not stop the run:
+          // collect it, save available fields/other pages in
+          // gather, mark only Personal incomplete, never finalize.
           const detail = spouseMissing.join(', ')
-            + ' — married head, fix husband name in panel first';
-          fcReqStep('personal_info', 'Personal Info tab', 'failed', detail);
-          fcReqStep('captcha-image', 'Captcha image', 'skipped',
-            'not fetched — husband name missing', { silent: true });
-          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
-            'not fetched — husband name missing', { silent: true });
-          fcReqStep('verification', 'Verification', 'skipped',
-            'not started — husband name missing', { silent: true });
-          throw fcReqError('personal_info', new Error(detail));
+            + ' — married head, fix husband name in panel';
+          fcReqAddMissing(spouseMissing);
+          if (benefitRoute) {
+            fcReqStep('personal_info', 'Personal Info tab', 'failed',
+              detail + ' — other tabs continue', { silent: true });
+          }
         }
       }
       const headIdNow = fcPayloadHeadId(payload);
@@ -23428,9 +23705,11 @@
         return check;
       })();
       fcReqStep('preparing', 'Preparing', 'done',
-        payload._fcTabVisual
+        (payload._fcTabVisual
           ? 'panel data checked · programme checking in parallel · Tab View website steps'
-          : 'panel data checked · programme checking in parallel · current page · no navigation',
+          : 'panel data checked · programme checking in parallel · current page · no navigation')
+          + ((fcReqResult.missing || []).length
+            ? ' · missing: ' + fcReqResult.missing.join('; ') : ''),
         { silent: true });
       if (inMatchingHalnagad) {
         // Exact waiting reason: no captcha/Verification wait at
@@ -23461,8 +23740,12 @@
         fcReqStep('verification', 'Verification', 'running', 'website Verify');
         const brnOutcome = await fcTabViewWebsiteVerify(payload, '', 'manual');
         if (!brnOutcome || !brnOutcome.verified) {
-          throw (brnOutcome && brnOutcome.error)
-            || new Error('website BRN verification failed — not submitted');
+          fcReqResultPatch({ verification: 'failed' });
+          return fcReqBlockedReturn('verification',
+            (brnOutcome && brnOutcome.error)
+              || new Error('website BRN verification failed — not submitted'),
+            'blocked — verification failed; server-dependent '
+              + 'save/finalize not attempted, missing/completed collected');
         }
         alreadyBeneficiary = !!brnOutcome.alreadyBeneficiary;
         fcReqResultPatch({ verification: alreadyBeneficiary
@@ -23499,7 +23782,13 @@
             onError: (error) => done({ error }),
           });
         });
-        if (verifyOutcome.error) throw verifyOutcome.error;
+        if (verifyOutcome.error) {
+          if (fcRequestCancelled) throw verifyOutcome.error;
+          fcReqResultPatch({ verification: 'failed' });
+          return fcReqBlockedReturn('verification', verifyOutcome.error,
+            'blocked — verification failed; server-dependent '
+              + 'save/finalize not attempted, missing/completed collected');
+        }
         alreadyBeneficiary = !!verifyOutcome.alreadyBeneficiary;
         payload._fcVerificationBody = verifyOutcome.body || {};
         payload._fcVerificationDecision = verifyOutcome.decision || null;
@@ -23693,8 +23982,9 @@
           || decision.kind === 'application') {
         if (Object.keys(fcReqValidationFieldErrors(preview)).length
             && !fcReqAlreadyBeneficiaryOutcome(preview)) {
-          throw fcReqError('benefit-decision',
-            previewError || new Error(fcReqServerErrorText(preview)));
+          return fcReqBlockedReturn('benefit-decision',
+            previewError || new Error(fcReqServerErrorText(preview)),
+            'blocked — benefit decision failed; save/finalize not attempted');
         }
         fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
           decision.detail || 'halnagad');
@@ -23702,15 +23992,17 @@
         return await fcReqHalnagadDirect(ctx, payload, preview);
       } else {
         if (previewError && !previewReceived) {
-          throw fcReqError('benefit-decision', new Error(
+          return fcReqBlockedReturn('benefit-decision', new Error(
             'benefit eligibility preview failed ('
             + (fcReqServerErrorText(previewError) || 'request failed')
-            + ') — stale panel verdict not used; not submitted'));
+            + ') — stale panel verdict not used; not submitted'),
+            'blocked — benefit preview failed; save/finalize not attempted');
         }
         if (Object.keys(fcReqValidationFieldErrors(preview)).length
             && decision.kind !== 'none') {
-          throw fcReqError('benefit-decision',
-            new Error(fcReqServerErrorText(preview)));
+          return fcReqBlockedReturn('benefit-decision',
+            new Error(fcReqServerErrorText(preview)),
+            'blocked — benefit decision failed; save/finalize not attempted');
         }
         fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
           decision.detail || 'normal');
@@ -23720,8 +24012,11 @@
       const pageDataResult = await pageDataPromise;
       fcReqThrowIfCancelled('page-data');
       if (!pageDataResult.ok) {
-        throw fcReqError('page-data', pageDataResult.error || new Error(
-          'application page-data unavailable on current page — no navigation'));
+        return fcReqBlockedReturn('page-data',
+          pageDataResult.error || new Error(
+            'application page-data unavailable on current page — no navigation'),
+          'blocked — page-data failed; independent missing checks '
+            + 'collected, save/finalize not attempted');
       }
       // v271 proven core: when the real website form VM is present,
       // prepare its model with runAutofill(requestModelOnly) and
@@ -23745,8 +24040,11 @@
         const modelDetail = await runAutofill(payload,
           { inner: true, requestModelOnly: true });
         if (!modelDetail || modelDetail.success === false) {
-          throw fcReqError('prepare', new Error(
-            (modelDetail && modelDetail.message) || 'form data preparation failed'));
+          return fcReqBlockedReturn('prepare', new Error(
+            (modelDetail && modelDetail.message)
+              || 'form data preparation failed'),
+            'blocked — form preparation failed; missing collected, '
+              + 'save/finalize not attempted');
         }
         fcReqStep('prepare', 'Prepare form data', 'done');
         // Owner repick: model preparation may mount a fresh form VM;
@@ -23759,8 +24057,10 @@
       const owner = fcReqSyntheticOwner(ctx, pageDataResult.data, payload);
       const subs = owner.sub_programs || [];
       if (subs.length > 1 && !owner.data.sub_program_id) {
-        throw fcReqError('programme', new Error(
-          'sub-programme not selected in panel data — select it in panel data, request stays on current page'));
+        fcReqAddMissing(['programme: sub-programme not selected']);
+        return fcReqBlockedReturn('programme', new Error(
+          'sub-programme not selected in panel data — select it in panel data, request stays on current page'),
+          'blocked — sub-programme missing; save/finalize not attempted');
       }
       owner.data.verification_type = verification.verification_type;
       owner.data.verification_number = verification.verification_number;
@@ -23774,8 +24074,11 @@
         const modelDetail = await runAutofill(payload,
           { inner: true, requestModelOnly: true, requestSynthetic: true });
         if (!modelDetail || modelDetail.success === false) {
-          throw fcReqError('prepare', new Error(
-            (modelDetail && modelDetail.message) || 'form data preparation failed'));
+          return fcReqBlockedReturn('prepare', new Error(
+            (modelDetail && modelDetail.message)
+              || 'form data preparation failed'),
+            'blocked — form preparation failed; missing collected, '
+              + 'save/finalize not attempted');
         }
         fcReqStep('prepare', 'Prepare form data', 'done');
         return await fcRunRequestMode(payload,
@@ -23788,10 +24091,15 @@
       const stage = (message.match(/stopped at ([^:]+):/) || [])[1] || 'request';
       if (!fcRequestCancelled) {
         fcReqStep(stage, stage, 'failed', message, { silent: true });
+        fcReqMarkDependentSkipped(
+          'blocked — ' + stage + ' failed; independent progress collected',
+          [stage]);
         fcReqResultPatch({ status: 'stopped', stopStage: stage, error: message });
       }
       const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: false,
-        requestMode: true, consent: 'manual', consentMissing: [], message });
+        requestMode: true, consent: 'manual',
+        consentMissing: fcReqResult ? [...(fcReqResult.missing || [])] : [],
+        message });
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
       try { seqStatusPill(''); } catch (_) {}
       return detail;
@@ -23949,7 +24257,8 @@
               { identityProvenReadback: !!draftId })) fd.set(f, v);
         else { try { fd.delete(f); } catch (_) {} }
       }
-      fd.set('is_declaration_consented', '1');
+      fd.set('is_declaration_consented',
+        opts.consentValue === undefined ? '1' : String(opts.consentValue));
       fd.set('account_type', '1');
       const _exAll = (owner && owner._fcExplicitBankAccount)
         || fcExplicitBankAccount(opts.payload || {});
@@ -23969,11 +24278,17 @@
     }
     if (moduleName === 'bank') {
       // Bank only: exact bank+branch IDs in payload, MFS not sent.
+      // (v202) Blank bank/branch does not block other modules:
+      // available fields are sent; server rejection or read-back
+      // proof marks only Bank failed/incomplete, never done.
       if (!Number(owner.data.bank_name) || !Number(owner.data.branch_name)) {
-        throw fcReqError('bank', new Error(
-          'bank name/branch blank before save (bank='
-          + (owner.data.bank_name || 'blank') + ', branch='
-          + (owner.data.branch_name || 'blank') + ') — Bank not saved'));
+        fcReqAddMissing([
+          !Number(owner.data.bank_name) && 'bank: bank name',
+          !Number(owner.data.branch_name) && 'bank: branch',
+        ].filter(Boolean));
+        fcReqStep('bank', 'bank', 'running',
+          'bank/branch blank — saving available fields; '
+          + 'Bank will not be marked done without read-back proof');
       }
       fd.set('account_type', '1');
       fd.set('bank_name', String(owner.data.bank_name));
@@ -24291,8 +24606,9 @@
         return detail;
       }
       if (!reqOpts.syntheticOwner && !reqOpts.owner) {
-        throw fcReqError('api-context', new Error(
-          'direct owner unavailable on current page — no navigation'));
+        return fcReqBlockedReturn('prepare', new Error(
+          'direct owner unavailable on current page — no navigation'),
+          'blocked — no direct owner; missing collected, save not attempted');
       }
       fcReqResultPatch({ verification: 'verified' });
       fcReqStep('verification', 'Verification', 'done', '', { silent: true });
@@ -24322,8 +24638,9 @@
         { inner: true, requestModelOnly: true,
           requestSynthetic: !!reqOpts.syntheticOwner });
       if (!modelDetail || modelDetail.success === false) {
-        throw fcReqError('prepare', new Error(
-          (modelDetail && modelDetail.message) || 'form data preparation failed'));
+        return fcReqBlockedReturn('prepare', new Error(
+          (modelDetail && modelDetail.message) || 'form data preparation failed'),
+          'blocked — form preparation failed; missing collected');
       }
       fcReqStep('prepare', 'Prepare form data', 'done');
       const owner = reqOpts.owner || reqOpts.syntheticOwner;
@@ -24356,9 +24673,11 @@
         } catch (e) {
           if (resume.draftId
               || (existing.draftId && existing.identityMatch)) {
-            throw fcReqError('readback', new Error(
+            return fcReqBlockedReturn('readback', new Error(
               'existing draft read-back failed — not creating a duplicate: '
-              + (fcReqServerErrorText(e) || 'request failed')));
+              + (fcReqServerErrorText(e) || 'request failed')),
+              'blocked — existing draft identity/read-back prerequisite; '
+              + 'no duplicate created, missing collected');
           }
           draftId = null;
           fcReqClearStaleDraftState([owner], { headId });
@@ -24379,9 +24698,11 @@
               preReadback.status || preReadback.application_status || '')
               .toLowerCase()) || !!preReadback.submitted_at;
           if (!preVerdict.ok && preSubmitted) {
-            throw fcReqError('duplicate-id-different-person', new Error(
-              preVerdict.reason + ' — submitted record not reused, '
-              + 'nothing overwritten or submitted'));
+            return fcReqBlockedReturn('duplicate-id-different-person',
+              new Error(preVerdict.reason
+                + ' — submitted record not reused, '
+                + 'nothing overwritten or submitted'),
+              'blocked — duplicate ID, different person; nothing reused');
           }
           if (!preVerdict.ok) {
             fcReqClearStaleDraftState([owner,
@@ -24512,8 +24833,12 @@
             if (savedMap.has(qid)) pmtBuilt.expected[qid] = savedMap.get(qid);
           }
         } catch (e) {
-          fcReqStep('pmt', 'pmt', 'failed', e.message);
-          throw fcReqError('pmt', e);
+          // (v202) PMT derivation failure marks only PMT; other
+          // modules/photos still gather and save available data.
+          fcReqStep('pmt', 'pmt', 'failed',
+            e.message + ' — other modules continue');
+          fcReqAddMissing(['pmt: ' + e.message]);
+          owner._fcPmtDerivationError = e.message;
         }
         if (!owner.data.house_size) owner.data.house_size = pmtBuilt.house.house_size;
         if (!owner.data.no_of_room
@@ -24558,20 +24883,42 @@
       // Submit: completeness first, photo uploads, ONE
       // module=all, read-back, consent in all, finalize.
       const submitUploadOnly = !payload._fcRequestTest;
-      if (submitUploadOnly) {
-        await fcReqEnsureNormalBranch(owner, payload);
-        const submitMissing = fcReqSubmitMissing(owner, payload,
-          pmtBuilt, modelDetail, proof);
-        if (submitMissing.length) {
-          fcReqStep('completeness', 'Completeness check', 'failed',
-            'missing: ' + submitMissing.join('; '));
-          throw fcReqError('completeness', new Error(
-            'missing required fields before Submit upload: '
-            + submitMissing.join('; ')
-            + ' — nothing uploaded, saved or finalized'));
+      // (v202) Gather outcomes: failures/missing collect here;
+      // independent modules/photos/read-back/completeness all run.
+      const gatherFailures = [];
+      let submitMissingList = [];
+      const recordGatherFailure = (key, error, missingItems) => {
+        const message = error && error.message
+          ? error.message : String(error || key);
+        if (!gatherFailures.some((f) => f.key === key)) {
+          gatherFailures.push({ key, message });
         }
-        fcReqStep('completeness', 'Completeness check', 'done',
-          'every required field checked');
+        if (missingItems && missingItems.length) {
+          fcReqAddMissing(missingItems);
+        }
+        fcReqStep(key, key, 'failed',
+          message + ' — other independent progress continues');
+      };
+      if (submitUploadOnly) {
+        try { await fcReqEnsureNormalBranch(owner, payload); }
+        catch (e) {
+          recordGatherFailure('bank', e,
+            ['bank: branch load failed — Resume to retry']);
+        }
+        submitMissingList = fcReqSubmitMissing(owner, payload,
+          pmtBuilt, modelDetail, proof);
+        if (submitMissingList.length) {
+          // (v202) Missing does not block saving the rest:
+          // photos upload and one module=all saves available
+          // fields (consent off); only finalize is gated.
+          fcReqAddMissing(submitMissingList);
+          fcReqStep('completeness', 'Completeness check', 'failed',
+            'missing: ' + submitMissingList.join('; ')
+            + ' — available fields still save, finalize gated');
+        } else {
+          fcReqStep('completeness', 'Completeness check', 'done',
+            'every required field checked');
+        }
         for (const m of ['personal','address','program','bank',
             'pmt','family','cash_usage','external']) {
           fcReqStep(m, m, 'skipped',
@@ -24583,10 +24930,17 @@
           'resumed — read-back verified, skipped');
         await showSkipped('personal');
       } else {
-        draftId = await fcReqSaveModule(owner, 'personal', draftId, saveOpts);
+        try {
+          draftId = await fcReqSaveModule(owner, 'personal', draftId, saveOpts);
+        } catch (e) {
+          if (fcRequestCancelled) throw e;
+          recordGatherFailure('personal', e);
+        }
       }
-      if (!submitUploadOnly && !draftId) {
-        throw fcReqError('personal', new Error('draft was not created'));
+      if (!submitUploadOnly && !draftId
+          && !gatherFailures.some((f) => f.key === 'personal')) {
+        recordGatherFailure('personal',
+          new Error('draft was not created'));
       }
       const modules = submitUploadOnly ? [] : ['address', 'program', 'bank'];
       if (!submitUploadOnly) {
@@ -24594,54 +24948,111 @@
         if (owner.external_user_info) modules.push('external');
         else fcReqStep('external', 'External module', 'skipped', 'no external data');
       }
-      for (const m of modules) {
-        if (m === 'family' && !skipModule(m)) {
-          // Member preflight at Family only: personal/photos/
-          // address/program/bank/PMT already carried visibly.
-          // Tab View opens/fills Family Members first so the
-          // exact missing field is seen before stopping.
-          const normalMemberMissing =
-            fcReqMemberMissing(fcReqMemberRows(payload, null));
-          if (normalMemberMissing.length) {
-            if (fcReqVisualEnabled()) {
-              try {
-                await fcReqVisualFillNormal('family', owner,
-                  { expectedId: headId, payload });
-              } catch (_) {}
+      {
+        // (v202) Independent modules gather in parallel
+        // (Promise.allSettled): one module rejection/missing
+        // field marks only that module; the rest still save.
+        // Tab View visual fill shares the DOM, so it runs
+        // sequentially but with the same continue-on-error.
+        // Personal/draft creation above is the prerequisite;
+        // without a draft, module saves are dependent-skipped
+        // while photos/completeness checks still run.
+        let moduleJobs = modules.map((m) => ({
+          key: m,
+          run: async () => {
+            const moduleMissing = [];
+            if (m === 'family' && !skipModule(m)) {
+              const normalMemberMissing =
+                fcReqMemberMissing(fcReqMemberRows(payload, null));
+              if (normalMemberMissing.length) {
+                moduleMissing.push(...normalMemberMissing
+                  .map((x) => 'family: ' + x));
+                fcReqAddMissing(moduleMissing);
+                if (fcReqVisualEnabled()) {
+                  try {
+                    await fcReqVisualFillNormal('family', owner,
+                      { expectedId: headId, payload });
+                  } catch (_) {}
+                }
+              }
             }
-            fcReqStep('family', 'family', 'failed',
-              'missing required member fields (advisory, v271 save '
-              + 'continues): ' + normalMemberMissing.join(', '),
-              { silent: true });
+            if (m === 'pmt' && pmtBuilt.missing.length) {
+              moduleMissing.push(...pmtBuilt.missing
+                .map((x) => 'PMT: ' + x));
+            }
+            if (skipModule(m)) {
+              fcReqStep(m, m, 'done', m === 'pmt'
+                ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
+                  + pmtBuilt.requiredCount + ' saved values verified, skipped'
+                  + (pmtMissingAdvisory ? '; ' + pmtMissingAdvisory : '')
+                : 'resumed — read-back verified, skipped');
+              await showSkipped(m);
+              return draftId;
+            }
+            const savedId = await fcReqSaveModule(owner, m, draftId, saveOpts);
+            if (moduleMissing.length && m !== 'pmt') {
+              // Available fields saved; missing field keeps only
+              // this module incomplete for Resume (never invented).
+              const err = new Error('available fields saved; missing: '
+                + moduleMissing.join(', '));
+              recordGatherFailure(m, err, moduleMissing);
+            }
+            return savedId;
+          },
+        }));
+        if (!submitUploadOnly && !draftId) {
+          for (const m of modules) {
+            fcReqStep(m, m, 'skipped',
+              'blocked — no draft (personal failed); '
+              + 'independent checks continue');
           }
+          moduleJobs = [];
         }
-        if (skipModule(m)) {
-          fcReqStep(m, m, 'done', m === 'pmt'
-            ? 'resumed — PMT ' + pmtBuilt.filledCount + '/'
-              + pmtBuilt.requiredCount + ' saved values verified, skipped'
-              + (pmtMissingAdvisory ? '; ' + pmtMissingAdvisory : '')
-            : 'resumed — read-back verified, skipped');
-          await showSkipped(m);
-        } else {
-          draftId = await fcReqSaveModule(owner, m, draftId, saveOpts);
-          // No step overwrite: save module already set pmt
-          // done/failed diagnostic from its read-back proof.
+        if (moduleJobs.length && modules.includes('bank')
+            && !fcReqVisualEnabled()) {
+          // Pre-load branch once before parallel saves so bank
+          // mutation does not race the other module builders.
+          try { await fcReqEnsureNormalBranch(owner, payload); }
+          catch (e) {
+            recordGatherFailure('bank', e,
+              ['bank: branch load failed — Resume to retry']);
+            moduleJobs = moduleJobs.filter((j) => j.key !== 'bank');
+          }
+          try { fcReqApplySameAsPermanent(owner, payload); } catch (_) {}
+        }
+        const outcomes = fcReqVisualEnabled()
+          ? await (async () => {
+              const out = [];
+              for (const job of moduleJobs) {
+                out.push(...await fcReqGather([job]));
+              }
+              return out;
+            })()
+          : await fcReqGather(moduleJobs);
+        for (const outcome of outcomes) {
+          if (outcome.ok && outcome.value) draftId = outcome.value;
+          if (!outcome.ok) {
+            if (fcRequestCancelled) throw outcome.error;
+            recordGatherFailure(outcome.key, outcome.error);
+          }
         }
       }
       // Atik order: other data first, photos last. Submit:
       // completeness already passed, photos upload first here.
-      {
-        const missingPhotos = fcReqPhotoMissing(payload, proof);
-        if (missingPhotos.length) {
-          fcReqStep('photos-upload', 'Photos upload', 'failed',
-            'photo missing in panel: ' + missingPhotos.join(', '));
-          fcReqResultPatch({ photos: { done: 3 - missingPhotos.length,
-            total: 3, slots: {} } });
-          throw fcReqError('photos', new Error(
-            'photo missing in panel: ' + missingPhotos.join(', ')
-            + ' — add Applicant/Signature/House photos first; '
-            + 'media not saved, nothing finalized'));
+      const missingPhotoSlots = fcReqPhotoMissing(payload, proof);
+      if (missingPhotoSlots.length) {
+        // (v202) Missing photo slots collect exact; present
+        // slots still upload in parallel, other progress and
+        // read-back/completeness continue, finalize gated.
+        fcReqAddMissing(missingPhotoSlots
+          .map((slot) => 'photos: ' + slot + ' missing in panel'));
+        for (const slot of missingPhotoSlots) {
+          fcReqStep('photo-' + slot, slot, 'failed',
+            'photo missing in panel — other photos continue');
         }
+        recordGatherFailure('photos', new Error(
+          'photo missing in panel: ' + missingPhotoSlots.join(', ')),
+          missingPhotoSlots.map((slot) => 'photos: ' + slot));
       }
       fcReqStep('photos-upload', 'Photos upload', 'running');
       fcReqStatus('Request: uploading photos…');
@@ -24660,7 +25071,8 @@
             });
             if (!im || !im.dataUrl) {
               if (!(proof['photo-' + slot] && resume.photos.includes(slot))) {
-                throw fcReqError('photo-' + slot, new Error('photo missing in panel'));
+                fcReqStep('photo-' + slot, slot, 'failed',
+                  'photo missing in panel — other photos continue');
               }
             } else {
               await fcReqVisualNormalPhoto(slot, im.dataUrl,
@@ -24915,60 +25327,121 @@
         .filter((f) => f && f.slot)
         .map((f) => f.slot + ': ' + (f.message || 'upload failed'));
       if (photoFailed.length) {
-        throw fcReqError('photos', new Error(
-          'photo upload failed: ' + photoFailed.join('; ')));
+        recordGatherFailure('photos', new Error(
+          'photo upload failed: ' + photoFailed.join('; ')),
+          photoFailed.map((x) => 'photos: ' + x));
       }
-      // Live bundle may name the media module 'media'; saved bundle
-      // proves 'photos'. Try proven name, then the live alias once.
-      if (((fcReqResult && fcReqResult.photos.done) || 0) < 3) {
-        fcReqStep('photos', 'photos', 'failed',
-          'Photos ' + ((fcReqResult && fcReqResult.photos.done) || 0)
-          + '/3 — media not done');
-        throw fcReqError('photos', new Error(
-          'Photos ' + ((fcReqResult && fcReqResult.photos.done) || 0)
-          + '/3 — media module not saved as done'));
+      const photosDoneCount = (fcReqResult && fcReqResult.photos.done) || 0;
+      if (photosDoneCount < 3
+          && !gatherFailures.some((f) => f.key === 'photos')) {
+        recordGatherFailure('photos', new Error(
+          'Photos ' + photosDoneCount + '/3 — incomplete'));
       }
+      const submitIncomplete = submitUploadOnly
+        && (submitMissingList.length > 0 || gatherFailures.length > 0
+          || photosDoneCount < 3);
       if (submitUploadOnly) {
-        // ONE complete save-draft module=all (reuse opened
-        // draft_id), consent=1 inside it. No module saves.
-        try { owner.isDeclarationConsented = 1; } catch (_) {}
+        // ONE save-draft module=all (reuse opened draft_id).
+        // Complete: consent=1 inside it. Incomplete: available
+        // fields still save with consent=0, finalize gated.
+        try { owner.isDeclarationConsented = submitIncomplete ? 0 : 1; }
+        catch (_) {}
         fcReqStep('all', 'Complete form save', 'running',
-          'one save-draft module=all');
-        draftId = await fcReqSaveModule(owner, 'all', draftId, saveOpts);
-        fcReqStep('photos', 'photos', 'done',
-          'stored paths included in module=all');
-        fcReqStep('all', 'Complete form save', 'done',
-          'module=all saved');
-      } else if (skipModule('photos')) {
+          submitIncomplete
+            ? 'one save-draft module=all — available fields, consent off'
+            : 'one save-draft module=all');
+        try {
+          draftId = await fcReqSaveModule(owner, 'all', draftId,
+            { ...saveOpts, consentValue: submitIncomplete ? 0 : 1 });
+          if (photosDoneCount === 3) {
+            fcReqStep('photos', 'photos', 'done',
+              'stored paths included in module=all');
+          }
+          fcReqStep('all', 'Complete form save',
+            submitIncomplete ? 'failed' : 'done',
+            submitIncomplete
+              ? 'available fields saved in module=all — incomplete, '
+                + 'not finalized; Resume failed/incomplete only'
+              : 'module=all saved');
+          if (submitIncomplete
+              && !gatherFailures.some((f) => f.key === 'all')) {
+            gatherFailures.push({ key: 'all',
+              message: 'incomplete — available fields saved, not finalized' });
+          }
+        } catch (e) {
+          if (fcRequestCancelled) throw e;
+          recordGatherFailure('all', e);
+        }
+      } else if (!draftId) {
+        fcReqStep('photos', 'photos', 'skipped',
+          'blocked — no draft; photo checks collected');
+      } else if (skipModule('photos') && photosDoneCount === 3) {
         fcReqStep('photos', 'photos', 'done',
           'resumed — read-back verified, skipped');
         await showSkipped('photos');
-      } else {
+      } else if (photosDoneCount > 0) {
+        // Partial photos: save available stored paths; missing
+        // slots stay incomplete for Resume.
         try { draftId = await fcReqSaveModule(owner, 'photos', draftId, saveOpts); }
         catch (e) {
-          if (/module/i.test(e.message)) draftId = await fcReqSaveModule(owner, 'media', draftId, saveOpts);
-          else throw e;
+          if (fcRequestCancelled) throw e;
+          if (/module/i.test(e.message)) {
+            try {
+              draftId = await fcReqSaveModule(owner, 'media', draftId, saveOpts);
+            } catch (e2) {
+              if (fcRequestCancelled) throw e2;
+              recordGatherFailure('photos', e2);
+            }
+          } else recordGatherFailure('photos', e);
         }
+        if (photosDoneCount < 3) {
+          fcReqStep('photos', 'photos', 'failed',
+            'available photos saved — Photos ' + photosDoneCount
+            + '/3 incomplete, Resume missing slots only');
+        }
+      } else {
+        fcReqStep('photos', 'photos', 'failed',
+          'no photo stored — media not saved, other progress collected');
       }
       fcReqStep('readback', 'Read-back', 'running');
       fcReqStatus('Request: reading back draft…');
-      let readback;
-      try {
-        const res = await owner.$axios.get(fcReqApiUrl(owner,
-          'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
-          { params: { lang: 'bn' }, timeout: 60000 });
-        readback = (res && res.data && (res.data.data || res.data)) || {};
-      } catch (e) { throw fcReqError('readback', e); }
-      const finalVerdict = fcReqIdentityVerdict(payload,
-        fcReqHeadDetailFrom(readback));
-      if (!finalVerdict.ok) {
-        throw fcReqError('readback', new Error(
-          finalVerdict.reason + ' — draft not accepted for this '
-          + 'head, nothing finalized'));
+      let readback = null;
+      let readbackIdentityOk = false;
+      if (!draftId) {
+        fcReqStep('readback', 'Read-back', 'skipped',
+          'blocked — no draft to read back; missing collected');
+        fcReqResultPatch({ readback: { status: 'skipped',
+          detail: 'no draft — personal/module save failed' } });
+      } else {
+        try {
+          const res = await owner.$axios.get(fcReqApiUrl(owner,
+            'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
+            { params: { lang: 'bn' }, timeout: 60000 });
+          readback = (res && res.data && (res.data.data || res.data)) || {};
+        } catch (e) {
+          if (fcRequestCancelled) throw e;
+          recordGatherFailure('readback', e);
+          fcReqResultPatch({ readback: { status: 'failed',
+            detail: (e && e.message) || 'read-back failed' } });
+        }
       }
-      fcReqCaptureIds(readback, 'final draft read-back',
-        { draftId, scoreSource: 'server draft read-back' });
-      const mismatchAll = fcReqReadbackCheck(readback, payload, owner, mediaVm);
+      if (readback) {
+        const finalVerdict = fcReqIdentityVerdict(payload,
+          fcReqHeadDetailFrom(readback));
+        readbackIdentityOk = !!finalVerdict.ok;
+        if (!finalVerdict.ok) {
+          recordGatherFailure('readback', new Error(
+            finalVerdict.reason + ' — draft not accepted for this '
+            + 'head, nothing finalized'));
+          fcReqResultPatch({ readback: { status: 'mismatch',
+            detail: finalVerdict.reason } });
+        } else {
+          fcReqCaptureIds(readback, 'final draft read-back',
+            { draftId, scoreSource: 'server draft read-back' });
+        }
+      }
+      const mismatchAll = readback && readbackIdentityOk
+        ? fcReqReadbackCheck(readback, payload, owner, mediaVm) : [];
       const pmtAdvisory = submitUploadOnly ? []
         : mismatchAll.filter((m) => /^pmt/.test(m));
       const mismatch = submitUploadOnly ? mismatchAll
@@ -24984,26 +25457,33 @@
           { silent: true });
       }
       if (mismatch.length) {
-        fcReqStep('readback', 'Read-back', 'failed', mismatch.join(', '));
-        fcReqResultPatch({ readback: { status: 'mismatch', detail: mismatch.join(', ') } });
-        throw fcReqError('readback', new Error(
+        fcReqAddMissing(mismatch.map((x) => 'read-back: ' + x));
+        recordGatherFailure('readback', new Error(
           'saved draft does not match: ' + mismatch.join(', ')));
+        fcReqResultPatch({ readback: { status: 'mismatch', detail: mismatch.join(', ') } });
+      } else if (readback && readbackIdentityOk) {
+        fcReqStep('readback', 'Read-back', 'done',
+          pmtMissingAdvisory ? 'match — ' + pmtMissingAdvisory : 'match');
       }
-      fcReqStep('readback', 'Read-back', 'done',
-        pmtMissingAdvisory ? 'match — ' + pmtMissingAdvisory : 'match');
-      const famRead = await fcReqResolveFamily(owner,
-        [readback, { draft_id: draftId }]);
-      fcReqResultPatch({ readback: { status: 'match',
-          detail: 'draft read-back matched'
-            + (pmtMissingAdvisory ? ' — ' + pmtMissingAdvisory : '') },
+      const famRead = readback && readbackIdentityOk
+        ? await fcReqResolveFamily(owner, [readback, { draft_id: draftId }])
+        : {};
+      fcReqResultPatch({
+        ...(readback && readbackIdentityOk && !mismatch.length
+          ? { readback: { status: 'match',
+              detail: 'draft read-back matched'
+                + (pmtMissingAdvisory ? ' — ' + pmtMissingAdvisory : '') } }
+          : {}),
         pmtMissing: [...pmtBuilt.missing],
         familyId: '', familyIdSource: '',
         headName: famRead.headName || fcReqResult.headName || '',
-        score: fcReqScoreFrom(readback) ?? famRead.score ?? fcReqResult.score,
-        scoreSource: fcReqScoreFrom(readback) !== null
+        score: (readback ? fcReqScoreFrom(readback) : null)
+          ?? famRead.score ?? fcReqResult.score,
+        scoreSource: readback && fcReqScoreFrom(readback) !== null
           ? 'server draft read-back'
           : (famRead.scoreSource || fcReqResult.scoreSource || ''),
-        draftId: String(draftId), draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
+        ...(draftId ? { draftId: String(draftId),
+          draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' } : {}) });
       // Completeness: manual PMT missing is Draft/Tab advisory
       // (draft ready with exact list shown) and a Submit gate
       // before consent/finalize. Other unfilled options keep the
@@ -25023,34 +25503,65 @@
           + unfilled.join('; '), { silent: true });
         fcReqResultPatch({ advisoryMissing: [...unfilled] });
       } else if (unfilled.length) {
-        fcReqStep('completeness', 'Completeness check', 'failed',
-          'missing: ' + unfilled.join('; '));
-        throw fcReqError('completeness', new Error(
-          'missing: ' + unfilled.join('; ')));
-      } else {
+        fcReqAddMissing(unfilled);
+        recordGatherFailure('completeness', new Error(
+          'missing: ' + unfilled.join('; ')), unfilled);
+      } else if (!submitMissingList.length) {
         fcReqStep('completeness', 'Completeness check', 'done',
           payload._fcRequestTest
             ? 'draft saved, read-back matched — no missing site fields'
             : 'every required field checked', { silent: true });
       }
       if (!payload._fcRequestTest && pmtAdvisory.length) {
-        fcReqStep('consent', 'Consent / final', 'failed',
-          'not finalized — available PMT read-back incomplete: '
-          + pmtAdvisory.join(', '));
-        throw fcReqError('consent', new Error(
+        recordGatherFailure('pmt', new Error(
           'PMT saved values incomplete before finalize: '
-          + pmtAdvisory.join(', ')
-          + ' — nothing finalized; Resume to re-save PMT'));
+          + pmtAdvisory.join(', ')),
+          pmtAdvisory.map((x) => 'PMT: ' + x));
       }
       if (!payload._fcRequestTest && pmtBuilt.missing.length) {
         fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
-        fcReqStep('consent', 'Consent / final', 'failed',
-          'not finalized — missing manual PMT: '
-          + pmtBuilt.missing.join(', '));
-        throw fcReqError('consent', new Error(
-          'missing required PMT before finalize: '
-          + pmtBuilt.missing.join(', ')
-          + ' — nothing finalized; pick in panel and Resume'));
+        fcReqAddMissing(pmtBuilt.missing.map((x) => 'PMT: ' + x));
+        if (!gatherFailures.some((f) => f.key === 'pmt')) {
+          gatherFailures.push({ key: 'pmt',
+            message: 'missing manual PMT: ' + pmtBuilt.missing.join(', ') });
+        }
+      }
+      // (v202) Final gate: any gathered failure/incomplete
+      // required item stops here with full Missing/Completed/
+      // Failed lists — available data already saved, consent/
+      // finalize never attempted. Draft PMT-manual advisory
+      // alone stays draft-ready (established rule).
+      {
+        const draftPmtAdvisoryOnly = payload._fcRequestTest
+          && gatherFailures.length === 0;
+        if (gatherFailures.length && !draftPmtAdvisoryOnly) {
+          fcReqStep('consent', 'Consent / final', 'skipped',
+            'not finalized — incomplete: '
+              + gatherFailures.map((f) => f.key).join(', '));
+          const message = 'Incomplete — available data saved, '
+            + 'not finalized. Failed: '
+            + gatherFailures.map((f) => f.key + ': ' + f.message).join('; ')
+            + '. Missing: '
+            + ((fcReqResult.missing || []).join('; ') || 'none')
+            + '. Resume retries failed/incomplete only.';
+          fcReqResultPatch({ status: 'stopped',
+            stopStage: gatherFailures[0].key, error: message,
+            finalizeResponse: null,
+            pmtMissing: [...pmtBuilt.missing] });
+          fcReqSyncLists();
+          const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+            success: false, requestMode: true,
+            requestTest: !!payload._fcRequestTest,
+            draftReady: false, finalized: false, draftId,
+            consent: 'manual',
+            consentMissing: [...(fcReqResult.missing || [])],
+            pmtMissing: [...pmtBuilt.missing], photos: photoResults,
+            message });
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+            { detail }));
+          try { seqStatusPill(''); } catch (_) {}
+          return detail;
+        }
       }
       if (payload._fcRequestTest) {
         await fcReqResolvePreviewFromList(owner, payload, 'draft');
@@ -25237,9 +25748,16 @@
       const message = err && err.message ? err.message : 'Request mode failed — press Auto-Fill instead.';
       const stage = (message.match(/stopped at ([^:]+):/) || [])[1] || 'request';
       fcReqStep(stage, stage, 'failed', message);
+      if (!fcRequestCancelled) {
+        fcReqMarkDependentSkipped(
+          'blocked — ' + stage + ' failed; independent progress collected',
+          [stage]);
+      }
       fcReqResultPatch({ status: 'stopped', stopStage: stage, error: message });
       const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: false,
-        requestMode: true, consent: 'manual', consentMissing: [], message });
+        requestMode: true, consent: 'manual',
+        consentMissing: fcReqResult ? [...(fcReqResult.missing || [])] : [],
+        message });
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
       try { seqStatusPill(''); } catch (_) {}
       return detail;

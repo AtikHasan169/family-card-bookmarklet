@@ -235,7 +235,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.345-live';
+const CURRENT_VERSION_TAG = 'v4.9.346-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -244,7 +244,7 @@ const CURRENT_VERSION_TAG = 'v4.9.345-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v201';
+const EXPECTED_INJECTOR_VERSION = 'v202';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -28705,6 +28705,8 @@ function saveRequestResult(r) {
       && (clean._progressRun === undefined
         || clean._progressRun === requestProgressActiveRun)) {
     clean = { ...prev, ...clean, _progressRun: requestProgressActiveRun,
+      missing: [...new Set([...(prev.missing || []),
+        ...(clean.missing || [])])],
       steps: mergeRequestProgressSteps(prev.steps, clean.steps) };
     if (requestProgressCancelledRun === requestProgressActiveRun
         && clean.status !== 'submitted' && clean.status !== 'draft-ready') {
@@ -28734,6 +28736,17 @@ function saveRequestResult(r) {
     clean.recordId = ''; clean.recordIdMasked = '';
   }
   clean.steps = normalizeRequestProgressSteps(clean);
+  {
+    const lists = requestResultLists(clean);
+    clean.missing = lists.missing;
+    clean.completed = lists.completed;
+    clean.failed = lists.failed;
+    clean.skipped = lists.skipped;
+    clean.completedSteps = clean.steps
+      .filter((s) => s.status === 'done').map((s) => s.key);
+    clean.failedSteps = clean.steps
+      .filter((s) => s.status === 'failed').map((s) => s.key);
+  }
   if (!(clean.status === 'submitted' && !clean.test && clean.familyId)) {
     clean.familyId = ''; clean.familyIdSource = '';
     if (clean.finalizeResponse && typeof clean.finalizeResponse === 'object') {
@@ -28763,6 +28776,9 @@ function saveRequestResult(r) {
     openFallbackReason: clean.openFallbackReason || '',
     completedSteps: (clean.steps || [])
       .filter((s) => s.status === 'done').map((s) => s.key),
+    failedSteps: (clean.steps || [])
+      .filter((s) => s.status === 'failed').map((s) => s.key),
+    missing: [...(clean.missing || [])],
     failedStep: clean.stopStage || ((clean.steps || [])
       .find((s) => s.status === 'failed') || {}).key || '',
     verificationDone: /verified|already beneficiary/i
@@ -28800,6 +28816,39 @@ function benefitDecisionText(r) {
     + (d.programmeId ? ' (' + d.programmeId + ')' : '')
     + ' · can_offer_migrate ' + (d.canOffer === true);
 }
+function requestResultLists(r) {
+  const uniq = (items) => [...new Set((items || [])
+    .map((x) => String(x || '').trim()).filter(Boolean))];
+  const steps = (r && r.steps) || [];
+  const labelOf = (s) => s.label + (s.detail ? ' — ' + s.detail : '');
+  return {
+    missing: uniq([...((r && r.missing) || []),
+      ...((r && r.advisoryMissing) || []),
+      ...(((r && r.pmtMissing) || []).map((x) => 'PMT: ' + x))]),
+    completed: uniq(((r && r.completed) || []).length
+      ? r.completed
+      : steps.filter((s) => s.status === 'done').map((s) => s.label)),
+    failed: uniq(((r && r.failed) || []).length
+      ? r.failed
+      : steps.filter((s) => s.status === 'failed').map(labelOf)),
+    skipped: uniq(((r && r.skipped) || []).length
+      ? r.skipped
+      : steps.filter((s) => s.status === 'skipped').map(labelOf)),
+  };
+}
+function requestResultListsHtml(r) {
+  const lists = requestResultLists(r);
+  const block = (title, items, color) => items.length
+    ? '<div style="margin-top:4px"><b' + (color
+        ? ' style="color:' + color + '"' : '') + '>' + title
+      + ' (' + items.length + '):</b><div>'
+      + items.map((x) => '• ' + requestResultEscape(x)).join('<br>')
+      + '</div></div>' : '';
+  return block('Missing', lists.missing, 'var(--danger,#dc2626)')
+    + block('Completed', lists.completed)
+    + block('Failed', lists.failed, 'var(--danger,#dc2626)')
+    + block('Skipped', lists.skipped);
+}
 function requestResultCopyText(r) {
   if (!r) return '';
   const lines = ['Family Card ' + requestResultModeLabel(r) + ' Result'];
@@ -28825,6 +28874,18 @@ function requestResultCopyText(r) {
   lines.push('Read-back: ' + ((r.readback && r.readback.status) || 'pending')
     + ((r.readback && r.readback.detail) ? ' — ' + r.readback.detail : ''));
   lines.push('Status: ' + (r.status || 'running'));
+  {
+    const lists = requestResultLists(r);
+    const pushList = (title, items) => {
+      lines.push(title + ' (' + items.length + '):'
+        + (items.length ? '' : ' none'));
+      for (const item of items) lines.push('  - ' + item);
+    };
+    pushList('Missing', lists.missing);
+    pushList('Completed', lists.completed);
+    pushList('Failed', lists.failed);
+    pushList('Skipped', lists.skipped);
+  }
   if (requestResultScoreText(r)) lines.push(requestResultScoreText(r));
   // Draft/Preview/Application IDs are listed full above.
   if (Array.isArray(r.advisoryMissing) && r.advisoryMissing.length) {
@@ -28889,6 +28950,7 @@ function renderRequestResultCard() {
       + (s.detail ? ' <span style="color:var(--muted)">— ' + requestResultEscape(s.detail) + '</span>' : '')
       + '</div>').join('') + '</div>');
   }
+  rows.push(requestResultListsHtml(r));
   rows.push('<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
     + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>');
   rows.push('<div><b>Status:</b> ' + requestResultEscape(r.status || 'running')
@@ -29201,7 +29263,8 @@ function requestResumeAvailable(r) {
   if (requestResultNameMismatch(r)) return false;
   if (r.status === 'submitted') return false;
   if (r.status === 'draft-ready') {
-    return Array.isArray(r.pmtMissing) && r.pmtMissing.length > 0;
+    const lists = requestResultLists(r);
+    return lists.missing.length > 0 || lists.failed.length > 0;
   }
   if (r.status === 'stopped') return true;
   // Panel reload mid-run: restored running result, no explicit run.
@@ -29228,6 +29291,11 @@ function requestResumeMetaOf(r) {
     openFallbackReason: m.openFallbackReason || r.openFallbackReason || '',
     completedSteps: Array.isArray(m.completedSteps) ? m.completedSteps
       : (r.steps || []).filter((s) => s.status === 'done').map((s) => s.key),
+    failedSteps: Array.isArray(m.failedSteps) ? m.failedSteps
+      : (r.steps || []).filter((s) => s.status === 'failed')
+        .map((s) => s.key),
+    missing: Array.isArray(m.missing) ? m.missing
+      : requestResultLists(r).missing,
     failedStep: m.failedStep || r.stopStage || '',
     verificationDone: m.verificationDone !== undefined
       ? !!m.verificationDone
@@ -29262,7 +29330,8 @@ function startRequestResume() {
   }
   pendingRequestResumeMeta = meta;
   startRequestProgressPopup(meta);
-  if (!(requestResultState && requestResultState.stopStage === 'preflight')) {
+  if (!(requestResultState && requestResultState.stopStage === 'preflight'
+      && requestResultState.status === 'stopped')) {
     void triggerFormAutofill(true, meta);
   } else pendingRequestResumeMeta = null;
 }
@@ -29351,6 +29420,20 @@ function startRequestProgressPopup(resumeSeed) {
       preflightErrors.push('Duplicate ID, different person: same '
         + 'NID/BRN with different date of birth/name — fix the ID '
         + 'in the panel first');
+    }
+  }
+  const softMissing = [];
+  {
+    const slots = new Set((state.pulledImages || [])
+      .map((im) => im && im.slot).filter(Boolean));
+    for (const slot of ['image', 'signature', 'house_image']) {
+      if (!slots.has(slot)) softMissing.push('photos: ' + slot + ' missing in panel');
+    }
+    const mobile = String(head.mobile_number || head.mobile || '')
+      .replace(/\D+/g, '');
+    if (!/^01\d{9}$/.test(mobile)) softMissing.push('personal: mobile (11-digit)');
+    if (resumeSeed && Array.isArray(resumeSeed.missing)) {
+      softMissing.push(...resumeSeed.missing);
     }
   }
   requestProgressActiveRun = ++requestProgressRunSeq;
@@ -29444,6 +29527,8 @@ function startRequestProgressPopup(resumeSeed) {
       slots: Object.fromEntries(((resumeSeed && resumeSeed.photos) || [])
         .map((k) => [k, true])) },
     steps, readback: { status: 'pending', detail: '' },
+    missing: [...new Set([...preflightErrors, ...softMissing])],
+    completed: [], failed: [], skipped: [],
     status: preflightErrors.length ? 'stopped' : 'running',
     score: resumeSeed && resumeSeed.score !== undefined
       ? resumeSeed.score : null,
@@ -29608,8 +29693,12 @@ function renderRequestProgressPopup() {
   }
   const finalEl = $('requestProgressFinal');
   if (finalEl) {
-    finalEl.classList.toggle('show', final);
-    if (final) {
+    const listsNow = requestResultLists(r);
+    finalEl.classList.toggle('show',
+      final || listsNow.missing.length > 0);
+    if (!final && listsNow.missing.length) {
+      finalEl.innerHTML = requestResultListsHtml(r);
+    } else if (final) {
       finalEl.innerHTML =
         (r._restoredPrevious ? '<div><b>Previous result</b>'
           + (requestResultLocalTime(r.updatedAt || r.startedAt)
@@ -29636,6 +29725,7 @@ function renderRequestProgressPopup() {
         + '/' + requestResultEscape((r.photos && r.photos.total) || 3) + '</div>'
         + '<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
         + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>'
+        + requestResultListsHtml(r)
         + (r.error ? '<div style="color:var(--danger,#dc2626)"><b>Stopped at '
           + requestResultEscape(r.stopStage || 'error') + ':</b> '
           + requestResultEscape(r.error) + '</div>' : '')
