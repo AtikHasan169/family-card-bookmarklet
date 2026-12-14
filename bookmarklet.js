@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.353';
-  const FC_HELPER_VERSION = 'helper-v53';
+  const FC_PANEL_VERSION = '4.9.354';
+  const FC_HELPER_VERSION = 'helper-v54';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -124,7 +124,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v209';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v210';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -404,9 +404,24 @@
   const TAB_ID_KEY = 'fc_pro_tab_id';
   let panelTabId = '';
   try { panelTabId = sessionStorage.getItem(TAB_ID_KEY) || ''; } catch (e) {}
-  if (!panelTabId) {
-    panelTabId = 'tab-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-    try { sessionStorage.setItem(TAB_ID_KEY, panelTabId); } catch (e) {}
+  {
+    const claimKey = 'fc_pro_tab_claim_' + panelTabId;
+    let duplicate = false;
+    try {
+      const prior = JSON.parse(localStorage.getItem(claimKey) || 'null');
+      duplicate = !!(panelTabId && prior && prior.instance
+        && Date.now() - Number(prior.at || 0) < 15000);
+    } catch (e) {}
+    if (!panelTabId || duplicate) {
+      panelTabId = 'tab-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      try { sessionStorage.setItem(TAB_ID_KEY, panelTabId); } catch (e) {}
+      // A duplicated tab copied the previous family's session too;
+      // it must start isolated rather than inherit that working copy.
+      if (duplicate) { try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    }
+    const instance = Math.random().toString(36).slice(2);
+    const claim = () => { try { localStorage.setItem('fc_pro_tab_claim_' + panelTabId, JSON.stringify({ instance, at: Date.now() })); } catch (e) {} };
+    claim(); setInterval(claim, 5000);
   }
   let lastOwnFingerprint = null;
   let claimedSharedKey = null;
@@ -535,12 +550,16 @@
     return saved || backedUp;
   }
   function loadPanelSession() {
-    const fresh = (data) => data && !(data._savedAt && Date.now() - data._savedAt > 24 * 3600 * 1000);
-    let own = null;
+    const fresh = (data) => { const t = Number(data && data._savedAt); return !!data && Number.isFinite(t) && t > 0 && t <= Date.now() + 60000 && Date.now() - t <= 24 * 3600 * 1000; };
+    let own = null; let ownRaw = null; let ownCorrupt = false;
     try {
-      const raw = sessionStorage.getItem(SESSION_DRAFT_KEY);
-      if (raw) own = JSON.parse(raw);
-    } catch (e) {}
+      ownRaw = sessionStorage.getItem(SESSION_DRAFT_KEY);
+      if (ownRaw) own = JSON.parse(ownRaw);
+    } catch (e) { ownCorrupt = !!ownRaw; }
+    if (ownCorrupt) {
+      try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+      return null;
+    }
     if (own && fresh(own)) {
       claimedSharedKey = sessionKeyOf(own);
       lastOwnFingerprint = fingerprintOf(own);
@@ -1050,7 +1069,7 @@
     }
     if (data.action === 'FC_HALNAGAD_GATE') {
       window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_GATE'), {
-        detail: { id: data.id, verdict: data.verdict, program: data.program,
+        detail: { id: data.id, verdict: data.verdict, program: data.program, verdictAt: data.verdictAt,
           clear: !!(data.clear || (data.detail && data.detail.clear)),
           armOnly: !!data.armOnly,
           verification: data.verification || null, requestMode: !!data.requestMode,
@@ -1088,10 +1107,10 @@
         sendStatusReply();
         sendToPanel({ action: 'FC_PULL_RESPONSE', detail: {
           version: fcInjectorActualVersion(), success: false,
-          message: injectorBlockedMessage('Pull'),
+          message: injectorBlockedMessage('Pull'), pullGen: data.pullGen,
         } });
       } else {
-        window.dispatchEvent(new CustomEvent(fcEvent('PULL_REQUEST')));
+        window.dispatchEvent(new CustomEvent(fcEvent('PULL_REQUEST'), { detail: { pullGen: data.pullGen } }));
       }
     }
     if (data.action === 'FC_HELPER_OPEN') {

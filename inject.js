@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v209';
+  const FC_INJECT_ACTUAL_VERSION = 'v210';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13205,7 +13205,7 @@
       const benFin = (vmFin && vmFin.beneficiary) || {};
       fcReqCaptureIds(requestFinalizeBody || {},
         'halnagad final Submit response',
-        { scoreSource: 'server final Submit response' });
+        { scoreSource: 'server final Submit response', allowNoIdentity: true, allowNoIdentity: true, allowNoIdentity: true });
       fcReqCaptureIds({ beneficiary: benFin }, 'halnagad beneficiary',
         { scoreSource: 'server halnagad /show read-back' });
       const famFin = fcReqFamilyFrom(requestFinalizeBody || {}, { submitted: requestFinalDone });
@@ -13464,6 +13464,15 @@
       return { ok: false, formFound: true, verifiedBlank: true,
         missing: ['verification identity'], captchaNeeded: false, changed: [] };
     }
+    if (!panelId || !panelDob || !String(person.name_bn || '').trim()
+        || !String(person.name_en || '').trim()) {
+      return { ok: false, formFound: true,
+        missing: [!panelId && (panelType === 2 ? 'BRN' : 'NID'),
+          !panelDob && 'date of birth',
+          !String(person.name_bn || '').trim() && 'name (Bangla)',
+          !String(person.name_en || '').trim() && 'name (English)'].filter(Boolean),
+        captchaNeeded: false, changed: [], identityMatch, identityMismatch };
+    }
     const changed = [];
     const write = (key, value) => {
       if (value === undefined || value === null || String(value).trim() === '') return;
@@ -13606,7 +13615,9 @@
         if (live.matched) formId = String(expectedId).replace(/\D+/g, '');
       } catch (_) {}
     }
-    let verified = !!(vm && (vm.nidVerified === true || Number(vm.status_code) === 200
+    let verified = !!(vm && formId && expectedId
+      && fcHalIdsCompatible(formId, expectedId)
+      && (vm.nidVerified === true || Number(vm.status_code) === 200
       || data.nidVerified === true || Number(data.status_code) === 200));
     if (!verified && vm) {
       try {
@@ -13615,7 +13626,7 @@
           const vd = v.data || {};
           const vid = String(vd.verification_number || vd.nid || vd.brn_id || '')
             .replace(/\D+/g, '');
-          if (vid && expectedId && !fcIdsMatch(vid, expectedId)) return false;
+          if (!vid || !expectedId || !fcIdsMatch(vid, expectedId)) return false;
           return v.nidVerified === true || Number(v.status_code) === 200
             || vd.nidVerified === true || Number(vd.status_code) === 200;
         });
@@ -14248,6 +14259,19 @@
           || 'beneficiary';
         const source = String(sourceRaw).trim().toLowerCase() || 'beneficiary';
         const liveDialog = true;
+        const boundToken = fcAutoStartToken();
+        const boundPre = fcPreVerifyRecord();
+        const boundAction = !!((halnagadGate && halnagadGate.id
+            && gateIdMatches(halnagadGate.id, formIdNorm))
+          || (boundToken && fcHalIdsCompatible(boundToken.id, formIdNorm))
+          || (boundPre && fcHalIdsCompatible(boundPre.id, formIdNorm)));
+        if (!boundAction) {
+          if (opening.reported !== 'unbound-dialog') {
+            opening.reported = 'unbound-dialog';
+            fcHalYesBlocked('migration popup is not bound to a panel Auto-Fill/Request action — tap Yes manually');
+          }
+          return;
+        }
         let reason = '';
         if (halnagadGate && halnagadGate.id) {
           if (!gateIdMatches(halnagadGate.id, formIdNorm)) {
@@ -14280,6 +14304,14 @@
         } catch (_) {}
         opening.clicked = true;
         halnagadYesClicked.add(key);
+        setTimeout(() => {
+          try {
+            const vmNow = halnagadDialogVm();
+            if (vmNow && vmNow.halnagadDialog && fcHalDialogOpening === opening) {
+              opening.clicked = false; halnagadYesClicked.delete(key);
+            }
+          } catch (_) {}
+        }, 10000);
         try { const t0 = fcAutoStartToken();
           if (t0 && fcHalIdsCompatible(t0.id, formIdNorm)) {
             t0.dialogKey = key; t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
@@ -14343,8 +14375,7 @@
     // not count as / be cancelled with Auto-Fill watcher timers.
     let timer = null;
     const loop = () => { tick(); if (fcInjectorAlive()) { timer = setTimeout(loop, 500);
-      if (timer && typeof timer.unref === 'function') timer.unref();
-      fcInjectorListeners.push(['__timeout__', timer, null]); } };
+      if (timer && typeof timer.unref === 'function') timer.unref(); } };
     timer = setTimeout(loop, 500);
     if (timer && typeof timer.unref === 'function') timer.unref();
     fcInjectorListeners.push(['__timeout__', timer, null]);
@@ -16313,7 +16344,7 @@
     };
     const draftId = pick(['draft_id', 'draftId'])
       || fcReqIdText(knownDraftId)
-      || ((fcReqResult && fcReqResult.draftId) || '');
+      || '';
     const explicitPreviewId = pick(['preview_id', 'previewId']);
     const applicationId = pick(['application_id', 'applicationId']);
     const recordId = pick(['id', 'record_id', 'recordId']);
@@ -16323,7 +16354,8 @@
       : (obj.data && obj.data.application && typeof obj.data.application === 'object'
         ? obj.data.application : null);
     const applicationRecordId = appObj ? fcReqIdText(appObj.id) : '';
-    const previewId = explicitPreviewId || applicationRecordId
+    const previewId = (explicitPreviewId && explicitPreviewId !== draftId ? explicitPreviewId : '')
+      || (applicationRecordId && applicationRecordId !== draftId ? applicationRecordId : '')
       || (recordId && draftId && recordId !== draftId ? recordId : '');
     return { draftId, previewId, explicitPreviewId, applicationId,
       recordId, beneficiaryId,
@@ -16376,19 +16408,20 @@
   function fcReqNamesCompatible(aEn, aBn, bEn, bBn) {
     const pairs = [[aEn, bEn], [aBn, bBn]]
       .filter(([a, b]) => String(a || '').trim() && String(b || '').trim());
-    if (!pairs.length) return true;
-    return pairs.some(([a, b]) => {
+    if (!pairs.length) return false;
+    return pairs.every(([a, b]) => {
       const ta = fcReqNameTokens(a), tb = fcReqNameTokens(b);
-      if (!ta.size || !tb.size) return true;
-      for (const t of ta) if (tb.has(t)) return true;
-      return false;
+      if (!ta.size || !tb.size) return false;
+      let shared = 0; for (const t of ta) if (tb.has(t)) shared++;
+      const min = Math.min(ta.size, tb.size);
+      // One shared surname/title token never proves identity.
+      return min === 1 ? shared === 1 : shared >= 2 && shared >= min - 1;
     });
   }
   function fcReqHeadDetailFrom(obj) {
-    const out = { id: '', dob: '', nameEn: '', nameBn: '' };
-    if (!obj || typeof obj !== 'object') return out;
-    const containers = fcReqIdContainers(obj);
-    const subs = [];
+    const empty = { id: '', dob: '', nameEn: '', nameBn: '' };
+    if (!obj || typeof obj !== 'object') return empty;
+    const containers = fcReqIdContainers(obj); const subs = [];
     for (const c of containers) {
       const rows = Array.isArray(c.family_members) ? c.family_members
         : Array.isArray(c.familyMembers) ? c.familyMembers : [];
@@ -16396,31 +16429,26 @@
         || Number(m.relationship_id || m.relation_id) === 260));
       if (self) subs.push(self);
     }
-    for (const c of containers) subs.push(c.head, c.applicant, c);
+    for (const c of containers) subs.push(c.head, c.applicant, c.beneficiary, c);
+    let fallback = null;
     for (const sub of subs) {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
-      const id = toEnDigits(String(sub.verification_number
-        || sub.nid_or_brn || sub.nid || sub.brn_id || sub.brn
-        || sub.national_id || '')).replace(/\D+/g, '');
-      if (id.length >= 10 && !out.id) out.id = id;
-      if (!out.dob) {
-        out.dob = fcNormalizeDobIso(sub.date_of_birth || sub.dob
-          || sub.birth_date || '');
-      }
-      if (!out.nameEn) out.nameEn = String(sub.name_en
-        || sub.head_name_en || sub.applicant_name_en || '').trim();
-      if (!out.nameBn) out.nameBn = String(sub.name_bn
-        || sub.head_name_bn || sub.applicant_name_bn || '').trim();
-      if (out.id && out.dob && out.nameEn && out.nameBn) break;
+      const detail = {
+        id: toEnDigits(String(sub.verification_number || sub.nid_or_brn
+          || sub.nid || sub.brn_id || sub.brn || sub.national_id || ''))
+          .replace(/\D+/g, ''),
+        dob: fcNormalizeDobIso(sub.date_of_birth || sub.dob
+          || sub.birth_date || ''),
+        nameEn: String(sub.name_en || sub.head_name_en
+          || sub.applicant_name_en || '').trim(),
+        nameBn: String(sub.name_bn || sub.head_name_bn
+          || sub.applicant_name_bn || '').trim(),
+      };
+      if (detail.id.length < 10) continue;
+      if (detail.dob && (detail.nameEn || detail.nameBn)) return detail;
+      if (!fallback) fallback = detail;
     }
-    if (!out.nameEn && !out.nameBn) {
-      const fam = fcReqFamilyFrom(obj);
-      if (fam.headName) {
-        if (/[\u0980-\u09FF]/.test(fam.headName)) out.nameBn = fam.headName;
-        else out.nameEn = fam.headName;
-      }
-    }
-    return out;
+    return fallback || empty;
   }
   function fcReqIdentityVerdict(payload, detail) {
     const want = fcVerificationFromPayload(payload || {});
@@ -16433,7 +16461,12 @@
     }
     const wantDob = fcNormalizeDobIso(want.dob || '');
     const gotDob = fcNormalizeDobIso(d.dob || '');
-    if (wantDob && gotDob && wantDob !== gotDob) {
+    if (!wantDob || !gotDob || !(d.nameEn || d.nameBn)
+        || !(want.name_en || want.name_bn)) {
+      return { ok: false, duplicatePerson: false,
+        reason: 'head identity proof incomplete — ID, date of birth and name from one head record are required' };
+    }
+    if (wantDob !== gotDob) {
       return { ok: false, duplicatePerson: true,
         reason: 'duplicate ID, different person: same head ID but '
           + 'date of birth does not match the panel head' };
@@ -16471,7 +16504,10 @@
     }
     const wantDob = fcNormalizeDobIso(want.dob || '');
     const ownerDob = fcNormalizeDobIso(o.dob || '');
-    if (wantDob && ownerDob && wantDob !== ownerDob) {
+    if (!wantDob || !ownerDob || !(o.nameEn || o.nameBn)) {
+      return { ok: false, reason: 'photo owner ID/DOB/name proof incomplete — re-add it for this head' };
+    }
+    if (wantDob !== ownerDob) {
       return { ok: false, reason: 'duplicate ID, different person: photo owner date of birth does not match this head' };
     }
     if (!fcReqNamesCompatible(want.name_en, want.name_bn,
@@ -16707,6 +16743,18 @@
   }
   function fcReqCaptureIds(obj, source, opts) {
     const ids = fcReqIdsFrom(obj, opts && opts.draftId);
+    // No-identity / mismatched source never captures IDs into result.
+    try {
+      const detail = fcReqHeadDetailFrom(obj || {});
+      const wantId = (fcReqResult && fcReqResult.headId) || '';
+      if (wantId) {
+        const verdict = fcReqIdentityVerdict({ head: {
+          nid: wantId, dob: (fcReqResult && fcReqResult.headDob) || '',
+          name_en: (fcReqResult && fcReqResult.headName) || '',
+          name_bn: (fcReqResult && fcReqResult.headNameBn) || '' } }, detail);
+        if ((!verdict.ok && detail.id) || (!detail.id && !(opts && opts.allowNoIdentity))) return {};
+      }
+    } catch (_) { return {}; }
     if (!fcReqResult) return ids;
     const patch = {};
     if (ids.draftId) {
@@ -19802,7 +19850,8 @@
     const submittedRows = matched.filter((x) => x.state === 'submitted');
     const submittedKeys = new Set(submittedRows.map((x) =>
       String(x.familyId || x.applicationId || x.recordId || x.id)));
-    const ambiguous = submittedKeys.size > 1;
+    const draftKeys = new Set(matched.filter((x) => x.state === 'draft').map((x) => String(x.draftId || x.recordId || x.id)));
+    const ambiguous = submittedKeys.size > 1 || draftKeys.size > 1;
     const submitted = matched.find((x) => x.state === 'submitted');
     const draft = matched.filter((x) => x.state === 'draft')
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
@@ -21586,10 +21635,11 @@
             return !(want.length === got.length
               && want.every((id) => got.includes(id)));
           }).map(fcReqPmtLabel) : [];
-      const submitMissing = !tabs.includes('eligibility') ? []
-        : [...new Set([
-          ...pmtBuilt.missing,
-          ...lockedPicks.map((x) => x + ' (PMT first-edit not allowed — pick not saved)'),
+      const cashTotal = cashRows.reduce((n, r) => n + (Number(r.amount) || 0), 0);
+      const submitMissing = [...new Set([
+          ...(tabs.includes('eligibility') ? pmtBuilt.missing : []),
+          ...(tabs.includes('eligibility') ? lockedPicks.map((x) => x + ' (PMT first-edit not allowed — pick not saved)') : []),
+          ...(cashTotal !== 2500 ? ['cash_usage Tk 2500 total (now ' + cashTotal + ')'] : []),
         ])];
       if (submitMissing.length) {
         fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
@@ -21655,7 +21705,7 @@
     }
     try { shown = await show(); } catch (_) {}
     fcReqCaptureIds(finBody, 'halnagad final Submit response',
-      { scoreSource: 'server final Submit response' });
+      { scoreSource: 'server final Submit response', allowNoIdentity: true, allowNoIdentity: true, allowNoIdentity: true });
     fcReqCaptureIds(shown, 'halnagad /show',
       { scoreSource: 'server halnagad /show read-back' });
     const famResolvedFin = await fcReqResolveFamily(vm, [finBody, shown, ben], { submitted: true });
@@ -22230,10 +22280,6 @@
   }
   async function fcCaptchaConfig(vm, force) {
     const now = Date.now();
-    if (!force && fcCaptchaConfigCache
-        && now - fcCaptchaConfigCache.at < 300000) {
-      return fcCaptchaConfigCache.value;
-    }
     if (!force && fcCaptchaConfigCache && fcCaptchaConfigCache.promise) {
       return fcCaptchaConfigCache.promise;
     }
@@ -24575,8 +24621,7 @@
           + 'transferred/not-listed by identity');
         const lookup = await fcReqFindExistingFamilyCard(vm, payload, decision);
         fcReqThrowIfCancelled('existing-application lookup');
-        if ((lookup.duplicatePerson || lookup.ambiguous)
-            && !lookup.submitted && !lookup.draft) {
+        if (lookup.duplicatePerson || lookup.ambiguous) {
           const exact = lookup.ambiguous
             ? 'Duplicate checker found more than one submitted '
               + 'Family Card application for this head ID — stopped, '
@@ -24916,14 +24961,14 @@
         if (want.name_en) fd.set('name_en', String(want.name_en));
         if (want.name_bn) fd.set('name_bn', String(want.name_bn));
       } catch (_) {}
-      if (['all','photos','media'].includes(moduleName)) {
+      if (true) { // sanitize photo fields on every module save
         for (const f of ['image','signature','house_image']) {
           const v = owner.data && owner.data[f];
           try { fd.delete(f); } catch (_) {}
           if (typeof v === 'string' && v && !v.startsWith('data:')
               && !/^https?:\/\//i.test(v)
               && fcStoredPhotoProven(payload, f, v,
-                { identityProvenReadback: !!draftId })) {
+                { identityProvenReadback: !!(opts && opts.identityProvenReadback) })) {
             try { fd.set(f, v); } catch (_) {}
           }
         }
@@ -24955,7 +25000,8 @@
             fd.set('family_members', JSON.stringify(rows));
           }
         } catch (e) {
-          if (e && /identity guard/.test(e.message || '')) throw e;
+          throw fcReqError(moduleName, new Error(
+            'identity guard: family_members payload is not valid JSON — nothing saved'));
         }
       }
     }
@@ -24969,7 +25015,7 @@
         if (typeof v === 'string' && v && !v.startsWith('data:')
             && !/^https?:\/\//i.test(v)
             && fcStoredPhotoProven(opts.payload || {}, f, v,
-              { identityProvenReadback: !!draftId })) fd.set(f, v);
+              { identityProvenReadback: !!(opts && opts.identityProvenReadback) })) fd.set(f, v);
         else { try { fd.delete(f); } catch (_) {} }
       }
       fd.set('is_declaration_consented',
@@ -24983,8 +25029,7 @@
       }
       if (Number(owner.data.bank_name)) fd.set('bank_name', String(owner.data.bank_name));
       if (Number(owner.data.branch_name)) fd.set('branch_name', String(owner.data.branch_name));
-      for (const k of ['mfs_name','mfs_number','account_name',
-          'account_number','nominee_en','nominee_bn',
+      for (const k of ['mfs_name','mfs_number','nominee_en','nominee_bn',
           'nominee_verification_number','nominee_verification_type',
           'nominee_date_of_birth','nominee_address',
           'nominee_relation_with_beneficiary','nominee_nationality']) {
@@ -25034,7 +25079,7 @@
     fcScheduleWebsiteCountRefresh('normal-save-' + moduleName);
     if (fcReqResult) {
       fcReqCaptureIds(body, 'save-draft response',
-        { draftId: id, scoreSource: 'server save response' });
+        { draftId: id, scoreSource: 'server save response', allowNoIdentity: true, allowNoIdentity: true, allowNoIdentity: true });
       fcReqResultPatch({ draftId: String(id),
         draftIdMasked: fcReqMaskId(id), openKind: 'draft' });
     }
@@ -26467,7 +26512,7 @@
         }
       }
       fcReqCaptureIds(finBody || {}, 'final Submit response',
-        { draftId, scoreSource: 'server final Submit response' });
+        { draftId, scoreSource: 'server final Submit response', allowNoIdentity: true, allowNoIdentity: true, allowNoIdentity: true });
       const famFin = fcReqFamilyFrom(finBody || {}, { submitted: true });
       const appId = fcReqIdsFrom(finBody || {}).applicationId || undefined;
       let famFinal = famFin;
@@ -26984,9 +27029,9 @@
       : { matched: false };
     const mediaLive = pullOwner && mediaVm
       ? fcLiveIdentityState([mediaVm], pullOwner.id) : { status: 'blank' };
-    const sourceProven = !!(pullOwner && livePull.matched
-      && mediaLive.status !== 'mismatch'
-      && (mediaVm === vmHead || mediaLive.status === 'match'));
+    const sourceProven = !!(pullOwner && pullOwner.dob
+      && (pullOwner.nameEn || pullOwner.nameBn) && livePull.matched
+      && mediaVm && mediaLive.status === 'match');
     const sourceRecordRaw = String((d && (d.application_id || d.draft_id
       || d.id)) || (mediaVm && (mediaVm.editingDraftId
       || mediaVm.draftApplicationId)) || '');
@@ -27819,7 +27864,7 @@
   function fcExactOnceKey(headId, field, im) {
     const id = String(headId || '').replace(/\D+/g, '');
     if (!id || !field || !im) return '';
-    const dob = String((im.owner && im.owner.dob) || '').replace(/\D+/g, '');
+    const dob = fcNormalizeDobIso((im.owner && im.owner.dob) || '').replace(/\D+/g, '');
     return id + '|' + dob + '|' + field + '|' + photoFingerprint(im);
   }
   function fcExactOnceLoad() {
@@ -27984,8 +28029,18 @@
       }
       const wrapped = function (field, file) {
         const vm = this;
-        const inFlight = gate.inflight.get(field);
+        const fileKey = field + '|' + String((file && file.name) || '')
+          + '|' + Number((file && file.size) || 0)
+          + '|' + Number((file && file.lastModified) || 0)
+          + '|' + String((file && file.type) || '');
+        const inFlight = gate.inflight.get(fileKey);
         if (inFlight) return inFlight;
+        const otherFlight = [...gate.inflight.entries()]
+          .find(([k]) => k.startsWith(field + '|'));
+        if (otherFlight) {
+          return otherFlight[1].then(() => wrapped.call(vm, field, file),
+            () => wrapped.call(vm, field, file));
+        }
         const landed = gate.landed.get(field);
         if (landed && landed.path) {
           let curPath = null;
@@ -27994,7 +28049,7 @@
           const fileName = file && file.name ? String(file.name) : '';
           if (curPath === landed.path
               && (!st || st.status === 'success')
-              && (!fileName || !landed.name || fileName === landed.name)) {
+              && landed.fileKey === fileKey) {
             return Promise.resolve({ success: true, path: landed.path,
               url: landed.url || null });
           }
@@ -28007,12 +28062,12 @@
         const promise = new Promise((resolve, reject) => {
           settle = { resolve, reject };
         });
-        gate.inflight.set(field, promise);
+        gate.inflight.set(fileKey, promise);
         Promise.resolve()
           .then(() => orig.call(vm, field, file))
           .then(settle.resolve, settle.reject);
         promise.then((res) => {
-          if (gate.inflight.get(field) === promise) gate.inflight.delete(field);
+          if (gate.inflight.get(fileKey) === promise) gate.inflight.delete(fileKey);
           const path = (typeof res === 'string' && res.trim()) ? res.trim()
             : (res && (res.path
               || (res.data && (res.data.path
@@ -28025,6 +28080,7 @@
               gate.landed.set(field, { path: stored,
                 url: (res && res.url) || null,
                 name: (file && file.name) || (field + '.jpg'),
+                fileKey,
                 size: (file && Number(file.size)) || 0 });
               try {
                 if (file && Number(file.size) > 0) {
@@ -28035,7 +28091,7 @@
             }
           }
         }, () => {
-          if (gate.inflight.get(field) === promise) gate.inflight.delete(field);
+          if (gate.inflight.get(fileKey) === promise) gate.inflight.delete(fileKey);
         });
         return promise;
       };
@@ -28397,8 +28453,7 @@
           // (path/preview/label), with zero network. A different
           // real manual photo still stands (third-photo rule).
           try {
-            const ekW = String(rec.headId || '').replace(/\D+/g, '')
-              + '|' + rec.key;
+            const ekW = fcExactOnceKey(rec.headId, rec.field, rec.im);
             const landedW = rec.normal
               ? fcExactOnce.landed.get(ekW) : null;
             if (landedW && (landedW.path || landedW.preview)) {
@@ -28496,7 +28551,9 @@
                 { ignoreEpoch: !rec.normal }))
               || (rec.normal ? !fcNormalWatcherAllowed(rec.epoch, gateVms, rec.binding)
               : !fcHalnagadWatcherAllowed(null, gateVms, rec.binding))) {
-            st.pending.delete(rec.pendingKey); continue;
+            st.pending.delete(rec.pendingKey);
+            if (typeof releaseWatcherHeavy === 'function') releaseWatcherHeavy('photo');
+            continue;
           }
           rec.reuploads++;
           // Serialize through the same queue as main/halnagad runs:
@@ -30131,8 +30188,7 @@
       // (v143) Recheck never re-uploads a landed identity+slot+
       // hash: repair path/preview/label from the ledger only.
       try {
-        const ekR = String(photoHeadId || '').replace(/\D+/g, '')
-          + '|' + rec.key;
+        const ekR = fcExactOnceKey(photoHeadId, rec.field, rec.im);
         const landedR = fcExactOnce.landed.get(ekR);
         if (landedR && (landedR.path || landedR.preview)
             && !isHalnagadMediaVm(mediaVm)) {
@@ -30469,12 +30525,13 @@
     }
   });
 
-  fcOnWindow(fcEvent('PULL_REQUEST'), async () => {
+  fcOnWindow(fcEvent('PULL_REQUEST'), async (event) => {
+    const pullGen = event && event.detail && event.detail.pullGen;
     if (!fcInjectorAlive()) return;
     let { vmHead, vmMembers, allVms } = getVueNodes();
     if (!vmHead && !vmMembers && (!allVms || !allVms.length)) {
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: false, message: 'No active Vue form instance found on this page.' }
+        detail: { version: FC_INJECT_VERSION, success: false, pullGen, message: 'No active Vue form instance found on this page.' }
       }));
       return;
     }
@@ -30907,11 +30964,11 @@
       }
 
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: true, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap } }
+        detail: { version: FC_INJECT_VERSION, success: true, pullGen, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap } }
       }));
     } catch (err) {
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: false, message: err.message }
+        detail: { version: FC_INJECT_VERSION, success: false, pullGen, message: err.message }
       }));
     }
   });

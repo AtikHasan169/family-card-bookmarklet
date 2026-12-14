@@ -163,9 +163,10 @@ function photoNamesCompatible(owner, current) {
       [owner.nameBn, current.nameBn]]) {
     const ta = tokens(a), tb = tokens(b);
     if (!ta.size || !tb.size) continue;
-    let shared = false;
-    for (const t of ta) if (tb.has(t)) { shared = true; break; }
-    if (!shared) return false;
+    let shared = 0;
+    for (const t of ta) if (tb.has(t)) shared++;
+    const min = Math.min(ta.size, tb.size);
+    if (min === 1 ? shared !== 1 : shared < 2 || shared < min - 1) return false;
   }
   return true;
 }
@@ -319,7 +320,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.353-live';
+const CURRENT_VERSION_TAG = 'v4.9.354-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -328,7 +329,7 @@ const CURRENT_VERSION_TAG = 'v4.9.353-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v209';
+const EXPECTED_INJECTOR_VERSION = 'v210';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -3013,7 +3014,7 @@ function knownHalnagadBenefitForHead(record) {
       // application never falls through to stale record evidence.
       if (migratable.includes(stored.verdict)
           && stored.migratable === true && stored.canOffer === true
-          && (!stored.at || Date.now() - Number(stored.at) <= 1800000)) {
+          && isFreshAt(stored.at, 1800000)) {
         return { verdict: stored.verdict,
           program: stored.program || stored.statusSource || '', source: 'stored' };
       }
@@ -3331,6 +3332,10 @@ const areaPresets = {
 
 let rawImage = null;
 let extractionController = null;
+let familyGeneration = 0;
+let pendingPullGeneration = null;
+function invalidateFamilyAsync() { familyGeneration++; pendingPullGeneration = null; pendingRequestAfterPull = false; if (extractionController) { try { extractionController.abort(); } catch (_) {} } }
+function isFreshAt(at, maxAge) { const t = Number(at); return Number.isFinite(t) && t > 0 && t <= Date.now() + 60000 && Date.now() - t <= maxAge; }
 let zoomLevel = 1;
 let rotationAngle = 0;
 // Crop frame: '4:3' (landscape card), '3:4' (portrait card) or 'free'
@@ -5516,7 +5521,7 @@ function groupVoiceStorage() {
   } catch (_) { return null; }
 }
 function groupVoiceCacheOwner() {
-  return groupVoiceOwnDeviceId() || 'device';
+  return groupVoiceOwnDeviceId() || '';
 }
 function groupVoiceHistoryCacheKey(context) {
   if (!context) return '';
@@ -11354,7 +11359,8 @@ function initApp() {
         return;
       }
       pendingRequestAfterPull = true;
-      postToParent({ action: 'FC_PULL_DRAFT' });
+      pendingPullGeneration = ++familyGeneration;
+      postToParent({ action: 'FC_PULL_DRAFT', pullGen: pendingPullGeneration });
       setStatus('Panel empty — pulling open draft first, then Request…', 'loading');
       return;
     }
@@ -11387,7 +11393,8 @@ function initApp() {
       setStatus('Injector (' + injectorVersionKnown + ') is updating — Pull blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
       return;
     }
-    postToParent({ action: 'FC_PULL_DRAFT' });
+    pendingPullGeneration = ++familyGeneration;
+    postToParent({ action: 'FC_PULL_DRAFT', pullGen: pendingPullGeneration });
     setStatus('Pulling all tabs & fields from web form...', 'loading');
   });
 
@@ -12409,6 +12416,9 @@ function handleIncomingMessages(e) {
 
   if (e.data.action === 'FC_PULL_RESPONSE') {
     const res = e.data.detail;
+    if (!res || pendingPullGeneration === null
+        || Number(res.pullGen) !== pendingPullGeneration) return;
+    pendingPullGeneration = null;
     if (res && res.version) noteInjectorVersion(res.version);
     if (injectorVersionBlocked()) {
       setStatus('Injector (' + injectorVersionKnown + ') is updating — Pull blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
@@ -14184,7 +14194,7 @@ function publishHalnagadGateIdentity(data) {
       const known = knownHalnagadBenefitForHead(data);
       if (known) { verdict = known.verdict; program = known.program || program; }
     }
-    postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program });
+    postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program, verdictAt: (stored && stored.at) || (known && known.at) || 0 });
   } catch (_) {}
 }
 // BENEFIT_CHECK_END
@@ -18556,6 +18566,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       const oldRel = targetObj.relation;
       const newRel = e.target.value;
       targetObj.relation = newRel;
+      targetObj.relation_hand_pick = true;
       targetObj.relationship_id = RELATION_ID_MAP[newRel] || 263;
       if (RELATION_GENDER_MAP[newRel]) {
         targetObj.gender = RELATION_GENDER_MAP[newRel];
@@ -18630,6 +18641,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (RELATION_GENDER_MAP[targetObj.relation]) e.target.value = RELATION_GENDER_MAP[targetObj.relation];
       targetObj.gender = e.target.value;
       targetObj.gender_id = GENDER_ID_MAP[e.target.value] || 1;
+      targetObj.gender_explicit = true;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       // A new gender re-derives the profession (it depends on gender)
@@ -18656,6 +18668,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       targetObj.religion = e.target.value;
       targetObj.religion_id = RELIGION_ID_MAP[e.target.value] || 96;
+      targetObj.religion_explicit = true;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
@@ -20528,6 +20541,7 @@ function clearCurrentFamilyCheckResult() {
   } catch (_) {}
 }
 function clearAll() {
+  invalidateFamilyAsync();
   if (typeof clearServerScore === 'function') clearServerScore();
   if (typeof clearRequestResult === 'function') clearRequestResult('reset');
   if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
@@ -23389,13 +23403,12 @@ function fcPersonIdKey(rec) {
   const raw = rec.nid_or_brn || rec.nid || rec.brn_id || '';
   const digits = toEnglishDigits(String(raw)).replace(/\D+/g, '');
   if (!digits) return '';
-  if (digits.length === 13
-      && String(rec.doc_type || '').toUpperCase().trim() !== 'BRN') {
-    const y = (typeof idBirthYear === 'function')
-      ? idBirthYear(rec.dob) : null;
-    if (y) return y + digits;
+  const type = String(rec.doc_type || '').toUpperCase().trim() === 'BRN' ? 'BRN' : 'NID';
+  if (digits.length === 13 && type !== 'BRN') {
+    const y = (typeof idBirthYear === 'function') ? idBirthYear(rec.dob) : null;
+    if (y) return type + '|' + y + digits;
   }
-  return digits;
+  return type + '|' + digits;
 }
 function fcPeopleById(people) {
   const map = new Map(); const dup = new Set();
@@ -23428,7 +23441,9 @@ const FC_PRESERVE_KEYS = [
   'mother_in_law_name_en', 'source_images',
   'ai_relation', 'relation_evidence', 'relation_confidence',
   'relation_source', 'marital_evidence',
-  'marital_evidence_text', 'marital_confidence', 'marital_source'
+  'marital_evidence_text', 'marital_confidence', 'marital_source',
+  'gender', 'gender_id', 'gender_explicit', 'religion',
+  'religion_id', 'religion_explicit', '_uid'
 ];
 function fcPreservePersonValues(result, raw, prev, preserveOrder) {
   const rekeys = [];
@@ -24184,7 +24199,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     }
 
     // Infer gender BEFORE defaulting relation so female children (মোছাঃ/খাতুন) become Daughter, not Son!
-    const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, preserveOrder ? (m?.gender || m?.gender_id) : null, rawNameEn, rawNameBn);
+    const memGender = inferGender(RELATION_ID_MAP[rel] ? rel : null, (preserveOrder || m?.gender_explicit === true) ? (m?.gender || m?.gender_id) : null, rawNameEn, rawNameBn);
 
     // Hybrid AI proposal (v4.9.317): preserve the proposed
     // relation + evidence/confidence; known relations are
@@ -24199,9 +24214,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       const relAge = calculateAgeYears(memDobEarly);
       rel = relAge !== null && relAge >= 18 ? 'Other Relative'
         : (memGender === 'Female' ? 'Daughter' : 'Son');
-    } else if (rel === 'Son' && memGender === 'Female') {
+    } else if (rel === 'Son' && memGender === 'Female' && m?.relation_hand_pick !== true) {
       rel = 'Daughter'; aiRel = rel;
-    } else if (rel === 'Daughter' && memGender === 'Male') {
+    } else if (rel === 'Daughter' && memGender === 'Male' && m?.relation_hand_pick !== true) {
       rel = 'Son'; aiRel = rel;
     }
 
@@ -24215,6 +24230,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       gender_id: GENDER_ID_MAP[memGender] || 1,
       religion: (typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion)) || 'Islam',
       religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(m?.religion || m?.religion_id) : s(m?.religion))] || 96,
+      religion_explicit: m?.religion_explicit === true || (preserveOrder && !!(m?.religion || m?.religion_id)),
+      gender_explicit: m?.gender_explicit === true,
+      _uid: m?._uid || '',
       // A 13-digit number is always an old NID (a BRN is 17 digits).
       doc_type: (rawMemId.length === 13
         && String(m?.doc_type || '').toUpperCase().trim() !== 'BRN') ? 'NID' : inferDocType(cleanMemId, m?.doc_type),
@@ -24581,15 +24599,19 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       continue;
     }
 
+    const strongName = String(entry.name_bn || entry.name_en || '').trim().toLowerCase();
     const key = entry.nid_or_brn
       ? entry.nid_or_brn + '|' + normalizeVerdictDob(parseNidDob(entry.dob))
-      : `${entry.name_en.toLowerCase()}|${entry.dob}`;
+      : (strongName && entry.dob ? strongName + '|' + entry.dob
+        : 'row|' + deduped.length + '|' + Math.random());
     if (key && seen.has(key)) {
       const existing = deduped[seen.get(key)];
       for (const k of Object.keys(existing)) {
         if (k === 'source_images') {
           existing.source_images = Array.from(new Set([...existing.source_images, ...entry.source_images]));
-        } else if (!existing[k] && entry[k]) {
+        } else if ((existing[k] === undefined || existing[k] === null
+            || existing[k] === '')
+            && entry[k] !== undefined && entry[k] !== null && entry[k] !== '') {
           existing[k] = entry[k];
         }
       }
@@ -24619,6 +24641,10 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const familyReligion = inferHouseholdReligion(allPeople);
   const familyReligionId = RELIGION_ID_MAP[familyReligion] || 96;
   allPeople.forEach(p => {
+    if (p.religion_explicit === true && p.religion) {
+      p.religion_id = RELIGION_ID_MAP[p.religion] || p.religion_id || 96;
+      return;
+    }
     p.religion = familyReligion;
     p.religion_id = familyReligionId;
   });
@@ -27267,9 +27293,12 @@ function reapplyStoredBrnPortalSpellings() {
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
 async function runExtraction() {
+  const extractGen = ++familyGeneration;
+  pendingPullGeneration = null; pendingRequestAfterPull = false;
   // (v4.9.136) Device activation gate: no token / off / expired
   // blocks Extract (localhost/dummy bypasses inside the check).
   if (typeof deviceEnsureAllowed === 'function' && !(await deviceEnsureAllowed())) return;
+  if (extractGen !== familyGeneration) return;
   if (!state.head.length) {
     setStatus('Please upload at least the Head/Husband ID in Step 1.', 'err');
     return;
@@ -27311,7 +27340,8 @@ async function runExtraction() {
   state.extractionAttempted = false;
   if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
 
-  extractionController = new AbortController();
+  const extractController = new AbortController();
+  extractionController = extractController;
   // (v4.9.81) 120 s timeout: a hung call on a slow network ends with
   // an error instead of waiting forever. It aborts through the same
   // controller the Stop button uses.
@@ -27319,7 +27349,7 @@ async function runExtraction() {
   let landed = false;
   const extractionTimeout = setTimeout(() => {
     extractionTimedOut = true;
-    extractionController.abort();
+    extractController.abort();
   }, 120000);
 
   try {
@@ -27366,6 +27396,7 @@ async function runExtraction() {
     // again only people with no stored verdict.
     const midstreamStarted = new Set();
     const onStreamProgress = (received) => {
+      if (extractGen !== familyGeneration) return;
       setStatus(`Extracting with ${model}... receiving answer — ${received.length} chars`, 'loading');
       for (const cand of scanStreamedMembers(received)) {
         // The head object candidate (NID only) is checked; a
@@ -27401,7 +27432,7 @@ async function runExtraction() {
             thinkingMode: thinkingMode,
             images: allImagesBase64.map(img => `data:image/jpeg;base64,${img}`),
             onProgress: onStreamProgress,
-            signal: extractionController.signal
+            signal: extractController.signal
           });
           socketDone = true;
         } catch (socketErr) {
@@ -27438,7 +27469,7 @@ async function runExtraction() {
           method: 'POST',
           headers: headers,
           body: formData,
-          signal: extractionController.signal
+          signal: extractController.signal
         });
 
         if (!res.ok) {
@@ -27480,7 +27511,7 @@ async function runExtraction() {
             prompt: systemPrompt,
             images: allImagesBase64.map(img => `data:image/jpeg;base64,${img}`)
           }),
-          signal: extractionController.signal
+          signal: extractController.signal
         });
 
         if (!res.ok) {
@@ -27509,7 +27540,7 @@ async function runExtraction() {
           contents: [{ role: 'user', parts }],
           generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
         }),
-        signal: extractionController.signal
+        signal: extractController.signal
       });
 
       const payload = await res.json().catch(() => ({}));
@@ -27531,8 +27562,10 @@ async function runExtraction() {
       }
     }
 
+    if (extractGen !== familyGeneration) return;
     const prevExtractOwner = currentPhotoOwner();
     const normalized = normalizeOutput(parsed, false, state.lastExtracted);
+    if (extractGen !== familyGeneration) return;
     state.lastExtracted = normalized;
     if (typeof reconcileRequestResultWithPanel === 'function') {
       reconcileRequestResultWithPanel('extraction', { final: true });
@@ -28591,9 +28624,9 @@ function updateRequestCaptchaBox(detail) {
 const REQUEST_RESULT_KEY = 'fc_pro_request_result_v1';
 let requestResultState = null;
 try {
-  const saved = JSON.parse(localStorage.getItem(REQUEST_RESULT_KEY) || 'null');
+  const saved = JSON.parse(sessionStorage.getItem(REQUEST_RESULT_KEY) || 'null');
   if (saved && typeof saved === 'object'
-      && !(saved._savedAt && Date.now() - Number(saved._savedAt) > 7 * 24 * 3600 * 1000)) {
+      && isFreshAt(saved._savedAt, 7 * 24 * 3600 * 1000)) {
     requestResultState = { ...saved, _restoredPrevious: true };
   }
 } catch (_) {}
@@ -28705,7 +28738,7 @@ function clearRequestResult(reason) {
   requestProgressFinished = true;
   if (requestProgressTimer) clearInterval(requestProgressTimer);
   requestProgressTimer = 0;
-  try { localStorage.removeItem(REQUEST_RESULT_KEY); } catch (_) {}
+  try { sessionStorage.removeItem(REQUEST_RESULT_KEY); } catch (_) {}
   try { if (typeof removeRequestCaptchaBox === 'function') removeRequestCaptchaBox(); } catch (_) {}
   const card = typeof $ === 'function' ? $('requestResultCard') : null;
   if (card) card.style.display = 'none';
@@ -28748,7 +28781,7 @@ function reconcileRequestResultWithPanel(reason, opts) {
       _restoredPrevious: true };
     try {
       const { _restoredPrevious, ...persisted } = requestResultState;
-      localStorage.setItem(REQUEST_RESULT_KEY, JSON.stringify(persisted));
+      sessionStorage.setItem(REQUEST_RESULT_KEY, JSON.stringify(persisted));
     } catch (_) {}
     renderRequestResultCard();
     return true;
@@ -29012,7 +29045,7 @@ function saveRequestResult(r) {
   requestResultState = clean;
   try {
     const { _restoredPrevious, ...persisted } = clean;
-    localStorage.setItem(REQUEST_RESULT_KEY, JSON.stringify(persisted));
+    sessionStorage.setItem(REQUEST_RESULT_KEY, JSON.stringify(persisted));
   } catch (_) {}
   renderRequestResultCard();
   if (typeof renderRequestProgressPopup === 'function') renderRequestProgressPopup();
@@ -29498,7 +29531,7 @@ function requestProgressElapsedText() {
 }
 
 let pendingRequestResumeMeta = null;
-let pendingRequestAfterPull = false;
+let pendingRequestAfterPull = false; // generation-bound below
 function requestResumeAvailable(r) {
   if (!r || !r._headBinding
       || r._headBinding !== requestResultHeadBinding()) return false;
@@ -29923,7 +29956,7 @@ function renderRequestProgressPopup() {
   const stepsEl = $('requestProgressSteps');
   if (stepsEl) {
     stepsEl.innerHTML = steps.map((step) => {
-      const cls = step.status === 'running' ? 'current' : step.status;
+      const cls = ['running','done','failed','skipped','pending'].includes(step.status) ? (step.status === 'running' ? 'current' : step.status) : 'pending';
       const icon = step.status === 'running'
         ? '<span class="request-step-spinner" aria-label="running"></span>'
         : step.status === 'done' ? '✓' : step.status === 'failed' ? '✕'
@@ -30544,6 +30577,13 @@ function validateImportShape(parsed) {
       if (Array.isArray(imgs[cat]) && imgs[cat].length > 30) return 'Too many imported photos.';
     }
   }
+  if (Array.isArray(parsed.family_members)
+      && parsed.family_members.some((m) => !m || typeof m !== 'object' || Array.isArray(m) || badKey(m))) return 'family_members has invalid entries.';
+  if (imgs) for (const cat of ['head', 'other', 'pulled']) {
+    if (Array.isArray(imgs[cat]) && imgs[cat].some((im) => !im || typeof im !== 'object' || Array.isArray(im)
+        || (im.base64 !== undefined && typeof im.base64 !== 'string')
+        || (im.dataUrl !== undefined && typeof im.dataUrl !== 'string'))) return 'images.' + cat + ' has invalid entries.';
+  }
   return '';
 }
 function importExtractedJson(e) {
@@ -30555,10 +30595,19 @@ function importExtractedJson(e) {
     return;
   }
 
+  const importGen = ++familyGeneration;
+  pendingPullGeneration = null; pendingRequestAfterPull = false;
+  if (extractionController) { try { extractionController.abort(); } catch (_) {} }
   const reader = new FileReader();
   reader.onerror = () => setStatus('Could not read JSON file.', 'err');
   reader.onload = () => {
+    const importSnapshot = {
+      lastExtracted: state.lastExtracted,
+      head: [...(state.head || [])], other: [...(state.other || [])],
+      pulledImages: [...(state.pulledImages || [])],
+    };
     try {
+      if (importGen !== familyGeneration) return;
       const parsed = JSON.parse(reader.result);
       const shapeError = validateImportShape(parsed);
       if (shapeError) throw new Error(shapeError);
@@ -30623,6 +30672,11 @@ function importExtractedJson(e) {
       state._strippedPhotoSlots = [];
       setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
     } catch (err) {
+      state.lastExtracted = importSnapshot.lastExtracted;
+      state.head = importSnapshot.head; state.other = importSnapshot.other;
+      state.pulledImages = importSnapshot.pulledImages;
+      try { if (state.lastExtracted) renderExtractedCards(state.lastExtracted); } catch (_) {}
+      try { renderPreviews('head'); renderPreviews('other'); renderPulledImages(); } catch (_) {}
       setStatus(`Import error: ${err.message}`, 'err');
     }
   };

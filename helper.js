@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v53';
+    var HELPER_VERSION = 'helper-v54';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -252,7 +252,7 @@
       running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: '',
       siteCheck: 'all', sitePermanent: 'all', siteDate: 'all', siteReason: 'all',
-      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false
+      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false, listGeneration: 0, operation: ''
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
     // helper-v33: applications load only when Helper is actually
@@ -322,13 +322,18 @@
       return String(v == null ? '' : v).replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); }).replace(/\D/g, '');
     }
     function hashValue(v) {
-      var s = digits(v) || String(v || '').trim().toLowerCase();
+      var salt = '';
+      try {
+        salt = localStorage.getItem('fc_pro_helper_hash_salt') || '';
+        if (!salt) { salt = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(function(b){return b.toString(16).padStart(2,'0');}).join(''); localStorage.setItem('fc_pro_helper_hash_salt', salt); }
+      } catch (e) { salt = 'fc-helper-local'; }
+      var s = salt + '|' + (digits(v) || String(v || '').trim().toLowerCase());
       var h1 = 0x811c9dc5, h2 = 0x01000193;
       for (var i = 0; i < s.length; i++) {
         h1 ^= s.charCodeAt(i); h1 = Math.imul(h1, 0x01000193) >>> 0;
         h2 = (Math.imul(h2 ^ s.charCodeAt(i), 0x85ebca6b) >>> 0);
       }
-      return 'h' + h1.toString(16) + h2.toString(16);
+      return 'h2' + h1.toString(16) + h2.toString(16);
     }
     function pick(obj, keys) {
       if (!obj || typeof obj !== 'object') return '';
@@ -519,7 +524,7 @@
     }
     async function clearHelperData() {
       Object.keys(memoryStore).forEach(function (k) { memoryStore[k] = {}; });
-      helperState.audits = {}; helperState.notes = {}; helperState.selected = {};
+      helperState.audits = {}; helperState.notes = {}; helperState.selected = {}; helperState.jsonAudits=[]; helperState.jsonPayloads=[]; helperState.jsonErrors=[]; helperState.jsonDuplicates=[]; helperState.pdfAudits=[]; helperState.pdfErrors=[]; helperState.referencePayload=null; helperState.currentPayload=null; helperState.currentAudit=null; helperState.lastAudit=null;
       try { localStorage.removeItem('fc_pro_helper_settings_v2'); } catch (e) {}
       try {
         // Keep a neutralized legacy helper inline-off; otherwise
@@ -610,28 +615,38 @@
       var params = Object.assign({}, inherited, extra || {}, { page: page || 1, per_page: perPage || rowsPerPage() });
       var endpoint = listEndpoint(kind);
       if (!endpoint) throw new Error('Unknown list type: ' + kind);
-      var res = await vm.$axios.get(apiUrl(vm, endpoint), { params: params, timeout: 60000 });
+      var res;
+      try { res = await vm.$axios.get(apiUrl(vm, endpoint), { params: params, timeout: 60000 }); }
+      catch (e) {
+        if (e && e.response && e.response.status === 429) {
+          var wait = Math.min(10000, Math.max(1000, Number(e.response.headers && e.response.headers['retry-after'] || 2) * 1000));
+          await new Promise(function(r){ setTimeout(r, wait); });
+          res = await vm.$axios.get(apiUrl(vm, endpoint), { params: params, timeout: 60000 });
+        } else throw e;
+      }
       return normalizeListResponse(res && res.data, kind);
     }
     async function fetchWholeList(kind, maxPages) {
       var cap = Math.min(Number(maxPages || 100), 100);
       var first = await fetchListPage(kind, 1, 50);
       var pages = Math.min(cap, Math.ceil((first.total || first.rows.length) / 50) || 1);
-      var byPage = [first.rows], nextPage = 2, loadedPages = 1;
+      var byPage = [first.rows], nextPage = 2, loadedPages = 1, failure = null;
       async function pageWorker() {
-        while (!helperState.stop && nextPage <= pages) {
+        while (!failure && !helperState.stop && nextPage <= pages) {
           var page = nextPage++;
-          var next = await fetchListPage(kind, page, 50);
-          byPage[page - 1] = next.rows;
+          try {
+            var next = await fetchListPage(kind, page, 50);
+            byPage[page - 1] = next.rows;
+          } catch (e) { failure = e; return; }
           loadedPages++;
           helperState.progress = 'Loading list page ' + loadedPages + '/' + pages;
           updateProgressText();
         }
       }
-      // Bounded parallel page loads instead of one page at a time.
       await Promise.all([pageWorker(), pageWorker(), pageWorker(), pageWorker()]);
-      var rows = [];
-      byPage.forEach(function (r) { if (r) rows = rows.concat(r); });
+      if (failure) throw failure;
+      var rows = [], seenRow = {};
+      byPage.forEach(function (r) { (r || []).forEach(function(row){ if (!seenRow[row.key]) { seenRow[row.key]=1; rows.push(row); } }); });
       return { rows: rows, total: first.total, capped: pages >= cap && first.total > rows.length };
     }
 
@@ -3526,7 +3541,7 @@
     }
     var pendingAuditWrites = [];
     async function batchCheck(rows, label) {
-      if (helperState.running) return { done: 0, failed: 0, message: 'Check already running' };
+      if (helperState.running || helperState.zipRunning) return { done: 0, failed: 0, message: 'Helper operation already running' };
       rows = (rows || []).filter(function (r) { return r && r.id && !(helperState.notes[r.key] && helperState.notes[r.key].locked); }).slice(0, 500);
       helperState.running = true; helperState.stop = false;
       var done = 0, failed = 0, index = 0, lastRender = 0, lastError = '';
@@ -3671,8 +3686,10 @@
     async function wholeListSearch(kind) {
       kind = LIST_ENDPOINTS[kind] ? kind : effectiveListKind();
       helperState.listKind = kind; saveSettings({ listKind: kind });
+      var gen = ++helperState.listGeneration;
       await loadStored();
       var whole = await fetchWholeList(kind, 100);
+      if (gen !== helperState.listGeneration) return visibleRows();
       helperState.rows = whole.rows; helperState.total = whole.total;
       helperState.progress = 'Whole list loaded: ' + whole.rows.length + '/' + whole.total + (whole.capped ? ' (capped)' : '');
       renderHelper();
@@ -3680,7 +3697,7 @@
     }
     function rowsToCsv(rows) {
       var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members', 'serverScore', 'calculatedScore', 'scoreDifference', 'auditScore'];
-      function cell(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+      function cell(v) { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
       var header = cols.map(function (c) { return c === 'serverScore' ? 'Server Score' : c === 'calculatedScore' ? 'PMT Score (calculated)' : c === 'scoreDifference' ? 'Difference (Server - calculated)' : c === 'auditScore' ? 'Audit Score' : c; }).join(',');
       return [header].concat((rows || []).map(function (r) {
         var a = helperState.audits[r.key];
@@ -3893,7 +3910,7 @@
     }
     async function savePdfZip(rowsOverride, opts) {
       opts = opts || {};
-      if (helperState.zipRunning) {
+      if (helperState.zipRunning || helperState.running) {
         helperState.progress = 'Save ZIP already running — please wait.';
         updateProgressText();
         return { busy: true, successes: [], failures: [] };
@@ -3903,6 +3920,7 @@
         : (selected.length ? selected : visibleRows());
       var scope = Array.isArray(rowsOverride) ? 'given rows'
         : (selected.length ? 'selected rows' : 'visible rows');
+      if (rows.length > 500) rows = rows.slice(0, 500);
       if (!rows.length) {
         helperState.progress = 'Save ZIP: no selected or visible rows.';
         renderHelper();
@@ -3930,6 +3948,9 @@
           } else {
             try {
               var bytes = await fetchOfficialPdfBytes(row, vm);
+              if (bytes.length > 10 * 1024 * 1024) throw new Error('PDF exceeds 10 MB cap.');
+              var totalBytes = results.reduce(function(a,r){return a + (r ? r.data.length : 0);}, 0) + bytes.length;
+              if (totalBytes > 100 * 1024 * 1024) throw new Error('ZIP exceeds 100 MB cap.');
               results[i] = { name: filenames[i], data: bytes, row: row };
             } catch (e) {
               failuresByIndex[i] = { row: row, unsupported: !!(e && e.unsupportedPdf),
@@ -4487,11 +4508,13 @@
       if (listLoadPromise && listLoadKey === key) return listLoadPromise;
       helperState.listKind = kind; saveSettings({ listKind: kind });
       listLoadKey = key;
+      var gen = ++helperState.listGeneration;
       listLoadPromise = (async function () {
         try {
           helperState.progress = 'Loading ' + (LIST_KIND_LABELS[kind] || kind) + ' list…';
           updateProgressText();
           var result = await fetchListPage(kind, helperState.page, rowsPerPage());
+          if (gen !== helperState.listGeneration) return helperState.rows;
           helperState.rows = result.rows; helperState.total = result.total;
           helperState.renderLimit = 25;
           helperState.progress = 'Loaded ' + result.rows.length + ' of ' + result.total;
@@ -4777,7 +4800,10 @@
         // on Android, content-provider-backed picks can turn empty
         // once the input that owns them is cleared or destroyed.
         var files = [];
-        for (var i = 0; i < picked.length; i++) {
+        var pickedTotal = 0;
+        for (var i = 0; i < Math.min(picked.length, 50); i++) {
+          if (picked[i].size > 10 * 1024 * 1024 || pickedTotal + picked[i].size > 50 * 1024 * 1024) continue;
+          pickedTotal += picked[i].size || 0;
           try {
             files.push({ name: picked[i].name, size: picked[i].size, bytes: await readPdfFileBytes(picked[i]) });
           } catch (e) { files.push(picked[i]); }
@@ -4955,11 +4981,7 @@
           return cloneText.trim();
         });
         var idx = index || buildInlineIndex();
-        var tokens = [];
-        texts.forEach(function (t) {
-          var found = t.match(/\d+/g);
-          if (found) tokens.push.apply(tokens, found);
-        });
+        var tokens = texts.slice(0, 3).filter(function(t){ return /^\d+$/.test(t); });
         for (var i = 0; i < tokens.length; i++) {
           var known = idx.byId.get(kind + ':' + tokens[i]);
           if (known) return known;
@@ -5337,9 +5359,11 @@
       if (helperState.siteRowsLoading) return;
       if (helperState.rows.length && helperState.rows[0].kind === kind) return;
       helperState.siteRowsLoading = true;
+      var gen = ++helperState.listGeneration;
       try {
         await loadStored();
         var whole = await fetchWholeList(kind, 100);
+        if (gen !== helperState.listGeneration) return;
         helperState.rows = whole.rows;
         helperState.total = whole.total;
       } catch (e) {
