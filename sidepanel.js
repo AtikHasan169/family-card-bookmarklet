@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.336-live';
+const CURRENT_VERSION_TAG = 'v4.9.339-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.336-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v194';
+const EXPECTED_INJECTOR_VERSION = 'v197';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2666,7 +2666,14 @@ function sanitizeBenefitCards(person, opts) {
   // programme with SSNP Yes selects exactly 162 — no extras, no
   // stale suppression/provenance beside or instead of it. Only a
   // hand SSNP No stands (below). Scholarship derives 168 first.
-  const absolute162 = !o.clearAuto && ev.programCardId === 162;
+  // (v4.9.339) A hand card correction (benefit_card_hand_override,
+  // set only by applyGovCardSelection when the hand pick differs
+  // from exactly [162]) wins over the absolute-162 auto rule —
+  // otherwise the correction dropdown could never select another
+  // card beside/instead of 162, nor deselect it. Without the flag
+  // the absolute rule is unchanged.
+  const absolute162 = !o.clearAuto && ev.programCardId === 162
+    && person.benefit_card_hand_override !== true;
   if (absolute162) autoCardId = 162;
   const evidence = !o.clearAuto && !!(o.benefitEvidence || ev.evidence || autoCardId);
   const handSsnpNo = person.ssnp_explicit === true && Number(person.is_ssnp_covered) === 0;
@@ -2849,7 +2856,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   person.ssnp_explicit = pick('ssnp_explicit') || Number(person.is_ssnp_covered) === 1;
   person.dss_explicit = pick('dss_explicit')
     || Number(person.is_dss_training_or_financial_benefit) === 1;
-  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_ssnp_auto','benefit_dss_auto']) {
+  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','benefit_card_hand_override','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_ssnp_auto','benefit_dss_auto']) {
     const v = (src && src[k] !== undefined) ? src[k] : (prev ? prev[k] : undefined);
     if (v !== undefined) person[k] = v;
   }
@@ -2943,6 +2950,21 @@ function syncDssFromGovCards(person, force) {
 function applyGovCardSelection(person, prevIds, nextIds) {
   const prev = [...new Set((Array.isArray(prevIds) ? prevIds : []).map(v => Number(v)))];
   const next = [...new Set((Array.isArray(nextIds) ? nextIds : []).map(v => Number(v)).filter(v => !Number.isNaN(v)))];
+  // (v4.9.339) Hand correction wins: a picked card implies SSNP Yes
+  // (even over a hand SSNP No — the viewer modal shows the card row
+  // either way, and sanitize cleared the pick under handSsnpNo),
+  // and a pick differing from exactly [162] on a 162 programme sets
+  // the override so absolute-162 sanitize cannot revert it. Back
+  // to exactly [162] clears the override; the auto rule resumes.
+  if (next.length) {
+    person.is_ssnp_covered = 1;
+    person.ssnp_explicit = true;
+    person.benefit_ssnp_auto = false;
+  }
+  if (benefitAutoCardIdFromProgram(benefitProgramTextOf(person)) === 162) {
+    if (next.length === 1 && next[0] === 162) delete person.benefit_card_hand_override;
+    else person.benefit_card_hand_override = true;
+  }
   // Verified hand change (v4.9.239): a card the hand just added
   // earns strong hand proof; a kept card keeps its proof (weak
   // stays weak — touching the select launders nothing); a removed
@@ -2982,9 +3004,8 @@ function applyGovCardSelection(person, prevIds, nextIds) {
   if (Object.keys(proof).length) person.facilities_card_proof = proof;
   else delete person.facilities_card_proof;
   sanitizeBenefitCards(person);
-  // Absolute-162 programme: a hand deselect/extra is reverted by
-  // the sanitize gate; DSS follows the restored 162 (hand DSS No
-  // still stands inside syncDssFromGovCards).
+  // 162 programme with 162 still selected: DSS follows it (hand DSS
+  // No still stands inside syncDssFromGovCards).
   if ((person.facilities_ids || []).includes(162)
       && benefitAutoCardIdFromProgram(benefitProgramTextOf(person)) === 162) {
     syncDssFromGovCards(person);
@@ -7821,10 +7842,57 @@ async function groupVoiceMarkPlayed(message) {
     });
   } catch (_) {}
 }
+// DM send recovery (v4.9.336): a 404 Device not found on a DM
+// send means our peer id is stale (device recreated, cached
+// list) or the server directory lagged. Refresh the DM list
+// once; if the same peer name now has a new id (unique match),
+// remap the open conversation and retry the send once. The
+// recording/text/attachment/location draft is never lost.
+function groupVoiceIsDeviceNotFound(r) {
+  if (!r || r.networkError || r.status !== 404) return false;
+  const raw = r.payload && r.payload.error;
+  const text = typeof raw === 'string' ? raw : (raw && raw.message);
+  return /device not found/i.test(String(text || ''));
+}
+async function groupVoicePostMessage(context, body) {
+  let r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
+    method: 'POST', body,
+  });
+  if (!context || context.kind !== 'dm'
+    || !groupVoiceIsDeviceNotFound(r)) {
+    return { r, context, retried: false };
+  }
+  const stalePeer = context.peer || '';
+  const staleName = String(context.name || '').trim().toLowerCase();
+  await groupVoiceLoadConversations();
+  let fresh = groupVoiceState.conversations
+    .find((c) => c.peerId && c.peerId === stalePeer) || null;
+  if (!fresh && staleName) {
+    const named = groupVoiceState.conversations.filter((c) => c.peerId
+      && c.peerId !== stalePeer
+      && String(c.name || '').trim().toLowerCase() === staleName);
+    if (named.length === 1) fresh = named[0];
+  }
+  if (!fresh || !fresh.peerId) return { r, context, retried: false };
+  const next = {
+    kind: 'dm', id: fresh.id, peer: fresh.peerId,
+    name: fresh.name, conversation: fresh, group: null,
+  };
+  if (groupVoiceState.openKind === 'dm'
+    && (groupVoiceState.openPeer === stalePeer
+      || groupVoiceState.openConversationId === context.id)) {
+    groupVoiceState.openPeer = fresh.peerId;
+    groupVoiceState.openConversationId = fresh.id;
+  }
+  r = await groupVoiceFetch(groupVoiceMessagesPath(next), {
+    method: 'POST', body,
+  });
+  return { r, context: next, retried: true };
+}
 async function groupVoiceSendText(textValue) {
-  const context = groupVoiceContext();
+  let context = groupVoiceContext();
   if (!context) return false;
-  const key = groupVoiceContextKey(context);
+  let key = groupVoiceContextKey(context);
   const text = String(textValue !== undefined
     ? textValue : (groupVoiceState.textDrafts[key] || '')).trim();
   if (!text) return false;
@@ -7833,9 +7901,12 @@ async function groupVoiceSendText(textValue) {
     body.replyToId = groupVoiceState.replyTo.id;
   }
   try {
-    const r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
-      method: 'POST', body,
-    });
+    const posted = await groupVoicePostMessage(context, body);
+    const r = posted.r;
+    if (posted.retried) {
+      context = posted.context;
+      key = groupVoiceContextKey(context);
+    }
     if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
       groupVoiceState.textDrafts[key] = '';
       groupVoiceState.replyTo = null;
@@ -7923,7 +7994,7 @@ function groupVoiceStageAttachment(file) {
 }
 async function groupVoiceSendAttachment() {
   const draft = groupVoiceState.attachmentDraft;
-  const context = groupVoiceContext();
+  let context = groupVoiceContext();
   if (!draft || !context || draft.sending) return false;
   if (draft.contextKey !== groupVoiceContextKey(context)) {
     groupVoiceState.error = 'This attachment belongs to another conversation.';
@@ -7948,9 +8019,12 @@ async function groupVoiceSendAttachment() {
     if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
       body.replyToId = groupVoiceState.replyTo.id;
     }
-    const r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
-      method: 'POST', body,
-    });
+    const posted = await groupVoicePostMessage(context, body);
+    const r = posted.r;
+    if (posted.retried) {
+      context = posted.context;
+      draft.contextKey = groupVoiceContextKey(context);
+    }
     if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
       let sent = groupVoiceNormalizeMessage(
         (r.payload && (r.payload.message || r.payload.data)) || null);
@@ -8193,7 +8267,7 @@ function groupVoiceStageCurrentLocation() {
 }
 async function groupVoiceSendLocation() {
   const draft = groupVoiceState.locationDraft;
-  const context = groupVoiceContext();
+  let context = groupVoiceContext();
   if (!draft || draft.loading || !context || draft.sending) return false;
   if (draft.contextKey !== groupVoiceContextKey(context)) {
     groupVoiceState.error = 'This location belongs to another conversation.';
@@ -8213,9 +8287,12 @@ async function groupVoiceSendLocation() {
     if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
       body.replyToId = groupVoiceState.replyTo.id;
     }
-    const r = await groupVoiceFetch(groupVoiceMessagesPath(context), {
-      method: 'POST', body,
-    });
+    const posted = await groupVoicePostMessage(context, body);
+    const r = posted.r;
+    if (posted.retried) {
+      context = posted.context;
+      draft.contextKey = groupVoiceContextKey(context);
+    }
     if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
       let sent = groupVoiceNormalizeMessage(
         (r.payload && (r.payload.message || r.payload.data)) || null);
@@ -9337,9 +9414,9 @@ function groupVoiceBlobToBase64(blob) {
 }
 async function groupVoiceSendRecording() {
   const preview = groupVoiceState.recordPreview;
-  const context = groupVoiceContext();
+  let context = groupVoiceContext();
   if (!preview || !context || preview.sending) return;
-  const contextKey = groupVoiceContextKey(context);
+  let contextKey = groupVoiceContextKey(context);
   preview.sending = true;
   groupVoiceRenderComposer();
   try {
@@ -9352,8 +9429,12 @@ async function groupVoiceSendRecording() {
     if (groupVoiceState.replyTo && groupVoiceState.replyTo.id) {
       body.replyToId = groupVoiceState.replyTo.id;
     }
-    const path = groupVoiceMessagesPath(context);
-    const r = await groupVoiceFetch(path, { method: 'POST', body });
+    const posted = await groupVoicePostMessage(context, body);
+    const r = posted.r;
+    if (posted.retried) {
+      context = posted.context;
+      contextKey = groupVoiceContextKey(context);
+    }
     if (!r.networkError && r.httpOk && r.payload && r.payload.ok !== false) {
       groupVoiceState.recordPreview = null;
       groupVoiceState.replyTo = null;
@@ -18182,37 +18263,56 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     sanitizeBenefitCards(targetObj);
     const curIds = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.map(v => String(v)) : [];
     paintGovCardSelect(inputEl, curIds);
-    // What this select last showed from the record. A change whose
-    // DOM selection differs from the record by MORE than the one
-    // card a tap toggles is stale DOM (painted before a prune):
-    // resync and ignore it — no proof is earned. The deliberate
-    // next tap then toggles exactly one card and proves it.
-    let shownIds = curIds.map(Number);
+    // (v4.9.339) Diff-based hand correction. The old guard reverted
+    // any change toggling != 1 card or arriving on stale shownIds —
+    // on the tablet the Android multi-select dialog batches every
+    // check/uncheck into ONE change on OK (swap 162->166 toggles 2),
+    // and an external paint (benefit sync / SSNP Yes) left the
+    // closure stale, so the first tap was eaten. Now: shown ids are
+    // read from the painted dataset (paintGovCardSelect keeps it in
+    // sync on every paint), the user's added/removed diff against
+    // what was shown is applied onto the current record list, and
+    // any batch size is accepted. Stale DOM still cannot launder
+    // extras: only the diff the hand actually made is applied, and
+    // sanitize/proof rules run inside applyGovCardSelection.
     inputEl.addEventListener('change', () => {
       const prevIds = (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number);
-      const nextIds = Array.from(inputEl.selectedOptions).map(o => Number(o.value));
-      const domStale = JSON.stringify([...shownIds].sort((a, b) => a - b))
-        !== JSON.stringify([...prevIds].sort((a, b) => a - b));
-      const toggled = nextIds.filter(id => !shownIds.includes(id)).length
-        + shownIds.filter(id => !nextIds.includes(id)).length;
-      if (domStale || toggled !== 1) {
+      const shownIds = String((inputEl.dataset && inputEl.dataset.selectedIds) || '')
+        .split(',').map(v => Number(v)).filter(v => v > 0);
+      const domIds = Array.from(inputEl.selectedOptions).map(o => Number(o.value));
+      const added = domIds.filter(id => !shownIds.includes(id));
+      const removed = shownIds.filter(id => !domIds.includes(id));
+      if (!added.length && !removed.length) {
         paintGovCardSelect(inputEl, prevIds);
-        shownIds = prevIds.slice();
         toggleWarning(inputEl);
         return;
       }
+      const nextIds = prevIds.filter(id => !removed.includes(id));
+      for (const id of added) if (!nextIds.includes(id)) nextIds.push(id);
       // SSNP Yes + newly selected 162 (সমাজকল্যাণ ভাতা) -> DSS Yes
       // (v4.9.159), shown on the card's DSS select at once.
-      if (applyGovCardSelection(targetObj, prevIds, nextIds) && cardContainer) {
-        const dssSel = cardContainer.querySelector('[data-field="is_dss_training_or_financial_benefit"]');
-        if (dssSel) { dssSel.value = '1'; toggleWarning(dssSel); }
+      const dssChanged = applyGovCardSelection(targetObj, prevIds, nextIds);
+      if (cardContainer) {
+        if (dssChanged) {
+          const dssSel = cardContainer.querySelector('[data-field="is_dss_training_or_financial_benefit"]');
+          if (dssSel) { dssSel.value = '1'; toggleWarning(dssSel); }
+        }
+        // A picked card implies SSNP Yes (v4.9.339): mirror it on
+        // the SSNP select and show the card row at once.
+        const ssnpSel = cardContainer.querySelector('[data-field="is_ssnp_covered"]');
+        if (ssnpSel && Number(targetObj.is_ssnp_covered) === 1 && ssnpSel.value !== '1') {
+          ssnpSel.value = '1'; toggleWarning(ssnpSel);
+          const facRow = inputEl.closest ? inputEl.closest('.record-row') : null;
+          if (facRow) facRow.style.display = '';
+        }
       }
-      shownIds = (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number);
-      paintGovCardSelect(inputEl, shownIds);
+      paintGovCardSelect(inputEl,
+        (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number));
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange('facilities_ids', Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.slice() : []);
+      notifyChange('is_ssnp_covered', targetObj.is_ssnp_covered);
       notifyChange('is_dss_training_or_financial_benefit', targetObj.is_dss_training_or_financial_benefit);
     });
   } else if (f.type === 'abroad_country_select') {
@@ -18315,8 +18415,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           targetObj.facilities_ids = [];
           targetObj.facilities_card_sources = {};
           delete targetObj.facilities_card_proof;
+          delete targetObj.benefit_card_hand_override;
           targetObj.benefit_auto_card_id = 0;
-          if (facSel) Array.from(facSel.options).forEach(o => { o.selected = false; });
+          if (facSel) paintGovCardSelect(facSel, []);
           if (facRow) facRow.style.display = 'none';
         } else if (v === '1') {
           if (facRow) facRow.style.display = '';
@@ -18324,8 +18425,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           // 162 at once (stale suppression cleared by the gate).
           sanitizeBenefitCards(targetObj);
           if (facSel) {
-            const idsNow = (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number);
-            Array.from(facSel.options).forEach(o => { o.selected = idsNow.includes(Number(o.value)); });
+            paintGovCardSelect(facSel,
+              (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number));
           }
           // SSNP turned Yes with 162 already picked -> DSS Yes
           // (v4.9.159), same rule as selecting the card.
@@ -22760,7 +22861,7 @@ const FC_PRESERVE_KEYS = [
   'benefit_status_code', 'benefit_status_label',
   'benefit_status_source', 'benefit_status_program',
   'benefit_ssnp_auto', 'benefit_dss_auto',
-  'benefit_card_hand_deselected',
+  'benefit_card_hand_deselected', 'benefit_card_hand_override',
   'is_dss_training_or_financial_benefit', 'dss_explicit',
   'dss_benefit_details', 'is_disabled', 'disabled_explicit',
   'disability_type_id', 'health_condition_id', 'is_abroad',
@@ -27353,7 +27454,7 @@ function armRequestCaptchaWatchdog(box, attempt) {
     if (img && img.getAttribute('src')) return;
     const hint = box.querySelector('[data-captcha-hint="1"]');
     if (box.dataset.captchaDriver === 'turnstile') {
-      if (hint) hint.textContent = 'Turnstile still waiting — complete the widget on the page, or tap Refresh / Ask Again. Stop cancels.';
+      if (hint) hint.textContent = 'Turnstile still waiting — complete the widget on the page. Stop cancels.';
       return;
     }
     if (hint) hint.textContent = 'Captcha image still not loaded (captcha-wait-timeout) — manual answer stays open; it will send when the captcha is ready.';
@@ -27508,6 +27609,12 @@ function ensureRequestCaptchaBox(detail) {
   const verifyBtnT = box.querySelector('[data-captcha-verify="1"]');
   if (inputT) inputT.style.display = turnstileMode ? 'none' : '';
   if (verifyBtnT) verifyBtnT.style.display = turnstileMode ? 'none' : '';
+  // (v4.9.337) No Refresh / Ask Again path in Turnstile mode:
+  // that button is the mews image/OCR refresh. Turnstile
+  // completes on the page; rejection re-arms a fresh widget
+  // automatically, Stop cancels.
+  const refreshBtnT = box.querySelector('[data-captcha-refresh="1"]');
+  if (refreshBtnT) refreshBtnT.style.display = turnstileMode ? 'none' : '';
   const img = box.querySelector('[data-captcha-img="1"]');
   const ph = box.querySelector('[data-captcha-placeholder="1"]');
   if (turnstileMode) {
@@ -27531,10 +27638,12 @@ function ensureRequestCaptchaBox(detail) {
     box._fcQueuedAnswer = '';
     box.dataset.seq = String(++requestCaptchaBoxSeq);
     if (box._fcCaptchaResetSubmitted) box._fcCaptchaResetSubmitted();
-    if (detail.captchaManualOnly && hint) {
+    if (detail.captchaManualOnly && hint && !turnstileMode) {
       hint.textContent = 'OCR stopped after repeated rejections — type the fresh captcha answer and tap Verify.';
+    } else if (turnstileMode && hint && detail.captchaStatus) {
+      hint.textContent = detail.captchaStatus;
     }
-    if (detail.captchaFocus && inputC
+    if (detail.captchaFocus && !turnstileMode && inputC
         && typeof inputC.focus === 'function') {
       try { inputC.focus(); } catch (_) {}
     }
@@ -27552,6 +27661,7 @@ function requestCaptchaRefresh(box) {
   if (!isExplicitRequestRun(requestProgressExplicitRun)) return false;
   box = box || document.querySelector('[data-request-captcha-box="1"]');
   if (!box) return false;
+  if (box.dataset.captchaDriver === 'turnstile') return false;
   const refreshBtn = box.querySelector('[data-captcha-refresh="1"]');
   if (refreshBtn && refreshBtn.disabled) return false;
   // Cancel stale OCR/answer first: seq bump makes any in-flight OCR

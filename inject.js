@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v194';
+  const FC_INJECT_ACTUAL_VERSION = 'v197';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -5419,7 +5419,12 @@
     let autoCardId = o.clearAuto ? 0 : (Number(o.autoCardId || 0) || evCard || 0);
     // (v116) Absolute 162 programme: exactly [162], extras and
     // stale suppression/provenance never stand. Hand SSNP No wins.
-    const absolute162 = !o.clearAuto && programCardId === 162;
+    // (v197) A hand card correction (benefit_card_hand_override
+    // from the panel correction dropdown) wins over absolute-162,
+    // mirroring panel v4.9.339 — otherwise the fill reverted the
+    // corrected card list back to exactly [162].
+    const absolute162 = !o.clearAuto && programCardId === 162
+      && person.benefit_card_hand_override !== true;
     if (absolute162) autoCardId = 162;
     const evidence = !o.clearAuto
       && !!(o.benefitEvidence || programText || evCard || autoCardId);
@@ -5895,6 +5900,7 @@
         benefit_card_id: m && m.benefit_card_id,
         benefit_auto_card_id: m && m.benefit_auto_card_id,
         benefit_card_hand_deselected: m && m.benefit_card_hand_deselected,
+        benefit_card_hand_override: m && m.benefit_card_hand_override,
         ssnp_explicit: m && m.ssnp_explicit,
         is_ssnp_covered: m && m.is_ssnp_covered,
       });
@@ -19687,9 +19693,12 @@
     const tabPayload = async (tab, finalize) => {
       const a = { token: access, save_tab: tab, finalize: !!finalize };
       if (tab === 'image') {
-        for (const f of ['image','signature','house_image']) {
-          if (images[f]) a[f] = await fcReqCompressDataUrl(images[f], 200000);
-        }
+        // (v196) Compress the 3 photos in parallel; they still
+        // save in ONE image-tab POST + /show read-back.
+        await Promise.all(['image','signature','house_image']
+          .map(async (f) => {
+            if (images[f]) a[f] = await fcReqCompressDataUrl(images[f], 200000);
+          }));
       } else if (tab === 'personal_info') {
         Object.assign(a, {
           father_name_bn: head.father_name_bn || ben.father_name_bn || '',
@@ -20863,26 +20872,11 @@
       const existing = document.querySelector(
         'script[src*="challenges.cloudflare.com/turnstile"]');
       if (existing) {
-        // (v194) The website script tag may already have loaded
-        // (load event will never fire again) while
-        // window.turnstile is still initialising. The old 3s
-        // one-shot check rejected here, so no widget appeared on
-        // the first run; Refresh then found the API ready.
-        // Poll for the API instead of rejecting.
-        const startedAt = Date.now();
-        const poll = () => {
-          if (window.turnstile
-              && typeof window.turnstile.render === 'function') {
-            resolve(window.turnstile); return;
-          }
-          if (Date.now() - startedAt > 15000) {
-            reject(new Error('Turnstile script timed out '
-              + '(turnstile-script-timeout)')); return;
-          }
-          setTimeout(poll, 150);
-        };
-        existing.addEventListener('load', poll, { once: true });
-        poll();
+        existing.addEventListener('load', done, { once: true });
+        existing.addEventListener('error', () => reject(new Error(
+          'Turnstile script failed to load (turnstile-script-failed)')),
+          { once: true });
+        setTimeout(done, 3000);
         return;
       }
       const script = document.createElement('script');
@@ -20918,23 +20912,23 @@
   // page. Callback token is submitted as the manual answer for
   // the live attempt; expiry/error clear it and ask for a fresh
   // manual completion. No token is stored in result/state logs.
-  async function fcTurnstileRenderDirect(st, siteKey, retry) {
+  async function fcTurnstileRenderDirect(st, siteKey) {
     const turnstile = await fcTurnstileLoadScript();
     if (fcCaptchaOcrState !== st || st.submitted) return false;
-    // (v194) Always render fresh. Reusing the old overlay via
-    // turnstile.reset() kept callbacks closing over the previous
-    // st.generation: Refresh increments generation, so the fresh
-    // token callback silently returned and the run stayed on the
-    // stale result/error. Fresh render binds current generation
-    // and attempt.
+    let box = document.getElementById('fc-turnstile-overlay');
+    if (box && box._fcSiteKey === siteKey
+        && box._fcWidgetId !== undefined) {
+      box.style.display = '';
+      try { turnstile.reset(box._fcWidgetId); } catch (_) {}
+      return true;
+    }
     fcTurnstileRemoveOverlay();
-    let box;
     box = document.createElement('div');
     box.id = 'fc-turnstile-overlay';
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', 'Complete the Turnstile captcha');
-    box.style.cssText = 'position:fixed;left:50%;top:72px;'
-      + 'transform:translateX(-50%);z-index:2147483647;'
+    box.style.cssText = 'position:fixed;left:50%;bottom:18px;'
+      + 'transform:translateX(-50%);z-index:2147483000;'
       + 'background:#fff;color:#111827;border:1px solid #cbd5e1;'
       + 'border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.35);'
       + 'padding:12px;max-width:min(94vw,360px);text-align:center;'
@@ -20973,27 +20967,15 @@
         try { turnstile.reset(box._fcWidgetId); } catch (_) {}
       },
       'error-callback': (code) => {
-        if (fcCaptchaOcrState !== st || generation !== st.generation) return;
-        // (v194) One clean automatic re-render instead of leaving
-        // a dead widget that only Refresh could revive.
-        if (!retry) {
-          note.textContent = 'Turnstile error — reloading the widget…';
-          setTimeout(() => {
-            if (fcCaptchaOcrState === st && !st.submitted
-                && generation === st.generation) {
-              fcTurnstileRenderDirect(st, siteKey, true).catch(() => {});
-            }
-          }, 700);
-          return;
-        }
-        note.textContent = 'Turnstile error — tap Refresh / Ask Again in the panel.';
+        if (fcCaptchaOcrState !== st) return;
+        note.textContent = 'Turnstile error — stop and press Request again.';
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
           captchaStage: 'turnstile-error', captchaManualOnly: true,
           captchaError: 'Turnstile widget error'
             + (code ? ' (' + String(code) + ')' : ''),
-          captchaStatus: 'Turnstile error — tap Refresh / Ask Again; manual completion only.',
-          message: 'Request: Turnstile error — refresh to retry…' });
+          captchaStatus: 'Turnstile error — manual completion only; stop and press Request again.',
+          message: 'Request: Turnstile error — stop and retry…' });
       },
       'timeout-callback': () => {
         if (fcCaptchaOcrState !== st) return;
@@ -21001,17 +20983,6 @@
         try { turnstile.reset(box._fcWidgetId); } catch (_) {}
       },
     });
-    // (v194) First-run watchdog: if the widget iframe never
-    // mounts (script/container timing), re-render once cleanly
-    // instead of showing an empty box until manual Refresh.
-    setTimeout(() => {
-      if (retry || fcCaptchaOcrState !== st || st.submitted
-          || generation !== st.generation) return;
-      const live = document.getElementById('fc-turnstile-overlay');
-      if (live === box && !box.querySelector('iframe')) {
-        fcTurnstileRenderDirect(st, siteKey, true).catch(() => {});
-      }
-    }, 6000);
     return true;
   }
   // (v189/v191) Wait for the already-visible website Turnstile
@@ -21100,29 +21071,10 @@
       return { skipped: true, alreadyVerified: true,
         websiteHalnagad: true, formFound: true, missing: [] };
     }
-    let vm = typeof fcVerificationVm === 'function'
+    const vm = typeof fcVerificationVm === 'function'
       ? fcVerificationVm() : null;
-    let dom = typeof fcTabViewVerificationDomState === 'function'
+    const dom = typeof fcTabViewVerificationDomState === 'function'
       ? fcTabViewVerificationDomState() : { formVisible: !!vm };
-    // (v194) Verification form/Turnstile on screen but Vue VM or
-    // DOM state not ready yet: poll briefly instead of skipping,
-    // which left the visible fields blank while captcha ran.
-    const formLikely = () => {
-      try {
-        return fcVisibleTurnstile().visible
-          || !!document.querySelector(
-            '.captcha-component, .captcha-container');
-      } catch (_) { return false; }
-    };
-    const pollDeadline = Date.now() + 6000;
-    while ((!vm || !dom.formVisible) && formLikely()
-        && Date.now() < pollDeadline && !fcRequestCancelled) {
-      await new Promise((r) => setTimeout(r, 250));
-      vm = typeof fcVerificationVm === 'function'
-        ? fcVerificationVm() : null;
-      dom = typeof fcTabViewVerificationDomState === 'function'
-        ? fcTabViewVerificationDomState() : { formVisible: !!vm };
-    }
     if (!vm || !dom.formVisible
         || typeof fcFillVerificationOnly !== 'function') {
       return { skipped: true, formFound: false, missing: [] };
@@ -22277,7 +22229,9 @@
       if (!fcReqResult || fcReqResult.status !== 'running') return;
       if (st.elapsedTimer) clearInterval(st.elapsedTimer);
       fcTurnstileRemoveOverlay();
-      fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'failed', 'captcha-timeout', { silent: true });
+      fcReqStep('captcha-ocr', st.driver === 'turnstile'
+        ? 'Complete Turnstile manually' : 'Captcha OCR / manual',
+        'failed', 'captcha-timeout', { silent: true });
       fcReqResultPatch({ status: 'stopped', stopStage: 'captcha-timeout',
         error: 'Captcha not answered within 5 minutes — not submitted.',
         captcha: { method: 'manual', stage: 'captcha-timeout',
@@ -22374,8 +22328,8 @@
             captchaStage: 'turnstile-script-failed',
             captchaManualOnly: true,
             captchaError: String((e && e.message) || e),
-            captchaStatus: 'Turnstile could not load — tap Refresh / Ask Again.',
-            message: 'Request: Turnstile could not load — refresh to retry…' });
+            captchaStatus: 'Turnstile could not load — stop and press Request again.',
+            message: 'Request: Turnstile could not load — stop and retry…' });
         }
         return;
       }
@@ -22462,7 +22416,11 @@
   async function fcCaptchaRefreshDirect(st, reason) {
     if (!st || st.refreshing) return false;
     st.refreshing = true; st.submitted = false; st.queuedAnswer = ''; st.fetchFailed = false; st.at = Date.now();
-    st.generation++;
+    // (v195) Turnstile rearm reuses the exact v4.9.328 overlay
+    // (reset, original callback). Bumping generation here made
+    // that callback silently drop the fresh token while the
+    // widget showed Verifying. Stop still bumps generation.
+    if (st.driver !== 'turnstile') st.generation++;
     const generation = st.generation;
     const website = st.source === 'website';
     const refreshStage = website ? 'website-captcha-refreshing' : 'captcha-refreshing';
@@ -22518,7 +22476,7 @@
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
           captchaStage: 'turnstile-waiting',
           captchaSource: st.source || 'direct', captchaArmed: true,
-          captchaRefreshing: false, captchaClearAnswer: true,
+          captchaRefreshing: false,
           captchaManualOnly: true, progressExpand: true,
           captchaStatus: 'Fresh Turnstile shown — complete it on the page to verify.',
           message: 'Request: complete the fresh Turnstile captcha…' });
@@ -22568,8 +22526,12 @@
       st.refreshing = false; st.fetchFailed = true;
       const stage = (e && e.stage)
         || (website ? 'website-captcha-refresh-failed' : 'captcha-refresh-failed');
-      fcReqStep('captcha-image', 'Captcha image', st.image ? 'done' : 'failed', stage, { silent: true });
-      fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'running', 'manual open · ' + stage);
+      fcReqStep('captcha-image', st.driver === 'turnstile'
+        ? 'Turnstile captcha' : 'Captcha image',
+        st.image ? 'done' : 'failed', stage, { silent: true });
+      fcReqStep('captcha-ocr', st.driver === 'turnstile'
+        ? 'Complete Turnstile manually' : 'Captcha OCR / manual',
+        'running', 'manual open · ' + stage);
       fcReqResultPatch({ captcha: { method: 'manual', stage,
         error: (e && e.message) || 'captcha refresh failed',
         attempt: st.attempt, source: st.source || 'direct' } });
@@ -22616,7 +22578,7 @@
         captchaAttempt: st.attempt, captchaDriver: 'turnstile',
         captchaStage: 'turnstile-rejected-retry',
         captchaSource: st.source || 'direct', captchaRefreshing: true,
-        captchaClearAnswer: true, captchaManualOnly: true,
+        captchaManualOnly: true,
         progressExpand: true,
         captchaStatus: 'Turnstile rejected — complete the fresh widget on the page.',
         message: 'Request: Turnstile rejected — complete it again…' });
@@ -22753,7 +22715,8 @@
       return;
     }
     st.submitted = true;
-    fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'done',
+    fcReqStep('captcha-ocr', st.driver === 'turnstile'
+      ? 'Complete Turnstile manually' : 'Captcha OCR / manual', 'done',
       st.answerSource + ' answer submitted', { silent: true });
     fcReqStep('verification', 'Verification', 'running',
       st.source === 'website' ? 'website Verify' : 'direct card-verification');
@@ -24105,56 +24068,64 @@
             }
             return '';
           };
-          for (const slot of ['image','signature','house_image']) {
-            let stored = storedOf(slot);
-            const summarySlot = ((photoResults && photoResults.slots) || [])
-              .find((x) => x && aliasOf(x.slot) === slot);
-            // Exact underlying reason from uploadPulledPhotos,
-            // never replaced by the generic stored-path text.
-            const underlying = failed.filter((f) => f && aliasOf(f.slot) === slot)
-              .map((f) => f.message).filter(Boolean).join('; ')
-              || (summarySlot && summarySlot.message) || '';
-            if (!stored && !landedSlots.includes(slot)) {
-              // (v166) Website upload returned null / no stored
-              // path (or skipped without landing): one direct
-              // POST fallback per slot. Landed/read-back slots
-              // above never reach here, so no duplicate upload.
-              const im = fcReqPanelPhoto(payload, slot);
-              if (im && im.dataUrl) {
-                fcReqStep('photo-' + slot, slot, 'running',
-                  'direct media upload fallback');
-                try {
-                  stored = await fcReqUploadDirectPhoto(owner, slot, im, {
-                    directPost: true, draftId,
-                    vms: [owner, mediaVm, nodesNow.vmHead,
-                      ...(nodesNow.allVms || [])] });
-                } catch (e) {
-                  const exact = fcReqPhotoErrorText(e);
-                  const msg = (underlying
-                    ? underlying + '; direct fallback: ' + exact
-                    : 'website upload returned no stored path'
-                      + (summarySlot && summarySlot.status
-                        ? ' (status ' + summarySlot.status + ')' : '')
-                      + '; direct fallback: ' + exact);
-                  failed = failed.filter((f) => !(f && aliasOf(f.slot) === slot));
-                  failed.push({ slot, message: msg });
-                  slots[slot] = false;
-                  fcReqStep('photo-' + slot, slot, 'failed', msg);
-                  continue;
-                }
-              }
+          // (v196) Direct-POST fallback for missing slots runs
+          // in parallel (Promise.all); landed slots never enter
+          // it, so no duplicate upload. Summary applied in
+          // original slot order after all settle.
+          const fallbackInfos = ['image','signature','house_image']
+            .map((slot) => {
+              const summarySlot = ((photoResults && photoResults.slots) || [])
+                .find((x) => x && aliasOf(x.slot) === slot);
+              const underlying = failed
+                .filter((f) => f && aliasOf(f.slot) === slot)
+                .map((f) => f.message).filter(Boolean).join('; ')
+                || (summarySlot && summarySlot.message) || '';
+              return { slot, stored: storedOf(slot), summarySlot,
+                underlying, fallbackError: '' };
+            });
+          await Promise.all(fallbackInfos.map(async (info) => {
+            if (info.stored || landedSlots.includes(info.slot)) return;
+            const im = fcReqPanelPhoto(payload, info.slot);
+            if (!im || !im.dataUrl) return;
+            fcReqStep('photo-' + info.slot, info.slot, 'running',
+              'direct media upload fallback');
+            try {
+              info.stored = await fcReqUploadDirectPhoto(owner,
+                info.slot, im, { directPost: true, draftId,
+                  vms: [owner, mediaVm, nodesNow.vmHead,
+                    ...(nodesNow.allVms || [])] });
+            } catch (e) {
+              info.fallbackError = fcReqPhotoErrorText(e);
             }
-            const ok = !!stored;
+          }));
+          for (const info of fallbackInfos) {
+            const slot = info.slot;
+            const summarySlot = info.summarySlot;
+            const underlying = info.underlying;
+            if (info.fallbackError) {
+              const msg = (underlying
+                ? underlying + '; direct fallback: ' + info.fallbackError
+                : 'website upload returned no stored path'
+                  + (summarySlot && summarySlot.status
+                    ? ' (status ' + summarySlot.status + ')' : '')
+                  + '; direct fallback: ' + info.fallbackError);
+              failed = failed.filter((f) => !(f && aliasOf(f.slot) === slot));
+              failed.push({ slot, message: msg });
+              slots[slot] = false;
+              fcReqStep('photo-' + slot, slot, 'failed', msg);
+              continue;
+            }
+            const ok = !!info.stored;
             slots[slot] = ok;
             if (ok) {
               done++;
               failed = failed.filter((f) => !(f && aliasOf(f.slot) === slot));
               fcReqStep('photo-' + slot, slot, 'done',
                 landedSlots.includes(slot)
-                  ? 'already stored — read-back verified, no duplicate upload'
+                  ? 'already stored \u2014 read-back verified, no duplicate upload'
                   : summarySlot && summarySlot.status === 'skipped'
-                    ? 'already stored — read-back verified, no duplicate upload'
-                    : 'uploaded once · stored');
+                    ? 'already stored \u2014 read-back verified, no duplicate upload'
+                    : 'uploaded once \u00b7 stored');
             } else if (!failed.some((f) => f && aliasOf(f.slot) === slot)) {
               const msg = underlying
                 || 'website upload returned no stored path'
@@ -24185,6 +24156,11 @@
       } else {
         if (typeof fcReqPropagateDraftId === 'function') fcReqPropagateDraftId(draftId, [owner, mediaVm]);
         const failed = []; const slots = {}; let uploaded = 0;
+        // (v196) Classify first (resume-skip / missing stay exact,
+        // no duplicate upload), show Tab View previews, then
+        // upload all needed slots in parallel (Promise.all).
+        // fcReqUploadDirectPhoto retries only its own slot.
+        const directJobs = [];
         for (const slot of ['image','signature','house_image']) {
           fcReqThrowIfCancelled('photo-' + slot);
           if (proof['photo-' + slot]
@@ -24208,7 +24184,7 @@
               }
               slots[slot] = true; uploaded++;
               fcReqStep('photo-' + slot, slot, 'done',
-                'resumed — read-back verified, skipped (no duplicate upload)');
+                'resumed \u2014 read-back verified, skipped (no duplicate upload)');
               fcReqResultPatch({ photos: { done: uploaded, total: 3, slots } });
               continue;
             }
@@ -24224,27 +24200,40 @@
             fcReqStep('photo-' + slot, slot, 'failed', 'photo missing in panel');
             continue;
           }
+          directJobs.push({ slot, im, path: '', error: '' });
+        }
+        if (fcReqVisualEnabled()) {
+          for (const job of directJobs) {
+            await fcReqVisualNormalPhoto(job.slot, job.im.dataUrl,
+              { expectedId: headId });
+          }
+        }
+        await Promise.all(directJobs.map(async (job) => {
           try {
-            if (fcReqVisualEnabled()) {
-              await fcReqVisualNormalPhoto(slot, im.dataUrl,
-                { expectedId: headId });
-            }
-            const path = await fcReqUploadDirectPhoto(owner, slot, im,
-              submitUploadOnly ? { directPost: true, draftId,
+            job.path = await fcReqUploadDirectPhoto(owner, job.slot,
+              job.im, submitUploadOnly ? { directPost: true, draftId,
                 vms: [owner, mediaVm] } : undefined);
-            if (fcReqVisualEnabled()) {
-              await fcReqVisualNormalPhoto(slot, path,
-                { phase: 'saved', expectedId: headId });
-            }
-            slots[slot] = true; uploaded++;
-            fcReqStep('photo-' + slot, slot, 'done', 'uploaded once');
           } catch (e) {
-            const exactMsg = fcReqPhotoErrorText(e);
-            failed.push({ slot, message: exactMsg }); slots[slot] = false;
-            fcReqStep('photo-' + slot, slot, 'failed', exactMsg);
+            job.error = fcReqPhotoErrorText(e);
+          }
+          if (!job.error) {
+            slots[job.slot] = true; uploaded++;
+            fcReqStep('photo-' + job.slot, job.slot, 'done',
+              'uploaded once');
           }
           fcReqResultPatch({ photos: { done: uploaded, total: 3, slots } });
+        }));
+        for (const job of directJobs) {
+          if (job.error) {
+            failed.push({ slot: job.slot, message: job.error });
+            slots[job.slot] = false;
+            fcReqStep('photo-' + job.slot, job.slot, 'failed', job.error);
+          } else if (fcReqVisualEnabled()) {
+            await fcReqVisualNormalPhoto(job.slot, job.path,
+              { phase: 'saved', expectedId: headId });
+          }
         }
+        fcReqResultPatch({ photos: { done: uploaded, total: 3, slots } });
         photoResults = { attempted: 3, uploaded, skipped: 0, failed, slots };
         fcReqResultPatch({ photos: { done: uploaded, total: 3, slots } });
       }
@@ -25792,7 +25781,10 @@
     try { window.__FC_PHOTO_EXACT_ONCE__ = state; } catch (_) {}
     return state;
   })();
-  let fcExactOnceCurrent = null;
+  // (v196) Per-field map: the 3 slots upload in parallel, so a
+  // single "current" slot would be overwritten by a sibling slot
+  // before applyUploadedMedia reads it.
+  const fcExactOnceCurrent = new Map();
   function fcExactOnceKey(headId, field, im) {
     const id = String(headId || '').replace(/\D+/g, '');
     if (!id || !field || !im) return '';
@@ -26118,8 +26110,8 @@
     // (v142) Actual name+size label; data[field] stays landed path.
     try { fcApplyPhotoLabel(mediaVm, field, landed, preview, labelFile); } catch (_) {}
     try {
-      if (fcExactOnceCurrent && fcExactOnceCurrent.field === field) {
-        fcExactOnceMarkLanded(fcExactOnceCurrent.key, field,
+      if (fcExactOnceCurrent.get(field)) {
+        fcExactOnceMarkLanded(fcExactOnceCurrent.get(field), field,
           landed, preview, labelFile);
       }
     } catch (_) {}
@@ -26940,7 +26932,24 @@
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
-  async function ensureDraftForPhotos(mediaVm, vmHead, allVms, opts) {
+  // (v196) Parallel slots: coalesce concurrent draft-ensure
+  // calls into ONE in-flight promise (registered synchronously,
+  // before any await) so 3 parallel uploads can never create
+  // 3 drafts. Cleared on settle so a later retry re-runs.
+  function ensureDraftForPhotos(mediaVm, vmHead, allVms, opts) {
+    const pending = photoWatchState.ensureDraftPromise;
+    if (pending) return pending;
+    const p = ensureDraftForPhotosOnce(mediaVm, vmHead, allVms, opts);
+    photoWatchState.ensureDraftPromise = p;
+    const clear = () => {
+      if (photoWatchState.ensureDraftPromise === p) {
+        photoWatchState.ensureDraftPromise = null;
+      }
+    };
+    p.then(clear, clear);
+    return p;
+  }
+  async function ensureDraftForPhotosOnce(mediaVm, vmHead, allVms, opts) {
     if (!mediaVm || mediaVmKind(mediaVm) !== 'draft') return { mediaVm, error: '' };
     if (!mediaDraftIdValue(mediaVm) && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
         && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])) {
@@ -27341,7 +27350,7 @@
           }
         }
       }
-      if (exactKey) fcExactOnceCurrent = { key: exactKey, field };
+      if (exactKey) fcExactOnceCurrent.set(field, exactKey);
       const maxAttempts = Math.max(1, Math.min(3,
         Number(uploadOpts && uploadOpts.maxAttempts) || 3));
       let oldSlot = null;
@@ -27834,6 +27843,12 @@
       if (field) seenSlots.add(field);
       deduped.unshift(im);
     }
+    // (v196) Parallel gather: classify every slot first, upload
+    // all slots concurrently (Promise.all), then apply summary
+    // mutations in original slot order. Each uploadOne keeps its
+    // own bounded retry, so one failure retries only that slot;
+    // exact-once + per-field upload gate prevent duplicates.
+    const photoJobs = [];
     for (const im of deduped) {
       photoPhase('checking', im && im.slot);
       if (photoStale() || photoStopped() || photoDeadlineExceeded()) {
@@ -27871,7 +27886,20 @@
         continue;
       }
       if(mediaVmKind(mediaVm)==='draft'&&field.startsWith('nominee_')){summary.skipped++;summary.slots.push({slot:field,status:'skipped',message:'Nominee photo not applicable on Family Card draft'});continue;}
-      const r = await uploadOne(im, field);
+      photoJobs.push({ im, field });
+    }
+    const photoOutcomes = await Promise.all(photoJobs.map(async (job) => {
+      try { return await uploadOne(job.im, job.field); }
+      catch (e) {
+        return { status: 'failed',
+          message: (e && e.message) || 'Upload failed' };
+      }
+    }));
+    for (let photoJobIndex = 0; photoJobIndex < photoJobs.length;
+        photoJobIndex++) {
+      const im = photoJobs[photoJobIndex].im;
+      const field = photoJobs[photoJobIndex].field;
+      const r = photoOutcomes[photoJobIndex];
       if (r.status === 'skipped') {
         summary.skipped++;
         summary.slots.push({ slot: field, status: 'skipped' });
@@ -27963,110 +27991,114 @@
           if (candR) mediaVm = candR;
         }
       } catch (_) {}
-      for (const rec of recheck) {
-        let cur = null;
-        try { cur = storedMediaPath(mediaVm, rec.field); } catch (_) { cur = null; }
-        const spec2 = MEDIA_SLOT_KEYS[rec.field];
-        const pk = spec2 && spec2.preview && spec2.preview[0];
-        const hk2 = HALNAGAD_PHOTO_KEYS[rec.field];
-        const curPrev = pk ? (mediaVm[pk] || (mediaVm.data && mediaVm.data[pk]) || null) : null;
-        const curData = hk2 ? mediaVm[hk2.dataUrl] || null : null;
-        const curPreview = isHttpsPhotoValue(curPrev) ? curPrev
-          : (isHttpsPhotoValue(curData) ? curData : (curPrev || curData || null));
-        const curMissing = photoSlotMissingFlag(mediaVm, rec.field);
-        const curPlaceholder = isExplicitPlaceholderPhotoValue(curPrev)
-          || isExplicitPlaceholderPhotoValue(curData);
-        if (!curMissing && !curPlaceholder && rec.newPath && cur === rec.newPath
-          && (!isPlaceholderPhotoValue(curPrev) || !isPlaceholderPhotoValue(curData))) continue;
-        if (!curMissing && !curPlaceholder && rec.newPreview
-          && (curPrev === rec.newPreview || curData === rec.newPreview)) continue;
-        // (v106) Adopt only a value changed from the recorded old
-        // photo; old path/preview returning is a revert to heal.
-        const regRec = photoLandedRegistry.get(rec.key);
-        if (photoAdoptionOk(regRec, {
-          path: cur, preview: curPreview, missing: curMissing,
-          draftId: photoDraftIdentity(mediaVm)
-        })) {
-          if (cur) rec.newPath = cur;
-          if (isHttpsPhotoValue(curPreview)) rec.newPreview = curPreview;
-          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
-          continue;
-        }
-        if (!curPlaceholder && !curMissing
-          && (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:'))
-          && curPrev !== rec.oldPreview && curData !== rec.oldPreview) continue;
-        // Bounded total: a failed slot already used its in-click
-        // retries, so the recheck adds exactly one fresh attempt;
-        // a reverted counted slot gets up to two. Second pass only
-        // re-uploads a counted slot that reverted again.
-        if (recheckPass >= 2 && !rec.counted) continue;
-        // (v143) Recheck never re-uploads a landed identity+slot+
-        // hash: repair path/preview/label from the ledger only.
-        try {
-          const ekR = String(photoHeadId || '').replace(/\D+/g, '')
-            + '|' + rec.key;
-          const landedR = fcExactOnce.landed.get(ekR);
-          if (landedR && (landedR.path || landedR.preview)
-              && !isHalnagadMediaVm(mediaVm)) {
-            if (landedR.path && cur !== landedR.path) {
-              applyUploadedMedia(mediaVm, rec.field,
-                { path: landedR.path, url: landedR.preview });
-              rec.newPath = landedR.path;
-            }
-            if (landedR.preview) rec.newPreview = landedR.preview;
-            await fcEnsurePhotoLabel(mediaVm, rec.field, rec.im,
-              landedR.path || cur, landedR.preview || curPreview);
-            continue;
-          }
-        } catch (_) {}
-        const r2 = await uploadOne(rec.im, rec.field, mediaVm, false,
-          { maxAttempts: rec.counted ? 2 : 1 });
-        const wasCounted = !!rec.counted;
-        if (!rec.counted && (r2.status === 'uploaded' || r2.status === 'staged' || r2.status === 'linked')) {
-          const fi = summary.failed.findIndex((x) => x.slot === rec.field);
-          if (fi >= 0) summary.failed.splice(fi, 1);
-          const sl0 = summary.slots.find((x) => x.slot === rec.field && (x.status === 'failed' || x.status === 'skipped'));
-          if (sl0) { sl0.status = r2.status; delete sl0.message; }
-          if (r2.status === 'uploaded') summary.uploaded++;
-          if (r2.status === 'staged') summary.staged++;
-          if (r2.status === 'linked') summary.linked++;
-          if (rec.skippedReplace && summary.skipped > 0) summary.skipped--;
-          rec.failedReplace = false;
-          rec.counted = true;
-        }
-        if (r2.status === 'uploaded' || r2.status === 'staged') {
-          if (r2.newPath) rec.newPath = r2.newPath;
-          if (r2.newPreview) rec.newPreview = r2.newPreview;
-          if (r2.status === 'staged') summary.expected[rec.field] = r2.newPreview || null;
-          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
-        } else if (r2.status === 'linked') {
-          rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
-          rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
-          if (wasCounted && summary.uploaded > 0) summary.uploaded--;
-          if (wasCounted && rec.replaced && summary.replaced > 0) summary.replaced--;
-          if (wasCounted) summary.linked++;
-          const sl = summary.slots.find((x) => x.slot === rec.field);
-          if (sl) sl.status = 'linked';
-        } else if (wasCounted) {
-          if (rec.staged) summary.staged--; else summary.uploaded--;
-          if (rec.replaced) summary.replaced--;
-          rec.counted = false;
-          rec.failedReplace = true;
-          const msg = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
-          summary.failed.push({ slot: rec.field, message: msg });
-          const sl = summary.slots.find((x) => x.slot === rec.field);
-          if (sl) { sl.status = 'failed'; sl.message = msg; }
-        } else {
-          // Failed slot retry exhausted: keep one honest failure
-          // entry with the latest server message.
-          const msg = r2.message || 'Upload failed';
-          const fe = summary.failed.find((x) => x.slot === rec.field);
-          if (fe) { if (!/tried \d+ times/.test(fe.message)) fe.message = msg; }
-          else summary.failed.push({ slot: rec.field, message: msg });
-          const sl = summary.slots.find((x) => x.slot === rec.field);
-          if (sl) { sl.status = 'failed'; if (!/tried \d+ times/.test(sl.message || '')) sl.message = msg; }
-        }
+      // (v196) Recheck/retry slots in parallel too: each rec
+      // is a distinct slot; summary mutations are synchronous
+      // segments, so counters/failed stay exact. Only the
+      // failed/reverted slot re-uploads, never a landed sibling.
+      await Promise.all(recheck.map(async (rec) => {
+      let cur = null;
+      try { cur = storedMediaPath(mediaVm, rec.field); } catch (_) { cur = null; }
+      const spec2 = MEDIA_SLOT_KEYS[rec.field];
+      const pk = spec2 && spec2.preview && spec2.preview[0];
+      const hk2 = HALNAGAD_PHOTO_KEYS[rec.field];
+      const curPrev = pk ? (mediaVm[pk] || (mediaVm.data && mediaVm.data[pk]) || null) : null;
+      const curData = hk2 ? mediaVm[hk2.dataUrl] || null : null;
+      const curPreview = isHttpsPhotoValue(curPrev) ? curPrev
+        : (isHttpsPhotoValue(curData) ? curData : (curPrev || curData || null));
+      const curMissing = photoSlotMissingFlag(mediaVm, rec.field);
+      const curPlaceholder = isExplicitPlaceholderPhotoValue(curPrev)
+        || isExplicitPlaceholderPhotoValue(curData);
+      if (!curMissing && !curPlaceholder && rec.newPath && cur === rec.newPath
+        && (!isPlaceholderPhotoValue(curPrev) || !isPlaceholderPhotoValue(curData))) return;
+      if (!curMissing && !curPlaceholder && rec.newPreview
+        && (curPrev === rec.newPreview || curData === rec.newPreview)) return;
+      // (v106) Adopt only a value changed from the recorded old
+      // photo; old path/preview returning is a revert to heal.
+      const regRec = photoLandedRegistry.get(rec.key);
+      if (photoAdoptionOk(regRec, {
+        path: cur, preview: curPreview, missing: curMissing,
+        draftId: photoDraftIdentity(mediaVm)
+      })) {
+        if (cur) rec.newPath = cur;
+        if (isHttpsPhotoValue(curPreview)) rec.newPreview = curPreview;
+        rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
+        return;
       }
+      if (!curPlaceholder && !curMissing
+        && (String(curPrev || '').startsWith('data:') || String(curData || '').startsWith('data:'))
+        && curPrev !== rec.oldPreview && curData !== rec.oldPreview) return;
+      // Bounded total: a failed slot already used its in-click
+      // retries, so the recheck adds exactly one fresh attempt;
+      // a reverted counted slot gets up to two. Second pass only
+      // re-uploads a counted slot that reverted again.
+      if (recheckPass >= 2 && !rec.counted) return;
+      // (v143) Recheck never re-uploads a landed identity+slot+
+      // hash: repair path/preview/label from the ledger only.
+      try {
+        const ekR = String(photoHeadId || '').replace(/\D+/g, '')
+          + '|' + rec.key;
+        const landedR = fcExactOnce.landed.get(ekR);
+        if (landedR && (landedR.path || landedR.preview)
+            && !isHalnagadMediaVm(mediaVm)) {
+          if (landedR.path && cur !== landedR.path) {
+            applyUploadedMedia(mediaVm, rec.field,
+              { path: landedR.path, url: landedR.preview });
+            rec.newPath = landedR.path;
+          }
+          if (landedR.preview) rec.newPreview = landedR.preview;
+          await fcEnsurePhotoLabel(mediaVm, rec.field, rec.im,
+            landedR.path || cur, landedR.preview || curPreview);
+          return;
+        }
+      } catch (_) {}
+      const r2 = await uploadOne(rec.im, rec.field, mediaVm, false,
+        { maxAttempts: rec.counted ? 2 : 1 });
+      const wasCounted = !!rec.counted;
+      if (!rec.counted && (r2.status === 'uploaded' || r2.status === 'staged' || r2.status === 'linked')) {
+        const fi = summary.failed.findIndex((x) => x.slot === rec.field);
+        if (fi >= 0) summary.failed.splice(fi, 1);
+        const sl0 = summary.slots.find((x) => x.slot === rec.field && (x.status === 'failed' || x.status === 'skipped'));
+        if (sl0) { sl0.status = r2.status; delete sl0.message; }
+        if (r2.status === 'uploaded') summary.uploaded++;
+        if (r2.status === 'staged') summary.staged++;
+        if (r2.status === 'linked') summary.linked++;
+        if (rec.skippedReplace && summary.skipped > 0) summary.skipped--;
+        rec.failedReplace = false;
+        rec.counted = true;
+      }
+      if (r2.status === 'uploaded' || r2.status === 'staged') {
+        if (r2.newPath) rec.newPath = r2.newPath;
+        if (r2.newPreview) rec.newPreview = r2.newPreview;
+        if (r2.status === 'staged') summary.expected[rec.field] = r2.newPreview || null;
+        rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
+      } else if (r2.status === 'linked') {
+        rec.newPath = storedMediaPath(mediaVm, rec.field) || rec.newPath;
+        rememberLanded(mediaVm, rec.field, rec.key, rec.newPath, rec.newPreview, { oldPath: rec.oldPath ?? null, oldPreview: rec.oldPreview ?? null });
+        if (wasCounted && summary.uploaded > 0) summary.uploaded--;
+        if (wasCounted && rec.replaced && summary.replaced > 0) summary.replaced--;
+        if (wasCounted) summary.linked++;
+        const sl = summary.slots.find((x) => x.slot === rec.field);
+        if (sl) sl.status = 'linked';
+      } else if (wasCounted) {
+        if (rec.staged) summary.staged--; else summary.uploaded--;
+        if (rec.replaced) summary.replaced--;
+        rec.counted = false;
+        rec.failedReplace = true;
+        const msg = r2.status === 'skipped' ? 'Photo reverted after upload' : (r2.message || 'Upload failed') + ' (photo reverted after upload)';
+        summary.failed.push({ slot: rec.field, message: msg });
+        const sl = summary.slots.find((x) => x.slot === rec.field);
+        if (sl) { sl.status = 'failed'; sl.message = msg; }
+      } else {
+        // Failed slot retry exhausted: keep one honest failure
+        // entry with the latest server message.
+        const msg = r2.message || 'Upload failed';
+        const fe = summary.failed.find((x) => x.slot === rec.field);
+        if (fe) { if (!/tried \d+ times/.test(fe.message)) fe.message = msg; }
+        else summary.failed.push({ slot: rec.field, message: msg });
+        const sl = summary.slots.find((x) => x.slot === rec.field);
+        if (sl) { sl.status = 'failed'; if (!/tried \d+ times/.test(sl.message || '')) sl.message = msg; }
+      }
+      }));
     };
     if (recheck.length && photoOpts.priority !== 'halnagad-image' && !photoStopped() && !photoStale() && !photoDeadlineExceeded()) {
       if (!isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()) {
