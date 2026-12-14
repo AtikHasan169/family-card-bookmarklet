@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v211';
+  const FC_INJECT_ACTUAL_VERSION = 'v212';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16413,16 +16413,33 @@
       .filter((t) => t && !titles.has(t)));
   }
   function fcReqNamesCompatible(aEn, aBn, bEn, bBn) {
+    const fcReqTokenSimilar = (a, b) => {
+    if (a === b) return true;
+    if (Math.min(a.length, b.length) >= 4
+        && (a.startsWith(b) || b.startsWith(a))) return true;
+    if (Math.abs(a.length - b.length) > 2 || Math.min(a.length, b.length) < 4) return false;
+    let prev = Array.from({length: b.length + 1}, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) cur[j] = Math.min(
+        prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i-1] === b[j-1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[b.length] <= 2;
+    };
     const pairs = [[aEn, bEn], [aBn, bBn]]
       .filter(([a, b]) => String(a || '').trim() && String(b || '').trim());
     if (!pairs.length) return false;
-    return pairs.every(([a, b]) => {
-      const ta = fcReqNameTokens(a), tb = fcReqNameTokens(b);
-      if (!ta.size || !tb.size) return false;
-      let shared = 0; for (const t of ta) if (tb.has(t)) shared++;
-      const min = Math.min(ta.size, tb.size);
-      // One shared surname/title token never proves identity.
-      return min === 1 ? shared === 1 : shared >= 2 && shared >= min - 1;
+    // ID+DOB already exact at callers. One script may carry a
+    // spelling variant (SHIBLE/SHIBLI) while the other matches;
+    // either compatible script proves, wholly different names do not.
+    return pairs.some(([a, b]) => {
+      const ta = [...fcReqNameTokens(a)], tb = [...fcReqNameTokens(b)];
+      if (!ta.length || !tb.length) return false;
+      let matched = 0;
+      for (const t of ta) if (tb.some((u) => fcReqTokenSimilar(t, u))) matched++;
+      const min = Math.min(ta.length, tb.length);
+      return min === 1 ? matched === 1 : matched >= 2 && matched >= min - 1;
     });
   }
   function fcReqHeadDetailFrom(obj) {
@@ -18043,13 +18060,13 @@
     }
     const by = new Map();
     for (const r of (existingRows || [])) {
-      const id = Number(r && (r.lookup_id ?? r.id));
+      const id = Number(r && (r.lookup_id ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id));
       if (!(id >= 266 && id <= 274) || !(Number(r.amount) > 0)) continue;
       by.set(id, { lookup_id: id, amount: Math.round(Number(r.amount)),
         other_detail: String(r.other_detail || '').trim() || null });
     }
     for (const r of (panelRows || [])) {
-      const id = Number(r && (r.lookup_id ?? r.id));
+      const id = Number(r && (r.lookup_id ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id));
       if (!(id >= 266 && id <= 274) || !(Number(r.amount) > 0)) continue;
       by.set(id, { lookup_id: id, amount: Math.round(Number(r.amount)),
         other_detail: String(r.other_detail || '').trim() || null });
@@ -18058,7 +18075,7 @@
   }
   function fcReqCashProof(gotRows, wantRows) {
     const got = new Map((gotRows || []).filter((r) => Number(r && r.amount) > 0)
-      .map((r) => [Number(r.lookup_id ?? r.id), r]));
+      .map((r) => [Number(r.lookup_id ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id), r]));
     const want = fcReqCashRowsMerge(wantRows, []);
     const bad = want.filter((w) => {
       const g = got.get(w.lookup_id);
@@ -18097,7 +18114,7 @@
         // Same normalization as real-owner: JPEG <=204800 always.
         let file;
         try {
-          file = await pulledPhotoToFile(owner, im.dataUrl, slot,
+          file = await pulledPhotoToFile(o.mediaVm || owner, im.dataUrl, slot,
             { forceJpeg: true, timeoutMs: 8000,
               deadline: Date.now() + 45000,
               stopCheck: () => fcRequestCancelled,
@@ -24915,6 +24932,14 @@
       try { fd.set('same_as_permanent',
         String(Number(owner.data.same_as_permanent) ? 1 : 0)); } catch (_) {}
     }
+    if (['cash_usage','all'].includes(moduleName)) {
+      try { syncCashUsage(owner, [owner, ...(getVueNodes().allVms || [])], opts.payload || {}); } catch (_) {}
+      const wantCash = fcReqCashRowsMerge((opts.payload || {}).cash_usages,
+        owner.cashUsageRows, (opts.payload || {}).cash_usage_source);
+      if (wantCash.length) {
+        try { fd.set('cash_usages', JSON.stringify(wantCash)); } catch (_) {}
+      }
+    }
     // Identity guard on every save: the website builder can
     // inject a stale route/VM draft_id and stale identity fields.
     // Fresh save deletes draft_id outright; reuse save sets only
@@ -24940,7 +24965,8 @@
           'duplicate ID, different person: save payload date of '
           + 'birth does not match the panel head — nothing saved'));
       }
-      if (!fcReqNamesCompatible(want.name_en, want.name_bn,
+      if ((fdGet('name_en') || fdGet('name_bn'))
+          && !fcReqNamesCompatible(want.name_en, want.name_bn,
           fdGet('name_en'), fdGet('name_bn'))) {
         throw fcReqError(moduleName, new Error(
           'duplicate ID, different person: save payload name does '
@@ -25206,9 +25232,11 @@
     const memberCount = Array.isArray(payload.family_members)
       ? payload.family_members.length : 0;
     if (memberCount) {
-      const rows = readback && (readback.family_members
-        || (readback.data && readback.data.family_members)
-        || (readback.application && readback.application.family_members));
+      const rootsF = [readback, readback && readback.data,
+        readback && readback.application,
+        readback && readback.data && readback.data.application].filter(Boolean);
+      const rows = rootsF.map((r) => r.family_members || r.familyMembers
+        || r.members).find(Array.isArray);
       checks.push(['family', Array.isArray(rows) ? rows.length >= memberCount
         : /family_members/.test(text)]);
     }
@@ -25895,7 +25923,7 @@
             }) }
           : payload;
         photoResults = uploadPayload.images && uploadPayload.images.length
-          ? await uploadPulledPhotos(uploadPayload,
+          ? await uploadPulledPhotos({ ...uploadPayload, _fcAllowDraftCreate: true },
               nodesNow.vmHead || owner, nodesNow.allVms || [owner],
               { draftId })
           : { uploaded: 0, failed: [], slots: [] };
@@ -25957,7 +25985,7 @@
               'direct media upload fallback');
             try {
               info.stored = await fcReqUploadDirectPhoto(owner,
-                info.slot, im, { directPost: true, draftId, payload,
+                info.slot, im, { directPost: true, draftId, payload, mediaVm,
                   vms: [owner, mediaVm, nodesNow.vmHead,
                     ...(nodesNow.allVms || [])] });
             } catch (e) {
@@ -26078,7 +26106,7 @@
         await Promise.all(directJobs.map(async (job) => {
           try {
             job.path = await fcReqUploadDirectPhoto(owner, job.slot,
-              job.im, submitUploadOnly ? { directPost: true, draftId, payload,
+              job.im, submitUploadOnly ? { directPost: true, draftId, payload, mediaVm,
                 vms: [owner, mediaVm] } : { payload });
           } catch (e) {
             job.error = fcReqPhotoErrorText(e);
@@ -26269,7 +26297,7 @@
       const mismatch = submitUploadOnly ? mismatchAll
         : mismatchAll.filter((m) => !/^pmt/.test(m));
       if (pmtAdvisory.length) {
-        fcReqStep('pmt', 'pmt', 'failed',
+        fcReqStep('pmt', 'pmt', 'done',
           'PMT read-back advisory: ' + pmtAdvisory.join(', ')
           + ' — v271 draft stands; check PMT tab in opened draft',
           { silent: true });
@@ -27517,16 +27545,24 @@
         if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
       } catch (e) { routeFailed(e); }
     }
-    try {
-      const f = await withTimeout(async (signal) => {
-        const res = await fetch(dataUrl, {
-          credentials: 'omit', referrerPolicy: 'no-referrer',
-          ...(signal ? { signal } : {})
-        });
-        return res.ok ? toFile(await res.blob()) : null;
-      });
-      if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
-    } catch (e) { routeFailed(e); }
+    const urlVariants = [dataUrl,
+      String(dataUrl).replace('/cloud/', '/storage/'),
+      String(dataUrl).replace('/storage/', '/cloud/')]
+      .filter((u, i, a) => u && a.indexOf(u) === i);
+    for (const candidate of urlVariants) {
+      for (const credentials of ['include', 'omit']) {
+        try {
+          const f = await withTimeout(async (signal) => {
+            const res = await fetch(candidate, {
+              credentials, referrerPolicy: 'no-referrer',
+              ...(signal ? { signal } : {})
+            });
+            return res.ok ? toFile(await res.blob()) : null;
+          });
+          if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
+        } catch (e) { routeFailed(e); }
+      }
+    }
     throw new Error('Could not fetch photo bytes'
       + (lastRouteErr && lastRouteErr.message
         ? ': ' + lastRouteErr.message : ''));
