@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v215';
+  const FC_INJECT_ACTUAL_VERSION = 'v216';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -2870,6 +2870,8 @@
     const head = (payload && payload.head) || {};
     const defs = (payload && payload.form_defaults) || {};
     ben = ben || {};
+    const autoSame = (typeof fcWebsiteAddressAutoIds === 'function')
+      ? fcWebsiteAddressAutoIds(owner) : {};
     const sides = {};
     for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
       for (const k of [perm, coll]) {
@@ -2880,6 +2882,7 @@
         if (fcAddressNormVal(v) === '') v = head[panelKey];
         if (fcAddressNormVal(v) === '') v = head[k];
         if (fcAddressNormVal(v) === '') v = ben[k];
+        if (fcAddressNormVal(v) === '') v = autoSame[k];
         if (fcAddressNormVal(v) !== '') sides[k] = v;
       }
     }
@@ -6066,15 +6069,17 @@
       // does the same at its start and after mounting tabs).
       const afOwnerS = getCachedVueNodes().allVms.find((v) => v && v.addressForm);
       const afS = afOwnerS ? afOwnerS.addressForm : null;
+      const autoH = (typeof fcWebsiteAddressAutoIds === 'function')
+        ? fcWebsiteAddressAutoIds(afOwnerS) : {};
       const headIdFields = [
-        { scope: 'addressForm', key: 'location_type', value: headMember.address_location_type_id ?? headMember.permanent_address_location_type_id },
-        { scope: 'addressForm', key: 'sub_location_type', value: headMember.address_sub_location_type_id ?? headMember.permanent_address_sub_location_type_id },
-        { scope: 'addressForm', key: 'permanent_location_type', value: headMember.permanent_address_location_type_id ?? headMember.address_location_type_id },
-        { scope: 'addressForm', key: 'permanent_sub_location_type', value: headMember.permanent_address_sub_location_type_id ?? headMember.address_sub_location_type_id },
-        { scope: 'addressForm', key: 'division_id', value: headMember.address_division_id ?? headMember.permanent_address_division_id },
-        { scope: 'addressForm', key: 'district_id', value: headMember.address_district_id ?? headMember.permanent_address_district_id },
-        { scope: 'addressForm', key: 'thana_id', value: headMember.address_thana_id ?? headMember.permanent_address_thana_id },
-        { scope: 'addressForm', key: 'union_id', value: headMember.address_union_id ?? headMember.permanent_address_union_id },
+        { scope: 'addressForm', key: 'location_type', value: headMember.address_location_type_id ?? headMember.permanent_address_location_type_id ?? autoH['location_type'] },
+        { scope: 'addressForm', key: 'sub_location_type', value: headMember.address_sub_location_type_id ?? headMember.permanent_address_sub_location_type_id ?? autoH['sub_location_type'] },
+        { scope: 'addressForm', key: 'permanent_location_type', value: headMember.permanent_address_location_type_id ?? headMember.address_location_type_id ?? autoH['permanent_location_type'] },
+        { scope: 'addressForm', key: 'permanent_sub_location_type', value: headMember.permanent_address_sub_location_type_id ?? headMember.address_sub_location_type_id ?? autoH['permanent_sub_location_type'] },
+        { scope: 'addressForm', key: 'division_id', value: headMember.address_division_id ?? headMember.permanent_address_division_id ?? autoH['division_id'] },
+        { scope: 'addressForm', key: 'district_id', value: headMember.address_district_id ?? headMember.permanent_address_district_id ?? autoH['district_id'] },
+        { scope: 'addressForm', key: 'thana_id', value: headMember.address_thana_id ?? headMember.permanent_address_thana_id ?? autoH['thana_id'] },
+        { scope: 'addressForm', key: 'union_id', value: headMember.address_union_id ?? headMember.permanent_address_union_id ?? autoH['union_id'] },
         { scope: 'addressForm', key: 'pouro_id', value: headMember.address_pouro_id ?? headMember.permanent_address_pouro_id },
         { scope: 'addressForm', key: 'city_id', value: headMember.address_city_id ?? headMember.permanent_address_city_id },
         { scope: 'addressForm', key: 'city_thana_id', value: headMember.address_city_thana_id ?? headMember.permanent_address_city_thana_id },
@@ -6083,10 +6088,10 @@
         { scope: 'addressForm', key: 'ward_id_pouro', value: (headMember.address_ward_id ?? headMember.permanent_address_ward_id) === undefined ? undefined : ((headMember.address_ward_key || headMember.permanent_address_ward_key) === 'ward_id_pouro' ? (headMember.address_ward_id ?? headMember.permanent_address_ward_id) : undefined) },
         { scope: 'addressForm', key: 'ward_id_city', value: (headMember.address_ward_id ?? headMember.permanent_address_ward_id) === undefined ? undefined : ((headMember.address_ward_key || headMember.permanent_address_ward_key) === 'ward_id_city' ? (headMember.address_ward_id ?? headMember.permanent_address_ward_id) : undefined) },
         { scope: 'addressForm', key: 'ward_id_dist', value: (headMember.address_ward_id ?? headMember.permanent_address_ward_id) === undefined ? undefined : ((headMember.address_ward_key || headMember.permanent_address_ward_key) === 'ward_id_dist' ? (headMember.address_ward_id ?? headMember.permanent_address_ward_id) : undefined) },
-        { scope: 'addressForm', key: 'permanent_division_id', value: headMember.permanent_address_division_id ?? headMember.address_division_id },
-        { scope: 'addressForm', key: 'permanent_district_id', value: headMember.permanent_address_district_id ?? headMember.address_district_id },
-        { scope: 'addressForm', key: 'permanent_thana_id', value: headMember.permanent_address_thana_id ?? headMember.address_thana_id },
-        { scope: 'addressForm', key: 'permanent_union_id', value: headMember.permanent_address_union_id ?? headMember.address_union_id },
+        { scope: 'addressForm', key: 'permanent_division_id', value: headMember.permanent_address_division_id ?? headMember.address_division_id ?? autoH['permanent_division_id'] },
+        { scope: 'addressForm', key: 'permanent_district_id', value: headMember.permanent_address_district_id ?? headMember.address_district_id ?? autoH['permanent_district_id'] },
+        { scope: 'addressForm', key: 'permanent_thana_id', value: headMember.permanent_address_thana_id ?? headMember.address_thana_id ?? autoH['permanent_thana_id'] },
+        { scope: 'addressForm', key: 'permanent_union_id', value: headMember.permanent_address_union_id ?? headMember.address_union_id ?? autoH['permanent_union_id'] },
         { scope: 'addressForm', key: 'permanent_pouro_id', value: headMember.permanent_address_pouro_id ?? headMember.address_pouro_id },
         { scope: 'addressForm', key: 'permanent_city_id', value: headMember.permanent_address_city_id ?? headMember.address_city_id },
         { scope: 'addressForm', key: 'permanent_city_thana_id', value: headMember.permanent_address_city_thana_id ?? headMember.address_city_thana_id },
@@ -8893,6 +8898,22 @@
     const panelSameWipe = payload ? panelAddressSame(payload) : fcPanelAddressSame;
     // (v101) Only signal keys the apply pass can actually write
     // (present in addressForm); an absent key is unfixable here.
+    // (v216) Blank division/district/thana with panel/website
+    // auto source is a wipe the apply pass can heal.
+    {
+      const headW = (payload && payload.head) || {};
+      const autoW = fcWebsiteAddressAutoIds([vm, ...(allVms || [])]);
+      for (const k of ['division_id','district_id','thana_id',
+          'permanent_division_id','permanent_district_id',
+          'permanent_thana_id']) {
+        const panelKey = k.startsWith('permanent_')
+          ? 'permanent_address_' + k.slice(10) : 'address_' + k;
+        if (k in af && isEmptyModelVal(af[k])
+            && (Number(headW[panelKey]) > 0 || Number(autoW[k]) > 0)) {
+          return true;
+        }
+      }
+    }
     if (w.village && 'address' in af && isEmptyModelVal(af.address)) return true;
     if (w.permVillage && 'permanent_address' in af && isEmptyModelVal(af.permanent_address)) return true;
     if (w.post && 'post_code' in af && isEmptyModelVal(af.post_code)) return true;
@@ -8932,6 +8953,18 @@
     // Both-fill even checkbox absent / permanentOnly legacy arg:
     // both sides first, tick later only when panel says same.
     void permanentOnly;
+    // (v216) Division/district/thana/union/location IDs both
+    // sides: panel head first, website auto/assigned fills blank.
+    {
+      const headA = (payload && payload.head) || {};
+      const autoA = fcWebsiteAddressAutoIds([vm, ...(allVms || [])]);
+      for (const k of ['division_id','district_id','thana_id','union_id',
+          'location_type','sub_location_type']) {
+        put(k, headA['address_' + k] ?? autoA[k]);
+        put('permanent_' + k,
+          headA['permanent_address_' + k] ?? autoA['permanent_' + k]);
+      }
+    }
     put('address', w.village, w.villageCustom && !(syncOpts && syncOpts.background));
     put('permanent_address', w.permVillage, w.villageCustom && !(syncOpts && syncOpts.background));
     put('post_code', w.post);
@@ -20567,6 +20600,100 @@
       !want.spouseEn && 'Husband name (English) missing'].filter(Boolean);
   }
 
+  // (v216) Website auto address IDs. The website pre-fills the
+  // enumerator's assigned division/district/thana into the live
+  // addressForm/data model (and carries them on currentUser /
+  // bank_division_id+bank_district_id / single-option cascade
+  // lists), but a fresh halnagad beneficiary /show record and a
+  // panel family without pulled address IDs both have them
+  // blank. Direct halnagad payload + preflight read only
+  // panel+ben, so the six IDs showed Missing even though the
+  // website value was auto. Collect per-side live values first,
+  // then the assigned-area triple for any side still blank.
+  // Nothing is invented: no live/assigned value = still Missing.
+  function fcWebsiteAddressAutoIds(vmOrVms) {
+    const out = {};
+    const pos = (v) => {
+      const n = Number(v && typeof v === 'object'
+        ? (v.id ?? v.value) : v);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const put = (k, v) => { if (!out[k] && pos(v)) out[k] = pos(v); };
+    let vms = [];
+    try {
+      const given = Array.isArray(vmOrVms) ? vmOrVms
+        : (vmOrVms ? [vmOrVms] : []);
+      vms = [...given];
+      if (typeof getVueNodes === 'function') {
+        const nodes = getVueNodes() || {};
+        if (nodes.vmHead) vms.push(nodes.vmHead);
+        if (Array.isArray(nodes.allVms)) vms.push(...nodes.allVms);
+      }
+    } catch (_) {}
+    vms = vms.filter((v, i) => v && vms.indexOf(v) === i);
+    const sideKeys = ['division_id','district_id','thana_id',
+      'union_id','location_type','sub_location_type'];
+    // 1) Per-side live model values (website auto-fill / hand pick).
+    for (const v of vms) {
+      for (const src of [v.addressForm, v.data, v.form]) {
+        if (!src || typeof src !== 'object') continue;
+        for (const k of sideKeys) {
+          put(k, src[k]);
+          put('permanent_' + k, src['permanent_' + k]);
+        }
+        put('thana_id', src.upazila_id ?? src.upazila);
+        put('permanent_thana_id',
+          src.permanent_upazila_id ?? src.permanent_upazila);
+      }
+    }
+    // 2) Assigned-area triple: currentUser/store user, bank
+    // division/district, single-option cascade lists.
+    const assigned = {};
+    const aput = (k, v) => { if (!assigned[k] && pos(v)) assigned[k] = pos(v); };
+    for (const v of vms) {
+      const st = v.$store && v.$store.state;
+      const users = [v.currentUser, st && st.familyCardUser,
+        st && st.currentUser, st && st.user].filter(Boolean);
+      for (const u of users) {
+        aput('division_id', u.division_id ?? u.assigned_division_id
+          ?? u.bank_division_id ?? u.division);
+        aput('district_id', u.district_id ?? u.assigned_district_id
+          ?? u.bank_district_id ?? u.district);
+        aput('thana_id', u.thana_id ?? u.upazila_id
+          ?? u.assigned_thana_id ?? u.assigned_upazila_id
+          ?? u.thana ?? u.upazila);
+        aput('union_id', u.union_id ?? u.assigned_union_id ?? u.union);
+      }
+      for (const src of [v.addressForm, v.data, v.form, v]) {
+        if (!src || typeof src !== 'object') continue;
+        aput('division_id', src.bank_division_id);
+        aput('district_id', src.bank_district_id);
+      }
+      const single = (lists, k) => {
+        for (const list of lists) {
+          if (Array.isArray(list) && list.length === 1) aput(k, list[0]);
+        }
+      };
+      single([v.divisions, v.permanent_divisions, v.bank_divisions],
+        'division_id');
+      single([v.districts, v.permanent_districts, v.bank_districts],
+        'district_id');
+      single([v.thanas, v.permanent_thanas, v.upazilas,
+        v.permanent_upazilas], 'thana_id');
+      single([v.unions, v.permanent_unions], 'union_id');
+    }
+    for (const k of ['division_id','district_id','thana_id','union_id']) {
+      if (assigned[k]) { put(k, assigned[k]); put('permanent_' + k, assigned[k]); }
+    }
+    // One-side live auto mirrors to the blank side (website
+    // assigned area is both sides); differing sides both present
+    // are preserved above, never overwritten.
+    for (const k of sideKeys) {
+      if (out[k] && !out['permanent_' + k]) out['permanent_' + k] = out[k];
+      if (out['permanent_' + k] && !out[k]) out[k] = out['permanent_' + k];
+    }
+    return out;
+  }
   // (v159) Direct halnagad address payload. Postcode fills BOTH
   // sides from panel head, panel default (form_defaults.post_code
   // / area preset), or existing beneficiary value; village text
@@ -20574,7 +20701,7 @@
   // evidence and no explicit 0), both sides mirror and
   // same_as_permanent=1 so the website tick shows checked.
   // Explicit 0 / differing sides never cross-fill.
-  function fcReqAddressPayload(payload, ben) {
+  function fcReqAddressPayload(payload, ben, auto) {
     const head = (payload && payload.head) || {};
     const defs = (payload && payload.form_defaults) || {};
     ben = ben || {};
@@ -20587,6 +20714,43 @@
         ? head[panelKey]
         : (head[k] !== undefined && head[k] !== '' ? head[k]
           : (ben[k] !== undefined ? ben[k] : null));
+    }
+    // (v216) Website auto IDs fill blanks only: panel/ben
+    // explicit values win, assigned-area auto fills both sides.
+    const autoIds = auto || fcWebsiteAddressAutoIds(null);
+    for (const k of ['division_id','district_id','thana_id','union_id',
+        'location_type','sub_location_type',
+        'permanent_division_id','permanent_district_id',
+        'permanent_thana_id','permanent_union_id',
+        'permanent_location_type','permanent_sub_location_type']) {
+      const cur = Number(out[k]);
+      if ((!Number.isFinite(cur) || cur <= 0) && Number(autoIds[k]) > 0) {
+        out[k] = Number(autoIds[k]);
+      }
+    }
+    // Ben/head alternate key shapes for the same IDs.
+    if (!(Number(out.thana_id) > 0)) {
+      out.thana_id = Number(ben.upazila_id ?? ben.upazila
+        ?? head.address_upazila_id) || out.thana_id;
+    }
+    if (!(Number(out.permanent_thana_id) > 0)) {
+      out.permanent_thana_id = Number(ben.permanent_upazila_id
+        ?? ben.permanent_upazila
+        ?? head.permanent_address_upazila_id) || out.permanent_thana_id;
+    }
+    if (!(Number(out.division_id) > 0)) {
+      out.division_id = Number(head.bank_division_id
+        ?? ben.bank_division_id ?? defs.division_id) || out.division_id;
+    }
+    if (!(Number(out.district_id) > 0)) {
+      out.district_id = Number(head.bank_district_id
+        ?? ben.bank_district_id ?? defs.district_id) || out.district_id;
+    }
+    if (!(Number(out.permanent_division_id) > 0)) {
+      out.permanent_division_id = out.division_id;
+    }
+    if (!(Number(out.permanent_district_id) > 0)) {
+      out.permanent_district_id = out.district_id;
     }
     const digits = (v) => (typeof toEnDigits === 'function'
       ? toEnDigits(String(v || '')) : String(v || ''))
@@ -21134,7 +21298,8 @@
       noteTabMissing('family_card_info', allowanceBuilt.missing
         .map((x) => 'programme field ' + x));
     }
-    const addressPayload = fcReqAddressPayload(payload, ben);
+    const addressPayload = fcReqAddressPayload(payload, ben,
+      fcWebsiteAddressAutoIds(vm));
     // (v156) Complete derived PMT (see fcReqPmtValues): shown
     // definitions when /show carries them, else the live halnagad
     // VM's PMTVariables, else the wanted set.
@@ -21594,6 +21759,21 @@
             + (gotPermPost || 'blank') + ')');
           throw fcReqError('halnagad readback address', new Error(
             'post code missing or mismatch on /show read-back'));
+        }
+        // (v216) Exact ID read-back: website auto IDs sent in
+        // the payload must land on /show, both sides.
+        for (const k of ['permanent_division_id',
+            'permanent_district_id','permanent_thana_id',
+            'division_id','district_id','thana_id']) {
+          if (Number(addressPayload[k]) > 0
+              && Number(ben2[k]) !== Number(addressPayload[k])) {
+            fcReqStep(tab, tab, 'failed',
+              k + ' read-back blank/mismatch (' + k + '='
+              + (ben2[k] ?? 'blank') + ', want '
+              + addressPayload[k] + ')');
+            throw fcReqError('halnagad readback address', new Error(
+              k + ' missing or mismatch on /show read-back'));
+          }
         }
         if (ben2.same_as_permanent !== undefined
             && ben2.same_as_permanent !== null
@@ -22302,7 +22482,8 @@
       () => fcReqMemberMissing(fcReqMemberRows(payload, null))
         .map((x) => 'family: ' + x),
       () => fcReqTabMissing('address',
-        fcReqAddressPayload(payload, (opts && opts.liveBen) || {}), {})
+        fcReqAddressPayload(payload, (opts && opts.liveBen) || {},
+          fcWebsiteAddressAutoIds(vm)), {})
         .map((x) => 'address: ' + x),
       () => fcReqPhotoMissingDetails(payload, {})
         .map((x) => 'photos: ' + x.slot + ' — ' + x.reason),
