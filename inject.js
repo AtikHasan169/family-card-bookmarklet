@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v213';
+  const FC_INJECT_ACTUAL_VERSION = 'v214';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16541,12 +16541,14 @@
     if (!im.hash || im.hash !== photoFingerprint(im)) {
       return { ok: false, reason: 'photo bytes do not match their owner hash — re-add it for this head' };
     }
-    // (v208) https pulled URL: original stamp must pass ID +
+    // (v208/v214) https pulled URL: original stamp must pass ID +
     // normalized DOB + present compatible name, with or without
     // sourceProof; sourceProof when present must also be exact.
-    // Upload downloads actual bytes and byte-hashes them,
-    // uploading the File only. Download failure = exact Missing;
-    // URL/path is never sent as an upload.
+    // Upload downloads actual bytes first and byte-hashes them,
+    // uploading the File. Only when every byte route fails may
+    // this owner/source-proven photo link by its stored key
+    // (v44 mechanism, linkPulledPhoto); the raw https URL itself
+    // is never sent as an upload value.
     const dataUrl = String(im.dataUrl || '');
     if (/^https:\/\//i.test(dataUrl) || im.source === 'website-pull') {
       if (!/^https:\/\//i.test(dataUrl)
@@ -16611,11 +16613,11 @@
       return true;
     }
     const im = fcReqPanelPhoto(payload, slot);
-    // (v208) A panel https URL matching a stored path is NOT
-    // upload proof: pulled photos must download bytes and upload
-    // the File. Only an actual landed upload (exact-once /
-    // proven-path registry below) or identity-proven read-back
-    // above counts a stored path as done.
+    // (v208/v214) A panel https URL merely matching a stored
+    // path is NOT proof by itself. A stored path counts done
+    // only via an actual landed upload or deliberate owner-
+    // proven link (exact-once / proven-path registry below) or
+    // identity-proven read-back above.
     if (im && typeof fcExactOnce !== 'undefined') {
       try {
         const ek = fcExactOnceKey(fcPayloadHeadId(payload), slot, im);
@@ -18120,9 +18122,26 @@
               stopCheck: () => fcRequestCancelled, vms: o.vms,
               onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
         } catch (fetchErr) {
-          // (v208) Download actual bytes and upload the File only.
-          // No URL/link stored-path fallback: a failed download is
-          // exact Missing, never a URL/path sent as the upload.
+          // (v214) Byte routes exhausted: restore the v44 link-
+          // by-reference fallback. The gateway sends no CORS
+          // headers, so the page often cannot READ a pulled
+          // photo's bytes, but the file is already stored on the
+          // server — the site's own draft loader attaches it by
+          // stored key + preview URL, never by download. Link
+          // only this owner/source-proven photo's relative
+          // storage key (never the raw https URL); the photos
+          // module / module=all FormData then carries that key
+          // and read-back proof decides completion. No key or
+          // unproven owner = exact Missing as before.
+          const linkedKey = linkPulledPhoto(o.mediaVm || owner,
+            im.dataUrl, slot,
+            { payload: o.payload, im, vms: [owner, ...(o.vms || [])] });
+          if (linkedKey) {
+            if (owner.data) owner.data[slot] = linkedKey;
+            fcMarkProvenPhotoPath(owner, slot, linkedKey, im);
+            if (o.vms) fcReqSetStoredPhoto(o.vms, slot, linkedKey);
+            return linkedKey;
+          }
           throw new Error('photo download failed — Missing: '
             + ((fetchErr && fetchErr.message) || 'could not fetch photo bytes'));
         }
@@ -21038,11 +21057,11 @@
               stopCheck: () => fcRequestCancelled };
             try {
               if (!String(value).startsWith('data:image/')) {
-                // (v208) https pulled: download actual bytes +
-                // byte-hash, upload bytes only. No URL/link
-                // stored-path fallback: download failure is exact
-                // Missing for this slot, other photos still save,
-                // and no URL/path is sent as the upload.
+                // (v208/v214) https pulled: download actual bytes
+                // + byte-hash first. Only when every byte route
+                // fails, link the owner/source-proven stored key
+                // (v44 reference mechanism, never the raw URL);
+                // /show read-back proof decides the slot.
                 const entry = fcReqPanelPhoto(payload, f);
                 const file = await pulledPhotoToFile(vm, value, f,
                   { ...photoOpts, forceJpeg: true, vms: [vm],
@@ -21054,6 +21073,15 @@
               a[f] = await fcReqCompressDataUrl(value, 200000, photoOpts);
             } catch (photoErr) {
               if (photoErr && photoErr.stopped) throw photoErr;
+              // (v214) Halnagad link-by-reference: relative
+              // storage key only, owner/source proof re-checked
+              // inside linkPulledPhoto; read-back gates done.
+              const halEntry = fcReqPanelPhoto(payload, f);
+              const halLinkedKey = /^https:\/\//i.test(String(value || ''))
+                ? linkPulledPhoto(vm, value, f,
+                    { payload, im: halEntry })
+                : false;
+              if (halLinkedKey) { a[f] = halLinkedKey; return; }
               const msg = (photoErr && photoErr.message)
                 || 'could not fetch/compress photo bytes';
               noteTabMissing('image', [f + ' — '
@@ -27701,17 +27729,145 @@
       + (routeErrs.join('; ') || 'no route available') + ']');
   }
 
-  // Storage key of a pulled photo URL, used only to compare a
-  // pulled reference against the live record at Pull time.
-  // (v208) It is never sent as an upload: pulled https photos
-  // download actual bytes and upload the File only; a failed
-  // download is exact Missing. Existing identity-proven
-  // read-back stored paths still count done without upload.
+  // Storage key of a pulled photo URL: the part after /cloud/
+  // (or /storage/) is the key the server already holds.
   function storageKeyFromPhotoUrl(url) {
     if (typeof url !== 'string') return null;
     const m = url.match(/\/(?:cloud|storage)\/(.+)$/);
     if (!m) return null;
     return m[1].replace(/^\/+/, '').replace(/[?#].*$/, '');
+  }
+
+  // (v214, restoring v44 linkPulledPhoto) Link-by-reference
+  // fallback for an owner/source-proven pulled https photo
+  // whose bytes cannot be read: the gateway sends no CORS
+  // headers, so fetch/$axios/<img>+canvas all fail even though
+  // the browser displays the photo and the server already
+  // stores the file. The site itself never downloads draft
+  // photos — applyDraftMediaFromStorage +
+  // appendDraftMediaToFormData attach them by stored key +
+  // preview URL, and submit sends that key. So: byte download
+  // stays first choice everywhere; only after it fails, set
+  // the site draft-media stored key + preview URL (both draft
+  // and mixin keys, missing flag cleared, upload state
+  // success) and put the RELATIVE KEY in data[field] so the
+  // photos/media/module=all FormData carries the key. The raw
+  // https URL rides only as the preview, never as an upload
+  // value. Owner/source proof is re-checked here; untrusted,
+  // placeholder, keyless, or mismatched photos return false
+  // and stay exact Missing. Completion still requires the
+  // module/tab save + identity-proven read-back.
+  function linkPulledPhoto(mediaVm, dataUrl, field, opts) {
+    const o = opts || {};
+    const url = String(dataUrl || '');
+    if (!/^https:\/\//i.test(url) || !isTrustedPhotoUrl(url)
+        || isPlaceholderPhotoValue(url)) return false;
+    if ((o.payload || o.im)
+        && !(o.payload && o.im
+          && fcPhotoOwnerVerdict(o.payload, o.im).ok)) return false;
+    const key = storageKeyFromPhotoUrl(url);
+    if (!key || /^https?:/i.test(key)) return false;
+    const spec = MEDIA_SLOT_KEYS[field];
+    if (!spec) return false;
+    const cands = [];
+    const seen = new Set();
+    const add = (v) => {
+      if (v && (typeof v === 'object' || typeof v === 'function')
+          && !seen.has(v)) { seen.add(v); cands.push(v); }
+    };
+    add(mediaVm);
+    (o.vms || []).forEach(add);
+    try {
+      if (typeof getVueNodes === 'function') {
+        for (const v of (getVueNodes().allVms || [])) {
+          if (v && (typeof v.applyDraftMediaFromStorage === 'function'
+              || typeof v.getMediaStoredPathKey === 'function')) add(v);
+        }
+      }
+    } catch (_) {}
+    let landed = false;
+    for (const vm of cands) {
+      const looksMedia = vm === mediaVm
+        || typeof vm.applyDraftMediaFromStorage === 'function'
+        || typeof vm.getMediaStoredPathKey === 'function'
+        || spec.stored.some((k) => k in vm)
+        || spec.preview.some((k) => k in vm)
+        || (vm.data && typeof vm.data === 'object');
+      if (!looksMedia) continue;
+      const storedKey = (typeof vm.getMediaStoredPathKey === 'function')
+        ? vm.getMediaStoredPathKey(field) : null;
+      const previewKey = (typeof vm.getMediaPreviewKey === 'function')
+        ? vm.getMediaPreviewKey(field) : null;
+      // The site's own draft-media path first: stored key +
+      // preview URL, stale File cleared by the site.
+      try {
+        if (typeof vm.applyDraftMediaFromStorage === 'function'
+            && storedKey && previewKey) {
+          vm.applyDraftMediaFromStorage({ path: key, url,
+            previewKey, storedKey, dataKey: field });
+        }
+      } catch (_) {}
+      if (storedKey) mediaSetKey(vm, storedKey, key);
+      spec.stored.forEach((k) => mediaSetKey(vm, k, key));
+      if (previewKey) mediaSetKey(vm, previewKey, url);
+      spec.preview.forEach((k) => mediaSetKey(vm, k, url));
+      spec.file.forEach((k) => { if (k in vm) mediaSetKey(vm, k, null); });
+      if (spec.missing && spec.missing in vm) {
+        mediaSetKey(vm, spec.missing, false);
+      }
+      // Relative key (never the URL) as the save value: the
+      // direct FormData builder sends data[field] stored paths
+      // only, and the website appends the same stored key.
+      try {
+        if (vm.data && typeof vm.data === 'object') {
+          vm.data[field] = key;
+          spec.preview.forEach((k) => {
+            if (k in vm.data) vm.data[k] = url;
+          });
+        }
+      } catch (_) {}
+      try {
+        if (vm.form && typeof vm.form === 'object') vm.form[field] = key;
+      } catch (_) {}
+      // Halnagad stages through dataUrl/preview keys: dataUrl
+      // carries the relative key, preview the display URL, so
+      // its save resolves the stored reference, never raw https.
+      try {
+        const hk = HALNAGAD_PHOTO_KEYS[field];
+        if (hk && typeof isHalnagadMediaVm === 'function'
+            && isHalnagadMediaVm(vm)) {
+          mediaSetKey(vm, hk.dataUrl, key);
+          mediaSetKey(vm, hk.preview, url);
+          if (hk.file in vm) mediaSetKey(vm, hk.file, null);
+        }
+      } catch (_) {}
+      try {
+        if (typeof vm.setStoredMediaPath === 'function') {
+          vm.setStoredMediaPath(field, key);
+        }
+      } catch (_) {}
+      try {
+        if (typeof vm.syncMediaUploadStateFromStoredPaths === 'function') {
+          vm.syncMediaUploadStateFromStoredPaths();
+        }
+      } catch (_) {}
+      try {
+        if (vm.mediaUploadState) {
+          mediaSetState(vm, field,
+            { status: 'success', progress: 100, error: null, file: null });
+        }
+      } catch (_) {}
+      try {
+        if (typeof vm.markDraftModuleDirty === 'function') {
+          vm.markDraftModuleDirty('media');
+        }
+      } catch (_) {}
+      try {
+        if (storedMediaPath(vm, field) === key
+            || (vm.data && vm.data[field] === key)) landed = true;
+      } catch (_) {}
+    }
+    return landed ? key : false;
   }
 
   // (v57) One photo slot's keys on the form, for replacing a photo
@@ -30142,14 +30298,34 @@
               message: (e && e.message) || 'Photo staging stopped',
               timedOut: !!(e && e.timedOut), stopped: !!(e && e.stopped) };
           }
-          // (v208) Download actual bytes and upload the File
-          // only. No URL/link stored-path fallback: a failed
-          // download is exact Missing for this slot.
+          // (v208/v214) Bytes first; when every download route
+          // fails (gateway has no CORS), link the owner/source-
+          // proven stored key by reference (v44) instead of
+          // failing the slot. Raw https is never the upload
+          // value; save + read-back still gate completion.
           lastFailMessage = e && e.message ? e.message : 'Upload failed';
           if (/^https:\/\//i.test(String(im.dataUrl || ''))
               && !/photo download failed/i.test(lastFailMessage)) {
             lastFailMessage = 'photo download failed — Missing: '
               + lastFailMessage;
+          }
+          const linkedKey = /^https:\/\//i.test(String(im.dataUrl || ''))
+            ? linkPulledPhoto(mediaVm, im.dataUrl, field,
+                { payload, im })
+            : false;
+          if (linkedKey) {
+            try {
+              if (exactKey) fcExactOnceMarkLanded(exactKey, field,
+                linkedKey, im.dataUrl, null);
+            } catch (_) {}
+            return { status: 'linked', replaced: !!oldSlot,
+              newPath: linkedKey, oldPath,
+              newPreview: im.dataUrl,
+              oldPreview: oldSlot
+                ? ((oldSlot.keys && oldSlot.keys[
+                    (MEDIA_SLOT_KEYS[field] || {}).preview?.[0]])
+                  || oldPreview0)
+                : oldPreview0 };
           }
           if (attempt < maxAttempts - 1) continue;
           if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
