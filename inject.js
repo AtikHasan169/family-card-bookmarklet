@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v205';
+  const FC_INJECT_ACTUAL_VERSION = 'v208';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16481,22 +16481,38 @@
     if (!im.hash || im.hash !== photoFingerprint(im)) {
       return { ok: false, reason: 'photo bytes do not match their owner hash — re-add it for this head' };
     }
-    // (v203) https pulled URL: hash proves URL string only.
-    // Require Pull source proof binding owner+slot+URL+record;
-    // legacy/mismatched https is exact Missing, never uploaded.
+    // (v208) https pulled URL: original stamp must pass ID +
+    // normalized DOB + present compatible name, with or without
+    // sourceProof; sourceProof when present must also be exact.
+    // Upload downloads actual bytes and byte-hashes them,
+    // uploading the File only. Download failure = exact Missing;
+    // URL/path is never sent as an upload.
     const dataUrl = String(im.dataUrl || '');
     if (/^https:\/\//i.test(dataUrl) || im.source === 'website-pull') {
-      const slot = String(im.slot || '').toLowerCase();
-      const normSlot = slot === 'applicant' || slot === 'photo' ? 'image'
-        : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
-      const proofText = ['website-pull', o.docType || 'NID',
-        String(o.id || '').replace(/\D+/g, ''), o.dob || '', normSlot,
-        dataUrl, String(im.sourceRecord || '')].join('|');
-      const wantProof = photoFingerprint({ dataUrl: proofText });
-      if (im.source !== 'website-pull' || im.sourceProof !== wantProof
-          || !isTrustedPhotoUrl(dataUrl) || isPlaceholderPhotoValue(dataUrl)) {
-        return { ok: false, reason: 'pulled photo source identity not proven — Pull again from this head record or re-add photo' };
+      if (!/^https:\/\//i.test(dataUrl)
+          || !isTrustedPhotoUrl(dataUrl)
+          || isPlaceholderPhotoValue(dataUrl)) {
+        return { ok: false, reason: 'pulled photo URL not trusted — re-add photo for this head' };
       }
+      const namePair = [[want.name_en, o.nameEn], [want.name_bn, o.nameBn]]
+        .some(([a, b]) => String(a || '').trim() && String(b || '').trim());
+      if (!wantDob || !ownerDob || wantDob !== ownerDob || !namePair) {
+        return { ok: false, reason: 'legacy pulled photo owner ID/DOB/name not proven — re-add photo for this head' };
+      }
+      if (im.sourceProof) {
+        const slot = String(im.slot || '').toLowerCase();
+        const normSlot = slot === 'applicant' || slot === 'photo' ? 'image'
+          : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
+        const proofText = ['website-pull', o.docType || 'NID',
+          String(o.id || '').replace(/\D+/g, ''), o.dob || '', normSlot,
+          dataUrl, String(im.sourceRecord || '')].join('|');
+        const wantProof = photoFingerprint({ dataUrl: proofText });
+        if (im.source !== 'website-pull' || im.sourceProof !== wantProof) {
+          return { ok: false, reason: 'pulled photo source identity not proven — Pull again from this head record or re-add photo' };
+        }
+        return { ok: true, reason: '', sourceProvenHttps: true };
+      }
+      return { ok: true, reason: '', legacyHttps: true };
     }
     return { ok: true, reason: '' };
   }
@@ -16520,17 +16536,26 @@
     if (!stored || stored.startsWith('data:')) return false;
     const o = opts || {};
     if (o.identityProvenReadback) {
+      if (isPlaceholderPhotoValue(stored)) return false;
       const im0 = fcReqPanelPhoto(payload, slot);
       if (!im0) return true;
       if (im0.replace) return false;
-      if (!fcPhotoOwnerVerdict(payload, im0).ok) return false;
+      // (v206) Identity-proven read-back stored path is the proof.
+      // An unproven panel copy is ignored: no upload,
+      // no Missing. Only a deliberate replace or a source-proven
+      // pulled photo pointing at a different stored file reopens it.
+      const panelVerdict = fcPhotoOwnerVerdict(payload, im0);
+      if (!panelVerdict.ok || panelVerdict.legacyHttps) return true;
       if (/^https:\/\//i.test(String(im0.dataUrl || ''))
           && !fcPhotoUrlPathMatches(im0.dataUrl, stored)) return false;
       return true;
     }
     const im = fcReqPanelPhoto(payload, slot);
-    if (im && fcPhotoUrlPathMatches(im.dataUrl, stored)
-        && fcPhotoOwnerVerdict(payload, im).ok) return true;
+    // (v208) A panel https URL matching a stored path is NOT
+    // upload proof: pulled photos must download bytes and upload
+    // the File. Only an actual landed upload (exact-once /
+    // proven-path registry below) or identity-proven read-back
+    // above counts a stored path as done.
     if (im && typeof fcExactOnce !== 'undefined') {
       try {
         const ek = fcExactOnceKey(fcPayloadHeadId(payload), slot, im);
@@ -16551,7 +16576,7 @@
       owner._fcProvenPhotoPaths = owner._fcProvenPhotoPaths || {};
       owner._fcProvenPhotoPaths[slot] = { path: String(path),
         headId: String((im && im.owner && im.owner.id) || ''),
-        hash: String((im && im.hash) || '') };
+        hash: String((im && (im.byteHash || im.hash)) || '') };
     } catch (_) {}
   }
   function fcReqDuplicatePersonInPayload(payload) {
@@ -16958,10 +16983,33 @@
     const out = []; const seen = new Set();
     for (const item of (items || [])) {
       const text = String(item === undefined || item === null ? '' : item).trim();
-      if (!text || seen.has(text)) continue;
-      seen.add(text); out.push(text.slice(0, 600));
+      const key = typeof fcReqMissingKey === 'function'
+        ? fcReqMissingKey(text) : text;
+      if (!text || seen.has(key)) continue;
+      seen.add(key); out.push(text.slice(0, 600));
     }
     return out.slice(0, 200);
+  }
+  function fcReqMissingKey(text) {
+    const t = String(text || '').trim();
+    const m = t.match(/^(?:photos?:\s*|image:\s*)?(image|signature|house_image)\s*(?:—|:|-)\s*(.+)$/i);
+    if (!m) return t;
+    const reason = m[2].replace(/;\s*direct fallback:.*$/i, '')
+      .replace(/\s+—\s+other photos continue$/i, '').trim();
+    return 'photos:' + m[1].toLowerCase() + ':' + reason;
+  }
+  function fcReqClearMissingPhotoSlots(proof) {
+    if (!fcReqResult || !proof) return;
+    const done = ['image','signature','house_image']
+      .filter((f) => proof['photo-' + f]);
+    if (!done.length) return;
+    const keep = (items) => (Array.isArray(items) ? items : [])
+      .filter((x) => !done.some((f) =>
+        new RegExp('^(?:photos?:\\s*|image:\\s*)?' + f
+          + '\\s*(?:—|:|-)\\s*', 'i').test(String(x || ''))));
+    fcReqResult.missing = keep(fcReqResult.missing);
+    fcReqResult.advisoryMissing = keep(fcReqResult.advisoryMissing);
+    fcReqSyncLists();
   }
   function fcReqSyncLists() {
     if (!fcReqResult) return;
@@ -17988,29 +18036,23 @@
         try { const seam = Number(window.__FC_PHOTO_RETRY_MS__);
           if (Number.isFinite(seam) && seam >= 0 && seam < wait) wait = seam; } catch (_) {}
         if (wait) await new Promise((r) => setTimeout(r, wait));
+        fcReqThrowIfCancelled('photo-' + slot);
       }
       try {
         // Same normalization as real-owner: JPEG <=204800 always.
         let file;
         try {
           file = await pulledPhotoToFile(owner, im.dataUrl, slot,
-            { forceJpeg: true });
+            { forceJpeg: true, timeoutMs: 8000,
+              deadline: Date.now() + 45000,
+              stopCheck: () => fcRequestCancelled,
+              onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
         } catch (fetchErr) {
-          // (v203) Owner/source-proven https pulled photo whose
-          // bytes cannot be fetched (gateway CORS): link the
-          // already-stored file by storage key, same as Draft.
-          if (/^https:\/\//i.test(String(im.dataUrl || ''))
-              && typeof linkPulledPhoto === 'function'
-              && linkPulledPhoto(owner, im.dataUrl, slot)) {
-            const key = storageKeyFromPhotoUrl(im.dataUrl);
-            if (key) {
-              if (owner.data) owner.data[slot] = key;
-              fcMarkProvenPhotoPath(owner, slot, key, im);
-              if (o.vms) fcReqSetStoredPhoto(o.vms, slot, key);
-              return key;
-            }
-          }
-          throw fetchErr;
+          // (v208) Download actual bytes and upload the File only.
+          // No URL/link stored-path fallback: a failed download is
+          // exact Missing, never a URL/path sent as the upload.
+          throw new Error('photo download failed — Missing: '
+            + ((fetchErr && fetchErr.message) || 'could not fetch photo bytes'));
         }
         if (!file || !file.size) throw new Error('photo bytes empty');
         if (file.size > 204800) throw new Error(
@@ -18061,30 +18103,65 @@
       + ' (tried ' + attemptsMade + ' time'
       + (attemptsMade === 1 ? '' : 's') + ')');
   }
-  async function fcReqCompressDataUrl(dataUrl, maxBytes) {
+  async function fcReqCompressDataUrl(dataUrl, maxBytes, opts) {
+    const o = opts || {};
     const raw = String(dataUrl || '');
-    if (!raw.startsWith('data:image/')) return raw;
+    const limit = maxBytes || 200000;
+    // (v208) Halnagad compress failure is exact Missing for that
+    // slot: never resolve raw/oversize/https as if it saved.
+    if (!raw.startsWith('data:image/')) {
+      throw new Error('photo compress failed — Missing: photo bytes are not a data image');
+    }
     const approx = Math.floor((raw.split(',')[1] || '').length * 3 / 4);
-    if (approx <= (maxBytes || 200000)) return raw;
-    return await new Promise((resolve) => {
+    if (approx <= limit) return raw;
+    const deadline = Math.min(o.deadline || Infinity,
+      Date.now() + (Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : 15000));
+    return await new Promise((resolve, reject) => {
+      let done = false, timer = null, poll = null;
+      const finish = (fn, v) => {
+        if (done) return; done = true;
+        if (timer) clearTimeout(timer); if (poll) clearInterval(poll); fn(v);
+      };
+      const fail = (msg, code) => {
+        const e = new Error('photo compress failed — Missing: ' + msg);
+        if (code) { e.code = code; e.timedOut = code === 'FC_BOUNDED_TIMEOUT';
+          e.stopped = code === 'FC_STOPPED'; }
+        finish(reject, e);
+      };
+      timer = setTimeout(() => fail('photo compress timed out',
+        'FC_BOUNDED_TIMEOUT'), Math.max(1, deadline - Date.now()));
+      poll = setInterval(() => {
+        let stopped = false;
+        try { stopped = !!(o.stopToken && o.stopToken.stopped)
+          || (typeof o.stopCheck === 'function' && o.stopCheck()); } catch (_) {}
+        if (stopped) fail('photo compress stopped by user', 'FC_STOPPED');
+      }, 50);
+      try { if (timer.unref) timer.unref(); if (poll.unref) poll.unref(); } catch (_) {}
       const img = new Image();
       img.onload = () => {
-        let scale = Math.min(1, 1000 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        const attempt = () => {
-          const c = document.createElement('canvas');
-          c.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-          c.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-          const ctx = c.getContext('2d');
-          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-          ctx.drawImage(img, 0, 0, c.width, c.height);
-          const out = c.toDataURL('image/jpeg', 0.72);
-          if (Math.floor((out.split(',')[1] || '').length * 3 / 4) <= (maxBytes || 200000)
-              || scale < 0.2) resolve(out);
-          else { scale *= 0.75; attempt(); }
-        };
-        attempt();
+        try {
+          let scale = Math.min(1, 1000 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+          const attempt = () => {
+            try {
+              const c = document.createElement('canvas');
+              c.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+              c.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+              const ctx = c.getContext('2d');
+              if (!ctx) { fail('canvas unavailable'); return; }
+              ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+              ctx.drawImage(img, 0, 0, c.width, c.height);
+              const out = c.toDataURL('image/jpeg', 0.72);
+              const size = Math.floor((out.split(',')[1] || '').length * 3 / 4);
+              if (size <= limit) finish(resolve, out);
+              else if (scale < 0.2) fail('photo still ' + size
+                + ' bytes after compression (limit ' + limit + ')');
+              else { scale *= 0.75; attempt(); }
+            } catch (e) { fail((e && e.message) || 'canvas encode failed'); }
+          };
+          attempt();
+        } catch (e) { fail((e && e.message) || 'photo decode failed'); }
       };
-      img.onerror = () => resolve(raw);
+      img.onerror = () => fail('photo could not be decoded');
       img.src = raw;
     });
   }
@@ -18854,7 +18931,11 @@
     }
     if (['photos','media','all'].includes(moduleName)) {
       for (const f of ['image','signature','house_image']) {
-        if (typeof d[f] === 'string' && d[f] && !d[f].startsWith('data:')) fd.set(f, d[f]);
+        // Stored relative path only: https URL/data bytes are
+        // never a FormData upload value.
+        if (typeof d[f] === 'string' && d[f]
+            && !d[f].startsWith('data:')
+            && !/^https?:\/\//i.test(d[f])) fd.set(f, d[f]);
       }
     }
     if (['consent','all'].includes(moduleName)) {
@@ -19267,6 +19348,8 @@
         if (![0, 1].includes(Number(o[field]))) out.push(field);
         continue;
       }
+      if (tab === 'image' && Array.isArray(c.storedPhotoSlots)
+          && c.storedPhotoSlots.includes(field)) continue;
       if (blank(o[field])) out.push(field);
     }
     return out;
@@ -20780,17 +20863,36 @@
     const head = payload.head || {}; const defs = payload.form_defaults || {};
     const images = {};
     const halPhotoMissing = [];
+    // (v206) /show identity already proven above. A stored slot
+    // counts done from read-back; unproven panel
+    // copies for that slot are ignored (no upload, no Missing).
+    // Only a deliberate replace reopens a stored slot.
+    const halStoredPhotoSlots = ['image','signature','house_image']
+      .filter((f) => ben[f] && !String(ben[f]).startsWith('data:')
+        && String(ben[f]).length > 3
+        && !isPlaceholderPhotoValue(ben[f])
+        && !(fcReqPanelPhoto(payload, f)
+          && fcReqPanelPhoto(payload, f).replace));
+    if (halStoredPhotoSlots.length) {
+      const slots = {};
+      for (const f of halStoredPhotoSlots) slots[f] = true;
+      fcReqResultPatch({ photos: {
+        done: halStoredPhotoSlots.length, total: 3, slots } });
+      const proof = {};
+      for (const f of halStoredPhotoSlots) proof['photo-' + f] = true;
+      fcReqClearMissingPhotoSlots(proof);
+    }
     for (const im of (payload.images || [])) {
+      const slot = String((im && im.slot) || '').toLowerCase();
+      const key = slot === 'applicant' || slot === 'photo' ? 'image'
+        : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
+      if (halStoredPhotoSlots.includes(key)) continue;
       // (v200) Halnagad photos owner/hash-proven like normal.
       const verdict = fcPhotoOwnerVerdict(payload, im);
       if (!verdict.ok) {
-        halPhotoMissing.push(String((im && im.slot) || 'photo')
-          + ' — ' + verdict.reason);
+        halPhotoMissing.push(key + ' — ' + verdict.reason);
         continue;
       }
-      const slot = String(im.slot || '').toLowerCase();
-      const key = slot === 'applicant' || slot === 'photo' ? 'image'
-        : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
       if (['image','signature','house_image'].includes(key) && im.dataUrl
           && !images[key]) images[key] = im.dataUrl;
     }
@@ -20804,7 +20906,8 @@
     };
     if (halPhotoMissing.length) noteTabMissing('image', halPhotoMissing);
     for (const f of ['image','signature','house_image']) {
-      if (!images[f] && !halPhotoMissing.some((x) => x.startsWith(f + ' '))) {
+      if (!images[f] && !halStoredPhotoSlots.includes(f)
+          && !halPhotoMissing.some((x) => x.startsWith(f + ' '))) {
         noteTabMissing('image', [f + ' — photo missing in panel']);
       }
     }
@@ -20853,17 +20956,38 @@
       if (tab === 'image') {
         // (v196) Compress the 3 photos in parallel; they still
         // save in ONE image-tab POST + /show read-back.
-        await Promise.all(['image','signature','house_image']
+        await Promise.allSettled(['image','signature','house_image']
           .map(async (f) => {
             if (!images[f]) return;
             let value = images[f];
-            if (!String(value).startsWith('data:image/')) {
-              // (v203) https pulled: fetch bytes, never POST URL raw.
-              const file = await pulledPhotoToFile(vm, value, f,
-                { forceJpeg: true });
-              value = await photoFileToDataUrl(file);
+            const photoOpts = { timeoutMs: 8000,
+              deadline: Date.now() + 45000,
+              stopCheck: () => fcRequestCancelled };
+            try {
+              if (!String(value).startsWith('data:image/')) {
+                // (v208) https pulled: download actual bytes +
+                // byte-hash, upload bytes only. No URL/link
+                // stored-path fallback: download failure is exact
+                // Missing for this slot, other photos still save,
+                // and no URL/path is sent as the upload.
+                const entry = fcReqPanelPhoto(payload, f);
+                const file = await pulledPhotoToFile(vm, value, f,
+                  { ...photoOpts, forceJpeg: true,
+                    onByteHash: (hash) => {
+                      if (hash && entry) entry.byteHash = hash;
+                    } });
+                value = await photoFileToDataUrl(file, photoOpts);
+              }
+              a[f] = await fcReqCompressDataUrl(value, 200000, photoOpts);
+            } catch (photoErr) {
+              if (photoErr && photoErr.stopped) throw photoErr;
+              const msg = (photoErr && photoErr.message)
+                || 'could not fetch/compress photo bytes';
+              noteTabMissing('image', [f + ' — '
+                + (/Missing:/.test(msg) ? msg
+                  : 'photo download/compress failed — Missing: ' + msg)]);
+              return;
             }
-            a[f] = await fcReqCompressDataUrl(value, 200000);
           }));
       } else if (tab === 'personal_info') {
         Object.assign(a, {
@@ -21064,7 +21188,8 @@
       // correction forces only its own tab, never all tabs.
       const canSkip = !!(tabProof
         && (resume.completed.has(tab)
-          || existing.kind === 'halnagad')
+          || existing.kind === 'halnagad'
+          || (tab === 'image' && halStoredPhotoSlots.length === 3))
         && !fcReqCorrectionForcesTab(corrKeys, tab));
       const visualOpts = { expectedId: verification.verification_number,
         pmtValues, house: pmtBuilt.house,
@@ -21094,6 +21219,7 @@
           memberRows, pmtMissing: pmtBuilt.missing,
           pmtMissingAdvisory: true,
           pmtFirstEditAllowed: !!shownTab.pmt_first_edit_allowed,
+          storedPhotoSlots: halStoredPhotoSlots,
           hasNominee: !!(head.nominee_bn || head.nominee_en
             || ben.nominee_bn || ben.nominee_en) });
         if (miss.length) {
@@ -24795,6 +24921,7 @@
           const v = owner.data && owner.data[f];
           try { fd.delete(f); } catch (_) {}
           if (typeof v === 'string' && v && !v.startsWith('data:')
+              && !/^https?:\/\//i.test(v)
               && fcStoredPhotoProven(payload, f, v,
                 { identityProvenReadback: !!draftId })) {
             try { fd.set(f, v); } catch (_) {}
@@ -24840,6 +24967,7 @@
       for (const f of ['image','signature','house_image']) {
         const v = owner.data && owner.data[f];
         if (typeof v === 'string' && v && !v.startsWith('data:')
+            && !/^https?:\/\//i.test(v)
             && fcStoredPhotoProven(opts.payload || {}, f, v,
               { identityProvenReadback: !!draftId })) fd.set(f, v);
         else { try { fd.delete(f); } catch (_) {} }
@@ -25320,6 +25448,7 @@
             draftId = null; preReadback = null; proof = {};
           } else {
           proof = fcReqNormalModuleProof(preReadback, payload);
+          fcReqClearMissingPhotoSlots(proof);
           const stText = String(preReadback.status
             || preReadback.application_status || '').toLowerCase();
           const famPre = fcReqFamilyFrom(preReadback);
@@ -25452,7 +25581,7 @@
             || owner.data.no_of_people_score === undefined) {
           owner.data.no_of_people_score = pmtBuilt.house.no_of_people_score;
         }
-        if (preReadback) proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt);
+        if (preReadback) { proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt); fcReqClearMissingPhotoSlots(proof); }
         fcReqStep('pmt', 'pmt', 'pending',
           pmtMissingAdvisory || ('PMT ' + pmtBuilt.filledCount + '/'
             + pmtBuilt.requiredCount
@@ -25693,7 +25822,8 @@
           return proof['photo-' + slot] && !(im && im.replace)
             && (resume.completed.has('photo-' + slot)
               || resume.photos.includes(slot)
-              || resume.completed.has('photos'));
+              || resume.completed.has('photos')
+              || existing.identityMatch || !!preReadback);
         });
         if (landedSlots.length && preReadback) {
           const root0 = preReadback.data || preReadback.application || preReadback;
@@ -25850,7 +25980,8 @@
           if (proof['photo-' + slot]
               && (resume.completed.has('photo-' + slot)
                 || resume.photos.includes(slot)
-                || existing.kind === 'normal')) {
+                || existing.kind === 'normal'
+                || existing.identityMatch || !!preReadback)) {
             const im0 = fcReqPanelPhoto(payload, slot);
             const replacing = !!(im0 && im0.replace);
             if (!replacing) {
@@ -26039,6 +26170,44 @@
         } else {
           fcReqCaptureIds(readback, 'final draft read-back',
             { draftId, scoreSource: 'server draft read-back' });
+        }
+      }
+      if (readback && readbackIdentityOk) {
+        // (v206) Final identity-proven read-back stored paths win
+        // over legacy panel copies: count done, clear Missing and
+        // the photos gather failure. Absent slot stays missing.
+        const finalProof = fcReqNormalModuleProof(readback, payload, pmtBuilt);
+        const doneSlots = ['image','signature','house_image']
+          .filter((f) => finalProof['photo-' + f]);
+        if (doneSlots.length) {
+          fcReqClearMissingPhotoSlots(finalProof);
+          const slots = { ...((fcReqResult.photos
+            && fcReqResult.photos.slots) || {}) };
+          for (const f of doneSlots) {
+            slots[f] = true;
+            fcReqStep('photo-' + f, f, 'done',
+              'already stored — read-back verified, no duplicate upload',
+              { silent: true });
+          }
+          const doneCount = ['image','signature','house_image']
+            .filter((f) => slots[f]).length;
+          fcReqResultPatch({ photos: { done: doneCount, total: 3, slots } });
+          if (photoResults) {
+            photoResults.failed = (photoResults.failed || [])
+              .filter((x) => !doneSlots.includes(x && x.slot));
+            photoResults.slots = slots;
+            photoResults.uploaded = doneCount;
+          }
+          if (doneCount === 3) {
+            for (let i = gatherFailures.length - 1; i >= 0; i--) {
+              if (gatherFailures[i].key === 'photos') {
+                gatherFailures.splice(i, 1);
+              }
+            }
+            fcReqStep('photos-upload', 'Photos upload', 'done', '3/3');
+            fcReqStep('photos', 'photos', 'done',
+              'already stored — read-back verified');
+          }
         }
       }
       const mismatchAll = readback && readbackIdentityOk
@@ -27091,8 +27260,68 @@
       r.readAsDataURL(file);
     }), 'Photo FileReader');
   }
+  // (v208) Hash actual downloaded/normalized photo bytes (FNV,
+  // same format as URL hash) before upload/staging.
+  async function fcPhotoFileByteHash(file, opts) {
+    if (!file || !file.size) return '';
+    const o = opts || {};
+    const bounded = async (factory, label) => {
+      const ms = Math.max(1, Math.min(Number(o.timeoutMs) || 8000,
+        o.deadline ? o.deadline - Date.now() : 8000));
+      let timer = null, poll = null;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(factory),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const e = new Error(label + ' timed out');
+              e.code = 'FC_BOUNDED_TIMEOUT'; e.timedOut = true; reject(e);
+            }, ms);
+            poll = setInterval(() => {
+              let stopped = false;
+              try { stopped = !!(o.stopToken && o.stopToken.stopped)
+                || (typeof o.stopCheck === 'function' && o.stopCheck()); } catch (_) {}
+              if (stopped) {
+                const e = new Error(label + ' stopped by user');
+                e.code = 'FC_STOPPED'; e.stopped = true; reject(e);
+              }
+            }, 50);
+            try { if (timer.unref) timer.unref(); if (poll.unref) poll.unref(); } catch (_) {}
+          })]);
+      } finally { if (timer) clearTimeout(timer); if (poll) clearInterval(poll); }
+    };
+    let bytes = null;
+    if (typeof file.arrayBuffer === 'function') {
+      bytes = new Uint8Array(await bounded(
+        () => file.arrayBuffer(), 'Photo byte hash'));
+    }
+    if (!bytes) {
+      const dataUrl = await bounded(
+        () => photoFileToDataUrl(file, o), 'Photo byte hash');
+      return photoFingerprint({ dataUrl });
+    }
+    let h = 2166136261;
+    for (let i = 0; i < bytes.length; i++) {
+      h ^= bytes[i]; h = Math.imul(h, 16777619);
+    }
+    return bytes.length + ':' + (h >>> 0).toString(36);
+  }
   async function pulledPhotoToFile(mediaVm, dataUrl, field, opts) {
     const name = field + '.jpg';
+    const overallDeadline = (opts && opts.deadline) || (Date.now() + 45000);
+    const effOpts = { ...(opts || {}), deadline: overallDeadline };
+    const finishPhotoFile = async (filePromise) => {
+      const file = await filePromise;
+      if (!file || !file.size) throw new Error('Photo bytes empty — Missing');
+      file._fcByteHash = await fcPhotoFileByteHash(file, effOpts);
+      if (!file._fcByteHash) {
+        throw new Error('photo byte hash failed — Missing');
+      }
+      if (opts && typeof opts.onByteHash === 'function') {
+        try { opts.onByteHash(file._fcByteHash, file); } catch (_) {}
+      }
+      return file;
+    };
     const rawPhoto = typeof dataUrl === 'string' ? dataUrl.trim() : dataUrl;
     // (v141) Stripped/placeholder entries have no bytes: name it
     // honestly instead of a fetch failure.
@@ -27135,7 +27364,7 @@
         for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
       }
       if (!bytes.length) throw new Error('Photo data is empty — re-add the photo in the panel');
-      return normalizePhotoFile(new Blob([bytes], { type: mime }), field, opts);
+      return finishPhotoFile(normalizePhotoFile(new Blob([bytes], { type: mime }), field, effOpts));
     }
     // (v141) Relative stored path: resolve through the site's own
     // preview helper, else the gateway cloud URL the site builds.
@@ -27179,15 +27408,13 @@
     if (!trustedPhoto && !/^https:\/\//i.test(String(dataUrl || ''))) {
       throw new Error('Untrusted photo URL refused');
     }
-    // (v97) Every non-data byte route times out (8s default) and
-    // aborts where the route supports a signal, so one hung fetch
-    // cannot stall the serialized photo queue / halnagad watcher.
-    // data: photos above are local and are not timed. Inlined so
-    // this stays self-contained for the photo tests' extraction.
+    // (v208) Every non-data byte route times out (8s default) and
+    // aborts where supported. A route timeout falls through to
+    // the next route; user Stop aborts all routes. Normalize and
+    // byte-hash share the overall deadline/stop checks.
     let timeoutMs = (typeof photoWatchState !== 'undefined' && Number(photoWatchState.fetchTimeoutMs) > 0)
       ? Number(photoWatchState.fetchTimeoutMs) : 8000;
     if (opts && Number(opts.timeoutMs) > 0) timeoutMs = Math.min(timeoutMs, Number(opts.timeoutMs));
-    if (opts && opts.deadline) timeoutMs = Math.min(timeoutMs, Math.max(1, opts.deadline - Date.now()));
     const withTimeout = async (factory) => {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       let timer = null, poll = null;
@@ -27199,7 +27426,7 @@
               try { if (controller) controller.abort(); } catch (_) {}
               const e = new Error('Photo fetch timed out'); e.code = 'FC_BOUNDED_TIMEOUT'; e.timedOut = true;
               reject(e);
-            }, timeoutMs);
+            }, Math.max(1, Math.min(timeoutMs, overallDeadline - Date.now())));
             poll = setInterval(() => {
               let stopped = false;
               try { stopped = !!(opts && opts.stopToken && opts.stopToken.stopped)
@@ -27215,11 +27442,19 @@
         ]);
       } finally { if (timer) clearTimeout(timer); if (poll) clearInterval(poll); }
     };
+    let lastRouteErr = null;
+    const routeFailed = (e) => {
+      lastRouteErr = e;
+      if (e && e.stopped) throw e;
+      // Route timeout/normalize/hash failure: try next route
+      // while overall deadline remains; Stop never falls through.
+      if (Date.now() >= overallDeadline - 250) throw e;
+    };
     if (trustedPhoto && mediaVm && typeof mediaVm.fetchStorageFile === 'function') {
       try {
         const f = await withTimeout(() => mediaVm.fetchStorageFile(dataUrl, name));
-        if (f) return normalizePhotoFile(f, field, opts);
-      } catch (e) { if (e && (e.timedOut || e.stopped)) throw e; }
+        if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
+      } catch (e) { routeFailed(e); }
     }
     if (trustedPhoto && mediaVm && mediaVm.$axios && typeof mediaVm.$axios.get === 'function') {
       try {
@@ -27227,8 +27462,8 @@
           responseType: 'blob', ...(signal ? { signal } : {})
         }));
         const f = toFile(r && r.data);
-        if (f) return normalizePhotoFile(f, field, opts);
-      } catch (e) { if (e && (e.timedOut || e.stopped)) throw e; }
+        if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
+      } catch (e) { routeFailed(e); }
     }
     try {
       const f = await withTimeout(async (signal) => {
@@ -27238,22 +27473,19 @@
         });
         return res.ok ? toFile(await res.blob()) : null;
       });
-      if (f) return normalizePhotoFile(f, field, opts);
-    } catch (e) { if (e && (e.timedOut || e.stopped)) throw e; }
-    throw new Error('Could not fetch photo bytes');
+      if (f) return await finishPhotoFile(normalizePhotoFile(f, field, effOpts));
+    } catch (e) { routeFailed(e); }
+    throw new Error('Could not fetch photo bytes'
+      + (lastRouteErr && lastRouteErr.message
+        ? ': ' + lastRouteErr.message : ''));
   }
 
-  // The pulled photo URL itself IS the stored file — the part after
-  // /cloud/ (or /storage/) is the storage key the server already
-  // holds. The browser can DISPLAY the photo (an <img> or a
-  // navigation needs no CORS) while the page still cannot READ its
-  // bytes (fetch/<img>+canvas/$axios all need the gateway's CORS
-  // headers, which it does not send) — but the bytes are not needed:
-  // the site's own draft loader (applyDraftMediaFromStorage +
-  // appendDraftMediaToFormData) attaches a draft's photos by
-  // REFERENCE — stored key + preview URL, never a download — and the
-  // submit then sends that key. So when the byte routes fail, link
-  // the already-stored file instead of uploading it again.
+  // Storage key of a pulled photo URL, used only to compare a
+  // pulled reference against the live record at Pull time.
+  // (v208) It is never sent as an upload: pulled https photos
+  // download actual bytes and upload the File only; a failed
+  // download is exact Missing. Existing identity-proven
+  // read-back stored paths still count done without upload.
   function storageKeyFromPhotoUrl(url) {
     if (typeof url !== 'string') return null;
     const m = url.match(/\/(?:cloud|storage)\/(.+)$/);
@@ -27261,86 +27493,12 @@
     return m[1].replace(/^\/+/, '').replace(/[?#].*$/, '');
   }
 
-  function linkPulledPhoto(mediaVm, dataUrl, field) {
-    if (!isTrustedPhotoUrl(dataUrl)) return false;
-    const key = storageKeyFromPhotoUrl(dataUrl);
-    if (!key || !mediaVm) return false;
-    // (v116) Link only into the selected component's own key set.
-    // Draft VM: only a qualifying draft-media key counts — a
-    // non-draft stored file must not clear draft-missing or count
-    // as landed (byte upload / honest failure instead). Online VM:
-    // online stored key only, never draftStored*.
-    const kind = mediaVmKind(mediaVm);
-    if (kind === 'halnagad') return false;
-    const DRAFT_STORED = { image: 'draftStoredImagePath', signature: 'draftStoredSignaturePath', house_image: 'draftStoredHouseImagePath', nominee_image: 'draftStoredNomineeImagePath', nominee_signature: 'draftStoredNomineeSignaturePath' };
-    const ONLINE_STORED = { image: 'storedImagePath', signature: 'storedSignaturePath', house_image: 'storedHouseImagePath', nominee_image: 'storedNomineeImagePath', nominee_signature: 'storedNomineeSignaturePath' };
-    const PREVIEW = { image: 'imageUrl', signature: 'signUrl', house_image: 'houseImageUrl', nominee_image: 'nomineeImageUrl', nominee_signature: 'nomineeSignUrl' };
-    const isDraft = kind === 'draft';
-    // (v141) Site stored-path rule is broader than draft-media:
-    // an applications/... storage key (except legacy
-    // applications/images|signatures|nominees) is a real stored
-    // file. Pulled gateway photos carry such keys; refusing the
-    // link after CORS byte-fetch failure dead-ended all three
-    // slots as 'Could not fetch photo bytes'.
-    const draftKeyOk = isStoredDraftMediaPath(key)
-      || (/(^|\/)applications\//i.test(key)
-        && !/(^|\/)applications\/(images|signatures|nominees)\//i.test(key));
-    if (isDraft && !draftKeyOk) return false;
-    const storedKey = isDraft ? DRAFT_STORED[field] : ONLINE_STORED[field];
-    if (!storedKey) return false;
-    let previewKey = PREVIEW[field] || null;
-    try {
-      if (typeof mediaVm.getMediaPreviewKey === 'function') {
-        previewKey = mediaVm.getMediaPreviewKey(field) || previewKey;
-      }
-    } catch (_) {}
-    let linkChanged = false;
-    const setKey = (k, v) => {
-      if (!k || (k in mediaVm && typeof sameModelValue === 'function' && sameModelValue(mediaVm[k], v))) return false;
-      if (!k || (k in mediaVm && mediaVm[k] === v)) return false;
-      try { if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm, k, v); else mediaVm[k] = v; } catch (_) { try { mediaVm[k] = v; } catch (_) {} }
-      linkChanged = true;
-      return true;
-    };
-    if (isDraft) {
-      try {
-        if (typeof mediaVm.applyDraftMediaFromStorage === 'function' && previewKey
-            && !(mediaVm[storedKey] === key && mediaVm[previewKey] === dataUrl)) {
-          mediaVm.applyDraftMediaFromStorage({ path: key, url: dataUrl, previewKey, storedKey, dataKey: field });
-        }
-      } catch (_) {}
-    }
-    setKey(storedKey, key);
-    if (previewKey) setKey(previewKey, dataUrl);
-    if (isDraft && field === 'image' && 'draftApplicantImageMissing' in mediaVm) setKey('draftApplicantImageMissing', false);
-    if (isDraft && field === 'house_image' && 'draftHouseImageMissing' in mediaVm) setKey('draftHouseImageMissing', false);
-    try { if (mediaVm.data && mediaVm.data[field] !== key) { mediaVm.data[field] = key; linkChanged = true; } } catch (_) {}
-    try { if (mediaVm.form && mediaVm.form[field] instanceof File) { mediaVm.form[field] = key; linkChanged = true; } } catch (_) {}
-    if (linkChanged) {
-      try { if (typeof mediaVm.syncMediaUploadStateFromStoredPaths === 'function') mediaVm.syncMediaUploadStateFromStoredPaths(); } catch (_) {}
-    }
-    try { fcApplyPhotoLabel(mediaVm, field, key, dataUrl, null); } catch (_) {}
-    try {
-      if (mediaVm.mediaUploadState) {
-        const st = { status: 'success', progress: 100, error: null, file: null };
-        const same = typeof sameModelValue === 'function'
-          ? sameModelValue(mediaVm.mediaUploadState[field], st)
-          : mediaVm.mediaUploadState[field] === st;
-        if (!same) {
-          if (typeof mediaVm.$set === 'function') mediaVm.$set(mediaVm.mediaUploadState, field, st);
-          else mediaVm.mediaUploadState[field] = st;
-        }
-      }
-    } catch (_) {}
-    try { return mediaVm[storedKey] === key; } catch (_) { return false; }
-  }
-
   // (v57) One photo slot's keys on the form, for replacing a photo
   // the user captured in the panel over the photo already on the
   // form. The site's own clear methods (clearImage/clearSign/
   // clearHouseImage) only null data[field] — they leave the stored-
   // path keys the empty-only guard reads — so the keys are nulled
-  // directly too (the same keys linkPulledPhoto sets, both the mixin
+  // directly too (the same stored/preview keys, both the mixin
   // set and the draft set). house_image has no mixin stored key, only
   // the draft one.
   const MEDIA_SLOT_KEYS = {
@@ -29436,8 +29594,9 @@
         // never overwrites website/manual photo. Staged same
         // preview with no stored path still really uploads.
         const stagedSamePreviewOnly = samePreview0 && !storedNow0 && !pickedFile0;
-        const sourceProvenPulled = im.source === 'website-pull'
-          && fcPhotoOwnerVerdict(payload, im).ok;
+        const pulledVerdict = fcPhotoOwnerVerdict(payload, im);
+        const sourceProvenPulled = pulledVerdict.ok
+          && (im.source === 'website-pull' || pulledVerdict.legacyHttps);
         if (!im.replace && !sourceProvenPulled && !visuallyMissing0
             && !stagedSamePreviewOnly) {
           return { status: 'skipped', proven: false, manualDifferent: true,
@@ -29539,7 +29698,8 @@
         }
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
-            { ...photoOpOpts(), forceJpeg: true });
+            { ...photoOpOpts(), forceJpeg: true,
+              onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
           attemptFile = file;
           // (v142) Actual normalized name+size for the label.
           try { fcPhotoLabelRecord(field, file, null, null); } catch (_) {}
@@ -29749,26 +29909,15 @@
               message: (e && e.message) || 'Photo staging stopped',
               timedOut: !!(e && e.timedOut), stopped: !!(e && e.stopped) };
           }
-          // Bytes unreachable (the gateway blocks cross-origin reads)
-          // — link the file that is already stored instead of failing
-          // the slot. Only when the link lands does the slot count.
-          let linked = false;
-          try {
-            // Relative stored path: resolve to gateway URL first
-            // so the storage key can be extracted for linking.
-            let linkUrl = im.dataUrl;
-            if (typeof linkUrl === 'string' && linkUrl
-                && !/^https?:\/\//i.test(linkUrl)
-                && !linkUrl.startsWith('data:') && !linkUrl.startsWith('blob:')) {
-              const rel = linkUrl.replace(/^\/+/, '');
-              linkUrl = (rel.startsWith('cloud/') || rel.startsWith('storage/'))
-                ? 'https://gateway.bhata.gov.bd/' + rel
-                : 'https://gateway.bhata.gov.bd/cloud/' + rel;
-            }
-            linked = linkPulledPhoto(mediaVm, linkUrl, field);
-          } catch (_) { linked = false; }
-          if (linked) return { status: 'linked', replaced: !!oldSlot };
+          // (v208) Download actual bytes and upload the File
+          // only. No URL/link stored-path fallback: a failed
+          // download is exact Missing for this slot.
           lastFailMessage = e && e.message ? e.message : 'Upload failed';
+          if (/^https:\/\//i.test(String(im.dataUrl || ''))
+              && !/photo download failed/i.test(lastFailMessage)) {
+            lastFailMessage = 'photo download failed — Missing: '
+              + lastFailMessage;
+          }
           if (attempt < maxAttempts - 1) continue;
           if (oldSlot) restoreMediaSlot(mediaVm, field, oldSlot);
           return { status: 'failed', message: lastFailMessage };

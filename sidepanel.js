@@ -169,14 +169,58 @@ function photoNamesCompatible(owner, current) {
   }
   return true;
 }
+function photoDobIso(value) {
+  try {
+    if (typeof parseNidDob === 'function'
+        && typeof normalizeVerdictDob === 'function') {
+      return normalizeVerdictDob(parseNidDob(value)) || '';
+    }
+  } catch (_) {}
+  const digits = String(value || '').replace(/\D+/g, '');
+  if (/^\d{4}\d{2}\d{2}$/.test(digits)) {
+    return digits.slice(0, 4) + '-' + digits.slice(4, 6) + '-' + digits.slice(6, 8);
+  }
+  if (/^\d{2}\d{2}\d{4}$/.test(digits)) {
+    return digits.slice(4) + '-' + digits.slice(2, 4) + '-' + digits.slice(0, 2);
+  }
+  return '';
+}
+function isHttpsPhotoEntry(entry) {
+  return /^https:\/\//i.test(String((entry && entry.dataUrl) || ''));
+}
+// (v4.9.352) Legacy https proof is the ORIGINAL stamp only:
+// ID + normalized DOB + a present compatible name pair + URL hash
+// + trusted non-placeholder URL. A missing/partial stamp is exact
+// Missing; import/reconcile/send must never restamp it into proof.
+function legacyHttpsPhotoProven(entry, owner) {
+  if (!entry || !owner || !owner.id || !isHttpsPhotoEntry(entry)) return false;
+  const o = entry.owner;
+  if (!o || o.pending || !o.id || !photoIdsMatch(o.id, owner.id)) return false;
+  if (!o.docType || !owner.docType
+      || String(o.docType).toUpperCase() !== String(owner.docType).toUpperCase()) return false;
+  const ownerDob = photoDobIso(o.dob);
+  const currentDob = photoDobIso(owner.dob);
+  if (!ownerDob || !currentDob || ownerDob !== currentDob) return false;
+  const namePair = [[o.nameEn, owner.nameEn], [o.nameBn, owner.nameBn]]
+    .some(([a, b]) => String(a || '').trim() && String(b || '').trim());
+  if (!namePair || !photoNamesCompatible(o, owner)) return false;
+  if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
+  return isTrustedPhotoDataUrl(entry.dataUrl)
+    && !isPlaceholderPhotoUrl(entry.dataUrl);
+}
 function photoOwnerMatches(entry, owner) {
   if (!entry || !owner || !owner.id) return false;
+  // Https entries always use the strict original-stamp gate, so
+  // every import/reconcile/session/send/export caller inherits it.
+  if (isHttpsPhotoEntry(entry)) return legacyHttpsPhotoProven(entry, owner);
   const o = entry.owner;
   if (!o || o.pending || !o.id) return false;
   if (!photoIdsMatch(o.id, owner.id)) return false;
   if (o.docType && owner.docType
       && String(o.docType).toUpperCase() !== String(owner.docType).toUpperCase()) return false;
-  if (o.dob && owner.dob && String(o.dob) !== String(owner.dob)) return false;
+  const ownerDob = photoDobIso(o.dob);
+  const currentDob = photoDobIso(owner.dob);
+  if ((o.dob || owner.dob) && ownerDob && currentDob && ownerDob !== currentDob) return false;
   if (!photoNamesCompatible(o, owner)) return false;
   // Byte hash must still describe the bytes: a merged/swapped
   // dataUrl under a kept owner stamp is unproven, never sent.
@@ -189,7 +233,8 @@ function photoOwnerMatches(entry, owner) {
 // (mismatched pulled image). Pull stamps sourceProof only after
 // live/record identity proof; it binds owner+slot+URL+record.
 function photoSourceProofValue(entry, owner) {
-  const o = owner || (entry && entry.owner) || {};
+  // Proof binds the original stamp, not a later current-owner copy.
+  const o = (entry && entry.owner) || owner || {};
   return photoDataHash(['website-pull', o.docType || 'NID',
     String(o.id || '').replace(/\D+/g, ''), o.dob || '',
     normalizePhotoSlot(entry && entry.slot), String((entry && entry.dataUrl) || ''),
@@ -198,17 +243,31 @@ function photoSourceProofValue(entry, owner) {
 function photoSourceProven(entry, owner) {
   if (!entry || !entry.dataUrl) return false;
   const v = String(entry.dataUrl);
-  if (entry.source === 'website-pull') {
-    return !!entry.sourceProof
+  if (/^https:\/\//i.test(v)) {
+    // (v4.9.352) Legacy pulled https: original stamp must pass
+    // ID + normalized DOB + name before import/reconcile/send.
+    // Injector downloads actual bytes and uploads the File only;
+    // download failure is exact Missing, never a URL upload.
+    if (!legacyHttpsPhotoProven(entry, owner)) return false;
+    if (entry.sourceProof) {
+      return entry.source === 'website-pull'
+        && entry.sourceProof === photoSourceProofValue(entry, owner);
+    }
+    return true;
+  }
+  if (entry.sourceProof) {
+    return entry.source === 'website-pull'
       && entry.sourceProof === photoSourceProofValue(entry, owner);
   }
-  if (/^https:\/\//i.test(v)) return false;
   return true; // data:image bytes in panel (capture/import/pull bytes)
 }
 function stampPhotoEntry(entry, owner) {
   if (!entry) return entry;
   entry.slot = normalizePhotoSlot(entry.slot) || entry.slot;
   entry.dataUrl = normalizePhotoDataUrl(entry.dataUrl || entry.base64 || entry.url);
+  // Never manufacture https proof by restamping: preserve the
+  // original owner/hash exactly; strict gate decides later.
+  if (isHttpsPhotoEntry(entry)) return entry;
   entry.owner = owner ? { ...owner } : { pending: true, at: Date.now() };
   entry.hash = photoDataHash(entry.dataUrl);
   return entry;
@@ -234,10 +293,12 @@ function reconcilePulledPhotoOwners(reason, opts) {
     state.pulledImages = dedupePhotoEntries(state.pulledImages)
       .filter((im) => {
         if (photoOwnerMatches(im, owner)) {
-          im.owner = { ...owner };
+          // Https keeps its original stamp; data bytes may refresh.
+          if (!isHttpsPhotoEntry(im)) im.owner = { ...owner };
           return true;
         }
-        if (opts && opts.adoptPending && im.owner && im.owner.pending
+        if (opts && opts.adoptPending && !isHttpsPhotoEntry(im)
+            && im.owner && im.owner.pending
             && im.hash === photoDataHash(im.dataUrl)) {
           stampPhotoEntry(im, owner);
           return true;
@@ -258,7 +319,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.349-live';
+const CURRENT_VERSION_TAG = 'v4.9.352-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -267,7 +328,7 @@ const CURRENT_VERSION_TAG = 'v4.9.349-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v205';
+const EXPECTED_INJECTOR_VERSION = 'v208';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -12406,7 +12467,8 @@ function handleIncomingMessages(e) {
         const kept = dedupePhotoEntries(state.pulledImages).filter((im) =>
           (im.replace || im.captured || im.source === 'camera' || im.source === 'upload')
           && pulledOwner && (photoOwnerMatches(im, pulledOwner)
-            || (!prevPullOwner && im.owner && im.owner.pending
+            || (!prevPullOwner && !isHttpsPhotoEntry(im)
+              && im.owner && im.owner.pending
               && im.hash === photoDataHash(im.dataUrl))));
         kept.forEach((im) => stampPhotoEntry(im, pulledOwner));
         const keptSlots = new Set(kept.map((im) => im.slot));
@@ -25407,6 +25469,10 @@ function makeMemberHead(memberIdx) {
     state.pulledImages = state.pulledImages.filter((im) => {
       if (!im || im.slot !== 'house_image') return !!im;
       if (!houseOwner || !im.hash || im.hash !== photoDataHash(im.dataUrl)) return false;
+      if (isHttpsPhotoEntry(im)) {
+        // Https house photo cannot be rebound to a new head.
+        return photoSourceProven(im, houseOwner);
+      }
       stampPhotoEntry(im, houseOwner);
       return true;
     });
@@ -28829,8 +28895,8 @@ function saveRequestResult(r) {
       && (clean._progressRun === undefined
         || clean._progressRun === requestProgressActiveRun)) {
     clean = { ...prev, ...clean, _progressRun: requestProgressActiveRun,
-      missing: [...new Set([...(prev.missing || []),
-        ...(clean.missing || [])])],
+      missing: Array.isArray(clean.missing)
+        ? [...clean.missing] : [...(prev.missing || [])],
       steps: mergeRequestProgressSteps(prev.steps, clean.steps) };
     if (requestProgressCancelledRun === requestProgressActiveRun
         && clean.status !== 'submitted' && clean.status !== 'draft-ready') {
@@ -28941,14 +29007,35 @@ function benefitDecisionText(r) {
     + ' · can_offer_migrate ' + (d.canOffer === true);
 }
 function requestResultLists(r) {
-  const uniq = (items) => [...new Set((items || [])
-    .map((x) => String(x || '').trim()).filter(Boolean))];
+  const missingKey = (text) => {
+    const m = String(text || '').trim().match(
+      /^(?:photos?:\s*|image:\s*)?(image|signature|house_image)\s*(?:—|:|-)\s*(.+)$/i);
+    if (!m) return String(text || '').trim();
+    return 'photos:' + m[1].toLowerCase() + ':'
+      + m[2].replace(/;\s*direct fallback:.*$/i, '').trim();
+  };
+  const uniq = (items) => {
+    const out = []; const seen = new Set();
+    for (const item of (items || [])) {
+      const text = String(item || '').trim();
+      const key = missingKey(text);
+      if (!text || seen.has(key)) continue;
+      seen.add(key); out.push(text);
+    }
+    return out;
+  };
+  const donePhotoSlots = Object.keys((r && r.photos && r.photos.slots) || {})
+    .filter((k) => r.photos.slots[k]);
+  const keepMissing = (items) => (items || []).filter((x) =>
+    !donePhotoSlots.some((f) => new RegExp(
+      '^(?:photos?:\\s*|image:\\s*)?' + f + '\\s*(?:—|:|-)\\s*', 'i')
+      .test(String(x || ''))));
   const steps = (r && r.steps) || [];
   const labelOf = (s) => s.label + (s.detail ? ' — ' + s.detail : '');
   return {
-    missing: uniq([...((r && r.missing) || []),
+    missing: uniq(keepMissing([...((r && r.missing) || []),
       ...((r && r.advisoryMissing) || []),
-      ...(((r && r.pmtMissing) || []).map((x) => 'PMT: ' + x))]),
+      ...(((r && r.pmtMissing) || []).map((x) => 'PMT: ' + x))])),
     completed: uniq(((r && r.completed) || []).length
       ? r.completed
       : steps.filter((s) => s.status === 'done').map((s) => s.label)),
@@ -29548,10 +29635,17 @@ function startRequestProgressPopup(resumeSeed) {
   }
   const softMissing = [];
   {
-    const slots = new Set((state.pulledImages || [])
-      .map((im) => im && im.slot).filter(Boolean));
+    const photoOwner = currentPhotoOwner();
+    const bySlot = new Map((state.pulledImages || [])
+      .filter((im) => im && im.slot).map((im) => [im.slot, im]));
     for (const slot of ['image', 'signature', 'house_image']) {
-      if (!slots.has(slot)) softMissing.push('photos: ' + slot + ' missing in panel');
+      const im = bySlot.get(slot);
+      if (!im) softMissing.push('photos: ' + slot + ' missing in panel');
+      else if (isHttpsPhotoEntry(im)
+          && !photoSourceProven(im, photoOwner)) {
+        softMissing.push('photos: ' + slot
+          + ' — legacy pulled photo owner ID/DOB/name not proven — re-add photo');
+      }
     }
     const mobile = String(head.mobile_number || head.mobile || '')
       .replace(/\D+/g, '');
@@ -30173,9 +30267,10 @@ function sendAutofillPayload(opts) {
       const dataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
       if (!slot || !dataUrl) continue;
       if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(dataUrl)) continue;
-      if (!sendOwner || !photoOwnerMatches(im, sendOwner)) continue;
+      if (!sendOwner || !photoOwnerMatches(im, sendOwner)
+          || !photoSourceProven(im, sendOwner) || !im.hash) continue;
       const entry = { slot, name: im.name, dataUrl,
-        owner: { ...(im.owner || sendOwner) }, hash: im.hash || photoDataHash(dataUrl) };
+        owner: { ...im.owner }, hash: im.hash };
       if (im.sourceProof) entry.sourceProof = im.sourceProof;
       if (im.sourceRecord) entry.sourceRecord = im.sourceRecord;
       if (im.replace) entry.replace = true;
@@ -30384,7 +30479,8 @@ function exportExtractedJson() {
       head: state.head.map((it) => ({ name: it.name, base64: it.base64 })),
       other: state.other.map((it) => ({ name: it.name, base64: it.base64 })),
       pulled: (state.pulledImages || [])
-        .filter((it) => { const o = currentPhotoOwner(); return o && photoOwnerMatches(it, o); })
+        .filter((it) => { const o = currentPhotoOwner();
+          return o && photoOwnerMatches(it, o) && photoSourceProven(it, o); })
         .map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined, source: it.source || undefined, sourceProof: it.sourceProof || undefined, sourceRecord: it.sourceRecord || undefined, owner: it.owner, hash: it.hash }))
     }
   };
@@ -30477,7 +30573,7 @@ function importExtractedJson(e) {
       const sameImportHead = !!(prevImportOwner && importOwner
         && photoIdsMatch(prevImportOwner.id, importOwner.id)
         && (!prevImportOwner.dob || !importOwner.dob
-          || prevImportOwner.dob === importOwner.dob)
+          || photoDobIso(prevImportOwner.dob) === photoDobIso(importOwner.dob))
         && photoNamesCompatible(prevImportOwner, importOwner));
       if (!sameImportHead) {
         state.head = []; state.other = []; state.pulledImages = [];
@@ -30492,7 +30588,7 @@ function importExtractedJson(e) {
       if (incomingImages) restoredPhotos = restoreImportedImages(incomingImages);
       reconcilePulledPhotoOwners('import');
       const strippedNote = (state._strippedPhotoSlots && state._strippedPhotoSlots.length)
-        ? ` Photo bytes missing for ${state._strippedPhotoSlots.join(', ')} (stripped/placeholder) — re-add in Form Photos.` : '';
+        ? ` Photo Missing for ${state._strippedPhotoSlots.join(', ')} (owner ID/DOB/name not proven or bytes missing) — re-add in Form Photos.` : '';
       state._strippedPhotoSlots = [];
       setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
     } catch (err) {
@@ -30544,11 +30640,29 @@ function restoreImportedImages(images) {
       // (the file itself is the source) with a fresh hash.
       const importHeadOwner = currentPhotoOwner();
       if (!importHeadOwner) return;
+      if (isHttpsPhotoEntry(im)
+          && !photoSourceProven(im, importHeadOwner)) {
+        // No/partial original stamp: exact Missing, never restamp.
+        state._strippedPhotoSlots = [...new Set([
+          ...(state._strippedPhotoSlots || []), im.slot])];
+        return;
+      }
       if (im.owner && !im.owner.pending
           && !photoOwnerMatches(im, importHeadOwner)) return;
       if (im.hash && im.hash !== photoDataHash(im.dataUrl)) return;
       const sameBytes = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === im.slot && it.dataUrl === im.dataUrl);
       if (sameBytes) {
+        if (isHttpsPhotoEntry(im)) {
+          // Both copies already passed strict original-stamp gate;
+          // preserve existing stamp/proof, do not merge or restamp.
+          if (!photoSourceProven(sameBytes, importHeadOwner)) {
+            state.pulledImages = (state.pulledImages || [])
+              .filter((it) => it !== sameBytes);
+            state._strippedPhotoSlots = [...new Set([
+              ...(state._strippedPhotoSlots || []), im.slot])];
+          }
+          return;
+        }
         if (im.replace || im.captured) { sameBytes.replace = true; sameBytes.captured = true; }
         if (im.source) sameBytes.source = im.source;
         if (im.sourceProof) sameBytes.sourceProof = im.sourceProof;
@@ -30569,7 +30683,13 @@ function restoreImportedImages(images) {
       else if (im.captured) entry.source = 'camera';
       if (im.sourceProof) entry.sourceProof = im.sourceProof;
       if (im.sourceRecord) entry.sourceRecord = im.sourceRecord;
-      stampPhotoEntry(entry, importHeadOwner);
+      if (isHttpsPhotoEntry(im)) {
+        // Preserve original stamp/hash exactly (already strict-proven).
+        entry.owner = { ...im.owner };
+        entry.hash = im.hash;
+      } else {
+        stampPhotoEntry(entry, importHeadOwner);
+      }
       state.pulledImages = dedupePhotoEntries((state.pulledImages || []).filter((it) => normalizePhotoSlot(it.slot) !== entry.slot).concat(entry));
       restored++;
     });
