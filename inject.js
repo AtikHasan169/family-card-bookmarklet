@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v204';
+  const FC_INJECT_ACTUAL_VERSION = 'v205';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -17349,7 +17349,7 @@
     const vm = vms.filter((v) => score(v) >= 0).sort((a, b) => score(b) - score(a))[0] || null;
     return { vm, nodes, vms };
   }
-  // (v204) Website draft/submitted count refresh. Developer
+  // (v205) Website draft/submitted count + list-row refresh. Developer
   // cause: direct Request/Auto-Fill saves POST through $axios and
   // bypass the website's own save handlers, so the sidebar Vuex
   // familyCardCounts and any mounted list/dashboard VM keep their
@@ -17366,13 +17366,41 @@
   // If no list/store VM is mounted yet, the dirty flag survives
   // and a router afterEach hook refreshes on route enter.
   const fcCountRefreshState = { dirty: false, reason: '', timer: null,
-    promise: null, rerun: false, retries: 0, routers: new WeakSet(), last: null };
+    promise: null, rerun: false, retries: 0, routers: new WeakSet(),
+    last: null, generation: 0, listDirty: {}, refreshedGeneration: {},
+    clickHooked: false };
+  // [sidebar count key, list endpoint, list kind]
   const FC_COUNT_LISTS = [
-    ['draft_count', 'family-card/applications/drafts'],
-    ['applied_count', 'family-card/applications/applied'],
-    ['migrated_count', 'family-card/applications/migrated'],
-    ['not_listed_count', 'family-card/not-listed'],
+    ['draft_count', 'family-card/applications/drafts', 'drafts'],
+    ['migration_draft_count', 'family-card/halnagad/drafts',
+      'migration-drafts'],
+    ['applied_count', 'family-card/applications/applied', 'applied'],
+    ['migrated_count', 'family-card/applications/migrated', 'migrated'],
+    ['not_listed_count', 'family-card/not-listed', 'not-listed'],
   ];
+  const FC_LIST_ROUTE_NAMES = {
+    FamilyCardDraftList: 'drafts',
+    FamilyCardHalnagadDraftList: 'migration-drafts',
+    FamilyCardAppliedList: 'applied',
+    FamilyCardMigratedList: 'migrated',
+    FamilyCardNotListedList: 'not-listed',
+  };
+  function fcListKindFromPath(path) {
+    const p = String(path || '').toLowerCase()
+      .split('?')[0].split('#').pop().replace(/\/+$/, '');
+    for (const kind of ['migration-drafts', 'not-listed', 'drafts',
+      'applied', 'migrated']) {
+      if (p === kind || p.endsWith('/' + kind)) return kind;
+    }
+    return '';
+  }
+  function fcListKindFromRoute(route) {
+    if (!route) return '';
+    if (route.name && FC_LIST_ROUTE_NAMES[route.name]) {
+      return FC_LIST_ROUTE_NAMES[route.name];
+    }
+    return fcListKindFromPath(route.path || route.fullPath || '');
+  }
   function fcCollectWebsiteVms() {
     const out = []; const seen = new Set();
     const add = (v) => {
@@ -17381,8 +17409,6 @@
     };
     try { (fcApiContext().vms || []).forEach(add); } catch (_) {}
     try { (getVueNodes().allVms || []).forEach(add); } catch (_) {}
-    // Expand parents/children/refs once more for sidebar/list VMs
-    // that carry no form markers.
     for (let i = 0; i < out.length && out.length < 800; i++) {
       const v = out[i];
       add(v.$parent); add(v.$root);
@@ -17413,7 +17439,8 @@
   }
   async function fcFetchListPage(vm, path, params) {
     const res = await vm.$axios.get(fcReqApiUrl(vm, path), {
-      params: params || { page: 1, per_page: 1 }, timeout: 30000 });
+      params: params || { page: 1, per_page: 1 }, timeout: 30000,
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } });
     const body = (res && res.data) || {};
     const parsed = fcReqListRows(body);
     const root = body.data !== undefined ? body.data : body;
@@ -17425,20 +17452,42 @@
     if (!recognized) return null;
     return parsed;
   }
-  function fcListKindOfVm(vm) {
-    const route = String((vm && vm.$route
-      && (vm.$route.path || vm.$route.name)) || '').toLowerCase();
-    const tag = String((vm && (vm.listType || vm.activeTab
-      || vm.currentTab || vm.tab || vm.type)) || '').toLowerCase();
-    const text = route + ' ' + tag;
-    if (/not[-_ ]?listed|unlisted/.test(text)) return 'not_listed_count';
-    if (/migrat|transfer|halnagad/.test(text)) return 'migrated_count';
-    if (/applied|submitted|submit/.test(text)) return 'applied_count';
-    if (/draft/.test(text)) return 'draft_count';
-    if (vm && Array.isArray(vm.drafts)) return 'draft_count';
-    if (vm && Array.isArray(vm.applied)) return 'applied_count';
-    if (vm && Array.isArray(vm.migrated)) return 'migrated_count';
-    return '';
+  function fcListKindOfVm(vm, currentKind) {
+    const compName = String((vm && vm.$options
+      && (vm.$options.name || vm.$options.__file)) || '');
+    for (const [name, kind] of Object.entries(FC_LIST_ROUTE_NAMES)) {
+      if (compName.includes(name)) return kind;
+    }
+    const tag = String((vm && (vm.listType || vm.listKind
+      || vm.activeTab || vm.currentTab || vm.tab || vm.type)) || '')
+      .toLowerCase();
+    const tagKind = fcListKindFromPath(tag)
+      || (/migration|halnagad/.test(tag) && /draft/.test(tag)
+        ? 'migration-drafts' : '')
+      || (/not[-_ ]?listed|unlisted/.test(tag) ? 'not-listed' : '')
+      || (/migrat|transfer/.test(tag) ? 'migrated' : '')
+      || (/applied|submitted/.test(tag) ? 'applied' : '')
+      || (/draft/.test(tag) ? 'drafts' : '');
+    if (tagKind) return tagKind;
+    if (vm && Array.isArray(vm.migrationDrafts)) return 'migration-drafts';
+    if (vm && Array.isArray(vm.drafts)) return 'drafts';
+    if (vm && Array.isArray(vm.applied)) return 'applied';
+    if (vm && Array.isArray(vm.migrated)) return 'migrated';
+    // Shared $route only identifies the currently opened list; it
+    // must not classify sidebar/form VMs as other list kinds.
+    return currentKind || fcListKindFromRoute(vm && vm.$route);
+  }
+  function fcCurrentListKind(vms) {
+    for (const vm of (vms || [])) {
+      const kind = fcListKindFromRoute(vm && vm.$route)
+        || fcListKindFromRoute(vm && vm.$router
+          && vm.$router.currentRoute);
+      if (kind) return kind;
+    }
+    try {
+      return fcListKindFromPath(
+        String(location.pathname || '') + String(location.hash || ''));
+    } catch (_) { return ''; }
   }
   function fcVmMethodNames(vm) {
     const names = new Set();
@@ -17454,15 +17503,78 @@
     return [...names];
   }
   const FC_COUNT_METHOD_RE = /^(fetch|load|get|refresh|reload|init).*(count|draft|applied|migrat|application|list|dashboard)|^(count|draft|applied|migrat|application|list).*(fetch|load|refresh|reload)$/i;
+  const FC_LIST_METHOD_RE = /^(fetch|load|get|refresh|reload|init).*(draft|applied|migrat|application|list|table|data)|^(draft|applied|migrat|application|list|table).*(fetch|load|refresh|reload)$/i;
   const FC_COUNT_METHOD_BLOCK_RE = /save|submit|delete|remove|create|update|edit|finalize|upload|verify/i;
+  function fcListRowTarget(vm) {
+    const fields = ['drafts', 'migrationDrafts', 'applied', 'migrated',
+      'applications', 'items', 'rows', 'records', 'tableData',
+      'draftList', 'appliedList', 'migratedList', 'list', 'dataList',
+      'data'];
+    for (const f of fields) {
+      if (Array.isArray(vm[f])) return { obj: vm, key: f };
+    }
+    for (const boxKey of ['pagination', 'table', 'listData',
+      'serverData', 'result']) {
+      const box = vm[boxKey];
+      if (!box || typeof box !== 'object' || Array.isArray(box)) continue;
+      for (const f of ['data', 'items', 'rows', 'records', 'list']) {
+        if (Array.isArray(box[f])) return { obj: box, key: f };
+      }
+    }
+    return null;
+  }
+  function fcListParams(vm) {
+    const opt = (vm.options && typeof vm.options === 'object')
+      ? vm.options : {};
+    const pag = (vm.pagination && typeof vm.pagination === 'object')
+      ? vm.pagination : {};
+    const page = Math.max(1, Number(vm.page || vm.currentPage
+      || pag.page || opt.page || 1) || 1);
+    const perPage = Math.min(100, Math.max(1, Number(vm.perPage
+      || vm.per_page || vm.itemsPerPage || pag.perPage
+      || pag.itemsPerPage || opt.itemsPerPage || 10) || 10));
+    const params = { page, per_page: perPage };
+    const search = vm.search || vm.searchQuery || vm.keyword || vm.query;
+    if (typeof search === 'string' && search.trim()) {
+      params.search = search.trim();
+    }
+    if (vm.verifiedFilter !== undefined && vm.verifiedFilter !== null
+        && vm.verifiedFilter !== '') params.verified = vm.verifiedFilter;
+    if (vm.enumeratorId) params.enumerator_id = vm.enumeratorId;
+    const query = (vm.$route && vm.$route.query) || {};
+    for (const k of ['search', 'verified', 'enumerator_id',
+      'migrate_source', 'status', 'date_from', 'date_to']) {
+      if (query[k] !== undefined && query[k] !== null
+          && query[k] !== '' && params[k] === undefined) {
+        params[k] = query[k];
+      }
+    }
+    return params;
+  }
+  function fcPatchListTotals(vm, total) {
+    let patched = 0;
+    const boxes = [vm, vm.pagination, vm.options, vm.table]
+      .filter((b) => b && typeof b === 'object');
+    for (const box of boxes) {
+      for (const f of ['total', 'totalCount', 'totalItems',
+        'total_count', 'itemsLength', 'serverItemsLength',
+        'totalRecords']) {
+        if (f in box && typeof box[f] !== 'function'
+            && fcPatchReactive(box, f, total, vm)) patched++;
+      }
+    }
+    return patched;
+  }
   async function fcRefreshWebsiteCountsNow(reason) {
     const summary = { reason: reason || '', counts: {}, actions: [],
-      methods: [], patched: 0, lists: 0 };
+      methods: [], patched: 0, lists: 0, listKinds: [],
+      pendingLists: [], currentListKind: '' };
     const vms = fcCollectWebsiteVms();
     const store = fcWebsiteStore(vms);
     const axiosVm = vms.find((v) => v.$axios
       && typeof v.$axios.get === 'function') || null;
-    // 1) The site's own count action, when discoverable in Vuex.
+    const currentKind = fcCurrentListKind(vms);
+    summary.currentListKind = currentKind;
     let actionOk = false;
     if (store && typeof store.dispatch === 'function' && store._actions) {
       const names = Object.keys(store._actions).filter((n) =>
@@ -17477,8 +17589,6 @@
         } catch (_) {}
       }
     }
-    // 2) Authoritative totals from the list endpoints (GET only),
-    //    patched reactively into the sidebar counts object.
     const totals = {};
     if (axiosVm) {
       await Promise.all(FC_COUNT_LISTS.map(async ([key, path]) => {
@@ -17504,19 +17614,16 @@
           summary.patched++;
         }
       }
-      // Force sidebar re-render even when the object identity and
-      // values were already reactive.
       if (anyVm && typeof anyVm.$forceUpdate === 'function') {
         try { anyVm.$forceUpdate(); } catch (_) {}
       }
     }
-    // 3) Mounted list/dashboard VMs: call their own fetch method,
-    //    else refetch rows with their page/search and patch rows
-    //    + total fields. Form VMs are never driven (except a
-    //    count-specific method), so panel/route/form stand.
     const countFieldMap = {
       draft_count: ['draft_count', 'draftCount', 'draftsCount',
         'totalDrafts', 'draftTotal'],
+      migration_draft_count: ['migration_draft_count',
+        'migrationDraftCount', 'migrationDraftsCount',
+        'totalMigrationDrafts'],
       applied_count: ['applied_count', 'appliedCount',
         'submitted_count', 'submittedCount', 'totalApplied',
         'totalSubmitted'],
@@ -17535,71 +17642,95 @@
           }
         }
       }
-      const kind = fcListKindOfVm(vm);
       const isFormVm = typeof vm.buildDraftFormData === 'function'
         || (vm.data && typeof vm.data === 'object'
-          && 'name_bn' in vm.data);
-      const methods = fcVmMethodNames(vm).filter((n) =>
-        FC_COUNT_METHOD_RE.test(n)
-        && !FC_COUNT_METHOD_BLOCK_RE.test(n)
-        && (!isFormVm || /count/i.test(n))).slice(0, 2);
+          && !Array.isArray(vm.data) && 'name_bn' in vm.data);
+      if (isFormVm) continue;
+      const kind = fcListKindOfVm(vm, currentKind);
+      if (!kind) continue;
+      const rowTarget = fcListRowTarget(vm);
+      const allMethods = fcVmMethodNames(vm).filter((n) =>
+        !FC_COUNT_METHOD_BLOCK_RE.test(n));
+      const listMethods = allMethods.filter((n) =>
+        FC_LIST_METHOD_RE.test(n) && !/count/i.test(n)).slice(0, 2);
+      const hasListShape = !!rowTarget
+        && (kind === currentKind || listMethods.length
+          || 'total' in vm || 'pagination' in vm || 'options' in vm
+          || ['drafts', 'migrationDrafts', 'applied', 'migrated']
+            .includes(rowTarget.key));
+      if (!hasListShape && !listMethods.length) continue;
       let methodRan = false;
-      for (const name of methods) {
+      for (const name of listMethods) {
         try {
           await vm[name]();
           summary.methods.push(name); methodRan = true;
         } catch (_) {}
       }
-      if (methodRan) { summary.lists++; continue; }
-      if (!kind || !axiosVm || isFormVm) continue;
-      const rowField = ['drafts', 'applied', 'migrated',
-        'applications', 'items', 'rows', 'list', 'dataList']
-        .find((f) => Array.isArray(vm[f]));
-      const totalFields = ['total', 'totalCount', 'totalItems',
-        'total_count', 'itemsLength', 'serverItemsLength']
-        .filter((f) => f in vm && typeof vm[f] !== 'function');
-      if (!rowField && !totalFields.length) continue;
-      const path = (FC_COUNT_LISTS.find(([k]) => k === kind) || [])[1];
-      if (!path) continue;
-      try {
-        const page = Number(vm.page || vm.currentPage
-          || (vm.pagination && vm.pagination.page) || 1) || 1;
-        const perPage = Math.min(100, Number(vm.perPage
-          || vm.itemsPerPage
-          || (vm.pagination && vm.pagination.perPage) || 10) || 10);
-        const params = { page, per_page: perPage };
-        const search = vm.search || vm.searchQuery || vm.keyword;
-        if (typeof search === 'string' && search.trim()) {
-          params.search = search.trim();
-        }
-        const parsed = await fcFetchListPage(axiosVm, path, params);
-        if (!parsed) continue;
-        if (rowField
-            && fcPatchReactive(vm, rowField, parsed.rows, vm)) {
-          summary.patched++;
-        }
-        for (const f of totalFields) {
-          if (fcPatchReactive(vm, f, Number(parsed.total), vm)) {
-            summary.patched++;
+      // A site method may refresh only its count or serve its own
+      // cached rows (the v348 name-missing fault), so always do
+      // the authoritative row refetch when a row field exists.
+      let rowsPatched = false;
+      const listDef = FC_COUNT_LISTS.find(([, , k]) => k === kind);
+      if (rowTarget && axiosVm && listDef) {
+        try {
+          const params = fcListParams(vm);
+          let parsed = await fcFetchListPage(axiosVm, listDef[1],
+            params);
+          if (parsed) {
+            const total = Number(parsed.total);
+            const lastPage = Math.max(1,
+              Math.ceil(total / params.per_page) || 1);
+            if (total > 0 && params.page > lastPage
+                && !(parsed.rows || []).length) {
+              params.page = lastPage;
+              parsed = await fcFetchListPage(axiosVm, listDef[1],
+                params) || parsed;
+              for (const f of ['page', 'currentPage']) {
+                if (f in vm) fcPatchReactive(vm, f, lastPage, vm);
+              }
+              if (vm.pagination && 'page' in vm.pagination) {
+                fcPatchReactive(vm.pagination, 'page', lastPage, vm);
+              }
+              if (vm.options && 'page' in vm.options) {
+                fcPatchReactive(vm.options, 'page', lastPage, vm);
+              }
+            }
+            rowsPatched = fcPatchReactive(rowTarget.obj,
+              rowTarget.key, parsed.rows || [], vm);
+            if (rowsPatched) summary.patched++;
+            summary.patched += fcPatchListTotals(vm,
+              Number(parsed.total));
+            for (const f of ['loading', 'isLoading', 'tableLoading',
+              'fetching']) {
+              if (typeof vm[f] === 'boolean') {
+                fcPatchReactive(vm, f, false, vm);
+              }
+            }
           }
+        } catch (_) {}
+      }
+      if (rowsPatched || methodRan) {
+        summary.lists++;
+        if (!summary.listKinds.includes(kind)) {
+          summary.listKinds.push(kind);
         }
-        if (vm.pagination && typeof vm.pagination === 'object') {
-          for (const f of ['total', 'totalItems', 'itemsLength']) {
-            if (f in vm.pagination
-                && fcPatchReactive(vm.pagination, f,
-                  Number(parsed.total), vm)) summary.patched++;
-          }
-        }
+        // Only a proven row refresh clears this list's dirty
+        // flag; a count-only success must not (v348 fault).
+        delete fcCountRefreshState.listDirty[kind];
+        fcCountRefreshState.refreshedGeneration[kind] =
+          fcCountRefreshState.generation;
         if (typeof vm.$forceUpdate === 'function') {
           try { vm.$forceUpdate(); } catch (_) {}
         }
-        summary.lists++;
-      } catch (_) {}
+      }
     }
+    summary.pendingLists = Object.keys(fcCountRefreshState.listDirty)
+      .filter((k) => fcCountRefreshState.listDirty[k]);
     summary.ok = actionOk || summary.patched > 0
       || summary.methods.length > 0;
+    summary.countsOk = summary.ok;
     fcCountRefreshState.last = summary;
-    if (summary.ok) fcCountRefreshState.dirty = false;
+    fcCountRefreshState.dirty = summary.pendingLists.length > 0;
     return summary;
   }
   function fcHookCountRefreshRouter() {
@@ -17610,18 +17741,55 @@
         if (!router || typeof router.afterEach !== 'function'
             || fcCountRefreshState.routers.has(router)) continue;
         fcCountRefreshState.routers.add(router);
-        router.afterEach(() => {
-          if (fcCountRefreshState.dirty) {
+        router.afterEach((to) => {
+          const kind = fcListKindFromRoute(to)
+            || fcCurrentListKind(fcCollectWebsiteVms());
+          // Newly opened list: refetch its rows even though the
+          // count already updated on the previous page.
+          if (kind && (fcCountRefreshState.listDirty[kind]
+              || fcCountRefreshState.dirty)) {
             fcScheduleWebsiteCountRefresh(
-              fcCountRefreshState.reason || 'route-enter', 350);
+              fcCountRefreshState.reason || 'route-enter', 350, true);
           }
         });
+      }
+      // Same-route menu click / list-open fallback: opening the
+      // list again must show the name without a second click.
+      if (!fcCountRefreshState.clickHooked
+          && typeof document !== 'undefined'
+          && document && typeof document.addEventListener === 'function') {
+        fcCountRefreshState.clickHooked = true;
+        document.addEventListener('click', (event) => {
+          try {
+            const a = event && event.target
+              && typeof event.target.closest === 'function'
+              ? event.target.closest('a[href]') : null;
+            if (!a) return;
+            const href = String(a.getAttribute
+              ? a.getAttribute('href') || '' : a.href || '');
+            const kind = fcListKindFromPath(href);
+            if (kind && (fcCountRefreshState.listDirty[kind]
+                || fcCountRefreshState.dirty)) {
+              fcScheduleWebsiteCountRefresh(
+                fcCountRefreshState.reason || 'list-open', 500, true);
+            }
+          } catch (_) {}
+        }, true);
       }
     } catch (_) {}
   }
   function fcScheduleWebsiteCountRefresh(reason, delayMs, internal) {
     try {
-      if (!internal) fcCountRefreshState.retries = 0;
+      if (!internal) {
+        // A real save invalidates every cached list's rows, not
+        // only its count. Each kind stays dirty until its rows
+        // are refetched mounted or on route enter/list open.
+        fcCountRefreshState.retries = 0;
+        fcCountRefreshState.generation++;
+        for (const [, , kind] of FC_COUNT_LISTS) {
+          fcCountRefreshState.listDirty[kind] = true;
+        }
+      }
       fcCountRefreshState.dirty = true;
       fcCountRefreshState.reason = reason
         || fcCountRefreshState.reason || 'save';
@@ -17643,23 +17811,20 @@
         })();
         const out = await fcCountRefreshState.promise;
         fcCountRefreshState.promise = null;
-        if (fcCountRefreshState.rerun
-            || fcCountRefreshState.dirty) {
+        if (fcCountRefreshState.rerun) {
+          // A newer save landed during this refresh.
           fcCountRefreshState.rerun = false;
-          // One bounded retry for a list/store VM that mounts
-          // just after the save; route-enter hook covers later.
-          if (!out || !out.ok) {
-            // Bounded mount retry; after that the dirty flag
-            // waits for route enter instead of polling forever.
-            if (fcCountRefreshState.retries < 2) {
-              fcCountRefreshState.retries++;
-              fcScheduleWebsiteCountRefresh(
-                fcCountRefreshState.reason, 2500, true);
-            }
-          } else if (fcCountRefreshState.dirty) {
-            fcScheduleWebsiteCountRefresh(
-              fcCountRefreshState.reason, 350, true);
-          }
+          fcScheduleWebsiteCountRefresh(
+            fcCountRefreshState.reason, 350, true);
+        } else if (out && out.currentListKind
+            && out.pendingLists.includes(out.currentListKind)
+            && fcCountRefreshState.retries < 3) {
+          // On a list page whose VM mounts just after the save:
+          // bounded retries. Off-list pending kinds wait for
+          // route enter instead of polling.
+          fcCountRefreshState.retries++;
+          fcScheduleWebsiteCountRefresh(
+            fcCountRefreshState.reason, 1200, true);
         }
         return out;
       };
