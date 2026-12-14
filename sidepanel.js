@@ -222,7 +222,11 @@ function photoOwnerMatches(entry, owner) {
   const ownerDob = photoDobIso(o.dob);
   const currentDob = photoDobIso(owner.dob);
   if ((o.dob || owner.dob) && ownerDob && currentDob && ownerDob !== currentDob) return false;
-  if (!photoNamesCompatible(o, owner)) return false;
+  // (v4.9.360) Exact ID + exact DOB is strong identity: an AI
+  // name-spelling variant must not drop this family's photo.
+  // Without a matching DOB pair the name must still be compatible.
+  if (!(ownerDob && currentDob && ownerDob === currentDob)
+      && !photoNamesCompatible(o, owner)) return false;
   // Byte hash must still describe the bytes: a merged/swapped
   // dataUrl under a kept owner stamp is unproven, never sent.
   if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
@@ -320,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.359-live';
+const CURRENT_VERSION_TAG = 'v4.9.360-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1768,13 +1772,21 @@ function pmtPulledAnswerIds(pmtAnswers, qid) {
 // imported form_defaults.pmt['47'] override (a single id or a list) —
 // it is a source for the assets, not a preserved entry: the head
 // pick wins for Q47 now that the panel owns it.
-function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, importedOccupation, importedPmt) {
+function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, importedOccupation, importedPmt, prevImportedPmt) {
   const raw = rawHead || {};
   const prev = prevHead || {};
   const pulled = Array.isArray(raw.pmt_answers) && raw.pmt_answers.length ? raw.pmt_answers : (Array.isArray(prev.pmt_answers) ? prev.pmt_answers : []);
   const num = (v) => (v === undefined || v === null || String(v).trim() === '' ? undefined : Number(v));
+  const importedAll = (importedPmt && typeof importedPmt === 'object') ? importedPmt : {};
+  const prevImportedAll = (prevImportedPmt && typeof prevImportedPmt === 'object') ? prevImportedPmt : {};
+  // (v4.9.360) Fieldwise precedence for every PMT question:
+  // explicit raw head > explicit raw form_defaults.pmt > previous
+  // head pick > previous form_defaults.pmt > pulled answer >
+  // default. A blank at any level never erases the next level.
   const pick = (key, qid, defVal) => {
-    const v = num(raw[key]) ?? num(prev[key]) ?? pmtPulledAnswerId(pulled, qid) ?? defVal;
+    const v = num(raw[key]) ?? num(importedAll[qid] ?? importedAll[String(qid)])
+      ?? num(prev[key]) ?? num(prevImportedAll[qid] ?? prevImportedAll[String(qid)])
+      ?? pmtPulledAnswerId(pulled, qid) ?? defVal;
     return v === undefined ? undefined : Number(v);
   };
   // A multi-answer pick (Q47 assets): any non-empty id list wins, in
@@ -1786,19 +1798,20 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
     const ids = list.map((x) => Number(x)).filter((n) => Number.isFinite(n));
     return ids.length ? ids : undefined;
   };
-  const imported = (importedPmt && typeof importedPmt === 'object') ? importedPmt : {};
-  const pickImported = (key, qid, defVal) => {
-    const v = num(raw[key]) ?? num(imported[qid] ?? imported[String(qid)]) ?? num(prev[key]) ?? pmtPulledAnswerId(pulled, qid) ?? defVal;
-    return v === undefined ? undefined : Number(v);
-  };
+  const pickImported = pick;
   const pickMulti = (key, qid, imported, defVal) =>
-    toIds(raw[key]) ?? toIds(imported) ?? toIds(prev[key]) ?? pmtPulledAnswerIds(pulled, qid) ?? defVal;
+    toIds(raw[key]) ?? toIds(imported) ?? toIds(prev[key])
+      ?? toIds(prevImportedAll[qid] ?? prevImportedAll[String(qid)])
+      ?? pmtPulledAnswerIds(pulled, qid) ?? defVal;
   // Explicit-empty assets (v4.9.177): "owns nothing" is a real pick
   // when pmt_assets_explicit is set — it must not fall through to
   // the default preset, and the injector removes every Q47 tick.
   const assetsExplicit = (raw.pmt_assets_explicit === true && Array.isArray(raw.pmt_assets))
     || (Array.isArray(importedAssets) && importedAssets.length === 0)
-    || (prev.pmt_assets_explicit === true && Array.isArray(prev.pmt_assets) && !Array.isArray(raw.pmt_assets));
+    || (prev.pmt_assets_explicit === true && Array.isArray(prev.pmt_assets) && !Array.isArray(raw.pmt_assets))
+    || (Array.isArray(prevImportedAll[47] ?? prevImportedAll['47'])
+      && (prevImportedAll[47] ?? prevImportedAll['47']).length === 0
+      && !Array.isArray(raw.pmt_assets) && !Array.isArray(importedAssets));
   const out = {
     pmt_kitchen: pick('pmt_kitchen', 36, PMT_PICK_DEFAULTS.kitchen),
     pmt_dining: pick('pmt_dining', 33, PMT_PICK_DEFAULTS.dining),
@@ -1813,7 +1826,7 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
     pmt_electricity: pickImported('pmt_electricity', 567, PMT_PICK_DEFAULTS.electricity),
     pmt_fuel: pickImported('pmt_fuel', 548, PMT_PICK_DEFAULTS.fuel),
     pmt_assets: assetsExplicit
-      ? ((Array.isArray(raw.pmt_assets) ? raw.pmt_assets : (Array.isArray(importedAssets) ? importedAssets : prev.pmt_assets)) || []).map(Number).filter((n) => Number.isFinite(n))
+      ? ((Array.isArray(raw.pmt_assets) ? raw.pmt_assets : (Array.isArray(importedAssets) ? importedAssets : (Array.isArray(prev.pmt_assets) ? prev.pmt_assets : (prevImportedAll[47] ?? prevImportedAll['47'])))) || []).map(Number).filter((n) => Number.isFinite(n))
       : pickMulti('pmt_assets', 47, importedAssets, PMT_ASSET_DEFAULT_IDS),
     pmt_assets_explicit: assetsExplicit || undefined
   };
@@ -1826,9 +1839,9 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
   const legacyComboIdx = [raw.home_combo, prev.home_combo]
     .find((v) => v !== undefined && v !== null && String(v).trim() !== '' && HOME_COMBOS[Number(v)]);
   const legacyCombo = legacyComboIdx === undefined ? null : HOME_COMBOS[Number(legacyComboIdx)];
-  out.pmt_floor = num(raw.pmt_floor) ?? num(prev.pmt_floor) ?? pulledFloor ?? (legacyCombo ? legacyCombo.floor : undefined);
-  out.pmt_wall = num(raw.pmt_wall) ?? num(prev.pmt_wall) ?? pulledWall ?? (legacyCombo ? legacyCombo.wall : undefined);
-  out.pmt_roof = num(raw.pmt_roof) ?? num(prev.pmt_roof) ?? pulledRoof ?? (legacyCombo ? legacyCombo.roof : undefined);
+  out.pmt_floor = num(raw.pmt_floor) ?? num(importedAll[536] ?? importedAll['536']) ?? num(prev.pmt_floor) ?? num(prevImportedAll[536] ?? prevImportedAll['536']) ?? pulledFloor ?? (legacyCombo ? legacyCombo.floor : undefined);
+  out.pmt_wall = num(raw.pmt_wall) ?? num(importedAll[30] ?? importedAll['30']) ?? num(prev.pmt_wall) ?? num(prevImportedAll[30] ?? prevImportedAll['30']) ?? pulledWall ?? (legacyCombo ? legacyCombo.wall : undefined);
+  out.pmt_roof = num(raw.pmt_roof) ?? num(importedAll[393] ?? importedAll['393']) ?? num(prev.pmt_roof) ?? num(prevImportedAll[393] ?? prevImportedAll['393']) ?? pulledRoof ?? (legacyCombo ? legacyCombo.roof : undefined);
   return out;
 }
 // form_defaults.pmt entries for the head's picks (the injector's
@@ -17963,8 +17976,8 @@ function recalculateHouseholdSummary(data) {
     religion_label: RELIGION_OPTIONS.find(r => r.value === finalReligion)?.label || 'ইসলাম (Islam)',
     village: String(prevDefaults.village || '').trim() || areaPresets.village || '',
     village_custom: !!(prevDefaults.village_custom && String(prevDefaults.village || '').trim()),
-    ward_no: areaPresets.ward_no || '',
-    post_code: areaPresets.post_code || '',
+    ward_no: String(prevDefaults.ward_no || '').trim() || areaPresets.ward_no || '',
+    post_code: String(prevDefaults.post_code || '').trim() || areaPresets.post_code || '',
     is_ethnic: Number(areaPresets.is_ethnic ?? 0),
     khudro_nrigosthi_label: Number(areaPresets.is_ethnic) === 1 ? 'হ্যাঁ (Yes)' : 'না (No)',
     area_type_id: Number(areaPresets.area_type_id ?? 1),
@@ -23958,9 +23971,65 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // disability/health, income, student flag) keep the strict
   // same-person headPrev above — those are about the person, not the
   // household.
-  const prevHeadId = toEnglishDigits(String(prev?.head?.nid || prev?.head?.nid_or_brn || '')).replace(/\s+/g, '');
-  const headHouseholdPrev = (prev && prev.head && prevHeadId && samePersonId(cleanHeadId, prevHeadId)
-    && samePersonRecord(prev.head, head)) ? prev.head : null;
+  const prevHeadId = toEnglishDigits(String(prev?.head?.nid || prev?.head?.nid_or_brn || prev?.head?.brn_id || '')).replace(/\s+/g, '');
+  // (v4.9.360) Restore the v4.9.81 fill-while-extracting carry
+  // that the v4.9.343 identity tightening broke: a blank /
+  // in-progress previous head (household typed, no NID yet)
+  // carries its household into the AI landing. An identified
+  // previous head carries only when the ID matches (13<->17
+  // included) without a hard identity conflict — exact ID+DOB
+  // with a name-spelling variant, or exact ID+compatible name
+  // with a DOB typo, still carries; same ID with BOTH DOB and
+  // name conflicting is a duplicate-ID different person and
+  // carries nothing. A different non-empty previous ID never
+  // carries, so household data cannot bleed across families.
+  const cleanPrevHeadId = prevHeadId
+    ? (checkIdNumber(prevHeadId, prev?.head?.dob, prev?.head?.doc_type).value || prevHeadId)
+    : '';
+  const householdIdMatch = !!(cleanHeadId && cleanPrevHeadId
+    && (samePersonId(cleanHeadId, cleanPrevHeadId)
+      || (typeof photoIdsMatch === 'function'
+        && photoIdsMatch(cleanHeadId, cleanPrevHeadId))));
+  const householdPrevDob = normalizeDob(prev?.head?.dob);
+  const householdHeadDob = normalizeDob(head.dob);
+  const householdDobConflict = !!(householdPrevDob && householdHeadDob
+    && householdPrevDob !== householdHeadDob);
+  const householdNameCompatible = !prev?.head
+    || (typeof photoNamesCompatible !== 'function')
+    || photoNamesCompatible(
+      { nameEn: prev.head.name_en, nameBn: prev.head.name_bn },
+      { nameEn: head.name_en, nameBn: head.name_bn });
+  const householdBlankPrev = !!(prev && prev.head && !prevHeadId
+    && !(householdDobConflict && !householdNameCompatible));
+  const headHouseholdPrevRaw = (prev && prev.head && (householdBlankPrev
+    || (householdIdMatch
+      && !(householdDobConflict && !householdNameCompatible))))
+    ? prev.head : null;
+  const householdCarry = !!headHouseholdPrevRaw;
+  // Explicit household sources, fieldwise (v4.9.360): a raw
+  // household object / form_defaults.household fills only keys
+  // the raw head left blank; the previous household object
+  // fills only keys the previous head left blank. Blank never
+  // erases a filled value at any level.
+  const fcHouseholdMerge = (under, over) => {
+    const out = {};
+    for (const src of [under, over]) {
+      if (!src || typeof src !== 'object') continue;
+      for (const k of Object.keys(src)) {
+        const v = src[k];
+        if (v !== undefined && v !== null && String(v).trim() !== '') out[k] = v;
+        else if (Array.isArray(v) && v.length) out[k] = v;
+      }
+    }
+    return out;
+  };
+  const headHouseholdPrev = headHouseholdPrevRaw
+    ? fcHouseholdMerge(prev?.household, headHouseholdPrevRaw) : null;
+  const hHouse = fcHouseholdMerge(
+    fcHouseholdMerge(raw?.household, raw?.form_defaults?.household), h);
+  if (!hHouse.mobile_number && (hHouse.mobile || hHouse.phone)) {
+    hHouse.mobile_number = hHouse.mobile || hHouse.phone;
+  }
   // Annual income (v4.9.75): the head card never had an income row,
   // so every old record carries 0 — a 0 only counts as a real income
   // for a 0-value head profession (Housewife/Student/Unemployed/
@@ -24045,13 +24114,21 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // previous record's phone/MFS carry over for the same person — or
   // from a blank in-progress form with no NID yet (headHouseholdPrev).
   // A phone must never bleed across families (different non-empty NID).
-  const cleanHeadMobile = checkMobileNumber(h.mobile_number).value;
+  const cleanHeadMobile = checkMobileNumber(hHouse.mobile_number).value;
   if (cleanHeadMobile) head.mobile_number = cleanHeadMobile;
   else if (headHouseholdPrev && headHouseholdPrev.mobile_number) head.mobile_number = checkMobileNumber(headHouseholdPrev.mobile_number).value || headHouseholdPrev.mobile_number;
-  if (h.mfs_provider_id !== undefined && h.mfs_provider_id !== null && String(h.mfs_provider_id).trim() !== '') {
-    head.mfs_provider_id = legacyId(h.mfs_provider_id, typeof MFS_PROVIDER_OPTIONS !== 'undefined' ? MFS_PROVIDER_OPTIONS : null);
-  } else if (headHouseholdPrev && headHouseholdPrev.mfs_provider_id !== undefined && headHouseholdPrev.mfs_provider_id !== null && String(headHouseholdPrev.mfs_provider_id).trim() !== '') {
-    head.mfs_provider_id = legacyId(headHouseholdPrev.mfs_provider_id, typeof MFS_PROVIDER_OPTIONS !== 'undefined' ? MFS_PROVIDER_OPTIONS : null);
+  const rawMfsProvider = (hHouse.mfs_provider_id !== undefined && hHouse.mfs_provider_id !== null && String(hHouse.mfs_provider_id).trim() !== '')
+    ? hHouse.mfs_provider_id
+    : (raw?.form_defaults?.program_fields
+      ? (raw.form_defaults.program_fields['138'] ?? raw.form_defaults.program_fields[138]) : undefined);
+  const prevMfsProvider = (headHouseholdPrev && headHouseholdPrev.mfs_provider_id !== undefined && headHouseholdPrev.mfs_provider_id !== null && String(headHouseholdPrev.mfs_provider_id).trim() !== '')
+    ? headHouseholdPrev.mfs_provider_id
+    : (householdCarry && prev?.form_defaults?.program_fields
+      ? (prev.form_defaults.program_fields['138'] ?? prev.form_defaults.program_fields[138]) : undefined);
+  if (rawMfsProvider !== undefined && rawMfsProvider !== null && String(rawMfsProvider).trim() !== '') {
+    head.mfs_provider_id = legacyId(rawMfsProvider, typeof MFS_PROVIDER_OPTIONS !== 'undefined' ? MFS_PROVIDER_OPTIONS : null);
+  } else if (prevMfsProvider !== undefined && prevMfsProvider !== null && String(prevMfsProvider).trim() !== '') {
+    head.mfs_provider_id = legacyId(prevMfsProvider, typeof MFS_PROVIDER_OPTIONS !== 'undefined' ? MFS_PROVIDER_OPTIONS : null);
   }
   // Disability + Health (v4.9.50): the head card carries the same
   // Disabled / Disability Type / Health fields as a member card — they
@@ -24089,12 +24166,31 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
   const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
-    if (h[k] !== undefined && h[k] !== null && String(h[k]).trim() !== '') head[k] = String(h[k]).trim();
+    if (hHouse[k] !== undefined && hHouse[k] !== null && String(hHouse[k]).trim() !== '') head[k] = String(hHouse[k]).trim();
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = String(headHouseholdPrev[k]).trim();
   }
   for (const k of headIdKeys) {
-    if (h[k] !== undefined && h[k] !== null && String(h[k]).trim() !== '') head[k] = Number(h[k]);
+    if (hHouse[k] !== undefined && hHouse[k] !== null && String(hHouse[k]).trim() !== '') head[k] = Number(hHouse[k]);
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = Number(headHouseholdPrev[k]);
+  }
+  // Rooms (v4.9.360): explicit raw form_defaults.pmt[500] wins,
+  // then the carried previous form_defaults.pmt[500].
+  {
+    const roomRaw = raw?.form_defaults?.pmt
+      ? (raw.form_defaults.pmt['500'] ?? raw.form_defaults.pmt[500]) : undefined;
+    const roomPrev = (householdCarry && prev?.form_defaults?.pmt)
+      ? (prev.form_defaults.pmt['500'] ?? prev.form_defaults.pmt[500]) : undefined;
+    const rawHeadRoom = hHouse.no_of_room !== undefined && hHouse.no_of_room !== null
+      && String(hHouse.no_of_room).trim() !== '';
+    if (!rawHeadRoom && roomRaw !== undefined && roomRaw !== null
+        && String(roomRaw).trim() !== '') {
+      head.no_of_room = Number(roomRaw);
+    } else if ((head.no_of_room === undefined || head.no_of_room === null
+        || String(head.no_of_room).trim() === '')
+        && roomPrev !== undefined && roomPrev !== null
+        && String(roomPrev).trim() !== '') {
+      head.no_of_room = Number(roomPrev);
+    }
   }
   // (v4.9.296) Bank account name/number are not required and
   // never derive from mobile/MFS: a watcher-copied mobile in
@@ -24122,9 +24218,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // Program fields + PMT answers are arrays — keep the pull's list,
   // else the same person's previous list, else a blank in-progress
   // form's list (headHouseholdPrev, v4.9.81).
-  if (preserveOrder && Array.isArray(h.program_fields) && h.program_fields.length) head.program_fields = h.program_fields;
+  if (Array.isArray(hHouse.program_fields) && hHouse.program_fields.length) head.program_fields = hHouse.program_fields;
   else if (headHouseholdPrev && Array.isArray(headHouseholdPrev.program_fields) && headHouseholdPrev.program_fields.length) head.program_fields = headHouseholdPrev.program_fields;
-  if (preserveOrder && Array.isArray(h.pmt_answers) && h.pmt_answers.length) head.pmt_answers = h.pmt_answers;
+  if (Array.isArray(hHouse.pmt_answers) && hHouse.pmt_answers.length) head.pmt_answers = hHouse.pmt_answers;
   else if (headHouseholdPrev && Array.isArray(headHouseholdPrev.pmt_answers) && headHouseholdPrev.pmt_answers.length) head.pmt_answers = headHouseholdPrev.pmt_answers;
   // PMT leftover picks (v4.9.69): the head card's picks — raw (pull /
   // import) wins, then the same person's previous record, then the
@@ -24133,14 +24229,22 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // wood 550.
   const fuelIdForPicks = (raw?.form_defaults && raw.form_defaults.pmt && raw.form_defaults.pmt['548'] !== undefined && raw.form_defaults.pmt['548'] !== null)
     ? Number(raw.form_defaults.pmt['548'])
-    : (pmtPulledAnswerId(head.pmt_answers, 548) ?? 550);
+    : (hHouse.pmt_fuel !== undefined && hHouse.pmt_fuel !== null && String(hHouse.pmt_fuel).trim() !== ''
+      ? Number(hHouse.pmt_fuel)
+      : (headHouseholdPrev && headHouseholdPrev.pmt_fuel !== undefined && headHouseholdPrev.pmt_fuel !== null && String(headHouseholdPrev.pmt_fuel).trim() !== ''
+        ? Number(headHouseholdPrev.pmt_fuel)
+        : (householdCarry && prev?.form_defaults?.pmt
+            && (prev.form_defaults.pmt['548'] ?? prev.form_defaults.pmt[548]) !== undefined
+            && (prev.form_defaults.pmt['548'] ?? prev.form_defaults.pmt[548]) !== null
+          ? Number(prev.form_defaults.pmt['548'] ?? prev.form_defaults.pmt[548])
+          : (pmtPulledAnswerId(head.pmt_answers, 548) ?? 550))));
   // The imported Q47 override is a source for the assets pick, not a
   // preserved entry — the head pick wins for Q47 now that the panel
   // owns it (v4.9.72).
   const importedAssets = (raw?.form_defaults && raw.form_defaults.pmt && raw.form_defaults.pmt['47'] !== undefined && raw.form_defaults.pmt['47'] !== null)
     ? raw.form_defaults.pmt['47'] : undefined;
   const importedOccupation = (raw?.form_defaults && raw.form_defaults.pmt) ? raw.form_defaults.pmt['22'] : undefined;
-  Object.assign(head, resolveHeadPmtPicks(h, headHouseholdPrev, fuelIdForPicks, importedAssets, importedOccupation, raw?.form_defaults?.pmt));
+  Object.assign(head, resolveHeadPmtPicks(hHouse, headHouseholdPrev, fuelIdForPicks, importedAssets, importedOccupation, raw?.form_defaults?.pmt, householdCarry ? prev?.form_defaults?.pmt : null));
   // Abroad derivation marker (v4.9.156): rides the head record
   // through session/export/import. A previous record's marker only
   // carries on an AI extract (not preserveOrder) — a Pull's own
@@ -24669,13 +24773,53 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     p.religion_id = familyReligionId;
   });
 
+  // (v4.9.360) form_defaults fieldwise merge: carried previous
+  // defaults (village/ward/post, count_overrides, head/member
+  // options, PMT/program overrides) survive a people-only AI
+  // extract; explicit raw values win per key, blank raw values
+  // never erase. Nested override maps merge per entry; an
+  // explicit empty array (e.g. PMT assets owns-nothing) wins.
+  const fcMergeFormDefaults = (under, over) => {
+    const clone = (v) => {
+      try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; }
+    };
+    const out = {};
+    const blank = (v) => v === undefined || v === null
+      || (typeof v === 'string' && v.trim() === '');
+    for (const src of [under, over]) {
+      if (!src || typeof src !== 'object') continue;
+      for (const k of Object.keys(src)) {
+        const v = src[k];
+        if (blank(v)) continue;
+        if (v && typeof v === 'object' && !Array.isArray(v)
+            && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+          for (const nk of Object.keys(v)) {
+            if (!blank(v[nk])) out[k][nk] = clone(v[nk]);
+          }
+        } else {
+          out[k] = clone(v);
+        }
+      }
+    }
+    return out;
+  };
+  const mergedFormDefaults = fcMergeFormDefaults(
+    householdCarry ? prev?.form_defaults : null, raw?.form_defaults);
   // Per-family village (v4.9.181): import/session form_defaults wins,
-  // else the pulled head address text. Never seeds the default preset.
-  const familyVillage = s(raw?.form_defaults?.village) || s(head.address_text);
+  // else the pulled head address text, else the carried village.
+  // Never seeds the default preset.
+  const familyVillage = s(raw?.form_defaults?.village)
+    || s(head.address_text) || s(mergedFormDefaults.village);
+  if (familyVillage) {
+    mergedFormDefaults.village = familyVillage;
+    mergedFormDefaults.village_custom = s(raw?.form_defaults?.village)
+      ? raw?.form_defaults?.village_custom === true
+      : mergedFormDefaults.village_custom === true;
+  }
   const result = {
     head,
     family_members: deduped,
-    form_defaults: familyVillage ? { village: familyVillage, village_custom: raw?.form_defaults?.village_custom === true } : {}
+    form_defaults: mergedFormDefaults
   };
 
   // Cash usage (v4.9.37): keep the 2500 Tk distribution (and the cap
@@ -24689,12 +24833,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       .filter((u) => u.lookup_id > 0 && u.amount > 0);
     result.cash_usage_source = raw.cash_usage_source === 'generated-weighted'
       ? 'generated-weighted' : 'explicit';
-  } else if (prev && headSamePerson && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
+  } else if (prev && householdCarry && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
     result.cash_usages = canonicalCashUsages(prev.cash_usages);
     result.cash_usage_source = prev.cash_usage_source || 'explicit';
   }
   if (raw && Number(raw.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(raw.cash_usage_cap);
-  else if (prev && headSamePerson && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
+  else if (prev && householdCarry && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
 
   // (v4.9.315) Family graph after EVERY normalize path:
   // AI extract, import, pull, session restore. Relation
@@ -24745,9 +24889,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   });
   recalculateHouseholdSummary(result);
 
-  if (raw && raw.full_form_dump && typeof raw.full_form_dump === 'object') {
-    try { result.full_form_dump = JSON.parse(JSON.stringify(raw.full_form_dump)); }
-    catch (_) { result.full_form_dump = raw.full_form_dump; }
+  const fcDumpSource = (raw && raw.full_form_dump && typeof raw.full_form_dump === 'object')
+    ? raw.full_form_dump
+    : (householdCarry && prev && prev.full_form_dump
+      && typeof prev.full_form_dump === 'object' ? prev.full_form_dump : null);
+  if (fcDumpSource) {
+    try { result.full_form_dump = JSON.parse(JSON.stringify(fcDumpSource)); }
+    catch (_) { result.full_form_dump = fcDumpSource; }
     const dumpRows = result.full_form_dump && result.full_form_dump.family_members_raw;
     // (v4.9.239) The dump never seeds benefit/panel-owned fields:
     // stale dump cards/SSNP/DSS/proof are stripped at normalize,
@@ -24780,9 +24928,39 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const prevHeadSame = !!(prev && prev.head && headSamePerson
     && samePersonId(cleanHeadId, prev.head.nid || prev.head.nid_or_brn)
     && samePersonRecord(prev.head, head));
-  const corrSource = (raw && raw.corrections && typeof raw.corrections === 'object')
-    ? raw.corrections
-    : (prev && prev.corrections && prevHeadSame ? prev.corrections : null);
+  // (v4.9.360) Corrections merge fieldwise: carried previous
+  // hand corrections (incl. blank-form mobile) survive a
+  // people-only extract; explicit raw corrections win per key.
+  const corrSource = (() => {
+    const under = (prev && prev.corrections && householdCarry
+      && typeof prev.corrections === 'object') ? prev.corrections : null;
+    const over = (raw && raw.corrections
+      && typeof raw.corrections === 'object') ? raw.corrections : null;
+    if (!under && !over) return null;
+    const out = {};
+    for (const src of [under, over]) {
+      if (!src) continue;
+      for (const k of Object.keys(src)) {
+        const v = src[k];
+        if (v && typeof v === 'object' && !Array.isArray(v)
+            && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+          for (const nk of Object.keys(v)) {
+            const nv = v[nk];
+            if (nv && typeof nv === 'object' && !Array.isArray(nv)
+                && out[k][nk] && typeof out[k][nk] === 'object') {
+              Object.assign(out[k][nk], nv);
+            } else if (nv !== undefined && nv !== null) {
+              out[k][nk] = nv;
+            }
+          }
+        } else if (v !== undefined && v !== null) {
+          try { out[k] = JSON.parse(JSON.stringify(v)); }
+          catch (_) { out[k] = v; }
+        }
+      }
+    }
+    return out;
+  })();
   if (corrSource) {
     try { result.corrections = JSON.parse(JSON.stringify(corrSource)); } catch (_) {}
     // (v4.9.171) A pending mobile correction is the hand-edited
@@ -24797,7 +24975,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         if (!present.has(String(k).replace(/\s+/g, ''))) delete result.corrections.members[k];
       }
     }
-    const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && prevHeadSame ? prev.nameCorrectionPicker : null);
+    const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && householdCarry ? prev.nameCorrectionPicker : null);
     if (pickerSource) {
       try { result.nameCorrectionPicker = JSON.parse(JSON.stringify(pickerSource)); } catch (_) {}
     }
@@ -24807,7 +24985,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // applyHalnagadBenefit paint), so restore/import/pull payloads
   // carrying halnagad alone still yield exactly [162] for a
   // widow/disability/old-age/maternity programme. Hand SSNP No wins.
-  const hgRaw = raw && raw.halnagad;
+  const hgRaw = (raw && raw.halnagad) || (headSamePerson && prev && prev.halnagad) || null;
   if (hgRaw && hgRaw.program && result.head) {
     result.head.benefit_status_code = hgRaw.statusCode ?? null;
     result.head.benefit_status_label = hgRaw.statusLabel || '';
