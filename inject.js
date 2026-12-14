@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v218';
+  const FC_INJECT_ACTUAL_VERSION = 'v220';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -18502,8 +18502,8 @@
   // (v169) Bank loading: direct any-page owner may start with
   // 0 banks (no form VM, synthetic owner, assignment not yet
   // loaded). Load/retry banks + assigned branches from page
-  // data / VM lists / payment-processors / get-banks /
-  // get-branches before any gate; a network/server load failure
+  // data / VM lists / website payment-processors/{locationId} /
+  // get-branches/{bankId} before any gate; a load failure
   // is an exact retryable error, never a false "bank missing".
   function fcReqBankRetryDelay(attempt) {
     let base = 400;
@@ -18751,34 +18751,39 @@
     const ids = [...new Set((Array.isArray(locationId)
       ? locationId : [locationId]).map((v) => Number(v))
       .filter((n) => Number.isFinite(n) && n > 0))];
-    const endpoints = [];
-    for (const id of ids) {
-      endpoints.push('global/payment-processors/' + encodeURIComponent(String(id)));
+    if (!ids.length) {
+      // Website JS has no bare bank-list route. Without an
+      // assigned bank or a location ID there is no valid call
+      // to make; report that exact retryable state instead of
+      // inventing an endpoint that only returns a masking 404.
+      throw new Error('assigned bank not loaded and no bank '
+        + 'location ID is available');
     }
-    endpoints.push('global/payment-processors');
-    for (const id of ids) {
-      endpoints.push('global/get-banks/' + encodeURIComponent(String(id)));
-    }
-    endpoints.push('global/get-banks');
-    let lastErr = null; let sawSuccess = false;
+    // (v219) Only the website route, always with a location ID.
+    const endpoints = ids.map((id) =>
+      'global/payment-processors/' + encodeURIComponent(String(id)));
+    let firstErr = null;
     for (const ep of endpoints) {
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
           const res = await owner.$axios.get(fcReqApiUrl(owner, ep),
             { timeout: 60000 });
-          sawSuccess = true;
           banks = fcReqBankListFrom((res && res.data) || {});
           if (banks.length) {
             try { owner.banks = banks; owner._fcPageBanks = banks; } catch (_) {}
             return banks;
           }
-          // 0 banks can be a not-yet-loaded race: retry this
-          // endpoint, then move to the next candidate.
+          // 0 banks can be a not-yet-loaded race. Assignment
+          // may land between attempts; re-collect before retry.
+          banks = fcReqCollectBanks(owner);
+          if (banks.length) return banks;
           if (attempt < 3) await fcReqBankRetryDelay(attempt);
         } catch (e) {
-          lastErr = e;
+          if (!firstErr) firstErr = e;
+          banks = fcReqCollectBanks(owner);
+          if (banks.length) return banks;
           const status = Number(e && e.response && e.response.status) || 0;
-          if (status === 404 || status === 405) break; // next endpoint
+          if (status === 404 || status === 405) break; // next location
           if (attempt < 3 && fcReqRetryableNetError(e)) {
             await fcReqBankRetryDelay(attempt); continue;
           }
@@ -18789,7 +18794,7 @@
       banks = fcReqCollectBanks(owner);
       if (banks.length) return banks;
     }
-    if (!sawSuccess && lastErr) throw lastErr;
+    if (firstErr) throw firstErr;
     return banks;
   }
   // Multiple banks loaded: find the one containing the panel /
@@ -19906,32 +19911,67 @@
     }
     const canOffer = root.can_offer_migrate === true
       || b.can_offer_migrate === true;
+    // (v220) A fresh non-Family beneficiary/application record
+    // NEVER routes to Normal, whatever its status and whether
+    // can_offer_migrate is true, false, or missing: Waiting also
+    // gets the halnagad page. can_offer is not the routing gate;
+    // the halnagad confirm call decides access, and a gate
+    // refusal stops exact instead of saving as Normal. Only a
+    // Family Card programme record keeps the -only kind (existing
+    // Family Card handling unchanged).
     if (beneficiaryId || source === 'beneficiary'
         || ((root.beneficiary || b.beneficiary) && program && source === 'beneficiary')) {
-      return { kind: canOffer && !familyCardProgram
-          ? 'beneficiary' : 'beneficiary-only',
-        canOffer, source: source || 'beneficiary',
+      return { kind: familyCardProgram ? 'beneficiary-only' : 'beneficiary',
+        canOffer, familyCardProgram,
+        source: source || 'beneficiary',
         codes, programId, programName, programNameBn, programNameEn,
         statusCode, statusLabel, statusSource, receiving,
-        detail: canOffer && !familyCardProgram
-          ? 'halnagad beneficiary'
+        detail: familyCardProgram
+          ? 'beneficiary · Family Card programme — not halnagad'
+          : 'halnagad beneficiary'
             + (programName ? ' · ' + programName : '')
-          : 'beneficiary · can_offer_migrate false — not halnagad' };
+            + (canOffer ? '' : ' · can_offer_migrate not true — confirm gate decides') };
     }
     if (source === 'application' || applicationId) {
-      return { kind: canOffer && !familyCardProgram ? 'application' : 'application-only',
-        canOffer, source: 'application', codes, programId, programName, programNameBn, programNameEn,
+      return { kind: familyCardProgram ? 'application-only' : 'application',
+        canOffer, familyCardProgram, source: 'application',
+        codes, programId, programName, programNameBn, programNameEn,
         statusCode, statusLabel, statusSource, receiving,
-        detail: canOffer && !familyCardProgram
-          ? 'halnagad application'
+        detail: familyCardProgram
+          ? 'application · Family Card programme — not halnagad'
+          : 'halnagad application'
             + (programName ? ' · ' + programName : '')
-          : 'application only · not receiving' };
+            + (canOffer ? '' : ' · can_offer_migrate not true — confirm gate decides') };
     }
     // can_offer_migrate alone, without beneficiary/application
     // source or id, is not halnagad evidence.
     return { kind: 'none', canOffer, source, codes, programId, programName, programNameBn, programNameEn,
         statusCode, statusLabel, statusSource, receiving,
       detail: codes.length ? 'normal (' + codes.join(', ') + ')' : 'normal' };
+  }
+  // (v220) Exact halnagad gate reason: server code(s) plus
+  // message, never a generic eligibility failure.
+  function fcReqHalnagadGateText(body) {
+    const b = (body && typeof body === 'object') ? body : {};
+    const root = (b.data && typeof b.data === 'object') ? b.data : b;
+    const codes = [];
+    for (const src of [root, b]) {
+      for (const k of ['code', 'gate_code', 'error_code']) {
+        const c = String((src && src[k]) || '').trim();
+        if (c && !codes.includes(c)) codes.push(c);
+      }
+      const errs = Array.isArray(src && src.errors) ? src.errors : [];
+      for (const e of errs) {
+        const c = String((e && e.code) || '').trim();
+        if (c && !codes.includes(c)) codes.push(c);
+      }
+    }
+    const text = fcReqServerErrorText(b);
+    const parts = [];
+    if (codes.length) parts.push('code ' + codes.join(', '));
+    if (text && !codes.some((c) => text.includes(c))) parts.push(text);
+    else if (text && codes.length && text !== codes.join('; ')) parts.push(text);
+    return parts.join(' — ');
   }
   // (v218) Preview and confirm eligibility may each carry only
   // part of the programme evidence. Merge without letting a
@@ -19958,6 +19998,7 @@
       statusLabel: pick('statusLabel') || '',
       statusSource: pick('statusSource') || '',
       canOffer: !!(x.canOffer || y.canOffer),
+      familyCardProgram: !!(x.familyCardProgram || y.familyCardProgram),
       receiving: base.receiving !== undefined
         ? !!base.receiving : !!other.receiving };
   }
@@ -21390,9 +21431,17 @@
       confirm = (res && res.data) || {};
     } catch (e) {
       const body = (e && e.response && e.response.data) || {};
-      if (body.can_offer_migrate !== undefined || body.eligible !== undefined) confirm = body;
+      // (v220) Any structured gate body (eligible/can_offer/code/
+      // message/errors) is the exact refusal; only a bodyless
+      // network failure blocks with the transport error. Either
+      // way nothing falls through to Normal.
+      if (body && typeof body === 'object'
+          && (body.can_offer_migrate !== undefined
+            || body.eligible !== undefined || body.code
+            || body.gate_code || body.error_code
+            || body.message || body.errors)) confirm = body;
       else return fcReqBlockedReturn('halnagad-eligibility', e,
-        'blocked — halnagad eligibility is a prerequisite; tabs not attempted');
+        'blocked — halnagad eligibility is a prerequisite; tabs not attempted, nothing saved as Normal');
     }
     const decision = fcReqMergeBenefitDecisions(
       fcReqBenefitDecision(eligibility || {}),
@@ -21408,9 +21457,10 @@
     if (access) fcReqVisualState.token = access;
     if (!confirm.eligible || !access) {
       return fcReqBlockedReturn('halnagad-eligibility', new Error(
-        fcReqServerErrorText(confirm)
-        || 'not eligible to migrate to Family Card'),
-        'blocked — halnagad eligibility is a prerequisite; tabs not attempted');
+        'halnagad gate refused: '
+        + (fcReqHalnagadGateText(confirm)
+          || 'not eligible to migrate to Family Card')),
+        'blocked — halnagad eligibility is a prerequisite; tabs not attempted, nothing saved as Normal');
     }
     fcReqStep('halnagad-eligibility', 'Halnagad eligibility', 'done',
       confirm.migrate_source || 'eligible');
@@ -25189,7 +25239,8 @@
         if (fromVerify.kind !== 'none') decision = fromVerify;
       }
       // Fresh preview wins over stale panel verdict/session/resume.
-      if (previewReceived && !['beneficiary', 'application']
+      if (previewReceived && !['beneficiary', 'application',
+          'beneficiary-only', 'application-only']
           .includes(decision.kind)) {
         alreadyBeneficiary = false;
       }
@@ -25340,7 +25391,13 @@
           return detail;
         }
       } else if (decision.kind === 'beneficiary'
-          || decision.kind === 'application') {
+          || decision.kind === 'application'
+          || ((decision.kind === 'beneficiary-only'
+              || decision.kind === 'application-only')
+            && !decision.familyCardProgram)) {
+        // (v220) Non-Family beneficiary/application records go to
+        // halnagad confirm even when can_offer_migrate was false
+        // or missing; gate refusal stops there, never Normal.
         if (Object.keys(fcReqValidationFieldErrors(preview)).length
             && !fcReqAlreadyBeneficiaryOutcome(preview)) {
           return fcReqBlockedReturn('benefit-decision',
