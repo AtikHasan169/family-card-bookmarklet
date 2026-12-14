@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v221';
+  const FC_INJECT_ACTUAL_VERSION = 'v222';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -19897,7 +19897,27 @@
     const root = (b.data && typeof b.data === 'object') ? b.data : b;
     const errors = Array.isArray(root.errors) ? root.errors
       : Array.isArray(b.errors) ? b.errors : [];
-    const codes = errors.map((e) => String((e && e.code) || '').toLowerCase());
+    const codes = errors.map((e) => String((e && e.code) || '').toLowerCase())
+      .filter(Boolean);
+    // (v222) Website-shaped gate codes may also ride top-level
+    // code/gate_code/error_code or an errors object; application_
+    // missing must be recognised in every shape, never guessed.
+    for (const src of [root, b]) {
+      for (const k of ['code', 'gate_code', 'error_code']) {
+        const c = String((src && src[k]) || '').trim().toLowerCase();
+        if (c && !codes.includes(c)) codes.push(c);
+      }
+      const errObj = src && src.errors;
+      if (errObj && typeof errObj === 'object' && !Array.isArray(errObj)) {
+        for (const v of Object.values(errObj)) {
+          for (const item of (Array.isArray(v) ? v : [v])) {
+            const c = String((item && typeof item === 'object'
+              && item.code) || '').trim().toLowerCase();
+            if (c && !codes.includes(c)) codes.push(c);
+          }
+        }
+      }
+    }
     const text = fcReqServerErrorText(b);
     const source = String(root.migrate_source || b.migrate_source || '')
       .toLowerCase();
@@ -20017,6 +20037,127 @@
     if (text && !codes.some((c) => text.includes(c))) parts.push(text);
     else if (text && codes.length && text !== codes.join('; ')) parts.push(text);
     return parts.join(' — ');
+  }
+  // (v222) Preview outcome classification, checked against the
+  // website JS: a preview error such as Too Many Attempts is
+  // BLOCKED, not benefit-none. Normal is allowed only for a
+  // structured no-record outcome (application_missing, exact
+  // "Not eligible", or explicit null beneficiary/application/
+  // programme with no error/message/gate). Every other error,
+  // gate, validation, auth/rate/server failure, or malformed
+  // body stops exact and never falls through to Normal saving.
+  function fcReqPreviewSanitize(text) {
+    return String(text || '')
+      .replace(/([?&](?:token|access_token)=)[^&\s]+/gi, '$1[redacted]')
+      .replace(/\b(?:access_token|token|authorization)\b\s*[:=]\s*\S+/gi,
+        '$1 [redacted]')
+      .replace(/\d{6,}/g, (m) => '•••' + m.slice(-4))
+      .replace(/\s+/g, ' ').trim().slice(0, 500);
+  }
+  function fcReqPreviewOutcome(preview, previewError, httpStatus, decision) {
+    const body = preview;
+    const plain = !!(body && typeof body === 'object'
+      && !Array.isArray(body));
+    const root = plain && body.data && typeof body.data === 'object'
+      && !Array.isArray(body.data) ? body.data : (plain ? body : {});
+    const status = Number(httpStatus
+      || (previewError && previewError.response
+        && previewError.response.status) || 0) || null;
+    const codes = [...new Set([
+      ...((decision && decision.codes) || []),
+      ...[root, plain ? body : {}].flatMap((src) => [
+        src && src.code, src && src.gate_code, src && src.error_code,
+        ...(Array.isArray(src && src.errors)
+          ? src.errors.map((e) => e && e.code) : []),
+      ]),
+    ].map((c) => String(c || '').trim().toLowerCase()).filter(Boolean))];
+    const rawMessage = fcReqServerErrorText(plain ? body : {})
+      || (previewError && previewError.message) || '';
+    const message = fcReqPreviewSanitize(rawMessage);
+    const kind = (decision && decision.kind) || 'none';
+    const structured = ['beneficiary', 'application',
+      'beneficiary-only', 'application-only'].includes(kind);
+    const hasRecord = structured || !!(root.beneficiary_id
+      || root.application_id || root.beneficiary || root.application
+      || root.current_program
+      || (plain && (body.beneficiary_id || body.application_id
+        || body.beneficiary || body.application
+        || body.current_program)));
+    const gateCodes = ['already_family_card',
+      'application_already_family_card', 'pmt_already_edited',
+      'age_below_18', 'beneficiary_id_missing',
+      'beneficiary_missing', 'dob_mismatch',
+      'verification_mismatch', 'invalid_type',
+      'program_not_migratable', 'beneficiary_deleted',
+      'application_rejected', 'application_not_selected',
+      'already_migrated', 'gender_not_female'];
+    const gate = codes.filter((c) => gateCodes.includes(c));
+    const fieldErrors = plain
+      ? fcReqValidationFieldErrors(body) : {};
+    const hasErrors = plain && !!(
+      (Array.isArray(body.errors) && body.errors.length)
+      || (body.errors && typeof body.errors === 'object'
+        && Object.keys(body.errors).length)
+      || (Array.isArray(root.errors) && root.errors.length)
+      || (root.errors && typeof root.errors === 'object'
+        && Object.keys(root.errors).length));
+    const exactNotEligible = /^not eligible\.?$/i.test(
+      String((root.message || (plain && body.message) || '')).trim());
+    const outcome = (action, why) => {
+      const parts = [];
+      if (status) parts.push('HTTP ' + status);
+      if (codes.length) parts.push('code ' + codes.join(', '));
+      if (message) parts.push(message);
+      return { action, httpStatus: status, codes,
+        code: codes.join(','), message,
+        reason: 'benefit eligibility preview ' + why
+          + (parts.length ? ' — ' + parts.join(' · ') : '')
+          + '; save/finalize not attempted' };
+    };
+    // Rate/auth/server failures stop even if a stale structured
+    // fragment rides the error body: confirm would only fail.
+    if (status === 429 || /too many attempts/i.test(message)) {
+      return outcome('blocked', 'blocked (rate limited)');
+    }
+    if (status === 401 || status === 403) {
+      return outcome('blocked', 'blocked (authentication refused)');
+    }
+    if (status && status >= 500) {
+      return outcome('blocked', 'blocked (server error)');
+    }
+    if (kind === 'family-card-application') {
+      return outcome('family-card', 'already Family Card');
+    }
+    if (structured) return outcome('halnagad', 'structured record');
+    if (previewError && !plain) {
+      return outcome('blocked', 'failed');
+    }
+    if (!plain || !Object.keys(body).length) {
+      return outcome('blocked', 'returned a malformed/empty body');
+    }
+    if (codes.includes('application_missing') && !hasRecord) {
+      return outcome('normal', 'no record (application_missing)');
+    }
+    if (exactNotEligible && !hasRecord && !gate.length) {
+      return outcome('normal', 'not eligible');
+    }
+    if (gate.length) return outcome('blocked', 'gate refused');
+    if (Object.keys(fieldErrors).length || hasErrors) {
+      return outcome('blocked', 'validation refused');
+    }
+    if (status && status >= 400) {
+      return outcome('blocked', 'refused');
+    }
+    if (previewError) return outcome('blocked', 'failed');
+    if (message) return outcome('blocked', 'returned an unstructured message');
+    const explicitNone = !hasRecord
+      && (root.eligible === false || root.can_offer_migrate === false
+        || root.migrate_source === null
+        || root.beneficiary_id === null
+        || root.application_id === null
+        || root.current_program === null);
+    if (explicitNone) return outcome('normal', 'no record');
+    return outcome('blocked', 'returned a non-structured body');
   }
   // (v218) Preview and confirm eligibility may each carry only
   // part of the programme evidence. Merge without letting a
@@ -25280,46 +25421,42 @@
         'direct eligibility preview');
       let preview = {};
       let previewError = null;
+      let previewHttpStatus = null;
       try {
         const res = await vm.$axios.post(fcReqApiUrl(vm,
           '/global/online-application/family-card-halnagad/eligibility'),
           { verification_number: verification.verification_number,
             verification_type: verification.verification_type,
             date_of_birth: verification.dob, preview: true }, { timeout: 60000 });
-        preview = (res && res.data) || {};
+        previewHttpStatus = Number(res && res.status) || null;
+        preview = (res && res.data !== undefined) ? res.data : {};
       } catch (e) {
         previewError = e;
-        preview = (e && e.response && e.response.data) || {};
+        previewHttpStatus = Number(e && e.response
+          && e.response.status) || null;
+        preview = (e && e.response && e.response.data !== undefined)
+          ? e.response.data : {};
       }
-      let decision = fcReqBenefitDecision(preview);
-      const previewReceived = !!(preview && typeof preview === 'object'
-        && (Object.keys(preview).length
-          || (preview.data && Object.keys(preview.data).length)));
-      if (!previewReceived && decision.kind === 'none'
-          && payload._fcVerificationDecision) {
-        decision = payload._fcVerificationDecision;
-      }
-      if (!previewReceived && decision.kind === 'none'
-          && payload._fcVerificationBody) {
-        const fromVerify = fcReqBenefitDecision(payload._fcVerificationBody);
-        if (fromVerify.kind !== 'none') decision = fromVerify;
-      }
-      // Fresh preview wins over stale panel verdict/session/resume.
-      if (previewReceived && !['beneficiary', 'application',
-          'beneficiary-only', 'application-only']
-          .includes(decision.kind)) {
-        alreadyBeneficiary = false;
-      }
-      fcReqApplyBenefitDecision(payload, decision);
-      const rawDecision = { kind: decision.kind,
-        code: (decision.codes || []).join(',') || '',
+      const decision = fcReqBenefitDecision(preview);
+      // (v222) Classify the preview itself before any routing:
+      // an error/gate/malformed body is blocked exact, never
+      // benefit-none and never Normal. A stale verification or
+      // panel verdict cannot rescue a failed preview.
+      const previewOutcome = fcReqPreviewOutcome(preview,
+        previewError, previewHttpStatus, decision);
+      const rawDecision = { kind: previewOutcome.action === 'blocked'
+          ? 'blocked' : decision.kind,
+        code: previewOutcome.code
+          || (decision.codes || []).join(',') || '',
         source: decision.source || '',
         programme: decision.programName || '',
         programmeId: decision.programId || null,
         statusCode: decision.statusCode ?? null,
         statusLabel: decision.statusLabel || '',
         receiving: !!decision.receiving,
-        canOffer: decision.canOffer === true };
+        canOffer: decision.canOffer === true,
+        previewHttpStatus: previewOutcome.httpStatus,
+        previewMessage: previewOutcome.message || '' };
       fcReqResultPatch({ benefitDecision: rawDecision });
       fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
         'decision ' + rawDecision.kind
@@ -25328,7 +25465,23 @@
         + ' · programme ' + (rawDecision.programme || 'none')
         + ' · status ' + (rawDecision.statusLabel || 'unknown')
         + ' · receiving ' + rawDecision.receiving
-        + ' · can_offer_migrate ' + rawDecision.canOffer);
+        + ' · can_offer_migrate ' + rawDecision.canOffer
+        + (rawDecision.previewHttpStatus
+          ? ' · preview HTTP ' + rawDecision.previewHttpStatus : '')
+        + (rawDecision.previewMessage
+          ? ' · ' + rawDecision.previewMessage : ''));
+      if (previewOutcome.action === 'blocked') {
+        return fcReqBlockedReturn('benefit-decision',
+          new Error(previewOutcome.reason),
+          'blocked — benefit preview refused; save/finalize not attempted');
+      }
+      // Fresh preview wins over stale panel verdict/session/resume.
+      if (!['beneficiary', 'application',
+          'beneficiary-only', 'application-only']
+          .includes(decision.kind)) {
+        alreadyBeneficiary = false;
+      }
+      fcReqApplyBenefitDecision(payload, decision);
       if (decision.kind === 'family-card-application') {
         alreadyBeneficiary = false;
         fcReqResultPatch({ mode: 'normal',
@@ -25467,7 +25620,9 @@
         if (Object.keys(fcReqValidationFieldErrors(preview)).length
             && !fcReqAlreadyBeneficiaryOutcome(preview)) {
           return fcReqBlockedReturn('benefit-decision',
-            previewError || new Error(fcReqServerErrorText(preview)),
+            new Error(previewOutcome.reason
+              + ' — validation: '
+              + fcReqPreviewSanitize(fcReqServerErrorText(preview))),
             'blocked — benefit decision failed; save/finalize not attempted');
         }
         fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
@@ -25475,19 +25630,10 @@
         fcReqResultPatch({ benefitDecision: rawDecision });
         return await fcReqHalnagadDirect(ctx, payload, preview);
       } else {
-        if (previewError && !previewReceived) {
-          return fcReqBlockedReturn('benefit-decision', new Error(
-            'benefit eligibility preview failed ('
-            + (fcReqServerErrorText(previewError) || 'request failed')
-            + ') — stale panel verdict not used; not submitted'),
-            'blocked — benefit preview failed; save/finalize not attempted');
-        }
-        if (Object.keys(fcReqValidationFieldErrors(preview)).length
-            && decision.kind !== 'none') {
-          return fcReqBlockedReturn('benefit-decision',
-            new Error(fcReqServerErrorText(preview)),
-            'blocked — benefit decision failed; save/finalize not attempted');
-        }
+        // (v222) Only classifier-approved no-record outcomes
+        // (application_missing / exact Not eligible / explicit
+        // null record) and existing Family Card programme
+        // handling reach Normal here.
         fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'done',
           decision.detail || 'normal');
         fcReqResultPatch({ mode: 'normal', benefitDecision: rawDecision });
@@ -25644,16 +25790,51 @@
     }
     // Identity guard on every save: the website builder can
     // inject a stale route/VM draft_id and stale identity fields.
-    // Fresh save deletes draft_id outright; reuse save sets only
-    // the identity-proven draftId. Identity fields in the payload
-    // must match this head ID + DOB + name or the save stops.
+    // (v222) Fresh save (no identity-proven draft reuse) deletes
+    // stale draft_id and overwrites builder identity exact from
+    // the panel head before the guard. Identity-proven reuse
+    // keeps the hard stop: builder/draft identity mismatch never
+    // merges families. A draft created earlier in this same run
+    // is fresh-family state, not proven reuse.
     {
       const payload = opts.payload || {};
       const want = fcVerificationFromPayload(payload);
+      const provenReuse = !!(draftId && opts.identityProvenDraft);
       const fdGet = (k) => {
         try { const v = fd.get(k); return v === null ? '' : String(v); }
         catch (_) { return ''; }
       };
+      if (!want.verification_number || !want.dob) {
+        throw fcReqError(moduleName, new Error(
+          'identity guard: panel head ID/DOB missing — nothing saved'));
+      }
+      if (!provenReuse) {
+        try { fd.delete('draft_id'); } catch (_) {}
+        if (!draftId) {
+          fcReqClearStaleDraftState([owner],
+            { headId: want.verification_number });
+        }
+        try {
+          fd.set('verification_number', String(want.verification_number));
+          if (want.verification_type) {
+            fd.set('verification_type', String(want.verification_type));
+          }
+          fd.set('date_of_birth', String(want.dob));
+          if (want.name_en) fd.set('name_en', String(want.name_en));
+          if (want.name_bn) fd.set('name_bn', String(want.name_bn));
+          // Alternate identity carriers, when the builder emits
+          // them, carry the same exact head or are removed.
+          for (const k of ['nid', 'nid_or_brn', 'brn_id']) {
+            if (fdGet(k)) fd.set(k, String(want.verification_number));
+          }
+          if (fdGet('dob')) fd.set('dob', String(want.dob));
+        } catch (_) {}
+      } else if (fdGet('draft_id')
+          && String(fdGet('draft_id')) !== String(draftId)) {
+        throw fcReqError(moduleName, new Error(
+          'identity guard: save payload draft does not match '
+          + 'the identity-proven draft — nothing saved'));
+      }
       const fdId = fdGet('verification_number').replace(/\D+/g, '');
       if (fdId && want.verification_number
           && !fcIdsMatch(fdId, want.verification_number)) {
@@ -25674,11 +25855,6 @@
           'duplicate ID, different person: save payload name does '
           + 'not match the panel head — nothing saved'));
       }
-      if (!draftId) {
-        try { fd.delete('draft_id'); } catch (_) {}
-        fcReqClearStaleDraftState([owner],
-          { headId: want.verification_number });
-      }
       // (v200) Sanitize builder FormData: sync hashes never ride
       // a save; identity is required/injected exact; photo paths
       // only owner/hash-proven; family rows exact payload set.
@@ -25692,6 +25868,9 @@
       }
       try {
         fd.set('verification_number', String(want.verification_number));
+        if (want.verification_type) {
+          fd.set('verification_type', String(want.verification_type));
+        }
         fd.set('date_of_birth', String(want.dob));
         if (want.name_en) fd.set('name_en', String(want.name_en));
         if (want.name_bn) fd.set('name_bn', String(want.name_bn));
@@ -26400,7 +26579,11 @@
             + pmtBuilt.requiredCount
             + ' derived — direct save-draft module'), { silent: true });
       }
-      const saveOpts = { payload, pmtBuilt, expectedId: headId };
+      // (v222) Only a draft that survived identity-proven
+      // read-back above is proven reuse; a draft created by
+      // Personal/module=all in this run stays fresh-family.
+      const saveOpts = { payload, pmtBuilt, expectedId: headId,
+        identityProvenDraft: !!draftId };
       if (draftId) fcReqVisualState.draftId = String(draftId);
       // v271 exact sequence: every module saves on the same draft
       // in order. Resume reuses the draft and photo ledger, but
@@ -26646,15 +26829,18 @@
             if (stored0 && owner.data) owner.data[slot] = stored0;
           }
         }
-        const uploadPayload = landedSlots.length
-          ? { ...payload, images: (payload.images || []).filter((x) => {
-              const k = String((x && x.slot) || '').toLowerCase();
-              const slot = k === 'applicant' || k === 'photo' ? 'image'
-                : k === 'sign' ? 'signature'
-                : k === 'house' ? 'house_image' : k;
-              return !landedSlots.includes(slot);
-            }) }
-          : payload;
+        // (v222) Missing/unlinkable slots never enter upload:
+        // no panel image/file/owner-proven link means Missing
+        // once, not an upload attempt or stored-path failure.
+        const uploadPayload = { ...payload,
+          images: (payload.images || []).filter((x) => {
+            const k = String((x && x.slot) || '').toLowerCase();
+            const slot = k === 'applicant' || k === 'photo' ? 'image'
+              : k === 'sign' ? 'signature'
+              : k === 'house' ? 'house_image' : k;
+            return !landedSlots.includes(slot)
+              && !missingPhotoSlots.includes(slot);
+          }) };
         photoResults = uploadPayload.images && uploadPayload.images.length
           ? await uploadPulledPhotos({ ...uploadPayload, _fcAllowDraftCreate: true },
               nodesNow.vmHead || owner, nodesNow.allVms || [owner],
@@ -26662,7 +26848,12 @@
           : { uploaded: 0, failed: [], slots: [] };
         {
           const slots = {}; let done = 0;
-          let failed = [...((photoResults && photoResults.failed) || [])];
+          let failed = [...((photoResults && photoResults.failed) || [])]
+            .filter((f) => !(f && missingPhotoSlots.includes(
+              String(f.slot || '').toLowerCase()
+                .replace(/^applicant$|^photo$/, 'image')
+                .replace(/^sign$/, 'signature')
+                .replace(/^house$/, 'house_image'))));
           const aliasOf = (k) => { const x = String(k || '').toLowerCase();
             return x === 'applicant' || x === 'photo' ? 'image'
               : x === 'sign' ? 'signature'
@@ -26729,6 +26920,16 @@
             const slot = info.slot;
             const summarySlot = info.summarySlot;
             const underlying = info.underlying;
+            if (!info.stored && missingPhotoSlots.includes(slot)) {
+              // (v222) Missing slot: already recorded once in
+              // Missing; never a stored-path upload failure.
+              slots[slot] = false;
+              const miss = missingPhotoDetails.find((x) => x.slot === slot);
+              fcReqStep('photo-' + slot, slot, 'failed',
+                ((miss && miss.reason) || 'photo missing in panel')
+                + ' — other photos continue');
+              continue;
+            }
             if (info.fallbackError) {
               const msg = (underlying
                 ? underlying + '; direct fallback: ' + info.fallbackError
@@ -26823,9 +27024,13 @@
             return k === slot || (slot === 'image' && ['applicant','photo'].includes(k))
               || (slot === 'signature' && k === 'sign') || (slot === 'house_image' && k === 'house');
           });
-          if (!im || !im.dataUrl) {
-            failed.push({ slot, message: 'photo missing in panel' }); slots[slot] = false;
-            fcReqStep('photo-' + slot, slot, 'failed', 'photo missing in panel');
+          if (!im || !im.dataUrl || missingPhotoSlots.includes(slot)) {
+            // (v222) Missing/unlinkable: skip upload, Missing
+            // already recorded once above; no duplicate failure.
+            slots[slot] = false;
+            const miss = missingPhotoDetails.find((x) => x.slot === slot);
+            fcReqStep('photo-' + slot, slot, 'failed',
+              (miss && miss.reason) || 'photo missing in panel');
             continue;
           }
           directJobs.push({ slot, im, path: '', error: '' });
@@ -26870,7 +27075,8 @@
         ((photoResults && photoResults.failed) || []).length ? 'failed' : 'done',
         ((fcReqResult && fcReqResult.photos.done) || 0) + '/3');
       const photoFailed = ((photoResults && photoResults.failed) || [])
-        .filter((f) => f && f.slot)
+        .filter((f) => f && f.slot
+          && !missingPhotoSlots.includes(f.slot))
         .map((f) => f.slot + ': ' + (f.message || 'upload failed'));
       if (photoFailed.length) {
         recordGatherFailure('photos', new Error(
@@ -27098,7 +27304,14 @@
         const m = String(x).match(/PMT Q(\d+)/);
         return !(m && pmtBuilt.missingIds.includes(Number(m[1])));
       });
-      if (unfilled.length && payload._fcRequestTest) {
+      // (v222) "Draft saved, read-back matched" requires a real
+      // draft and an identity-proven read-back with no non-PMT
+      // mismatch. No draft / blocked / mismatched read-back can
+      // never claim saved/matched completeness.
+      const draftReadbackMatched = !!(draftId && readback
+        && readbackIdentityOk && !mismatch.length);
+      if (unfilled.length && payload._fcRequestTest
+          && draftReadbackMatched) {
         // (v172) Draft already saved + read-back matched: real
         // missing fields are advisory only — never failed /
         // "nothing uploaded" wording on a draft-ready result.
@@ -27109,12 +27322,25 @@
       } else if (unfilled.length) {
         fcReqAddMissing(unfilled);
         recordGatherFailure('completeness', new Error(
-          'missing: ' + unfilled.join('; ')), unfilled);
+          'missing: ' + unfilled.join('; ')
+          + (payload._fcRequestTest && !draftReadbackMatched
+            ? ' — draft/read-back not proven' : '')), unfilled);
       } else if (!submitMissingList.length) {
-        fcReqStep('completeness', 'Completeness check', 'done',
-          payload._fcRequestTest
-            ? 'draft saved, read-back matched — no missing site fields'
-            : 'every required field checked', { silent: true });
+        if (payload._fcRequestTest && draftReadbackMatched) {
+          fcReqStep('completeness', 'Completeness check', 'done',
+            'draft saved, read-back matched — no missing site fields',
+            { silent: true });
+        } else if (payload._fcRequestTest) {
+          fcReqStep('completeness', 'Completeness check', 'failed',
+            'not proven — no draft/read-back match', { silent: true });
+        } else if (draftReadbackMatched) {
+          fcReqStep('completeness', 'Completeness check', 'done',
+            'every required field checked', { silent: true });
+        } else {
+          fcReqStep('completeness', 'Completeness check', 'failed',
+            'fields checked — draft/read-back not proven',
+            { silent: true });
+        }
       }
       if (!payload._fcRequestTest && pmtAdvisory.length) {
         recordGatherFailure('pmt', new Error(

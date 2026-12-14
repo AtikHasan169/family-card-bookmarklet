@@ -324,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.366-live';
+const CURRENT_VERSION_TAG = 'v4.9.367-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +333,7 @@ const CURRENT_VERSION_TAG = 'v4.9.366-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v221';
+const EXPECTED_INJECTOR_VERSION = 'v222';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -30027,7 +30027,11 @@ function normalizeRequestProgressSteps(r) {
   // (v4.9.297) Draft-ready/submitted with read-back match: a
   // stale failed completeness step (e.g. panel-only abroad
   // country, "nothing uploaded") must never contradict it.
+  // (v4.9.367) Saved/matched completeness also requires a real
+  // draft/record (halnagad /show read-back is its record proof).
   if (final && r.status !== 'stopped'
+      && (r.draftId || r.recordId || r.applicationId || r.previewId
+        || r.familyId || r.mode === 'halnagad')
       && String((r.readback && r.readback.status) || '') === 'match') {
     const comp = byKey.get('completeness');
     if (comp && comp.status === 'failed') {
