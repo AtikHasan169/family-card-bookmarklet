@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v203';
+  const FC_INJECT_ACTUAL_VERSION = 'v204';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11420,6 +11420,11 @@
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
             : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`
       };
+      if ((photoResults && photoResults.draftId)
+          || (vmHead && (vmHead.editingDraftId
+            || (vmHead.data && vmHead.data.draft_id)))) {
+        fcScheduleWebsiteCountRefresh('autofill-draft');
+      }
       if (!seqOpts.inner && fillGeneration === autofillGeneration) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: resultDetail }));
       if (!seqOpts.inner && !seqOpts.requestMode && !fcHalForm
           && fillGeneration === autofillGeneration) {
@@ -13252,6 +13257,10 @@
       const vmScore = halnagadVmNow();
       void fcFetchAutoFillServerScore({ kind: 'halnagad', vm: vmScore,
         headId: fcPayloadHeadId(payload || {}) });
+    }
+    if (doneTabs.length) {
+      fcScheduleWebsiteCountRefresh(requestFinalDone
+        ? 'halnagad-submit' : 'halnagad-draft');
     }
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { ...base, version: FC_INJECT_VERSION,
@@ -17340,6 +17349,330 @@
     const vm = vms.filter((v) => score(v) >= 0).sort((a, b) => score(b) - score(a))[0] || null;
     return { vm, nodes, vms };
   }
+  // (v204) Website draft/submitted count refresh. Developer
+  // cause: direct Request/Auto-Fill saves POST through $axios and
+  // bypass the website's own save handlers, so the sidebar Vuex
+  // familyCardCounts and any mounted list/dashboard VM keep their
+  // pre-save totals until a full page refresh. After every draft
+  // create/save, halnagad tab save and final Submit (normal and
+  // halnagad, Draft and Submit) this refreshes counts in place:
+  // the site's own count store action / list fetch methods when
+  // discoverable, else authoritative list-endpoint totals patched
+  // reactively into familyCardCounts + known VM count fields, and
+  // mounted list rows refetched with the VM's own page/search.
+  // No navigation, no form/panel mutation, no duplicate save —
+  // GETs and read-only fetch methods only, debounced/coalesced,
+  // fire-and-forget so a refresh failure never fails the save.
+  // If no list/store VM is mounted yet, the dirty flag survives
+  // and a router afterEach hook refreshes on route enter.
+  const fcCountRefreshState = { dirty: false, reason: '', timer: null,
+    promise: null, rerun: false, retries: 0, routers: new WeakSet(), last: null };
+  const FC_COUNT_LISTS = [
+    ['draft_count', 'family-card/applications/drafts'],
+    ['applied_count', 'family-card/applications/applied'],
+    ['migrated_count', 'family-card/applications/migrated'],
+    ['not_listed_count', 'family-card/not-listed'],
+  ];
+  function fcCollectWebsiteVms() {
+    const out = []; const seen = new Set();
+    const add = (v) => {
+      if (!v || typeof v !== 'object' || seen.has(v)) return;
+      seen.add(v); out.push(v);
+    };
+    try { (fcApiContext().vms || []).forEach(add); } catch (_) {}
+    try { (getVueNodes().allVms || []).forEach(add); } catch (_) {}
+    // Expand parents/children/refs once more for sidebar/list VMs
+    // that carry no form markers.
+    for (let i = 0; i < out.length && out.length < 800; i++) {
+      const v = out[i];
+      add(v.$parent); add(v.$root);
+      (Array.isArray(v.$children) ? v.$children : []).forEach(add);
+      Object.values(v.$refs || {}).flat(2).forEach(add);
+    }
+    return out.filter((v) => !v.$el || v.$el.isConnected !== false);
+  }
+  function fcWebsiteStore(vms) {
+    for (const v of (vms || [])) {
+      if (v && v.$store && v.$store.state
+          && (v.$store.state.familyCardCounts
+            || v.$store.state.familyCardUserData)) return v.$store;
+    }
+    for (const v of (vms || [])) {
+      if (v && v.$store && v.$store.state) return v.$store;
+    }
+    return null;
+  }
+  function fcPatchReactive(obj, key, val, vm) {
+    if (!obj || typeof obj !== 'object' || val === undefined
+        || val === null) return false;
+    try {
+      if (vm && typeof vm.$set === 'function') vm.$set(obj, key, val);
+      else obj[key] = val;
+      return obj[key] === val;
+    } catch (_) { return false; }
+  }
+  async function fcFetchListPage(vm, path, params) {
+    const res = await vm.$axios.get(fcReqApiUrl(vm, path), {
+      params: params || { page: 1, per_page: 1 }, timeout: 30000 });
+    const body = (res && res.data) || {};
+    const parsed = fcReqListRows(body);
+    const root = body.data !== undefined ? body.data : body;
+    const recognized = Array.isArray(root)
+      || (root && (Array.isArray(root.data)
+        || root.total !== undefined
+        || (root.meta && root.meta.total !== undefined)))
+      || Array.isArray(body.data) || body.total !== undefined;
+    if (!recognized) return null;
+    return parsed;
+  }
+  function fcListKindOfVm(vm) {
+    const route = String((vm && vm.$route
+      && (vm.$route.path || vm.$route.name)) || '').toLowerCase();
+    const tag = String((vm && (vm.listType || vm.activeTab
+      || vm.currentTab || vm.tab || vm.type)) || '').toLowerCase();
+    const text = route + ' ' + tag;
+    if (/not[-_ ]?listed|unlisted/.test(text)) return 'not_listed_count';
+    if (/migrat|transfer|halnagad/.test(text)) return 'migrated_count';
+    if (/applied|submitted|submit/.test(text)) return 'applied_count';
+    if (/draft/.test(text)) return 'draft_count';
+    if (vm && Array.isArray(vm.drafts)) return 'draft_count';
+    if (vm && Array.isArray(vm.applied)) return 'applied_count';
+    if (vm && Array.isArray(vm.migrated)) return 'migrated_count';
+    return '';
+  }
+  function fcVmMethodNames(vm) {
+    const names = new Set();
+    let cur = vm;
+    for (let depth = 0; cur && depth < 4; depth++) {
+      Object.getOwnPropertyNames(cur).forEach((n) => {
+        try { if (typeof vm[n] === 'function') names.add(n); }
+        catch (_) {}
+      });
+      cur = Object.getPrototypeOf(cur);
+      if (!cur || cur === Object.prototype) break;
+    }
+    return [...names];
+  }
+  const FC_COUNT_METHOD_RE = /^(fetch|load|get|refresh|reload|init).*(count|draft|applied|migrat|application|list|dashboard)|^(count|draft|applied|migrat|application|list).*(fetch|load|refresh|reload)$/i;
+  const FC_COUNT_METHOD_BLOCK_RE = /save|submit|delete|remove|create|update|edit|finalize|upload|verify/i;
+  async function fcRefreshWebsiteCountsNow(reason) {
+    const summary = { reason: reason || '', counts: {}, actions: [],
+      methods: [], patched: 0, lists: 0 };
+    const vms = fcCollectWebsiteVms();
+    const store = fcWebsiteStore(vms);
+    const axiosVm = vms.find((v) => v.$axios
+      && typeof v.$axios.get === 'function') || null;
+    // 1) The site's own count action, when discoverable in Vuex.
+    let actionOk = false;
+    if (store && typeof store.dispatch === 'function' && store._actions) {
+      const names = Object.keys(store._actions).filter((n) =>
+        /count/i.test(n)
+        && /(fetch|load|get|refresh|update)/i.test(n)
+        && !FC_COUNT_METHOD_BLOCK_RE.test(n.replace(/update/i, '')))
+        .slice(0, 3);
+      for (const name of names) {
+        try {
+          await store.dispatch(name);
+          summary.actions.push(name); actionOk = true;
+        } catch (_) {}
+      }
+    }
+    // 2) Authoritative totals from the list endpoints (GET only),
+    //    patched reactively into the sidebar counts object.
+    const totals = {};
+    if (axiosVm) {
+      await Promise.all(FC_COUNT_LISTS.map(async ([key, path]) => {
+        try {
+          const parsed = await fcFetchListPage(axiosVm, path);
+          if (parsed && Number.isFinite(Number(parsed.total))) {
+            totals[key] = Number(parsed.total);
+          }
+        } catch (_) {}
+      }));
+    }
+    summary.counts = { ...totals };
+    const anyVm = vms[0] || null;
+    if (store && store.state) {
+      if (!store.state.familyCardCounts
+          || typeof store.state.familyCardCounts !== 'object') {
+        fcPatchReactive(store.state, 'familyCardCounts', {}, anyVm);
+      }
+      const fc = store.state.familyCardCounts || {};
+      for (const [key] of FC_COUNT_LISTS) {
+        if (totals[key] !== undefined
+            && fcPatchReactive(fc, key, totals[key], anyVm)) {
+          summary.patched++;
+        }
+      }
+      // Force sidebar re-render even when the object identity and
+      // values were already reactive.
+      if (anyVm && typeof anyVm.$forceUpdate === 'function') {
+        try { anyVm.$forceUpdate(); } catch (_) {}
+      }
+    }
+    // 3) Mounted list/dashboard VMs: call their own fetch method,
+    //    else refetch rows with their page/search and patch rows
+    //    + total fields. Form VMs are never driven (except a
+    //    count-specific method), so panel/route/form stand.
+    const countFieldMap = {
+      draft_count: ['draft_count', 'draftCount', 'draftsCount',
+        'totalDrafts', 'draftTotal'],
+      applied_count: ['applied_count', 'appliedCount',
+        'submitted_count', 'submittedCount', 'totalApplied',
+        'totalSubmitted'],
+      migrated_count: ['migrated_count', 'migratedCount',
+        'transferred_count', 'transferredCount', 'totalMigrated'],
+      not_listed_count: ['not_listed_count', 'notListedCount',
+        'unlisted_count', 'unlistedCount', 'totalNotListed'],
+    };
+    for (const vm of vms) {
+      for (const [key, fields] of Object.entries(countFieldMap)) {
+        if (totals[key] === undefined) continue;
+        for (const f of fields) {
+          if (f in vm && typeof vm[f] !== 'function'
+              && fcPatchReactive(vm, f, totals[key], vm)) {
+            summary.patched++;
+          }
+        }
+      }
+      const kind = fcListKindOfVm(vm);
+      const isFormVm = typeof vm.buildDraftFormData === 'function'
+        || (vm.data && typeof vm.data === 'object'
+          && 'name_bn' in vm.data);
+      const methods = fcVmMethodNames(vm).filter((n) =>
+        FC_COUNT_METHOD_RE.test(n)
+        && !FC_COUNT_METHOD_BLOCK_RE.test(n)
+        && (!isFormVm || /count/i.test(n))).slice(0, 2);
+      let methodRan = false;
+      for (const name of methods) {
+        try {
+          await vm[name]();
+          summary.methods.push(name); methodRan = true;
+        } catch (_) {}
+      }
+      if (methodRan) { summary.lists++; continue; }
+      if (!kind || !axiosVm || isFormVm) continue;
+      const rowField = ['drafts', 'applied', 'migrated',
+        'applications', 'items', 'rows', 'list', 'dataList']
+        .find((f) => Array.isArray(vm[f]));
+      const totalFields = ['total', 'totalCount', 'totalItems',
+        'total_count', 'itemsLength', 'serverItemsLength']
+        .filter((f) => f in vm && typeof vm[f] !== 'function');
+      if (!rowField && !totalFields.length) continue;
+      const path = (FC_COUNT_LISTS.find(([k]) => k === kind) || [])[1];
+      if (!path) continue;
+      try {
+        const page = Number(vm.page || vm.currentPage
+          || (vm.pagination && vm.pagination.page) || 1) || 1;
+        const perPage = Math.min(100, Number(vm.perPage
+          || vm.itemsPerPage
+          || (vm.pagination && vm.pagination.perPage) || 10) || 10);
+        const params = { page, per_page: perPage };
+        const search = vm.search || vm.searchQuery || vm.keyword;
+        if (typeof search === 'string' && search.trim()) {
+          params.search = search.trim();
+        }
+        const parsed = await fcFetchListPage(axiosVm, path, params);
+        if (!parsed) continue;
+        if (rowField
+            && fcPatchReactive(vm, rowField, parsed.rows, vm)) {
+          summary.patched++;
+        }
+        for (const f of totalFields) {
+          if (fcPatchReactive(vm, f, Number(parsed.total), vm)) {
+            summary.patched++;
+          }
+        }
+        if (vm.pagination && typeof vm.pagination === 'object') {
+          for (const f of ['total', 'totalItems', 'itemsLength']) {
+            if (f in vm.pagination
+                && fcPatchReactive(vm.pagination, f,
+                  Number(parsed.total), vm)) summary.patched++;
+          }
+        }
+        if (typeof vm.$forceUpdate === 'function') {
+          try { vm.$forceUpdate(); } catch (_) {}
+        }
+        summary.lists++;
+      } catch (_) {}
+    }
+    summary.ok = actionOk || summary.patched > 0
+      || summary.methods.length > 0;
+    fcCountRefreshState.last = summary;
+    if (summary.ok) fcCountRefreshState.dirty = false;
+    return summary;
+  }
+  function fcHookCountRefreshRouter() {
+    try {
+      const vms = fcCollectWebsiteVms();
+      for (const vm of vms) {
+        const router = vm && vm.$router;
+        if (!router || typeof router.afterEach !== 'function'
+            || fcCountRefreshState.routers.has(router)) continue;
+        fcCountRefreshState.routers.add(router);
+        router.afterEach(() => {
+          if (fcCountRefreshState.dirty) {
+            fcScheduleWebsiteCountRefresh(
+              fcCountRefreshState.reason || 'route-enter', 350);
+          }
+        });
+      }
+    } catch (_) {}
+  }
+  function fcScheduleWebsiteCountRefresh(reason, delayMs, internal) {
+    try {
+      if (!internal) fcCountRefreshState.retries = 0;
+      fcCountRefreshState.dirty = true;
+      fcCountRefreshState.reason = reason
+        || fcCountRefreshState.reason || 'save';
+      fcHookCountRefreshRouter();
+      if (fcCountRefreshState.promise) {
+        fcCountRefreshState.rerun = true;
+        return fcCountRefreshState.promise;
+      }
+      if (fcCountRefreshState.timer) {
+        clearTimeout(fcCountRefreshState.timer);
+      }
+      const run = async () => {
+        fcCountRefreshState.timer = null;
+        fcCountRefreshState.promise = (async () => {
+          try {
+            return await fcRefreshWebsiteCountsNow(
+              fcCountRefreshState.reason);
+          } catch (_) { return null; }
+        })();
+        const out = await fcCountRefreshState.promise;
+        fcCountRefreshState.promise = null;
+        if (fcCountRefreshState.rerun
+            || fcCountRefreshState.dirty) {
+          fcCountRefreshState.rerun = false;
+          // One bounded retry for a list/store VM that mounts
+          // just after the save; route-enter hook covers later.
+          if (!out || !out.ok) {
+            // Bounded mount retry; after that the dirty flag
+            // waits for route enter instead of polling forever.
+            if (fcCountRefreshState.retries < 2) {
+              fcCountRefreshState.retries++;
+              fcScheduleWebsiteCountRefresh(
+                fcCountRefreshState.reason, 2500, true);
+            }
+          } else if (fcCountRefreshState.dirty) {
+            fcScheduleWebsiteCountRefresh(
+              fcCountRefreshState.reason, 350, true);
+          }
+        }
+        return out;
+      };
+      fcCountRefreshState.timer = setTimeout(() => { void run(); },
+        delayMs === undefined ? 700 : delayMs);
+      return null;
+    } catch (_) { return null; }
+  }
+  try {
+    window.__FC_REFRESH_WEBSITE_COUNTS__ = (reason) =>
+      fcScheduleWebsiteCountRefresh(reason || 'manual', 0);
+  } catch (_) {}
+
   function fcReqNavigateFormAndResume(payload) {
     // (v149) Removed navigation: request mode stays on current page.
     fcReqResultPatch({ status: 'stopped', stopStage: 'api-context',
@@ -17547,6 +17880,7 @@
           + (res && res.message ? ': ' + res.message : ''));
         if (owner.data) owner.data[slot] = path;
         fcMarkProvenPhotoPath(owner, slot, path, im);
+        fcScheduleWebsiteCountRefresh('normal-photo-' + slot);
         if (o.vms) fcReqSetStoredPhoto(o.vms, slot, path);
         return path;
       } catch (e) {
@@ -20671,6 +21005,7 @@
             [2000, 5000, 10000][attempt - 1] || 10000));
         }
       }
+      fcScheduleWebsiteCountRefresh('halnagad-save-' + tab);
       if (!(body && body.uncertainSaveProved)) {
         let readErr = null;
         for (let attempt = 1; attempt <= saveAttempts; attempt++) {
@@ -21036,6 +21371,7 @@
     const fam = famResolvedFin;
     const fam2 = famResolvedFin;
     const appId = fcReqIdsFrom(finBody || {}).applicationId || undefined;
+    fcScheduleWebsiteCountRefresh('halnagad-submit');
     fcReqStep('consent', 'consent + finalize', 'done');
     if (fcReqVisualEnabled()) {
       await fcReqVisualSaved('halnagad', 'consent', 'Consent / final', null,
@@ -24402,6 +24738,7 @@
     const id = body.draft_id || (body.data && body.data.draft_id) || draftId || null;
     if (!id) throw fcReqError(moduleName, new Error('draft id not returned'));
     fcReqVisualState.draftId = String(id);
+    fcScheduleWebsiteCountRefresh('normal-save-' + moduleName);
     if (fcReqResult) {
       fcReqCaptureIds(body, 'save-draft response',
         { draftId: id, scoreSource: 'server save response' });
@@ -25811,6 +26148,7 @@
         }
       }
       await fcReqResolvePreviewFromList(owner, payload, 'applied');
+      fcScheduleWebsiteCountRefresh('normal-submit');
       fcReqStep('consent', 'Consent / final', 'done', 'submitted');
       fcReqResultPatch({ status: 'submitted', openKind: 'applied',
         familyId: famFinal.familyId || '', familyIdSource: famFinal.familyIdSource || '', headName: famFinal.headName || '',
