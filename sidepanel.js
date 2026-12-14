@@ -324,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.365-live';
+const CURRENT_VERSION_TAG = 'v4.9.366-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +333,7 @@ const CURRENT_VERSION_TAG = 'v4.9.365-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v220';
+const EXPECTED_INJECTOR_VERSION = 'v221';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -13004,6 +13004,14 @@ const nidNameAi = new Map();
 // (see startMidstreamCheck); a settled check's verdict is in the
 // maps above, which the batches already skip.
 const midstreamCheckInFlight = new Set();
+// (v4.9.366) Mid-stream checks that settled unverifiable/deferred
+// (no decided verdict) owe the landing/current family exactly one
+// auto-check rerun, keyed 'kind|id|dob'. The landing batch consumes
+// the key when it runs that person; a settle after the landing batch
+// already skipped the in-flight check consumes it in
+// runMidstreamRerun. Decided verdicts never enter this set, so there
+// is no auto-retry beyond that one rerun.
+const midstreamRerunPending = new Set();
 // (v4.9.130) NID availability is the toggle alone: the e-Passport
 // POST itself reports not_configured / unauthorized / upstream as
 // unverifiable, so there is no old captcha health probe to gate the
@@ -13066,6 +13074,71 @@ function identityStillCurrent(record, isHead, id, dob) {
     if (!chk || !chk.ok || String(chk.value) !== String(id)) return false;
     return normalizeVerdictDob(parseNidDob(record.dob)) === normalizeVerdictDob(dob);
   } catch (_) { return false; }
+}
+// (v4.9.366) Exact current-family matches for one identity key:
+// kind + valid ID + exact DOB. Head NID matches anywhere; head BRN
+// matches only in a manual New Form (member BRN is the auto path).
+// Used by the mid-stream rerun so a verdict/rerun for an old family
+// never paints or applies portal names to a different current
+// family, and duplicate same-ID records are seen as duplicates.
+function identityMatchesForKey(kind, value, dobNorm) {
+  const data = (typeof state !== 'undefined' && state) ? state.lastExtracted : null;
+  if (!data || !value || !dobNorm) return [];
+  const matches = [];
+  const consider = (rec, isHead, idx) => {
+    if (!rec) return;
+    const isBrn = String(rec.doc_type || '').toUpperCase().trim() === 'BRN';
+    if (isBrn !== (kind === 'brn')) return;
+    if (isHead && kind === 'brn' && !state.manualNewForm) return;
+    const chk = checkIdNumber(identityRecordId(rec, !!isHead), rec.dob, rec.doc_type);
+    if (!chk || !chk.ok || String(chk.value) !== String(value)) return;
+    if (normalizeVerdictDob(parseNidDob(rec.dob)) !== dobNorm) return;
+    matches.push({ rec, isHead: !!isHead, idx });
+  };
+  if (data.head) consider(data.head, true, -1);
+  if (Array.isArray(data.family_members)) {
+    data.family_members.forEach((m, idx) => consider(m, false, idx));
+  }
+  return matches;
+}
+// (v4.9.366) The one landing rerun owed after a mid-stream check
+// settled without a decided verdict, when the landing batch already
+// ran and skipped that person as in-flight. Unique current match:
+// real record/card check (paints + applies portal names). Duplicate
+// matches: one store-only check (verdict/portal stored by ID+DOB,
+// no paint/name application to either duplicate). No current match
+// (stale family): no rerun. The pending key is claimed before the
+// check starts, and checkSingleNid/checkSingleBrn join any manual
+// in-flight check for the same ID+DOB, so no duplicate is sent.
+async function runMidstreamRerun(kind, value, dobNorm) {
+  const key = kind + '|' + value + '|' + dobNorm;
+  if (typeof midstreamRerunPending === 'undefined'
+      || !midstreamRerunPending.has(key)) return false;
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return false;
+  if (kind === 'brn' && typeof brnCheckAvailable === 'function'
+      && !(await brnCheckAvailable())) return false;
+  if (!midstreamRerunPending.has(key)) return false;
+  const matches = identityMatchesForKey(kind, value, dobNorm);
+  midstreamRerunPending.delete(key);
+  if (!matches.length) return false;
+  if (matches.length === 1) {
+    const match = matches[0];
+    const cardEl = (typeof findNidCardForRecord === 'function')
+      ? findNidCardForRecord(match.rec, match.isHead, match.idx) : null;
+    if (kind === 'nid') {
+      await checkSingleNid(match.rec, cardEl, { manual: false, isHead: match.isHead });
+    } else {
+      await checkSingleBrn(match.rec, cardEl, { manual: false, isHead: match.isHead });
+    }
+    return true;
+  }
+  const record = { doc_type: kind === 'brn' ? 'BRN' : 'NID', nid_or_brn: value, dob: dobNorm };
+  if (kind === 'nid') {
+    await checkSingleNid(record, null, { manual: false, isHead: false, storeOnly: true });
+  } else {
+    await checkSingleBrn(record, null, { manual: false, isHead: false, storeOnly: true });
+  }
+  return true;
 }
 function storedVerdictMatchesDob(stored, dob) {
   if (!stored || !stored.dob || !dob) return false;
@@ -13543,6 +13616,18 @@ async function checkSingleNid(record, cardEl, opts) {
       || (typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.head === record);
   const applyOpts = { manual: !!opts.manual, isHead: !!isHead, storeOnly: !!opts.storeOnly };
   const applyOut = (out) => {
+    // (v4.9.366) Mid-stream/store-only: the synthetic record is not
+    // part of state.lastExtracted, so identityStillCurrent would
+    // reject every settle and the verdict/portal names were lost
+    // (card stuck on Checking…). Store portal names by exact
+    // NID+DOB only; repaintMidstreamVerdict paints/applies them
+    // solely on the current unique matching record.
+    if (opts.storeOnly) {
+      if (out && out.verdict === 'correct' && typeof applyNidNameCheck === 'function') {
+        applyNidNameCheck(record, null, nid, out, applyOpts);
+      }
+      return out;
+    }
     if (!identityStillCurrent(record, isHead, nid, dob)) return { ...out, superseded: true };
     if (out && out.verdict === 'correct' && typeof applyNidNameCheck === 'function') {
       applyNidNameCheck(record, cardEl, nid, out, applyOpts);
@@ -13582,7 +13667,7 @@ async function checkSingleNid(record, cardEl, opts) {
   const existing = nidCheckInFlight.get(nid + '|' + normalizeVerdictDob(dob));
   if (existing) {
     const joined = await existing;
-    if (identityStillCurrent(record, isHead, nid, dob)) setNidVerdict(cardEl, nid, joined.verdict, joined.reason, dob);
+    if (opts.storeOnly || identityStillCurrent(record, isHead, nid, dob)) setNidVerdict(cardEl, nid, joined.verdict, joined.reason, dob);
     return applyOut(joined);
   }
   const task = nidCheckQueue.then(async () => {
@@ -13612,7 +13697,7 @@ async function checkSingleNid(record, cardEl, opts) {
   nidCheckQueue = task.catch(() => {});
   try {
     const out = await task;
-    if (identityStillCurrent(record, isHead, nid, dob)) setNidVerdict(cardEl, nid, out.verdict, out.reason, dob);
+    if (opts.storeOnly || identityStillCurrent(record, isHead, nid, dob)) setNidVerdict(cardEl, nid, out.verdict, out.reason, dob);
     const applied = applyOut(out);
     return applied;
   } finally {
@@ -13636,6 +13721,20 @@ async function runNidBatchCheck(data, findCard) {
   const people = [];
   if (data && data.head) people.push({ record: data.head, isHead: true, idx: -1 });
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  // (v4.9.366) Duplicate exact NID+DOB records: verdict/portal data
+  // store by ID+DOB, but portal names apply to none of the
+  // duplicates until the duplicate is resolved by hand.
+  const duplicateCounts = new Map();
+  for (const p of people) {
+    const rec = p.record;
+    if (!rec || String(rec.doc_type || '').toUpperCase().trim() === 'BRN') continue;
+    const c = checkIdNumber(identityRecordId(rec, p.isHead), rec.dob, rec.doc_type);
+    const d = parseNidDob(rec.dob);
+    if (!c.ok || !c.value || !d) continue;
+    const k = 'nid|' + c.value + '|' + normalizeVerdictDob(d);
+    duplicateCounts.set(k, (duplicateCounts.get(k) || 0) + 1);
+  }
+  const claimedReruns = new Set();
   let started = 0;
   const jobs = people.map(async (p) => {
     const rec = p.record;
@@ -13645,6 +13744,22 @@ async function runNidBatchCheck(data, findCard) {
     const dob = parseNidDob(rec.dob);
     if (!dob) return null;
     const nid = chk.value;
+    const identityKey = 'nid|' + nid + '|' + normalizeVerdictDob(dob);
+    const isDuplicate = (duplicateCounts.get(identityKey) || 0) > 1;
+    const storedNow = nidCheckVerdicts.get(nid);
+    const storedMatches = !!(storedNow && storedVerdictMatchesDob(storedNow, dob));
+    const storedDecided = storedMatches && storedNow.verdict !== 'unverifiable';
+    // (v4.9.366) One landing rerun owed by a mid-stream settle with
+    // no decided verdict. Claim it synchronously (duplicate jobs
+    // cannot both rerun); a decided stored verdict cancels it.
+    let rerunOwed = false;
+    if (typeof midstreamRerunPending !== 'undefined'
+        && midstreamRerunPending.has(identityKey)) {
+      if (claimedReruns.has(identityKey)) return null;
+      claimedReruns.add(identityKey);
+      midstreamRerunPending.delete(identityKey);
+      rerunOwed = !storedDecided;
+    }
     // (v4.9.103) Already verdicted (restored from the saved session) —
     // do not re-check: the card already shows it, and a transient
     // NID-site failure must not overwrite a good verdict. A manual
@@ -13654,12 +13769,13 @@ async function runNidBatchCheck(data, findCard) {
     // running — it lands its verdict in the map when it settles,
     // and the settle repaint puts it on the card; a second check
     // here would duplicate the same member.
-    if ((nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid + '|' + normalizeVerdictDob(dob)))) {
+    if (((nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) && !rerunOwed) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('nid|' + nid + '|' + normalizeVerdictDob(dob)))) {
       // (v4.9.131) Stored-verdict skip repaints and fills/applies
       // stored portal names with no network, like the BRN skip.
       // In-flight members are untouched: their settle repaint owns
-      // the card.
-      if (nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) {
+      // the card. (v4.9.366) Duplicate records: no paint/name
+      // application from the stored verdict.
+      if (!isDuplicate && nidCheckVerdicts.has(nid) && storedVerdictMatchesDob(nidCheckVerdicts.get(nid), dob)) {
         const stored = nidCheckVerdicts.get(nid);
         const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
         if (stored) setNidVerdict(cardEl, nid, stored.verdict, stored.reason);
@@ -13677,9 +13793,19 @@ async function runNidBatchCheck(data, findCard) {
     // and nothing said a check was running. Jobs are created together
     // so every queued member shows Checking… at once, while the
     // queue sends only one NID POST at a time.
+    if (rerunOwed && isDuplicate) {
+      // One store-only rerun for the duplicate identity: verdict and
+      // portal names store by NID+DOB, neither duplicate card is
+      // painted and no portal name is applied to either record.
+      started++;
+      const out = await checkSingleNid(
+        { doc_type: 'NID', nid_or_brn: nid, dob: normalizeVerdictDob(dob) },
+        null, { manual: false, isHead: false, storeOnly: true });
+      return { nid, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
+    }
     setNidVerdict(cardEl, nid, 'checking', '');
     started++;
-    const out = await checkSingleNid(rec, cardEl, { manual: false, isHead: p.isHead });
+    const out = await checkSingleNid(rec, cardEl, { manual: false, isHead: p.isHead, storeOnly: isDuplicate });
     return { nid, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
   });
   identityCheckTrackStart(started, landing);
@@ -13936,6 +14062,11 @@ function syncBenefitCardDom(cardEl, rec) {
   };
   setSel('is_ssnp_covered', rec.is_ssnp_covered);
   setSel('is_dss_training_or_financial_benefit', rec.is_dss_training_or_financial_benefit);
+  // (v4.9.366) Marital select mirrors remarried/widow reconciliation.
+  if (rec.marital_status !== undefined && rec.marital_status !== null
+      && String(rec.marital_status).trim() !== '') {
+    setSel('marital_status', rec.marital_status);
+  }
   setSel('is_disabled', rec.is_disabled);
   setSel('health_condition_id', rec.health_condition_id);
   const fac = cardEl.querySelector('[data-field="facilities_ids"]');
@@ -14123,6 +14254,13 @@ async function checkSingleBenefit(record, cardEl, opts) {
   const settle = (out, showManual) => {
     if (!identityStillCurrent(record, !!opts.isHead, chk.value, dob)) return { ...out, superseded: true };
     settleBenefitRecord(record, out);
+    // (v4.9.366) Widow programme marital reconciliation at settle:
+    // current Husband/hand Married wins, else বিধবা.
+    if (opts.isHead && typeof state !== 'undefined' && state
+        && state.lastExtracted
+        && typeof applyHeadWidowProgrammeMarital === 'function') {
+      applyHeadWidowProgrammeMarital(state.lastExtracted);
+    }
     // (v4.9.254) Publish head benefit verdict for halnagad
     // auto-Yes. Migration record (benefit/not_receiving incl.
     // Waiting/application) arms it directly; checker off (no
@@ -15034,6 +15172,9 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
     }
     if (typeof saveSessionState === 'function') saveSessionState();
   }
+  // (v4.9.366) Store-only with no portal data: never clear/repaint a
+  // name note or pickers from a synthetic/duplicate record.
+  if (opts && opts.storeOnly) return;
   setIdentityNameNote(kind, cardEl, id, identityNameNoteText(compareIdentityNames(kind, record, portal, opts, cardEl)));
   renderIdentityNamePickers(kind, cardEl, id, record, opts);
 }
@@ -15281,8 +15422,23 @@ async function checkSingleBrn(record, cardEl, opts) {
   // its fresh-restart behaviour for a stuck captcha box.
   if (existingBrn && !(opts.manual && existingBrn.cardEl === cardEl)) {
     const joined = await existingBrn.promise;
+    // (v4.9.366) A headless mid-stream/store-only joiner never starts
+    // a second captcha flow on deferred/superseded: its settle owes
+    // the one landing rerun instead (see startMidstreamCheck).
+    if (opts.storeOnly && !cardEl) {
+      if (joined && !joined.deferred && !joined.superseded) {
+        setBrnVerdict(null, brn, joined.verdict, joined.reason, dob);
+        if (joined.verdict === 'correct') {
+          const portal = joined.data
+            || ((typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null);
+          if (portal) applyBrnNameCheck(record, null, brn,
+            { verdict: 'correct', reason: '', data: portal }, opts);
+        }
+      }
+      return joined;
+    }
     if (!joined || (!joined.deferred && !joined.superseded)) {
-      if (joined && identityStillCurrent(record, !!opts.isHead, brn, dob)) {
+      if (joined && (opts.storeOnly || identityStillCurrent(record, !!opts.isHead, brn, dob))) {
         setBrnVerdict(cardEl, brn, joined.verdict, joined.reason, dob);
         if (joined.verdict === 'correct') {
           const portal = joined.data
@@ -15314,7 +15470,12 @@ async function checkSingleBrn(record, cardEl, opts) {
     validate: validateBrnCheck,
     setVerdict: setBrnVerdict,
     onValidated: function (rec, card, id, out) {
-      if (identityStillCurrent(rec, !!opts.isHead, id, dob)) applyBrnNameCheck(rec, card, id, out, opts);
+      // (v4.9.366) Store-only (mid-stream synthetic / duplicate):
+      // portal names store by exact BRN+DOB; repaint applies them
+      // only on the current unique matching record. The synthetic
+      // record itself is never mutated (storeOnly returns early).
+      if (opts.storeOnly) applyBrnNameCheck(rec, null, id, out, opts);
+      else if (identityStillCurrent(rec, !!opts.isHead, id, dob)) applyBrnNameCheck(rec, card, id, out, opts);
     },
     solveAnswer: solveBrnMathCaptcha,
     placeholder: 'Answer or 2+2',
@@ -15354,6 +15515,24 @@ async function runBrnBatchCheck(data, findCard) {
   // by hand only, v4.9.131).
   const people = [];
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  // (v4.9.366) Duplicate exact BRN+DOB records (head counts only in
+  // a manual New Form, where head BRN can paint): portal names apply
+  // to none of the duplicates.
+  const duplicateCounts = new Map();
+  const countPeople = people.slice();
+  if (data && data.head && st && st.manualNewForm) {
+    countPeople.push({ record: data.head, isHead: true, idx: -1 });
+  }
+  for (const p of countPeople) {
+    const rec = p.record;
+    if (!rec || String(rec.doc_type || '').toUpperCase().trim() !== 'BRN') continue;
+    const c = checkIdNumber(identityRecordId(rec, p.isHead), rec.dob, rec.doc_type);
+    const d = parseNidDob(rec.dob);
+    if (!c.ok || !c.value || !d) continue;
+    const k = 'brn|' + c.value + '|' + normalizeVerdictDob(d);
+    duplicateCounts.set(k, (duplicateCounts.get(k) || 0) + 1);
+  }
+  const claimedReruns = new Set();
   let started = 0;
   const jobs = people.map(async (p) => {
     const rec = p.record;
@@ -15363,20 +15542,37 @@ async function runBrnBatchCheck(data, findCard) {
     const dob = parseNidDob(rec.dob);
     if (!dob) return null;
     const brn = chk.value;
+    const identityKey = 'brn|' + brn + '|' + normalizeVerdictDob(dob);
+    const isDuplicate = (duplicateCounts.get(identityKey) || 0) > 1;
+    const storedNow = brnCheckVerdicts.get(brn);
+    const storedMatches = !!(storedNow && storedVerdictMatchesDob(storedNow, dob));
+    const storedDecided = storedMatches && storedNow.verdict !== 'unverifiable';
+    // (v4.9.366) One landing rerun owed by a mid-stream settle with
+    // no decided verdict (incl. headless captcha deferred). Claim
+    // synchronously; a decided stored verdict cancels it.
+    let rerunOwed = false;
+    if (typeof midstreamRerunPending !== 'undefined'
+        && midstreamRerunPending.has(identityKey)) {
+      if (claimedReruns.has(identityKey)) return null;
+      claimedReruns.add(identityKey);
+      midstreamRerunPending.delete(identityKey);
+      rerunOwed = !storedDecided;
+    }
     // (v4.9.103) Already verdicted — do not re-check (see the NID
     // batch; a manual Check BRN tap shows the stored verdict too,
     // v4.9.117).
     // (v4.9.125) Or a mid-stream check for this BRN is still
     // running — same rule as the NID batch above.
-    if ((brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn + '|' + normalizeVerdictDob(dob)))) {
+    if (((brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) && !rerunOwed) || (typeof midstreamCheckInFlight !== 'undefined' && midstreamCheckInFlight.has('brn|' + brn + '|' + normalizeVerdictDob(dob)))) {
       // (v4.9.129) A skipped member keeps its stored verdict, but
       // its card may have no note + pickers — after a restore the
       // card rebuilds from the AI JSON, and সব যাচাই skips
       // verdicted members — so repaint the stored verdict and
       // re-apply the stored portal spelling from stored data only,
       // no network call. In-flight members are untouched: their
-      // settle repaint still owns the card.
-      if (brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) {
+      // settle repaint still owns the card. (v4.9.366) Duplicate
+      // records: no paint/name application from the stored verdict.
+      if (!isDuplicate && brnCheckVerdicts.has(brn) && storedVerdictMatchesDob(brnCheckVerdicts.get(brn), dob)) {
         const stored = brnCheckVerdicts.get(brn);
         const cardEl = (typeof findCard === 'function') ? findCard(rec, p.isHead, p.idx) : findNidCardForRecord(rec, p.isHead, p.idx);
         if (stored) setBrnVerdict(cardEl, brn, stored.verdict, stored.reason);
@@ -15393,9 +15589,19 @@ async function runBrnBatchCheck(data, findCard) {
     // batch): each card shows its own captcha as soon as its start
     // returns, and the job resolves only when that card's validation
     // completes.
+    if (rerunOwed && isDuplicate) {
+      // One store-only rerun for the duplicate identity (see the NID
+      // batch): neither duplicate card is painted, no portal name is
+      // applied to either record.
+      started++;
+      const out = await checkSingleBrn(
+        { doc_type: 'BRN', nid_or_brn: brn, dob: normalizeVerdictDob(dob) },
+        null, { manual: false, isHead: false, storeOnly: true });
+      return { brn, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
+    }
     setBrnVerdict(cardEl, brn, 'checking', '');
     started++;
-    const out = await checkSingleBrn(rec, cardEl, { manual: false, isHead: false });
+    const out = await checkSingleBrn(rec, cardEl, { manual: false, isHead: false, storeOnly: isDuplicate });
     return { brn, verdict: out.verdict, reason: out.reason, superseded: !!out.superseded };
   });
   identityCheckTrackStart(started, landing);
@@ -15990,6 +16196,73 @@ function fcWidowBenefitEvidence(person) {
   if (/বিপত্নীক|widower/i.test(program)) return 'widower';
   return '';
 }
+// (v4.9.366) Remarried widow correction (head): an old widow
+// programme forces বিধবা 103 only when there is no current spouse
+// and no explicit Married evidence. A current Husband member or a
+// genuinely hand-picked/corrected বিবাহিত 101 wins and spouse names
+// are preserved; a stale derived Married 101 with no spouse/hand
+// evidence does not block the widow programme. A hand-picked
+// non-Married status (e.g. Divorced) also stands. Benefit
+// SSNP/DSS/card values are untouched here.
+function applyHeadWidowProgrammeMarital(data) {
+  if (!data || !data.head || data.head.gender === 'Male') return false;
+  const head = data.head;
+  if (fcWidowBenefitEvidence(head) !== 'widow') return false;
+  const members = Array.isArray(data.family_members)
+    ? data.family_members.filter(Boolean) : [];
+  const husband = members.find((m) =>
+    canonicalRelationName(m.relation) === 'Husband'
+    || Number(m.relationship_id || m.relation_id || 0) === 159) || null;
+  const corr = (data.corrections && data.corrections.head) || {};
+  const valid = [101, 102, 103, 104, 244, 245, 276];
+  const corrMarital = [corr.marital_status, corr.maritial_status_id,
+    corr.marital_status_id].map((v) => Number(v || 0))
+    .find((v) => valid.includes(v)) || 0;
+  const headMarital = Number(head.marital_status
+    ?? head.maritial_status_id ?? head.marital_status_id ?? 0) || 0;
+  const handMarried = corrMarital === 101
+    || (head.marital_hand_pick === true && headMarital === 101)
+    || (head.marital_source === 'ai_accepted' && headMarital === 101);
+  const handNonMarried = (corrMarital && corrMarital !== 101)
+    ? corrMarital
+    : (head.marital_hand_pick === true && valid.includes(headMarital)
+      && headMarital !== 101 ? headMarital : 0);
+  const setMarital = (want) => {
+    head.marital_status = want;
+    head.maritial_status_id = want;
+    head.marital_status_id = want;
+    if (data.corrections && data.corrections.head
+        && (corr.marital_status !== undefined
+          || corr.maritial_status_id !== undefined
+          || corr.marital_status_id !== undefined)) {
+      corr.marital_status = want;
+      corr.maritial_status_id = want;
+      corr.marital_status_id = want;
+    }
+  };
+  if (husband || handMarried) {
+    setMarital(101);
+    head.marital_inference = 'explicit';
+    head.marital_inference_reason = husband
+      ? 'current Husband member wins over widow programme'
+      : 'hand-picked Married wins over widow programme';
+    if (husband) {
+      if (!head.spouse_name_bn) head.spouse_name_bn = husband.name_bn || '';
+      if (!head.spouse_name_en) head.spouse_name_en = husband.name_en || '';
+    }
+    return true;
+  }
+  if (handNonMarried) {
+    setMarital(handNonMarried === 276 ? 103 : handNonMarried);
+    return true;
+  }
+  setMarital(103);
+  head.marital_inference = 'widow_benefit_evidence';
+  head.marital_inference_reason = 'widow programme, no current spouse or hand Married';
+  head.spouse_name_bn = ''; head.spouse_name_en = '';
+  head.husband_name_bn = ''; head.husband_name_en = '';
+  return true;
+}
 function applyMemberMaritalEvidence(data) {
   const changed = [];
   if (!data || !Array.isArray(data.family_members)) return changed;
@@ -16056,8 +16329,11 @@ function applyMemberMaritalEvidence(data) {
     if (father && mother && fAge !== null && mAge !== null) {
       const band = fcSpouseAgeBand(true, fAge - mAge);
       if (band === 'normal' || band === 'uncertain') {
-        if (!fcWidowBenefitEvidence(mother)) setMarital(mother, 101, 'parent_pair');
-        if (!fcWidowBenefitEvidence(father)) setMarital(father, 101, 'parent_pair');
+        // (v4.9.366) Current spouse pair wins over an old
+        // widow/widower programme (remarried): Married 101.
+        // Hand picks still win inside setMarital.
+        setMarital(mother, 101, 'parent_pair');
+        setMarital(father, 101, 'parent_pair');
         return;
       }
     }
@@ -16893,6 +17169,11 @@ function fcRunFamilyGraphPass(data, opts) {
   }
   if (typeof applyChildParentNames === 'function') {
     applyChildParentNames(data);
+  }
+  // (v4.9.366) Widow programme vs remarried evidence, after spouse
+  // assignment: current Husband/hand Married wins, else বিধবা.
+  if (typeof applyHeadWidowProgrammeMarital === 'function') {
+    applyHeadWidowProgrammeMarital(data);
   }
   return inferred;
 }
@@ -20494,6 +20775,7 @@ function clearIdentityVerdicts() {
   try { if (typeof postToParent === 'function') postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
   try { if (typeof nidCheckInFlight !== 'undefined') nidCheckInFlight.clear(); } catch (_) {}
   try { if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.clear(); } catch (_) {}
+  try { if (typeof midstreamRerunPending !== 'undefined') midstreamRerunPending.clear(); } catch (_) {}
 }
 // (v4.9.343) Family transition (Pull/Import/Extract/head change):
 // identity carriers of people NOT in the new family are pruned;
@@ -20548,6 +20830,18 @@ function pruneIdentityStateToFamily(data) {
     };
     pruneKeyMap(typeof benefitVerdicts !== 'undefined' ? benefitVerdicts : null);
     pruneKeyMap(typeof mobileCheckVerdicts !== 'undefined' ? mobileCheckVerdicts : null);
+    // (v4.9.366) A pending mid-stream rerun survives only for the
+    // new family's own exact ID+DOB; a stale family's key is dropped
+    // so it can never rerun against a later family.
+    if (typeof midstreamRerunPending !== 'undefined') {
+      for (const k of [...midstreamRerunPending]) {
+        const parts = String(k).split('|');
+        if (parts.length < 3
+            || !idDobs.has(parts[1] + '|' + normalizeVerdictDob(parts[2]))) {
+          midstreamRerunPending.delete(k);
+        }
+      }
+    }
     state.halnagad = null;
     if (typeof renderHalnagadNote === 'function') renderHalnagadNote();
     try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
@@ -24887,6 +25181,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       result.head.marital_status = 101;
       result.head.maritial_status_id = 101;
     }
+    // (v4.9.366) Widow programme remarried rule after inferred
+    // marital assignment (stale Married must not overwrite বিধবা;
+    // current Husband/hand Married must not become বিধবা).
+    if (typeof applyHeadWidowProgrammeMarital === 'function') {
+      applyHeadWidowProgrammeMarital(result);
+    }
   }
   // (v4.9.315) Same-ID preserved values overlay (see
   // fcPreservePersonValues): runs after relation/marital
@@ -27382,16 +27682,51 @@ async function startMidstreamCheck(cand, started) {
   if (kind === 'brn' && brnCheckVerdicts.has(value)) return false;
   started.add(key);
   const record = { doc_type: kind === 'brn' ? 'BRN' : 'NID', nid_or_brn: value, dob: dobRaw };
-  if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.add(kind + '|' + value + '|' + normalizeVerdictDob(dob));
-  const done = () => {
-    if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.delete(kind + '|' + value + '|' + normalizeVerdictDob(dob));
+  const dobNorm = normalizeVerdictDob(dob);
+  // (v4.9.366) Landing number at start: extraction landing (or a
+  // toggle-on/Universal batch) increments it and runs the batches.
+  // A settle before that increment leaves the one rerun to the
+  // landing batch; a settle after it means that batch already
+  // skipped this person as in-flight, so the rerun runs directly
+  // against the current family.
+  const landingAtStart = (typeof state !== 'undefined' && state)
+    ? (state._nidAutoCheckLanding || 0) : 0;
+  if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.add(key);
+  const done = (out) => {
+    if (typeof midstreamCheckInFlight !== 'undefined') midstreamCheckInFlight.delete(key);
     try { repaintMidstreamVerdict(kind, value); } catch (_) { /* card may be gone */ }
+    // Decided verdict (correct/mismatch/not-found) stored by exact
+    // ID+DOB: repaint above owns the card, no rerun, no auto-retry.
+    const verdicts = kind === 'nid' ? nidCheckVerdicts : brnCheckVerdicts;
+    const stored = verdicts.get(value);
+    const decided = !!(stored && storedVerdictMatchesDob(stored, dob)
+      && stored.verdict !== 'unverifiable')
+      || !!(out && !out.deferred && !out.superseded
+        && (out.verdict === 'correct' || out.verdict === 'mismatch'
+          || out.verdict === 'not_found'));
+    if (decided) {
+      if (typeof midstreamRerunPending !== 'undefined') midstreamRerunPending.delete(key);
+      return;
+    }
+    // Unverifiable / deferred / no stored verdict: exactly one
+    // landing/current auto-check rerun is owed.
+    if (typeof midstreamRerunPending === 'undefined') return;
+    midstreamRerunPending.add(key);
+    const st = (typeof state !== 'undefined') ? state : null;
+    if (!st) return;
+    const landingNow = st._nidAutoCheckLanding || 0;
+    const doneLanding = kind === 'nid'
+      ? st._nidAutoCheckDoneLanding : st._brnAutoCheckDoneLanding;
+    if (landingNow !== landingAtStart && doneLanding === landingNow
+        && typeof runMidstreamRerun === 'function') {
+      void runMidstreamRerun(kind, value, dobNorm);
+    }
   };
   try {
     const p = kind === 'nid' ? checkSingleNid(record, null, { manual: false, isHead: !!cand.isHead, storeOnly: true }) : checkSingleBrn(record, null, { manual: false, isHead: false, storeOnly: true });
-    void Promise.resolve(p).then(done, done);
+    void Promise.resolve(p).then(done, () => done(null));
   } catch (_) {
-    done();
+    done(null);
   }
   return true;
 }

@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v220';
+  const FC_INJECT_ACTUAL_VERSION = 'v221';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -3289,6 +3289,38 @@
         ||Number(m.relationship_id||m.relation_id)===159;
     })||null;
   }
+  // (v221) Remarried widow correction: an old widow programme
+  // forces বিধবা 103 only with no current spouse and no explicit
+  // Married evidence. Current Husband member or genuinely
+  // hand-picked/corrected বিবাহিত 101 wins; stale derived Married
+  // does not. Hand non-Married stands. Benefit values untouched.
+  function fcRemarriedEvidence(payload){
+    const head=(payload&&payload.head)||{};
+    const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
+    const husband=fcHalnagadHusband(payload);
+    const valid=new Set([101,102,103,104,244,245,276]);
+    const corrMarital=[corr.marital_status,corr.maritial_status_id,
+      corr.marital_status_id].map((v)=>Number(v||0))
+      .find((v)=>valid.has(v))||0;
+    const headMarital=Number(head.marital_status
+      ??head.maritial_status_id??head.marital_status_id??0)||0;
+    const handMarried=corrMarital===101
+      ||(head.marital_hand_pick===true&&headMarital===101)
+      ||(head.marital_source==='ai_accepted'&&headMarital===101);
+    const handNonMarried=(corrMarital&&corrMarital!==101)?corrMarital
+      :(head.marital_hand_pick===true&&valid.has(headMarital)
+        &&headMarital!==101?headMarital:0);
+    return {husband,handMarried,handNonMarried,
+      remarried:!!husband||handMarried};
+  }
+  function fcWidowProgrammeText(payload,extra){
+    const head=(payload&&payload.head)||{};
+    const req=(payload&&payload._fcRequestBenefit)||{};
+    const hg=(payload&&payload.halnagad)||{};
+    return [extra,req.programName,req.programNameBn,req.programNameEn,
+      head.benefit_status_program,head.benefit_program,
+      hg.program].filter(Boolean).join(' ');
+  }
   function fcHalnagadSpouseNames(payload, beneficiary){
     const head=(payload&&payload.head)||{};
     const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
@@ -3353,6 +3385,14 @@
       if(t==='separated'||t==='স্বামী নিগৃহীতা')return 104;
       return 0;
     };
+    // (v221) Widow programme: remarried evidence wins (101);
+    // otherwise বিধবা 103, ignoring stale derived Married.
+    if(/বিধবা|widow/i.test(fcWidowProgrammeText(payload))){
+      const ev=fcRemarriedEvidence(payload);
+      if(ev.remarried)return 101;
+      if(ev.handNonMarried)return ev.handNonMarried===276?103:ev.handNonMarried;
+      return String(head.gender||'').toLowerCase()==='male'?276:103;
+    }
     const vals=[corr.marital_status,corr.maritial_status_id,corr.marital_status_id,
       head.marital_status,head.maritial_status_id,head.marital_status_id,
       defs.marital_status,self.maritial_status_id,self.marital_status,
@@ -19272,12 +19312,17 @@
             ?? head.maritial_status_id
             ?? head.marital_status_id) : undefined);
       }
-      const requestBenefit = (payload && payload._fcRequestBenefit) || {};
-      const widowProgramme = isHead && /বিধবা|widow/i.test([
-        requestBenefit.programName, requestBenefit.programNameBn,
-        requestBenefit.programNameEn, head.benefit_status_program,
-        head.benefit_program].filter(Boolean).join(' '));
-      if (widowProgramme) row.marital_status_id = 103;
+      const requestBenefit = (payload && payload._fcRequestBenefit) || null;
+      const widowProgramme = isHead
+        && /বিধবা|widow/i.test(fcWidowProgrammeText(payload));
+      if (widowProgramme) {
+        // (v221) Remarried: current Husband/hand Married wins.
+        const ev = fcRemarriedEvidence(payload);
+        row.marital_status_id = ev.remarried ? 101
+          : (ev.handNonMarried
+            ? (ev.handNonMarried === 276 ? 103 : ev.handNonMarried)
+            : 103);
+      }
       if (blank(row.marital_status_id)) {
         const membersAll = (payload && payload.family_members) || [];
         const rels = membersAll.map((x) => String(x.relation
@@ -20023,15 +20068,31 @@
       || decision.source || '';
     head.benefit_status_program = programme;
     if (/বিধবা|widow/i.test(programme)) {
-      head.marital_status = 103;
-      head.maritial_status_id = 103;
-      head.marital_status_id = 103;
-      head.spouse_name_bn = ''; head.spouse_name_en = '';
-      head.husband_name_bn = ''; head.husband_name_en = '';
+      // (v221) Remarried widow: current Husband member or hand
+      // Married wins over the old programme; spouse names are
+      // preserved. No spouse/hand evidence: বিধবা 103 and stale
+      // spouse names clear. Hand non-Married stands.
+      const ev = fcRemarriedEvidence(payload);
+      const want = ev.remarried ? 101
+        : (ev.handNonMarried
+          ? (ev.handNonMarried === 276 ? 103 : ev.handNonMarried)
+          : 103);
+      head.marital_status = want;
+      head.maritial_status_id = want;
+      head.marital_status_id = want;
+      if (want === 101) {
+        if (ev.husband) {
+          if (!head.spouse_name_bn) head.spouse_name_bn = ev.husband.name_bn || '';
+          if (!head.spouse_name_en) head.spouse_name_en = ev.husband.name_en || '';
+        }
+      } else {
+        head.spouse_name_bn = ''; head.spouse_name_en = '';
+        head.husband_name_bn = ''; head.husband_name_en = '';
+      }
       if (payload.corrections && payload.corrections.head) {
-        payload.corrections.head.marital_status = 103;
-        payload.corrections.head.maritial_status_id = 103;
-        payload.corrections.head.marital_status_id = 103;
+        payload.corrections.head.marital_status = want;
+        payload.corrections.head.maritial_status_id = want;
+        payload.corrections.head.marital_status_id = want;
       }
     }
     if (payload._fcRequestBenefit.receiving) {
@@ -20611,11 +20672,16 @@
     const spouseRow = rows.slice(1).find(isSpouse)
       || (spouseMember ? rows[1 + members.indexOf(spouseMember)] : null);
     const benSpouse = (ben.family_members || []).find(isSpouse);
-    const widowHead = [103, 276].includes(Number(head.marital_status
-        || head.maritial_status_id || 0))
-      || /বিধবা|widow/i.test(String(head.benefit_status_program
-        || head.benefit_program || ''));
-    const marriedKnown = !widowHead && (!!spouseMember || !!spouseRow
+    // (v221) Remarried: current spouse/hand Married wins over
+    // widow programme for spouse-education too.
+    const remarriedEv = fcRemarriedEvidence(payload);
+    const widowHead = !remarriedEv.remarried
+      && !spouseMember && !spouseRow && !benSpouse
+      && ([103, 276].includes(Number(head.marital_status
+          || head.maritial_status_id || 0))
+        || /বিধবা|widow/i.test(fcWidowProgrammeText(payload)));
+    const marriedKnown = !widowHead && (remarriedEv.remarried
+      || !!spouseMember || !!spouseRow
       || !!benSpouse
       || Number(head.marital_status || head.maritial_status_id
         || ben.marital_status || 0) === 101);
