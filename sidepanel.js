@@ -320,7 +320,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.354-live';
+const CURRENT_VERSION_TAG = 'v4.9.355-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -329,7 +329,7 @@ const CURRENT_VERSION_TAG = 'v4.9.354-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v210';
+const EXPECTED_INJECTOR_VERSION = 'v211';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -23969,9 +23969,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // profession table (incomeGuessForHeadProfession). A rolled guess
   // is stored as the income, so it sticks on the next Extract.
   const headIncRaw = h.estimate_annual_income;
-  const headIncKnown = headIncRaw !== undefined && headIncRaw !== null && String(headIncRaw).trim() !== '' && Number(headIncRaw) !== 0;
-  const headPrevIncKnown = !!(headPrev && headPrev.estimate_annual_income !== undefined && headPrev.estimate_annual_income !== null && String(headPrev.estimate_annual_income).trim() !== '' && Number(headPrev.estimate_annual_income) !== 0);
-  if ((headIncKnown && h.income_explicit === true)
+  const headIncPresent = headIncRaw !== undefined && headIncRaw !== null && String(headIncRaw).trim() !== '' && Number.isFinite(Number(headIncRaw));
+  const headIncKnown = headIncPresent && Number(headIncRaw) !== 0;
+  // Exact pulled/imported/session head income incl. 0 (v4.9.355):
+  // explicit flag, or preserveOrder form value, never guessed over.
+  const headIncExact = headIncPresent && (h.income_explicit === true || preserveOrder);
+  const headPrevIncPresent = !!(headPrev && headPrev.estimate_annual_income !== undefined && headPrev.estimate_annual_income !== null && String(headPrev.estimate_annual_income).trim() !== '' && Number.isFinite(Number(headPrev.estimate_annual_income)));
+  const headPrevIncKnown = headPrevIncPresent && Number(headPrev.estimate_annual_income) !== 0;
+  const headPrevIncExact = headPrevIncPresent && headPrev.income_explicit === true;
+  if (headIncExact || (!headIncPresent && headPrevIncExact)
+      || (headIncKnown && h.income_explicit === true)
       || (!headIncKnown && headPrevIncKnown && headPrev.income_explicit === true)) {
     head.income_explicit = true;
   }
@@ -23983,7 +23990,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     && [incomeForHeadProfession(head.profession), LEGACY_HEAD_PROFESSION_INCOME[Number(head.profession)] || 0,
       incomeForProfession(head.livelihood_profession_id), LEGACY_PROFESSION_INCOME[Number(head.livelihood_profession_id)] || 0]
       .some((mid) => mid > 0 && isGuessedIncome(Number(value), mid));
-  if (headIncKnown && !headStaleGenericGuess(headIncRaw)) {
+  if (headIncExact) {
+    head.estimate_annual_income = Number(headIncRaw);
+  } else if (!headIncPresent && headPrevIncExact) {
+    head.estimate_annual_income = Number(headPrev.estimate_annual_income);
+  } else if (headIncKnown && !headStaleGenericGuess(headIncRaw)) {
     head.estimate_annual_income = Number(headIncRaw);
   } else if (!headIncKnown && headPrevIncKnown && !headStaleGenericGuess(headPrev.estimate_annual_income)) {
     head.estimate_annual_income = Number(headPrev.estimate_annual_income);
@@ -24460,9 +24471,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       delete entry.abroad_country;
     }
     const memIncRaw = m?.estimate_annual_income;
-    const memIncKnown = memIncRaw !== undefined && memIncRaw !== null && String(memIncRaw).trim() !== '' && Number(memIncRaw) !== 0;
+    const memIncPresent = memIncRaw !== undefined && memIncRaw !== null && String(memIncRaw).trim() !== '' && Number.isFinite(Number(memIncRaw));
+    const memIncKnown = memIncPresent && Number(memIncRaw) !== 0;
+    const memIncExact = memIncPresent && m?.income_explicit === true;
     const prevIncRaw = prevM2 ? prevM2.estimate_annual_income : undefined;
-    const prevIncKnown = prevIncRaw !== undefined && prevIncRaw !== null && String(prevIncRaw).trim() !== '' && Number(prevIncRaw) !== 0;
+    const prevIncPresent = prevIncRaw !== undefined && prevIncRaw !== null && String(prevIncRaw).trim() !== '' && Number.isFinite(Number(prevIncRaw));
+    const prevIncKnown = prevIncPresent && Number(prevIncRaw) !== 0;
+    const prevIncExact = prevIncPresent && prevM2?.income_explicit === true;
     // Country income (v4.9.173): a recognized OLD guess re-derives —
     // abroad Yes: a profession/legacy/previous-country guess becomes
     // the country guess (the old প্রবাসী 0 falls through below);
@@ -24482,11 +24497,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       : [storedCountryMid, prevCountryMid, entry.relation === 'Husband' ? 60000 : 0,
           ...(professionAliasIncomeMid(entry) && !(normOpts && normOpts.source === 'pull')
             ? memberIncomeOldGuessMids(entry, entry.livelihood_profession_id) : [])];
-    if ((memIncKnown && m?.income_explicit === true)
+    if (memIncExact || (!memIncPresent && prevIncExact)
+      || (memIncKnown && m?.income_explicit === true)
       || (!memIncKnown && prevIncKnown && prevM2?.income_explicit === true)) {
       entry.income_explicit = true;
     }
-    if (memIncKnown) {
+    if (memIncExact) {
+      entry.estimate_annual_income = Number(memIncRaw);
+    } else if (!memIncPresent && prevIncExact) {
+      entry.estimate_annual_income = Number(prevIncRaw);
+    } else if (memIncKnown) {
       entry.estimate_annual_income = Number(memIncRaw);
       rederiveMemberIncome(entry, incomeOldMids);
     } else if (entry.livelihood_profession_id !== undefined && entry.livelihood_profession_id !== null && String(entry.livelihood_profession_id).trim() !== '' && incomeGuessMidForMember(entry, entry.livelihood_profession_id) === 0) {

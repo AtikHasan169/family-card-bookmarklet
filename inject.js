@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v210';
+  const FC_INJECT_ACTUAL_VERSION = 'v211';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -9654,8 +9654,15 @@
   // (v38) Like pullId, but 0 counts — an annual income of 0 is a
   // real answer (the head's income), not a missing one.
   function pullNum(v) {
+    if (v === undefined || v === null || String(v).trim() === '') return undefined;
     const n = Number(v);
     return Number.isFinite(n) ? n : undefined;
+  }
+  // Exact pulled income (v4.9.355): present non-blank finite value,
+  // including 0, is the form's own answer — never a guess.
+  function pullIncomeValue(obj) {
+    if (!obj || typeof obj !== 'object') return undefined;
+    return pullNum(obj.estimate_annual_income);
   }
 
   function parseMemberRow(m) {
@@ -30817,6 +30824,14 @@
         education_status_id: pullId(d.education_status || d.education_status_id || (headRowFound ? headRowPull.education_status_id : undefined)),
         profession: pullId(d.profession),
         livelihood_profession_id: headRowFound ? pullId(headRowPull.livelihood_profession_id) : undefined,
+        // Annual income (v4.9.355): head self-row first, head form
+        // fallback; exact incl. 0, explicit so panel never guesses.
+        ...(() => {
+          const inc = headRowFound ? pullIncomeValue(headRowPull) : undefined;
+          const val = inc !== undefined ? inc : pullIncomeValue(d);
+          return val !== undefined
+            ? { estimate_annual_income: val, income_explicit: true } : {};
+        })(),
         marital_status: pullId(d.marital_status || d.maritial_status_id || (headRowFound ? headRowPull.maritial_status_id : undefined)),
         // Disability / health / benefit (v36): the head's ride on the
         // head member row (row 0) — the head form has no such fields.
