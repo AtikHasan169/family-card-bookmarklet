@@ -235,7 +235,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.343-live';
+const CURRENT_VERSION_TAG = 'v4.9.344-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -17996,6 +17996,10 @@ function setupUpdateChecker() {
 function toggleWarning(el) {
   if (!el.value || el.value.trim() === '') el.classList.add('field-warning');
   else el.classList.remove('field-warning');
+  if (el.getAttribute && el.getAttribute('data-field') === 'estimate_annual_income'
+      && typeof refreshAnnualIncomePreview === 'function') {
+    refreshAnnualIncomePreview(el);
+  }
 }
 
 // Disability type ask (v4.9.97): Disabled Yes with no type picked
@@ -18278,6 +18282,54 @@ function refreshChildParentInputs() {
 // empty. Used by the card inputs and by Copy.
 function displayTextValue(v) {
   return v !== undefined && v !== null && String(v).trim() !== '' ? String(v) : '';
+}
+
+// Annual income preview (v4.9.344): exact input stays exact; badge
+// beside it shows k from 1000 below 1 lakh, lakh from 100000.
+// Typing shortcuts convert to exact annual income: 10k, 1.5 lakh,
+// 2.6L. Incomplete/invalid shortcut text never replaces the stored
+// exact value, so tapping Auto-Fill/Request mid-type cannot send it.
+function parseAnnualIncomeInput(raw) {
+  if (raw === undefined || raw === null) return null;
+  const text = toEnglishDigits(String(raw)).trim().toLowerCase()
+    .replace(/,/g, '').replace(/\s+/g, ' ');
+  if (!text) return null;
+  const m = text.match(/^(\d+(?:\.\d+)?)\s*(k|lakh|lac|l)?$/);
+  if (!m) return null;
+  const amount = Number(m[1]);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  const mult = !m[2] ? 1 : (m[2] === 'k' ? 1000 : 100000);
+  return Math.round(amount * mult);
+}
+function formatAnnualIncomePreview(raw) {
+  const value = parseAnnualIncomeInput(raw);
+  if (value === null || value < 1000) return '';
+  const trim = (n) => String(Math.floor(n * 100) / 100);
+  return value < 100000
+    ? trim(value / 1000) + 'k'
+    : trim(value / 100000) + ' lakh';
+}
+function refreshAnnualIncomePreview(inputEl) {
+  if (!inputEl || !inputEl.parentElement || !inputEl.parentElement.querySelector) return;
+  const badge = inputEl.parentElement.querySelector('[data-income-preview="1"]');
+  if (!badge) return;
+  const text = formatAnnualIncomePreview(inputEl.value);
+  badge.textContent = text;
+  badge.style.display = text ? '' : 'none';
+}
+function wrapAnnualIncomeInput(inputEl) {
+  const wrap = document.createElement('div');
+  wrap.setAttribute('data-income-wrap', '1');
+  wrap.style.cssText = 'display:flex; align-items:center; gap:6px; width:100%; min-width:0;';
+  inputEl.style.flex = '1 1 auto';
+  inputEl.style.minWidth = '0';
+  inputEl.style.width = 'auto';
+  const badge = document.createElement('span');
+  badge.setAttribute('data-income-preview', '1');
+  badge.style.cssText = 'flex:0 0 auto; padding:3px 8px; border-radius:999px; background:var(--accent-soft, rgba(37,99,235,.12)); color:var(--accent, #2563eb); font-size:11px; font-weight:800; line-height:1.35; white-space:nowrap;';
+  wrap.append(inputEl, badge);
+  refreshAnnualIncomePreview(inputEl);
+  return wrap;
 }
 // --- end Text display value ---
 
@@ -19289,7 +19341,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.type = 'text';
     inputEl.setAttribute('data-field', f.key);
     inputEl.value = displayTextValue(f.key.endsWith('_en') && typeof targetObj[f.key] === 'string' ? targetObj[f.key].toUpperCase() : targetObj[f.key]);
-    inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : '—';
+    inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : (f.key === 'estimate_annual_income' ? '75000 / 75k / 1.5 lakh' : '—');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
 
@@ -19365,6 +19417,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         if (convertCardMobile(inputEl, targetObj)) syncJsonOutput();
         toggleMobileWarning(inputEl, targetObj);
       }
+      if (f.key === 'estimate_annual_income') {
+        inputEl.value = displayTextValue(targetObj[f.key]);
+        refreshAnnualIncomePreview(inputEl);
+      }
     });
 
     inputEl.addEventListener('input', (e) => {
@@ -19382,6 +19438,20 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       } else if (f.key.endsWith('_bn')) {
         // Bangla name: no English letters.
         val = stripLatinLetters(val);
+      } else if (f.key === 'estimate_annual_income') {
+        const parsedIncome = parseAnnualIncomeInput(val);
+        if (parsedIncome !== null) {
+          val = String(parsedIncome);
+          // Complete shortcut becomes the exact number immediately;
+          // plain exact typing is left untouched.
+          if (/[a-z]/i.test(inputEl.value)) inputEl.value = val;
+        } else if (String(val).trim() === '') {
+          val = '';
+        } else {
+          // Incomplete shortcut (e.g. "1.5 la"): keep last exact
+          // stored value until the shortcut is complete/valid.
+          val = oldVal;
+        }
       }
       // DOB (v4.9.43): the hyphens fill themselves in — typing 20
       // shows 20- and 2001 shows 20-01- as you type, so the hyphen
@@ -19401,6 +19471,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (f.key === 'estimate_annual_income') {
         if (String(val).trim() === '' || Number(val) === 0) delete targetObj.income_explicit;
         else targetObj.income_explicit = true;
+        refreshAnnualIncomePreview(inputEl);
       }
       if (f.key === 'dob') {
         // (v4.9.154) A hand-edited birth date drops the stored
@@ -19542,6 +19613,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // and the configured proxy answers health.
     return wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard);
   }
+  if (f.key === 'estimate_annual_income') return wrapAnnualIncomeInput(inputEl);
   return inputEl;
 }
 
