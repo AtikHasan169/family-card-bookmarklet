@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v214';
+  const FC_INJECT_ACTUAL_VERSION = 'v215';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -2330,6 +2330,10 @@
           }
           return matched;
         }, { modelValue: d ? d.account_owner : undefined });
+        if (d && (d.account_owner === undefined || d.account_owner === null
+            || d.account_owner === '')) {
+          setReactive(vmHead, d, 'account_owner', 142);
+        }
         if (accountChanged) triggerVeeValidate(wrap);
       }
 
@@ -2438,6 +2442,21 @@
         }
       };
       set('account_type', 1);
+      set('account_owner', fcBankOwnerId(h.account_owner_id,
+        h.account_owner, headTarget.account_owner));
+      if (vmHead) {
+        const ownId = Number(headTarget.account_owner) || 142;
+        const ownList = Array.isArray(vmHead.mobile_ownership)
+          ? vmHead.mobile_ownership : [];
+        if (!ownList.some((x) => Number(x && (x.id ?? x.value)) === ownId)) {
+          vmHead.mobile_ownership = [{ id: ownId, value: ownId,
+            value_bn: ownId === 142 ? 'নিজ' : String(ownId),
+            value_en: ownId === 142 ? 'Myself' : String(ownId),
+            name_bn: ownId === 142 ? 'নিজ' : String(ownId),
+            name_en: ownId === 142 ? 'Myself' : String(ownId) }, ...ownList];
+          changed = true;
+        }
+      }
       if (headTarget.mfs_name !== null && headTarget.mfs_name !== undefined
           && headTarget.mfs_name !== '') set('mfs_name', null);
       const bankId = Number(headTarget.bank_name || h.bank_name_id
@@ -5106,6 +5125,44 @@
     return /^(not applicable|n\/?a|প্রযোজ্য নয়|প্রযোজ্য নয়)$/i
       .test(String(v ?? '').trim());
   }
+  // (v215) Bank Owner is required: explicit valid owner stands,
+  // blank/invalid defaults Self/Myself lookup 142 (নিজ). Normal
+  // ensure previously set Sonali/branch but never owner, so the
+  // opened draft showed Owner blank required and Bank proof
+  // passed without checking it.
+  function fcBankOwnerId(...vals) {
+    for (const raw of vals) {
+      if (raw === undefined || raw === null || raw === '') continue;
+      const v = (raw && typeof raw === 'object')
+        ? (raw.id ?? raw.value ?? raw.value_en ?? raw.value_bn
+          ?? raw.name_en ?? raw.name_bn ?? raw.name ?? '') : raw;
+      if ([142, 143, 144, 148].includes(Number(v))) return Number(v);
+      const t = String(v).trim();
+      if (/^(নিজ|myself|self)$/i.test(t)) return 142;
+      if (/পরিবারের সদস্য|family member/i.test(t)) return 143;
+      if (/নিকট আত্ম|close relative/i.test(t)) return 144;
+      if (/^(অন্যান্য|other)$/i.test(t)) return 148;
+    }
+    return 142;
+  }
+  function fcBankOwnerIdFromPayload(payload, fallback) {
+    const head = (payload && payload.head) ? payload.head : (payload || {});
+    return fcBankOwnerId(head.account_owner_id, head.account_owner,
+      fallback);
+  }
+  function fcEnsureBankOwner(owner, payload) {
+    const id = fcBankOwnerIdFromPayload(payload,
+      owner && owner.data && owner.data.account_owner);
+    if (owner) {
+      owner._fcBankOwnerId = id;
+      for (const obj of [owner.data, owner.form, owner.bankForm]) {
+        if (obj && typeof obj === 'object') {
+          try { obj.account_owner = id; } catch (_) {}
+        }
+      }
+    }
+    return id;
+  }
   function fcExplicitBankAccount(src) {
     const head = (src && src.head) ? src.head : (src || {});
     const digits = (v) => toEnDigits(String(v ?? '')).replace(/\D+/g, '');
@@ -5142,6 +5199,7 @@
         fcClearBankAccountObj(obj, explicit, owner);
       }
       if (owner.data) owner.data.account_type = 1;
+      fcEnsureBankOwner(owner, payload);
     }
     return explicit;
   }
@@ -5153,7 +5211,11 @@
       ? gotName === ex.account_name : gotName === '';
     const numOk = ex.account_number
       ? gotNum === ex.account_number : gotNum === '';
-    return nameOk && numOk;
+    const ownerOk = !!root && root.account_owner !== undefined
+      && root.account_owner !== null && root.account_owner !== ''
+      && fcBankOwnerId(root.account_owner)
+        === fcBankOwnerIdFromPayload(payload);
+    return nameOk && numOk && ownerOk;
   }
 
   // Name corrections (v62): write the recorded corrected names onto
@@ -6036,7 +6098,7 @@
         { scope:'data',key:'account_type',value:headMember.account_type },
         { scope:'data',key:'bank_division_id',value:headMember.bank_division_id||headMember.address_division_id },
         { scope:'data',key:'bank_district_id',value:headMember.bank_district_id||headMember.address_district_id },
-        { scope:'data',key:'account_owner',value:headMember.account_owner_id },
+        { scope:'data',key:'account_owner',value:headMember.account_owner_id || fcBankOwnerId(headMember.account_owner) },
         { scope:'data',key:'bank_name',value:headMember.bank_name_id },
         { scope:'data',key:'branch_name',value:undefined }, // branch only via ensureBranchInClick explicit-match
         { scope:'data',key:'mobile_operator',value:headMember.mobile_operator_id }
@@ -16045,11 +16107,29 @@
         if (src.branch_name !== undefined) {
           fcReqVisualSet(vm, data, 'branch_name', src.branch_name);
         }
+        const bankOwnerId = fcBankOwnerId(src.account_owner,
+          owner && owner._fcBankOwnerId,
+          opts.payload && opts.payload.head
+            && opts.payload.head.account_owner_id,
+          opts.payload && opts.payload.head
+            && opts.payload.head.account_owner);
+        fcReqVisualSet(vm, data, 'account_owner', bankOwnerId);
+        const ownList = Array.isArray(vm.mobile_ownership)
+          ? vm.mobile_ownership : [];
+        if (!ownList.some((x) => Number(x && (x.id ?? x.value)) === bankOwnerId)) {
+          vm.mobile_ownership = [{ id: bankOwnerId, value: bankOwnerId,
+            value_bn: bankOwnerId === 142 ? 'নিজ' : String(bankOwnerId),
+            value_en: bankOwnerId === 142 ? 'Myself' : String(bankOwnerId),
+            name_bn: bankOwnerId === 142 ? 'নিজ' : String(bankOwnerId),
+            name_en: bankOwnerId === 142 ? 'Myself' : String(bankOwnerId) },
+            ...ownList];
+        }
         // (v171) Account name/number visual blank unless
         // explicit panel values; clear watcher mobile copy.
         fcClearBankAccountObj(data,
           (owner && owner._fcExplicitBankAccount)
             || fcExplicitBankAccount(opts.payload), vm);
+        fcReqVisualSet(vm, data, 'account_owner', bankOwnerId);
         fcReqVisualSet(vm, data, 'account_type', 1);
       };
     } else if (moduleName === 'address') {
@@ -16578,16 +16658,40 @@
     }
     return { ok: true, reason: '' };
   }
-  function fcPhotoUrlPathMatches(dataUrl, storedPath) {
-    const url = String(dataUrl || '');
-    const stored = String(storedPath || '').replace(/^\/+/, '');
-    if (!/^https:\/\//i.test(url) || !stored) return false;
+  // (v215) Exact stored-photo key equivalence: transport
+  // wrappers only (https host, /cloud/, /storage/, query/hash,
+  // URL encoding, leading slash) are stripped; the remaining
+  // full key must match character-for-character. Basename-only
+  // or suffix matching could accept a different photo, while
+  // raw string matching rejected the same linked key returned
+  // as a gateway URL / storage path in read-back.
+  function fcPhotoStoredKey(value) {
+    let v = String(value || '').trim();
+    if (!v || v.startsWith('data:')) return '';
     try {
-      const path = decodeURIComponent(new URL(url).pathname)
-        .replace(/^\/+/, '');
-      return path === stored || path.endsWith('/' + stored)
-        || stored.endsWith('/' + path);
-    } catch (_) { return false; }
+      if (/^https?:\/\//i.test(v)) v = new URL(v).pathname;
+    } catch (_) {}
+    v = v.replace(/[?#].*$/, '').replace(/\\/g, '/');
+    try { v = decodeURIComponent(v); } catch (_) {}
+    v = v.replace(/^\/+/, '').replace(/\/{2,}/g, '/')
+      .replace(/^(?:\.\/)+/, '');
+    let prev = '';
+    while (v !== prev) {
+      prev = v;
+      v = v.replace(/^(?:api\/v1\/)?(?:cloud|storage)\//i, '')
+        .replace(/^public\//i, '');
+    }
+    return v;
+  }
+  function fcPhotoStoredKeysEqual(a, b) {
+    const ka = fcPhotoStoredKey(a);
+    const kb = fcPhotoStoredKey(b);
+    return !!ka && ka === kb
+      && !isPlaceholderPhotoValue(ka)
+      && !isPlaceholderPhotoValue(kb);
+  }
+  function fcPhotoUrlPathMatches(dataUrl, storedPath) {
+    return fcPhotoStoredKeysEqual(dataUrl, storedPath);
   }
   // Stored path counts as done only with owner/hash proof:
   // identity-proven read-back, exact-once landed record for this
@@ -16622,13 +16726,13 @@
       try {
         const ek = fcExactOnceKey(fcPayloadHeadId(payload), slot, im);
         const rec = ek && fcExactOnce.landed.get(ek);
-        if (rec && rec.path === stored) return true;
+        if (rec && fcPhotoStoredKeysEqual(rec.path, stored)) return true;
       } catch (_) {}
     }
     const owner = o.owner;
     const proven = owner && owner._fcProvenPhotoPaths
       && owner._fcProvenPhotoPaths[slot];
-    if (proven && proven.path === stored
+    if (proven && fcPhotoStoredKeysEqual(proven.path, stored)
         && fcIdsMatch(proven.headId, fcPayloadHeadId(payload))) return true;
     return false;
   }
@@ -18698,8 +18802,10 @@
     // Website blocks MFS — Bank account only, in every mode.
     // (v171) Account name/number blank unless explicit panel.
     fcReqClearBankAccount(owner, payload);
+    const bankOwnerId = fcEnsureBankOwner(owner, payload);
     d.account_type = 1;
     d.mfs_name = null;
+    d.account_owner = bankOwnerId;
     if (!d.bank_district_id) {
       d.bank_district_id = head.bank_district_id || head.address_district_id
         || head.permanent_address_district_id || d.bank_district_id;
@@ -18847,6 +18953,7 @@
       if (nodes.vmHead && nodes.vmHead !== owner) {
         const ht = getHeadTargetObj(nodes.vmHead) || d;
         ht.account_type = 1; ht.mfs_name = null;
+        ht.account_owner = bankOwnerId;
         ht.bank_name = bank.id;
         if (nodes.vmHead.$el) {
           nodes.vmHead.banks = banks;
@@ -18854,8 +18961,9 @@
         }
         await ensureBranchInClick(nodes.vmHead, nodes.allVms, ht,
           { ...head, bank_name_id: bank.id, branch_name_id: pick,
-            account_type: 1 });
+            account_owner_id: bankOwnerId, account_type: 1 });
         ht.bank_name = bank.id; ht.branch_name = pick;
+        ht.account_owner = bankOwnerId;
         ht.account_type = 1; ht.mfs_name = null;
       } else if (owner.$el) {
         syncSingleBranch(owner, d, { id: pick, names: [] });
@@ -18865,7 +18973,9 @@
     d.bank_name = bank.id; d.branch_name = pick;
     fcReqClearBankAccount(owner, payload);
     d.bank_name = bank.id; d.branch_name = pick; d.account_type = 1;
+    d.account_owner = fcEnsureBankOwner(owner, payload);
     return { needed: true, bank: bank.id, branch: pick,
+      accountOwner: d.account_owner,
       bankName: owner._fcBankName, branchName: owner._fcBranchName,
       branches, banks };
   }
@@ -18955,6 +19065,8 @@
           'mfs_number']) { try { fd.delete(k); } catch (_) {} }
       if (_ex.account_name) fd.set('account_name', _ex.account_name);
       if (_ex.account_number) fd.set('account_number', _ex.account_number);
+      fd.set('account_owner', String(fcBankOwnerId(d.account_owner,
+        owner && owner._fcBankOwnerId)));
       fd.set('account_type', '1');
     }
     if (['address','all'].includes(moduleName)) {
@@ -25029,7 +25141,8 @@
           if (typeof v === 'string' && v && !v.startsWith('data:')
               && !/^https?:\/\//i.test(v)
               && fcStoredPhotoProven(payload, f, v,
-                { identityProvenReadback: !!(opts && opts.identityProvenReadback) })) {
+                { owner,
+                  identityProvenReadback: !!(opts && opts.identityProvenReadback) })) {
             try { fd.set(f, v); } catch (_) {}
           }
         }
@@ -25076,11 +25189,14 @@
         if (typeof v === 'string' && v && !v.startsWith('data:')
             && !/^https?:\/\//i.test(v)
             && fcStoredPhotoProven(opts.payload || {}, f, v,
-              { identityProvenReadback: !!(opts && opts.identityProvenReadback) })) fd.set(f, v);
+              { owner,
+                identityProvenReadback: !!(opts && opts.identityProvenReadback) })) fd.set(f, v);
         else { try { fd.delete(f); } catch (_) {} }
       }
       fd.set('is_declaration_consented',
         opts.consentValue === undefined ? '1' : String(opts.consentValue));
+      fd.set('account_owner', String(fcEnsureBankOwner(owner,
+        opts.payload || {})));
       fd.set('account_type', '1');
       const _exAll = (owner && owner._fcExplicitBankAccount)
         || fcExplicitBankAccount(opts.payload || {});
@@ -25114,9 +25230,8 @@
       fd.set('account_type', '1');
       fd.set('bank_name', String(owner.data.bank_name));
       fd.set('branch_name', String(owner.data.branch_name));
-      if (owner.data.account_owner) {
-        fd.set('account_owner', String(owner.data.account_owner));
-      }
+      fd.set('account_owner', String(fcEnsureBankOwner(owner,
+        opts.payload || {})));
       const _exBank = (owner && owner._fcExplicitBankAccount)
         || fcExplicitBankAccount(opts.payload || {});
       for (const k of ['mfs_name','mfs_number','account_name',
@@ -25250,12 +25365,40 @@
     const headId = fcPayloadHeadId(payload);
     const checks = [];
     if (headId) checks.push(['identity', digits.includes(headId)]);
-    const photoPaths = ['image', 'signature', 'house_image']
-      .map((f) => { try { return storedMediaPath(mediaVm || owner, f); } catch (_) { return ''; } })
-      .filter(Boolean);
-    if (photoPaths.length) {
-      checks.push(['photos', photoPaths.every((pp) =>
-        text.includes(String(pp).split('/').pop()))]);
+    {
+      const rootP = (readback && (readback.data
+        && readback.data.application || readback.application
+        || readback.data || readback)) || {};
+      const photoOk = ['image', 'signature', 'house_image'].every((f) => {
+        const got = rootP[f] || (rootP.media && rootP.media[f])
+          || (rootP.photos && rootP.photos[f]) || '';
+        if (!got || isPlaceholderPhotoValue(got)) return false;
+        const im = fcReqPanelPhoto(payload, f);
+        const proven = owner && owner._fcProvenPhotoPaths
+          && owner._fcProvenPhotoPaths[f];
+        const expected = [];
+        if (proven && proven.path
+            && fcIdsMatch(proven.headId, headId)) expected.push(proven.path);
+        if (im && /^https:\/\//i.test(String(im.dataUrl || ''))) {
+          expected.push(im.dataUrl);
+        }
+        if (!expected.length) {
+          // Uploaded data photo / resumed slot: identity-proven
+          // read-back presence is the proof (path was server-
+          // assigned); owner/media paths only as fallback exact.
+          if (im && String(im.dataUrl || '').startsWith('data:')) return true;
+          try {
+            const mp = storedMediaPath(mediaVm || owner, f);
+            if (mp) expected.push(mp);
+          } catch (_) {}
+          if (owner && owner.data && owner.data[f]) {
+            expected.push(owner.data[f]);
+          }
+          if (!expected.length) return true;
+        }
+        return expected.some((e) => fcPhotoStoredKeysEqual(e, got));
+      });
+      checks.push(['photos', photoOk]);
     }
     const memberCount = Array.isArray(payload.family_members)
       ? payload.family_members.length : 0;
@@ -26279,6 +26422,26 @@
         } else {
           fcReqCaptureIds(readback, 'final draft read-back',
             { draftId, scoreSource: 'server draft read-back' });
+        }
+      }
+      if (readback && readbackIdentityOk
+          && fcReqReadbackCheck(readback, payload, owner, mediaVm)
+            .includes('photos')) {
+        // (v215) One bounded re-read for eventual consistency:
+        // photos module just saved; exact key equivalence still
+        // decides, a different photo never passes on retry.
+        try {
+          await new Promise((r) => setTimeout(r, 800));
+          fcReqThrowIfCancelled('readback');
+          const rr = await owner.$axios.get(fcReqApiUrl(owner,
+            'family-card/applications/draft/'
+            + encodeURIComponent(String(draftId))),
+            { params: { lang: 'bn' }, timeout: 60000 });
+          const rb2 = (rr && rr.data && (rr.data.data || rr.data)) || {};
+          if (fcReqIdentityVerdict(payload,
+              fcReqHeadDetailFrom(rb2)).ok) readback = rb2;
+        } catch (e) {
+          if (fcRequestCancelled) throw e;
         }
       }
       if (readback && readbackIdentityOk) {
