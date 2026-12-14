@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v217';
+  const FC_INJECT_ACTUAL_VERSION = 'v218';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -19252,14 +19252,27 @@
       // only marital_status_id dropped real values (v285 stop:
       // marital missing member1/3/4). Corrections already merged
       // into m; old row is the fallback.
-      if (!blank(m.maritial_status_id ?? m.marital_status ?? m.marital_status_id)
-          || blank(row.marital_status_id)) {
-        row.marital_status_id = m.maritial_status_id
-          ?? m.marital_status ?? m.marital_status_id
+      // (v218) Head priority matches Personal Info: corrected
+      // marital_status beats a stale maritial_status_id, so a
+      // Widow head cannot become Married in Family Members.
+      const maritalWant = isHead
+        ? (m.marital_status ?? m.maritial_status_id
+          ?? m.marital_status_id)
+        : (m.maritial_status_id ?? m.marital_status
+          ?? m.marital_status_id);
+      if (!blank(maritalWant) || blank(row.marital_status_id)) {
+        row.marital_status_id = maritalWant
           ?? old.maritial_status_id ?? old.marital_status
-          ?? (isHead ? (head.maritial_status_id ?? head.marital_status
+          ?? (isHead ? (head.marital_status
+            ?? head.maritial_status_id
             ?? head.marital_status_id) : undefined);
       }
+      const requestBenefit = (payload && payload._fcRequestBenefit) || {};
+      const widowProgramme = isHead && /বিধবা|widow/i.test([
+        requestBenefit.programName, requestBenefit.programNameBn,
+        requestBenefit.programNameEn, head.benefit_status_program,
+        head.benefit_program].filter(Boolean).join(' '));
+      if (widowProgramme) row.marital_status_id = 103;
       if (blank(row.marital_status_id)) {
         const membersAll = (payload && payload.family_members) || [];
         const rels = membersAll.map((x) => String(x.relation
@@ -19329,6 +19342,32 @@
       }
       row.facilities_ids = [...new Set(fac.filter((x) =>
         [162,163,164,165,166,167,168,169,170,171,172,185].includes(x)))];
+      // (v218) Fresh Request eligibility is authoritative for
+      // the head: Waiting/Inactive/Deleted/application must not
+      // inherit Active SSNP/DSS/card values from the old row.
+      // Strong hand/pulled cards already kept on the panel head
+      // remain; auto/legacy benefit values do not.
+      if (isHead && requestBenefit && requestBenefit.receiving === false
+          && ['beneficiary', 'beneficiary-only', 'application',
+            'application-only', 'none'].includes(requestBenefit.kind)) {
+        const proof = strongBenefitCardProof(head);
+        const sources = (head.facilities_card_sources
+          && typeof head.facilities_card_sources === 'object')
+          ? head.facilities_card_sources : {};
+        row.facilities_ids = row.facilities_ids.filter((id) =>
+          proof[String(id)] || sources[String(id)] === 'hand'
+          || sources[String(id)] === 'pulled');
+        if (!row.facilities_ids.length
+            && !(head.benefit_ssnp_auto === false
+              && Number(head.is_ssnp_covered) === 1)) {
+          row.is_ssnp_covered = 0;
+        }
+        if (!row.facilities_ids.includes(162)
+            && !(head.benefit_dss_auto === false
+              && Number(head.is_dss_training_or_financial_benefit) === 1)) {
+          row.is_dss_training_or_financial_benefit = 0;
+        }
+      }
       delete row.benefit_card_id; delete row.benefit_auto_card_id;
       if (blank(row.is_abroad)) row.is_abroad = 0;
       if (blank(row.is_gov_job_holder)) {
@@ -19822,9 +19861,25 @@
     const programId = Number(root.main_program_id || b.main_program_id
       || root.current_program_id || b.current_program_id
       || (program && typeof program === 'object' && program.id) || 0);
-    const programName = String(typeof program === 'string' ? program
-      : (program && (program.name_en || program.name
-        || program.name_bn)) || '');
+    const programNameEn = String(typeof program === 'string' ? program
+      : (program && (program.name_en || program.name)) || '');
+    const programNameBn = String((program
+      && typeof program === 'object' && program.name_bn) || '');
+    const programName = programNameEn || programNameBn;
+    // (v218) Programme status is part of the decision, not
+    // routing-only metadata: beneficiary 1 Active (or legacy
+    // missing status) receives; 2 Inactive / 3 Waiting /
+    // 4 Deleted and every application do not.
+    const rawStatus = (program && typeof program === 'object')
+      ? program.status : null;
+    const statusCode = (rawStatus === null || rawStatus === undefined
+      || rawStatus === '' || !Number.isFinite(Number(rawStatus)))
+      ? null : Number(rawStatus);
+    const statusSource = source === 'application'
+      ? 'application' : 'beneficiary';
+    const statusLabel = benefitStatusLabel(statusSource, statusCode);
+    const receiving = (beneficiaryId || source === 'beneficiary')
+      && (statusCode === null || statusCode === 1);
     const familyCardProgram = programId === 24
       || /family\s*card|ফ্যামিলি\s*কার্ড/i.test(programName);
     const alreadyFamilyCard = codes.includes('already_family_card')
@@ -19836,7 +19891,8 @@
         && root.can_offer_migrate !== true);
     if (alreadyFamilyCard) {
       return { kind: 'family-card-application', canOffer: false, source: source || 'application',
-        codes, programId, programName,
+        codes, programId, programName, programNameBn, programNameEn,
+        statusCode, statusLabel, statusSource, receiving,
         applicationId,
         draftId: root.draft_id || b.draft_id || '',
         familyId: root.family_id || b.family_id || '',
@@ -19844,7 +19900,8 @@
     }
     if (codes.includes('application_missing')
         && !beneficiaryId && !applicationId && !program) {
-      return { kind: 'none', canOffer: false, source, codes, programId, programName,
+      return { kind: 'none', canOffer: false, source, codes, programId, programName, programNameBn, programNameEn,
+        statusCode, statusLabel, statusSource, receiving,
         detail: 'normal · no benefit (application_missing)' };
     }
     const canOffer = root.can_offer_migrate === true
@@ -19854,7 +19911,8 @@
       return { kind: canOffer && !familyCardProgram
           ? 'beneficiary' : 'beneficiary-only',
         canOffer, source: source || 'beneficiary',
-        codes, programId, programName,
+        codes, programId, programName, programNameBn, programNameEn,
+        statusCode, statusLabel, statusSource, receiving,
         detail: canOffer && !familyCardProgram
           ? 'halnagad beneficiary'
             + (programName ? ' · ' + programName : '')
@@ -19862,7 +19920,8 @@
     }
     if (source === 'application' || applicationId) {
       return { kind: canOffer && !familyCardProgram ? 'application' : 'application-only',
-        canOffer, source: 'application', codes, programId, programName,
+        canOffer, source: 'application', codes, programId, programName, programNameBn, programNameEn,
+        statusCode, statusLabel, statusSource, receiving,
         detail: canOffer && !familyCardProgram
           ? 'halnagad application'
             + (programName ? ' · ' + programName : '')
@@ -19870,8 +19929,138 @@
     }
     // can_offer_migrate alone, without beneficiary/application
     // source or id, is not halnagad evidence.
-    return { kind: 'none', canOffer, source, codes, programId, programName,
+    return { kind: 'none', canOffer, source, codes, programId, programName, programNameBn, programNameEn,
+        statusCode, statusLabel, statusSource, receiving,
       detail: codes.length ? 'normal (' + codes.join(', ') + ')' : 'normal' };
+  }
+  // (v218) Preview and confirm eligibility may each carry only
+  // part of the programme evidence. Merge without letting a
+  // blank confirm field erase preview status/programme.
+  function fcReqMergeBenefitDecisions(a, b) {
+    const x = a || {}; const y = b || {};
+    const meaningful = (d) => d && ['beneficiary', 'beneficiary-only',
+      'application', 'application-only'].includes(d.kind);
+    const base = meaningful(y) ? y : (meaningful(x) ? x : y);
+    const other = base === y ? x : y;
+    const pick = (key) => {
+      const v = base[key];
+      return (v !== undefined && v !== null && v !== '')
+        ? v : other[key];
+    };
+    return { ...other, ...base,
+      kind: pick('kind') || 'none',
+      source: pick('source') || '',
+      programId: pick('programId') || 0,
+      programName: pick('programName') || '',
+      programNameBn: pick('programNameBn') || '',
+      programNameEn: pick('programNameEn') || '',
+      statusCode: pick('statusCode') ?? null,
+      statusLabel: pick('statusLabel') || '',
+      statusSource: pick('statusSource') || '',
+      canOffer: !!(x.canOffer || y.canOffer),
+      receiving: base.receiving !== undefined
+        ? !!base.receiving : !!other.receiving };
+  }
+  // (v218) Apply fresh Request eligibility to the payload head
+  // before Personal/Family/Programme builders run. Migration
+  // eligibility and receiving status stay separate: Waiting can
+  // migrate, but SSNP/DSS/card are No/No/none. A widow programme
+  // also fixes marital status in every key.
+  function fcReqApplyBenefitDecision(payload, decision) {
+    if (!payload || !decision
+        || decision.kind === 'family-card-application') return decision;
+    const head = payload.head || (payload.head = {});
+    const programme = [decision.programNameBn, decision.programNameEn,
+      decision.programName].filter(Boolean).join(' ').trim();
+    payload._fcRequestBenefit = { ...decision,
+      receiving: !!decision.receiving
+        && Number(decision.programId) !== 24
+        && !/family\s*card|ফ্যামিলি\s*কার্ড/i.test(programme) };
+    head.benefit_status_code = decision.statusCode ?? null;
+    head.benefit_status_label = decision.statusLabel || '';
+    head.benefit_status_source = decision.statusSource
+      || decision.source || '';
+    head.benefit_status_program = programme;
+    if (/বিধবা|widow/i.test(programme)) {
+      head.marital_status = 103;
+      head.maritial_status_id = 103;
+      head.marital_status_id = 103;
+      head.spouse_name_bn = ''; head.spouse_name_en = '';
+      head.husband_name_bn = ''; head.husband_name_en = '';
+      if (payload.corrections && payload.corrections.head) {
+        payload.corrections.head.marital_status = 103;
+        payload.corrections.head.maritial_status_id = 103;
+        payload.corrections.head.marital_status_id = 103;
+      }
+    }
+    if (payload._fcRequestBenefit.receiving) {
+      const cardId = halnagadCardId(programme);
+      const handSsnpNo = head.ssnp_explicit === true
+        && Number(head.is_ssnp_covered) === 0;
+      head.benefit_program = programme;
+      head.benefit_card_id = cardId;
+      if (!handSsnpNo) {
+        head.is_ssnp_covered = 1;
+        head.ssnp_explicit = true;
+        head.benefit_ssnp_auto = true;
+      } else if (cardId) {
+        head.benefit_card_hand_deselected = cardId;
+      }
+      if (cardId) {
+        sanitizeBenefitCards(head, {
+          autoCardId: cardId, benefitEvidence: true });
+        if (cardId === 162 && !handSsnpNo
+            && !(head.dss_explicit === true
+              && Number(head.is_dss_training_or_financial_benefit) === 0)) {
+          head.is_dss_training_or_financial_benefit = 1;
+          head.dss_explicit = true;
+          head.benefit_dss_auto = true;
+        }
+      } else {
+        const proof = strongBenefitCardProof(head);
+        const sources = (head.facilities_card_sources
+          && typeof head.facilities_card_sources === 'object')
+          ? head.facilities_card_sources : {};
+        head.facilities_ids = normalizeFacilityIds(head.facilities_ids)
+          .filter((id) => proof[String(id)]
+            || sources[String(id)] === 'hand'
+            || sources[String(id)] === 'pulled');
+        head.benefit_auto_card_id = 0;
+      }
+    } else if (['beneficiary', 'beneficiary-only', 'application',
+      'application-only', 'none'].includes(decision.kind)) {
+      const proof = strongBenefitCardProof(head);
+      const sources = (head.facilities_card_sources
+        && typeof head.facilities_card_sources === 'object')
+        ? { ...head.facilities_card_sources } : {};
+      const kept = clearAutoBenefitRecord(head).filter((id) =>
+        proof[String(id)] || sources[String(id)] === 'hand'
+        || sources[String(id)] === 'pulled');
+      head.facilities_ids = kept;
+      head.facilities_card_sources = Object.fromEntries(
+        kept.map((id) => [String(id),
+          proof[String(id)] === 'hand-v239' ? 'hand'
+            : proof[String(id)] === 'pulled-v239' ? 'pulled'
+            : sources[String(id)]]));
+      if (kept.length) {
+        head.is_ssnp_covered = 1;
+        head.ssnp_explicit = true;
+      } else if (!(head.benefit_ssnp_auto === false
+          && Number(head.is_ssnp_covered) === 1)) {
+        head.is_ssnp_covered = 0;
+        head.ssnp_explicit = true;
+      }
+      if (!kept.includes(162)
+          && !(head.benefit_dss_auto === false
+            && Number(head.is_dss_training_or_financial_benefit) === 1)) {
+        head.is_dss_training_or_financial_benefit = 0;
+        head.dss_explicit = true;
+      }
+      head.benefit_program = '';
+      head.benefit_card_id = 0;
+      head.benefit_auto_card_id = 0;
+    }
+    return decision;
   }
   function fcReqListRows(body) {
     const root = body && body.data !== undefined ? body.data : body;
@@ -20381,9 +20570,14 @@
     const spouseRow = rows.slice(1).find(isSpouse)
       || (spouseMember ? rows[1 + members.indexOf(spouseMember)] : null);
     const benSpouse = (ben.family_members || []).find(isSpouse);
-    const marriedKnown = !!spouseMember || !!spouseRow || !!benSpouse
+    const widowHead = [103, 276].includes(Number(head.marital_status
+        || head.maritial_status_id || 0))
+      || /বিধবা|widow/i.test(String(head.benefit_status_program
+        || head.benefit_program || ''));
+    const marriedKnown = !widowHead && (!!spouseMember || !!spouseRow
+      || !!benSpouse
       || Number(head.marital_status || head.maritial_status_id
-        || ben.marital_status || 0) === 101;
+        || ben.marital_status || 0) === 101);
     if (!marriedKnown) facts.set(18, [604]);
     else {
       const spouseEdu = Number((spouseRow && spouseRow.education_status_id)
@@ -20800,6 +20994,52 @@
     out.same_as_permanent = derived.same;
     return out;
   }
+  // (v218) Exact Family Members read-back for the fields that
+  // were silently wrong: marital status, SSNP, DSS and Govt
+  // Card. Rows match by identity first, then position.
+  function fcReqMemberReadbackMismatch(rows, memberRows) {
+    const gotRows = Array.isArray(rows) ? rows : [];
+    const wantRows = Array.isArray(memberRows) ? memberRows : [];
+    const idOf = (r) => String((r && (r.verification_number
+      || r.nid || r.brn_id)) || '').replace(/\D+/g, '');
+    const facilitiesOf = (r) => normalizeFacilityIds(
+      r && r.facilities_ids !== undefined
+        ? r.facilities_ids : r && r.facilities)
+      .slice().sort((a, b) => a - b).join(',');
+    const out = [];
+    wantRows.forEach((want, i) => {
+      const id = idOf(want);
+      const got = (id && gotRows.find((r) => idOf(r) === id))
+        || gotRows[i] || null;
+      const who = 'member ' + (i + 1)
+        + (want && want.name_en ? ' (' + want.name_en + ')' : '');
+      if (!got) { out.push(who + ': row missing'); return; }
+      const wantMarital = Number(want.marital_status_id
+        ?? want.maritial_status_id ?? 0);
+      const gotMarital = Number(got.marital_status_id
+        ?? got.maritial_status_id ?? got.marital_status ?? 0);
+      if (wantMarital && gotMarital !== wantMarital) {
+        out.push(who + ': marital status want ' + wantMarital
+          + ' got ' + (gotMarital || 'blank'));
+      }
+      if (Number(got.is_ssnp_covered) !== Number(want.is_ssnp_covered)) {
+        out.push(who + ': SSNP want ' + Number(want.is_ssnp_covered)
+          + ' got ' + (got.is_ssnp_covered ?? 'blank'));
+      }
+      if (Number(got.is_dss_training_or_financial_benefit)
+          !== Number(want.is_dss_training_or_financial_benefit)) {
+        out.push(who + ': DSS want '
+          + Number(want.is_dss_training_or_financial_benefit)
+          + ' got '
+          + (got.is_dss_training_or_financial_benefit ?? 'blank'));
+      }
+      if (facilitiesOf(got) !== facilitiesOf(want)) {
+        out.push(who + ': Govt Card want ['
+          + facilitiesOf(want) + '] got [' + facilitiesOf(got) + ']');
+      }
+    });
+    return out;
+  }
   // Halnagad tab presence proof from /show.
   function fcReqHalTabProof(tab, shown, payload, memberRows) {
     const ben = (shown && shown.beneficiary) || {};
@@ -20894,7 +21134,8 @@
         String(r.verification_number || '').replace(/\D+/g, ''));
       const gotIds = rows.map((r) => String(r.verification_number
         || r.nid || r.brn_id || '').replace(/\D+/g, ''));
-      return wantIds.every((id) => !id || gotIds.includes(id));
+      return wantIds.every((id) => !id || gotIds.includes(id))
+        && !fcReqMemberReadbackMismatch(rows, memberRows).length;
     }
     if (tab === 'cash_usage') {
       const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
@@ -21153,7 +21394,9 @@
       else return fcReqBlockedReturn('halnagad-eligibility', e,
         'blocked — halnagad eligibility is a prerequisite; tabs not attempted');
     }
-    const decision = fcReqBenefitDecision(confirm);
+    const decision = fcReqMergeBenefitDecisions(
+      fcReqBenefitDecision(eligibility || {}),
+      fcReqBenefitDecision(confirm));
     if (decision.kind === 'family-card-application') {
       return fcReqBlockedReturn('benefit-decision', new Error(
         'Already applied under Family Card — halnagad eligibility '
@@ -21279,6 +21522,7 @@
         noteTabMissing('image', [f + ' — photo missing in panel']);
       }
     }
+    fcReqApplyBenefitDecision(payload, decision);
     const personalWant = fcHalnagadPersonalWant(payload, ben);
     const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn};
     const married = personalWant.married;
@@ -21742,6 +21986,14 @@
             throw fcReqError('halnagad readback family_members',
               new Error('member fields blank on /show read-back: '
                 + readMissing.join(', ')));
+          }
+          const mismatch = fcReqMemberReadbackMismatch(rows, memberRows);
+          if (mismatch.length) {
+            fcReqStep(tab, tab, 'failed',
+              'read-back mismatch: ' + mismatch.join('; '));
+            throw fcReqError('halnagad readback family_members',
+              new Error('member marital/SSNP/DSS/Govt Card mismatch '
+                + 'on /show read-back: ' + mismatch.join('; ')));
           }
         }
       }
@@ -24941,11 +25193,15 @@
           .includes(decision.kind)) {
         alreadyBeneficiary = false;
       }
+      fcReqApplyBenefitDecision(payload, decision);
       const rawDecision = { kind: decision.kind,
         code: (decision.codes || []).join(',') || '',
         source: decision.source || '',
         programme: decision.programName || '',
         programmeId: decision.programId || null,
+        statusCode: decision.statusCode ?? null,
+        statusLabel: decision.statusLabel || '',
+        receiving: !!decision.receiving,
         canOffer: decision.canOffer === true };
       fcReqResultPatch({ benefitDecision: rawDecision });
       fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
@@ -24953,6 +25209,8 @@
         + ' · code ' + (rawDecision.code || 'none')
         + ' · source ' + (rawDecision.source || 'none')
         + ' · programme ' + (rawDecision.programme || 'none')
+        + ' · status ' + (rawDecision.statusLabel || 'unknown')
+        + ' · receiving ' + rawDecision.receiving
         + ' · can_offer_migrate ' + rawDecision.canOffer);
       if (decision.kind === 'family-card-application') {
         alreadyBeneficiary = false;
