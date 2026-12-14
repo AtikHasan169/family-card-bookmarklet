@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v199';
+  const FC_INJECT_ACTUAL_VERSION = 'v200';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -8565,7 +8565,8 @@
   // always overrides a stale stored path.
   const photoLandedRegistry = new Map();
   function photoRegistryKey(slot, im) {
-    return slot + '|' + photoFingerprint(im);
+    const oid = String((im && im.owner && im.owner.id) || '').replace(/\D+/g, '');
+    return oid + '|' + slot + '|' + photoFingerprint(im);
   }
   function photoRegistryGet(slot, im) {
     return (slot && im) ? photoLandedRegistry.get(photoRegistryKey(slot, im)) : null;
@@ -8648,10 +8649,13 @@
     return false;
   }
   function halnagadPhotoKey(im) {
-    return (im && im.slot) + '|' + (im && im.replace ? '1' : '0') + '|' + photoFingerprint(im);
+    const oid = String((im && im.owner && im.owner.id) || '').replace(/\D+/g, '');
+    return oid + '|' + (im && im.slot) + '|' + (im && im.replace ? '1' : '0') + '|' + photoFingerprint(im);
   }
   function halnagadPhotoWipedSlots(vm, payload) {
-    const images = payload && Array.isArray(payload.images) ? payload.images : [];
+    const images = (payload && Array.isArray(payload.images) ? payload.images : [])
+      .filter((im) => typeof fcPhotoOwnerVerdict !== 'function'
+        || fcPhotoOwnerVerdict(payload, im).ok);
     if (!images.length || !vm) return [];
     const keys = {
       image: ['imageDataUrl', 'imageUrl'],
@@ -16421,6 +16425,90 @@
     }
     return { ok: true, duplicatePerson: false, reason: '' };
   }
+
+  // (v200) Photo owner proof. Fault: panel photos carried no
+  // owner, and stored-path proof was slot presence only, so a
+  // previous family's images/paths merged into the next family.
+  // A panel photo now rides with owner {docType,id,dob,nameEn,
+  // nameBn} + byte hash; anything unbound, owned by another
+  // head, or hash-mismatched is rejected before upload/staging.
+  function fcPhotoOwnerVerdict(payload, im) {
+    const want = fcVerificationFromPayload(payload || {});
+    const o = im && im.owner;
+    if (!o || o.pending || !o.id) {
+      return { ok: false, reason: 'photo has no owner identity proof — re-add it for this head' };
+    }
+    if (!fcIdsMatch(want.verification_number, o.id)) {
+      return { ok: false, reason: 'photo belongs to another family (owner ID mismatch) — re-add it for this head' };
+    }
+    const wantDob = fcNormalizeDobIso(want.dob || '');
+    const ownerDob = fcNormalizeDobIso(o.dob || '');
+    if (wantDob && ownerDob && wantDob !== ownerDob) {
+      return { ok: false, reason: 'duplicate ID, different person: photo owner date of birth does not match this head' };
+    }
+    if (!fcReqNamesCompatible(want.name_en, want.name_bn,
+        o.nameEn, o.nameBn)) {
+      return { ok: false, reason: 'duplicate ID, different person: photo owner name does not match this head' };
+    }
+    if (!im.hash || im.hash !== photoFingerprint(im)) {
+      return { ok: false, reason: 'photo bytes do not match their owner hash — re-add it for this head' };
+    }
+    return { ok: true, reason: '' };
+  }
+  function fcPhotoUrlPathMatches(dataUrl, storedPath) {
+    const url = String(dataUrl || '');
+    const stored = String(storedPath || '').replace(/^\/+/, '');
+    if (!/^https:\/\//i.test(url) || !stored) return false;
+    try {
+      const path = decodeURIComponent(new URL(url).pathname)
+        .replace(/^\/+/, '');
+      return path === stored || path.endsWith('/' + stored)
+        || stored.endsWith('/' + path);
+    } catch (_) { return false; }
+  }
+  // Stored path counts as done only with owner/hash proof:
+  // identity-proven read-back, exact-once landed record for this
+  // head+slot+photo hash, a proven-path record from this run, or
+  // the panel photo itself being that stored https path.
+  function fcStoredPhotoProven(payload, slot, storedPath, opts) {
+    const stored = String(storedPath || '');
+    if (!stored || stored.startsWith('data:')) return false;
+    const o = opts || {};
+    if (o.identityProvenReadback) {
+      const im0 = fcReqPanelPhoto(payload, slot);
+      if (!im0) return true;
+      if (im0.replace) return false;
+      if (!fcPhotoOwnerVerdict(payload, im0).ok) return false;
+      if (/^https:\/\//i.test(String(im0.dataUrl || ''))
+          && !fcPhotoUrlPathMatches(im0.dataUrl, stored)) return false;
+      return true;
+    }
+    const im = fcReqPanelPhoto(payload, slot);
+    if (im && fcPhotoUrlPathMatches(im.dataUrl, stored)
+        && fcPhotoOwnerVerdict(payload, im).ok) return true;
+    if (im && typeof fcExactOnce !== 'undefined') {
+      try {
+        const ek = fcExactOnceKey(fcPayloadHeadId(payload), slot, im);
+        const rec = ek && fcExactOnce.landed.get(ek);
+        if (rec && rec.path === stored) return true;
+      } catch (_) {}
+    }
+    const owner = o.owner;
+    const proven = owner && owner._fcProvenPhotoPaths
+      && owner._fcProvenPhotoPaths[slot];
+    if (proven && proven.path === stored
+        && fcIdsMatch(proven.headId, fcPayloadHeadId(payload))) return true;
+    return false;
+  }
+  function fcMarkProvenPhotoPath(owner, slot, path, im) {
+    try {
+      if (!owner || !slot || !path) return;
+      owner._fcProvenPhotoPaths = owner._fcProvenPhotoPaths || {};
+      owner._fcProvenPhotoPaths[slot] = { path: String(path),
+        headId: String((im && im.owner && im.owner.id) || ''),
+        hash: String((im && im.hash) || '') };
+    } catch (_) {}
+  }
   function fcReqDuplicatePersonInPayload(payload) {
     const head = (payload && payload.head) || {};
     const ver = fcVerificationFromPayload(payload || {});
@@ -16458,12 +16546,69 @@
   // ride in on: VM editing/draft ids, data/application draft_id,
   // visual state, and the route query (app.js buildDraftFormData
   // falls back to query.draft_id || query.application_id).
-  function fcReqClearStaleDraftState(vms) {
+  function fcReqClearStaleDraftState(vms, opts) {
     try { fcReqVisualState.draftId = ''; } catch (_) {}
+    const keepHeadId = String((opts && opts.headId) || '');
     for (const v of (vms || [])) {
       if (!v || typeof v !== 'object') continue;
-      for (const k of ['editingDraftId','draftId','draftApplicationId']) {
+      for (const k of ['editingDraftId','draftId','draftApplicationId',
+          'draftApplicationBusinessId','applicationId','mediaToken',
+          '_fcExplicitBankAccount','_fcPmtBuilt','_fcLastReadback',
+          '_fcSyncHashDraftId']) {
         try { if (v[k]) v[k] = null; } catch (_) {}
+      }
+      for (const holder of [v.data, v.application, v.draftApplicant,
+          v.beneficiary, v.form]) {
+        if (!holder || typeof holder !== 'object') continue;
+        for (const k of ['draft_id','application_id','image','signature',
+            'house_image','nominee_image','nominee_signature']) {
+          try {
+            if (typeof holder[k] === 'string' && holder[k]
+                && !holder[k].startsWith('data:')) holder[k] = null;
+            else if (k === 'draft_id' || k === 'application_id') holder[k] = null;
+          } catch (_) {}
+        }
+      }
+      for (const k of ['imageUrl','signUrl','houseImageUrl','imageDataUrl',
+          'signatureDataUrl','houseDataUrl','imageFile','signatureFile',
+          'houseFile','nomineeImageUrl','nomineeSignatureUrl',
+          'nomineeImageDataUrl','nomineeSignatureDataUrl',
+          'nomineeImageFile','nomineeSignatureFile','mediaUploadState']) {
+        try { if (v[k]) v[k] = null; } catch (_) {}
+      }
+      // (v200) Website app.js appends stored sync hashes at
+      // finalize and stored media paths in module=all. A stale
+      // draft's hashes/paths are identity carriers: clear them
+      // with the draft id. Only paths proven uploaded for this
+      // exact head in this run survive (Submit module=all).
+      try { v.draftSyncHashes = {}; } catch (_) {}
+      for (const slot of ['image','signature','house_image']) {
+        const proven = v._fcProvenPhotoPaths
+          && v._fcProvenPhotoPaths[slot];
+        const keep = !!(proven && keepHeadId
+          && fcIdsMatch(proven.headId, keepHeadId));
+        if (!keep && v._fcProvenPhotoPaths) {
+          delete v._fcProvenPhotoPaths[slot];
+        }
+        for (const holder of [v.data, v.application, v]) {
+          try {
+            if (holder && typeof holder[slot] === 'string'
+                && holder[slot] && !holder[slot].startsWith('data:')
+                && !(keep && holder[slot] === proven.path)) {
+              holder[slot] = null;
+            }
+          } catch (_) {}
+        }
+        try {
+          const spec = typeof MEDIA_SLOT_KEYS !== 'undefined'
+            && MEDIA_SLOT_KEYS[slot];
+          for (const k of ((spec && spec.stored) || [])) {
+            if (typeof v[k] === 'string' && v[k]
+                && !(keep && v[k] === proven.path)) v[k] = null;
+            if (v.data && typeof v.data[k] === 'string' && v.data[k]
+                && !(keep && v.data[k] === proven.path)) v.data[k] = null;
+          }
+        } catch (_) {}
       }
       try { if (v.data && v.data.draft_id) v.data.draft_id = null; } catch (_) {}
       try {
@@ -17166,6 +17311,9 @@
   }
   async function fcReqUploadDirectPhoto(owner, slot, im, opts) {
     const o = opts || {};
+    if (o.payload && !fcPhotoOwnerVerdict(o.payload, im).ok) {
+      throw new Error('photo owner identity mismatch — not uploaded');
+    }
     let lastErr = null; let attemptsMade = 0;
     for (let attempt = 0; attempt < 3; attempt++) {
       attemptsMade = attempt + 1;
@@ -17192,9 +17340,9 @@
           }
           const fd = new FormData();
           fd.append('file', file); fd.append('field', slot);
-          const did = o.draftId || owner.editingDraftId || owner.draftId
-            || owner.draftApplicationId
-            || (owner.data && owner.data.draft_id) || null;
+          // (v200) Only an identity-proven draftId rides media
+          // upload; owner/route pointers are stale carriers.
+          const did = o.draftId || null;
           if (did) fd.append('draft_id', String(did));
           const httpRes = await owner.$axios.post(fcReqApiUrl(owner,
             'family-card/applications/media-upload'), fd, { timeout: 120000 });
@@ -17211,6 +17359,7 @@
         if (!path) throw new Error('media upload returned no stored path'
           + (res && res.message ? ': ' + res.message : ''));
         if (owner.data) owner.data[slot] = path;
+        fcMarkProvenPhotoPath(owner, slot, path, im);
         if (o.vms) fcReqSetStoredPhoto(o.vms, slot, path);
         return path;
       } catch (e) {
@@ -18439,7 +18588,19 @@
   // (v153) Request Resume metadata from panel (sanitized: no token,
   // no full identity — draft id + step keys only).
   function fcReqResumeMeta(payload) {
-    const raw = (payload && payload._fcResume) || {};
+    const raw0 = (payload && payload._fcResume) || {};
+    // (v200) Resume trusted only with head ID+DOB+name matching
+    // the payload head; ID-only resume clears draft/steps/photos.
+    const want = (typeof fcVerificationFromPayload === 'function')
+      ? fcVerificationFromPayload(payload || {}) : {};
+    const resumeOk = !!(raw0.headId && raw0.headDob && raw0.headName
+      && want.verification_number
+      && fcIdsMatch(String(raw0.headId).replace(/\D+/g, ''),
+        want.verification_number)
+      && fcNormalizeDobIso(raw0.headDob) === want.dob
+      && fcReqNamesCompatible(want.name_en, want.name_bn,
+        raw0.headName, raw0.headName));
+    const raw = resumeOk ? raw0 : {};
     const steps = Array.isArray(raw.completedSteps)
       ? raw.completedSteps.map(String).filter(Boolean).slice(0, 60) : [];
     return {
@@ -18858,6 +19019,8 @@
       } catch (e) {
         const status = Number(e && e.response && e.response.status) || 0;
         item.detailError = (status ? 'HTTP ' + status : 'detail failed');
+        // (v200) Detail failure = no identity proof, no reuse.
+        item.identityMatch = false;
         item.state = item.list === 'drafts' ? 'draft' : 'submitted';
       }
     }
@@ -18888,7 +19051,16 @@
     const photoField = (f) => {
       const v = root[f] || (root.media && root.media[f])
         || (root.photos && root.photos[f]);
-      return !!(v && String(v).length > 3) || has(new RegExp('"' + f + '"\\s*:\\s*"[^"]{4,}"'));
+      const stored = (v && String(v).length > 3) ? String(v) : '';
+      if (!stored) return false;
+      // (v200) Slot presence alone is not proof: the read-back
+      // head must be this head and the panel photo (if any) must
+      // be owner/hash proven and not a pending replacement.
+      const verdict = fcReqIdentityVerdict(payload,
+        fcReqHeadDetailFrom(readback));
+      if (!verdict.ok) return false;
+      return fcStoredPhotoProven(payload, f, stored,
+        { identityProvenReadback: true });
     };
     return {
       personal: !!(headId && digits.includes(headId)),
@@ -19901,10 +20073,13 @@
     const head = payload.head || {}; const defs = payload.form_defaults || {};
     const images = {};
     for (const im of (payload.images || [])) {
+      // (v200) Halnagad photos owner/hash-proven like normal.
+      if (!fcPhotoOwnerVerdict(payload, im).ok) continue;
       const slot = String(im.slot || '').toLowerCase();
       const key = slot === 'applicant' || slot === 'photo' ? 'image'
         : slot === 'sign' ? 'signature' : slot === 'house' ? 'house_image' : slot;
-      if (['image','signature','house_image'].includes(key) && im.dataUrl) images[key] = im.dataUrl;
+      if (['image','signature','house_image'].includes(key) && im.dataUrl
+          && !images[key]) images[key] = im.dataUrl;
     }
     const personalWant = fcHalnagadPersonalWant(payload, ben);
     const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn};
@@ -23135,7 +23310,7 @@
         // identity proof): clear it and start fresh for this
         // head. It must never be reused, saved into, finalized,
         // or skip NID verification for the new family.
-        fcReqClearStaleDraftState(ctx.vms);
+        fcReqClearStaleDraftState(ctx.vms, { headId: headIdNow });
         if (resume.draftId === existing.draftId) resume.draftId = '';
         existing.kind = ''; existing.draftId = '';
         existing.familyId = ''; existing.submitted = false;
@@ -23685,7 +23860,66 @@
       }
       if (!draftId) {
         try { fd.delete('draft_id'); } catch (_) {}
-        fcReqClearStaleDraftState([owner]);
+        fcReqClearStaleDraftState([owner],
+          { headId: want.verification_number });
+      }
+      // (v200) Sanitize builder FormData: sync hashes never ride
+      // a save; identity is required/injected exact; photo paths
+      // only owner/hash-proven; family rows exact payload set.
+      for (const k of ['pmt_sync_hash','allowance_sync_hash',
+          'family_sync_hash','cash_usage_sync_hash']) {
+        try { fd.delete(k); } catch (_) {}
+      }
+      if (!want.verification_number || !want.dob) {
+        throw fcReqError(moduleName, new Error(
+          'identity guard: panel head ID/DOB missing — nothing saved'));
+      }
+      try {
+        fd.set('verification_number', String(want.verification_number));
+        fd.set('date_of_birth', String(want.dob));
+        if (want.name_en) fd.set('name_en', String(want.name_en));
+        if (want.name_bn) fd.set('name_bn', String(want.name_bn));
+      } catch (_) {}
+      if (['all','photos','media'].includes(moduleName)) {
+        for (const f of ['image','signature','house_image']) {
+          const v = owner.data && owner.data[f];
+          try { fd.delete(f); } catch (_) {}
+          if (typeof v === 'string' && v && !v.startsWith('data:')
+              && fcStoredPhotoProven(payload, f, v,
+                { identityProvenReadback: !!draftId })) {
+            try { fd.set(f, v); } catch (_) {}
+          }
+        }
+      }
+      const famRaw = fdGet('family_members');
+      if (famRaw) {
+        try {
+          const rows = JSON.parse(famRaw);
+          if (Array.isArray(rows)) {
+            const allowed = new Set();
+            const addId = (x) => { const d = String(x || '').replace(/\D+/g, ''); if (d) allowed.add(d); };
+            addId(want.verification_number);
+            for (const m of (payload.family_members || [])) {
+              addId(m && (m.nid_or_brn || m.nid || m.brn_id
+                || m.verification_number));
+            }
+            for (const row of rows) {
+              if (!row || typeof row !== 'object') continue;
+              const rid = String(row.verification_number || row.nid_or_brn
+                || row.nid || '').replace(/\D+/g, '');
+              if (rid && !allowed.has(rid)) {
+                throw fcReqError(moduleName, new Error(
+                  'identity guard: save payload contains a family '
+                  + 'member not in the panel family — nothing saved'));
+              }
+              delete row.id; delete row.draft_id;
+              delete row.application_id;
+            }
+            fd.set('family_members', JSON.stringify(rows));
+          }
+        } catch (e) {
+          if (e && /identity guard/.test(e.message || '')) throw e;
+        }
       }
     }
     if (draftId) { try { fd.set('draft_id', String(draftId)); } catch (_) {} }
@@ -23695,7 +23929,10 @@
       // nominee (not even checked), no MFS account.
       for (const f of ['image','signature','house_image']) {
         const v = owner.data && owner.data[f];
-        if (typeof v === 'string' && v && !v.startsWith('data:')) fd.set(f, v);
+        if (typeof v === 'string' && v && !v.startsWith('data:')
+            && fcStoredPhotoProven(opts.payload || {}, f, v,
+              { identityProvenReadback: !!draftId })) fd.set(f, v);
+        else { try { fd.delete(f); } catch (_) {} }
       }
       fd.set('is_declaration_consented', '1');
       fd.set('account_type', '1');
@@ -23757,6 +23994,12 @@
     }
     if (typeof fcReqPropagateDraftId === 'function') fcReqPropagateDraftId(id, [owner]);
     try {
+      // (v200) Sync hashes belong to one draft: a new draft id
+      // resets them before merging, never inherits the previous
+      // family's hashes.
+      if (String(owner._fcSyncHashDraftId || '') !== String(id)) {
+        owner.draftSyncHashes = {}; owner._fcSyncHashDraftId = String(id);
+      }
       if (body.sync_hashes) owner.draftSyncHashes = { ...(owner.draftSyncHashes || {}), ...body.sync_hashes };
       if (typeof owner.applyDraftSyncHashesFromResponse === 'function') owner.applyDraftSyncHashesFromResponse(body);
     } catch (_) {}
@@ -23922,7 +24165,8 @@
     return ['image','signature','house_image'].filter((slot) => {
       const im = fcReqPanelPhoto(payload, slot);
       const hasPanel = !!(im && im.dataUrl
-        && String(im.dataUrl).startsWith('data:image/'));
+        && String(im.dataUrl).startsWith('data:image/')
+        && fcPhotoOwnerVerdict(payload, im).ok);
       return !hasPanel && !(proof && proof['photo-' + slot]);
     });
   }
@@ -24083,7 +24327,7 @@
       let draftId = resume.draftId
         || (existing.identityMatch ? existing.draftId : '') || null;
       if (!draftId) fcReqClearStaleDraftState([owner,
-        ...(getVueNodes().allVms || [])]);
+        ...(getVueNodes().allVms || [])], { headId });
       // Resume / open existing draft: read back first, identity
       // match, submitted check, module/photo proof for skipping.
       let proof = {};
@@ -24102,7 +24346,7 @@
               + (fcReqServerErrorText(e) || 'request failed')));
           }
           draftId = null;
-          fcReqClearStaleDraftState([owner]);
+          fcReqClearStaleDraftState([owner], { headId });
         }
         if (preReadback) {
           fcReqCaptureIds(preReadback, 'existing draft read-back',
@@ -24126,7 +24370,7 @@
           }
           if (!preVerdict.ok) {
             fcReqClearStaleDraftState([owner,
-              ...(getVueNodes().allVms || [])]);
+              ...(getVueNodes().allVms || [])], { headId });
             resume.draftId = ''; resume.completedSteps = [];
             resume.completed = new Set(); resume.failedStep = '';
             resume.verificationDone = false; resume.photos = [];
@@ -24453,16 +24697,30 @@
               : x === 'sign' ? 'signature'
               : x === 'house' ? 'house_image' : x; };
           const storedOf = (slot) => {
+            const summarySlot0 = ((photoResults && photoResults.slots) || [])
+              .find((x) => x && aliasOf(x.slot) === slot);
             for (const v of [owner, mediaVm, nodesNow.vmHead,
                 ...(nodesNow.allVms || [])]) {
               if (!v) continue;
               let stored = '';
               try { stored = storedMediaPath(v, slot); } catch (_) {}
-              if (stored && !String(stored).startsWith('data:')
-                  && !isPlaceholderPhotoValue(stored)) return stored;
-              if (v.data && typeof v.data[slot] === 'string'
+              if (!(stored && !String(stored).startsWith('data:')
+                  && !isPlaceholderPhotoValue(stored))
+                  && v.data && typeof v.data[slot] === 'string'
                   && v.data[slot] && !v.data[slot].startsWith('data:')
-                  && !isPlaceholderPhotoValue(v.data[slot])) return v.data[slot];
+                  && !isPlaceholderPhotoValue(v.data[slot])) {
+                stored = v.data[slot];
+              }
+              if (!stored) continue;
+              // (v200) Occupied slot is done only when proven:
+              // identity-proven read-back, this run's upload, or
+              // exact-once/owner-hash path proof. A previous
+              // family's stored path falls through to upload.
+              if (proof['photo-' + slot]
+                  || (summarySlot0 && ['uploaded','staged','linked']
+                    .includes(summarySlot0.status))
+                  || fcStoredPhotoProven(payload, slot, stored,
+                    { owner })) return stored;
             }
             return '';
           };
@@ -24489,7 +24747,7 @@
               'direct media upload fallback');
             try {
               info.stored = await fcReqUploadDirectPhoto(owner,
-                info.slot, im, { directPost: true, draftId,
+                info.slot, im, { directPost: true, draftId, payload,
                   vms: [owner, mediaVm, nodesNow.vmHead,
                     ...(nodesNow.allVms || [])] });
             } catch (e) {
@@ -24609,8 +24867,8 @@
         await Promise.all(directJobs.map(async (job) => {
           try {
             job.path = await fcReqUploadDirectPhoto(owner, job.slot,
-              job.im, submitUploadOnly ? { directPost: true, draftId,
-                vms: [owner, mediaVm] } : undefined);
+              job.im, submitUploadOnly ? { directPost: true, draftId, payload,
+                vms: [owner, mediaVm] } : { payload });
           } catch (e) {
             job.error = fcReqPhotoErrorText(e);
           }
@@ -24860,9 +25118,11 @@
       fcReqStatus('Request: submitting (finalize)…');
       const fd = new FormData();
       fd.append('lang', owner.language || 'bn');
-      if (typeof owner.appendDraftSyncHashesToFormData === 'function') {
+      if (String(owner._fcSyncHashDraftId || '') === String(draftId)
+          && typeof owner.appendDraftSyncHashesToFormData === 'function') {
         owner.appendDraftSyncHashesToFormData(fd);
-      } else if (owner.draftSyncHashes) {
+      } else if (String(owner._fcSyncHashDraftId || '') === String(draftId)
+          && owner.draftSyncHashes) {
         const map = { pmt: 'pmt_sync_hash', allowance: 'allowance_sync_hash',
           family: 'family_sync_hash', cash_usage: 'cash_usage_sync_hash' };
         for (const k of Object.keys(map)) {
@@ -25398,7 +25658,20 @@
         return { ok: false, name: slot.name, reason: 'could not be loaded' };
       }
     }));
-    const images = results.filter((r) => r.ok).map((r) => ({ slot: r.slot, name: r.name, dataUrl: r.dataUrl }));
+    // (v200) Stamp pulled photos with the pulled head owner+hash
+    // at collection; panel verifies against its pulled head.
+    const pullOwner = (() => {
+      try {
+        const detail = fcReqHeadDetailFrom(d || {});
+        if (!detail || !detail.id) return null;
+        return { docType: 'NID', id: String(detail.id).replace(/\D+/g, ''),
+          dob: detail.dob || '', nameEn: detail.nameEn || '',
+          nameBn: detail.nameBn || '' };
+      } catch (_) { return null; }
+    })();
+    const images = results.filter((r) => r.ok).map((r) => ({
+      slot: r.slot, name: r.name, dataUrl: r.dataUrl,
+      owner: pullOwner, hash: photoFingerprint(r) }));
     // A slot with no photo on the form is listed by name alone (the
     // normal case — the user never uploaded one). A slot whose photo
     // EXISTS but could not be loaded carries its reason, because that
@@ -26208,7 +26481,8 @@
   function fcExactOnceKey(headId, field, im) {
     const id = String(headId || '').replace(/\D+/g, '');
     if (!id || !field || !im) return '';
-    return id + '|' + field + '|' + photoFingerprint(im);
+    const dob = String((im.owner && im.owner.dob) || '').replace(/\D+/g, '');
+    return id + '|' + dob + '|' + field + '|' + photoFingerprint(im);
   }
   function fcExactOnceLoad() {
     try {
@@ -27214,23 +27488,35 @@
       const st = fcVerificationState(expectedId || '');
       if (st.verified && (!expectedId || st.identityMatch)) return true;
     } catch (_) {}
-    return (vms || []).some((v) => v
-      && (Number(v.status_code) === 200 || v.nidVerified === true
+    return (vms || []).some((v) => {
+      if (!v || !(Number(v.status_code) === 200 || v.nidVerified === true
         || (v.data && (Number(v.data.status_code) === 200
-          || v.data.nidVerified === true))));
+          || v.data.nidVerified === true)))) return false;
+      if (!expectedId) return true;
+      const vn = String((v.data && v.data.verification_number)
+        || v.verification_number || '').replace(/\D+/g, '');
+      return !!vn && fcIdsMatch(vn, expectedId);
+    });
   }
-  function applicantVerifiedForPhotos(vms) {
+  function applicantVerifiedForPhotos(vms, headId) {
     return (vms || []).some((v) => {
       if (!v) return false;
-      if (Number(v.status_code) === 200 || v.nidVerified === true) return true;
       const d = v.data || {};
-      // Live preview callers: draft + verification_number also
-      // counts as applicant-verified for photo upload.
-      return !!mediaDraftIdValue(v)
-        && !!(d.verification_number || v.verification_number);
+      const vn = String(d.verification_number || v.verification_number || '')
+        .replace(/\D+/g, '');
+      // (v200) Verified state counts only for this head identity.
+      if (headId && (!vn || !fcIdsMatch(vn, headId))) return false;
+      if (Number(v.status_code) === 200 || v.nidVerified === true) return true;
+      return !!mediaDraftIdValue(v) && !!vn;
     });
   }
   function armPendingVerificationPhotos(payload, vmHead, allVms, opts) {
+    // (v200) Pending record carries only owner/hash-proven photos.
+    if (payload && Array.isArray(payload.images)
+        && typeof fcPhotoOwnerVerdict === 'function') {
+      payload = { ...payload, images: payload.images.filter(
+        (im) => fcPhotoOwnerVerdict(payload, im).ok) };
+    }
     const st = photoWatchState;
     const headId = fcPayloadHeadId(payload);
     const photoKey = (payload && Array.isArray(payload.images) ? payload.images : [])
@@ -27357,12 +27643,16 @@
   // before any await) so 3 parallel uploads can never create
   // 3 drafts. Cleared on settle so a later retry re-runs.
   function ensureDraftForPhotos(mediaVm, vmHead, allVms, opts) {
+    // (v200) Coalescing is per head identity: a second family
+    // never joins the first family's draft creation.
+    const key = String((opts && opts.headId) || '');
     const pending = photoWatchState.ensureDraftPromise;
-    if (pending) return pending;
+    if (pending && pending.key === key && key) return pending.promise;
     const p = ensureDraftForPhotosOnce(mediaVm, vmHead, allVms, opts);
-    photoWatchState.ensureDraftPromise = p;
+    const entry = { key, promise: p };
+    photoWatchState.ensureDraftPromise = entry;
     const clear = () => {
-      if (photoWatchState.ensureDraftPromise === p) {
+      if (photoWatchState.ensureDraftPromise === entry) {
         photoWatchState.ensureDraftPromise = null;
       }
     };
@@ -27372,7 +27662,7 @@
   async function ensureDraftForPhotosOnce(mediaVm, vmHead, allVms, opts) {
     if (!mediaVm || mediaVmKind(mediaVm) !== 'draft') return { mediaVm, error: '' };
     if (!mediaDraftIdValue(mediaVm) && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
-        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])) {
+        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])], opts && opts.headId)) {
       return { mediaVm, error: 'Photos pending NID verification' };
     }
     // (v139) Route-only draft id confirm/refresh: a confirmed VM
@@ -27386,8 +27676,20 @@
       for (const v of vms0) { confirmed = mediaConfirmedDraftId(v); if (confirmed) break; }
       const routeId = mediaRouteDraftId(mediaVm);
       if (confirmed) {
-        try { mediaVm.editingDraftId = confirmed; } catch (_) {}
-        return { mediaVm, error: '' };
+        let idOk = true;
+        try {
+          if (opts && opts.headId) {
+            idOk = fcLiveIdentityState(getVueNodes().allVms, opts.headId).matched;
+          }
+        } catch (_) { idOk = false; }
+        if (idOk) {
+          try { mediaVm.editingDraftId = confirmed; } catch (_) {}
+          return { mediaVm, error: '' };
+        }
+        // Confirmed draft belongs to another identity: clear and
+        // fall through to fresh creation for this head.
+        try { fcReqClearStaleDraftState(vms0, { headId: opts && opts.headId }); } catch (_) {}
+        confirmed = '';
       }
       if (routeId) {
         const deadline0 = Date.now() + 3000;
@@ -27416,7 +27718,7 @@
           if (opts && opts.headId) {
             const live0 = fcLiveIdentityState(
               getVueNodes().allVms, opts.headId);
-            identityOk = live0.matched || live0.status === 'blank';
+            identityOk = live0.matched;
           }
         } catch (_) {}
         if (identityOk) {
@@ -27445,9 +27747,11 @@
         try{ if(timer.unref)timer.unref(); if(poll.unref)poll.unref(); }catch(_){}
       });
     };
-    if (photoWatchState.draftCreatePromise) {
+    if (photoWatchState.draftCreatePromise
+        && photoWatchState.draftCreatePromise.key === String((opts && opts.headId) || '')
+        && opts && opts.headId) {
       let r;
-      try { r=await draftBounded(photoWatchState.draftCreatePromise,'Draft creation wait'); }
+      try { r=await draftBounded(photoWatchState.draftCreatePromise.promise,'Draft creation wait'); }
       catch(e){ photoWatchState.draftCreatePromise=null;
         return{mediaVm,error:'Draft could not be created for photo upload: '+((e&&e.message)||e)}; }
       if(mediaDraftIdValue(mediaVm))return{mediaVm,error:''};
@@ -27458,7 +27762,7 @@
     // no draft_id. Verified applicant uploads directly; draft
     // linking save happens after upload. Never block all
     // photos on draft creation.
-    if (applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])])
+    if (applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])], opts && opts.headId)
         || (opts && opts.allowNoDraft)) {
       return { mediaVm, error: '' };
     }
@@ -27541,7 +27845,7 @@
       }
       return{id:id?String(id):'',error:errMsg};
     };
-    photoWatchState.draftCreatePromise=(async()=>{
+    photoWatchState.draftCreatePromise={ key: String((opts && opts.headId) || ''), promise: (async()=>{
       // Live saveDraftModule default is personal and requires
       // verification_number; do not assume verification/photos
       // module names exist live.
@@ -27549,10 +27853,13 @@
         const vn = (opts && opts.headId) || '';
         for (const v of [owner, mediaVm, vmHead]) {
           if (!v) continue;
-          if (vn && v.data && !v.data.verification_number) {
-            v.data.verification_number = vn;
+          const cur = String((v.data && v.data.verification_number)
+            || v.verification_number || '').replace(/\D+/g, '');
+          if (vn && cur && !fcIdsMatch(cur, vn)) {
+            try { fcReqClearStaleDraftState([v], { headId: vn }); } catch (_) {}
           }
-          if (vn && !v.verification_number) v.verification_number = vn;
+          if (vn && v.data) v.data.verification_number = vn;
+          if (vn) v.verification_number = vn;
         }
       } catch (_) {}
       let attempt=await trySaveModule('personal');
@@ -27568,12 +27875,9 @@
         }catch(_){}
         const fallback=await trySaveModule('media');
         if(fallback.id)attempt=fallback;
-        else {
-          const allFallback=await trySaveModule('all');
-          if(allFallback.id)attempt=allFallback;
-          else if(allFallback.error)attempt={id:'',error:allFallback.error};
-          else if(fallback.error)attempt={id:'',error:fallback.error};
-        }
+        else if(fallback.error)attempt={id:'',error:fallback.error};
+        // (v200) No unproven-model 'all' fallback: it could save
+        // the previous family's whole model into a new draft.
       }
       if(attempt.id){
         const mv=rescanAndPropagate(attempt.id);
@@ -27581,9 +27885,9 @@
       }
       return{error:'Draft could not be created for photo upload: '
         +(attempt.error||'no draft id after save')};
-    })();
+    })() };
     let r;
-    try { r=await draftBounded(photoWatchState.draftCreatePromise,'Draft creation wait'); }
+    try { r=await draftBounded(photoWatchState.draftCreatePromise.promise,'Draft creation wait'); }
     catch(e){ r={error:'Draft could not be created for photo upload: '+((e&&e.message)||e)}; }
     photoWatchState.draftCreatePromise=null;
     return r&&r.id?{mediaVm:r.mediaVm||mediaVm,error:''}
@@ -27614,7 +27918,18 @@
       timeoutMs: Number(photoOpts.timeoutMs) > 0 ? Number(photoOpts.timeoutMs) : undefined
     });
     const summary = { attempted: 0, uploaded: 0, staged: 0, linked: 0, skipped: 0, replaced: 0, failed: [], slots: [], expected: {} };
-    const images = payload && Array.isArray(payload.images) ? payload.images : [];
+    const allImages = payload && Array.isArray(payload.images) ? payload.images : [];
+    // (v200) Owner/hash gate before any staging/upload: another
+    // family's photo never lands on this form.
+    const images = [];
+    for (const im of allImages) {
+      const verdict = fcPhotoOwnerVerdict(payload, im);
+      if (verdict.ok) { images.push(im); continue; }
+      const slotName = (im && im.slot) || 'photo';
+      summary.failed.push({ slot: slotName, message: verdict.reason });
+      summary.slots.push({ slot: slotName, status: 'failed',
+        message: verdict.reason });
+    }
     if (!images.length) return summary;
     let mediaVm = findUploadMediaVm(vmHead, allVms);
     // (v78) The photo component can mount after the fill passes; a
@@ -27692,6 +28007,10 @@
     // landed is the same photo however it arrived).
     const photoKeyOf = (im, field) => field + '|' + photoFingerprint(im);
     const rememberLanded = (vm, field, key, newPath, newPreview, meta) => {
+      try {
+        const imL = images.find((x) => x && x.slot === field);
+        if (newPath && imL) fcMarkProvenPhotoPath(vm, field, newPath, imL);
+      } catch (_) {}
       try {
         const m0 = meta || {};
         photoRegistryMarkLandedByKey(key, newPath, newPreview, {
@@ -27904,6 +28223,9 @@
         } catch (_) {}
         if (!im.replace && !forceWatch && !visuallyMissing0
             && storedMediaPath(mediaVm, field)
+            && (landedProof0
+              || fcPhotoUrlPathMatches(im.dataUrl,
+                storedMediaPath(mediaVm, field)))
             && !samePreview0) {
           // (v143) Already-uploaded slot (incl. pre-v142 uploads
           // with no label metadata): derive actual size from

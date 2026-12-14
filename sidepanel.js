@@ -74,6 +74,7 @@ async function convertBlobPhotosInState() {
       }
       im.dataUrl = 'data:' + (blob.type || 'image/jpeg') + ';base64,' + btoa(bin);
       delete im.url;
+      if (typeof photoDataHash === 'function') im.hash = photoDataHash(im.dataUrl);
       converted++;
     } catch (_) { failed++; }
   }
@@ -99,10 +100,133 @@ function dedupePhotoEntries(list) {
     const slot = normalizePhotoSlot(im.slot);
     const entry = { ...im, slot, dataUrl: normalizePhotoDataUrl(im.dataUrl || im.base64 || im.url) };
     const old = bySlot.get(slot);
-    const score = (x) => (x.replace ? 2 : 0) + (x.captured || x.source === 'camera' || x.source === 'upload' ? 1 : 0);
+    const curOwner = (typeof currentPhotoOwner === 'function') ? currentPhotoOwner() : null;
+    const score = (x) => (x.replace ? 2 : 0) + (x.captured || x.source === 'camera' || x.source === 'upload' ? 1 : 0)
+      + (curOwner ? (photoOwnerMatches(x, curOwner) ? 4 : (x.owner && !x.owner.pending ? -4 : 0)) : 0);
     if (!old || score(entry) >= score(old)) bySlot.set(slot, entry);
   }
   return [...bySlot.values()];
+}
+
+// (v4.9.343) Photo owner identity. Fault: a form photo was only
+// {slot,name,dataUrl,replace/captured/source} — no owner anywhere.
+// Pull kept captured slots over the pulled family, import merged
+// into existing photos, extract/head-change never touched
+// pulledImages, and session restore was head-blind, so the
+// previous family's applicant/signature/house images merged into
+// the next family and rode its Auto-Fill/Request payload. Fix:
+// every entry carries owner {docType,id,dob,nameEn,nameBn} (head
+// ID + DOB + name) plus a byte hash (same FNV fingerprint the
+// injector uses); anything unbound, hash-mismatched, or owned by
+// a different head is dropped at pull/import/extract/session/
+// head-edit/send/export instead of merging.
+function photoDataHash(dataUrl) {
+  const str = String(dataUrl || '');
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return str.length + ':' + (h >>> 0).toString(36);
+}
+function photoOwnerFromRecord(record) {
+  try {
+    if (!record || typeof verificationIdentityForHead !== 'function') return null;
+    const v = verificationIdentityForHead(record);
+    const id = String((v && v.verification_number) || '').replace(/\D+/g, '');
+    if (!id) return null;
+    return { docType: v.doc_type || 'NID', id,
+      dob: String(v.dob || ''), nameEn: String(v.name_en || '').trim(),
+      nameBn: String(v.name_bn || '').trim() };
+  } catch (_) { return null; }
+}
+function currentPhotoOwner() {
+  try {
+    return (typeof state !== 'undefined' && state)
+      ? photoOwnerFromRecord(state.lastExtracted) : null;
+  } catch (_) { return null; }
+}
+function photoIdsMatch(a, b) {
+  const x = String(a || '').replace(/\D+/g, '');
+  const y = String(b || '').replace(/\D+/g, '');
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const pair = x.length < y.length ? [x, y] : [y, x];
+  return pair[0].length === 13 && pair[1].length === 17
+    && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
+}
+function photoNamesCompatible(owner, current) {
+  const titles = new Set(['MST', 'MD', 'MR', 'MRS', 'MISS',
+    'MOSAMMAT', 'MOST', 'মোছাঃ', 'মোঃ', 'মোসাঃ']);
+  const tokens = (v) => new Set(String(v || '').toUpperCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').split(' ')
+    .filter((t) => t && !titles.has(t)));
+  for (const [a, b] of [[owner.nameEn, current.nameEn],
+      [owner.nameBn, current.nameBn]]) {
+    const ta = tokens(a), tb = tokens(b);
+    if (!ta.size || !tb.size) continue;
+    let shared = false;
+    for (const t of ta) if (tb.has(t)) { shared = true; break; }
+    if (!shared) return false;
+  }
+  return true;
+}
+function photoOwnerMatches(entry, owner) {
+  if (!entry || !owner || !owner.id) return false;
+  const o = entry.owner;
+  if (!o || o.pending || !o.id) return false;
+  if (!photoIdsMatch(o.id, owner.id)) return false;
+  if (o.docType && owner.docType
+      && String(o.docType).toUpperCase() !== String(owner.docType).toUpperCase()) return false;
+  if (o.dob && owner.dob && String(o.dob) !== String(owner.dob)) return false;
+  if (!photoNamesCompatible(o, owner)) return false;
+  // Byte hash must still describe the bytes: a merged/swapped
+  // dataUrl under a kept owner stamp is unproven, never sent.
+  if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
+  return true;
+}
+function stampPhotoEntry(entry, owner) {
+  if (!entry) return entry;
+  entry.slot = normalizePhotoSlot(entry.slot) || entry.slot;
+  entry.dataUrl = normalizePhotoDataUrl(entry.dataUrl || entry.base64 || entry.url);
+  entry.owner = owner ? { ...owner } : { pending: true, at: Date.now() };
+  entry.hash = photoDataHash(entry.dataUrl);
+  return entry;
+}
+// Keep only photos proven to belong to the current head. Pending
+// captures (taken before any head existed) are adopted only when
+// the caller proves this is the first family landing
+// (opts.adoptPending); otherwise unbound/mismatched entries drop.
+function reconcilePulledPhotoOwners(reason, opts) {
+  try {
+    if (typeof state === 'undefined' || !state
+        || !Array.isArray(state.pulledImages)
+        || !state.pulledImages.length) return 0;
+    const owner = currentPhotoOwner();
+    const before = state.pulledImages.length;
+    if (!owner) {
+      if (reason === 'panel-edit' || reason === 'head-change') {
+        state.pulledImages = state.pulledImages.filter(
+          (im) => im && im.owner && im.owner.pending);
+      }
+      return before - state.pulledImages.length;
+    }
+    state.pulledImages = dedupePhotoEntries(state.pulledImages)
+      .filter((im) => {
+        if (photoOwnerMatches(im, owner)) {
+          im.owner = { ...owner };
+          return true;
+        }
+        if (opts && opts.adoptPending && im.owner && im.owner.pending
+            && im.hash === photoDataHash(im.dataUrl)) {
+          stampPhotoEntry(im, owner);
+          return true;
+        }
+        return false;
+      });
+    const removed = before - state.pulledImages.length;
+    if (removed && typeof renderPulledImages === 'function') {
+      try { renderPulledImages(); } catch (_) {}
+    }
+    return removed;
+  } catch (_) { return 0; }
 }
 const STORAGE_KEY = 'fc_pro_api_key';
 const STORAGE_MODEL = 'fc_pro_model';
@@ -111,7 +235,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.342-live';
+const CURRENT_VERSION_TAG = 'v4.9.343-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +244,7 @@ const CURRENT_VERSION_TAG = 'v4.9.342-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v199';
+const EXPECTED_INJECTOR_VERSION = 'v200';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -2830,7 +2954,7 @@ function knownHalnagadBenefitForHead(record) {
     }
     const hg = (typeof state !== 'undefined' && state) ? state.halnagad : null;
     const hgId = hg && String(hg.headId || hg.id || hg.verification_number || '').replace(/\D+/g, '');
-    const hgIdentityOk = !hgId || (typeof halnagadIdsMatch === 'function'
+    const hgIdentityOk = !!hgId && (typeof halnagadIdsMatch === 'function'
       ? halnagadIdsMatch(id, hgId) : id === hgId);
     if (hg && hgIdentityOk && hg.program && program
         && String(hg.program).trim().toLowerCase() === program.toLowerCase()) {
@@ -11645,6 +11769,15 @@ function handleIncomingMessages(e) {
       // under a family already started in this tab, and byte-less
       // photo entries (quota-stripped snapshot) are ghosts.
       const restoreHadData = !!(state.lastExtracted || state.head.length || state.other.length || state.pulledImages.length);
+      // (v4.9.343) Atomic restore: a late/cross-tab session never
+      // partially merges into a family already started here.
+      if (restoreHadData) {
+        reconcilePulledPhotoOwners('session-restore');
+        if (typeof reconcileRequestResultWithPanel === 'function') {
+          reconcileRequestResultWithPanel('session-restore', { final: true });
+        }
+        return;
+      }
       const usablePhoto = (im) => !!(im && (im.base64 || im.dataUrl || im.url));
       if (Array.isArray(s.head) && !state.head.length) state.head = s.head.filter(usablePhoto);
       if (Array.isArray(s.other) && !state.other.length) state.other = s.other.filter(usablePhoto);
@@ -11652,8 +11785,16 @@ function handleIncomingMessages(e) {
         const strippedSlots = s.pulledImages.filter(isStrippedPhotoEntry)
           .map((im) => normalizePhotoSlot(im.slot) || im.slot);
         if (strippedSlots.length) state._strippedPhotoSlots = [...new Set(strippedSlots)];
+        // (v4.9.343) Session photos restore only for the session's
+        // own head (ID+DOB+name+hash proof). A cross-tab/previous
+        // family's photos, or legacy unbound entries, never merge
+        // into the family already started here.
+        const sessionOwner = photoOwnerFromRecord(s.lastExtracted);
+        const liveOwner = currentPhotoOwner();
+        const restoreOwner = liveOwner || sessionOwner;
         state.pulledImages = dedupePhotoEntries(s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
-          ? { ...im, replace: true } : im));
+          ? { ...im, replace: true } : im))
+          .filter((im) => restoreOwner && photoOwnerMatches(im, restoreOwner));
         // Panel blob photos restored from session: convert bytes now.
         if (stateHasBlobPhotos()) convertBlobPhotosInState().catch(() => {});
       }
@@ -11745,6 +11886,7 @@ function handleIncomingMessages(e) {
       }
       // (v4.9.83) After lastExtracted is restored: the Form Photos
       // gate reads it, so a photo-less restored record still opens it.
+      reconcilePulledPhotoOwners('session-restore');
       renderPulledImages();
     }
     // (v4.9.275) A restored Request Result is previous only when
@@ -11962,7 +12104,11 @@ function handleIncomingMessages(e) {
     const tokF = halnagadAutoStartToken;
     if (tokF && tokF.knownBenefit && !tokF.used && !tokF.pendingClaim
         && halnagadIdsMatch(tokF.id, d.id)
-        && d.fingerprint === tokF.fingerprint) {
+        && d.fingerprint === tokF.fingerprint
+        && (!tokF.at || Date.now() - Number(tokF.at) <= 1800000)
+        && state.lastExtracted
+        && halnagadIdsMatch(tokF.id, halnagadHeadIdOf(state.lastExtracted))
+        && halnagadPayloadFingerprint(state.lastExtracted) === tokF.fingerprint) {
       halnagadAutoStartToken = null;
       postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
       setStatus('Verify succeeded but no halnagad offer appeared — filling normal form.', 'err');
@@ -12197,24 +12343,51 @@ function handleIncomingMessages(e) {
       const payloadForNorm = { ...res.payload };
       delete payloadForNorm.images;
       delete payloadForNorm.imagesMissing;
+      const prevPullOwner = currentPhotoOwner();
       state.lastExtracted = normalizeOutput(payloadForNorm, true, state.lastExtracted, {
         source: 'pull',
         halnagadBeneficiary: !!(res.payload.halnagad && res.payload.halnagad.isBeneficiary),
       });
+      const pulledOwner = currentPhotoOwner();
+      // (v4.9.343) Injector-stamped owner must match pulled head;
+      // a mismatched pulled photo drops, never restamps.
+      for (let i = pulled.length - 1; i >= 0; i--) {
+        const im = pulled[i];
+        if (im.owner && !im.owner.pending
+            && !photoOwnerMatches({ ...im, hash: im.hash || photoDataHash(im.dataUrl) }, pulledOwner)) {
+          pulled.splice(i, 1); continue;
+        }
+        stampPhotoEntry(im, pulledOwner);
+      }
       renderExtractedCards(state.lastExtracted);
       if (typeof reconcileRequestResultWithPanel === 'function') {
         reconcileRequestResultWithPanel('pull', { final: true });
       }
+      if (!prevPullOwner || !pulledOwner
+          || !photoIdsMatch(prevPullOwner.id, pulledOwner.id)
+          || (prevPullOwner.dob && pulledOwner.dob && prevPullOwner.dob !== pulledOwner.dob)) {
+        pruneIdentityStateToFamily(state.lastExtracted);
+      }
       runMobileBatchCheck(state.lastExtracted);
       // Halnagad (v4.9.36): the programme the site found for the head.
       if (res.payload.halnagad) applyHalnagadBenefit(res.payload.halnagad);
+      else publishHalnagadGateIdentity(state.lastExtracted);
       $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
       // (v4.9.166) Pull must not wipe a captured replacement: keep
       // captured/replace entries over the pulled same-slot photo.
       {
-        const kept = dedupePhotoEntries(state.pulledImages).filter((im) => im.replace || im.captured || im.source === 'camera' || im.source === 'upload');
+        // (v4.9.343) A captured replacement survives Pull only when
+        // it belongs to the pulled head; the previous family's
+        // captured slots no longer win over this family's photos.
+        const kept = dedupePhotoEntries(state.pulledImages).filter((im) =>
+          (im.replace || im.captured || im.source === 'camera' || im.source === 'upload')
+          && pulledOwner && (photoOwnerMatches(im, pulledOwner)
+            || (!prevPullOwner && im.owner && im.owner.pending
+              && im.hash === photoDataHash(im.dataUrl))));
+        kept.forEach((im) => stampPhotoEntry(im, pulledOwner));
         const keptSlots = new Set(kept.map((im) => im.slot));
         state.pulledImages = dedupePhotoEntries(pulled.filter((im) => !keptSlots.has(normalizePhotoSlot(im.slot))).concat(kept));
+        reconcilePulledPhotoOwners('pull');
       }
       renderPulledImages();
       saveSessionState();
@@ -12291,6 +12464,10 @@ function applyHalnagadBenefit(hg) {
   if (!hg || !hg.program) { state.halnagad = null; renderHalnagadNote(); return; }
   if (hg.isBeneficiary && !Number(hg.cardId || 0)) {
     hg = { ...hg, cardId: benefitAutoCardIdFromProgram(hg.program) };
+  }
+  if (!hg.headId && state.lastExtracted && state.lastExtracted.head) {
+    hg = { ...hg, headId: String(state.lastExtracted.head.nid
+      || state.lastExtracted.head.nid_or_brn || '').replace(/\D+/g, '') };
   }
   state.halnagad = hg;
   renderHalnagadNote();
@@ -12767,8 +12944,22 @@ function normalizeVerdictDob(dob) {
   if (!p || !p.day || !p.month || !p.year) return '';
   return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
 }
+// (v4.9.343) Async identity/benefit results apply only if the live
+// record still carries the exact docType+ID+DOB captured at start
+// and is still part of the current family.
+function identityStillCurrent(record, isHead, id, dob) {
+  if (!record || !id || !dob) return false;
+  try {
+    const data = (typeof state !== 'undefined') ? state.lastExtracted : null;
+    if (data && record !== data.head
+        && !(Array.isArray(data.family_members) && data.family_members.includes(record))) return false;
+    const chk = checkIdNumber(identityRecordId(record, !!isHead), record.dob, record.doc_type);
+    if (!chk || !chk.ok || String(chk.value) !== String(id)) return false;
+    return normalizeVerdictDob(parseNidDob(record.dob)) === normalizeVerdictDob(dob);
+  } catch (_) { return false; }
+}
 function storedVerdictMatchesDob(stored, dob) {
-  if (!stored || !stored.dob) return true;
+  if (!stored || !stored.dob || !dob) return false;
   return normalizeVerdictDob(stored.dob) === normalizeVerdictDob(dob);
 }
 function classifyNidCheckResult(input) {
@@ -13243,6 +13434,7 @@ async function checkSingleNid(record, cardEl, opts) {
       || (typeof state !== 'undefined' && state && state.lastExtracted && state.lastExtracted.head === record);
   const applyOpts = { manual: !!opts.manual, isHead: !!isHead, storeOnly: !!opts.storeOnly };
   const applyOut = (out) => {
+    if (!identityStillCurrent(record, isHead, nid, dob)) return { ...out, superseded: true };
     if (out && out.verdict === 'correct' && typeof applyNidNameCheck === 'function') {
       applyNidNameCheck(record, cardEl, nid, out, applyOpts);
     }
@@ -13281,7 +13473,7 @@ async function checkSingleNid(record, cardEl, opts) {
   const existing = nidCheckInFlight.get(nid + '|' + normalizeVerdictDob(dob));
   if (existing) {
     const joined = await existing;
-    setNidVerdict(cardEl, nid, joined.verdict, joined.reason, dob);
+    if (identityStillCurrent(record, isHead, nid, dob)) setNidVerdict(cardEl, nid, joined.verdict, joined.reason, dob);
     return applyOut(joined);
   }
   const task = nidCheckQueue.then(async () => {
@@ -13311,7 +13503,7 @@ async function checkSingleNid(record, cardEl, opts) {
   nidCheckQueue = task.catch(() => {});
   try {
     const out = await task;
-    setNidVerdict(cardEl, nid, out.verdict, out.reason, dob);
+    if (identityStillCurrent(record, isHead, nid, dob)) setNidVerdict(cardEl, nid, out.verdict, out.reason, dob);
     const applied = applyOut(out);
     return applied;
   } finally {
@@ -13775,6 +13967,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
   // Auto batch reuses the stored verdict; a manual Check NID/BRN tap
   // always fresh-checks the benefit and shows its state on the card.
   const settle = (out, showManual) => {
+    if (!identityStillCurrent(record, !!opts.isHead, chk.value, dob)) return { ...out, superseded: true };
     settleBenefitRecord(record, out);
     // (v4.9.254) Publish head benefit verdict for halnagad
     // auto-Yes. Migration record (benefit/not_receiving incl.
@@ -13830,9 +14023,11 @@ async function runBenefitBatchCheck(data, findCard) {
   // so a duplicate can never grow its own card list.
   const groups = new Map();
   for (const p of people) {
-    const id = String((p.record && (p.record.nid || p.record.nid_or_brn || p.record.brn_id)) || '')
-      .replace(/\s+/g, '');
-    const key = id || ('row:' + p.idx);
+    const chk = checkIdNumber(identityRecordId(p.record, p.isHead), p.record && p.record.dob, p.record && p.record.doc_type);
+    const type = String((p.record && p.record.doc_type) || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
+    const dobKey = normalizeVerdictDob(parseNidDob(p.record && p.record.dob));
+    const key = (chk && chk.ok && chk.value && dobKey)
+      ? (type + '|' + chk.value + '|' + dobKey) : ('row:' + p.idx);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(p);
   }
@@ -13860,7 +14055,7 @@ function publishHalnagadGateIdentity(data) {
     const chk = checkIdNumber(identityRecordId(head, true), head.dob, head.doc_type);
     if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) { postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); return; }
     const id = (chk && chk.value) || String(identityRecordId(head, true) || '').replace(/\D+/g, '');
-    if (!id) return;
+    if (!id) { postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); return; }
     let verdict = ''; let program = '';
     const dob = chk && chk.ok ? parseNidDob(head.dob) : null;
     if (dob && typeof benefitVerdicts !== 'undefined' && benefitVerdicts) {
@@ -13870,26 +14065,7 @@ function publishHalnagadGateIdentity(data) {
     }
     if (!verdict && typeof knownHalnagadBenefitForHead === 'function') {
       const known = knownHalnagadBenefitForHead(data);
-      if (resumeSeed && resumeSeed.failedStep) {
-    const fs2 = steps.find((x) => x.key === resumeSeed.failedStep);
-    if (fs2 && fs2.status !== 'done') {
-      fs2.status = 'failed';
-      fs2.detail = 'failed last run — Resume restarts here';
-    }
-  }
-  if (resumeSeed && !known) {
-    for (const m of ['personal','photos','address','program','bank',
-        'pmt','family','cash_usage','external','consent']) {
-      steps.push({ key: m, label: requestProgressLabel(m),
-        status: resumeDone.has(m) ? 'done'
-          : (resumeSeed.failedStep === m ? 'failed' : 'pending'),
-        detail: resumeDone.has(m)
-          ? 'resumed — read-back verified, skipped'
-          : (resumeSeed.failedStep === m
-            ? 'failed last run — Resume restarts here' : '') });
-    }
-  }
-  if (known) { verdict = known.verdict; program = known.program || program; }
+      if (known) { verdict = known.verdict; program = known.program || program; }
     }
     postToParent({ action: 'FC_HALNAGAD_GATE', id, verdict, program });
   } catch (_) {}
@@ -13975,7 +14151,9 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   const verdictTextFn = isBrnCard
     ? (typeof brnVerdictText === 'function' ? brnVerdictText : nidVerdictText)
     : nidVerdictText;
-  const stored = verdictsMap ? verdictsMap.get(storedIdValue) : null;
+  const storedRaw = verdictsMap ? verdictsMap.get(storedIdValue) : null;
+  const stored = (storedRaw && storedVerdictMatchesDob(storedRaw, parseNidDob(targetObj.dob)))
+    ? storedRaw : null;
   const manualHeadCard = !!isHeadCard && typeof state !== 'undefined' && !!state && !!state.manualNewForm;
   const canPaintCard = !isHeadCard || !isBrnCard || manualHeadCard;
   if (stored && canPaintCard) {
@@ -13998,7 +14176,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   nameNote.dataset.brnNameNote = '1';
   nameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nameNote.style.display = 'none';
-  if (isBrnCard && canPaintCard && typeof brnNameNotes !== 'undefined') {
+  if (isBrnCard && stored && canPaintCard && typeof brnNameNotes !== 'undefined') {
     const storedNote = brnNameNotes.get(storedIdValue);
     if (storedNote) { nameNote.textContent = storedNote; nameNote.style.display = ''; }
   }
@@ -14007,7 +14185,7 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   nidNameNote.dataset.nidNameNote = '1';
   nidNameNote.style.cssText = 'flex-basis:100%; font-size:11px; font-weight:600; color:#d97706; white-space:pre-line; display:none;';
   nidNameNote.style.display = 'none';
-  if (!isBrnCard && canPaintCard && typeof nidNameNotes !== 'undefined') {
+  if (!isBrnCard && stored && canPaintCard && typeof nidNameNotes !== 'undefined') {
     const storedNote = nidNameNotes.get(storedIdValue);
     if (storedNote) { nidNameNote.textContent = storedNote; nidNameNote.style.display = ''; }
   }
@@ -14950,7 +15128,7 @@ async function checkSingleBrn(record, cardEl, opts) {
   if (existingBrn && !(opts.manual && existingBrn.cardEl === cardEl)) {
     const joined = await existingBrn.promise;
     if (!joined || (!joined.deferred && !joined.superseded)) {
-      if (joined) {
+      if (joined && identityStillCurrent(record, !!opts.isHead, brn, dob)) {
         setBrnVerdict(cardEl, brn, joined.verdict, joined.reason, dob);
         if (joined.verdict === 'correct') {
           const portal = joined.data
@@ -14981,7 +15159,9 @@ async function checkSingleBrn(record, cardEl, opts) {
     record: record, cardEl: cardEl, start: start, idValue: brn, dob: dob,
     validate: validateBrnCheck,
     setVerdict: setBrnVerdict,
-    onValidated: function (rec, card, id, out) { applyBrnNameCheck(rec, card, id, out, opts); },
+    onValidated: function (rec, card, id, out) {
+      if (identityStillCurrent(rec, !!opts.isHead, id, dob)) applyBrnNameCheck(rec, card, id, out, opts);
+    },
     solveAnswer: solveBrnMathCaptcha,
     placeholder: 'Answer or 2+2',
     inputTitle: 'Type the answer — or the question itself, like 2+2, and the panel counts it',
@@ -15075,6 +15255,22 @@ async function runBrnBatchCheck(data, findCard) {
 // tell the date changed and a Check tap repainted the old verdict
 // forever. Called ONLY from the DOB input handler — programmatic
 // fill/restore/extraction never fires it.
+// (v4.9.343) ID/DOB hand edit = identity transition: auto benefit
+// evidence belongs to the old identity and clears; hand picks stand.
+function clearAutoBenefitOnIdentityEdit(record, isHead) {
+  if (!record) return;
+  record.benefit_program = ''; record.benefit_card_id = 0;
+  record.benefit_is_disability = false;
+  record.benefit_status_code = null; record.benefit_status_label = '';
+  record.benefit_status_source = ''; record.benefit_status_program = '';
+  if (typeof clearAutoBenefitCard === 'function') clearAutoBenefitCard(record);
+  if (isHead && typeof state !== 'undefined' && state) {
+    state.halnagad = null;
+    if (typeof renderHalnagadNote === 'function') renderHalnagadNote();
+    try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
+    try { if (typeof postToParent === 'function') postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
+  }
+}
 function invalidateVerdictOnDobEdit(record, cardEl, isHead) {
   if (!record) return;
   const raw = identityRecordId(record, !!isHead);
@@ -17651,6 +17847,9 @@ function syncJsonOutput() {
   if (typeof reconcileRequestResultWithPanel === 'function') {
     reconcileRequestResultWithPanel('panel-edit', { final: true });
   }
+  // (v4.9.343) Hand-editing head ID/DOB/name to another person
+  // drops the previous head's photos instead of sending them.
+  reconcilePulledPhotoOwners('panel-edit');
   if (!state.lastExtracted) return;
   if (panelCameraWorkDeferred) { deferredJsonSyncPending = true; return; }
   sanitizeBenefitCardsInData(state.lastExtracted);
@@ -19207,7 +19406,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         // (v4.9.154) A hand-edited birth date drops the stored
         // NID/BRN verdict so the next Check runs fresh.
         if (String(oldVal || '') !== String(val || '') && typeof invalidateVerdictOnDobEdit === 'function') {
-          invalidateVerdictOnDobEdit(targetObj, cardContainer, !!(state.lastExtracted && state.lastExtracted.head === targetObj));
+          const isHeadDob = !!(state.lastExtracted && state.lastExtracted.head === targetObj);
+          invalidateVerdictOnDobEdit(targetObj, cardContainer, isHeadDob);
+          clearAutoBenefitOnIdentityEdit(targetObj, isHeadDob);
         }
         targetObj.age = calculateAgeYears(val);
         if (onUpdateMeta) onUpdateMeta();
@@ -19229,6 +19430,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         }
       }
       toggleWarning(inputEl);
+      if ((f.key === 'nid' || f.key === 'nid_or_brn')
+          && String(oldVal || '') !== String(val || '')) {
+        clearAutoBenefitOnIdentityEdit(targetObj,
+          !!(state.lastExtracted && state.lastExtracted.head === targetObj));
+      }
       if (f.key === 'nid' || f.key === 'nid_or_brn') {
         toggleIdWarning(inputEl, targetObj, f.key);
         // Live 17-digit flip (v4.9.52): the Doc Type becomes BRN the
@@ -19809,14 +20015,14 @@ function setPulledPhoto(slot, b64, source) {
   if (!def || !b64) return null;
   const list = state.pulledImages || (state.pulledImages = []);
   const existing = list.find((im) => im && im.slot === slot);
-  const entry = {
+  const entry = stampPhotoEntry({
     slot,
     name: def.name,
     dataUrl: 'data:image/jpeg;base64,' + b64,
     captured: true,
     source: source || 'camera',
     replace: source === 'camera' || source === 'upload' || !!existing
-  };
+  }, currentPhotoOwner());
   if (existing) list[list.indexOf(existing)] = entry;
   else list.push(entry);
   renderPulledImages();
@@ -20027,6 +20233,66 @@ function clearIdentityVerdicts() {
   try { if (typeof postToParent === 'function') postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
   try { if (typeof nidCheckInFlight !== 'undefined') nidCheckInFlight.clear(); } catch (_) {}
   try { if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.clear(); } catch (_) {}
+}
+// (v4.9.343) Family transition (Pull/Import/Extract/head change):
+// identity carriers of people NOT in the new family are pruned;
+// halnagad state/token/gate and helper result clear. Verdicts for
+// the new family's own people (e.g. mid-stream checks) survive.
+function pruneIdentityStateToFamily(data) {
+  try {
+    const people = [];
+    if (data && data.head) people.push({ rec: data.head, isHead: true });
+    if (data && Array.isArray(data.family_members)) {
+      data.family_members.forEach((m) => people.push({ rec: m, isHead: false }));
+    }
+    const ids = new Set(); const idDobs = new Set();
+    for (const { rec, isHead } of people) {
+      const chk = checkIdNumber(identityRecordId(rec, isHead), rec && rec.dob, rec && rec.doc_type);
+      const id = String((chk && chk.value) || '').replace(/\s+/g, '');
+      if (!id) continue;
+      ids.add(id);
+      const dob = normalizeVerdictDob(parseNidDob(rec && rec.dob));
+      if (dob) idDobs.add(id + '|' + dob);
+    }
+    const pruneIdMap = (map, verdictMap) => {
+      if (!map || !map.forEach) return;
+      for (const [k, v] of [...map.entries()]) {
+        const id = String(k).replace(/\s+/g, '');
+        if (!ids.has(id)) { map.delete(k); continue; }
+        if (verdictMap && v && v.dob && !idDobs.has(id + '|' + normalizeVerdictDob(v.dob))) map.delete(k);
+        if (verdictMap && v && !v.dob) map.delete(k);
+      }
+    };
+    pruneIdMap(typeof nidCheckVerdicts !== 'undefined' ? nidCheckVerdicts : null, true);
+    pruneIdMap(typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null, true);
+    for (const map of [
+      typeof nidNameNotes !== 'undefined' ? nidNameNotes : null,
+      typeof nidPortalData !== 'undefined' ? nidPortalData : null,
+      typeof nidNamePicked !== 'undefined' ? nidNamePicked : null,
+      typeof nidNameAi !== 'undefined' ? nidNameAi : null,
+      typeof brnNameNotes !== 'undefined' ? brnNameNotes : null,
+      typeof brnPortalData !== 'undefined' ? brnPortalData : null,
+      typeof brnNamePicked !== 'undefined' ? brnNamePicked : null,
+      typeof brnNameAi !== 'undefined' ? brnNameAi : null,
+    ]) pruneIdMap(map, false);
+    const pruneKeyMap = (map) => {
+      if (!map || !map.forEach) return;
+      for (const k of [...map.keys()]) {
+        const parts = String(k).split('|');
+        const id = parts.length >= 3 ? parts[1] : parts[0];
+        const dob = parts.length >= 3 ? parts[2] : '';
+        if (!ids.has(String(id).replace(/\s+/g, ''))
+            || (dob && !idDobs.has(String(id).replace(/\s+/g, '') + '|' + normalizeVerdictDob(dob)))) map.delete(k);
+      }
+    };
+    pruneKeyMap(typeof benefitVerdicts !== 'undefined' ? benefitVerdicts : null);
+    pruneKeyMap(typeof mobileCheckVerdicts !== 'undefined' ? mobileCheckVerdicts : null);
+    state.halnagad = null;
+    if (typeof renderHalnagadNote === 'function') renderHalnagadNote();
+    try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
+    try { if (typeof postToParent === 'function') postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
+    if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
+  } catch (_) {}
 }
 function clearCurrentFamilyCheckResult() {
   try {
@@ -21242,6 +21508,7 @@ function useCameraShot(b64) {
       replacing.dataUrl = 'data:image/jpeg;base64,' + b64;
       replacing.originalDataUrl = null; // the old original belongs to the old shot
       replacing.source = 'camera';
+      stampPhotoEntry(replacing, currentPhotoOwner());
       openCropForImage(replacing);
       return;
     }
@@ -21253,6 +21520,7 @@ function useCameraShot(b64) {
   stopPanelCamera();
   if (replacing) {
     replacing.base64 = b64;
+    replacing.person_ids = []; replacing.boundRef = null; replacing.boundRefs = [];
     replacing.name = 'Camera.jpg';
     replacing.originalBase64 = null; // the old original belongs to the old shot
     replacing.source = 'camera';
@@ -22693,6 +22961,9 @@ function setupNativeCropper() {
         // without the flag. A re-cropped pulled photo keeps its flag
         // (unset): it is the form's own photo.
         if (croppedItem.captured || croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
+        // (v4.9.343) Re-crop restamps owner/hash for the new bytes.
+        stampPhotoEntry(croppedItem, currentPhotoOwner()
+          || (croppedItem.owner && !croppedItem.owner.pending ? croppedItem.owner : null));
         renderPulledImages();
       } else {
         // Keep the original (first crop only) so a crop you didn't like can
@@ -22846,7 +23117,22 @@ function samePersonId(a, b) {
 // (v4.9.49) — never by name, so a Yes cannot bleed into a different
 // person who happens to share the name (or into a different family
 // extracted in the same tab).
-function prevMemberBenefitById(prev, nidOrBrn) {
+// (v4.9.343) Same person = same ID + DOB compatible + name
+// compatible + docType compatible. Same ID with a different
+// DOB/name is a duplicate-ID different person: no values carry.
+function samePersonRecord(a, b) {
+  if (!a || !b) return false;
+  const da = normalizeVerdictDob(parseNidDob(a.dob));
+  const db = normalizeVerdictDob(parseNidDob(b.dob));
+  if (da && db && da !== db) return false;
+  const ta = String(a.doc_type || '').toUpperCase().trim();
+  const tb = String(b.doc_type || '').toUpperCase().trim();
+  if (ta && tb && ta !== tb) return false;
+  return photoNamesCompatible(
+    { nameEn: a.name_en, nameBn: a.name_bn },
+    { nameEn: b.name_en, nameBn: b.name_bn });
+}
+function prevMemberBenefitById(prev, nidOrBrn, ref) {
   // (v4.9.239) Prev lookup crosses roles: the same person may have
   // been head in prev and a member now (or the reverse) — proof
   // and benefit state follow the person, never the role slot.
@@ -22855,11 +23141,11 @@ function prevMemberBenefitById(prev, nidOrBrn) {
   const people = [];
   if (prev.head) people.push(prev.head);
   if (Array.isArray(prev.family_members)) people.push(...prev.family_members);
-  for (const m of people) {
+  const hits = people.filter((m) => {
     const id = toEnglishDigits(String(m?.nid_or_brn || m?.nid || m?.brn_id || '')).replace(/\s+/g, '');
-    if (id && id === want) return m;
-  }
-  return null;
+    return id && id === want && (!ref || samePersonRecord(m, ref));
+  });
+  return hits.length === 1 ? hits[0] : null;
 }
 
 // (v4.9.315) Preserved person values keyed by normalized
@@ -23015,6 +23301,7 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder) {
     if (!key || newBy.dup.has(key) || prevBy.dup.has(key)) continue;
     const old = prevBy.map.get(key) || changedIdPrev.get(key);
     if (!old) continue;
+    if (prevBy.map.get(key) === old && !samePersonRecord(old, person)) continue;
     const isHead = person === result.head;
     const rawRec = rawBy.map.get(key)
       || (changedIdPrev.has(key)
@@ -23282,7 +23569,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const sameHead0 = !!(prev && prev.head && samePersonId(cleanHeadId, prevHeadId0));
     const optProf = raw?.form_defaults?.head_options?.profession;
     const corrProf = raw?.corrections?.head?.profession;
-    const prevHeadPerson = prevMemberBenefitById(prev, cleanHeadId);
+    const prevHeadPerson = prevMemberBenefitById(prev, cleanHeadId, head);
     const corrAliasPresent = !!(raw?.corrections?.head
       && Object.prototype.hasOwnProperty.call(raw.corrections.head, 'profession_alias'));
     const rawHeadAlias = corrAliasPresent ? raw.corrections.head.profession_alias
@@ -23406,7 +23693,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     head.is_currently_student = Number(h.is_currently_student);
   } else if (Number(head.profession) === 106) {
     head.is_currently_student = 1;
-  } else if (prev && prev.head && prev.head.is_currently_student !== undefined && prev.head.is_currently_student !== null && String(prev.head.is_currently_student).trim() !== '') {
+  } else if (prev && prev.head && prevMemberBenefitById(prev, cleanHeadId, head) === prev.head && prev.head.is_currently_student !== undefined && prev.head.is_currently_student !== null && String(prev.head.is_currently_student).trim() !== '') {
     head.is_currently_student = Number(prev.head.is_currently_student);
   } else {
     head.is_currently_student = studentFlagForRecord(head, true);
@@ -23421,7 +23708,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // families. A Pull / import / session payload (preserveOrder) carries
   // the form's own values, so those are taken as-is. A Halnagad
   // beneficiary is set to Yes after this runs.
-  const headPrev = prevMemberBenefitById(prev, cleanHeadId);
+  const headPrev = prevMemberBenefitById(prev, cleanHeadId, head);
   const headSamePerson = !!headPrev;
   // Household carry (v4.9.81): the head's HOUSEHOLD fields (phone,
   // MFS, bank, address, nominee, program counts, PMT answers/picks)
@@ -23435,7 +23722,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // same-person headPrev above — those are about the person, not the
   // household.
   const prevHeadId = toEnglishDigits(String(prev?.head?.nid || prev?.head?.nid_or_brn || '')).replace(/\s+/g, '');
-  const headHouseholdPrev = (prev && prev.head && (!prevHeadId || samePersonId(cleanHeadId, prevHeadId))) ? prev.head : null;
+  const headHouseholdPrev = (prev && prev.head && prevHeadId && samePersonId(cleanHeadId, prevHeadId)
+    && samePersonRecord(prev.head, head)) ? prev.head : null;
   // Annual income (v4.9.75): the head card never had an income row,
   // so every old record carries 0 — a 0 only counts as a real income
   // for a 0-value head profession (Housewife/Student/Unemployed/
@@ -23668,7 +23956,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const memRelId = Number(m?.relationship_id || m?.relation_id || 0);
     if (m?.is_self === true || rel === 'Head/Self' || rel === 'Self'
       || memRelId === 260 || memRelId === 185
-      || (cleanMemId && cleanHeadId && samePersonId(cleanMemId, cleanHeadId))) {
+      || (cleanMemId && cleanHeadId && samePersonId(cleanMemId, cleanHeadId)
+        && samePersonRecord(m, h))) {
       continue;
     }
 
@@ -23747,7 +24036,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // matches — never by name, so nothing bleeds into a different
     // person who happens to share the name (or into a different
     // family in the same tab). Same rule as the SSNP/phone fix.
-    const prevM2 = prevMemberBenefitById(prev, entry.nid_or_brn);
+    const prevM2 = prevMemberBenefitById(prev, entry.nid_or_brn, entry);
     // (v4.9.114) Member own English name: the AI leaves name_en blank
     // for BRN members (birth certificates), so derive it from the
     // Bangla name with the same Banglish transliteration the hand-edit
@@ -24017,7 +24306,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // by name): prev may be a different family extracted in the same
     // tab, and a Yes must never bleed across families. A Pull / import
     // / session payload (preserveOrder) carries the form's own values.
-    const prevM = prevMemberBenefitById(prev, entry.nid_or_brn);
+    const prevM = prevMemberBenefitById(prev, entry.nid_or_brn, entry);
     if (preserveOrder && (m?.is_ssnp_covered === 0 || m?.is_ssnp_covered === 1 || m?.is_ssnp_covered === '0' || m?.is_ssnp_covered === '1')) {
       entry.is_ssnp_covered = Number(m.is_ssnp_covered);
     } else if (prevM && (prevM.is_ssnp_covered === 0 || prevM.is_ssnp_covered === 1)) {
@@ -24055,7 +24344,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       // person (strong proof merges, then the sanitize gate) —
       // a duplicated row must not double-apply benefit state.
       const dup = entry.nid_or_brn
-        ? deduped.find((x) => x.nid_or_brn && samePersonId(x.nid_or_brn, entry.nid_or_brn))
+        ? deduped.find((x) => x.nid_or_brn && samePersonId(x.nid_or_brn, entry.nid_or_brn)
+            && samePersonRecord(x, entry))
         : null;
       if (dup) {
         dup.facilities_card_proof = {
@@ -24069,7 +24359,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       continue;
     }
 
-    const key = entry.nid_or_brn || `${entry.name_en.toLowerCase()}|${entry.dob}`;
+    const key = entry.nid_or_brn
+      ? entry.nid_or_brn + '|' + normalizeVerdictDob(parseNidDob(entry.dob))
+      : `${entry.name_en.toLowerCase()}|${entry.dob}`;
     if (key && seen.has(key)) {
       const existing = deduped[seen.get(key)];
       for (const k of Object.keys(existing)) {
@@ -24127,11 +24419,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     result.cash_usages = raw.cash_usages
       .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null }))
       .filter((u) => u.lookup_id > 0 && u.amount > 0);
-  } else if (prev && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
+  } else if (prev && headSamePerson && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
     result.cash_usages = canonicalCashUsages(prev.cash_usages);
   }
   if (raw && Number(raw.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(raw.cash_usage_cap);
-  else if (prev && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
+  else if (prev && headSamePerson && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
 
   // (v4.9.315) Family graph after EVERY normalize path:
   // AI extract, import, pull, session restore. Relation
@@ -24192,7 +24484,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const stripDumpBenefit = (row) => {
       if (!row || typeof row !== 'object') return;
       for (const k of Object.keys(row)) {
-        if (k === 'facilities_ids' || k === 'is_ssnp_covered'
+        if (k === 'image' || k === 'signature' || k === 'house_image'
+            || k === 'facilities_ids' || k === 'is_ssnp_covered'
             || k === 'is_dss_training_or_financial_benefit'
             || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
             || k === 'ssnp_explicit' || k === 'dss_explicit' || k === 'dss_benefit_details' || k === 'profession_alias') delete row[k];
@@ -24213,9 +24506,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // The raw record's own corrections win; the previous record's
   // carry only for the same head person (a different family must
   // never inherit them).
+  const prevHeadSame = !!(prev && prev.head && headSamePerson
+    && samePersonId(cleanHeadId, prev.head.nid || prev.head.nid_or_brn)
+    && samePersonRecord(prev.head, head));
   const corrSource = (raw && raw.corrections && typeof raw.corrections === 'object')
     ? raw.corrections
-    : (prev && prev.corrections && headSamePerson ? prev.corrections : null);
+    : (prev && prev.corrections && prevHeadSame ? prev.corrections : null);
   if (corrSource) {
     try { result.corrections = JSON.parse(JSON.stringify(corrSource)); } catch (_) {}
     // (v4.9.171) A pending mobile correction is the hand-edited
@@ -24224,7 +24520,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const corrMobile = result.corrections && result.corrections.head
       ? checkMobileNumber(result.corrections.head.mobile_number).value : '';
     if (corrMobile && result.head) result.head.mobile_number = corrMobile;
-    const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && headSamePerson ? prev.nameCorrectionPicker : null);
+    if (result.corrections && result.corrections.members) {
+      const present = new Set((result.family_members || []).map((m) => String(m.nid_or_brn || '').replace(/\s+/g, '')));
+      for (const k of Object.keys(result.corrections.members)) {
+        if (!present.has(String(k).replace(/\s+/g, ''))) delete result.corrections.members[k];
+      }
+    }
+    const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && prevHeadSame ? prev.nameCorrectionPicker : null);
     if (pickerSource) {
       try { result.nameCorrectionPicker = JSON.parse(JSON.stringify(pickerSource)); } catch (_) {}
     }
@@ -24448,8 +24750,10 @@ function bindExtractedDataToThumbnails(data) {
   // Stamp the final bindings with person IDs for the
   // next re-extract (v4.9.315).
   [...state.head, ...state.other].forEach((item) => {
-    const ids = new Set(Array.isArray(item.person_ids)
-      ? item.person_ids : []);
+    // (v4.9.343) person_ids pruned to the CURRENT binding only:
+    // a photo that served person A in a previous family must not
+    // rebind to A after serving person B.
+    const ids = new Set();
     for (const ref of getItemRefs(item)) {
       const person = ref.type === 'head' ? data.head
         : (Array.isArray(data.family_members)
@@ -24965,6 +25269,15 @@ function makeMemberHead(memberIdx) {
   // new head has no photo yet — pull or upload hers.
   if (Array.isArray(state.pulledImages)) {
     state.pulledImages = state.pulledImages.filter((im) => im && im.slot !== 'image' && im.slot !== 'signature');
+    // (v4.9.343) House photo stays only as this household's photo:
+    // rebind it to the new head; an unproven house entry drops.
+    const houseOwner = currentPhotoOwner();
+    state.pulledImages = state.pulledImages.filter((im) => {
+      if (!im || im.slot !== 'house_image') return !!im;
+      if (!houseOwner || !im.hash || im.hash !== photoDataHash(im.dataUrl)) return false;
+      stampPhotoEntry(im, houseOwner);
+      return true;
+    });
   }
   // (v4.9.77) Corrections follow the PERSON, not the role — see the
   // comment above makeMemberHead. The old head's head-corrections and
@@ -26539,18 +26852,24 @@ function repaintMidstreamVerdict(kind, value) {
     if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) return '';
     return String((chk && chk.value) || raw || '').replace(/\s+/g, '');
   };
+  const verdicts0 = kind === 'nid' ? nidCheckVerdicts : brnCheckVerdicts;
+  const stored0 = verdicts0.get(value);
+  const kindOk = (rec) => (String((rec && rec.doc_type) || '').toUpperCase().trim() === 'BRN') === (kind === 'brn');
+  const dobOk = (rec) => !stored0 || storedVerdictMatchesDob(stored0, parseNidDob(rec && rec.dob));
   const matches = [];
   if (Array.isArray(data.family_members)) {
     data.family_members.forEach((m, idx) => {
-      if (idValueOf(m, false) && idValueOf(m, false) === value) matches.push({ rec: m, isHead: false, idx });
+      if (kindOk(m) && dobOk(m) && idValueOf(m, false) && idValueOf(m, false) === value) matches.push({ rec: m, isHead: false, idx });
     });
   }
   // Head NID repaints everywhere; head BRN only in a manual New Form.
-  if (data.head && idValueOf(data.head, true) === value && (kind === 'nid' || state.manualNewForm)) {
+  if (data.head && kindOk(data.head) && dobOk(data.head) && idValueOf(data.head, true) === value && (kind === 'nid' || state.manualNewForm)) {
     matches.push({ rec: data.head, isHead: true, idx: -1 });
   }
-  if (!matches.length) return;
-  const verdicts = kind === 'nid' ? nidCheckVerdicts : brnCheckVerdicts;
+  // (v4.9.343) Duplicate same-ID records: portal names apply to
+  // none until the duplicate is resolved by hand.
+  if (matches.length !== 1) return;
+  const verdicts = verdicts0;
   const setVerdict = kind === 'nid' ? setNidVerdict : setBrnVerdict;
   const stored = verdicts.get(value);
   for (const match of matches) {
@@ -26887,10 +27206,24 @@ async function runExtraction() {
       }
     }
 
+    const prevExtractOwner = currentPhotoOwner();
     const normalized = normalizeOutput(parsed, false, state.lastExtracted);
     state.lastExtracted = normalized;
     if (typeof reconcileRequestResultWithPanel === 'function') {
       reconcileRequestResultWithPanel('extraction', { final: true });
+    }
+    // (v4.9.343) Extracting a new family drops the previous
+    // family's form photos; pending captures adopt only when no
+    // previous head existed (capture-first fresh family).
+    reconcilePulledPhotoOwners('extraction',
+      { adoptPending: !prevExtractOwner });
+    {
+      const newOwner = currentPhotoOwner();
+      if (prevExtractOwner && (!newOwner
+          || !photoIdsMatch(prevExtractOwner.id, newOwner.id)
+          || (prevExtractOwner.dob && newOwner.dob && prevExtractOwner.dob !== newOwner.dob))) {
+        pruneIdentityStateToFamily(state.lastExtracted);
+      }
     }
     // (v4.9.84) The attempt ended with a result: People shows with
     // the extracted data. Set before rendering, so even an empty-head
@@ -27934,7 +28267,8 @@ const REQUEST_RESULT_KEY = 'fc_pro_request_result_v1';
 let requestResultState = null;
 try {
   const saved = JSON.parse(localStorage.getItem(REQUEST_RESULT_KEY) || 'null');
-  if (saved && typeof saved === 'object') {
+  if (saved && typeof saved === 'object'
+      && !(saved._savedAt && Date.now() - Number(saved._savedAt) > 7 * 24 * 3600 * 1000)) {
     requestResultState = { ...saved, _restoredPrevious: true };
   }
 } catch (_) {}
@@ -27968,10 +28302,11 @@ function requestResultHeadBinding(record) {
     : (String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 'BRN' : 'NID');
   const dob = String((verification && verification.dob) || head.dob
     || head.date_of_birth || '').replace(/\D+/g, '');
-  const name = [head.name_en, head.name_bn]
+  const name = [(verification && verification.name_en) || head.name_en,
+      (verification && verification.name_bn) || head.name_bn]
     .map((v) => String(v || '').trim().toUpperCase()
       .replace(/\s+/g, ' ')).filter(Boolean).join('/');
-  if (!id && !name) return '';
+  if (!id || !dob || !name) return '';
   // (v4.9.342) Binding is docType+ID+DOB+name: same ID+DOB on a
   // different person must not inherit result/Resume/Family ID.
   return requestResultHash([docType, id, dob, name].join('|'));
@@ -28332,6 +28667,7 @@ function saveRequestResult(r) {
       .filter((k) => clean.photos.slots[k]),
     updatedAt: clean.updatedAt || new Date().toISOString(),
   };
+  clean._savedAt = Date.now();
   requestResultState = clean;
   try {
     const { _restoredPrevious, ...persisted } = clean;
@@ -29488,6 +29824,9 @@ function sendAutofillPayload(opts) {
     }
   }
   const payload = { ...state.lastExtracted };
+  // (v4.9.343) Record-carried images never ride: only owner/hash
+  // proven pulledImages below may set payload.images.
+  delete payload.images;
   if (payload.full_form_dump && typeof payload.full_form_dump === 'object') {
     try {
       const dump = JSON.parse(JSON.stringify(payload.full_form_dump));
@@ -29506,14 +29845,18 @@ function sendAutofillPayload(opts) {
     } catch (_) { delete payload.full_form_dump; }
   }
   if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
+  reconcilePulledPhotoOwners('send');
   if (Array.isArray(state.pulledImages) && state.pulledImages.length) {
+    const sendOwner = currentPhotoOwner();
     const bySlot = new Map();
     for (const im of state.pulledImages) {
       const slot = normalizePhotoSlot(im && im.slot);
       const dataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
       if (!slot || !dataUrl) continue;
       if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(dataUrl)) continue;
-      const entry = { slot, name: im.name, dataUrl };
+      if (!sendOwner || !photoOwnerMatches(im, sendOwner)) continue;
+      const entry = { slot, name: im.name, dataUrl,
+        owner: { ...sendOwner }, hash: photoDataHash(dataUrl) };
       if (im.replace || im.captured || im.source === 'camera' || im.source === 'upload') entry.replace = true;
       if (im.captured) entry.captured = true;
       if (im.source) entry.source = im.source;
@@ -29719,7 +30062,9 @@ function exportExtractedJson() {
     images: {
       head: state.head.map((it) => ({ name: it.name, base64: it.base64 })),
       other: state.other.map((it) => ({ name: it.name, base64: it.base64 })),
-      pulled: (state.pulledImages || []).map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined, source: it.source || undefined }))
+      pulled: (state.pulledImages || [])
+        .filter((it) => { const o = currentPhotoOwner(); return o && photoOwnerMatches(it, o); })
+        .map((it) => ({ slot: it.slot, name: it.name, dataUrl: it.dataUrl, replace: it.replace || undefined, captured: it.captured || undefined, source: it.source || undefined, owner: it.owner, hash: it.hash }))
     }
   };
   const jsonString = JSON.stringify(exportObj, null, 2);
@@ -29796,16 +30141,35 @@ function importExtractedJson(e) {
         throw new Error('Unrecognized JSON structure.');
       }
 
+      const prevImportOwner = currentPhotoOwner();
       state.lastExtracted = normalized;
       renderExtractedCards(normalized);
       if (typeof reconcileRequestResultWithPanel === 'function') {
         reconcileRequestResultWithPanel('import', { final: true });
       }
-      publishHalnagadGateIdentity(normalized);
       runMobileBatchCheck(normalized);
       $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
+      // (v4.9.343) Import replaces the family: previous photos
+      // survive only when the imported head is the same person;
+      // a data-only import of another family clears them too.
+      const importOwner = currentPhotoOwner();
+      const sameImportHead = !!(prevImportOwner && importOwner
+        && photoIdsMatch(prevImportOwner.id, importOwner.id)
+        && (!prevImportOwner.dob || !importOwner.dob
+          || prevImportOwner.dob === importOwner.dob)
+        && photoNamesCompatible(prevImportOwner, importOwner));
+      if (!sameImportHead) {
+        state.head = []; state.other = []; state.pulledImages = [];
+        renderPreviews('head'); renderPreviews('other');
+        renderPulledImages();
+      } else {
+        reconcilePulledPhotoOwners('import');
+      }
+      if (!sameImportHead) pruneIdentityStateToFamily(normalized);
+      publishHalnagadGateIdentity(normalized);
       let restoredPhotos = 0;
       if (incomingImages) restoredPhotos = restoreImportedImages(incomingImages);
+      reconcilePulledPhotoOwners('import');
       const strippedNote = (state._strippedPhotoSlots && state._strippedPhotoSlots.length)
         ? ` Photo bytes missing for ${state._strippedPhotoSlots.join(', ')} (stripped/placeholder) — re-add in Form Photos.` : '';
       state._strippedPhotoSlots = [];
@@ -29853,9 +30217,20 @@ function restoreImportedImages(images) {
       }
       if (importedDataUrl.length > 8 * 1024 * 1024) return;
       im = { ...im, slot: importedSlot, dataUrl: importedDataUrl };
+      // (v4.9.343) An exported owner stamp must match the imported
+      // head; a photo exported from another family never restores.
+      // Legacy files without a stamp bind to the imported head
+      // (the file itself is the source) with a fresh hash.
+      const importHeadOwner = currentPhotoOwner();
+      if (!importHeadOwner) return;
+      if (im.owner && !im.owner.pending
+          && !photoOwnerMatches({ ...im, hash: photoDataHash(im.dataUrl) },
+            importHeadOwner)) return;
+      if (im.hash && im.hash !== photoDataHash(im.dataUrl)) return;
       const sameBytes = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === im.slot && it.dataUrl === im.dataUrl);
       if (sameBytes) {
         if (im.replace || im.captured) { sameBytes.replace = true; sameBytes.captured = true; }
+        stampPhotoEntry(sameBytes, importHeadOwner);
         return;
       }
       // (v4.9.82) A captured photo keeps its replace/captured marks
@@ -29869,7 +30244,9 @@ function restoreImportedImages(images) {
       if (im.source === 'camera' || im.source === 'upload') entry.source = im.source;
       else if (im.captured) entry.source = 'camera';
       const oldSlot = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === entry.slot);
-      if (oldSlot && (oldSlot.replace || oldSlot.captured)) entry.replace = true;
+      if (oldSlot && (oldSlot.replace || oldSlot.captured)
+          && photoOwnerMatches(oldSlot, importHeadOwner)) entry.replace = true;
+      stampPhotoEntry(entry, importHeadOwner);
       state.pulledImages = dedupePhotoEntries((state.pulledImages || []).filter((it) => normalizePhotoSlot(it.slot) !== entry.slot).concat(entry));
       restored++;
     });
