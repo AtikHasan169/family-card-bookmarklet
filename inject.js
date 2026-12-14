@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v197';
+  const FC_INJECT_ACTUAL_VERSION = 'v199';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13210,8 +13210,8 @@
           readback: { status: 'match', detail: 'halnagad /show after every tab' } });
       } else if (requestFinalDone) {
         await fcReqResolvePreviewFromList(vmFin, payload, 'applied');
-        const appId = fcReqFindValue(requestFinalizeBody || {},
-          ['application_id']);
+        const appId = fcReqIdsFrom(requestFinalizeBody || {})
+          .applicationId || undefined;
         fcReqStep('consent', 'consent + finalize', 'done');
         fcReqResultPatch({ mode: 'halnagad', status: 'submitted',
           verification: 'verified', openKind: 'applied',
@@ -16306,6 +16306,190 @@
         : applicationRecordId ? 'application.id'
         : previewId ? 'record id distinct from draft_id' : '' };
   }
+  // (v198) Head/self identity only: top/data/application/summary/
+  // beneficiary/head/applicant containers, or the family_members
+  // self row (is_self / relationship 260). A member row carrying
+  // the payload head ID must never prove another family's draft,
+  // lookup or Family ID belongs to this head.
+  function fcReqHeadIdentityFrom(obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    const containers = fcReqIdContainers(obj);
+    for (const c of containers) {
+      for (const sub of [c, c.head, c.applicant]) {
+        if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+        const id = toEnDigits(String(sub.verification_number
+          || sub.nid_or_brn || sub.nid || sub.brn_id || sub.brn
+          || sub.national_id || '')).replace(/\D+/g, '');
+        if (id.length >= 10) return id;
+      }
+    }
+    for (const c of containers) {
+      const rows = Array.isArray(c.family_members) ? c.family_members
+        : Array.isArray(c.familyMembers) ? c.familyMembers : [];
+      const self = rows.find((m) => m && (m.is_self
+        || Number(m.relationship_id || m.relation_id) === 260));
+      if (self) {
+        const id = toEnDigits(String(self.verification_number
+          || self.nid_or_brn || self.nid || self.brn_id || ''))
+          .replace(/\D+/g, '');
+        if (id.length >= 10) return id;
+      }
+    }
+    return '';
+  }
+  // (v199) Full head identity detail (ID + DOB + name), head/self
+  // containers only. Draft reuse/save/finalize must prove all
+  // three, not ID alone: same ID on a different person (different
+  // DOB/name) is a duplicate-ID conflict, never a reuse.
+  function fcReqNameTokens(v) {
+    const titles = new Set(['MST','MD','MR','MRS','MISS','MOSAMMAT',
+      'MOST','মোছাঃ','মোঃ','মোসাঃ']);
+    return new Set(String(v || '').toUpperCase()
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').split(' ')
+      .filter((t) => t && !titles.has(t)));
+  }
+  function fcReqNamesCompatible(aEn, aBn, bEn, bBn) {
+    const pairs = [[aEn, bEn], [aBn, bBn]]
+      .filter(([a, b]) => String(a || '').trim() && String(b || '').trim());
+    if (!pairs.length) return true;
+    return pairs.some(([a, b]) => {
+      const ta = fcReqNameTokens(a), tb = fcReqNameTokens(b);
+      if (!ta.size || !tb.size) return true;
+      for (const t of ta) if (tb.has(t)) return true;
+      return false;
+    });
+  }
+  function fcReqHeadDetailFrom(obj) {
+    const out = { id: '', dob: '', nameEn: '', nameBn: '' };
+    if (!obj || typeof obj !== 'object') return out;
+    const containers = fcReqIdContainers(obj);
+    const subs = [];
+    for (const c of containers) {
+      const rows = Array.isArray(c.family_members) ? c.family_members
+        : Array.isArray(c.familyMembers) ? c.familyMembers : [];
+      const self = rows.find((m) => m && (m.is_self
+        || Number(m.relationship_id || m.relation_id) === 260));
+      if (self) subs.push(self);
+    }
+    for (const c of containers) subs.push(c.head, c.applicant, c);
+    for (const sub of subs) {
+      if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+      const id = toEnDigits(String(sub.verification_number
+        || sub.nid_or_brn || sub.nid || sub.brn_id || sub.brn
+        || sub.national_id || '')).replace(/\D+/g, '');
+      if (id.length >= 10 && !out.id) out.id = id;
+      if (!out.dob) {
+        out.dob = fcNormalizeDobIso(sub.date_of_birth || sub.dob
+          || sub.birth_date || '');
+      }
+      if (!out.nameEn) out.nameEn = String(sub.name_en
+        || sub.head_name_en || sub.applicant_name_en || '').trim();
+      if (!out.nameBn) out.nameBn = String(sub.name_bn
+        || sub.head_name_bn || sub.applicant_name_bn || '').trim();
+      if (out.id && out.dob && out.nameEn && out.nameBn) break;
+    }
+    if (!out.nameEn && !out.nameBn) {
+      const fam = fcReqFamilyFrom(obj);
+      if (fam.headName) {
+        if (/[\u0980-\u09FF]/.test(fam.headName)) out.nameBn = fam.headName;
+        else out.nameEn = fam.headName;
+      }
+    }
+    return out;
+  }
+  function fcReqIdentityVerdict(payload, detail) {
+    const want = fcVerificationFromPayload(payload || {});
+    const d = detail || {};
+    if (!d.id) return { ok: false, duplicatePerson: false,
+      reason: 'no head identity proof in server record' };
+    if (!fcIdsMatch(want.verification_number, d.id)) {
+      return { ok: false, duplicatePerson: false,
+        reason: 'server record head ID belongs to another family' };
+    }
+    const wantDob = fcNormalizeDobIso(want.dob || '');
+    const gotDob = fcNormalizeDobIso(d.dob || '');
+    if (wantDob && gotDob && wantDob !== gotDob) {
+      return { ok: false, duplicatePerson: true,
+        reason: 'duplicate ID, different person: same head ID but '
+          + 'date of birth does not match the panel head' };
+    }
+    if (!fcReqNamesCompatible(want.name_en, want.name_bn,
+        d.nameEn, d.nameBn)) {
+      return { ok: false, duplicatePerson: true,
+        reason: 'duplicate ID, different person: same head ID but '
+          + 'name does not match the panel head' };
+    }
+    return { ok: true, duplicatePerson: false, reason: '' };
+  }
+  function fcReqDuplicatePersonInPayload(payload) {
+    const head = (payload && payload.head) || {};
+    const ver = fcVerificationFromPayload(payload || {});
+    const people = [{ id: ver.verification_number, dob: ver.dob,
+      nameEn: ver.name_en, nameBn: ver.name_bn, who: 'head' }];
+    for (const m of ((payload && payload.family_members) || [])) {
+      if (!m) continue;
+      if (m.is_self || Number(m.relationship_id || m.relation_id) === 260) continue;
+      const id = toEnDigits(String(m.nid_or_brn || m.nid
+        || m.verification_number || m.brn_id || '')).replace(/\D+/g, '');
+      if (id.length < 10) continue;
+      people.push({ id, dob: m.dob || m.date_of_birth || '',
+        nameEn: m.name_en || '', nameBn: m.name_bn || '',
+        who: 'family member' });
+    }
+    for (let i = 0; i < people.length; i++) {
+      for (let j = i + 1; j < people.length; j++) {
+        const a = people[i], b = people[j];
+        if (!fcIdsMatch(a.id, b.id)) continue;
+        const da = fcNormalizeDobIso(a.dob || '');
+        const db = fcNormalizeDobIso(b.dob || '');
+        if ((da && db && da !== db)
+            || !fcReqNamesCompatible(a.nameEn, a.nameBn,
+              b.nameEn, b.nameBn)) {
+          return 'duplicate ID, different person: ' + a.who + ' and '
+            + b.who + ' carry the same NID/BRN but different '
+            + 'date of birth/name — fix the ID in the panel first; '
+            + 'nothing was saved or submitted';
+        }
+      }
+    }
+    return '';
+  }
+  // (v199) Clear every stale draft pointer a previous family can
+  // ride in on: VM editing/draft ids, data/application draft_id,
+  // visual state, and the route query (app.js buildDraftFormData
+  // falls back to query.draft_id || query.application_id).
+  function fcReqClearStaleDraftState(vms) {
+    try { fcReqVisualState.draftId = ''; } catch (_) {}
+    for (const v of (vms || [])) {
+      if (!v || typeof v !== 'object') continue;
+      for (const k of ['editingDraftId','draftId','draftApplicationId']) {
+        try { if (v[k]) v[k] = null; } catch (_) {}
+      }
+      try { if (v.data && v.data.draft_id) v.data.draft_id = null; } catch (_) {}
+      try {
+        if (v.application && v.application.draft_id) {
+          v.application.draft_id = null;
+        }
+      } catch (_) {}
+      try {
+        const q = v.$route && v.$route.query;
+        if (q) { delete q.draft_id; delete q.draftId; delete q.application_id; }
+      } catch (_) {}
+    }
+    try {
+      const url = new URL(location.href);
+      let changed = false;
+      for (const k of ['draft_id','draftId','application_id']) {
+        if (url.searchParams.has(k)) {
+          url.searchParams.delete(k); changed = true;
+        }
+      }
+      if (changed && typeof history !== 'undefined'
+          && typeof history.replaceState === 'function') {
+        history.replaceState(history.state, '', url.toString());
+      }
+    } catch (_) {}
+  }
   function fcReqCaptureIds(obj, source, opts) {
     const ids = fcReqIdsFrom(obj, opts && opts.draftId);
     if (!fcReqResult) return ids;
@@ -16467,12 +16651,14 @@
           seenRows += parsed.rows.length;
           for (const row of parsed.rows) {
             const ids = fcReqIdsFrom(row, fcReqResult.draftId);
-            const rowIdentity = fcReqRowIdentity(row);
-            const identityMatch = !!(headId && rowIdentity
-              && fcIdsMatch(headId, rowIdentity));
+            const rowDetail = fcReqHeadDetailFrom(row);
+            if (!rowDetail.id) rowDetail.id = fcReqRowIdentity(row);
+            const verdict = fcReqIdentityVerdict(payload, rowDetail);
+            const identityMatch = verdict.ok;
             const idMatch = [ids.draftId, ids.applicationId,
               ids.recordId, ids.previewId].filter(Boolean)
               .some((id) => known.includes(String(id)));
+            if (rowDetail.id && !verdict.ok) continue;
             if (!identityMatch && !idMatch) continue;
             fcReqCaptureIds(row, list + ' list row');
             if (fcReqResult.previewId) {
@@ -16500,8 +16686,20 @@
   }
   function fcReqFamilyFrom(obj, opts) {
     if (!obj || typeof obj !== 'object') return {};
-    let familyId = fcReqFindValue(obj, ['family_id', 'familyId', 'family_code', 'family_no', 'household_id']);
-    let familyIdSource = familyId === undefined ? '' : 'family_id';
+    // (v198) Container-only: a family_id nested in a member row or
+    // another person's record must never become this head's
+    // Family ID. No deep fcReqFindValue search here.
+    const containers = fcReqIdContainers(obj);
+    let familyId; let familyIdSource = '';
+    for (const c of containers) {
+      for (const k of ['family_id', 'familyId', 'family_code',
+          'family_no', 'household_id']) {
+        if (c[k] !== undefined && c[k] !== null && c[k] !== '') {
+          familyId = c[k]; familyIdSource = 'family_id'; break;
+        }
+      }
+      if (familyId !== undefined) break;
+    }
     if (familyId === undefined) {
       const app = (obj.application && typeof obj.application === 'object')
         ? obj.application
@@ -16515,8 +16713,12 @@
         familyIdSource = 'application.application_id';
       }
     }
-    let headName = fcReqFindValue(obj, ['head_name', 'headName',
-      'applicant_name', 'beneficiary_name']);
+    let headName = '';
+    for (const c of containers) {
+      headName = c.head_name || c.headName || c.applicant_name
+        || c.beneficiary_name || '';
+      if (headName) break;
+    }
     if (!headName) {
       const holder = obj.summary || obj.application || obj.beneficiary
         || (obj.data && (obj.data.summary || obj.data.application || obj.data.beneficiary))
@@ -16589,8 +16791,10 @@
     const headId = String(fcPayloadHeadId(payload) || '').replace(/\D+/g, '');
     const maskedId = fcReqMaskId(headId);
     const requestRun = Number((payload && payload._fcRequestRun) || 0);
+    // (v198) Same run + FULL head ID: masked last-4 alone could
+    // carry another person's draft/application ids into this run.
     const prev = (fcReqResult && fcReqResult.status === 'running'
-      && fcReqResult.maskedId === maskedId
+      && headId && fcIdsMatch(fcReqResult.headId || '', headId)
       && Number(fcReqResult._progressRun || 0) === requestRun) ? fcReqResult : null;
     const verification = (typeof fcVerificationFromPayload === 'function')
       ? fcVerificationFromPayload(payload) : {};
@@ -16620,6 +16824,7 @@
       headName: String(head.name_en || head.name_bn
         || (prev && prev.headName) || '').slice(0, 120),
       headId: headId || (prev && prev.headId) || '',
+      headDob: verification.dob || (prev && prev.headDob) || '',
       headIdType: Number(verification.verification_type) === 2 ? 'BRN' : 'NID',
       maskedId,
       captcha: (prev && prev.captcha)
@@ -16735,6 +16940,16 @@
         const res = await vm.$axios.get(fcReqApiUrl(vm, path),
           { params: { lang: 'bn' }, timeout: 60000 });
         const body = (res && res.data) || {};
+        // (v198) A lookup by stale/resume id can return another
+        // family's record: its Family ID is accepted only when
+        // the returned head identity matches this run's head
+        // (or the body carries no head identity to contradict).
+        const verdict = fcReqIdentityVerdict(
+          { head: { nid: (fcReqResult && fcReqResult.headId) || '',
+              dob: (fcReqResult && fcReqResult.headDob) || '',
+              name_en: (fcReqResult && fcReqResult.headName) || '' } },
+          fcReqHeadDetailFrom(body));
+        if (!verdict.ok) continue;
         const ids = fcReqCaptureIds(body, 'draft/applied read-back',
           { scoreSource: 'server draft/applied read-back' });
         const fam = fcReqFamilyFrom(body, opts);
@@ -16752,9 +16967,20 @@
   async function fcReqResolveFamily(vm, sources, opts) {
     const list = Array.isArray(sources) ? sources : [sources];
     for (const src of list) {
+      const detail = fcReqHeadDetailFrom(src || {});
+      const verdict = fcReqIdentityVerdict(
+        { head: { nid: (fcReqResult && fcReqResult.headId) || '',
+            dob: (fcReqResult && fcReqResult.headDob) || '',
+            name_en: (fcReqResult && fcReqResult.headName) || '' } },
+        detail);
+      // A source carrying another person's head identity, or a
+      // Family ID with no head identity proof, never supplies
+      // this head's Family ID.
+      if (detail.id && !verdict.ok) continue;
       const ids = fcReqCaptureIds(src || {}, 'show/response',
         { scoreSource: 'server show/response' });
       const fam = fcReqFamilyFrom(src || {}, opts);
+      if (fam.familyId && !verdict.ok) fam.familyId = '';
       if (fam.familyId || fam.headName || ids.previewId
           || ids.applicationId || fcReqScoreFrom(src || {}) !== null) {
         return { ...fam, score: fcReqScoreFrom(src || {}),
@@ -18232,6 +18458,9 @@
       mode: String(raw.mode || ''),
       fillMode: String(raw.fillMode || ''),
       photos: Array.isArray(raw.photos) ? raw.photos.map(String) : [],
+      headId: raw.headId ? String(raw.headId).replace(/\D+/g, '') : '',
+      headDob: String(raw.headDob || ''),
+      headName: String(raw.headName || ''),
     };
   }
   // Panel corrections force their tab/module to re-save on the same
@@ -18299,6 +18528,8 @@
   // token stays internal (never result/resume/storage).
   function fcExistingDraftDetect(payload) {
     const out = { kind: '', draftId: '', identityId: '',
+      identityDob: '', identityNameEn: '', identityNameBn: '',
+      identityMismatch: false, duplicatePerson: false,
       submitted: false, familyId: '', token: '',
       identityMatch: false, halnagadPage: false, liveBen: null };
     try {
@@ -18353,7 +18584,11 @@
         }
         return out;
       }
-      let draftId = q.get('draft_id') || q.get('draftId') || '';
+      // app.js builder falls back to query.application_id as
+      // draft_id: an unproven route id must be seen here so it
+      // can be cleared, never silently reused for a new head.
+      let draftId = q.get('draft_id') || q.get('draftId')
+        || q.get('application_id') || '';
       for (const v of vms) {
         if (!v) continue;
         if (!draftId) {
@@ -18365,12 +18600,17 @@
         }
         const d = v.data || {};
         if (!out.identityId) {
+          const selfRow = Array.isArray(d.family_members)
+            ? (d.family_members.find((m) => m && (m.is_self
+                || Number(m.relationship_id) === 260)) || {}) : {};
           out.identityId = idOf(v.verification_number
-            || d.verification_number
-            || (Array.isArray(d.family_members)
-              && (d.family_members.find((m) => m && (m.is_self
-                || Number(m.relationship_id) === 260)) || {})
-                .verification_number));
+            || d.verification_number || selfRow.verification_number);
+          if (out.identityId) {
+            out.identityDob = String(d.date_of_birth || d.dob
+              || selfRow.date_of_birth || selfRow.dob || '');
+            out.identityNameEn = String(d.name_en || selfRow.name_en || '');
+            out.identityNameBn = String(d.name_bn || selfRow.name_bn || '');
+          }
         }
         if (!out.familyId) out.familyId = String(d.family_id || '');
         const st = String(d.status || d.application_status || '').toLowerCase();
@@ -18379,8 +18619,12 @@
         }
       }
       if (draftId) { out.kind = 'normal'; out.draftId = String(draftId); }
-      out.identityMatch = !!(headId && out.identityId
-        && fcIdsMatch(headId, out.identityId));
+      const verdict = fcReqIdentityVerdict(payload, {
+        id: out.identityId, dob: out.identityDob,
+        nameEn: out.identityNameEn, nameBn: out.identityNameBn });
+      out.identityMatch = !!(draftId && verdict.ok);
+      out.identityMismatch = !!(out.identityId && !verdict.ok);
+      out.duplicatePerson = !!verdict.duplicatePerson;
     } catch (_) {}
     return out;
   }
@@ -18578,12 +18822,18 @@
           { params: { lang: 'bn' }, timeout: 30000 });
         const body = (res && res.data) || {};
         const root = body.data || body.application || body;
-        const detailId = fcReqRowIdentity(root)
-          || toEnDigits(String(fcReqFindValue(body,
-            ['verification_number', 'nid_or_brn']) || ''))
-            .replace(/\D+/g, '');
-        item.identityMatch = !!(detailId && fcIdsMatch(headId, detailId))
-          || item.identityMatch;
+        // (v198) Head/self identity only (never a member row), and
+        // a contradicting detail head overrides any row match:
+        // resume/eligibility candidates get no free pass.
+        const detail = fcReqHeadDetailFrom(body);
+        if (!detail.id) detail.id = fcReqRowIdentity(root);
+        const verdict = fcReqIdentityVerdict(payload, detail);
+        // Detail read-back is the duplicate checker proof:
+        // ID + DOB + name. No head identity = no reuse (fail
+        // closed); same ID different DOB/name = duplicate person.
+        item.identityMatch = verdict.ok;
+        item.duplicatePerson = !!verdict.duplicatePerson;
+        item.identityReason = verdict.reason;
         item.detail = body;
         const detailIds = fcReqIdsFrom(body, item.draftId || item.id);
         item.previewId = item.previewId || detailIds.previewId || '';
@@ -18612,6 +18862,11 @@
       }
     }
     const matched = found.filter((x) => x.identityMatch);
+    const duplicatePerson = found.some((x) => x.duplicatePerson);
+    const submittedRows = matched.filter((x) => x.state === 'submitted');
+    const submittedKeys = new Set(submittedRows.map((x) =>
+      String(x.familyId || x.applicationId || x.recordId || x.id)));
+    const ambiguous = submittedKeys.size > 1;
     const submitted = matched.find((x) => x.state === 'submitted');
     const draft = matched.filter((x) => x.state === 'draft')
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
@@ -18619,6 +18874,7 @@
     return { found: submitted || draft || notListed || null,
       submitted: submitted || null, draft: draft || null,
       notListed: notListed || null, searched, errors,
+      duplicatePerson, ambiguous,
       candidates: matched.length };
   }
   // Normal module presence proof from draft read-back.
@@ -19602,6 +19858,13 @@
     let shown;
     try { shown = await show(); } catch (e) { throw fcReqError('halnagad show', e); }
     const ben = shown.beneficiary || {};
+    const shownVerdict = fcReqIdentityVerdict(payload,
+      fcReqHeadDetailFrom(shown));
+    if (!shownVerdict.ok) {
+      throw fcReqError('halnagad show', new Error(
+        shownVerdict.reason + ' — halnagad record not reused, '
+        + 'nothing saved or submitted'));
+    }
     const halTabs = fcReqHalnagadTabs(shown);
     const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
     const existing = payload._fcExistingDraft || { kind: '' };
@@ -19616,7 +19879,7 @@
       fcReqStep('consent', 'Consent / final', 'skipped',
         'already submitted — finalize not repeated');
       fcReqResultPatch({ status: 'submitted', openKind: 'applied',
-        familyId: famSub.familyId || existing.familyId || '',
+        familyId: famSub.familyId || (existing.identityMatch ? existing.familyId : '') || '',
         headName: famSub.headName || fcReqResult.headName || '',
         readback: { status: 'match',
           detail: 'already submitted — /show verified' } });
@@ -20305,7 +20568,7 @@
     const famResolvedFin = await fcReqResolveFamily(vm, [finBody, shown, ben], { submitted: true });
     const fam = famResolvedFin;
     const fam2 = famResolvedFin;
-    const appId = fcReqFindValue(finBody, ['application_id']);
+    const appId = fcReqIdsFrom(finBody || {}).applicationId || undefined;
     fcReqStep('consent', 'consent + finalize', 'done');
     if (fcReqVisualEnabled()) {
       await fcReqVisualSaved('halnagad', 'consent', 'Consent / final', null,
@@ -22805,7 +23068,31 @@
         throw fcReqError('preflight', new Error(
           'Preflight failed before captcha: ' + detail));
       }
+      const duplicatePerson = fcReqDuplicatePersonInPayload(payload);
+      if (duplicatePerson) {
+        fcReqStep('preparing', 'Preparing', 'failed',
+          duplicatePerson, { silent: true });
+        throw fcReqError('duplicate-id-different-person',
+          new Error(duplicatePerson));
+      }
       const resume = fcReqResumeMeta(payload);
+      // Resume IDs/verification are trusted only when bound to
+      // this exact head (ID + DOB + name). Unbound/legacy or
+      // different-head resume is cleared, never carried.
+      const resumeVerdict = resume.headId
+        ? fcReqIdentityVerdict(payload, { id: resume.headId,
+            dob: resume.headDob, nameEn: resume.headName, nameBn: '' })
+        : { ok: false };
+      if ((resume.draftId || resume.previewId || resume.applicationId
+          || resume.recordId || resume.verificationDone
+          || resume.completedSteps.length) && !resumeVerdict.ok) {
+        resume.draftId = ''; resume.previewId = '';
+        resume.applicationId = ''; resume.recordId = '';
+        resume.score = null; resume.scoreSource = '';
+        resume.completedSteps = []; resume.completed = new Set();
+        resume.failedStep = ''; resume.verificationDone = false;
+        resume.photos = []; resume.mode = '';
+      }
       payload._fcResumeMeta = resume;
       const existing = fcExistingDraftDetect(payload);
       payload._fcExistingDraft = existing;
@@ -22833,15 +23120,33 @@
         }
       }
       const headIdNow = fcPayloadHeadId(payload);
-      if (existing.identityId && headIdNow
-          && !fcIdsMatch(existing.identityId, headIdNow)) {
+      if (existing.kind === 'halnagad' && existing.identityId
+          && headIdNow && !fcIdsMatch(existing.identityId, headIdNow)) {
         fcReqStep('preparing', 'Preparing', 'failed',
           'existing-draft-identity-mismatch', { silent: true });
         throw fcReqError('existing-draft-identity-mismatch', new Error(
-          'open draft belongs to another family — stopped, nothing overwritten. '
-          + 'Close that draft or load its panel data first.'));
+          'open halnagad record belongs to another family — stopped, '
+          + 'nothing overwritten. Close that record or load its '
+          + 'panel data first.'));
       }
-      if (existing.kind === 'normal' && existing.draftId) {
+      if (existing.kind === 'normal' && existing.draftId
+          && !existing.identityMatch) {
+        // Stale route/VM draft from a previous family (or no
+        // identity proof): clear it and start fresh for this
+        // head. It must never be reused, saved into, finalized,
+        // or skip NID verification for the new family.
+        fcReqClearStaleDraftState(ctx.vms);
+        if (resume.draftId === existing.draftId) resume.draftId = '';
+        existing.kind = ''; existing.draftId = '';
+        existing.familyId = ''; existing.submitted = false;
+        payload._fcExistingDraft = existing;
+        fcReqResultPatch({ draftId: '', draftIdMasked: '',
+          previewId: '', previewIdMasked: '', applicationId: '',
+          applicationIdMasked: '', recordId: '', recordIdMasked: '',
+          familyId: '', familyIdSource: '', openKind: '' });
+      }
+      if (existing.kind === 'normal' && existing.draftId
+          && existing.identityMatch) {
         if (!resume.draftId) resume.draftId = existing.draftId;
         fcReqResultPatch({ draftId: existing.draftId,
           draftIdMasked: fcReqMaskId(existing.draftId), openKind: 'draft' });
@@ -22907,7 +23212,8 @@
         || resume.mode === 'halnagad' || !!payload._fcKnownBenefit;
       const alreadyVerified = resume.verificationDone
         || inMatchingHalnagad
-        || (existing.kind === 'normal' && !!existing.draftId)
+        || (existing.kind === 'normal' && !!existing.draftId
+          && existing.identityMatch)
         || (verification.verification_type !== 2
           && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms));
       payload._fcProgramCheckPromise = (async () => {
@@ -23077,6 +23383,29 @@
           + 'transferred/not-listed by identity');
         const lookup = await fcReqFindExistingFamilyCard(vm, payload, decision);
         fcReqThrowIfCancelled('existing-application lookup');
+        if ((lookup.duplicatePerson || lookup.ambiguous)
+            && !lookup.submitted && !lookup.draft) {
+          const exact = lookup.ambiguous
+            ? 'Duplicate checker found more than one submitted '
+              + 'Family Card application for this head ID — stopped, '
+              + 'nothing reused or submitted. Check the applied list.'
+            : 'Duplicate ID, different person: an existing Family '
+              + 'Card record carries this head ID with a different '
+              + 'date of birth/name — stopped, nothing reused or '
+              + 'submitted. Fix the panel ID/DOB/name first.';
+          fcReqStep('benefit-decision', 'Benefit / halnagad decision',
+            'failed', exact);
+          fcReqResultPatch({ status: 'stopped',
+            stopStage: 'duplicate-id-different-person', error: exact,
+            familyId: '', openKind: '' });
+          const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+            success: false, requestMode: true, finalized: false,
+            consent: 'manual', consentMissing: [], message: exact });
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+            { detail }));
+          try { seqStatusPill(''); } catch (_) {}
+          return detail;
+        }
         const searchedText = lookup.searched.join('/');
         if (lookup.submitted) {
           const item = lookup.submitted;
@@ -23322,6 +23651,42 @@
     if (['address','all'].includes(moduleName)) {
       try { fd.set('same_as_permanent',
         String(Number(owner.data.same_as_permanent) ? 1 : 0)); } catch (_) {}
+    }
+    // Identity guard on every save: the website builder can
+    // inject a stale route/VM draft_id and stale identity fields.
+    // Fresh save deletes draft_id outright; reuse save sets only
+    // the identity-proven draftId. Identity fields in the payload
+    // must match this head ID + DOB + name or the save stops.
+    {
+      const payload = opts.payload || {};
+      const want = fcVerificationFromPayload(payload);
+      const fdGet = (k) => {
+        try { const v = fd.get(k); return v === null ? '' : String(v); }
+        catch (_) { return ''; }
+      };
+      const fdId = fdGet('verification_number').replace(/\D+/g, '');
+      if (fdId && want.verification_number
+          && !fcIdsMatch(fdId, want.verification_number)) {
+        throw fcReqError(moduleName, new Error(
+          'identity guard: save payload head ID does not match '
+          + 'the panel head — nothing saved'));
+      }
+      const fdDob = fcNormalizeDobIso(fdGet('date_of_birth'));
+      if (fdDob && want.dob && fdDob !== want.dob) {
+        throw fcReqError(moduleName, new Error(
+          'duplicate ID, different person: save payload date of '
+          + 'birth does not match the panel head — nothing saved'));
+      }
+      if (!fcReqNamesCompatible(want.name_en, want.name_bn,
+          fdGet('name_en'), fdGet('name_bn'))) {
+        throw fcReqError(moduleName, new Error(
+          'duplicate ID, different person: save payload name does '
+          + 'not match the panel head — nothing saved'));
+      }
+      if (!draftId) {
+        try { fd.delete('draft_id'); } catch (_) {}
+        fcReqClearStaleDraftState([owner]);
+      }
     }
     if (draftId) { try { fd.set('draft_id', String(draftId)); } catch (_) {} }
     if (moduleName === 'all') {
@@ -23712,11 +24077,13 @@
       const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
       const existing = payload._fcExistingDraft || { kind: '' };
       const corrKeys = fcReqCorrectionKeys(payload);
-      let draftId = resume.draftId || existing.draftId || null;
-      if (!draftId) {
-        try { draftId = typeof owner.getActiveDraftId === 'function'
-          ? owner.getActiveDraftId() : (owner.editingDraftId || null); } catch (_) {}
-      }
+      // Only identity-bound resume or identity-proven open draft
+      // may supply draftId. Owner/route draft pointers alone are
+      // stale-state carriers and are cleared, never trusted.
+      let draftId = resume.draftId
+        || (existing.identityMatch ? existing.draftId : '') || null;
+      if (!draftId) fcReqClearStaleDraftState([owner,
+        ...(getVueNodes().allVms || [])]);
       // Resume / open existing draft: read back first, identity
       // match, submitted check, module/photo proof for skipping.
       let proof = {};
@@ -23728,21 +24095,51 @@
             { params: { lang: 'bn' }, timeout: 60000 });
           preReadback = (res && res.data && (res.data.data || res.data)) || {};
         } catch (e) {
-          if (resume.draftId || existing.draftId) {
+          if (resume.draftId
+              || (existing.draftId && existing.identityMatch)) {
             throw fcReqError('readback', new Error(
               'existing draft read-back failed — not creating a duplicate: '
               + (fcReqServerErrorText(e) || 'request failed')));
           }
           draftId = null;
+          fcReqClearStaleDraftState([owner]);
         }
         if (preReadback) {
           fcReqCaptureIds(preReadback, 'existing draft read-back',
             { draftId, scoreSource: 'server draft read-back' });
-          const text = JSON.stringify(preReadback);
-          if (headId && !text.replace(/\D+/g, ' ').includes(headId)) {
-            throw fcReqError('existing-draft-identity-mismatch', new Error(
-              'open draft belongs to another family — stopped, nothing overwritten'));
+          // (v199) Duplicate-checker proof before reuse: head
+          // ID + DOB + name from head/self only. A member-row ID,
+          // missing proof, or same ID different DOB/name never
+          // reuses that draft. A mismatched DRAFT is cleared and
+          // this head starts fresh; a mismatched SUBMITTED record
+          // stops (fresh creation would duplicate).
+          const preVerdict = fcReqIdentityVerdict(payload,
+            fcReqHeadDetailFrom(preReadback));
+          const preSubmitted = existing.submitted
+            || /submitted|approved|applied/.test(String(
+              preReadback.status || preReadback.application_status || '')
+              .toLowerCase()) || !!preReadback.submitted_at;
+          if (!preVerdict.ok && preSubmitted) {
+            throw fcReqError('duplicate-id-different-person', new Error(
+              preVerdict.reason + ' — submitted record not reused, '
+              + 'nothing overwritten or submitted'));
           }
+          if (!preVerdict.ok) {
+            fcReqClearStaleDraftState([owner,
+              ...(getVueNodes().allVms || [])]);
+            resume.draftId = ''; resume.completedSteps = [];
+            resume.completed = new Set(); resume.failedStep = '';
+            resume.verificationDone = false; resume.photos = [];
+            existing.kind = ''; existing.draftId = '';
+            existing.identityMatch = false; existing.familyId = '';
+            payload._fcExistingDraft = existing;
+            fcReqResultPatch({ draftId: '', draftIdMasked: '',
+              previewId: '', previewIdMasked: '', applicationId: '',
+              applicationIdMasked: '', recordId: '',
+              recordIdMasked: '', familyId: '', familyIdSource: '',
+              score: null, scoreSource: '', openKind: '' });
+            draftId = null; preReadback = null; proof = {};
+          } else {
           proof = fcReqNormalModuleProof(preReadback, payload);
           const stText = String(preReadback.status
             || preReadback.application_status || '').toLowerCase();
@@ -23755,7 +24152,7 @@
               'already submitted — finalize not repeated');
             await fcReqResolvePreviewFromList(owner, payload, 'applied');
             fcReqResultPatch({ status: 'submitted', openKind: 'applied',
-              familyId: famPre.familyId || existing.familyId || '',
+              familyId: famPre.familyId || (existing.identityMatch ? existing.familyId : '') || '',
               headName: famPre.headName || fcReqResult.headName || '',
               draftId: String(draftId), draftIdMasked: fcReqMaskId(draftId),
               readback: { status: 'match',
@@ -23773,6 +24170,7 @@
           fcReqResultPatch({ draftId: String(draftId),
             draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
           try { owner.editingDraftId = draftId; } catch (_) {}
+          }
         }
       }
       // (v156) Normal direct PMT completion: synthetic model may
@@ -24288,6 +24686,13 @@
           { params: { lang: 'bn' }, timeout: 60000 });
         readback = (res && res.data && (res.data.data || res.data)) || {};
       } catch (e) { throw fcReqError('readback', e); }
+      const finalVerdict = fcReqIdentityVerdict(payload,
+        fcReqHeadDetailFrom(readback));
+      if (!finalVerdict.ok) {
+        throw fcReqError('readback', new Error(
+          finalVerdict.reason + ' — draft not accepted for this '
+          + 'head, nothing finalized'));
+      }
       fcReqCaptureIds(readback, 'final draft read-back',
         { draftId, scoreSource: 'server draft read-back' });
       const mismatchAll = fcReqReadbackCheck(readback, payload, owner, mediaVm);
@@ -24422,7 +24827,9 @@
             'family-card/applications/applied/' + encodeURIComponent(String(draftId))),
             { params: { lang: 'bn' }, timeout: 60000 });
           const appliedBody = (chk && chk.data && (chk.data.data || chk.data)) || null;
-          if (appliedBody && Object.keys(appliedBody).length) {
+          if (appliedBody && Object.keys(appliedBody).length
+              && fcReqIdentityVerdict(payload,
+                fcReqHeadDetailFrom(appliedBody)).ok) {
             const famA = fcReqFamilyFrom(appliedBody, { submitted: true });
             fcReqStep('consent', 'Consent / final', 'done',
               'already submitted — read-back verified, finalize not repeated');
@@ -24485,15 +24892,28 @@
           const chk = await owner.$axios.get(fcReqApiUrl(owner,
             'family-card/applications/applied/' + encodeURIComponent(String(draftId))),
             { params: { lang: 'bn' }, timeout: 60000 });
-          submitted = !!(chk && chk.data && (chk.data.data || chk.data));
+          const chkBody = (chk && chk.data && (chk.data.data || chk.data)) || null;
+          submitted = !!(chkBody && fcReqIdentityVerdict(payload,
+            fcReqHeadDetailFrom(chkBody)).ok);
         } catch (_) {}
         if (!submitted) throw fcReqError('finalize', e);
         finBody = { success: true, verifiedAfterUncertain: true };
       }
+      const finDetail = fcReqHeadDetailFrom(finBody || {});
+      if (finDetail.id) {
+        const finVerdict = fcReqIdentityVerdict(payload, finDetail);
+        if (!finVerdict.ok) {
+          fcReqResultPatch({ familyId: '', familyIdSource: '',
+            applicationId: '', applicationIdMasked: '' });
+          throw fcReqError('finalize', new Error(
+            finVerdict.reason + ' — finalize response identity '
+            + 'does not match this head; Family ID not attached'));
+        }
+      }
       fcReqCaptureIds(finBody || {}, 'final Submit response',
         { draftId, scoreSource: 'server final Submit response' });
       const famFin = fcReqFamilyFrom(finBody || {}, { submitted: true });
-      const appId = fcReqFindValue(finBody || {}, ['application_id']);
+      const appId = fcReqIdsFrom(finBody || {}).applicationId || undefined;
       let famFinal = famFin;
       if (!famFinal.familyId || !famFinal.headName) {
         const looked = await fcReqLookupFamily(owner,

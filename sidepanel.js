@@ -111,7 +111,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.339-live';
+const CURRENT_VERSION_TAG = 'v4.9.342-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -120,7 +120,7 @@ const CURRENT_VERSION_TAG = 'v4.9.339-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v197';
+const EXPECTED_INJECTOR_VERSION = 'v199';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -13736,13 +13736,19 @@ async function benefitCheckFetch(nid, dob, verificationType) {
   // Bridge first (bhata page origin passes CORS, no token).
   if (typeof postToParent === 'function') {
     const requestId = 'ben' + (++benefitBridgeSeq) + '-' + Date.now();
+    let bridgeSent = false;
     const bridged = await new Promise((resolve) => {
-      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve(null); }, 8000);
+      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve(null); }, 20000);
       benefitBridgePending.set(requestId, (detail) => { clearTimeout(timer); resolve(detail); });
-      const sent = postToParent({ action: 'FC_BENEFIT_CHECK', requestId, nid, verification_type: verificationType, dob: body.date_of_birth });
-      if (!sent) { clearTimeout(timer); benefitBridgePending.delete(requestId); resolve(null); }
+      bridgeSent = postToParent({ action: 'FC_BENEFIT_CHECK', requestId, nid, verification_type: verificationType, dob: body.date_of_birth });
+      if (!bridgeSent) { clearTimeout(timer); benefitBridgePending.delete(requestId); resolve(null); }
     });
     if (bridged && bridged.payload !== undefined) return classifyBenefitResult(bridged);
+    // (v4.9.340) A sent bridge request may still be running in the
+    // injector after the wait: never fire the same eligibility
+    // preview again directly. Unverifiable is not cached, so a
+    // manual recheck remains a fresh single request.
+    if (bridgeSent) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false };
   }
   try {
     const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
@@ -14219,6 +14225,9 @@ async function runBrnCaptchaFlow(cfg) {
 // ends at the end marker below (tests extract this whole block by
 // marker).
 const brnCheckVerdicts = new Map();
+// (v4.9.340) Overlapping BRN checks for the same BRN+DOB join one
+// start/captcha/validate flow instead of sending duplicates.
+const brnCheckInFlight = new Map();
 let brnCheckAvailablePromise = null;
 function brnCheckAvailable() {
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return Promise.resolve(false);
@@ -14932,6 +14941,34 @@ async function checkSingleBrn(record, cardEl, opts) {
     return { verdict: storedBrn.verdict, reason: storedBrn.reason };
   }
   setBrnVerdict(cardEl, brn, 'checking', '');
+  const brnFlightKey = brn + '|' + normalizeVerdictDob(dob);
+  const existingBrn = (typeof brnCheckInFlight !== 'undefined')
+    ? brnCheckInFlight.get(brnFlightKey) : null;
+  // Join an overlapping check (duplicate record, batch + manual,
+  // mid-stream + landing). A manual re-tap on the SAME card keeps
+  // its fresh-restart behaviour for a stuck captcha box.
+  if (existingBrn && !(opts.manual && existingBrn.cardEl === cardEl)) {
+    const joined = await existingBrn.promise;
+    if (!joined || (!joined.deferred && !joined.superseded)) {
+      if (joined) {
+        setBrnVerdict(cardEl, brn, joined.verdict, joined.reason, dob);
+        if (joined.verdict === 'correct') {
+          const portal = joined.data
+            || ((typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null);
+          if (portal) applyBrnNameCheck(record, cardEl, brn,
+            { verdict: 'correct', reason: '', data: portal }, opts);
+        }
+      }
+      return joined;
+    }
+    // Headless check deferred (captcha unreadable, no card) or was
+    // superseded: this call proceeds with its own card flow below.
+    if (typeof brnCheckInFlight !== 'undefined'
+        && brnCheckInFlight.get(brnFlightKey) === existingBrn) {
+      brnCheckInFlight.delete(brnFlightKey);
+    }
+  }
+  const brnTask = (async () => {
   const start = await startBrnCheck(brn, dob);
   if (!start.ok) {
     setBrnVerdict(cardEl, brn, 'unverifiable', start.reason, dob);
@@ -14958,6 +14995,16 @@ async function checkSingleBrn(record, cardEl, opts) {
     void deviceRecordEvent('identity_check');
   }
   return brnOut;
+  })();
+  const brnEntry = { promise: brnTask, cardEl, manual: !!opts.manual };
+  if (typeof brnCheckInFlight !== 'undefined') brnCheckInFlight.set(brnFlightKey, brnEntry);
+  try { return await brnTask; }
+  finally {
+    if (typeof brnCheckInFlight !== 'undefined'
+        && brnCheckInFlight.get(brnFlightKey) === brnEntry) {
+      brnCheckInFlight.delete(brnFlightKey);
+    }
+  }
 }
 async function runBrnBatchCheck(data, findCard) {
   // Same once-per-landing rule as runNidBatchCheck, with its own done
@@ -27921,10 +27968,40 @@ function requestResultHeadBinding(record) {
     : (String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 'BRN' : 'NID');
   const dob = String((verification && verification.dob) || head.dob
     || head.date_of_birth || '').replace(/\D+/g, '');
-  const name = String(head.name_en || head.name_bn || '')
-    .trim().toUpperCase().replace(/\s+/g, ' ');
+  const name = [head.name_en, head.name_bn]
+    .map((v) => String(v || '').trim().toUpperCase()
+      .replace(/\s+/g, ' ')).filter(Boolean).join('/');
   if (!id && !name) return '';
-  return requestResultHash([docType, id, dob, id ? '' : name].join('|'));
+  // (v4.9.342) Binding is docType+ID+DOB+name: same ID+DOB on a
+  // different person must not inherit result/Resume/Family ID.
+  return requestResultHash([docType, id, dob, name].join('|'));
+}
+function requestResultNameMismatch(result) {
+  // (v4.9.342) Binding is docType+ID+DOB+name. Legacy note: a
+  // spelling correction does not clear the result). Two different
+  // persons carrying the same ID+DOB would therefore share one
+  // binding and inherit the previous Family ID / Resume draft.
+  // Guard: a result head name sharing NO token with the current
+  // head name (same script) is a different person.
+  try {
+    const resultName = String((result && result.headName) || '').trim();
+    if (!resultName) return false;
+    const rec = typeof state !== 'undefined' ? state.lastExtracted : null;
+    const head = (rec && rec.head) || {};
+    const isBn = /[\u0980-\u09FF]/.test(resultName);
+    const current = String(isBn ? (head.name_bn || '')
+      : (head.name_en || '')).trim();
+    if (!current) return false;
+    const titles = new Set(['MST', 'MD', 'MR', 'MRS', 'MISS',
+      'MOSAMMAT', 'MOST', 'মোছাঃ', 'মোঃ', 'মোসাঃ']);
+    const tokens = (v) => new Set(String(v).toUpperCase()
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').split(' ')
+      .filter((t) => t && !titles.has(t)));
+    const a = tokens(resultName), b = tokens(current);
+    if (!a.size || !b.size) return false;
+    for (const t of a) if (b.has(t)) return false;
+    return true;
+  } catch (_) { return false; }
 }
 function requestResultLocalTime(value) {
   const date = value ? new Date(value) : null;
@@ -27959,6 +28036,7 @@ function clearRequestResult(reason) {
     try { halnagadAutoStartToken = null; } catch (_) {}
   }
   requestResultState = null;
+  try { pendingRequestResumeMeta = null; } catch (_) {}
   requestProgressHeadBinding = '';
   requestProgressActiveRun = 0;
   requestProgressExplicitRun = 0;
@@ -27983,6 +28061,11 @@ function reconcileRequestResultWithPanel(reason, opts) {
   const currentBinding = requestResultHeadBinding();
   const resultBinding = String(result._headBinding || '');
   if (resultBinding) {
+    if (currentBinding && resultBinding === currentBinding
+        && requestResultNameMismatch(result)) {
+      clearRequestResult('head-name-mismatch');
+      return false;
+    }
     if (currentBinding && resultBinding === currentBinding) {
       renderRequestResultCard();
       return true;
@@ -28201,6 +28284,15 @@ function saveRequestResult(r) {
       method: ['ocr', 'manual'].includes(clean.captcha.method)
         ? clean.captcha.method : 'verified',
       stage: 'accepted', error: '' };
+  }
+  if (clean.status === 'submitted' && requestResultNameMismatch(clean)) {
+    // Different person under a colliding binding: never attach
+    // the previous person's Family/Application IDs to this head.
+    clean.familyId = ''; clean.familyIdSource = '';
+    clean.applicationId = ''; clean.applicationIdMasked = '';
+    clean.previewId = ''; clean.previewIdMasked = '';
+    clean.draftId = ''; clean.draftIdMasked = '';
+    clean.recordId = ''; clean.recordIdMasked = '';
   }
   clean.steps = normalizeRequestProgressSteps(clean);
   if (!(clean.status === 'submitted' && !clean.test && clean.familyId)) {
@@ -28666,6 +28758,7 @@ let pendingRequestAfterPull = false;
 function requestResumeAvailable(r) {
   if (!r || !r._headBinding
       || r._headBinding !== requestResultHeadBinding()) return false;
+  if (requestResultNameMismatch(r)) return false;
   if (r.status === 'submitted') return false;
   if (r.status === 'draft-ready') {
     return Array.isArray(r.pmtMissing) && r.pmtMissing.length > 0;
@@ -28700,6 +28793,20 @@ function requestResumeMetaOf(r) {
       ? !!m.verificationDone
       : /verified|already beneficiary/i.test(String(r.verification || '')),
     photos: Array.isArray(m.photos) ? m.photos : [],
+    headId: requestResultHeadId(r),
+    headDob: (() => {
+      try {
+        const rec = typeof state !== 'undefined' ? state.lastExtracted : null;
+        const head = (rec && rec.head) || {};
+        let verification = null;
+        if (typeof verificationIdentityForHead === 'function') {
+          verification = verificationIdentityForHead(rec);
+        }
+        return String((verification && verification.dob) || head.dob
+          || head.date_of_birth || '');
+      } catch (_) { return ''; }
+    })(),
+    headName: String(r.headName || ''),
   };
 }
 function startRequestResume() {
@@ -28743,6 +28850,69 @@ function startRequestProgressPopup(resumeSeed) {
       : 'Head date of birth missing');
   }
   for (const miss of (typeof govHolderMissingList === 'function' ? govHolderMissingList(record) : [])) preflightErrors.push(miss);
+  {
+    // Duplicate ID, different person: same NID/BRN on head/member
+    // with different DOB/name stops before captcha/save/submit.
+    const normDob = (v) => {
+      const digits = String(v || '').replace(/\D+/g, '');
+      if (/^\d{4}\d{2}\d{2}$/.test(digits)) return digits;
+      if (/^\d{2}\d{2}\d{4}$/.test(digits)) {
+        return digits.slice(4) + digits.slice(2, 4) + digits.slice(0, 2);
+      }
+      return digits;
+    };
+    const tokens = (v) => new Set(String(v || '').toUpperCase()
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').split(' ')
+      .filter((t) => t && !['MST','MD','MR','MRS','MISS','MOSAMMAT',
+        'MOST','মোছাঃ','মোঃ','মোসাঃ'].includes(t)));
+    const namesOk = (a, b) => {
+      const pairs = [[a.name_en, b.name_en], [a.name_bn, b.name_bn]]
+        .filter(([x, y]) => String(x || '').trim() && String(y || '').trim());
+      if (!pairs.length) return true;
+      return pairs.some(([x, y]) => {
+        const tx = tokens(x), ty = tokens(y);
+        for (const t of tx) if (ty.has(t)) return true;
+        return false;
+      });
+    };
+    const idOf = (p) => String((p && (p.nid || p.nid_or_brn
+      || p.verification_number || p.brn_id)) || '').replace(/\D+/g, '');
+    const people = [{ ...head,
+      nid: verification && verification.verification_number
+        ? verification.verification_number : idOf(head),
+      dob: verification && verification.dob ? verification.dob : head.dob,
+      name_en: verification && verification.name_en
+        ? verification.name_en : head.name_en,
+      name_bn: verification && verification.name_bn
+        ? verification.name_bn : head.name_bn }];
+    for (const m of (record.family_members || [])) {
+      if (!m || m.is_self
+          || Number(m.relationship_id || m.relation_id) === 260) continue;
+      if (idOf(m).length >= 10) people.push(m);
+    }
+    let duplicatePerson = false;
+    for (let i = 0; i < people.length && !duplicatePerson; i++) {
+      for (let j = i + 1; j < people.length; j++) {
+        const a = people[i], b = people[j];
+        const ia = idOf(a), ib = idOf(b);
+        const sameId = ia && ib && (ia === ib
+          || (Math.min(ia.length, ib.length) === 13
+            && Math.max(ia.length, ib.length) === 17
+            && (ia.endsWith(ib) || ib.endsWith(ia))));
+        if (!sameId) continue;
+        const da = normDob(a.dob || a.date_of_birth);
+        const db = normDob(b.dob || b.date_of_birth);
+        if ((da && db && da !== db) || !namesOk(a, b)) {
+          duplicatePerson = true; break;
+        }
+      }
+    }
+    if (duplicatePerson) {
+      preflightErrors.push('Duplicate ID, different person: same '
+        + 'NID/BRN with different date of birth/name — fix the ID '
+        + 'in the panel first');
+    }
+  }
   requestProgressActiveRun = ++requestProgressRunSeq;
   requestProgressExplicitRun = requestProgressActiveRun;
   requestProgressCancelledRun = 0;
