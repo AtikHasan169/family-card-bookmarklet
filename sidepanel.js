@@ -324,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.361-live';
+const CURRENT_VERSION_TAG = 'v4.9.362-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +333,7 @@ const CURRENT_VERSION_TAG = 'v4.9.361-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v216';
+const EXPECTED_INJECTOR_VERSION = 'v217';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -13691,7 +13691,7 @@ async function runNidBatchCheck(data, findCard) {
 
 // BENEFIT_CHECK_START
 // Benefit check (v4.9.183, manual visible v4.9.186): head + ALL members with NID/BRN+DOB via
-// bhata halnagad eligibility preview (no token). Panel origin is
+// bhata halnagad eligibility preview. Panel origin is
 // GitHub Pages, so the request goes through the bookmarklet/injector
 // bridge on the bhata page (CORS); direct fetch is the fallback
 // (dummy / bridge absent). beneficiary_id = benefit YES even on
@@ -14049,7 +14049,8 @@ function handleBenefitBridgeResponse(detail) {
 }
 async function benefitCheckFetch(nid, dob, verificationType) {
   const body = { verification_number: nid, verification_type: verificationType, date_of_birth: formatNidDobForEpassport(dob), preview: true };
-  // Bridge first (bhata page origin passes CORS, no token).
+  // Bridge first (bhata page origin passes CORS; injector tries
+  // without auth, then with bhata auth on HTTP 401).
   if (typeof postToParent === 'function') {
     const requestId = 'ben' + (++benefitBridgeSeq) + '-' + Date.now();
     let bridgeSent = false;
@@ -14066,27 +14067,40 @@ async function benefitCheckFetch(nid, dob, verificationType) {
     // manual recheck remains a fresh single request.
     if (bridgeSent) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false, errorKind: 'bridge', reason: 'bridge timeout — injector did not reply' };
   }
+  // (v4.9.362) Direct fallback mirrors the bridge: WITHOUT auth
+  // first (credentials omit); HTTP 401 retries once WITH auth
+  // (credentials include — bhata session cookie). Exact final
+  // failure (incl. 401) is preserved in the verdict reason.
   let last = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let authTried = false;
+  const benefitStartedAt = Date.now();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const withAuth = !!(last && last.status === 401 && !authTried);
+    if (withAuth) authTried = true;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timedOut = false;
     const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 9000) : null;
     try {
       const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
+        method: 'POST', credentials: withAuth ? 'include' : 'omit',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
         ...(ctrl ? { signal: ctrl.signal } : {}),
       });
       const payload = await res.json().catch(() => null);
-      last = { status: res.status, payload, attempts: attempt,
-        errorKind: res.status >= 500 ? 'http' : '',
-        error: res.status >= 500 ? ('server HTTP ' + res.status) : '' };
-      if (res.status < 500 || attempt === 2) break;
+      last = { status: res.status, payload, attempts: attempt, auth: withAuth,
+        errorKind: (res.status >= 500 || res.status === 401) ? 'http' : '',
+        error: (res.status >= 500 || res.status === 401)
+          ? ('server HTTP ' + res.status) : '' };
+      const retry401 = res.status === 401 && !authTried
+        && Date.now() - benefitStartedAt < 12000;
+      const retryTransient = res.status >= 500 && attempt < 2;
+      if (!retry401 && !retryTransient) break;
     } catch (err) {
       const isTimeout = timedOut || (err && (err.name === 'AbortError' || /abort|timeout/i.test(String(err.message || err))));
-      last = { status: 0, payload: null, attempts: attempt,
+      last = { status: 0, payload: null, attempts: attempt, auth: withAuth,
         errorKind: isTimeout ? 'timeout' : 'network',
         error: isTimeout ? 'server timeout' : ('network error: ' + String(err && err.message || err)) };
-      if (attempt === 2) break;
+      if (attempt >= 2) break;
     } finally { if (timer) clearTimeout(timer); }
     await new Promise((resolve) => setTimeout(resolve, 600));
   }

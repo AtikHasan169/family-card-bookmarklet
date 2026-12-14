@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v216';
+  const FC_INJECT_ACTUAL_VERSION = 'v217';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -31164,8 +31164,12 @@
 
 
   // Benefit check bridge (v92): panel asks, injector fetches the
-  // halnagad eligibility preview from the bhata page origin (CORS),
-  // no token. Preview only — never confirms migration.
+  // halnagad eligibility preview from the bhata page origin (CORS).
+  // (v217) Try WITHOUT auth first; only on HTTP 401 retry WITH the
+  // current bhata auth — the site's own $axios (its interceptor
+  // attaches the session/Bearer; token never read/logged/stored
+  // here), the same authenticated path Request eligibility uses.
+  // Preview only — never confirms migration.
   fcOnWindow(fcEvent('BENEFIT_REQUEST'), async (event) => {
     if (!fcInjectorAlive()) return;
     const d = (event && event.detail) || {};
@@ -31187,31 +31191,75 @@
         return;
       }
       // (v209) Bounded server check: 9s abort per attempt and
-      // one retry only for timeout/network/HTTP 5xx. 200/422
-      // classification is unchanged; exact failure travels back.
+      // one retry only for timeout/network/HTTP 5xx. (v217) First
+      // attempt is WITHOUT auth (plain fetch, no credentials — the
+      // preview used to be public); HTTP 401 (server now requires
+      // auth) retries once WITH auth via a freshly resolved site
+      // $axios, so a rotated session/token is picked up. 200/422
+      // classification is unchanged; exact failure (incl. a final
+      // 401) travels back. A third attempt is allowed only when
+      // the 401 arrives after a 5xx/timeout retry and the panel's
+      // 22s bridge wait still has room.
+      const benefitBody = { verification_number: String(d.nid || ''),
+        verification_type: Number(d.verification_type) === 2 ? 2 : 1,
+        date_of_birth: isoDob, preview: true };
+      const benefitStartedAt = Date.now();
       let last = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      let authTried = false;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const withAuth = !!(last && last.status === 401 && !authTried);
+        if (withAuth) authTried = true;
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         let timedOut = false;
         const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 9000) : null;
         try {
-          const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ verification_number: String(d.nid || ''), verification_type: Number(d.verification_type) === 2 ? 2 : 1, date_of_birth: isoDob, preview: true }),
-            ...(ctrl ? { signal: ctrl.signal } : {}),
-          });
-          const payload = await res.json().catch(() => null);
-          last = { status: res.status, payload, attempts: attempt,
-            errorKind: res.status >= 500 ? 'http' : '',
-            error: res.status >= 500 ? ('server HTTP ' + res.status) : '' };
-          if (res.status < 500 || attempt === 2) break;
+          let status = 0; let payload = null;
+          const vm = withAuth && typeof fcApiContext === 'function'
+            ? (fcApiContext() || {}).vm : null;
+          if (withAuth && vm && vm.$axios
+              && typeof vm.$axios.post === 'function') {
+            try {
+              const res = await vm.$axios.post(
+                fcReqApiUrl(vm,
+                  '/global/online-application/family-card-halnagad/eligibility'),
+                benefitBody,
+                { timeout: 9000, validateStatus: () => true,
+                  ...(ctrl ? { signal: ctrl.signal } : {}) });
+              status = Number(res && res.status) || 0;
+              payload = (res && res.data) || null;
+            } catch (err) {
+              if (err && err.response) {
+                status = Number(err.response.status) || 0;
+                payload = err.response.data || null;
+              } else throw err;
+            }
+          } else {
+            const res = await fetch('https://familycard-api.bhata.gov.bd/api/v1/global/online-application/family-card-halnagad/eligibility', {
+              method: 'POST',
+              // Without auth first; the with-auth fallback (no live
+              // $axios VM) sends the bhata session cookie instead.
+              credentials: withAuth ? 'include' : 'omit',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify(benefitBody),
+              ...(ctrl ? { signal: ctrl.signal } : {}),
+            });
+            status = res.status;
+            payload = await res.json().catch(() => null);
+          }
+          last = { status, payload, attempts: attempt, auth: withAuth,
+            errorKind: (status >= 500 || status === 401) ? 'http' : '',
+            error: (status >= 500 || status === 401)
+              ? ('server HTTP ' + status) : '' };
+          const retry401 = status === 401 && !authTried
+            && Date.now() - benefitStartedAt < 12000;
+          const retryTransient = status >= 500 && attempt < 2;
+          if (!retry401 && !retryTransient) break;
         } catch (err) {
           const isTimeout = timedOut || (err && (err.name === 'AbortError' || /abort|timeout/i.test(String(err.message || err))));
-          last = { status: 0, payload: null, attempts: attempt,
+          last = { status: 0, payload: null, attempts: attempt, auth: withAuth,
             errorKind: isTimeout ? 'timeout' : 'network',
             error: isTimeout ? 'server timeout' : ('network error: ' + String(err && err.message || err)) };
-          if (attempt === 2) break;
+          if (attempt >= 2) break;
         } finally { if (timer) clearTimeout(timer); }
         await new Promise((resolve) => setTimeout(resolve, 600));
       }
