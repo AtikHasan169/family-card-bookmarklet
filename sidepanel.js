@@ -324,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.368-live';
+const CURRENT_VERSION_TAG = 'v4.9.369-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +333,7 @@ const CURRENT_VERSION_TAG = 'v4.9.368-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v223';
+const EXPECTED_INJECTOR_VERSION = 'v224';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -25135,15 +25135,24 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // would vanish on the next AI extract / Pull. The form's own values
   // (raw) win when present; otherwise the previous record's (prev)
   // values carry over.
-  if (Array.isArray(raw?.cash_usages) && raw.cash_usages.length) {
-    result.cash_usages = raw.cash_usages
-      .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null }))
-      .filter((u) => u.lookup_id > 0 && u.amount > 0);
-    result.cash_usage_source = raw.cash_usage_source === 'generated-weighted'
-      ? 'generated-weighted' : 'explicit';
-  } else if (prev && householdCarry && Array.isArray(prev.cash_usages) && prev.cash_usages.length) {
+  if (Array.isArray(raw?.cash_usages)
+      && (raw.cash_usages.length
+        || raw.cash_usage_source === 'explicit-modified')) {
+    // (v4.9.369) Hand-modified cash is a complete distribution:
+    // keep its marker, explicit zeros and last duplicate through
+    // import/session/export; pulled explicit keeps merge semantics.
+    result.cash_usages = canonicalCashUsages(raw.cash_usages
+      .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null, explicit_zero: !!(u && u.explicit_zero) })));
+    result.cash_usage_source = raw.cash_usage_source === 'explicit-modified'
+      ? 'explicit-modified'
+      : raw.cash_usage_source === 'generated-weighted'
+        ? 'generated-weighted' : 'explicit';
+  } else if (prev && householdCarry && Array.isArray(prev.cash_usages)
+      && (prev.cash_usages.length
+        || prev.cash_usage_source === 'explicit-modified')) {
     result.cash_usages = canonicalCashUsages(prev.cash_usages);
-    result.cash_usage_source = prev.cash_usage_source || 'explicit';
+    result.cash_usage_source = prev.cash_usage_source === 'explicit-modified'
+      ? 'explicit-modified' : (prev.cash_usage_source || 'explicit');
   }
   if (raw && Number(raw.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(raw.cash_usage_cap);
   else if (prev && householdCarry && Number(prev.cash_usage_cap || 0) > 0) result.cash_usage_cap = Number(prev.cash_usage_cap);
@@ -25283,6 +25292,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const corrMobile = result.corrections && result.corrections.head
       ? checkMobileNumber(result.corrections.head.mobile_number).value : '';
     if (corrMobile && result.head) result.head.mobile_number = corrMobile;
+    // (v4.9.369) A pending cash correction is hand-modified cash,
+    // even in an older export without the source marker.
+    if (Array.isArray(result.corrections.head
+        && result.corrections.head.cash_usages)) {
+      result.cash_usages = canonicalCashUsages(
+        result.corrections.head.cash_usages);
+      result.cash_usage_source = 'explicit-modified';
+    }
     if (result.corrections && result.corrections.members) {
       const present = new Set((result.family_members || []).map((m) => String(m.nid_or_brn || '').replace(/\s+/g, '')));
       for (const k of Object.keys(result.corrections.members)) {
@@ -26310,7 +26327,7 @@ function cashUsageTotal(data) {
   return usages.reduce((s, u) => s + (Number(u && u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
 }
 function cashCapOf(data){ const c=Number(data&&data.cash_usage_cap||0); return c>0?c:2500; }
-function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?list:[]).forEach(u=>{ if(!u)return; const id=Number(u.lookup_id??u.id); if(!(id>=266&&id<=274))return; const amt=Math.max(0,Math.round(Number(u.amount||0)||0)); const prev=by.get(id); by.set(id,{lookup_id:id,amount:prev?Math.max(prev.amount,amt):amt,other_detail:String(u.other_detail||(prev&&prev.other_detail)||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0}); }); return [...by.values()].filter(u=>u.amount>0||u.other_detail||u.explicit_zero); }
+function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?list:[]).forEach(u=>{ if(!u)return; const id=Number(u.lookup_id??u.id); if(!(id>=266&&id<=274))return; const amt=Math.max(0,Math.round(Number(u.amount||0)||0)); const prev=by.get(id); by.set(id,{lookup_id:id,amount:amt,other_detail:String(u.other_detail||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0}); }); return [...by.values()].filter(u=>u.amount>0||u.other_detail||u.explicit_zero); }
 // (v4.9.347) Weighted Tk2500 distribution (independent):
 // student baseline Food500 Medical500 Education300 Clothing200
 // Income1000; no student 600/500/0/200/1200; 3+ students
@@ -26391,7 +26408,11 @@ function ensureWeightedCashUsages(data) {
   if (!data || !data.head) return data;
   const rows = canonicalCashUsages(data.cash_usages || []);
   const explicit = data.cash_usage_source === 'explicit'
+    || data.cash_usage_source === 'explicit-modified'
     || data.cash_usage_explicit === true;
+  if (data.cash_usage_source === 'explicit-modified') {
+    data.cash_usages = rows; return data;
+  }
   if (rows.length && explicit) { data.cash_usages = rows; return data; }
   if (rows.length && data.cash_usage_source !== 'generated-weighted'
       && !isFlatCashDefault(rows)) {
@@ -26462,8 +26483,11 @@ function buildCashUsageCard(data) {
     if (!entry) { entry = { lookup_id: lookupId, amount: 0, other_detail: null }; data.cash_usages.push(entry); }
     entry.amount = amount;
     if (otherDetail !== undefined) entry.other_detail = otherDetail || null;
-    // Drop empty rows so the payload only carries what the user set.
-    data.cash_usages = data.cash_usages.filter((u) => Number(u.amount || 0) > 0 || (u.other_detail || '').trim() !== '');
+    entry.explicit_zero = !(Number(amount) > 0);
+    // (v4.9.369) Keep an explicit-zero row: removal is part of the
+    // hand-modified complete distribution and clears the website
+    // category. Duplicate rows collapse to this latest edit.
+    data.cash_usages = canonicalCashUsages(data.cash_usages);
   };
 
   CASH_USAGE_OPTIONS.forEach((opt) => {
@@ -26483,16 +26507,13 @@ function buildCashUsageCard(data) {
     const cur = Array.isArray(data.cash_usages) ? data.cash_usages.find((u) => Number(u.lookup_id) === opt.id) : null;
     amt.value = cur && Number(cur.amount || 0) > 0 ? String(cur.amount) : '';
     amt.addEventListener('input', () => {
-      let v = Math.max(0, Math.floor(Number(amt.value || 0) || 0));
-      // Cap: this row cannot take more than the cap minus the other
-      // rows' amounts — the number simply stops at what is left.
-      const others = (Array.isArray(data.cash_usages) ? data.cash_usages : [])
-        .filter((u) => Number(u.lookup_id) !== opt.id)
-        .reduce((s, u) => s + (Number(u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
-      const maxHere = Math.max(0, cap - others);
-      if (v > maxHere) { v = maxHere; amt.value = v ? String(v) : ''; }
+      const v = Math.max(0, Math.floor(Number(amt.value || 0) || 0));
+      // (v4.9.369) No cap-others clamp: increasing one category
+      // while the total is already 2500 must stick; the live total
+      // warning shows the temporary imbalance and final gates
+      // still require exactly 2500. No silent auto-balance.
       setUsage(opt.id, v);
-      data.cash_usage_source = 'explicit';
+      data.cash_usage_source = 'explicit-modified';
       refreshTotal();
       recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
       syncJsonOutput();
@@ -26514,7 +26535,7 @@ function buildCashUsageCard(data) {
       oIn.addEventListener('input', () => {
         const amtV = Number((inputs.get(opt.id) || {}).value || 0) || 0;
         setUsage(opt.id, amtV, oIn.value);
-        data.cash_usage_source = 'explicit';
+        data.cash_usage_source = 'explicit-modified';
         recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
         syncJsonOutput();
       });

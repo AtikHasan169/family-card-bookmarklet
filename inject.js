@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v223';
+  const FC_INJECT_ACTUAL_VERSION = 'v224';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -5025,7 +5025,7 @@
   // PMT Q14 (the head-education band) is not checked: it follows a
   // corrected education through the forced PMT pass, and the existing
   // head-corrections test pins that separately.
-  function correctionLanding(correctionsHead, memberSets, headTarget, memberRows, targetMemberList) {
+  function correctionLanding(correctionsHead, memberSets, headTarget, memberRows, targetMemberList, cashRows) {
     const landed = [], pending = [], stale = [];
     const numEq = (a, b) => {
       if (a === undefined || a === null || b === undefined || b === null) return false;
@@ -5075,6 +5075,14 @@
                 headEntry.livelihood_profession_id);
             }
           }
+          (ok ? landed : pending).push('head:' + key);
+          continue;
+        }
+        if (key === 'cash_usages') {
+          const wantCash = fcReqCashRowsMerge(val, [], {
+            cash_usage_source: 'explicit-modified', cash_usages: val });
+          const ok = Array.isArray(cashRows)
+            && fcReqCashProof(cashRows, wantCash).ok;
           (ok ? landed : pending).push('head:' + key);
           continue;
         }
@@ -6477,12 +6485,38 @@
     if(preserveUnknown){const known=new Set(ids.map(Number)); for(const e of arr){const id=Number(getId(e)); if(!known.has(id))next.push(e);}}
     arr.splice(0,arr.length,...next); return arr;
   }
+  // (v224) Hand-modified panel cash is a complete distribution.
+  // Pulled/source=explicit alone keeps merge semantics; a pending
+  // cash correction also proves hand modification in old payloads.
+  function fcCashModified(src) {
+    if (typeof src === 'string') return src === 'explicit-modified';
+    return !!(src && (src.cash_usage_source === 'explicit-modified'
+      || Array.isArray(src.corrections && src.corrections.head
+        && src.corrections.head.cash_usages)));
+  }
+  function fcCashSource(src) {
+    return typeof src === 'string' ? src
+      : (src && src.cash_usage_source) || '';
+  }
+  function fcCashPanelRows(payload, panelRows) {
+    const corr = payload && payload.corrections
+      && payload.corrections.head
+      && payload.corrections.head.cash_usages;
+    return Array.isArray(corr) ? corr
+      : (Array.isArray(panelRows) ? panelRows
+        : (payload && Array.isArray(payload.cash_usages)
+          ? payload.cash_usages : []));
+  }
   function canonicalCashWants(payload){
-    const by=new Map(); for(const u of (payload&&Array.isArray(payload.cash_usages)?payload.cash_usages:[])){
+    const by=new Map();
+    for(const u of fcCashPanelRows(payload)){
       const id=Number(u&&(u.lookup_id??u.id)); if(!(id>=266&&id<=274))continue;
       const amt=Math.max(0,Math.round(Number(u.amount||0)||0));
-      if(!(amt>0))continue; // (v166) panel 0 preserves website existing
-      const prev=by.get(id); by.set(id,{amount:prev?Math.max(prev.amount,amt):amt,other_detail:String(u.other_detail||(prev&&prev.other_detail)||'').trim()||null,explicit_zero:false,detail_provided:'other_detail' in u});
+      // Latest duplicate wins; an old larger duplicate must never
+      // resurrect over the modified amount. Zero is removal proof
+      // for explicit-modified, handled by exact sync/merge.
+      if(!(amt>0)){ by.delete(id); continue; }
+      by.set(id,{amount:amt,other_detail:String(u.other_detail||'').trim()||null,explicit_zero:false,detail_provided:true});
     } return by;
   }
   function normalizeAccountNumber(v,isMfs){
@@ -6961,22 +6995,42 @@
     for(const o of owners) if((!o.cashUsageRows.length)&&typeof o.ensureCashUsageRows==='function')try{o.ensureCashUsageRows();}catch(_){}
     const rows=Array.isArray(owner.cashUsageRows)?owner.cashUsageRows:[];
     const cap=Number(owner.cashUsageCapOverride||owner.cash_usage_cap||payload&&payload.cash_usage_cap||2500)||2500;
-    if(!rows.length&&!wants.size)return{wants,owner,owners,rows,effectiveTotal:null,cashVerified:false,cap,unmatched:[]};
+    if(!rows.length&&!wants.size&&!fcCashModified(payload))return{wants,owner,owners,rows,effectiveTotal:null,cashVerified:false,cap,unmatched:[]};
     let effectiveTotal=0; const seen=new Set();
-    for(const row of rows){const lid=Number(row.lookup_id||0);seen.add(lid);const w=wants.get(lid);effectiveTotal+=w?w.amount:Math.max(0,Number(row.amount||0)||0);}
+    if (fcCashModified(payload)) {
+      for(const row of rows) seen.add(Number(row.lookup_id||0));
+      for(const w of wants.values()) effectiveTotal+=w.amount;
+    } else {
+      for(const row of rows){const lid=Number(row.lookup_id||0);seen.add(lid);const w=wants.get(lid);effectiveTotal+=w?w.amount:Math.max(0,Number(row.amount||0)||0);}
+    }
     return{wants,owner,owners,rows,effectiveTotal,cashVerified:true,cap,unmatched:[...wants.keys()].filter(id=>!seen.has(id))};
   }
   function syncCashUsage(vmHead, allVms, payload, syncOpts) {
     const background=!!(syncOpts&&syncOpts.background); const eff=effectiveCashUsage(vmHead,allVms,payload);
-    if (payload && payload.cash_usage_source === 'generated-weighted'
+    if (fcCashSource(payload) === 'generated-weighted'
         && typeof fcCashExplicitRows === 'function'
         && fcCashExplicitRows(eff.rows)) {
       return { filled: 0, total: eff.effectiveTotal,
         effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified,
-        cap: eff.cap, unmatched: [], explicitPreserved: true };
+        cap: eff.cap, unmatched: [], explicitPreserved: true,
+        warnings: eff.effectiveTotal !== eff.cap
+          ? ['Cash usage Tk ' + eff.cap + ' total (now '
+            + eff.effectiveTotal + ')'] : [] };
     }
-    if(!eff.wants.size||!eff.owner)return{filled:0,total:0,effectiveTotal:eff.effectiveTotal,cashVerified:eff.cashVerified,cap:eff.cap,unmatched:eff.unmatched};
-    let filled=0,total=0;
+    const modified = fcCashModified(payload);
+    if((!eff.wants.size&&!modified)||!eff.owner)return{filled:0,total:0,effectiveTotal:eff.effectiveTotal,cashVerified:eff.cashVerified,cap:eff.cap,unmatched:eff.unmatched};
+    let filled=0,total=0,cleared=0;
+    if (background && eff.rows.some(r => Number(r && r.amount) > 0)) {
+      // Background watcher restores only an all-zero wipe. Any
+      // manual nonzero website distribution stands untouched,
+      // even when stale panel cash differs.
+      const actualTotal = eff.rows.reduce((sum, r) =>
+        sum + Math.max(0, Number(r && r.amount) || 0), 0);
+      return { filled: 0, total: actualTotal,
+        effectiveTotal: actualTotal, cashVerified: eff.cashVerified,
+        cap: eff.cap, unmatched: eff.unmatched, warnings: [],
+        manualPreserved: true };
+    }
     // (v166) Cash tab may never have hydrated rows (Request photo-
     // later / direct): create missing category rows on every owner
     // so buildCashUsagesPayload/FormData actually carries Tk2500.
@@ -6988,17 +7042,33 @@
         }
       }
     }
-    for(const owner of eff.owners){ for(const row of owner.cashUsageRows||[]){const w=eff.wants.get(Number(row.lookup_id||0));if(!w)continue;
+    for(const owner of eff.owners){ for(const row of owner.cashUsageRows||[]){
+      const w=eff.wants.get(Number(row.lookup_id||0));
+      if(!w){
+        // Explicit Auto-Fill/Request: absent/zero modified
+        // categories clear old website amount/detail. Background
+        // watcher never clears a manual website amount.
+        if(modified&&!background
+            &&(Number(row.amount||0)!==0
+              ||String(row.other_detail||'')!=='')){
+          setReactive(owner,row,'amount',0);
+          setReactive(owner,row,'other_detail','');
+          if(owner===eff.owner)cleared++;
+        }
+        continue;
+      }
       if((!background||!Number(row.amount||0))&&Number(row.amount||0)!==w.amount)setReactive(owner,row,'amount',w.amount);
-      if(w.detail_provided&&(!background||isEmptyModelVal(row.other_detail))&&String(row.other_detail||'')!==(w.other_detail||''))setReactive(owner,row,'other_detail',w.other_detail);
+      if(w.detail_provided&&(!background||isEmptyModelVal(row.other_detail))&&String(row.other_detail||'')!==(w.other_detail||''))setReactive(owner,row,'other_detail',w.other_detail||'');
       if(owner===eff.owner){filled++;total+=w.amount;}
     }}
     const other=eff.wants.get(274); const warnings=[];
     if(other&&other.amount>0&&!other.other_detail)warnings.push('Cash Other detail missing');
     if(other&&other.amount===0&&other.other_detail)warnings.push('Cash Other detail without amount');
     if(eff.unmatched.length)warnings.push('Cash category not on form: '+eff.unmatched.join(','));
-    if(eff.effectiveTotal!==null&&eff.effectiveTotal>eff.cap)warnings.push('Cash total over cap '+eff.cap);
-    return{filled,total,effectiveTotal:eff.effectiveTotal,cashVerified:eff.cashVerified,cap:eff.cap,unmatched:eff.unmatched,warnings};
+    if(eff.effectiveTotal!==null&&eff.effectiveTotal!==eff.cap
+        &&(modified||eff.wants.size))warnings.push('Cash usage Tk '
+          +eff.cap+' total (now '+eff.effectiveTotal+')');
+    return{filled:filled+cleared,total,effectiveTotal:eff.effectiveTotal,cashVerified:eff.cashVerified,cap:eff.cap,unmatched:eff.unmatched,warnings,exactModified:modified};
   }
 
   // Read the cash usage rows back for Pull Draft, so the panel can
@@ -11250,9 +11320,17 @@
       try {
         const cashRows = (allVms || []).find((v) => v && Array.isArray(v.cashUsageRows));
         if (cashRows && Array.isArray(payload.cash_usages)) {
-          for (const u of payload.cash_usages) {
-            const row = cashRows.cashUsageRows.find((r) => Number(r.lookup_id) === Number(u.lookup_id));
-            if (row && Number(row.amount || 0) !== Number(u.amount || 0)) payloadDiffers = true;
+          if (fcCashModified(payload)) {
+            const wantCash = fcReqCashRowsMerge(payload.cash_usages,
+              cashRows.cashUsageRows, payload);
+            if (!fcReqCashProof(cashRows.cashUsageRows, wantCash).ok) {
+              payloadDiffers = true;
+            }
+          } else {
+            for (const u of payload.cash_usages) {
+              const row = cashRows.cashUsageRows.find((r) => Number(r.lookup_id) === Number(u.lookup_id));
+              if (row && Number(row.amount || 0) !== Number(u.amount || 0)) payloadDiffers = true;
+            }
           }
         }
         if (headTarget && payload.head) {
@@ -11499,7 +11577,9 @@
           cashUsage = { ...cashUsage, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
         } catch (_) { cashUsage = { ...cashUsage, effectiveTotal: null, cashVerified: false }; }
       }
-      const landing0=correctionLanding(correctionsHead, memberSets, headTarget, finalMemberRows, targetMemberList);
+      const landing0=correctionLanding(correctionsHead, memberSets, headTarget, finalMemberRows, targetMemberList,
+        ((getVueNodes().allVms || []).find((v) => v
+          && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows);
       const consentExtras={optionUnfilled,landingPending:landing0.pending,photoResults,cashUsage};
       // (v132) No consent evaluation/removal/status on halnagad
       // until the explicit sequence's final tab; inner non-final
@@ -15938,8 +16018,21 @@
       });
       apply = () => { fcReqVisualMergeFamilyRows(vm, rows); };
     } else if (tab === 'cash_usage') {
-      const rows = Array.isArray(p.cash_usages) ? p.cash_usages : [];
+      const rows = fcReqCashRowsMerge(p.cash_usages, []);
+      const exactCash = fcCashModified(opts.payload);
       const byId = new Map(rows.map((r) => [Number(r.lookup_id), r]));
+      if (exactCash) {
+        for (const row of (vm.cashUsageRows || [])) {
+          if (Number(row.amount) > 0 && !byId.has(Number(row.lookup_id))) {
+            fcReqVisualCheck(checks,
+              'cash_usage ' + row.lookup_id + ' cleared', 0, () => {
+                const got = (vm.cashUsageRows || []).find((x) =>
+                  Number(x.lookup_id) === Number(row.lookup_id));
+                return got ? Number(got.amount || 0) : 0;
+              });
+          }
+        }
+      }
       for (const r of rows) {
         fcReqVisualCheck(checks, 'cash_usage ' + r.lookup_id + ' amount',
           Number(r.amount), () => {
@@ -15953,7 +16046,8 @@
         }
       }
       fcReqVisualCheck(checks, 'cash_usage total',
-        fcReqCashRowsMerge(rows, vm.cashUsageRows || [])
+        (exactCash ? rows
+          : fcReqCashRowsMerge(rows, vm.cashUsageRows || []))
           .reduce((s, r) => s + Number(r.amount || 0), 0),
         () => (vm.cashUsageRows || []).reduce(
           (s, r) => s + Number(r.amount || 0), 0));
@@ -15963,7 +16057,9 @@
           vm.cashUsageRows = existing.map((row) => {
             const want = byId.get(Number(row.lookup_id));
             return want ? { ...row, amount: Number(want.amount),
-              other_detail: want.other_detail || '' } : { ...row };
+              other_detail: want.other_detail || '' }
+              : exactCash ? { ...row, amount: 0, other_detail: '' }
+                : { ...row };
           });
           for (const r of rows) {
             if (!vm.cashUsageRows.some((x) => Number(x.lookup_id)
@@ -16099,8 +16195,11 @@
         }
       };
     } else if (moduleName === 'cash_usage') {
-      const rows = (owner.cashUsageRows || [])
-        .filter((r) => Number(r.amount) > 0);
+      const exactCash = fcCashModified(opts.payload);
+      const rows = exactCash
+        ? fcReqCashRowsMerge(opts.payload.cash_usages, [], opts.payload)
+        : (owner.cashUsageRows || [])
+          .filter((r) => Number(r.amount) > 0);
       const byId = new Map(rows.map((r) => [Number(r.lookup_id), r]));
       for (const r of rows) {
         fcReqVisualCheck(checks, 'cash_usage ' + r.lookup_id + ' amount',
@@ -16109,9 +16208,26 @@
               === Number(r.lookup_id));
             return row ? Number(row.amount || 0) : undefined;
           });
+        if (r.other_detail) {
+          textChecks.push({ field: 'cash_usage ' + r.lookup_id
+            + ' other_detail', value: r.other_detail });
+        }
+      }
+      if (exactCash) {
+        for (const row of (vm.cashUsageRows || [])) {
+          if (Number(row.amount) > 0 && !byId.has(Number(row.lookup_id))) {
+            fcReqVisualCheck(checks,
+              'cash_usage ' + row.lookup_id + ' cleared', 0, () => {
+                const got = (vm.cashUsageRows || []).find((x) =>
+                  Number(x.lookup_id) === Number(row.lookup_id));
+                return got ? Number(got.amount || 0) : 0;
+              });
+          }
+        }
       }
       fcReqVisualCheck(checks, 'cash_usage total',
-        fcReqCashRowsMerge(rows, vm.cashUsageRows || [])
+        (exactCash ? rows
+          : fcReqCashRowsMerge(rows, vm.cashUsageRows || []))
           .reduce((s, r) => s + Number(r.amount || 0), 0),
         () => (vm.cashUsageRows || []).reduce(
           (s, r) => s + Number(r.amount || 0), 0));
@@ -16121,7 +16237,9 @@
           vm.cashUsageRows = existing.map((row) => {
             const want = byId.get(Number(row.lookup_id));
             return want ? { ...row, amount: Number(want.amount),
-              other_detail: want.other_detail || '' } : { ...row };
+              other_detail: want.other_detail || '' }
+              : exactCash ? { ...row, amount: 0, other_detail: '' }
+                : { ...row };
           });
           for (const r of rows) {
             if (!vm.cashUsageRows.some((x) => Number(x.lookup_id)
@@ -16129,7 +16247,8 @@
               vm.cashUsageRows.push(fcReqVisualClone(r));
             }
           }
-        } else vm.cashUsageRows = fcReqVisualClone(owner.cashUsageRows || []);
+        } else vm.cashUsageRows = fcReqVisualClone(
+          exactCash ? rows : (owner.cashUsageRows || []));
       };
     } else if (moduleName === 'external') {
       const ext = owner.external_user_info || {};
@@ -18370,37 +18489,54 @@
     return !list.every((r) => Number(r.amount) === Number(list[0].amount));
   }
   function fcReqCashRowsMerge(panelRows, existingRows, panelSource) {
-    // Generated weighted panel cash never overwrites explicit
-    // website/beneficiary cash; manual/pulled explicit wins.
-    if (panelSource === 'generated-weighted'
+    // (v224) Hand-modified cash replaces existing rows exactly.
+    // Generated weighted never overwrites explicit website cash;
+    // blank preserves existing; pulled explicit merges matching
+    // categories. Latest duplicate wins in every source.
+    const canonical = (rows) => {
+      const by = new Map();
+      for (const r of (rows || [])) {
+        const id = Number(r && (r.lookup_id
+          ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id));
+        if (!(id >= 266 && id <= 274)) continue;
+        if (!(Number(r.amount) > 0)) { by.delete(id); continue; }
+        by.set(id, { lookup_id: id,
+          amount: Math.round(Number(r.amount)),
+          other_detail: String(r.other_detail || '').trim() || null });
+      }
+      return [...by.values()].sort((a, b) => a.lookup_id - b.lookup_id);
+    };
+    if (fcCashModified(panelSource)) {
+      return canonical(fcCashPanelRows(
+        typeof panelSource === 'object' ? panelSource : null,
+        panelRows));
+    }
+    if (fcCashSource(panelSource) === 'generated-weighted'
         && fcCashExplicitRows(existingRows)) {
-      return fcReqCashRowsMerge([], existingRows);
+      return canonical(existingRows);
     }
-    const by = new Map();
-    for (const r of (existingRows || [])) {
-      const id = Number(r && (r.lookup_id ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id));
-      if (!(id >= 266 && id <= 274) || !(Number(r.amount) > 0)) continue;
-      by.set(id, { lookup_id: id, amount: Math.round(Number(r.amount)),
-        other_detail: String(r.other_detail || '').trim() || null });
-    }
-    for (const r of (panelRows || [])) {
-      const id = Number(r && (r.lookup_id ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id));
-      if (!(id >= 266 && id <= 274) || !(Number(r.amount) > 0)) continue;
-      by.set(id, { lookup_id: id, amount: Math.round(Number(r.amount)),
-        other_detail: String(r.other_detail || '').trim() || null });
-    }
+    const by = new Map(canonical(existingRows)
+      .map(r => [r.lookup_id, r]));
+    for (const r of canonical(panelRows)) by.set(r.lookup_id, r);
     return [...by.values()].sort((a, b) => a.lookup_id - b.lookup_id);
   }
   function fcReqCashProof(gotRows, wantRows) {
-    const got = new Map((gotRows || []).filter((r) => Number(r && r.amount) > 0)
-      .map((r) => [Number(r.lookup_id ?? r.cash_usage_lookup_id ?? r.lookupId ?? r.id), r]));
+    // Exact set proof: extra old category fails as well as a
+    // missing/wrong modified category or other_detail.
+    const gotRowsCanon = fcReqCashRowsMerge(gotRows, []);
+    const got = new Map(gotRowsCanon.map(r => [r.lookup_id, r]));
     const want = fcReqCashRowsMerge(wantRows, []);
+    const wantIds = new Set(want.map(w => w.lookup_id));
     const bad = want.filter((w) => {
       const g = got.get(w.lookup_id);
       return !g || Math.round(Number(g.amount)) !== w.amount
-        || String(g.other_detail || '').trim() !== String(w.other_detail || '').trim();
+        || String(g.other_detail || '').trim()
+          !== String(w.other_detail || '').trim();
     }).map((w) => w.lookup_id);
-    return { ok: bad.length === 0, bad,
+    for (const g of gotRowsCanon) {
+      if (!wantIds.has(g.lookup_id)) bad.push(g.lookup_id);
+    }
+    return { ok: bad.length === 0, bad: [...new Set(bad)],
       total: want.reduce((s2, r) => s2 + r.amount, 0) };
   }
   function fcReqCashRowsFromReadback(readback) {
@@ -19877,6 +20013,7 @@
   function fcReqCorrectionForcesTab(corrKeys, tab) {
     const tabOf = (k) => {
       k = String(k || '').toLowerCase();
+      if (/cash/.test(k)) return ['cash_usage'];
       if (/^(pmt_|no_of_room$)/.test(k)) return ['eligibility'];
       if (/bank|branch|account|mfs/.test(k)) return ['bank_mfs_info'];
       if (/address|division|district|upazila|union|ward|village|post_code|same_as|holding|road/.test(k)) return ['address'];
@@ -20719,9 +20856,10 @@
           && ids.every((id) => digits.includes(id));
       })(),
       cash_usage: (() => {
-        const wantC = fcReqCashRowsMerge(payload && payload.cash_usages, []);
-        if (!wantC.length) return true;
-        return fcReqCashProof(fcReqCashRowsFromReadback(readback), wantC).ok;
+        const gotC = fcReqCashRowsFromReadback(readback);
+        const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
+          gotC, payload);
+        return fcReqCashProof(gotC, wantC).ok;
       })(),
       external: has(/external/),
     };
@@ -21526,7 +21664,7 @@
     }
     if (tab === 'cash_usage') {
       const wantC = fcReqCashRowsMerge(payload && payload.cash_usages,
-        ben.cash_usages || [], payload && payload.cash_usage_source);
+        ben.cash_usages || [], payload);
       return fcReqCashProof(ben.cash_usages || [], wantC).ok;
     }
     return false;
@@ -21961,7 +22099,7 @@
       { definitions: pmtDefinitions });
     const pmtValues = pmtBuilt.values;
     const cashRows = fcReqCashRowsMerge(payload.cash_usages,
-      ben.cash_usages || [], payload.cash_usage_source);
+      ben.cash_usages || [], payload);
     const tabPayload = async (tab, finalize) => {
       const a = { token: access, save_tab: tab, finalize: !!finalize };
       if (tab === 'image') {
@@ -22213,7 +22351,7 @@
           || (tab === 'image' && halStoredPhotoSlots.length === 3))
         && !fcReqCorrectionForcesTab(corrKeys, tab));
       const visualOpts = { expectedId: verification.verification_number,
-        pmtValues, house: pmtBuilt.house,
+        pmtValues, house: pmtBuilt.house, payload,
         bankBuilt: tab === 'bank_mfs_info' ? bankBuilt : null };
       if (canSkip) {
         fcReqReconcileAddressBankMissing(shownTab);
@@ -22488,7 +22626,8 @@
         throw fcReqError('halnagad readback nominee', new Error(
           'nominee blank on /show read-back'));
       }
-      if (tab === 'cash_usage' && cashRows.length) {
+      if (tab === 'cash_usage'
+          && (cashRows.length || fcCashModified(payload))) {
         const cp = fcReqCashProof(ben2.cash_usages || [], cashRows);
         if (!cp.ok) {
           fcReqStep(tab, tab, 'failed',
@@ -23156,9 +23295,10 @@
         return (built.missing || []).map((x) => 'PMT: ' + x);
       },
       () => {
-        const cash = fcReqCashRowsMerge(payload && payload.cash_usages, []);
+        const cash = fcReqCashRowsMerge(payload && payload.cash_usages,
+          [], payload);
         const total = cash.reduce((a, r) => a + Number(r.amount || 0), 0);
-        return cash.length && total !== 2500
+        return (cash.length || fcCashModified(payload)) && total !== 2500
           ? ['cash_usage: Tk 2500 total (now ' + total + ')'] : [];
       },
     ];
@@ -25938,8 +26078,8 @@
     if (['cash_usage','all'].includes(moduleName)) {
       try { syncCashUsage(owner, [owner, ...(getVueNodes().allVms || [])], opts.payload || {}); } catch (_) {}
       const wantCash = fcReqCashRowsMerge((opts.payload || {}).cash_usages,
-        owner.cashUsageRows, (opts.payload || {}).cash_usage_source);
-      if (wantCash.length) {
+        owner.cashUsageRows, opts.payload || {});
+      if (wantCash.length || fcCashModified(opts.payload || {})) {
         try { fd.set('cash_usages', JSON.stringify(wantCash)); } catch (_) {}
       }
     }
@@ -26344,7 +26484,7 @@
         fcReqCashRowsFromReadback(readback).length
           ? fcReqCashRowsFromReadback(readback)
           : owner && owner.cashUsageRows,
-        payload && payload.cash_usage_source);
+        payload);
       const cp = fcReqCashProof(fcReqCashRowsFromReadback(readback), wantC);
       checks.push(['cash_usage' + (cp.ok ? ' total ' + cp.total
         : ' mismatch lookup ' + cp.bad.join(',') + ' want total ' + cp.total),
@@ -26451,7 +26591,7 @@
     out.push(...fcReqMemberMissing(fcReqMemberRows(payload, null))
       .map((m) => 'family: ' + m));
     const cash = fcReqCashRowsMerge(payload && payload.cash_usages,
-      owner && owner.cashUsageRows);
+      owner && owner.cashUsageRows, payload);
     const cashTotal = cash.reduce((a, r) => a + Number(r.amount || 0), 0);
     if (cashTotal !== 2500) {
       out.push('cash_usage: Tk 2500 total (now ' + cashTotal + ')');
