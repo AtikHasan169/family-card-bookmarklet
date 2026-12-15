@@ -324,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.367-live';
+const CURRENT_VERSION_TAG = 'v4.9.368-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +333,7 @@ const CURRENT_VERSION_TAG = 'v4.9.367-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v222';
+const EXPECTED_INJECTOR_VERSION = 'v223';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -29537,6 +29537,10 @@ function saveRequestResult(r) {
     clean.recordId = ''; clean.recordIdMasked = '';
   }
   clean.steps = normalizeRequestProgressSteps(clean);
+  clean.readback = requestReadbackSummary(clean);
+  clean.advisoryMissing = requestMissingReconciled(
+    clean.advisoryMissing || [], clean);
+  clean.pmtMissing = [...new Set(clean.pmtMissing || [])];
   {
     const lists = requestResultLists(clean);
     clean.missing = lists.missing;
@@ -29606,54 +29610,182 @@ function mergeRequestResultCaptcha(captcha) {
   saveRequestResult({ ...base, captcha: { ...(base.captcha || {}), ...captcha },
     updatedAt: new Date().toISOString() });
 }
+// (v4.9.368) One canonical Missing key per field/slot in the
+// panel too, so restored/Resume results collapse wording
+// variants and never resurrect proof-cleared entries.
+function requestMissingKey(text) {
+  const t = String(text || '').trim();
+  const low = t.toLowerCase();
+  const photo = low.match(
+    /^(?:read-back:\s*)?(?:photos?:\s*|image:\s*)?(image|signature|house_image)\b/)
+    || low.match(/^photo missing:\s*(image|signature|house_image)\b/);
+  if (photo && /photo|image:|missing|upload|download|owner|trusted|stored|read-back/.test(low)) {
+    return 'photos:' + photo[1];
+  }
+  const addrField = low.match(
+    /\b(permanent_division_id|permanent_district_id|permanent_thana_id|division_id|district_id|thana_id)\b/);
+  if (addrField) return 'address:' + addrField[1];
+  if (/^address:/.test(low)) {
+    const perm = /permanent/.test(low) ? 'permanent_' : '';
+    if (/division/.test(low)) return 'address:' + perm + 'division_id';
+    if (/district/.test(low)) return 'address:' + perm + 'district_id';
+    if (/thana|upazila/.test(low)) return 'address:' + perm + 'thana_id';
+  }
+  if (/bank account (name|number)/.test(low)) return 'bank:account';
+  if (/^(?:read-back:\s*)?photos?$/.test(low)) return 'photos:all';
+  if (/^(?:read-back:\s*)?address$/.test(low)) return 'address:all';
+  if (/^(?:bank|bank_mfs_info):/.test(low)
+      || /\bbank\b.*\b(load|assigned|branch|name)\b/.test(low)) {
+    if (/branch/.test(low)) return 'bank:branch_name';
+    if (/bank/.test(low)) return 'bank:bank_name';
+  }
+  return t;
+}
+function requestMissingSpecificity(text) {
+  const t = String(text || '').trim();
+  let score = t.length;
+  if (/^(?:image|photos?):\s*(image|signature|house_image)$/i.test(t)) score -= 100;
+  if (/missing in panel|download|owner|trusted|load failed|not loaded|read-back/.test(t)) score += 40;
+  if (/_id\b/.test(t)) score += 20;
+  return score;
+}
+function requestMissingClearedKeys(r) {
+  const cleared = new Set();
+  const steps = (r && r.steps) || [];
+  const done = (key) => steps.some((s) => s.key === key
+    && s.status === 'done');
+  for (const f of ['image', 'signature', 'house_image']) {
+    if ((r && r.photos && r.photos.slots && r.photos.slots[f])
+        || done('photo-' + f)) cleared.add('photos:' + f);
+  }
+  if (done('image')) {
+    for (const f of ['image', 'signature', 'house_image']) {
+      cleared.add('photos:' + f);
+    }
+  }
+  // Halnagad Address done means exact /show ID read-back passed
+  // (a missing ID keeps that tab failed); Normal address save
+  // alone is not ID proof, so only halnagad clears here. The
+  // injector clears Normal field-by-field from payload/read-back.
+  if (r && r.mode === 'halnagad' && done('address')) {
+    for (const f of ['permanent_division_id','permanent_district_id',
+        'permanent_thana_id','division_id','district_id','thana_id']) {
+      cleared.add('address:' + f);
+    }
+  }
+  // Bank done in either mode required bank+branch read-back proof.
+  if (done('bank') || done('bank_mfs_info')) {
+    cleared.add('bank:bank_name');
+    cleared.add('bank:branch_name');
+  }
+  return cleared;
+}
+function requestMissingReconciled(items, r) {
+  const cleared = requestMissingClearedKeys(r);
+  const out = []; const at = new Map();
+  for (const item of (items || [])) {
+    const text = String(item || '').trim();
+    if (!text) continue;
+    const key = requestMissingKey(text);
+    if (cleared.has(key)) continue;
+    if (!at.has(key)) { at.set(key, out.length); out.push(text); }
+    else if (requestMissingSpecificity(text)
+        > requestMissingSpecificity(out[at.get(key)])) {
+      out[at.get(key)] = text;
+    }
+  }
+  const keys = out.map((x) => requestMissingKey(x));
+  return out.filter((x, i) => {
+    if (keys[i] === 'photos:all') {
+      return !keys.some((k) => /^photos:(image|signature|house_image)$/.test(k));
+    }
+    if (keys[i] === 'address:all') {
+      return !keys.some((k) => /^address:.*_id$/.test(k));
+    }
+    return true;
+  });
+}
+function requestFailedRequiredSteps(r) {
+  const steps = (r && r.steps) || [];
+  const byKey = new Map(steps.map((s) => [s.key, s]));
+  const verified = byKey.get('verification')
+    && byKey.get('verification').status === 'done';
+  const photosDone = r && r.photos && Number(r.photos.done) >= 3;
+  return steps.filter((s) => {
+    if (s.status !== 'failed') return false;
+    if (verified && (s.key === 'captcha-image'
+        || s.key === 'captcha-ocr')) return false;
+    if (photosDone && /^photo-/.test(s.key)) return false;
+    return true;
+  }).map((s) => s.key);
+}
+function requestReadbackSummary(r) {
+  const rb = (r && r.readback) || {};
+  const status = String(rb.status || 'pending');
+  const detail = String(rb.detail || '');
+  const final = r && ['stopped','draft-ready','submitted']
+    .includes(r.status);
+  const failedReq = requestFailedRequiredSteps(r);
+  const photosIncomplete = final && r && r.photos
+    && Number(r.photos.total || 3) > 0
+    && Number(r.photos.done || 0) < Number(r.photos.total || 3);
+  if (final && (status === 'match' || status === 'incomplete'
+      || (status === 'pending' && r.status === 'stopped'))
+      && (failedReq.length || photosIncomplete)) {
+    const why = [...new Set([...failedReq,
+      ...(photosIncomplete && !failedReq.length ? ['photos'] : [])])];
+    return { status: 'incomplete',
+      detail: 'incomplete — failed/incomplete: ' + why.join(', ')
+        + (detail && !/^incomplete —/.test(detail)
+          ? '; ' + detail : '') };
+  }
+  if (status === 'incomplete' && !failedReq.length
+      && !photosIncomplete) {
+    return { status: 'match',
+      detail: detail.replace(
+        /^incomplete — failed\/incomplete:[^;]*;?\s*/, '')
+        || 'read-back matched' };
+  }
+  return { status, detail };
+}
 function benefitDecisionText(r) {
   const d = r && r.benefitDecision;
   if (!d) return '';
   if (typeof d === 'string') return d;
+  const status = d.statusLabel
+    ? d.statusLabel + (d.statusCode !== null
+        && d.statusCode !== undefined && d.statusCode !== ''
+        ? ' (' + d.statusCode + ')' : '')
+    : (d.statusCode !== null && d.statusCode !== undefined
+        && d.statusCode !== '' ? String(d.statusCode) : 'unknown');
+  const receiving = d.receiving === true ? 'true'
+    : d.receiving === false ? 'false' : 'unknown';
   return (d.kind || 'none')
     + ' · code ' + (d.code || 'none')
     + ' · source ' + (d.source || 'none')
     + ' · programme ' + (d.programme || 'none')
     + (d.programmeId ? ' (' + d.programmeId + ')' : '')
+    + ' · status ' + status
+    + ' · receiving ' + receiving
     + ' · can_offer_migrate ' + (d.canOffer === true);
 }
 function requestResultLists(r) {
-  const missingKey = (text) => {
-    const m = String(text || '').trim().match(
-      /^(?:photos?:\s*|image:\s*)?(image|signature|house_image)\s*(?:—|:|-)\s*(.+)$/i);
-    if (!m) return String(text || '').trim();
-    return 'photos:' + m[1].toLowerCase() + ':'
-      + m[2].replace(/;\s*direct fallback:.*$/i, '').trim();
-  };
-  const uniq = (items) => {
-    const out = []; const seen = new Set();
-    for (const item of (items || [])) {
-      const text = String(item || '').trim();
-      const key = missingKey(text);
-      if (!text || seen.has(key)) continue;
-      seen.add(key); out.push(text);
-    }
-    return out;
-  };
-  const donePhotoSlots = Object.keys((r && r.photos && r.photos.slots) || {})
-    .filter((k) => r.photos.slots[k]);
-  const keepMissing = (items) => (items || []).filter((x) =>
-    !donePhotoSlots.some((f) => new RegExp(
-      '^(?:photos?:\\s*|image:\\s*)?' + f + '\\s*(?:—|:|-)\\s*', 'i')
-      .test(String(x || ''))));
+  const uniqExact = (items) => [...new Set((items || [])
+    .map((x) => String(x || '').trim()).filter(Boolean))];
   const steps = (r && r.steps) || [];
   const labelOf = (s) => s.label + (s.detail ? ' — ' + s.detail : '');
   return {
-    missing: uniq(keepMissing([...((r && r.missing) || []),
+    missing: requestMissingReconciled([
+      ...((r && r.missing) || []),
       ...((r && r.advisoryMissing) || []),
-      ...(((r && r.pmtMissing) || []).map((x) => 'PMT: ' + x))])),
-    completed: uniq(((r && r.completed) || []).length
+      ...(((r && r.pmtMissing) || []).map((x) => 'PMT: ' + x))], r),
+    completed: uniqExact(((r && r.completed) || []).length
       ? r.completed
       : steps.filter((s) => s.status === 'done').map((s) => s.label)),
-    failed: uniq(((r && r.failed) || []).length
+    failed: uniqExact(((r && r.failed) || []).length
       ? r.failed
       : steps.filter((s) => s.status === 'failed').map(labelOf)),
-    skipped: uniq(((r && r.skipped) || []).length
+    skipped: uniqExact(((r && r.skipped) || []).length
       ? r.skipped
       : steps.filter((s) => s.status === 'skipped').map(labelOf)),
   };
@@ -29693,8 +29825,9 @@ function requestResultCopyText(r) {
   for (const s of (r.steps || [])) {
     lines.push('- ' + s.label + ': ' + s.status + (s.detail ? ' — ' + s.detail : ''));
   }
-  lines.push('Read-back: ' + ((r.readback && r.readback.status) || 'pending')
-    + ((r.readback && r.readback.detail) ? ' — ' + r.readback.detail : ''));
+  { const rbSum = requestReadbackSummary(r);
+    lines.push('Read-back: ' + rbSum.status
+      + (rbSum.detail ? ' — ' + rbSum.detail : '')); }
   lines.push('Status: ' + (r.status || 'running'));
   {
     const lists = requestResultLists(r);
@@ -29710,10 +29843,10 @@ function requestResultCopyText(r) {
   }
   if (requestResultScoreText(r)) lines.push(requestResultScoreText(r));
   // Draft/Preview/Application IDs are listed full above.
-  if (Array.isArray(r.advisoryMissing) && r.advisoryMissing.length) {
-    lines.push('Advisory missing (draft saved): '
-      + r.advisoryMissing.join(', '));
-  }
+  { const adv = requestMissingReconciled(r.advisoryMissing || [], r);
+    if (adv.length) {
+      lines.push('Advisory missing (draft saved): ' + adv.join(', '));
+    } }
   if (Array.isArray(r.pmtMissing) && r.pmtMissing.length) {
     lines.push('Missing manual PMT advisory: ' + r.pmtMissing.join(', ')
       + ' — pick in panel and Resume to re-save PMT/Eligibility.');
@@ -29773,8 +29906,9 @@ function renderRequestResultCard() {
       + '</div>').join('') + '</div>');
   }
   rows.push(requestResultListsHtml(r));
-  rows.push('<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
-    + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>');
+  { const rbSum = requestReadbackSummary(r);
+    rows.push('<div><b>Read-back:</b> ' + requestResultEscape(rbSum.status)
+      + (rbSum.detail ? ' — ' + requestResultEscape(rbSum.detail) : '') + '</div>'); }
   rows.push('<div><b>Status:</b> ' + requestResultEscape(r.status || 'running')
     + (requestResultScoreText(r)
       ? ' · <b>' + requestResultEscape(requestResultScoreText(r)) + '</b>' : '')
@@ -30032,7 +30166,9 @@ function normalizeRequestProgressSteps(r) {
   if (final && r.status !== 'stopped'
       && (r.draftId || r.recordId || r.applicationId || r.previewId
         || r.familyId || r.mode === 'halnagad')
-      && String((r.readback && r.readback.status) || '') === 'match') {
+      && requestReadbackSummary(r).status === 'match'
+      && !requestFailedRequiredSteps(r)
+        .some((k) => k !== 'completeness')) {
     const comp = byKey.get('completeness');
     if (comp && comp.status === 'failed') {
       const real = String(comp.detail || '')
@@ -30120,8 +30256,7 @@ function requestResumeMetaOf(r) {
     failedSteps: Array.isArray(m.failedSteps) ? m.failedSteps
       : (r.steps || []).filter((s) => s.status === 'failed')
         .map((s) => s.key),
-    missing: Array.isArray(m.missing) ? m.missing
-      : requestResultLists(r).missing,
+    missing: requestResultLists(r).missing,
     failedStep: m.failedStep || r.stopStage || '',
     verificationDone: m.verificationDone !== undefined
       ? !!m.verificationDone
@@ -30266,7 +30401,14 @@ function startRequestProgressPopup(resumeSeed) {
       .replace(/\D+/g, '');
     if (!/^01\d{9}$/.test(mobile)) softMissing.push('personal: mobile (11-digit)');
     if (resumeSeed && Array.isArray(resumeSeed.missing)) {
-      softMissing.push(...resumeSeed.missing);
+      softMissing.push(...requestMissingReconciled(resumeSeed.missing, {
+        mode: resumeSeed.mode,
+        steps: ((resumeSeed.completedSteps) || [])
+          .map((key) => ({ key, status: 'done' })),
+        photos: { done: (resumeSeed.photos || []).length, total: 3,
+          slots: Object.fromEntries(((resumeSeed.photos) || [])
+            .map((k) => [k, true])) },
+      }));
     }
   }
   requestProgressActiveRun = ++requestProgressRunSeq;
@@ -30556,8 +30698,8 @@ function renderRequestProgressPopup() {
         + '<div><b>Verification:</b> ' + requestResultEscape(r.verification || 'pending') + '</div>'
         + '<div><b>Photos:</b> ' + requestResultEscape((r.photos && r.photos.done) || 0)
         + '/' + requestResultEscape((r.photos && r.photos.total) || 3) + '</div>'
-        + '<div><b>Read-back:</b> ' + requestResultEscape((r.readback && r.readback.status) || 'pending')
-        + ((r.readback && r.readback.detail) ? ' — ' + requestResultEscape(r.readback.detail) : '') + '</div>'
+        + '<div><b>Read-back:</b> ' + requestResultEscape(requestReadbackSummary(r).status)
+        + (requestReadbackSummary(r).detail ? ' — ' + requestResultEscape(requestReadbackSummary(r).detail) : '') + '</div>'
         + requestResultListsHtml(r)
         + (r.error ? '<div style="color:var(--danger,#dc2626)"><b>Stopped at '
           + requestResultEscape(r.stopStage || 'error') + ':</b> '

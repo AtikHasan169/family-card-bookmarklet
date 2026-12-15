@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v222';
+  const FC_INJECT_ACTUAL_VERSION = 'v223';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13345,6 +13345,7 @@
     if (payload && payload._fcRequestMode && fcReqResult) {
       const vmFin = halnagadVmNow();
       const benFin = (vmFin && vmFin.beneficiary) || {};
+      fcReqReconcileAddressBankMissing(benFin);
       fcReqCaptureIds(requestFinalizeBody || {},
         'halnagad final Submit response',
         { scoreSource: 'server final Submit response', allowNoIdentity: true, allowNoIdentity: true, allowNoIdentity: true });
@@ -17230,37 +17231,148 @@
   // module/tab is marked failed/incomplete if the server rejects
   // it or read-back cannot prove it. Nothing is invented and an
   // incomplete application is never finalized.
-  function fcReqUniqueList(items) {
-    const out = []; const seen = new Set();
-    for (const item of (items || [])) {
-      const text = String(item === undefined || item === null ? '' : item).trim();
-      const key = typeof fcReqMissingKey === 'function'
-        ? fcReqMissingKey(text) : text;
-      if (!text || seen.has(key)) continue;
-      seen.add(key); out.push(text.slice(0, 600));
-    }
-    return out.slice(0, 200);
+  // (v223) One canonical key per Missing field/slot, whatever
+  // wording each phase used (preflight / tab / module / Resume).
+  // A cleared key is never resurrected by a later union.
+  let fcReqClearedMissingKeys = new Set();
+  function fcReqResetClearedMissingKeys() {
+    fcReqClearedMissingKeys = new Set();
   }
   function fcReqMissingKey(text) {
     const t = String(text || '').trim();
-    const m = t.match(/^(?:photos?:\s*|image:\s*)?(image|signature|house_image)\s*(?:—|:|-)\s*(.+)$/i);
-    if (!m) return t;
-    const reason = m[2].replace(/;\s*direct fallback:.*$/i, '')
-      .replace(/\s+—\s+other photos continue$/i, '').trim();
-    return 'photos:' + m[1].toLowerCase() + ':' + reason;
+    const low = t.toLowerCase();
+    const photo = low.match(
+      /^(?:read-back:\s*)?(?:photos?:\s*|image:\s*)?(image|signature|house_image)\b/)
+      || low.match(/^photo missing:\s*(image|signature|house_image)\b/);
+    if (photo && /photo|image:|missing|upload|download|owner|trusted|stored|read-back/.test(low)) {
+      return 'photos:' + photo[1];
+    }
+    const addrField = low.match(
+      /\b(permanent_division_id|permanent_district_id|permanent_thana_id|division_id|district_id|thana_id)\b/);
+    if (addrField) return 'address:' + addrField[1];
+    if (/^address:/.test(low)) {
+      const perm = /permanent/.test(low) ? 'permanent_' : '';
+      if (/division/.test(low)) return 'address:' + perm + 'division_id';
+      if (/district/.test(low)) return 'address:' + perm + 'district_id';
+      if (/thana|upazila/.test(low)) return 'address:' + perm + 'thana_id';
+    }
+    if (/bank account (name|number)/.test(low)) return 'bank:account';
+    if (/^(?:read-back:\s*)?photos?$/.test(low)) return 'photos:all';
+    if (/^(?:read-back:\s*)?address$/.test(low)) return 'address:all';
+    if (/^(?:bank|bank_mfs_info):/.test(low) || /\bbank\b.*\b(load|assigned|branch|name)\b/.test(low)) {
+      if (/branch/.test(low)) return 'bank:branch_name';
+      if (/bank/.test(low)) return 'bank:bank_name';
+    }
+    return t;
+  }
+  function fcReqMissingSpecificity(text) {
+    const t = String(text || '').trim();
+    let score = t.length;
+    if (/^(?:image|photos?):\s*(image|signature|house_image)$/i.test(t)) score -= 100;
+    if (/missing in panel|download|owner|trusted|load failed|not loaded|read-back/.test(t)) score += 40;
+    if (/_id\b/.test(t)) score += 20;
+    return score;
+  }
+  function fcReqUniqueList(items, opts) {
+    const out = []; const at = new Map();
+    for (const item of (items || [])) {
+      const text = String(item === undefined || item === null ? '' : item).trim();
+      if (!text) continue;
+      const key = (opts && opts.exact) ? text : fcReqMissingKey(text);
+      if (!(opts && opts.exact) && fcReqClearedMissingKeys.has(key)) continue;
+      if (!at.has(key)) {
+        at.set(key, out.length);
+        out.push(text.slice(0, 600));
+      } else if (fcReqMissingSpecificity(text)
+          > fcReqMissingSpecificity(out[at.get(key)])) {
+        out[at.get(key)] = text.slice(0, 600);
+      }
+    }
+    const keys = out.map((x) => fcReqMissingKey(x));
+    return out.filter((x, i) => {
+      if (keys[i] === 'photos:all') {
+        return !keys.some((k) => /^photos:(image|signature|house_image)$/.test(k));
+      }
+      if (keys[i] === 'address:all') {
+        return !keys.some((k) => /^address:.*_id$/.test(k));
+      }
+      return true;
+    }).slice(0, 200);
+  }
+  function fcReqClearMissingKeys(keys) {
+    const list = [...(keys || [])].filter(Boolean);
+    if (!list.length) return;
+    for (const k of list) fcReqClearedMissingKeys.add(k);
+    if (fcReqResult) {
+      const keep = (items) => (Array.isArray(items) ? items : [])
+        .filter((x) => !fcReqClearedMissingKeys.has(fcReqMissingKey(x)));
+      fcReqResult.missing = keep(fcReqResult.missing);
+      fcReqResult.advisoryMissing = keep(fcReqResult.advisoryMissing);
+    }
+    fcReqSyncLists();
   }
   function fcReqClearMissingPhotoSlots(proof) {
-    if (!fcReqResult || !proof) return;
-    const done = ['image','signature','house_image']
-      .filter((f) => proof['photo-' + f]);
-    if (!done.length) return;
-    const keep = (items) => (Array.isArray(items) ? items : [])
-      .filter((x) => !done.some((f) =>
-        new RegExp('^(?:photos?:\\s*|image:\\s*)?' + f
-          + '\\s*(?:—|:|-)\\s*', 'i').test(String(x || ''))));
-    fcReqResult.missing = keep(fcReqResult.missing);
-    fcReqResult.advisoryMissing = keep(fcReqResult.advisoryMissing);
-    fcReqSyncLists();
+    if (!proof) return;
+    fcReqClearMissingKeys(['image','signature','house_image']
+      .filter((f) => proof['photo-' + f]).map((f) => 'photos:' + f));
+  }
+  // Field-level proof: positive address/bank IDs in a payload,
+  // /show beneficiary, draft read-back or owner model clear only
+  // those exact Missing entries; still-absent fields stay exact.
+  function fcReqReconcileAddressBankMissing(source) {
+    const keys = new Set();
+    const addrKeys = ['permanent_division_id','permanent_district_id',
+      'permanent_thana_id','division_id','district_id','thana_id'];
+    const seen = new Set();
+    const walk = (v, depth) => {
+      if (!v || typeof v !== 'object' || depth > 6 || seen.has(v)) return;
+      seen.add(v);
+      if (typeof v.get === 'function' && typeof v.has === 'function') {
+        for (const k of [...addrKeys, 'bank_name', 'branch_name',
+            'bank_name_id', 'branch_name_id', 'upazila_id',
+            'permanent_upazila_id']) {
+          try { if (Number(v.get(k)) > 0) walk({ [k]: v.get(k) }, depth + 1); }
+          catch (_) {}
+        }
+        return;
+      }
+      for (const [k, val] of Object.entries(v)) {
+        if (addrKeys.includes(k) && Number(val) > 0) {
+          keys.add('address:' + k);
+        } else if (k === 'upazila_id' && Number(val) > 0) {
+          keys.add('address:thana_id');
+        } else if (k === 'permanent_upazila_id' && Number(val) > 0) {
+          keys.add('address:permanent_thana_id');
+        } else if ((k === 'bank_name' || k === 'bank_name_id')
+            && Number(val) > 0) {
+          keys.add('bank:bank_name');
+        } else if ((k === 'branch_name' || k === 'branch_name_id')
+            && Number(val) > 0) {
+          keys.add('bank:branch_name');
+        } else if (val && typeof val === 'object'
+            && ['data','application','beneficiary','draft','head',
+              'record','result'].includes(k)) walk(val, depth + 1);
+      }
+    };
+    walk(source, 0);
+    if (keys.size) fcReqClearMissingKeys([...keys]);
+    return [...keys];
+  }
+  function fcReqFailedRequiredSteps() {
+    if (!fcReqResult) return [];
+    const steps = Array.isArray(fcReqResult.steps) ? fcReqResult.steps : [];
+    const byKey = new Map(steps.map((s) => [s.key, s]));
+    const verified = byKey.get('verification')
+      && byKey.get('verification').status === 'done';
+    const photosDone = fcReqResult.photos
+      && Number(fcReqResult.photos.done) >= 3;
+    return steps.filter((s) => {
+      if (s.status !== 'failed') return false;
+      if (verified && (s.key === 'captcha-image'
+          || s.key === 'captcha-ocr')) return false;
+      if (photosDone && /^photo-/.test(s.key)) return false;
+      return true;
+    }).map((s) => s.key);
   }
   function fcReqSyncLists() {
     if (!fcReqResult) return;
@@ -17274,15 +17386,41 @@
     ]);
     const labelOf = (s) => s.label + (s.detail ? ' — ' + s.detail : '');
     fcReqResult.completed = fcReqUniqueList(
-      steps.filter((s) => s.status === 'done').map((s) => s.label));
+      steps.filter((s) => s.status === 'done').map((s) => s.label), { exact: true });
     fcReqResult.failed = fcReqUniqueList(
-      steps.filter((s) => s.status === 'failed').map(labelOf));
+      steps.filter((s) => s.status === 'failed').map(labelOf), { exact: true });
     fcReqResult.skipped = fcReqUniqueList(
-      steps.filter((s) => s.status === 'skipped').map(labelOf));
+      steps.filter((s) => s.status === 'skipped').map(labelOf), { exact: true });
     fcReqResult.failedSteps = steps
       .filter((s) => s.status === 'failed').map((s) => s.key);
     fcReqResult.completedSteps = steps
       .filter((s) => s.status === 'done').map((s) => s.key);
+    // (v223) Summary verdict derives from final step outcomes:
+    // match only when no required step/tab failed or is
+    // incomplete; a failed Image tab can never read match.
+    const rb = fcReqResult.readback || {};
+    const failedReq = fcReqFailedRequiredSteps();
+    const photosIncomplete = fcReqResult.photos
+      && Number(fcReqResult.photos.total || 3) > 0
+      && Number(fcReqResult.photos.done || 0)
+        < Number(fcReqResult.photos.total || 3)
+      && ['stopped','draft-ready','submitted'].includes(fcReqResult.status);
+    if (((rb.status === 'match' || rb.status === 'incomplete')
+        || (rb.status === 'pending' && fcReqResult.status === 'stopped'))
+        && (failedReq.length || photosIncomplete)) {
+      const why = [...new Set([...failedReq,
+        ...(photosIncomplete && !failedReq.length ? ['photos'] : [])])];
+      fcReqResult.readback = { status: 'incomplete',
+        detail: 'incomplete — failed/incomplete: ' + why.join(', ')
+          + (rb.detail && !/^incomplete —/.test(rb.detail)
+            ? '; ' + rb.detail : '') };
+    } else if (rb.status === 'incomplete' && !failedReq.length
+        && !photosIncomplete) {
+      fcReqResult.readback = { status: 'match',
+        detail: String(rb.detail || '')
+          .replace(/^incomplete — failed\/incomplete:[^;]*;?\s*/, '')
+          || 'read-back matched' };
+    }
   }
   function fcReqAddMissing(items) {
     if (!fcReqResult) return [];
@@ -17403,6 +17541,7 @@
         mode === 'halnagad' ? 'halnagad' : verdict === 'none' ? 'normal · no benefit' : ''],
     ].map(([key, status, detail]) => ({
       key, label: fcReqStepLabel(key), status, detail }));
+    if (!prev) fcReqResetClearedMissingKeys();
     const steps = prev && Array.isArray(prev.steps) && prev.steps.length
       ? prev.steps : core;
     fcReqResult = {
@@ -21695,6 +21834,7 @@
         + 'nothing saved or submitted'),
         'blocked — halnagad identity mismatch; nothing overwritten');
     }
+    fcReqReconcileAddressBankMissing(shown);
     const halTabs = fcReqHalnagadTabs(shown);
     const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
     const existing = payload._fcExistingDraft || { kind: '' };
@@ -21801,6 +21941,7 @@
     }
     const addressPayload = fcReqAddressPayload(payload, ben,
       fcWebsiteAddressAutoIds(vm));
+    fcReqReconcileAddressBankMissing(addressPayload);
     // (v156) Complete derived PMT (see fcReqPmtValues): shown
     // definitions when /show carries them, else the live halnagad
     // VM's PMTVariables, else the wanted set.
@@ -21997,6 +22138,7 @@
       }
     }
     const bankBuilt = fcReqBankPayload(bankHead, ben, defs, bankCtx);
+    fcReqReconcileAddressBankMissing(bankBuilt.payload);
     if (halTabs.tabs.includes('bank_mfs_info') && bankBuilt.missing.length) {
       noteTabMissing('bank_mfs_info', bankBuilt.missing);
     }
@@ -22074,6 +22216,7 @@
         pmtValues, house: pmtBuilt.house,
         bankBuilt: tab === 'bank_mfs_info' ? bankBuilt : null };
       if (canSkip) {
+        fcReqReconcileAddressBankMissing(shownTab);
         // Exact skip: no payload build, no visual re-apply —
         // /show value proof already proved the saved tab.
       fcReqStep(tab, tab, 'done', tab === 'eligibility'
@@ -22198,6 +22341,7 @@
         }
       }
       const ben2 = shownTab.beneficiary || {};
+      fcReqReconcileAddressBankMissing(ben2);
       const idNow = String(ben2.verification_number || ben2.nid || ben2.brn_id || '').replace(/\D+/g, '');
       if (idNow && !fcIdsMatch(idNow, verification.verification_number)) {
         fcReqStep(tab, tab, 'failed', 'identity mismatch on read-back');
@@ -22211,6 +22355,9 @@
           if (slots[f]) done++;
         }
         fcReqResultPatch({ photos: { done, total: 3, slots } });
+        fcReqClearMissingPhotoSlots(Object.fromEntries(
+          ['image','signature','house_image']
+            .filter((f) => slots[f]).map((f) => ['photo-' + f, true])));
         for (const f of ['image','signature','house_image']) {
           fcReqStep('photo-' + f, f, slots[f] ? 'done' : 'failed',
             slots[f] ? 'saved + /show read-back' : 'missing on read-back', { silent: true });
@@ -22364,7 +22511,7 @@
       }
       fcReqStatus('Request: halnagad ' + tab + ' saved and read back.',
         fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'saved', visualStep: tab } : {});
-      if (tabMissingList.length) {
+      if (fcReqUniqueList(tabMissingList).length) {
         fcReqStep(tab, tab, 'failed',
           'available fields saved — missing: '
           + fcReqUniqueList(tabMissingList).join(', ')
@@ -22406,6 +22553,7 @@
           tabFailures[tabFailures.length - 1].message);
       }
     }
+    fcReqReconcileAddressBankMissing(shown);
     fcReqStep('readback', 'Read-back',
       tabFailures.length ? 'failed' : 'done',
       tabFailures.length
@@ -22417,7 +22565,12 @@
     fcReqCaptureIds(ben, 'halnagad beneficiary',
       { scoreSource: 'server halnagad /show read-back' });
     const famResolved = await fcReqResolveFamily(vm, [shown, ben]);
-    fcReqResultPatch({ readback: { status: 'match', detail: 'halnagad /show after every tab' },
+    fcReqResultPatch({ readback: tabFailures.length
+        ? { status: 'incomplete',
+            detail: 'incomplete — failed/incomplete: '
+              + tabFailures.map((f) => f.key).join(', ')
+              + '; halnagad /show after every tab' }
+        : { status: 'match', detail: 'halnagad /show after every tab' },
       familyId: '', familyIdSource: '',
       headName: famResolved.headName || fcReqResult.headName || '',
       draftId: famResolved.ids && famResolved.ids.draftId
@@ -25772,6 +25925,8 @@
     let fd;
     try { fd = owner.buildDraftFormData(moduleName); }
     catch (e) { throw fcReqError(moduleName, e); }
+    fcReqReconcileAddressBankMissing(owner.data);
+    if (fd) fcReqReconcileAddressBankMissing(fd);
     if (!fd || typeof fd.set !== 'function') {
       throw fcReqError(moduleName, new Error('website payload builder unavailable'));
     }
@@ -25990,6 +26145,8 @@
     } catch (e) { throw fcReqError(moduleName, e); }
     const body = (res && res.data) || {};
     if (body.success === false) throw fcReqError(moduleName, new Error(body.message || 'save rejected'));
+    fcReqReconcileAddressBankMissing(body);
+    fcReqReconcileAddressBankMissing(owner.data);
     const id = body.draft_id || (body.data && body.data.draft_id) || draftId || null;
     if (!id) throw fcReqError(moduleName, new Error('draft id not returned'));
     fcReqVisualState.draftId = String(id);
@@ -26023,6 +26180,7 @@
           { params: { lang: 'bn' }, timeout: 60000 });
         readback = (rr && rr.data && (rr.data.data || rr.data)) || {};
       } catch (e) { throw fcReqError(moduleName + ' readback', e); }
+      fcReqReconcileAddressBankMissing(readback);
       let proof = fcReqNormalModuleProof(readback, opts.payload || {},
         opts.pmtBuilt || owner._fcPmtBuilt);
       const key = moduleName === 'media' ? 'photos' : moduleName;
@@ -26369,6 +26527,7 @@
         payload); } catch (_) {}
       // (v170) Same-as-permanent flag/sides before gate/modules.
       try { fcReqApplySameAsPermanent(owner, payload); } catch (_) {}
+      fcReqReconcileAddressBankMissing(owner.data);
       const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
       const existing = payload._fcExistingDraft || { kind: '' };
       const corrKeys = fcReqCorrectionKeys(payload);
@@ -26441,6 +26600,7 @@
           } else {
           proof = fcReqNormalModuleProof(preReadback, payload);
           fcReqClearMissingPhotoSlots(proof);
+          fcReqReconcileAddressBankMissing(preReadback);
           const stText = String(preReadback.status
             || preReadback.application_status || '').toLowerCase();
           const famPre = fcReqFamilyFrom(preReadback);
@@ -26573,7 +26733,7 @@
             || owner.data.no_of_people_score === undefined) {
           owner.data.no_of_people_score = pmtBuilt.house.no_of_people_score;
         }
-        if (preReadback) { proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt); fcReqClearMissingPhotoSlots(proof); }
+        if (preReadback) { proof = fcReqNormalModuleProof(preReadback, payload, pmtBuilt); fcReqClearMissingPhotoSlots(proof); fcReqReconcileAddressBankMissing(preReadback); }
         fcReqStep('pmt', 'pmt', 'pending',
           pmtMissingAdvisory || ('PMT ' + pmtBuilt.filledCount + '/'
             + pmtBuilt.requiredCount
@@ -26624,7 +26784,8 @@
           message + ' — other independent progress continues');
       };
       if (submitUploadOnly) {
-        try { await fcReqEnsureNormalBranch(owner, payload); }
+        try { await fcReqEnsureNormalBranch(owner, payload);
+          fcReqReconcileAddressBankMissing(owner.data); }
         catch (e) {
           recordGatherFailure('bank', e,
             ['bank: branch load failed — Resume to retry']);
@@ -26736,7 +26897,8 @@
             && !fcReqVisualEnabled()) {
           // Pre-load branch once before parallel saves so bank
           // mutation does not race the other module builders.
-          try { await fcReqEnsureNormalBranch(owner, payload); }
+          try { await fcReqEnsureNormalBranch(owner, payload);
+            fcReqReconcileAddressBankMissing(owner.data); }
           catch (e) {
             recordGatherFailure('bank', e,
               ['bank: branch load failed — Resume to retry']);
@@ -27213,6 +27375,8 @@
         }
       }
       if (readback && readbackIdentityOk) {
+        fcReqReconcileAddressBankMissing(readback);
+        fcReqReconcileAddressBankMissing(owner.data);
         // (v206) Final identity-proven read-back stored paths win
         // over legacy panel copies: count done, clear Missing and
         // the photos gather failure. Absent slot stays missing.
