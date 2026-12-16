@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.388-live';
+const CURRENT_VERSION_TAG = 'v4.9.389-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.388-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v242';
+const EXPECTED_INJECTOR_VERSION = 'v243';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3388,6 +3388,46 @@ function fcAddressBranchOf(head, side) {
   } else sub = 0;
   return { lt, sub };
 }
+
+// (v4.9.389) Chapra village/area suggestions from voter
+// project EC area headers (codes 500892-500904), ward-filtered.
+// Suggestions only: hand typing always allowed, no personal data.
+const FC_CHAPRA_VILLAGES_BY_WARD = {
+  7: ['পাইকপাড়া', 'ইছাখালী', 'কাঞ্চনপুর', 'শানপুকুরিয়া',
+    'শ্যামপুর'],
+  8: ['কবুরাট', 'চাপড়া চরপাড়া ও পূর্বপাড়া', 'চাপড়া',
+    'ঢেকিপাড়া', 'ঢেঁকিপাড়া', 'বহলা গোবিন্দপুর', 'মাদুলিয়া',
+    'সিংদহ'],
+  9: ['ধর্মপাড়া', 'ভাড়রা'],
+};
+function fcChapraVillageSuggestions(wardNo, unionId) {
+  if (unionId !== undefined && unionId !== null
+      && String(unionId).trim() !== ''
+      && Number(unionId) !== 4019) return [];
+  const no = String(wardNo || '')
+    .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+    .replace(/\D+/g, '');
+  return (FC_CHAPRA_VILLAGES_BY_WARD[no] || []).slice();
+}
+function fcAttachVillageSuggestions(input, listId, wardNo, unionId) {
+  if (!input || typeof document === 'undefined') return null;
+  let list = document.getElementById(listId);
+  if (!list) {
+    list = document.createElement('datalist');
+    list.id = listId;
+    (input.parentNode || document.body).appendChild(list);
+  }
+  list.innerHTML = '';
+  fcChapraVillageSuggestions(wardNo, unionId).forEach((name) => {
+    const o = document.createElement('option');
+    o.value = name;
+    list.appendChild(o);
+  });
+  input.setAttribute('list', listId);
+  input.setAttribute('autocomplete', 'off');
+  return list;
+}
+
 function fcCleanAddressBranch(head) {
   if (!head || typeof head !== 'object') return head;
   for (const side of ['address_', 'permanent_address_']) {
@@ -12433,6 +12473,11 @@ function syncAreaPresetInputs() {
   if ($('presetAreaTypeSelect')) $('presetAreaTypeSelect').value = String(areaPresets.area_type_id ?? 1);
   if ($('presetEthnicSelect')) $('presetEthnicSelect').value = String(areaPresets.is_ethnic ?? 0);
   fcRenderPresentAddressPresetSelects();
+  if ($('presetVillageInput')) {
+    fcAttachVillageSuggestions($('presetVillageInput'),
+      'presetVillageSuggestions', areaPresets.ward_no,
+      areaPresets.union_id);
+  }
   if (seeded) {
     saveCredentialsEverywhere(undefined, undefined, areaPresets);
   }
@@ -22160,6 +22205,17 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : (f.key === 'estimate_annual_income' ? '75000 / 75k / 2000*' : '—');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
+    if (f.key === 'permanent_address_text') {
+      const wardId = Number(targetObj.permanent_address_ward_id);
+      const wardNo = ({ 42765: 7, 42766: 8, 42767: 9 })[wardId]
+        || String(targetObj.permanent_address_ward_name || '')
+          .replace(/[০-৯]/g,
+            (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+          .replace(/\D+/g, '');
+      fcAttachVillageSuggestions(inputEl,
+        'fcPermanentVillageSuggestions', wardNo,
+        targetObj.permanent_address_union_id);
+    }
 
     if (f.key === 'nid' || f.key === 'nid_or_brn') {
       inputEl.addEventListener('focus', () => {
@@ -28267,6 +28323,11 @@ function renderHouseholdSummaryCard(data) {
     villageInp.setAttribute('data-field', 'address_text');
     villageInp.value = head.address_text || defs.village || '';
     villageInp.placeholder = '—';
+    fcAttachVillageSuggestions(villageInp,
+      'fcSummaryVillageSuggestions',
+      defs.ward_no || (typeof areaPresets !== 'undefined'
+        && areaPresets && areaPresets.ward_no),
+      head.address_union_id);
     villageInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     villageInp.addEventListener('input', () => {
       head.address_text = villageInp.value;
@@ -28340,6 +28401,8 @@ function renderHouseholdSummaryCard(data) {
         head.address_ward_id = undefined;
         head.address_ward_name = undefined;
       }
+      fcAttachVillageSuggestions(villageInp,
+        'fcSummaryVillageSuggestions', no, head.address_union_id);
       if (typeof fcApplySameAsPresentToHead === 'function') {
         fcApplySameAsPresentToHead(head);
       }
