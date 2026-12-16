@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v227';
+  const FC_INJECT_ACTUAL_VERSION = 'v228';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -3268,7 +3268,167 @@
   let fcActiveWatcherBinding = null;
   function fcPayloadHeadId(payload) {
     const h = (payload && payload.head) || {};
-    return String(h.nid || h.nid_or_brn || h.brn_id || h.verification_number || '').replace(/\D+/g, '');
+    return String(h.nid || h.nid_or_brn || h.verification_number || '').replace(/\D+/g, '');
+  }
+  // (v228) Canonical identity invariant. Head proof is NID + DOB
+  // exact only; name/head BRN never prove reuse. Member identity
+  // is normalized ID + DOB and same ID is one row always. Bhata
+  // JS does not dedupe rows in creation/hydration/save, so this
+  // gate runs before Auto-Fill/Request/halnagad/save/read-back.
+  function fcDobKeyValue(value) {
+    const text = String(value || '').replace(/\[.*?\]/g, '').trim();
+    let m = text.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+    m = text.match(/(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+    if (m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+    const digits = text.replace(/\D+/g, '');
+    if (/^\d{8}$/.test(digits) && /^(19|20)/.test(digits)) {
+      return digits.slice(0, 4) + '-' + digits.slice(4, 6) + '-' + digits.slice(6, 8);
+    }
+    return '';
+  }
+  function fcRecordIdValue(rec, isHead) {
+    if (!rec || typeof rec !== 'object') return '';
+    const keys = isHead ? ['nid', 'nid_or_brn', 'verification_number']
+      : ['nid_or_brn', 'nid', 'verification_number', 'brn_id', 'brn'];
+    for (const k of keys) {
+      const v = String(rec[k] || '').replace(/\D+/g, '');
+      if (v) return v;
+    }
+    return '';
+  }
+  function fcHeadIdentityKey(payloadOrHead) {
+    const head = payloadOrHead && payloadOrHead.head
+      ? payloadOrHead.head : payloadOrHead;
+    if (!head || String(head.doc_type || 'NID').toUpperCase() === 'BRN') return '';
+    const id = fcRecordIdValue(head, true);
+    const dob = fcDobKeyValue(head.dob || head.date_of_birth);
+    return id && dob ? 'NID|' + id + '|' + dob : '';
+  }
+  function fcPersonIdentityKey(rec, isHead) {
+    if (isHead) return fcHeadIdentityKey(rec);
+    const id = fcRecordIdValue(rec, false);
+    const dob = fcDobKeyValue(rec && (rec.dob || rec.date_of_birth));
+    return id && dob ? id + '|' + dob : '';
+  }
+  function fcMaskIdentityId(id) {
+    const v = String(id || '').replace(/\D+/g, '');
+    return v.length > 4 ? '…' + v.slice(-4) : (v || 'blank');
+  }
+  function fcMergeDuplicatePerson(dst, src) {
+    for (const k of Object.keys(src || {})) {
+      const v = src[k];
+      if ((dst[k] === undefined || dst[k] === null || dst[k] === ''
+          || (Array.isArray(dst[k]) && !dst[k].length))
+          && v !== undefined && v !== null && v !== ''
+          && !(Array.isArray(v) && !v.length)) {
+        dst[k] = Array.isArray(v) ? v.slice() : v;
+      }
+    }
+    return dst;
+  }
+  function fcCanonicalizePayload(payload) {
+    const conflicts = [];
+    if (!payload || typeof payload !== 'object') return conflicts;
+    const head = payload.head || {};
+    if (String(head.doc_type || '').toUpperCase() === 'BRN') {
+      conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
+    }
+    if (head && typeof head === 'object') head.doc_type = 'NID';
+    const headId = fcRecordIdValue(head, true);
+    const headDob = fcDobKeyValue(head.dob || head.date_of_birth);
+    const byId = new Map(); const members = [];
+    for (const m of (Array.isArray(payload.family_members) ? payload.family_members : [])) {
+      if (!m || typeof m !== 'object') continue;
+      const id = fcRecordIdValue(m, false);
+      const dob = fcDobKeyValue(m.dob || m.date_of_birth);
+      if (id) m.nid_or_brn = id;
+      if (id && headId && id === headId) {
+        if (dob && headDob && dob !== headDob) {
+          conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
+            + ': head and family member have different dates of birth.');
+        }
+        continue;
+      }
+      if (id && byId.has(id)) {
+        const first = byId.get(id);
+        const firstDob = fcDobKeyValue(first.dob || first.date_of_birth);
+        if (dob && firstDob && dob !== firstDob) {
+          conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
+            + ': family members have different dates of birth.');
+        }
+        fcMergeDuplicatePerson(first, m);
+        continue;
+      }
+      if (id) byId.set(id, m);
+      members.push(m);
+    }
+    payload.family_members = members;
+    if (payload.full_form_dump && typeof payload.full_form_dump === 'object') {
+      const dump = payload.full_form_dump;
+      const ownKey = fcHeadIdentityKey(payload);
+      const dumpKey = fcHeadIdentityKey({ head: dump.head_data || {} });
+      const stamped = dump._fcOwner && dump._fcOwner.headKey;
+      if (!ownKey || (stamped && stamped !== ownKey)
+          || (dumpKey && dumpKey !== ownKey) || (!dumpKey && !stamped)) {
+        delete payload.full_form_dump;
+      } else {
+        dump._fcOwner = { headKey: ownKey };
+        if (Array.isArray(dump.family_members_raw)) {
+          const seen = new Set();
+          dump.family_members_raw = dump.family_members_raw.filter((row) => {
+            const id = fcRecordIdValue(row, false);
+            if (!id) return true;
+            if (id === headId || seen.has(id)) return false;
+            seen.add(id); return true;
+          });
+        }
+      }
+    }
+    if (payload.corrections && payload.corrections.members
+        && typeof payload.corrections.members === 'object') {
+      const nextCorr = {};
+      for (const [k, v] of Object.entries(payload.corrections.members)) {
+        const idPart = String(k).split('|')[0].replace(/\D+/g, '');
+        const member = members.find((m) => fcRecordIdValue(m, false) === idPart);
+        if (!member) continue;
+        const dob = fcDobKeyValue(member.dob || member.date_of_birth);
+        const keyDob = String(k).includes('|') ? fcDobKeyValue(String(k).split('|')[1]) : '';
+        if (keyDob && dob && keyDob !== dob) continue;
+        if (dob) nextCorr[idPart + '|' + dob] = v;
+      }
+      if (Object.keys(nextCorr).length) payload.corrections.members = nextCorr;
+      else delete payload.corrections.members;
+    }
+    const prior = Array.isArray(payload.identity_conflicts)
+      ? payload.identity_conflicts : [];
+    const all = Array.from(new Set([...prior, ...conflicts]));
+    if (all.length) payload.identity_conflicts = all;
+    else delete payload.identity_conflicts;
+    return all;
+  }
+  function fcIdentityMultiset(rows, isHeadFirst) {
+    const counts = new Map();
+    (Array.isArray(rows) ? rows : []).forEach((row, idx) => {
+      const id = fcRecordIdValue(row, isHeadFirst && idx === 0);
+      if (!id) return;
+      const dob = fcDobKeyValue(row.dob || row.date_of_birth);
+      const key = id + '|' + dob;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return counts;
+  }
+  function fcIdentityMultisetMismatch(wantRows, gotRows) {
+    const want = fcIdentityMultiset(wantRows, true);
+    const got = fcIdentityMultiset(gotRows, false);
+    const bad = [];
+    for (const [key, count] of want) {
+      if ((got.get(key) || 0) !== count) bad.push(key);
+    }
+    for (const [key, count] of got) {
+      if ((want.get(key) || 0) !== count) bad.push(key);
+    }
+    return Array.from(new Set(bad));
   }
   const FC_HALNAGAD_PERSONAL_KEYS = new Set([
     'name_bn','name_en','father_name_bn','father_name_en',
@@ -3623,6 +3783,11 @@
     }
     return {
       id: fcPayloadHeadId(payload),
+      headKey: fcHeadIdentityKey(payload),
+      headDob: fcDobKeyValue(payload && payload.head
+        && (payload.head.dob || payload.head.date_of_birth)),
+      runId: payload && payload._fcBinding ? payload._fcBinding.runId : '',
+      generation: payload && payload._fcBinding ? payload._fcBinding.generation : '',
       kind: kind || (fcOnHalnagadForm(vms) ? 'halnagad' : 'normal'),
       epoch: fcWatcherEpoch,
       route: String((typeof location !== 'undefined' && location.pathname) || ''),
@@ -3632,7 +3797,8 @@
     };
   }
   function fcBindingStillValid(binding, vms, opts) {
-    if (!binding) return true;
+    if (!binding) return !(opts && opts.requireBinding);
+    if (!binding.id || !binding.headKey || !binding.headDob) return false;
     if (!fcInjectorAlive()) return false;
     const o = opts || {};
     if (!o.ignoreEpoch && binding.epoch !== undefined
@@ -3664,7 +3830,11 @@
   function fcArmHalnagadExplicit(payload, source, vms) {
     const armId = fcPayloadHeadId(payload);
     if (!armId) { fcHalnagadExplicitArm = null; return null; }
-    fcHalnagadExplicitArm = { id: armId, at: Date.now(), source: source || 'autofill',
+    fcHalnagadExplicitArm = { id: armId, headKey: fcHeadIdentityKey(payload),
+      headDob: fcDobKeyValue(payload && payload.head && (payload.head.dob || payload.head.date_of_birth)),
+      runId: payload && payload._fcBinding ? payload._fcBinding.runId : '',
+      generation: payload && payload._fcBinding ? payload._fcBinding.generation : '',
+      at: Date.now(), source: source || 'autofill',
       binding: fcFormBinding(payload, 'halnagad', vms || []) };
     try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = fcHalnagadExplicitArm; } catch (_) {}
     return fcHalnagadExplicitArm;
@@ -3691,6 +3861,9 @@
     if (!fcOnHalnagadForm(vms)) return false;
     const pid = fcPayloadHeadId(payload);
     if (pid && !fcIdsMatch(arm.id, pid)) return false;
+    if (payload && arm.headKey && fcHeadIdentityKey(payload)
+        && arm.headKey !== fcHeadIdentityKey(payload)) return false;
+    if (arm.binding && (!arm.binding.headKey || !arm.binding.headDob)) return false;
     const bind = binding || arm.binding || null;
     if (bind && bind.id && !fcIdsMatch(bind.id, arm.id)) return false;
     if (Array.isArray(vms)) {
@@ -4875,14 +5048,27 @@
   // Canonical correction key (v89): English digits, no spaces, a
   // 13-digit NID converted with the DOB year — matches the panel.
   function canonicalCorrectionIdKey(rawId, rawDob, docType) {
-    const digits = toEnDigits(String(rawId || '')).replace(/\s+/g, '');
+    let raw = String(rawId || '');
+    let dobRaw = rawDob;
+    if (raw.includes('|')) {
+      const parts0 = raw.split('|');
+      raw = parts0[0];
+      if (!dobRaw && parts0[1]) dobRaw = parts0[1];
+      else if (dobRaw && parts0[1]
+          && (typeof fcDobKeyValue === 'function' ? fcDobKeyValue(parts0[1]) : parts0[1])
+            !== (typeof fcDobKeyValue === 'function' ? fcDobKeyValue(dobRaw) : dobRaw)) return '';
+    }
+    let digits = toEnDigits(raw).replace(/\D+/g, '');
     if (!digits) return '';
     if (String(docType || '').toUpperCase().trim() !== 'BRN' && digits.length === 13) {
-      const parts = (typeof parseDobParts === 'function') ? parseDobParts(rawDob) : null;
+      const parts = (typeof parseDobParts === 'function') ? parseDobParts(dobRaw) : null;
       const year = parts && (parts.year || String(parts.iso || '').slice(0, 4));
-      if (year && /^(19|20)\d\d$/.test(String(year))) return String(year) + digits;
+      if (year && /^(19|20)\d\d$/.test(String(year))) digits = String(year) + digits;
     }
-    return digits;
+    const dob = (typeof fcDobKeyValue === 'function')
+      ? fcDobKeyValue(dobRaw)
+      : ((String(dobRaw || '').match(/(\d{4})-(\d{2})-(\d{2})/) || [])[0] || '');
+    return dob ? digits + '|' + dob : digits;
   }
   function memberCorrectionSets(correctionsMembers, targetMemberList) {
     const byIdx = new Map();
@@ -7166,9 +7352,15 @@
     if (!corrMembers || typeof corrMembers !== 'object') return null;
     const id = String((m && (m.nid_or_brn || m.nid || m.brn_id
       || m.verification_number)) || '').replace(/\D+/g, '');
-    const direct = (id && corrMembers[id]) || corrMembers[i]
-      || corrMembers[String(i)] || corrMembers['idx:' + i] || null;
-    if (direct) return direct;
+    const personKey = (typeof canonicalCorrectionIdKey === 'function' && m)
+      ? canonicalCorrectionIdKey(id, m.dob || m.date_of_birth, m.doc_type) : '';
+    if (personKey && corrMembers[personKey]) return corrMembers[personKey];
+    if (id && corrMembers[id]) return corrMembers[id];
+    if (!id) {
+      const direct = corrMembers[i] || corrMembers[String(i)]
+        || corrMembers['idx:' + i] || null;
+      if (direct) return direct;
+    }
     if (typeof canonicalCorrectionIdKey === 'function' && m) {
       const canon = canonicalCorrectionIdKey(id, m.dob || m.date_of_birth,
         m.doc_type);
@@ -8900,7 +9092,10 @@
   const photoLandedRegistry = new Map();
   function photoRegistryKey(slot, im) {
     const oid = String((im && im.owner && im.owner.id) || '').replace(/\D+/g, '');
-    return oid + '|' + slot + '|' + photoFingerprint(im);
+    const dob = fcDobKeyValue(im && im.owner && im.owner.dob);
+    const draft = String((im && (im.draftId || im.draft_id)) || '');
+    const kind = String((im && im.kind) || '');
+    return oid + '|' + dob + '|' + draft + '|' + kind + '|' + slot + '|' + photoFingerprint(im);
   }
   function photoRegistryGet(slot, im) {
     return (slot && im) ? photoLandedRegistry.get(photoRegistryKey(slot, im)) : null;
@@ -10497,9 +10692,78 @@
   // can run it once per tab (inner runs suppress result/watchers/
   // consent-tick; the wrapper owns those). Normal form: one run,
   // unchanged behaviour.
+  let fcActivePayloadBinding = null;
+  function fcDispatchAutofill(payload, detail) {
+    const srcBinding = (payload && payload._fcBinding)
+      || (detail && detail._fcBinding) || fcActivePayloadBinding;
+    const bound = { ...(detail || {}),
+      _fcBinding: srcBinding ? { ...srcBinding } : null };
+    window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+      { detail: bound }));
+    return bound;
+  }
+  function fcReplaceExcessMemberRows(vmMembers, targetMemberList, payload) {
+    const rows = vmMembers && Array.isArray(vmMembers.familyMembers)
+      ? vmMembers.familyMembers : [];
+    const targetKeys = fcIdentityMultiset(targetMemberList, true);
+    if (payload && payload.head) {
+      const hk = fcPersonIdentityKey(payload.head, true);
+      if (hk && !targetKeys.has(hk)) targetKeys.set(hk, 1);
+    }
+    const used = new Map();
+    const excessIdx = [];
+    rows.forEach((row, idx) => {
+      if (!row || isTrimmableEmptyMemberRow(row)) return;
+      const id = fcRecordIdValue(row, idx === 0);
+      const key = id ? id + '|' + fcDobKeyValue(row.dob || row.date_of_birth) : '';
+      const allowed = key ? (targetKeys.get(key) || 0) : 0;
+      const seen = used.get(key) || 0;
+      if (!key || seen >= allowed) excessIdx.push(idx);
+      else used.set(key, seen + 1);
+    });
+    // Website removeFamilyMember splices non-self rows; row 0/self
+    // cannot be removed that way. Remove from the end so indexes
+    // stay valid. Locked/self excess stops instead of hybrid fill.
+    let removed = 0;
+    for (const idx of excessIdx.slice().reverse()) {
+      const row = rows[idx];
+      if (!row || idx === 0 || row.is_self
+          || Number(row.relationship_id || row.relation_id) === 260
+          || (Array.isArray(row._lockedFields) && row._lockedFields.length)) continue;
+      const before = rows.length;
+      if (typeof vmMembers.removeFamilyMember === 'function') {
+        try { vmMembers.removeFamilyMember(idx); } catch (_) {}
+      }
+      if (rows.length === before) {
+        try { rows.splice(idx, 1); } catch (_) {}
+      }
+      if (rows.length < before) removed++;
+    }
+    const remaining = rows.filter((row, idx) => {
+      if (!row || isTrimmableEmptyMemberRow(row)) return false;
+      const id = fcRecordIdValue(row, idx === 0);
+      const key = id ? id + '|' + fcDobKeyValue(row.dob || row.date_of_birth) : '';
+      return !key || !targetKeys.has(key);
+    }).length;
+    const excessCount = Math.max(0, rows.length - targetMemberList.length);
+    return { removed, excess: Math.max(remaining, excessCount),
+      blocked: remaining > 0 || excessCount > 0 };
+  }
   async function runAutofill(payload, seqOpts) {
     seqOpts = seqOpts || {};
+    if (payload && payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
     normalizePayloadScripts(payload); // v32: Bangla-digit NID -> English, wrong-script name letters stripped
+    {
+      const conflicts = fcCanonicalizePayload(payload);
+      if (conflicts.length) {
+        const detail = { version: FC_INJECT_VERSION, success: false,
+          identityConflict: true, consent: 'manual', consentMissing: [],
+          message: conflicts.join('; ')
+            + ' — fix duplicate ID first. Not filled, saved or submitted.' };
+        if (!seqOpts.inner) fcDispatchAutofill(payload, detail);
+        return detail;
+      }
+    }
     fcApplyIncomeCorrections(payload);
     {
       const yearErrors = fcIdYearErrors(payload);
@@ -10508,23 +10772,20 @@
           idYearMismatch: true, consent: 'manual', consentMissing: [],
           message: yearErrors.join('; ')
             + ' — fix ID/DOB first. Not filled, saved or submitted.' };
-        if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(
-          fcEvent('AUTOFILL_RESULT'), { detail }));
+        if (!seqOpts.inner) fcDispatchAutofill(payload, detail);
         return detail;
       }
     }
 
     if (!seqOpts.inner && autofillInFlight) {
-      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' }
-      }));
+      fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' });
       return;
     }
 
     let { vmHead, vmMembers, allVms } = getVueNodes();
     if (!vmHead && !vmMembers && (!allVms || !allVms.length)) {
       const noForm = { version: FC_INJECT_VERSION, success: false, message: 'Vue application form not detected on this page.' };
-      if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: noForm }));
+      if (!seqOpts.inner) fcDispatchAutofill(payload, noForm);
       return noForm;
     }
 
@@ -10544,9 +10805,7 @@
     // keeps refilling.
     clearActiveWatchTimers();
     try { const pp = photoWatchState.pendingVerification; if (pp) { if (!fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload))) fcClearPendingPhotosForFamily(); else { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms, { at: pp.at }); } } } catch (_) {}
-    if (!seqOpts.inner) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-      detail: { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' }
-    }));
+    if (!seqOpts.inner) fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' });
 
     try {
       if (!seqOpts.requestSynthetic) {
@@ -11180,9 +11439,19 @@
         // A fresh form is already in order, so this is a no-op there.
         rowsReordered = reorderMemberRowsToTarget(vmMembers, targetMemberList);
         const trimResult = trimExcessMemberRows(vmMembers, targetMemberList.length);
-        if (trimResult.blocked) {
-          memberRowNote = ' Warning: ' + trimResult.excess
-            + ' extra populated member row(s) on the form were not removed; Household Size was not written ahead of the rows.';
+        const excessResult = fcReplaceExcessMemberRows(vmMembers, targetMemberList, payload);
+        if (excessResult.blocked) {
+          const detail = { version: FC_INJECT_VERSION, success: false,
+            excessMemberRows: excessResult.excess, consent: 'manual',
+            consentMissing: [],
+            message: excessResult.excess
+              + ' extra populated member row(s) from another family are on the form and could not be removed — Auto-Fill stopped before writing, so rows were not hybrid-merged. Open a fresh form or remove the extra row(s), then Auto-Fill.' };
+          if (!seqOpts.inner) fcDispatchAutofill(payload, detail);
+          return detail;
+        }
+        if (excessResult.removed) {
+          memberRowNote = ' Removed ' + excessResult.removed
+            + ' extra populated member row(s) from another family.';
         }
 
         // Refill detection: if the form already holds this payload's
@@ -11548,7 +11817,7 @@
       const gridCheckNotes = [];
       const routeAbort1 = fcRouteAbort();
       if (routeAbort1) {
-        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: routeAbort1 }));
+        fcDispatchAutofill(payload, routeAbort1);
         return routeAbort1;
       }
       if (alreadyFilled && halNeedsAddress) { try {
@@ -11562,13 +11831,13 @@
         optionUnfilled = (halNeedsOptionSync && !seqOpts.requestSynthetic)
           ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, isRefill, correctionSets)
           : [];
-        { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
+        { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
         await new Promise(r => setTimeout(r, isRefill ? 150 : 900));
         const lateUnfilled = (halNeedsOptionSync && !seqOpts.requestSynthetic)
           ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: true })
           : [];
-        { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
+        { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
         // PMT + program additional fields (counts, location, age/education
         // bands). Runs after the option sync so head/spouse education ids
@@ -11587,7 +11856,7 @@
         let dynRes = halNeedsDynamic
           ? await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt)
           : { unfilled: [], gridNotes: [], progMissing: [] };
-        { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
+        { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         let dynUnfilledAll = [...(dynRes.unfilled || [])];
         gridCheckNotes.push(...(dynRes.gridNotes || []));
         {
@@ -11614,7 +11883,7 @@
               if (vmM2 && Array.isArray(vmM2.familyMembers) && vmM2.familyMembers.length) rows2 = vmM2.familyMembers;
             } catch (_) {}
             dynRes = await syncDynamicSections(vh2, vms2, ht2, rows2, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400 });
-            { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
+            { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
             dynUnfilledAll.push(...(dynRes.unfilled || []));
             gridCheckNotes.push(...(dynRes.gridNotes || []));
             try { syncSingleBranch(vh2, ht2, branchDesiredFromPayload(payload.head)); } catch (_) {}
@@ -11638,7 +11907,7 @@
         if (halNeedsBranch && !seqOpts.requestSynthetic) try {
           const branchRes = await ensureBranchInClick(vmHead, allVms, headTarget, payload.head,
             { stopToken: seqOpts.stopToken, stopCheck: () => fcSeqStopped(seqOpts) });
-          { const ra = fcRouteAbort(); if (ra) { window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: ra })); return ra; } }
+          { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
           if (branchRes.needed && !branchRes.filled) {
             optionUnfilled.push('Bank branch (no unique branch matched panel/address data)');
           }
@@ -11670,7 +11939,7 @@
       // unsaved tabs, so its safer blank-only watcher remains.
       const routeAbort2 = fcRouteAbort();
       if (routeAbort2) {
-        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: routeAbort2 }));
+        fcDispatchAutofill(payload, routeAbort2);
         return routeAbort2;
       }
       const finalMemberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
@@ -11846,7 +12115,7 @@
             || (vmHead.data && vmHead.data.draft_id)))) {
         fcScheduleWebsiteCountRefresh('autofill-draft');
       }
-      if (!seqOpts.inner && fillGeneration === autofillGeneration) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: resultDetail }));
+      if (!seqOpts.inner && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, resultDetail);
       if (!seqOpts.inner && !seqOpts.requestMode && !fcHalForm
           && fillGeneration === autofillGeneration) {
         const scoreDraftId = String((photoResults && photoResults.draftId)
@@ -11859,7 +12128,7 @@
       return resultDetail;
     } catch (err) {
       const errDetail = { version: FC_INJECT_VERSION, success: false, message: `Autofill error: ${err.message}` };
-      if (!seqOpts.inner && fillGeneration === autofillGeneration) window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail: errDetail }));
+      if (!seqOpts.inner && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, errDetail);
       return errDetail;
     } finally {
       if (!seqOpts.inner && fillGeneration === autofillGeneration) autofillInFlight = false;
@@ -12995,6 +13264,17 @@
     return { ok: true, skippedTabs, skippedVerified: false, recovered: true };
   }
   async function runHalnagadSequential(payload) {
+    if (payload && payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
+    {
+      const conflicts = fcCanonicalizePayload(payload || {});
+      if (conflicts.length) {
+        const detail = { version: FC_INJECT_VERSION, success: false,
+          identityConflict: true, consent: 'manual', consentMissing: [],
+          message: conflicts.join('; ') + ' — fix duplicate ID first. Not filled, saved or submitted.' };
+        fcDispatchAutofill(payload, detail);
+        return detail;
+      }
+    }
     if (payload && payload._fcRequestMode) {
       return fcRunRequestAnyPage(payload, 'halnagad');
     }
@@ -13004,9 +13284,7 @@
       // running fill still blocks a second click.
       const staleQueue = fcStalePhotoQueueOwner();
       if (!staleQueue || halnagadSeqActive) {
-        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-          detail: { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' }
-        }));
+        fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' });
         return;
       }
       autofillGeneration++; // prior run may no longer dispatch/clear
@@ -13685,7 +13963,8 @@
         ? 'halnagad-submit' : 'halnagad-draft');
     }
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-      detail: { ...base, version: FC_INJECT_VERSION,
+      detail: { ...base, _fcBinding: payload && payload._fcBinding ? { ...payload._fcBinding } : null,
+        version: FC_INJECT_VERSION,
         success: stopReason ? false : base.success !== false,
         consent: requestFinalDone ? 'ticked' : 'manual', consentMissing: [],
         requestMode: !!(payload && payload._fcRequestMode),
@@ -13990,7 +14269,7 @@
       const rawMetaDob = meta.verification.dob
         || meta.verification.date_of_birth || '';
       const isoMetaDob = fcNormalizeDobIso(rawMetaDob);
-      return { ...meta.verification, dob: isoMetaDob,
+      return { ...meta.verification, doc_type: 'NID', verification_type: 1, dob: isoMetaDob,
         dob_raw_present: !!String(rawMetaDob || '').trim()
           || !!meta.verification.dob_raw_present,
         dob_valid: !!isoMetaDob,
@@ -14001,13 +14280,12 @@
     const corr = (payload && payload.corrections && payload.corrections.head) || {};
     const docRaw = corr.doc_type || corr.verification_type || head.doc_type
       || head.verification_type || '';
-    const docType = (String(docRaw).toUpperCase().trim() === 'BRN'
-      || Number(docRaw) === 2) ? 'BRN' : 'NID';
+    const docType = 'NID'; // head has no BRN identity
     const rawDob = corr.dob || corr.date_of_birth || head.dob
       || head.date_of_birth || '';
     const isoDob = fcNormalizeDobIso(rawDob);
     return {
-      verification_type: docType === 'BRN' ? 2 : 1,
+      verification_type: 1,
       doc_type: docType,
       verification_number: fcPayloadHeadId(payload),
       name_bn: corr.name_bn || head.name_bn || '',
@@ -14020,7 +14298,7 @@
         ...(corr.name_en ? { name_en: corr.name_en } : {}),
         ...(isoDob ? { dob: isoDob } : {}),
         ...(corr.doc_type || corr.verification_type
-          ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
+          ? { verification_type: 1 } : {}),
       },
     };
   }
@@ -14868,16 +15146,25 @@
     if (!fcInjectorAlive()) return;
     const payload = event.detail;
     if (!payload) return;
+    if (payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
+    {
+      const conflicts = fcCanonicalizePayload(payload);
+      if (conflicts.length) {
+        fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: false,
+          identityConflict: true, consent: 'manual', consentMissing: [],
+          requestMode: !!payload._fcRequestMode,
+          message: conflicts.join('; ') + ' — fix duplicate ID first. Not filled, saved or submitted.' });
+        return;
+      }
+    }
     let hal = false;
     try {
       hal = isHalnagadUpdatePath()
         || (getVueNodes().allVms || []).some((v) => isHalnagadUpdateVm(v));
     } catch (_) {}
     if (autofillInFlight && !(hal && fcStalePhotoQueueOwner())) {
-      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: true,
-          message: 'Autofill is already running — please wait, one click is enough.' }
-      }));
+      fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true,
+        message: 'Autofill is already running — please wait, one click is enough.' });
       return;
     }
     if (payload._fcRequestMode) {
@@ -15591,6 +15878,10 @@
     const spec = { slot, kind, value, phase: (opts && opts.phase) || 'fill',
       preview: '', apply: null };
     spec.apply = async () => {
+      if (opts && opts.payload && opts.im
+          && !fcPhotoOwnerVerdict(opts.payload, opts.im).ok) {
+        throw new Error('photo owner identity mismatch — not staged');
+      }
       if (!spec.preview) {
         spec.preview = await fcReqVisualPhotoPreview(vm, value);
       }
@@ -16931,7 +17222,7 @@
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
       const detail = {
         id: toEnDigits(String(sub.verification_number || sub.nid_or_brn
-          || sub.nid || sub.brn_id || sub.brn || sub.national_id || ''))
+          || sub.nid || sub.national_id || ''))
           .replace(/\D+/g, ''),
         dob: fcNormalizeDobIso(sub.date_of_birth || sub.dob
           || sub.birth_date || ''),
@@ -16941,7 +17232,7 @@
           || sub.applicant_name_bn || '').trim(),
       };
       if (detail.id.length < 10) continue;
-      if (detail.dob && (detail.nameEn || detail.nameBn)) return detail;
+      if (detail.dob) return detail;
       if (!fallback) fallback = detail;
     }
     return fallback || empty;
@@ -16957,21 +17248,14 @@
     }
     const wantDob = fcNormalizeDobIso(want.dob || '');
     const gotDob = fcNormalizeDobIso(d.dob || '');
-    if (!wantDob || !gotDob || !(d.nameEn || d.nameBn)
-        || !(want.name_en || want.name_bn)) {
+    if (!wantDob || !gotDob) {
       return { ok: false, duplicatePerson: false,
-        reason: 'head identity proof incomplete — ID, date of birth and name from one head record are required' };
+        reason: 'head identity proof incomplete — NID and date of birth from one head record are required' };
     }
     if (wantDob !== gotDob) {
       return { ok: false, duplicatePerson: true,
-        reason: 'duplicate ID, different person: same head ID but '
+        reason: 'duplicate ID, different person: same head NID but '
           + 'date of birth does not match the panel head' };
-    }
-    if (!fcReqNamesCompatible(want.name_en, want.name_bn,
-        d.nameEn, d.nameBn)) {
-      return { ok: false, duplicatePerson: true,
-        reason: 'duplicate ID, different person: same head ID but '
-          + 'name does not match the panel head' };
     }
     return { ok: true, duplicatePerson: false, reason: '' };
   }
@@ -16988,27 +17272,19 @@
     if (!o || o.pending || !o.id) {
       return { ok: false, reason: 'photo has no owner identity proof — re-add it for this head' };
     }
-    const wantDoc = String(want.doc_type || want.verification_type || '');
-    const ownerDoc = String(o.docType || '');
-    if (ownerDoc && wantDoc && ownerDoc.toUpperCase() !== wantDoc.toUpperCase()
-        && !(wantDoc === '1' && ownerDoc.toUpperCase() === 'NID')
-        && !(wantDoc === '2' && ownerDoc.toUpperCase() === 'BRN')) {
-      return { ok: false, reason: 'photo owner document type does not match this head' };
+    if (String(o.docType || '').toUpperCase() !== 'NID') {
+      return { ok: false, reason: 'photo owner document type is not head NID' };
     }
     if (!fcIdsMatch(want.verification_number, o.id)) {
       return { ok: false, reason: 'photo belongs to another family (owner ID mismatch) — re-add it for this head' };
     }
     const wantDob = fcNormalizeDobIso(want.dob || '');
     const ownerDob = fcNormalizeDobIso(o.dob || '');
-    if (!wantDob || !ownerDob || !(o.nameEn || o.nameBn)) {
-      return { ok: false, reason: 'photo owner ID/DOB/name proof incomplete — re-add it for this head' };
+    if (!wantDob || !ownerDob) {
+      return { ok: false, reason: 'photo owner NID/DOB proof incomplete — re-add it for this head' };
     }
     if (wantDob !== ownerDob) {
       return { ok: false, reason: 'duplicate ID, different person: photo owner date of birth does not match this head' };
-    }
-    if (!fcReqNamesCompatible(want.name_en, want.name_bn,
-        o.nameEn, o.nameBn)) {
-      return { ok: false, reason: 'duplicate ID, different person: photo owner name does not match this head' };
     }
     if (!im.hash || im.hash !== photoFingerprint(im)) {
       return { ok: false, reason: 'photo bytes do not match their owner hash — re-add it for this head' };
@@ -17028,10 +17304,8 @@
           || isPlaceholderPhotoValue(dataUrl)) {
         return { ok: false, reason: 'pulled photo URL not trusted — re-add photo for this head' };
       }
-      const namePair = [[want.name_en, o.nameEn], [want.name_bn, o.nameBn]]
-        .some(([a, b]) => String(a || '').trim() && String(b || '').trim());
-      if (!wantDob || !ownerDob || wantDob !== ownerDob || !namePair) {
-        return { ok: false, reason: 'legacy pulled photo owner ID/DOB/name not proven — re-add photo for this head' };
+      if (!wantDob || !ownerDob || wantDob !== ownerDob) {
+        return { ok: false, reason: 'legacy pulled photo owner NID/DOB not proven — re-add photo for this head' };
       }
       if (im.sourceProof) {
         const slot = String(im.slot || '').toLowerCase();
@@ -17142,37 +17416,11 @@
     } catch (_) {}
   }
   function fcReqDuplicatePersonInPayload(payload) {
-    const head = (payload && payload.head) || {};
-    const ver = fcVerificationFromPayload(payload || {});
-    const people = [{ id: ver.verification_number, dob: ver.dob,
-      nameEn: ver.name_en, nameBn: ver.name_bn, who: 'head' }];
-    for (const m of ((payload && payload.family_members) || [])) {
-      if (!m) continue;
-      if (m.is_self || Number(m.relationship_id || m.relation_id) === 260) continue;
-      const id = toEnDigits(String(m.nid_or_brn || m.nid
-        || m.verification_number || m.brn_id || '')).replace(/\D+/g, '');
-      if (id.length < 10) continue;
-      people.push({ id, dob: m.dob || m.date_of_birth || '',
-        nameEn: m.name_en || '', nameBn: m.name_bn || '',
-        who: 'family member' });
-    }
-    for (let i = 0; i < people.length; i++) {
-      for (let j = i + 1; j < people.length; j++) {
-        const a = people[i], b = people[j];
-        if (!fcIdsMatch(a.id, b.id)) continue;
-        const da = fcNormalizeDobIso(a.dob || '');
-        const db = fcNormalizeDobIso(b.dob || '');
-        if ((da && db && da !== db)
-            || !fcReqNamesCompatible(a.nameEn, a.nameBn,
-              b.nameEn, b.nameBn)) {
-          return 'duplicate ID, different person: ' + a.who + ' and '
-            + b.who + ' carry the same NID/BRN but different '
-            + 'date of birth/name — fix the ID in the panel first; '
-            + 'nothing was saved or submitted';
-        }
-      }
-    }
-    return '';
+    const conflicts = fcCanonicalizePayload(payload || {});
+    return conflicts.length
+      ? conflicts.join('; ') + ' — fix duplicate ID in the panel first; '
+        + 'nothing was saved or submitted'
+      : '';
   }
   // (v199) Clear every stale draft pointer a previous family can
   // ride in on: VM editing/draft ids, data/application draft_id,
@@ -17372,6 +17620,7 @@
           requestMode: true, requestProgress: true,
           _progressRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
           requestRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+          _fcBinding: fcReqResult && fcReqResult._fcBinding ? { ...fcReqResult._fcBinding } : null,
           message, requestResult: fcReqResultClone() } }));
     } catch (_) {}
   }
@@ -17874,8 +18123,9 @@
     const requestRun = Number((payload && payload._fcRequestRun) || 0);
     // (v198) Same run + FULL head ID: masked last-4 alone could
     // carry another person's draft/application ids into this run.
+    const headKey = fcHeadIdentityKey(payload);
     const prev = (fcReqResult && fcReqResult.status === 'running'
-      && headId && fcIdsMatch(fcReqResult.headId || '', headId)
+      && headKey && fcReqResult.headKey === headKey
       && Number(fcReqResult._progressRun || 0) === requestRun) ? fcReqResult : null;
     const verification = (typeof fcVerificationFromPayload === 'function')
       ? fcVerificationFromPayload(payload) : {};
@@ -17896,6 +18146,8 @@
     const steps = prev && Array.isArray(prev.steps) && prev.steps.length
       ? prev.steps : core;
     fcReqResult = {
+      _fcBinding: payload && payload._fcBinding ? { ...payload._fcBinding } : null,
+      headKey,
       _progressRun: requestRun,
       mode: mode || (prev && prev.mode) || 'normal',
       test: !!(payload && payload._fcRequestTest),
@@ -17907,7 +18159,7 @@
         || (prev && prev.headName) || '').slice(0, 120),
       headId: headId || (prev && prev.headId) || '',
       headDob: verification.dob || (prev && prev.headDob) || '',
-      headIdType: Number(verification.verification_type) === 2 ? 'BRN' : 'NID',
+      headIdType: 'NID',
       maskedId,
       captcha: (prev && prev.captcha)
         || ((() => {
@@ -17978,6 +18230,7 @@
             requestMode: true, requestProgress: true,
             _progressRun: Number(fcReqResult._progressRun || 0),
             requestRun: Number(fcReqResult._progressRun || 0),
+            _fcBinding: fcReqResult._fcBinding || null,
             message: 'Request: ' + step.label + ' — ' + step.status
               + (step.detail ? ' (' + step.detail + ')' : ''),
             requestResult: fcReqResultClone() } }));
@@ -18003,6 +18256,7 @@
           requestMode: true, requestProgress: true, message,
           _progressRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
           requestRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+          _fcBinding: fcReqResult && fcReqResult._fcBinding ? { ...fcReqResult._fcBinding } : null,
           requestResult: fcReqResultClone(), ...(extra || {}) }
       }));
     } catch (_) {}
@@ -18011,6 +18265,7 @@
     fcReqSyncLists();
     const run = Number((fcReqResult && fcReqResult._progressRun) || 0);
     return { ...(base || {}), _progressRun: run, requestRun: run,
+      _fcBinding: fcReqResult && fcReqResult._fcBinding ? { ...fcReqResult._fcBinding } : null,
       missing: fcReqResult ? [...(fcReqResult.missing || [])] : [],
       completed: fcReqResult ? [...(fcReqResult.completed || [])] : [],
       failed: fcReqResult ? [...(fcReqResult.failed || [])] : [],
@@ -18808,7 +19063,7 @@
   }
   async function fcReqUploadDirectPhoto(owner, slot, im, opts) {
     const o = opts || {};
-    if (o.payload && !fcPhotoOwnerVerdict(o.payload, im).ok) {
+    if (!o.payload || !fcPhotoOwnerVerdict(o.payload, im).ok) {
       throw new Error('photo owner identity mismatch — not uploaded');
     }
     let lastErr = null; let attemptsMade = 0;
@@ -19770,16 +20025,27 @@
     return fd;
   }
   function fcReqMemberRows(payload, beneficiary) {
+    if (typeof fcCanonicalizePayload === 'function') fcCanonicalizePayload(payload || {});
+    const fcRecordIdValueLocal = (typeof fcRecordIdValue === 'function')
+      ? fcRecordIdValue
+      : (rec, isHead) => String((rec && (isHead
+          ? (rec.nid || rec.nid_or_brn || rec.verification_number)
+          : (rec.nid_or_brn || rec.nid || rec.verification_number || rec.brn_id || rec.brn))) || '')
+          .replace(/\D+/g, '');
+    const fcDobKeyValueLocal = (typeof fcDobKeyValue === 'function')
+      ? fcDobKeyValue
+      : (v) => { const m = String(v || '').match(/(\d{4})-(\d{2})-(\d{2})/); return m ? m[0] : ''; };
     const head = (payload && payload.head) || {};
     const corr = (payload && payload.corrections) || {};
     const locked = {};
     for (const r of ((beneficiary && beneficiary.family_members) || [])) {
-      const id = String(r.verification_number || r.nid || r.brn_id || '').replace(/\D+/g, '');
-      if (id) locked[id] = r;
+      const id = fcRecordIdValueLocal(r, false);
+      const key = id + '|' + fcDobKeyValueLocal(r.dob || r.date_of_birth);
+      if (id && !locked[key]) locked[key] = r;
     }
     const mapRow = (m, isHead, corrObj) => {
-      const id = String(m.nid_or_brn || m.nid || m.verification_number || m.brn_id || '').replace(/\D+/g, '');
-      const old = locked[id] || {};
+      const id = fcRecordIdValueLocal(m, isHead);
+      const old = locked[id + '|' + fcDobKeyValueLocal(m.dob || m.date_of_birth)] || {};
       const row = { ...old };
       const fields = ['name_bn','name_en','father_name_bn','father_name_en','mother_name_bn','mother_name_en',
         'date_of_birth','gender_id','relationship_id','marital_status_id','religion_id','education_status_id',
@@ -19813,10 +20079,10 @@
         && Number(row.relationship_id) !== 260) row.relationship_id = '';
       if (isHead) { row.relationship_id = 260; row.is_self = true; }
       const typeRaw = String(m.verification_type || m.doc_type || '').toUpperCase();
-      const type = (typeRaw === '2' || typeRaw === 'BRN') ? 2 : 1;
+      const type = isHead ? 1 : ((typeRaw === '2' || typeRaw === 'BRN') ? 2 : 1);
       row.verification_type = type;
       if (type === 2) { row.brn_id = id; row.nid = ''; }
-      else { row.nid = id; }
+      else { row.nid = id; row.brn_id = ''; }
       row.verification_number = id;
       if (row.name_en) row.name_en = String(row.name_en).toUpperCase();
       // (v160) Family Members blanks: derive required fields
@@ -20393,13 +20659,14 @@
     // the payload head; ID-only resume clears draft/steps/photos.
     const want = (typeof fcVerificationFromPayload === 'function')
       ? fcVerificationFromPayload(payload || {}) : {};
-    const resumeOk = !!(raw0.headId && raw0.headDob && raw0.headName
-      && want.verification_number
+    const resumeOk = !!(raw0.headId && raw0.headDob
+      && want.verification_number && want.dob
       && fcIdsMatch(String(raw0.headId).replace(/\D+/g, ''),
         want.verification_number)
       && fcNormalizeDobIso(raw0.headDob) === want.dob
-      && fcReqNamesCompatible(want.name_en, want.name_bn,
-        raw0.headName, raw0.headName));
+      && (!raw0.headKey || raw0.headKey === fcHeadIdentityKey(payload))
+      && (!raw0.expiresAt || Number(raw0.expiresAt) > Date.now())
+      && (!raw0.mode || !payload._fcResumeMode || raw0.mode === payload._fcResumeMode));
     const raw = resumeOk ? raw0 : {};
     const steps = Array.isArray(raw.completedSteps)
       ? raw.completedSteps.map(String).filter(Boolean).slice(0, 60) : [];
@@ -20426,6 +20693,8 @@
       headId: raw.headId ? String(raw.headId).replace(/\D+/g, '') : '',
       headDob: String(raw.headDob || ''),
       headName: String(raw.headName || ''),
+      headKey: String(raw.headKey || ''),
+      expiresAt: Number(raw.expiresAt || 0) || 0,
     };
   }
   // Panel corrections force their tab/module to re-save on the same
@@ -20617,11 +20886,17 @@
           if (ben && !out.liveBen) out.liveBen = ben;
           const row0 = Array.isArray(v.familyMembers) ? v.familyMembers[0] : null;
           const candidates = [
-            ben && (ben.verification_number || ben.nid || ben.brn_id || ben.nid_or_brn),
-            v.form && (v.form.verification_number || v.form.nid || v.form.brn_id),
-            v.data && (v.data.verification_number || v.data.nid || v.data.brn_id),
-            row0 && (row0.verification_number || row0.nid || row0.brn_id),
-            v.verification_number || v.nid || v.brn_id];
+            ben && (ben.verification_number || ben.nid || ben.nid_or_brn),
+            v.form && (v.form.verification_number || v.form.nid),
+            v.data && (v.data.verification_number || v.data.nid),
+            row0 && (row0.verification_number || row0.nid),
+            v.verification_number || v.nid];
+          if (!out.identityDob) {
+            out.identityDob = String((ben && (ben.date_of_birth || ben.dob))
+              || (v.form && (v.form.date_of_birth || v.form.dob))
+              || (v.data && (v.data.date_of_birth || v.data.dob))
+              || (row0 && (row0.date_of_birth || row0.dob)) || '');
+          }
           for (const c of candidates) {
             const id = idOf(c);
             if (id.length >= 10 && !out.identityId) out.identityId = id;
@@ -20636,7 +20911,10 @@
         // Live identity scan (form/data/beneficiary/row0) is the
         // match proof; blank identity never counts as matching.
         const live = fcHalnagadIdentityState(vms, headId);
-        out.identityMatch = !!(headId && live.matched);
+        const halVerdict = fcReqIdentityVerdict(payload, {
+          id: out.identityId, dob: out.identityDob });
+        out.identityMatch = !!(headId && live.matched && halVerdict.ok);
+        out.identityMismatch = !!(out.identityId && !halVerdict.ok);
         if (!out.identityId && live.ids && live.ids.length) {
           out.identityId = live.ids[0];
         }
@@ -22206,10 +22484,35 @@
         ? r.facilities_ids : r && r.facilities)
       .slice().sort((a, b) => a - b).join(',');
     const out = [];
+    const dobKeyLocal = (typeof fcDobKeyValue === 'function')
+      ? fcDobKeyValue
+      : (v) => { const m = String(v || '').match(/(\d{4})-(\d{2})-(\d{2})/); return m ? m[0] : ''; };
+    const multisetLocal = (typeof fcIdentityMultisetMismatch === 'function')
+      ? fcIdentityMultisetMismatch
+      : (want, got) => {
+          const count = (rows) => { const map = new Map();
+            for (const r of rows || []) { const id = idOf(r); if (!id) continue;
+              const k = id + '|' + dobKeyLocal(r.dob || r.date_of_birth);
+              map.set(k, (map.get(k) || 0) + 1); } return map; };
+          const w = count(want), g = count(got), bad = [];
+          for (const [k, c] of w) if ((g.get(k) || 0) !== c) bad.push(k);
+          for (const [k, c] of g) if ((w.get(k) || 0) !== c) bad.push(k);
+          return [...new Set(bad)]; };
+    const maskLocal = (typeof fcMaskIdentityId === 'function')
+      ? fcMaskIdentityId : (id) => '…' + String(id || '').slice(-4);
+    for (const key of multisetLocal(wantRows, gotRows)) {
+      out.push('family identity multiset mismatch ' + maskLocal(key.split('|')[0])
+        + ' DOB ' + (key.split('|')[1] || 'blank'));
+    }
+    if (gotRows.length !== wantRows.length) {
+      out.push('family row count want ' + wantRows.length + ' got ' + gotRows.length);
+    }
     wantRows.forEach((want, i) => {
       const id = idOf(want);
-      const got = (id && gotRows.find((r) => idOf(r) === id))
-        || gotRows[i] || null;
+      const wantDob = dobKeyLocal(want.dob || want.date_of_birth);
+      const got = (id && gotRows.find((r) => idOf(r) === id
+          && dobKeyLocal(r.dob || r.date_of_birth) === wantDob))
+        || null;
       const who = 'member ' + (i + 1)
         + (want && want.name_en ? ' (' + want.name_en + ')' : '');
       if (!got) { out.push(who + ': row missing'); return; }
@@ -22355,13 +22658,9 @@
     }
     if (tab === 'family_members') {
       const rows = ben.family_members || [];
-      if (!rows.length || rows.length < (memberRows || []).length) return false;
+      if (!rows.length || rows.length !== (memberRows || []).length) return false;
       if (fcReqMemberMissing(rows).length) return false;
-      const wantIds = (memberRows || []).map((r) =>
-        String(r.verification_number || '').replace(/\D+/g, ''));
-      const gotIds = rows.map((r) => String(r.verification_number
-        || r.nid || r.brn_id || '').replace(/\D+/g, ''));
-      return wantIds.every((id) => !id || gotIds.includes(id))
+      return !fcIdentityMultisetMismatch(memberRows || [], rows).length
         && !fcReqMemberReadbackMismatch(rows, memberRows).length;
     }
     if (tab === 'cash_usage') {
@@ -23791,6 +24090,7 @@
       detail: { version: FC_INJECT_VERSION, success: true, requestMode: true,
         _progressRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
         requestRun: Number((fcReqResult && fcReqResult._progressRun) || 0),
+        _fcBinding: fcReqResult && fcReqResult._fcBinding ? { ...fcReqResult._fcBinding } : null,
         requestResult: fcReqResultClone(), ...detail } }));
   }
   function fcReqServerErrorText(errOrBody) {
@@ -26228,6 +26528,8 @@
     // open-existing-draft reuse the same draft; identity mismatch
     // stops exact, never overwriting another family.
     payload._fcRequestMode = true;
+    if (payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
+    fcCanonicalizePayload(payload);
     fcReqVisualReset(payload);
     fcReqResultStart(payload, modeHint || 'normal');
     if (fcRequestCancelled) {
@@ -27354,14 +27656,15 @@
     const memberCount = Array.isArray(payload.family_members)
       ? payload.family_members.length : 0;
     if (memberCount) {
-      const rootsF = [readback, readback && readback.data,
+      const rootsF = [readback && readback.data, readback,
         readback && readback.application,
         readback && readback.data && readback.data.application].filter(Boolean);
       const rows = rootsF.map((r) => r.family_members || r.familyMembers
         || r.members).find(Array.isArray);
       const wantRowsF = fcReqMemberRows(payload, null);
       checks.push(['family', Array.isArray(rows)
-        ? rows.length >= wantRowsF.length
+        ? rows.length === wantRowsF.length
+          && !fcIdentityMultisetMismatch(wantRowsF, rows).length
           && !fcReqMemberReadbackMismatch(rows, wantRowsF,
             { incomeExactZeroOnly: true }).length
         : false]);
@@ -30415,7 +30718,10 @@
     const id = String(headId || '').replace(/\D+/g, '');
     if (!id || !field || !im) return '';
     const dob = fcNormalizeDobIso((im.owner && im.owner.dob) || '').replace(/\D+/g, '');
-    return id + '|' + dob + '|' + field + '|' + photoFingerprint(im);
+    if (!dob) return '';
+    const draft = String(im.draftId || im.draft_id || '');
+    const kind = String(im.kind || '');
+    return id + '|' + dob + '|' + draft + '|' + kind + '|' + field + '|' + photoFingerprint(im);
   }
   function fcExactOnceLoad() {
     try {
@@ -30838,7 +31144,8 @@
     }
     // Remount must not defeat coalesce when identity present;
     // blank identity must not coalesce across forms (vmId only then).
-    return [binding.id, binding.kind, binding.draftId, binding.tokenHash,
+    return [binding.headKey, binding.id, binding.kind, binding.draftId,
+      binding.tokenHash, binding.runId, binding.generation,
       binding.id ? '' : vmId].join('|');
   }
   function fcClearPendingPhotosForFamily() {
@@ -30876,7 +31183,8 @@
     for (const r of records) {
       if (!r || !r.field) continue;
       const key = r.key || (r.field + '|' + (r.newPath || '') + '|' + String(r.newPreview || '').slice(0, 64));
-      const pendingKey = r.field + '@' + vmKey;
+      const pendingKey = r.field + '@' + vmKey + '@'
+        + ((binding && binding.headKey) || (fcActiveWatcherBinding && fcActiveWatcherBinding.headKey) || '');
       const existing = st.pending.get(pendingKey);
       if (existing && existing.key === key) {
         existing.mediaVm = mediaVm;
@@ -31201,7 +31509,7 @@
     const images = payload && Array.isArray(payload.images) ? payload.images : [];
     const mediaVm0 = findUploadMediaVm(vmHead, allVms);
     const identityKey = fcPhotoIdentityKey(payload, allVms, mediaVm0);
-    const claimPhotoKey = images.map((im) => (im && im.slot) + ':' + photoFingerprint(im)).join('|');
+    const claimPhotoKey = fcHeadIdentityKey(payload) + '|' + images.map((im) => (im && im.slot) + ':' + photoFingerprint(im)).join('|');
     const priority = o.priority === 'halnagad-image' || o.priority === true;
     let watchdogMs = 45000;
     try {
@@ -31245,7 +31553,9 @@
     // ownership into duplicate runs. Halnagad priority staging
     // keeps its own key so it can still preempt a stale owner.
     const key = (priority ? 'halnagad-image|' : 'normal|')
-      + String(headId || '').replace(/\D+/g, '') + '|'
+      + fcHeadIdentityKey(payload) + '|' + identityKey + '|'
+      + String((opts && opts.draftId) || '') + '|'
+      + String((opts && (opts.replace || opts.allowDraft)) || '') + '|'
       + images.map((im) => (im && im.slot) + ':'
         + photoFingerprint(im)).join('|');
     const existing = st.coalesced.get(key);
@@ -33202,7 +33512,7 @@
         }
         return digits;
       };
-      const dIdRaw = d.verification_number || d.nid || d.brn_id || '';
+      const dIdRaw = d.verification_number || d.nid || '';
       const dId = pullNormId(dIdRaw, d.date_of_birth || d.dob);
       let headRowIdx = rawMembers.findIndex((r) => r && (r.is_self === true
         || Number(r.relationship_id || r.relation_id || 0) === 260
@@ -33216,7 +33526,7 @@
         && !(rawMembers[0] && (rawMembers[0].relationship_id || rawMembers[0].relation_id))) headRowIdx = 0;
       const headRowFound = headRowIdx >= 0;
       const headRowPull = headRowFound ? (rawMembers[headRowIdx] || {}) : {};
-      const headRowId = String(headRowPull.verification_number || headRowPull.nid || headRowPull.brn_id || '').trim();
+      const headRowId = String(headRowPull.verification_number || headRowPull.nid || '').trim();
 
       const hSource = headRowFound ? { ...headRowPull, ...d } : d;
       const headVerType = Number(hSource.verification_type || headRowPull.verification_type || 1);
@@ -33414,7 +33724,7 @@
       const pullPermanentAddress = buildAddress('permanent_');
 
       const head = {
-        doc_type: headVerType === 2 ? 'BRN' : 'NID',
+        doc_type: 'NID',
         gender: headGenVal === GENDER_MALE ? 'Male' : (headGenVal === GENDER_OTHER ? 'Other' : 'Female'),
         gender_id: headGenVal,
         religion: ({96:'Islam',97:'Hinduism',98:'Buddhism',99:'Christianity',100:'Other'})[resolveReligionId(hSource,96)],
@@ -33532,7 +33842,7 @@
       };
 
       const memberSlice = headRowFound ? rawMembers.filter((_, i) => i !== headRowIdx) : rawMembers;
-      const family_members = memberSlice.filter(isRowPopulated).map(parseMemberRow);
+      let family_members = memberSlice.filter(isRowPopulated).map(parseMemberRow);
 
       const safeClone = (obj) => {
         const seen = new WeakSet();
@@ -33557,6 +33867,12 @@
         dom_tabs: []
       };
 
+      {
+        const pullRecord = { head, family_members, full_form_dump };
+        fcCanonicalizePayload(pullRecord);
+        family_members = pullRecord.family_members;
+        if (!pullRecord.full_form_dump) delete full_form_dump._fcOwner;
+      }
       const pulled = await collectPulledImages(vmHead, allVms, d, head);
 
       // Cash usage (v27): amounts already on the form, so the panel

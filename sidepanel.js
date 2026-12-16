@@ -133,8 +133,9 @@ function photoOwnerFromRecord(record) {
     const v = verificationIdentityForHead(record);
     const id = String((v && v.verification_number) || '').replace(/\D+/g, '');
     if (!id) return null;
-    return { docType: v.doc_type || 'NID', id,
-      dob: String(v.dob || ''), nameEn: String(v.name_en || '').trim(),
+    if (String(v.doc_type || 'NID').toUpperCase() !== 'NID' || !v.dob) return null;
+    return { docType: 'NID', id, dob: String(v.dob || ''),
+      nameEn: String(v.name_en || '').trim(),
       nameBn: String(v.name_bn || '').trim() };
   } catch (_) { return null; }
 }
@@ -197,14 +198,12 @@ function legacyHttpsPhotoProven(entry, owner) {
   if (!entry || !owner || !owner.id || !isHttpsPhotoEntry(entry)) return false;
   const o = entry.owner;
   if (!o || o.pending || !o.id || !photoIdsMatch(o.id, owner.id)) return false;
-  if (!o.docType || !owner.docType
-      || String(o.docType).toUpperCase() !== String(owner.docType).toUpperCase()) return false;
+  if (String(o.docType || '').toUpperCase() !== 'NID'
+      || String(owner.docType || '').toUpperCase() !== 'NID') return false;
   const ownerDob = photoDobIso(o.dob);
   const currentDob = photoDobIso(owner.dob);
   if (!ownerDob || !currentDob || ownerDob !== currentDob) return false;
-  const namePair = [[o.nameEn, owner.nameEn], [o.nameBn, owner.nameBn]]
-    .some(([a, b]) => String(a || '').trim() && String(b || '').trim());
-  if (!namePair || !photoNamesCompatible(o, owner)) return false;
+  // (v4.9.374) Name is display only; head proof is NID + DOB.
   if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
   return isTrustedPhotoDataUrl(entry.dataUrl)
     && !isPlaceholderPhotoUrl(entry.dataUrl);
@@ -217,16 +216,11 @@ function photoOwnerMatches(entry, owner) {
   const o = entry.owner;
   if (!o || o.pending || !o.id) return false;
   if (!photoIdsMatch(o.id, owner.id)) return false;
-  if (o.docType && owner.docType
-      && String(o.docType).toUpperCase() !== String(owner.docType).toUpperCase()) return false;
+  if (String(o.docType || '').toUpperCase() !== 'NID'
+      || String(owner.docType || '').toUpperCase() !== 'NID') return false;
   const ownerDob = photoDobIso(o.dob);
   const currentDob = photoDobIso(owner.dob);
-  if ((o.dob || owner.dob) && ownerDob && currentDob && ownerDob !== currentDob) return false;
-  // (v4.9.360) Exact ID + exact DOB is strong identity: an AI
-  // name-spelling variant must not drop this family's photo.
-  // Without a matching DOB pair the name must still be compatible.
-  if (!(ownerDob && currentDob && ownerDob === currentDob)
-      && !photoNamesCompatible(o, owner)) return false;
+  if (!ownerDob || !currentDob || ownerDob !== currentDob) return false;
   // Byte hash must still describe the bytes: a merged/swapped
   // dataUrl under a kept owner stamp is unproven, never sent.
   if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
@@ -273,7 +267,9 @@ function stampPhotoEntry(entry, owner) {
   // Never manufacture https proof by restamping: preserve the
   // original owner/hash exactly; strict gate decides later.
   if (isHttpsPhotoEntry(entry)) return entry;
-  entry.owner = owner ? { ...owner } : { pending: true, at: Date.now() };
+  entry.owner = owner ? { ...owner } : { pending: true, at: Date.now(),
+    generation: (typeof familyGeneration !== 'undefined') ? familyGeneration : 0 };
+  entry.familyGeneration = (typeof familyGeneration !== 'undefined') ? familyGeneration : 0;
   entry.hash = photoDataHash(entry.dataUrl);
   return entry;
 }
@@ -304,6 +300,7 @@ function reconcilePulledPhotoOwners(reason, opts) {
         }
         if (opts && opts.adoptPending && !isHttpsPhotoEntry(im)
             && im.owner && im.owner.pending
+            && Number(im.owner.generation) === Number(familyGeneration)
             && im.hash === photoDataHash(im.dataUrl)) {
           stampPhotoEntry(im, owner);
           return true;
@@ -317,6 +314,206 @@ function reconcilePulledPhotoOwners(reason, opts) {
     return removed;
   } catch (_) { return 0; }
 }
+
+// (v4.9.374) Canonical identity invariant. Head reuse proof is
+// NID + DOB exact only (no name, no head BRN). Member identity is
+// normalized ID + DOB; the same normalized ID is one row always.
+function fcCanonicalIdValue(value, dob, docType) {
+  let id = String(value || '').replace(/\D+/g, '');
+  try {
+    if (typeof checkIdNumber === 'function') {
+      const checked = checkIdNumber(id, dob, docType);
+      if (checked && checked.value) id = String(checked.value).replace(/\D+/g, '');
+    }
+  } catch (_) {}
+  return id;
+}
+function fcRecordRawId(rec, isHead) {
+  if (!rec || typeof rec !== 'object') return '';
+  const keys = isHead
+    ? ['nid', 'nid_or_brn', 'verification_number']
+    : ['nid_or_brn', 'nid', 'verification_number', 'brn_id', 'brn'];
+  for (const k of keys) {
+    if (rec[k] !== undefined && rec[k] !== null && String(rec[k]).trim() !== '') return rec[k];
+  }
+  return '';
+}
+function fcRecordDobKey(rec) {
+  try { return photoDobIso(rec && (rec.dob || rec.date_of_birth || rec.birth_date)) || ''; }
+  catch (_) { return ''; }
+}
+function fcHeadIdentityKey(record) {
+  const head = record && record.head ? record.head : record;
+  if (!head || String(head.doc_type || 'NID').toUpperCase() === 'BRN') return '';
+  const id = fcCanonicalIdValue(fcRecordRawId(head, true), head.dob, 'NID');
+  const dob = fcRecordDobKey(head);
+  return id && dob ? 'NID|' + id + '|' + dob : '';
+}
+function fcPersonIdentityKey(rec, isHead) {
+  if (!rec) return '';
+  if (isHead) return fcHeadIdentityKey(rec);
+  const id = fcCanonicalIdValue(fcRecordRawId(rec, false), rec.dob, rec.doc_type);
+  const dob = fcRecordDobKey(rec);
+  return id && dob ? id + '|' + dob : '';
+}
+function fcMaskIdentityId(id) {
+  const v = String(id || '').replace(/\D+/g, '');
+  return v.length > 4 ? '…' + v.slice(-4) : (v || 'blank');
+}
+function fcMergeDuplicatePerson(dst, src) {
+  if (!dst || !src) return dst;
+  for (const k of Object.keys(src)) {
+    const v = src[k];
+    if (k === 'source_images' && Array.isArray(v)) {
+      dst.source_images = Array.from(new Set([...(dst.source_images || []), ...v]));
+    } else if ((dst[k] === undefined || dst[k] === null || dst[k] === ''
+        || (Array.isArray(dst[k]) && !dst[k].length))
+        && v !== undefined && v !== null && v !== ''
+        && !(Array.isArray(v) && !v.length)) {
+      dst[k] = Array.isArray(v) ? v.slice() : v;
+    }
+  }
+  return dst;
+}
+function fcCanonicalizeFamilyRecord(record, opts) {
+  const conflicts = [];
+  if (!record || typeof record !== 'object') return conflicts;
+  const head = record.head || {};
+  if (String(head.doc_type || '').toUpperCase() === 'BRN') {
+    conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
+  }
+  if (head && typeof head === 'object') head.doc_type = 'NID';
+  const headId = fcCanonicalIdValue(fcRecordRawId(head, true), head.dob, 'NID');
+  const headDob = fcRecordDobKey(head);
+  const byId = new Map();
+  const members = [];
+  for (const m of (Array.isArray(record.family_members) ? record.family_members : [])) {
+    if (!m || typeof m !== 'object') continue;
+    const id = fcCanonicalIdValue(fcRecordRawId(m, false), m.dob, m.doc_type);
+    const dob = fcRecordDobKey(m);
+    if (id) m.nid_or_brn = id;
+    if (id && headId && id === headId) {
+      if (dob && headDob && dob !== headDob) {
+        conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
+          + ': head and family member have different dates of birth.');
+      }
+      continue; // head ID never remains as a member
+    }
+    if (id && byId.has(id)) {
+      const first = byId.get(id);
+      const firstDob = fcRecordDobKey(first);
+      if (dob && firstDob && dob !== firstDob) {
+        conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
+          + ': family members have different dates of birth.');
+      }
+      fcMergeDuplicatePerson(first, m);
+      continue;
+    }
+    if (id) byId.set(id, m);
+    members.push(m);
+  }
+  record.family_members = members;
+  // Dump is an info carrier, never an identity source. Keep it only
+  // when its own head NID+DOB exactly matches; clean its rows too.
+  if (record.full_form_dump && typeof record.full_form_dump === 'object') {
+    const dump = record.full_form_dump;
+    const dumpHead = dump.head_data || {};
+    const dumpKey = fcHeadIdentityKey({ head: dumpHead });
+    const ownKey = fcHeadIdentityKey(record);
+    const stamped = dump._fcOwner && dump._fcOwner.headKey;
+    if (!ownKey || (stamped && stamped !== ownKey)
+        || (dumpKey && dumpKey !== ownKey)
+        || (!dumpKey && !stamped)) {
+      delete record.full_form_dump;
+    } else {
+      dump._fcOwner = { headKey: ownKey };
+      if (Array.isArray(dump.family_members_raw)) {
+        const seenDump = new Set();
+        dump.family_members_raw = dump.family_members_raw.filter((row) => {
+          if (!row || typeof row !== 'object') return false;
+          const id = fcCanonicalIdValue(fcRecordRawId(row, false), row.dob || row.date_of_birth, row.doc_type);
+          if (!id) return true;
+          if (id === headId || seenDump.has(id)) return false;
+          seenDump.add(id);
+          return true;
+        });
+      }
+    }
+  }
+  if (record.corrections && record.corrections.members
+      && typeof record.corrections.members === 'object') {
+    const nextCorr = {};
+    for (const [k, v] of Object.entries(record.corrections.members)) {
+      const idPart = String(k).split('|')[0].replace(/\D+/g, '');
+      const member = members.find((m) =>
+        fcCanonicalIdValue(fcRecordRawId(m, false), m.dob, m.doc_type) === idPart);
+      if (!member) continue;
+      const dob = fcRecordDobKey(member);
+      const keyDob = String(k).includes('|') ? fcRecordDobKey({ dob: String(k).split('|')[1] }) : '';
+      if (keyDob && dob && keyDob !== dob) continue;
+      if (dob) nextCorr[idPart + '|' + dob] = v;
+    }
+    if (Object.keys(nextCorr).length) record.corrections.members = nextCorr;
+    else delete record.corrections.members;
+  }
+  if (conflicts.length) record.identity_conflicts = Array.from(new Set(conflicts));
+  else delete record.identity_conflicts;
+  return conflicts;
+}
+function fcIdentityConflictText(record) {
+  const list = record && Array.isArray(record.identity_conflicts)
+    ? record.identity_conflicts : [];
+  return list.join('; ');
+}
+function fcStampDocumentPhoto(item, category, record) {
+  if (!item || typeof item !== 'object') return item;
+  const rec = record || (typeof state !== 'undefined' ? state.lastExtracted : null);
+  item.familyGeneration = (typeof familyGeneration !== 'undefined') ? familyGeneration : 0;
+  item.documentCategory = category || item.documentCategory || '';
+  const headKey = fcHeadIdentityKey(rec);
+  if (headKey) item.documentOwner = { headKey };
+  else if (!item.documentOwner) item.documentOwner = { pending: true };
+  if (Array.isArray(item.person_ids)) {
+    item.person_ids = item.person_ids.filter((k) => typeof k === 'string' && k.includes('|'));
+  }
+  return item;
+}
+function fcDocumentPhotoBelongs(item, record, opts) {
+  if (!item) return false;
+  const ownKey = fcHeadIdentityKey(record);
+  const stamped = item.documentOwner && item.documentOwner.headKey;
+  if (stamped) return !!ownKey && stamped === ownKey;
+  if (opts && opts.allowPendingGeneration
+      && typeof familyGeneration !== 'undefined'
+      && Number(item.familyGeneration) === Number(familyGeneration)) return true;
+  if (opts && opts.allowUnstampedForRecord && ownKey) return true;
+  return false;
+}
+function fcPruneDocumentPhotos(reason, record, opts) {
+  try {
+    if (typeof state === 'undefined' || !state) return 0;
+    const rec = record || state.lastExtracted;
+    let removed = 0;
+    for (const category of ['head', 'other']) {
+      const before = Array.isArray(state[category]) ? state[category].length : 0;
+      state[category] = (Array.isArray(state[category]) ? state[category] : [])
+        .filter((item) => fcDocumentPhotoBelongs(item, rec, opts));
+      removed += before - state[category].length;
+    }
+    if (removed && typeof renderPreviews === 'function') {
+      try { renderPreviews('head'); renderPreviews('other'); } catch (_) {}
+    }
+    return removed;
+  } catch (_) { return 0; }
+}
+function fcClearFamilyCarriers(reason) {
+  try { if (typeof cropQueue !== 'undefined') { cropQueue = []; cropQueueTotal = 0; } } catch (_) {}
+  try { activeCropItem = null; retakeItem = null; } catch (_) {}
+  try { if (typeof state !== 'undefined' && state) state.halnagad = null; } catch (_) {}
+  try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
+  try { if (typeof pendingAutofillBinding !== 'undefined') pendingAutofillBinding = null; } catch (_) {}
+}
+
 const STORAGE_KEY = 'fc_pro_api_key';
 const STORAGE_MODEL = 'fc_pro_model';
 const STORAGE_AREA_PRESETS = 'fc_pro_area_presets';
@@ -324,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.373-live';
+const CURRENT_VERSION_TAG = 'v4.9.374-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.373-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v227';
+const EXPECTED_INJECTOR_VERSION = 'v228';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -3348,6 +3545,8 @@ let rawImage = null;
 let extractionController = null;
 let familyGeneration = 0;
 let pendingPullGeneration = null;
+let pendingAutofillBinding = null;
+let autofillRunSeq = 0;
 function invalidateFamilyAsync() { familyGeneration++; pendingPullGeneration = null; pendingRequestAfterPull = false; if (extractionController) { try { extractionController.abort(); } catch (_) {} } }
 function isFreshAt(at, maxAge) { const t = Number(at); return Number.isFinite(t) && t > 0 && t <= Date.now() + 60000 && Date.now() - t <= maxAge; }
 let zoomLevel = 1;
@@ -11884,8 +12083,18 @@ function handleIncomingMessages(e) {
         return;
       }
       const usablePhoto = (im) => !!(im && (im.base64 || im.dataUrl || im.url));
-      if (Array.isArray(s.head) && !state.head.length) state.head = s.head.filter(usablePhoto);
-      if (Array.isArray(s.other) && !state.other.length) state.other = s.other.filter(usablePhoto);
+      if (Array.isArray(s.head) && !state.head.length) {
+        state.head = s.head.filter(usablePhoto)
+          .filter((item) => fcDocumentPhotoBelongs(item, s.lastExtracted,
+            { allowUnstampedForRecord: true }));
+        state.head.forEach((item) => fcStampDocumentPhoto(item, 'head', s.lastExtracted));
+      }
+      if (Array.isArray(s.other) && !state.other.length) {
+        state.other = s.other.filter(usablePhoto)
+          .filter((item) => fcDocumentPhotoBelongs(item, s.lastExtracted,
+            { allowUnstampedForRecord: true }));
+        state.other.forEach((item) => fcStampDocumentPhoto(item, 'other', s.lastExtracted));
+      }
       if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
         const strippedSlots = s.pulledImages.filter(isStrippedPhotoEntry)
           .map((im) => normalizePhotoSlot(im.slot) || im.slot);
@@ -12237,6 +12446,23 @@ function handleIncomingMessages(e) {
     // Auto-Fill (trigger false) and stale injector events (no run
     // or an old run) never create/open/update the popup.
     const detail0 = e.data.detail || {};
+    const responseBinding = detail0._fcBinding || null;
+    const currentHeadKey = fcHeadIdentityKey(state.lastExtracted);
+    const bindingMatches = !!(responseBinding && pendingAutofillBinding
+      && Number(responseBinding.runId) === Number(pendingAutofillBinding.runId)
+      && responseBinding.headKey === pendingAutofillBinding.headKey
+      && responseBinding.headKey === currentHeadKey
+      && Number(responseBinding.generation) === Number(familyGeneration));
+    const carriesFamilyState = !!(detail0.halnagad
+      || detail0.correctionsApplied !== undefined
+      || detail0.correctionsLanded || detail0.serverScore
+      || detail0.requestResult);
+    if (carriesFamilyState && !bindingMatches
+        && !(detail0.requestMode && typeof isActiveRequestEvent === 'function'
+          && isActiveRequestEvent(detail0)
+          && (!responseBinding || responseBinding.headKey === currentHeadKey))) {
+      return; // stale Auto-Fill response for another family/run
+    }
     const requestEvent = !!(detail0.requestMode || detail0.requestResult
       || detail0.requestProgress || detail0.captchaOcrRequest
       || detail0.captchaImageUpdate || detail0.captchaStatus);
@@ -12440,6 +12666,8 @@ function handleIncomingMessages(e) {
       return;
     }
     if (res.success && res.payload) {
+      familyGeneration++;
+      fcClearFamilyCarriers('pull');
       // Photos ride separately from the text data: keep base64 out of
       // lastExtracted (and the Raw JSON view) — they live in state.
       // (v4.9.57) A pulled photo's dataUrl is a data: URL when the
@@ -12458,6 +12686,7 @@ function handleIncomingMessages(e) {
         halnagadBeneficiary: !!(res.payload.halnagad && res.payload.halnagad.isBeneficiary),
       });
       const pulledOwner = currentPhotoOwner();
+      fcPruneDocumentPhotos('pull', state.lastExtracted);
       // (v4.9.343) Injector-stamped owner must match pulled head;
       // a mismatched pulled photo drops, never restamps.
       for (let i = pulled.length - 1; i >= 0; i--) {
@@ -12491,10 +12720,7 @@ function handleIncomingMessages(e) {
         // captured slots no longer win over this family's photos.
         const kept = dedupePhotoEntries(state.pulledImages).filter((im) =>
           (im.replace || im.captured || im.source === 'camera' || im.source === 'upload')
-          && pulledOwner && (photoOwnerMatches(im, pulledOwner)
-            || (!prevPullOwner && !isHttpsPhotoEntry(im)
-              && im.owner && im.owner.pending
-              && im.hash === photoDataHash(im.dataUrl))));
+          && pulledOwner && photoOwnerMatches(im, pulledOwner));
         kept.forEach((im) => stampPhotoEntry(im, pulledOwner));
         const keptSlots = new Set(kept.map((im) => im.slot));
         state.pulledImages = dedupePhotoEntries(pulled.filter((im) => !keptSlots.has(normalizePhotoSlot(im.slot))).concat(kept));
@@ -12573,6 +12799,15 @@ function applyHalnagadBenefit(hg) {
     && halnagadAutoStartToken && typeof halnagadPayloadFingerprint === 'function')
     ? halnagadPayloadFingerprint(state.lastExtracted) : '';
   if (!hg || !hg.program) { state.halnagad = null; renderHalnagadNote(); return; }
+  {
+    const current = state.lastExtracted && state.lastExtracted.head;
+    const currentId = current ? fcCanonicalIdValue(fcRecordRawId(current, true), current.dob, 'NID') : '';
+    const hgId = hg.headId ? fcCanonicalIdValue(hg.headId, hg.headDob || hg.dob, 'NID') : '';
+    if (hgId && currentId && hgId !== currentId) return;
+    const hgDob = photoDobIso(hg.headDob || hg.dob || '');
+    const currentDob = current ? fcRecordDobKey(current) : '';
+    if (hgDob && currentDob && hgDob !== currentDob) return;
+  }
   if (hg.isBeneficiary && !Number(hg.cardId || 0)) {
     hg = { ...hg, cardId: benefitAutoCardIdFromProgram(hg.program) };
   }
@@ -12920,13 +13155,23 @@ function reconcileDocType(opts) {
 // and a 13-digit NID converted with the DOB year — so a correction
 // recorded before conversion still matches the converted person.
 function canonicalCorrectionIdKey(rawId, rawDob, docType) {
-  const digits = toEnglishDigits(String(rawId || '')).replace(/\s+/g, '');
+  let raw = String(rawId || '');
+  let dobRaw = rawDob;
+  if (raw.includes('|')) {
+    const parts0 = raw.split('|');
+    raw = parts0[0];
+    if (!dobRaw && parts0[1]) dobRaw = parts0[1];
+    else if (dobRaw && parts0[1]
+        && fcRecordDobKey({ dob: parts0[1] }) !== fcRecordDobKey({ dob: dobRaw })) return '';
+  }
+  let digits = toEnglishDigits(raw).replace(/\D+/g, '');
   if (!digits) return '';
   if (String(docType || '').toUpperCase().trim() !== 'BRN' && digits.length === 13) {
-    const y = (typeof idBirthYear === 'function') ? idBirthYear(rawDob) : null;
-    if (y) return y + digits;
+    const y = (typeof idBirthYear === 'function') ? idBirthYear(dobRaw) : null;
+    if (y) digits = y + digits;
   }
-  return digits;
+  const dob = fcRecordDobKey({ dob: dobRaw });
+  return dob ? digits + '|' + dob : digits;
 }
 function inferDocType(idStr, explicitType) {
   const up = String(explicitType || '').toUpperCase().trim();
@@ -12967,8 +13212,9 @@ function inferDocType(idStr, explicitType) {
 function identityRecordId(record, isHead) {
   if (!record) return '';
   const isBrn = String(record.doc_type || '').toUpperCase().trim() === 'BRN';
-  const keys = isBrn ? ['brn_id', 'nid_or_brn', 'nid']
-    : (isHead ? ['nid', 'nid_or_brn', 'brn_id'] : ['nid_or_brn', 'nid', 'brn_id']);
+  const keys = isHead ? ['nid', 'nid_or_brn', 'verification_number']
+    : (isBrn ? ['brn_id', 'nid_or_brn', 'nid', 'verification_number']
+      : ['nid_or_brn', 'nid', 'verification_number', 'brn_id']);
   for (const k of keys) {
     const v = record[k];
     if (v !== undefined && v !== null && String(v).trim() !== '') return v;
@@ -17951,6 +18197,7 @@ function transliterateBanglaToEnglish(bn) {
 // card, and the hand-typed count (count_overrides) is shown next to
 // the auto count when they differ.
 function householdCountGroups(data) {
+  if (data && typeof fcCanonicalizeFamilyRecord === 'function') fcCanonicalizeFamilyRecord(data);
   const people = [];
   if (data.head && (data.head.nid || data.head.name_bn || data.head.name_en || data.head.dob)) {
     people.push({ ...data.head, _isHead: true });
@@ -18034,6 +18281,7 @@ function updatePmtOccupationControl(data, active) {
 
 function recalculateHouseholdSummary(data) {
   if (!data) return;
+  if (typeof fcCanonicalizeFamilyRecord === 'function') fcCanonicalizeFamilyRecord(data);
   if (typeof uppercaseEnglishNames === 'function') uppercaseEnglishNames(data);
   const allPeople = [];
   if (data.head && (data.head.nid || data.head.name_bn || data.head.name_en || data.head.dob)) {
@@ -18313,12 +18561,32 @@ function recalculateHouseholdSummary(data) {
 let deferSyncJsonOutput = false;
 let deferredSyncScheduled = false;
 function syncJsonOutput() {
+  if (state.lastExtracted) {
+    const priorHeadKey = state.lastExtracted._fcIdentity
+      && state.lastExtracted._fcIdentity.headKey;
+    fcCanonicalizeFamilyRecord(state.lastExtracted);
+    const nextHeadKey = fcHeadIdentityKey(state.lastExtracted);
+    if (priorHeadKey && nextHeadKey && priorHeadKey !== nextHeadKey) {
+      familyGeneration++;
+      fcClearFamilyCarriers('head-change');
+      state.halnagad = null;
+      if (state.lastExtracted.corrections) delete state.lastExtracted.corrections.head;
+      delete state.lastExtracted.full_form_dump;
+      state.pulledImages = [];
+      if (typeof clearRequestResult === 'function') clearRequestResult('head-change');
+      pruneIdentityStateToFamily(state.lastExtracted);
+    }
+    state.lastExtracted._fcIdentity = { headKey: nextHeadKey,
+      generation: familyGeneration };
+  }
   if (typeof reconcileRequestResultWithPanel === 'function') {
     reconcileRequestResultWithPanel('panel-edit', { final: true });
   }
   // (v4.9.343) Hand-editing head ID/DOB/name to another person
   // drops the previous head's photos instead of sending them.
   reconcilePulledPhotoOwners('panel-edit');
+  fcPruneDocumentPhotos('panel-edit', state.lastExtracted,
+    { allowPendingGeneration: true });
   if (!state.lastExtracted) return;
   if (panelCameraWorkDeferred) { deferredJsonSyncPending = true; return; }
   sanitizeBenefitCardsInData(state.lastExtracted);
@@ -18339,7 +18607,7 @@ function addImage(category, base64, name, source) {
   // source: 'upload' (file / import — the crop editor auto-scans it) or
   // 'camera' (in-panel capture — a green lock straightens the shot on
   // Capture, so the crop editor never auto-scans it).
-  state[category].push({ id: nextId++, base64, name: name || 'Card.jpg', relation: 'Auto', boundRef: null, boundRefs: [], source: source || 'upload' });
+  state[category].push(fcStampDocumentPhoto({ id: nextId++, base64, name: name || 'Card.jpg', relation: 'Auto', boundRef: null, boundRefs: [], source: source || 'upload' }, category));
   // (v4.9.84) A new photo starts a new pending extraction: the People
   // cards hide again until an extraction attempt ends. (Hand-typed
   // content keeps them visible via peopleCardsVisible.)
@@ -20682,6 +20950,8 @@ let photoSlotUploadTarget = null;
 // its source ('camera' | 'upload') for the Retake label.
 let activePhotoSlot = null;
 let activePhotoSource = null;
+let activePhotoGeneration = 0;
+let activeCategoryGeneration = 0;
 
 // Open the in-panel camera for one form-photo slot. Falls back to
 // the slot's file picker when the camera is blocked or missing.
@@ -20720,6 +20990,7 @@ function openPhotoSlotUpload(slot) {
 function openCropForPhotoSlot(slot, b64, name, source) {
   if (!photoSlotDef(slot) || !b64) return;
   activePhotoSlot = slot;
+  activePhotoGeneration = familyGeneration;
   activePhotoSource = source || 'camera';
   activeCategory = null;
   activeCropItem = null;
@@ -20887,6 +21158,7 @@ function clearCurrentFamilyCheckResult() {
 }
 function clearAll() {
   invalidateFamilyAsync();
+  fcClearFamilyCarriers('reset');
   if (typeof clearServerScore === 'function') clearServerScore();
   if (typeof clearRequestResult === 'function') clearRequestResult('reset');
   if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
@@ -20965,6 +21237,7 @@ async function handleUpload(e, category, droppedFiles = null) {
         setStatus('Could not load this photo for cropping.', 'err');
       };
       activeCategory = category;
+      activeCategoryGeneration = familyGeneration;
       activeCropItem = null;
       activeCropName = file.name;
       // Show the crop screen immediately; the photo draws as soon as it decodes.
@@ -22187,6 +22460,10 @@ async function switchPanelCamera() {
 // each new photo one by one. Apply Crop saves and advances; Retake opens
 // the camera for a fresh shot of that photo (the queue resumes after it).
 function queueCrops(items) {
+  items.forEach((item) => {
+    if (item && !item.slot) fcStampDocumentPhoto(item, item.documentCategory || itemCategory(item));
+    if (item) item.cropGeneration = familyGeneration;
+  });
   cropQueue.push(...items);
   cropQueueTotal += items.length;
   // Fresh queue (nothing was waiting): open the first crop now.
@@ -22196,7 +22473,10 @@ function queueCrops(items) {
 
 function openNextQueuedCrop() {
   const titleEl = $('cropModalTitle');
-  const item = cropQueue.shift();
+  let item = cropQueue.shift();
+  while (item && Number(item.cropGeneration) !== Number(familyGeneration)) {
+    item = cropQueue.shift();
+  }
   if (!item) {
     cropQueueTotal = 0;
     if (titleEl) titleEl.textContent = 'Crop, Scan, Rotate & Zoom Image';
@@ -22207,6 +22487,9 @@ function openNextQueuedCrop() {
 }
 
 function openCropForImage(item) {
+  if (item && item.cropGeneration !== undefined
+      && Number(item.cropGeneration) !== Number(familyGeneration)) return;
+  if (item) item.cropGeneration = familyGeneration;
   activeCropItem = item;
   activeCategory = null;
   setRetakeLabel(item.source === 'camera');
@@ -23532,7 +23815,9 @@ function setupNativeCropper() {
       // originalDataUrl, so a re-crop starts from the original. The
       // cropped photo is compressed to the site's size limit for the
       // slot before it is stored.
-      if (croppedItem.slot) {
+      if (Number(croppedItem.cropGeneration) !== Number(familyGeneration)) {
+        setStatus('Photo belongs to previous family — crop not applied.', 'err');
+      } else if (croppedItem.slot) {
         if (!croppedItem.originalDataUrl) croppedItem.originalDataUrl = croppedItem.dataUrl;
         croppedItem.dataUrl = 'data:image/jpeg;base64,' + await compressBase64ToLimit(b64, photoSlotMaxBytes(croppedItem.slot));
         // (v4.9.94) A re-crop is a deliberate edit of a camera/upload
@@ -23543,8 +23828,7 @@ function setupNativeCropper() {
         if (croppedItem.captured || croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
         if (croppedItem.source === 'website-pull') { croppedItem.source = 'upload'; croppedItem.replace = true; delete croppedItem.sourceProof; delete croppedItem.sourceRecord; }
         // (v4.9.343) Re-crop restamps owner/hash for the new bytes.
-        stampPhotoEntry(croppedItem, currentPhotoOwner()
-          || (croppedItem.owner && !croppedItem.owner.pending ? croppedItem.owner : null));
+        stampPhotoEntry(croppedItem, currentPhotoOwner());
         renderPulledImages();
       } else {
         // Keep the original (first crop only) so a crop you didn't like can
@@ -23554,6 +23838,7 @@ function setupNativeCropper() {
           croppedItem.originalBase64 = await downscaleBase64(croppedItem.base64);
         }
         croppedItem.base64 = b64;
+        fcStampDocumentPhoto(croppedItem, itemCategory(croppedItem));
         renderPreviews('head');
         renderPreviews('other');
       }
@@ -23574,12 +23859,21 @@ function setupNativeCropper() {
       // Auto-Fill uploads it over the form's photo.
       const slot = activePhotoSlot;
       const source = activePhotoSource || 'camera';
+      const slotGeneration = activePhotoGeneration;
       activePhotoSlot = null;
       activePhotoSource = null;
       const fitted = await compressBase64ToLimit(b64, photoSlotMaxBytes(slot));
+      if (Number(slotGeneration) !== Number(familyGeneration)) {
+        setStatus('Photo belongs to previous family — crop not applied.', 'err');
+        return;
+      }
       setPulledPhoto(slot, fitted, source);
       const def = photoSlotDef(slot);
       setStatus(`${def ? def.name : 'Photo'} saved — ready for Auto-Fill.`, 'ok');
+    } else if (activeCategory
+        && Number(activeCategoryGeneration) !== Number(familyGeneration)) {
+      activeCategory = null; retakeItem = null;
+      setStatus('Photo belongs to previous family — crop not applied.', 'err');
     } else if (activeCategory) {
       // Single upload (or retake via the file picker): the photo is only
       // added when Apply Crop is tapped. A retake replaces the old photo
@@ -23593,6 +23887,7 @@ function setupNativeCropper() {
         replacing.name = activeCropName || replacing.name;
         replacing.originalBase64 = null; // the old original belongs to the old shot
         replacing.source = 'upload';
+        fcStampDocumentPhoto(replacing, itemCategory(replacing));
         renderPreviews(itemCategory(replacing));
         saveSessionState();
         if (cropQueue.length) {
@@ -23608,7 +23903,7 @@ function setupNativeCropper() {
         const origB64 = rawImage && rawImage.src ? rawImage.src.split(',')[1] : '';
         const item = { id: nextId++, base64: b64, name: activeCropName || 'Cropped_Photo.jpg', relation: 'Auto', boundRef: null, boundRefs: [], source: 'upload' };
         if (origB64 && origB64 !== b64) item.originalBase64 = await downscaleBase64(origB64);
-        state[cat].push(item);
+        state[cat].push(fcStampDocumentPhoto(item, cat));
         renderPreviews(cat);
         saveSessionState();
         setStatus('Cropped photo added.', 'ok');
@@ -23703,15 +23998,24 @@ function samePersonId(a, b) {
 // DOB/name is a duplicate-ID different person: no values carry.
 function samePersonRecord(a, b) {
   if (!a || !b) return false;
-  const da = normalizeVerdictDob(parseNidDob(a.dob));
-  const db = normalizeVerdictDob(parseNidDob(b.dob));
-  if (da && db && da !== db) return false;
-  const ta = String(a.doc_type || '').toUpperCase().trim();
-  const tb = String(b.doc_type || '').toUpperCase().trim();
-  if (ta && tb && ta !== tb) return false;
-  return photoNamesCompatible(
-    { nameEn: a.name_en, nameBn: a.name_bn },
-    { nameEn: b.name_en, nameBn: b.name_bn });
+  const idOf = (r) => {
+    const raw = (typeof fcRecordRawId === 'function') ? fcRecordRawId(r, false)
+      : (r && (r.nid_or_brn || r.nid || r.verification_number || r.brn_id || r.brn));
+    return (typeof fcCanonicalIdValue === 'function')
+      ? fcCanonicalIdValue(raw, r && r.dob, r && r.doc_type)
+      : String(raw || '').replace(/\D+/g, '');
+  };
+  const ia = idOf(a), ib = idOf(b);
+  if (ia && ib && ia !== ib) return false;
+  const dobOf = (r) => (typeof fcRecordDobKey === 'function')
+    ? fcRecordDobKey(r)
+    : ((String((r && (r.dob || r.date_of_birth)) || '')
+        .match(/(\d\d\d\d)-(\d\d)-(\d\d)/) || [])[0]
+      || (() => { const m = String((r && (r.dob || r.date_of_birth)) || '')
+          .match(/(\d\d?)\/(\d\d?)\/(\d\d\d\d)/);
+        return m ? m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0') : ''; })());
+  const da = dobOf(a), db = dobOf(b);
+  return !!(da && db && da === db);
 }
 function prevMemberBenefitById(prev, nidOrBrn, ref) {
   // (v4.9.239) Prev lookup crosses roles: the same person may have
@@ -23723,7 +24027,11 @@ function prevMemberBenefitById(prev, nidOrBrn, ref) {
   if (prev.head) people.push(prev.head);
   if (Array.isArray(prev.family_members)) people.push(...prev.family_members);
   const hits = people.filter((m) => {
-    const id = toEnglishDigits(String(m?.nid_or_brn || m?.nid || m?.brn_id || '')).replace(/\s+/g, '');
+    const rawId = (typeof fcRecordRawId === 'function') ? fcRecordRawId(m, false)
+      : (m && (m.nid_or_brn || m.nid || m.verification_number || m.brn_id || m.brn));
+    const id = (typeof fcCanonicalIdValue === 'function')
+      ? fcCanonicalIdValue(rawId, m && m.dob, m && m.doc_type)
+      : String(rawId || '').replace(/\D+/g, '');
     return id && id === want && (!ref || samePersonRecord(m, ref));
   });
   return hits.length === 1 ? hits[0] : null;
@@ -23745,7 +24053,7 @@ function prevMemberBenefitById(prev, nidOrBrn, ref) {
 // another row carrying the same number.
 function fcPersonIdKey(rec) {
   if (!rec) return '';
-  const raw = rec.nid_or_brn || rec.nid || rec.brn_id || '';
+  const raw = rec.nid_or_brn || rec.nid || rec.verification_number || rec.brn_id || rec.brn || '';
   const digits = toEnglishDigits(String(raw)).replace(/\D+/g, '');
   if (!digits) return '';
   const type = String(rec.doc_type || '').toUpperCase().trim() === 'BRN' ? 'BRN' : 'NID';
@@ -23754,6 +24062,9 @@ function fcPersonIdKey(rec) {
     if (y) return type + '|' + y + digits;
   }
   return type + '|' + digits;
+}
+function fcCorrectionPersonKey(rec, isHead) {
+  return fcPersonIdentityKey(rec, isHead);
 }
 function fcPeopleById(people) {
   const map = new Map(); const dup = new Set();
@@ -23817,16 +24128,32 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder) {
     || (Array.isArray(v) && v.length === 0);
   const corrFor = (isHead, key, person) => {
     const out = {};
+    const identityKey = ((typeof fcCorrectionPersonKey === 'function')
+      ? fcCorrectionPersonKey(person, isHead) : '')
+      || String((person && (person.nid_or_brn || person.nid
+        || person.verification_number || person.brn_id || person.brn)) || '')
+        .replace(/\D+/g, '');
     const grab = (src) => {
       if (!src || typeof src !== 'object') return;
       let bag = null;
-      if (isHead) bag = src.head;
-      else if (src.members) {
-        const bagKey = src.members[key] ? key
-          : Object.keys(src.members).find((k) =>
-            fcPersonIdKey({ nid_or_brn: k,
-              dob: person && person.dob,
-              doc_type: person && person.doc_type }) === key);
+      if (isHead) {
+        // Head corrections follow exact head NID+DOB, never role.
+        const srcHeadKey = src === (prev && prev.corrections)
+          ? ((typeof fcHeadIdentityKey === 'function') ? fcHeadIdentityKey(prev) : '') : identityKey;
+        if (identityKey && srcHeadKey === identityKey) bag = src.head;
+      } else if (src.members && identityKey) {
+        const bagKey = src.members[identityKey] ? identityKey
+          : Object.keys(src.members).find((k) => {
+            const parts = String(k).split('|');
+            // Legacy ID-only member keys are accepted only when the
+            // current member ID+DOB is the person being corrected;
+            // new keys carry ID+DOB and must match exactly.
+            return k === identityKey
+              || (parts.length < 2
+                && (typeof fcCanonicalIdValue === 'function' && typeof fcRecordRawId === 'function'
+                  && fcCanonicalIdValue(k, person.dob, person.doc_type)
+                  === fcCanonicalIdValue(fcRecordRawId(person, false), person.dob, person.doc_type)));
+          });
         bag = bagKey ? src.members[bagKey] : null;
       }
       if (bag && typeof bag === 'object') Object.assign(out, bag);
@@ -23868,7 +24195,7 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder) {
     if (nd) newNdCount.set(nd, (newNdCount.get(nd) || 0) + 1);
   });
   const changedIdPrev = new Map();
-  unmatchedNew.forEach((p) => {
+  if (false) unmatchedNew.forEach((p) => {
     const nd = nameDobKey(p);
     if (!nd || prevNdDup.has(nd) || newNdCount.get(nd) !== 1) return;
     const old = prevByNameDob.get(nd);
@@ -24089,6 +24416,16 @@ function fcRekeyPersonId(data, oldRawId, newRawId, dob, docType) {
 
 function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = null) {
   const s = (v) => (v == null ? '' : String(v).trim());
+  const fcHeadKey = (typeof fcHeadIdentityKey === 'function') ? fcHeadIdentityKey : (rec) => {
+    const h = rec && rec.head ? rec.head : rec;
+    if (!h || String(h.doc_type || 'NID').toUpperCase() === 'BRN') return '';
+    const id = String(h.nid || h.nid_or_brn || h.verification_number || '').replace(/\D+/g, '');
+    const rawDob = String(h.dob || h.date_of_birth || '');
+    const iso = (rawDob.match(/(\d\d\d\d)-(\d\d)-(\d\d)/) || [])[0]
+      || (() => { const m = rawDob.match(/(\d\d?)\/(\d\d?)\/(\d\d\d\d)/);
+        return m ? m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0') : ''; })();
+    return id && iso ? 'NID|' + id + '|' + iso : '';
+  };
   const legacyId = (v, opts) => (typeof optionIdFromLabel === 'function' ? optionIdFromLabel(v, opts) : Number(v));
   const legacyIds = (arr, opts) => {
     const raw = Array.isArray(arr) ? arr : normalizeFacilityIds(arr);
@@ -24116,7 +24453,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // key, but a record saved / imported before the fix may not) — read
   // either key, never let a wrong-key record destroy the NID on
   // rebuild. The canonical output key stays `nid`.
-  const headIdRaw = s(h.nid) || s(h.nid_or_brn) || s(h.brn_id);
+  const headIdRaw = s(h.nid) || s(h.nid_or_brn) || s(h.verification_number);
   const cleanHeadId = checkIdNumber(headIdRaw, headDob, h.doc_type).value;
   // Remember a converted 13-digit NID (v4.9.49): this 17-digit value
   // is an NID, so the manual 17-digit rule must not flip it to BRN.
@@ -24127,8 +24464,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const head = {
     // A 13-digit number is always an old NID (a BRN is 17 digits), so
     // a converted 13-digit ID stays NID even though it is 17 digits now.
-    doc_type: (toEnglishDigits(headIdRaw).replace(/\s+/g, '').length === 13
-      && String(h.doc_type || '').toUpperCase().trim() !== 'BRN') ? 'NID' : inferDocType(cleanHeadId, h.doc_type),
+    doc_type: 'NID',
     doc_type_hand_picked: h.doc_type_hand_picked === true,
     doc_type_hand_value: h.doc_type_hand_value || '',
     gender: headGender,
@@ -24159,7 +24495,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // derives/defaults so the head profession is never missing.
   {
     const prevHeadId0 = prev && prev.head ? (prev.head.nid || prev.head.nid_or_brn) : '';
-    const sameHead0 = !!(prev && prev.head && samePersonId(cleanHeadId, prevHeadId0));
+    const sameHead0 = !!(prev && prev.head && typeof fcHeadIdentityKey === 'function' && fcHeadKey(prev) && fcHeadKey(prev) === fcHeadKey({head:{nid:cleanHeadId,dob:headDob,doc_type:'NID'}}));
     const optProf = raw?.form_defaults?.head_options?.profession;
     const corrProf = raw?.corrections?.head?.profession;
     const prevHeadPerson = prevMemberBenefitById(prev, cleanHeadId, head);
@@ -24238,7 +24574,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const prevMaritalUsable = !!(prev && prev.head
     && prev.head.marital_status !== undefined && prev.head.marital_status !== null
     && String(prev.head.marital_status).trim() !== ''
-    && (!prevHeadIdForMarital || samePersonId(cleanHeadId, prevHeadIdForMarital)));
+    && fcHeadKey(prev) === fcHeadKey({head:{nid:cleanHeadId,dob:headDob,doc_type:'NID'}}));
   if (corrMarital !== undefined && corrMarital !== null && String(corrMarital).trim() !== '') {
     head.marital_status = maritalIdForGender(Number(corrMarital), head.gender || h.gender);
     head.maritial_status_id = head.marital_status; head.marital_inference = 'explicit';
@@ -24343,11 +24679,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       { nameEn: prev.head.name_en, nameBn: prev.head.name_bn },
       { nameEn: head.name_en, nameBn: head.name_bn });
   const householdBlankPrev = !!(prev && prev.head && !prevHeadId
-    && !(householdDobConflict && !householdNameCompatible));
-  const headHouseholdPrevRaw = (prev && prev.head && (householdBlankPrev
-    || (householdIdMatch
-      && !(householdDobConflict && !householdNameCompatible))))
-    ? prev.head : null;
+    && normOpts && normOpts.source === 'extract'
+    && prev._fcIdentity && Number(prev._fcIdentity.generation) === Number(normOpts.generation));
+  const householdExactPrev = !!(prev && prev.head
+    && fcHeadKey(prev)
+    && fcHeadKey(prev) === fcHeadKey({ head }));
+  const headHouseholdPrevRaw = (prev && prev.head
+    && (householdBlankPrev || householdExactPrev)) ? prev.head : null;
   const householdCarry = !!headHouseholdPrevRaw;
   // Explicit household sources, fieldwise (v4.9.360): a raw
   // household object / form_defaults.household fills only keys
@@ -24631,7 +24969,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // that came from the head role may still carry `nid` — read either
     // key, never let a wrong-key record destroy the NID on rebuild.
     // The canonical output key stays `nid_or_brn`.
-    const rawMemId = toEnglishDigits(s(m?.nid_or_brn) || s(m?.nid) || s(m?.brn_id)).replace(/\s+/g, '');
+    const rawMemId = toEnglishDigits(s(m?.nid_or_brn) || s(m?.nid) || s(m?.verification_number) || s(m?.brn_id) || s(m?.brn)).replace(/\s+/g, '');
     const memDobEarly = normalizeDob(m?.dob);
     // 13-digit old NID -> 17 digits with the birth year (v4.9.47).
     const cleanMemId = checkIdNumber(rawMemId, memDobEarly, m?.doc_type).value;
@@ -24652,8 +24990,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const memRelId = Number(m?.relationship_id || m?.relation_id || 0);
     if (m?.is_self === true || rel === 'Head/Self' || rel === 'Self'
       || memRelId === 260 || memRelId === 185
-      || (cleanMemId && cleanHeadId && samePersonId(cleanMemId, cleanHeadId)
-        && samePersonRecord(m, h))) {
+      || (cleanMemId && cleanHeadId && samePersonId(cleanMemId, cleanHeadId))) {
       continue;
     }
 
@@ -25053,10 +25390,15 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       // person (strong proof merges, then the sanitize gate) —
       // a duplicated row must not double-apply benefit state.
       const dup = entry.nid_or_brn
-        ? deduped.find((x) => x.nid_or_brn && samePersonId(x.nid_or_brn, entry.nid_or_brn)
-            && samePersonRecord(x, entry))
+        ? deduped.find((x) => x.nid_or_brn && samePersonId(x.nid_or_brn, entry.nid_or_brn))
         : null;
       if (dup) {
+        if (fcRecordDobKey(dup) && fcRecordDobKey(entry)
+            && fcRecordDobKey(dup) !== fcRecordDobKey(entry)) {
+          dup._identityConflict = 'Duplicate ID ' + fcMaskIdentityId(entry.nid_or_brn)
+            + ': family members have different dates of birth.';
+        }
+        fcMergeDuplicatePerson(dup, entry);
         dup.facilities_card_proof = {
           ...strongBenefitCardProof(entry), ...strongBenefitCardProof(dup),
         };
@@ -25070,11 +25412,16 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
 
     const strongName = String(entry.name_bn || entry.name_en || '').trim().toLowerCase();
     const key = entry.nid_or_brn
-      ? entry.nid_or_brn + '|' + normalizeVerdictDob(parseNidDob(entry.dob))
+      ? entry.nid_or_brn
       : (strongName && entry.dob ? strongName + '|' + entry.dob
         : 'row|' + deduped.length + '|' + Math.random());
     if (key && seen.has(key)) {
       const existing = deduped[seen.get(key)];
+      if (entry.nid_or_brn && fcRecordDobKey(existing) && fcRecordDobKey(entry)
+          && fcRecordDobKey(existing) !== fcRecordDobKey(entry)) {
+        existing._identityConflict = 'Duplicate ID ' + fcMaskIdentityId(entry.nid_or_brn)
+          + ': family members have different dates of birth.';
+      }
       for (const k of Object.keys(existing)) {
         if (k === 'source_images') {
           existing.source_images = Array.from(new Set([...existing.source_images, ...entry.source_images]));
@@ -25164,8 +25511,36 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const result = {
     head,
     family_members: deduped,
-    form_defaults: mergedFormDefaults
+    form_defaults: mergedFormDefaults,
+    _fcIdentity: {
+      headKey: fcHeadKey({ head }),
+      generation: normOpts && normOpts.generation !== undefined
+        ? Number(normOpts.generation)
+        : (typeof familyGeneration !== 'undefined' ? familyGeneration : 0),
+    },
   };
+  {
+    const conflicts = [];
+    if (String(h.doc_type || '').toUpperCase() === 'BRN') {
+      conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
+    }
+    for (const m of deduped) if (m._identityConflict) conflicts.push(m._identityConflict);
+    for (const m of members) {
+      const rawId = (typeof fcRecordRawId === 'function') ? fcRecordRawId(m, false)
+      : (m && (m.nid_or_brn || m.nid || m.verification_number || m.brn_id || m.brn));
+    const id = (typeof fcCanonicalIdValue === 'function')
+      ? fcCanonicalIdValue(rawId, m && m.dob, m && m.doc_type)
+      : String(rawId || '').replace(/\D+/g, '');
+      if (id && cleanHeadId && id === cleanHeadId
+          && fcRecordDobKey(m) && fcRecordDobKey(head)
+          && fcRecordDobKey(m) !== fcRecordDobKey(head)) {
+        conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
+          + ': head and family member have different dates of birth.');
+      }
+    }
+    if (conflicts.length) result.identity_conflicts = Array.from(new Set(conflicts));
+    deduped.forEach((m) => delete m._identityConflict);
+  }
 
   // Cash usage (v4.9.37): keep the 2500 Tk distribution (and the cap
   // the site sent) across a re-normalize, or the panel's amounts
@@ -25286,8 +25661,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // carry only for the same head person (a different family must
   // never inherit them).
   const prevHeadSame = !!(prev && prev.head && headSamePerson
-    && samePersonId(cleanHeadId, prev.head.nid || prev.head.nid_or_brn)
-    && samePersonRecord(prev.head, head));
+    && fcHeadKey(prev) && fcHeadKey(prev) === fcHeadKey(result));
   // (v4.9.360) Corrections merge fieldwise: carried previous
   // hand corrections (incl. blank-form mobile) survive a
   // people-only extract; explicit raw corrections win per key.
@@ -25338,9 +25712,15 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       result.cash_usage_source = 'explicit-modified';
     }
     if (result.corrections && result.corrections.members) {
-      const present = new Set((result.family_members || []).map((m) => String(m.nid_or_brn || '').replace(/\s+/g, '')));
+      const presentKeys = new Set((result.family_members || [])
+        .map((m) => fcPersonIdentityKey(m, false)).filter(Boolean));
+      const presentIds = new Set((result.family_members || [])
+        .map((m) => fcCanonicalIdValue(fcRecordRawId(m, false), m.dob, m.doc_type)).filter(Boolean));
       for (const k of Object.keys(result.corrections.members)) {
-        if (!present.has(String(k).replace(/\s+/g, ''))) delete result.corrections.members[k];
+        const parts = String(k).split('|');
+        const keep = presentKeys.has(k)
+          || (parts.length < 2 && presentIds.has(fcCanonicalIdValue(k, '', '')));
+        if (!keep) delete result.corrections.members[k];
       }
     }
     const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && householdCarry ? prev.nameCorrectionPicker : null);
@@ -25400,6 +25780,20 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     explicitMarital: result.head.marital_inference === 'explicit'
       ? result.head.marital_status : 0
   });
+  {
+    const priorConflicts = Array.isArray(result.identity_conflicts)
+      ? result.identity_conflicts.slice() : [];
+    const found = (typeof fcCanonicalizeFamilyRecord === 'function') ? fcCanonicalizeFamilyRecord(result) : [];
+    const all = Array.from(new Set([...priorConflicts, ...found]));
+    if (all.length) result.identity_conflicts = all;
+    result._fcIdentity = {
+      headKey: fcHeadKey(result),
+      generation: result._fcIdentity && result._fcIdentity.generation !== undefined
+        ? result._fcIdentity.generation
+        : (typeof familyGeneration !== 'undefined' ? familyGeneration : 0),
+    };
+    recalculateHouseholdSummary(result);
+  }
   return result;
 }
 
@@ -25469,6 +25863,12 @@ async function copyTextSafe(val) {
 }
 
 function bindExtractedDataToThumbnails(data) {
+  fcPruneDocumentPhotos('bind', data, { allowPendingGeneration: true });
+  [...state.head, ...state.other].forEach((item) => {
+    if (item.documentOwner && item.documentOwner.pending) {
+      fcStampDocumentPhoto(item, itemCategory(item), data);
+    }
+  });
   // (v4.9.315) Photo attribution follows the person ID:
   // stamp each bound photo with its person's normalized
   // NID/BRN before clearing index refs, so a re-extract
@@ -25484,7 +25884,7 @@ function bindExtractedDataToThumbnails(data) {
         : (Array.isArray(prevData315.family_members)
           ? prevData315.family_members[ref.index] : null);
       const k = person && typeof fcPersonIdKey === 'function'
-        ? fcPersonIdKey(person) : '';
+        ? fcPersonIdentityKey(person, ref.type === 'head') : '';
       if (k) ids.add(k);
     }
     item.person_ids = Array.from(ids);
@@ -25494,8 +25894,7 @@ function bindExtractedDataToThumbnails(data) {
   state.head.forEach((item) => { item.boundRef = null; item.boundRefs = []; });
   state.other.forEach((item) => { item.boundRef = null; item.boundRefs = []; });
   const bindByPersonId315 = (person, ref) => {
-    const k = person && typeof fcPersonIdKey === 'function'
-      ? fcPersonIdKey(person) : '';
+    const k = person ? fcPersonIdentityKey(person, ref.type === 'head') : '';
     if (!k) return false;
     let bound = false;
     [...state.head, ...state.other].forEach((item) => {
@@ -25525,9 +25924,6 @@ function bindExtractedDataToThumbnails(data) {
       });
     }
     if (!bound) bound = bindByPersonId315(h, ref);
-    if (!bound && state.head[0]) {
-      addItemRef(state.head[0], ref);
-    }
   }
 
   if (Array.isArray(data.family_members)) {
@@ -25546,17 +25942,6 @@ function bindExtractedDataToThumbnails(data) {
       }
 
       if (!bound) bound = bindByPersonId315(m, ref);
-      if (!bound) {
-        if (m.relation === 'Husband') {
-          const targetHeadImg = state.head.find((it) => getItemRefs(it).length === 0) || state.head[1] || state.head[0];
-          if (targetHeadImg) addItemRef(targetHeadImg, ref);
-        } else if (state.other[fallbackOtherIdx]) {
-          addItemRef(state.other[fallbackOtherIdx], ref);
-          fallbackOtherIdx++;
-        } else if (state.other[0]) {
-          addItemRef(state.other[0], ref);
-        }
-      }
     });
 
     // NOTE: photos with no match stay unlinked on purpose. Copying the
@@ -25576,7 +25961,7 @@ function bindExtractedDataToThumbnails(data) {
         : (Array.isArray(data.family_members)
           ? data.family_members[ref.index] : null);
       const k = person && typeof fcPersonIdKey === 'function'
-        ? fcPersonIdKey(person) : '';
+        ? fcPersonIdentityKey(person, ref.type === 'head') : '';
       if (k) ids.add(k);
     }
     item.person_ids = Array.from(ids);
@@ -26072,6 +26457,13 @@ function makeMemberHead(memberIdx) {
   });
   data.head = headRec;
   data.family_members = members;
+  familyGeneration++;
+  fcClearFamilyCarriers('make-head');
+  data._fcIdentity = { headKey: fcHeadIdentityKey(data), generation: familyGeneration };
+  fcCanonicalizeFamilyRecord(data);
+  delete data.full_form_dump;
+  state.halnagad = null;
+  fcPruneDocumentPhotos('make-head', data);
   // (v4.9.77) The Halnagad detection is kept, not nulled: it is the
   // household's migration note, and the injector re-detects the
   // programme for the new head on the next fill (applyHalnagadBenefit
@@ -26203,6 +26595,7 @@ function makeMemberHead(memberIdx) {
   if (typeof reconcileRequestResultWithPanel === 'function') {
     reconcileRequestResultWithPanel('head-change', { final: true });
   }
+  saveSessionState();
   const unknown = Object.values(recalc.relsByIdx).filter((r) => !r).length + (recalc.oldHeadNewRel ? 0 : 1);
   setStatus(`Head is now ${headRec.name_bn || headRec.name_en || 'the selected member'} — relations recalculated.${unknown ? ` ${unknown} relation(s) could not be worked out and are set to Other Relative — please pick them.` : ' Please check the relations, then Auto-Fill.'}`, 'ok');
 }
@@ -26253,11 +26646,15 @@ function blankFormData() {
       pmt_wall: undefined,
       pmt_roof: undefined
     },
-    family_members: []
+    family_members: [],
+    _fcIdentity: { headKey: '',
+      generation: (typeof familyGeneration !== 'undefined') ? familyGeneration : 0 },
   };
 }
 
 function newBlankForm() {
+  familyGeneration++;
+  fcClearFamilyCarriers('new-form');
   if (typeof clearRequestResult === 'function') clearRequestResult('new-form');
   if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
   clearIdentityVerdicts();
@@ -26312,6 +26709,7 @@ function addManualMember() {
     is_abroad: 0,
     source_images: []
   });
+  fcCanonicalizeFamilyRecord(data);
   if (typeof fcRunFamilyGraph === 'function') fcRunFamilyGraph(data);
   renderExtractedCards(data);
   setStatus('Blank member added — type the details by hand. Gender and religion fill themselves from the name (মোঃ / মোছাঃ).', 'ok');
@@ -26378,7 +26776,7 @@ function weightedCashUsages(data) {
     ...((data && data.family_members) || [])].filter(Boolean);
   const ageOf = (p) => {
     const m = String((p && (p.dob || p.date_of_birth)) || '')
-      .match(/(\d{4})-(\d{2})-(\d{2})/);
+      .match(/(\d\d\d\d)-(\d\d)-(\d\d)/);
     if (!m) return null;
     const now = new Date();
     let age = now.getFullYear() - Number(m[1]);
@@ -27899,6 +28297,15 @@ function reapplyStoredBrnPortalSpellings() {
 
 async function runExtraction() {
   const extractGen = ++familyGeneration;
+  fcClearFamilyCarriers('extract');
+  if (state.lastExtracted && !fcHeadIdentityKey(state.lastExtracted)) {
+    state.lastExtracted._fcIdentity = { headKey: '', generation: extractGen };
+  }
+  [...state.head, ...state.other].forEach((item) => {
+    if (item.documentOwner && item.documentOwner.pending) item.familyGeneration = extractGen;
+  });
+  fcPruneDocumentPhotos('extract', state.lastExtracted,
+    { allowPendingGeneration: true });
   pendingPullGeneration = null; pendingRequestAfterPull = false;
   // (v4.9.136) Device activation gate: no token / off / expired
   // blocks Extract (localhost/dummy bypasses inside the check).
@@ -28169,7 +28576,7 @@ async function runExtraction() {
 
     if (extractGen !== familyGeneration) return;
     const prevExtractOwner = currentPhotoOwner();
-    const normalized = normalizeOutput(parsed, false, state.lastExtracted);
+    const normalized = normalizeOutput(parsed, false, state.lastExtracted, { source: 'extract', generation: extractGen });
     if (extractGen !== familyGeneration) return;
     state.lastExtracted = normalized;
     if (typeof reconcileRequestResultWithPanel === 'function') {
@@ -28178,8 +28585,9 @@ async function runExtraction() {
     // (v4.9.343) Extracting a new family drops the previous
     // family's form photos; pending captures adopt only when no
     // previous head existed (capture-first fresh family).
-    reconcilePulledPhotoOwners('extraction',
-      { adoptPending: !prevExtractOwner });
+    reconcilePulledPhotoOwners('extraction', { adoptPending: true });
+    fcPruneDocumentPhotos('extraction', state.lastExtracted,
+      { allowPendingGeneration: true });
     {
       const newOwner = currentPhotoOwner();
       if (prevExtractOwner && (!newOwner
@@ -28282,8 +28690,7 @@ function verificationIdentityForHead(record) {
   const id = halnagadHeadIdOf(record);
   const docRaw = corr.doc_type || corr.verification_type || head.doc_type
     || head.verification_type || '';
-  const docType = (String(docRaw).toUpperCase().trim() === 'BRN'
-    || Number(docRaw) === 2) ? 'BRN' : 'NID';
+  const docType = 'NID'; // head has no BRN identity
   const pick = (...vals) => {
     for (const v of vals) {
       if (v !== undefined && v !== null && String(v).trim() !== '') return v;
@@ -28297,7 +28704,7 @@ function verificationIdentityForHead(record) {
     // Verification-only subset: never send the full record on the
     // known-benefit path, so no personal/address/bank/PMT/member/
     // cash/photo/consent data can be pushed before Verify.
-    verification_type: docType === 'BRN' ? 2 : 1,
+    verification_type: 1,
     doc_type: docType,
     verification_number: id,
     name_bn: String(pick(corr.name_bn, head.name_bn) || '').trim(),
@@ -28310,7 +28717,7 @@ function verificationIdentityForHead(record) {
       ...(corr.name_en ? { name_en: corr.name_en } : {}),
       ...(isoDob ? { dob: isoDob } : {}),
       ...(corr.doc_type || corr.verification_type
-        ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
+        ? { verification_type: 1 } : {}),
     },
   };
 }
@@ -29265,19 +29672,12 @@ function requestResultHeadBinding(record) {
     : (typeof identityRecordId === 'function' ? identityRecordId(head, true)
       : (head.nid || head.nid_or_brn || head.brn_id || ''));
   const id = String(rawId || '').replace(/\D+/g, '');
-  const docType = verification && verification.doc_type
-    ? verification.doc_type
-    : (String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 'BRN' : 'NID');
   const dob = String((verification && verification.dob) || head.dob
     || head.date_of_birth || '').replace(/\D+/g, '');
-  const name = [(verification && verification.name_en) || head.name_en,
-      (verification && verification.name_bn) || head.name_bn]
-    .map((v) => String(v || '').trim().toUpperCase()
-      .replace(/\s+/g, ' ')).filter(Boolean).join('/');
-  if (!id || !dob || !name) return '';
-  // (v4.9.342) Binding is docType+ID+DOB+name: same ID+DOB on a
-  // different person must not inherit result/Resume/Family ID.
-  return requestResultHash([docType, id, dob, name].join('|'));
+  if (!id || !dob) return '';
+  // (v4.9.374) Binding is head NID + DOB exact only. Name and
+  // head BRN never prove reuse of result/Resume/Family ID.
+  return requestResultHash(['NID', id, dob].join('|'));
 }
 function requestResultNameMismatch(result) {
   // (v4.9.342) Binding is docType+ID+DOB+name. Legacy note: a
@@ -29312,19 +29712,7 @@ function requestResultLocalTime(value) {
   try { return date.toLocaleString(); } catch (_) { return String(value); }
 }
 function requestResultLegacyMatchesPanel(result, record) {
-  const rec = record || (typeof state !== 'undefined' ? state.lastExtracted : null);
-  const head = (rec && rec.head) || {};
-  const binding = requestResultHeadBinding(rec);
-  if (!result || !binding) return '';
-  const id = String(typeof halnagadHeadIdOf === 'function'
-    ? halnagadHeadIdOf(rec) : '').replace(/\D+/g, '');
-  const maskedTail = String(result.maskedId || '').replace(/\D+/g, '').slice(-4);
-  const resultName = String(result.headName || '').trim().toUpperCase()
-    .replace(/\s+/g, ' ');
-  const names = [head.name_en, head.name_bn].map((name) => String(name || '')
-    .trim().toUpperCase().replace(/\s+/g, ' ')).filter(Boolean);
-  return maskedTail && id.endsWith(maskedTail) && resultName
-    && names.includes(resultName) ? binding : '';
+  return ''; // legacy masked-ID/name proof never adopts a result
 }
 function clearRequestResult(reason) {
   const activeRun = requestProgressActiveRun || 0;
@@ -29368,11 +29756,6 @@ function reconcileRequestResultWithPanel(reason, opts) {
   const currentBinding = requestResultHeadBinding();
   const resultBinding = String(result._headBinding || '');
   if (resultBinding) {
-    if (currentBinding && resultBinding === currentBinding
-        && requestResultNameMismatch(result)) {
-      clearRequestResult('head-name-mismatch');
-      return false;
-    }
     if (currentBinding && resultBinding === currentBinding) {
       renderRequestResultCard();
       return true;
@@ -31062,6 +31445,23 @@ function sendAutofillPayload(opts) {
     && halnagadAutoStartToken && !(opts && opts.armAutoStart)
     && typeof halnagadPayloadFingerprint === 'function')
     ? halnagadPayloadFingerprint(state.lastExtracted) : '';
+  fcCanonicalizeFamilyRecord(state.lastExtracted);
+  {
+    const conflict = fcIdentityConflictText(state.lastExtracted);
+    if (conflict) {
+      const msg = conflict + ' Fix duplicate ID first. Not filled, saved or submitted.';
+      if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg);
+      setStatus(msg, 'err');
+      return false;
+    }
+    if (state.lastExtracted.head
+        && String(state.lastExtracted.head.doc_type || '').toUpperCase() === 'BRN') {
+      const msg = 'Head document type is BRN — head identity must be NID + date of birth. Not filled, saved or submitted.';
+      if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg);
+      setStatus(msg, 'err');
+      return false;
+    }
+  }
   sanitizeBenefitCardsInData(state.lastExtracted);
   if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
   if (fpBeforeAutoSettle && typeof refreshHalnagadAutoStartFingerprint === 'function') {
@@ -31077,11 +31477,14 @@ function sendAutofillPayload(opts) {
     const entry = bkey ? benefitCheckInFlight.get(bkey) : null;
     if (entry && entry.promise) {
       setStatus('Checking head benefit before Auto-Fill…', 'idle');
-      entry.promise.then(() => {
+      const boundHeadKey = fcHeadIdentityKey(state.lastExtracted);
+      const boundGeneration = familyGeneration;
+      const cont = () => {
+        if (familyGeneration !== boundGeneration
+            || fcHeadIdentityKey(state.lastExtracted) !== boundHeadKey) return;
         try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-      }).catch(() => {
-        try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-      });
+      };
+      entry.promise.then(cont).catch(cont);
       return true;
     }
     const storedB = bkey && typeof benefitVerdicts !== 'undefined'
@@ -31090,12 +31493,15 @@ function sendAutofillPayload(opts) {
     if (checkerOn && storedB && storedB.at && Date.now() - storedB.at > 1800000
         && typeof checkSingleBenefit === 'function') {
       setStatus('Rechecking head benefit before Auto-Fill…', 'idle');
+      const boundHeadKey2 = fcHeadIdentityKey(state.lastExtracted);
+      const boundGeneration2 = familyGeneration;
+      const cont2 = () => {
+        if (familyGeneration !== boundGeneration2
+            || fcHeadIdentityKey(state.lastExtracted) !== boundHeadKey2) return;
+        try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
+      };
       checkSingleBenefit(state.lastExtracted.head, null,
-        { isHead: true, forceFresh: true }).then(() => {
-          try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-        }).catch(() => {
-          try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
-        });
+        { isHead: true, forceFresh: true }).then(cont2).catch(cont2);
       return true;
     }
   }
@@ -31113,14 +31519,22 @@ function sendAutofillPayload(opts) {
     if (known && !(opts && opts._knownBenefit)) {
       const id = halnagadHeadIdOf(state.lastExtracted);
       const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-      halnagadAutoStartToken = id ? { id, at: Date.now(), used: false,
+      pendingAutofillBinding = { runId: ++autofillRunSeq,
+        headKey: fcHeadIdentityKey(state.lastExtracted),
+        generation: familyGeneration };
+      halnagadAutoStartToken = id ? { id, headKey: pendingAutofillBinding.headKey,
+        headDob: fcRecordDobKey(state.lastExtracted.head || {}),
+        generation: familyGeneration, runId: pendingAutofillBinding.runId,
+        at: Date.now(), used: false,
         fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
         knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
       const verification = (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null;
       const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
-        id, verdict: known.verdict, program: known.program || '',
-        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint } }) === true;
+        id, headKey: pendingAutofillBinding.headKey,
+        _fcBinding: { ...pendingAutofillBinding },
+        verdict: known.verdict, program: known.program || '',
+        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, generation: familyGeneration } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -31131,7 +31545,14 @@ function sendAutofillPayload(opts) {
     }
   }
   ensureWeightedCashUsages(state.lastExtracted);
-  const payload = { ...state.lastExtracted };
+  const payload = JSON.parse(JSON.stringify(state.lastExtracted));
+  fcCanonicalizeFamilyRecord(payload);
+  pendingAutofillBinding = {
+    runId: ++autofillRunSeq,
+    headKey: fcHeadIdentityKey(payload),
+    generation: familyGeneration,
+  };
+  payload._fcBinding = { ...pendingAutofillBinding };
   // (v4.9.343) Record-carried images never ride: only owner/hash
   // proven pulledImages below may set payload.images.
   delete payload.images;
@@ -31367,12 +31788,15 @@ function exportExtractedJson() {
   // (v38) A pulled photo can also be the site's own https preview URL
   // (gateway) when the byte fetch failed — the import keeps those too,
   // so the photo survives the export/import round-trip.
+  fcPruneDocumentPhotos('export', state.lastExtracted);
   const photoCount = state.head.length + state.other.length + (state.pulledImages || []).length;
   const exportObj = {
     ...state.lastExtracted,
     images: {
-      head: state.head.map((it) => ({ name: it.name, base64: it.base64 })),
-      other: state.other.map((it) => ({ name: it.name, base64: it.base64 })),
+      head: state.head.map((it) => ({ name: it.name, base64: it.base64,
+        documentOwner: it.documentOwner, person_ids: it.person_ids || [] })),
+      other: state.other.map((it) => ({ name: it.name, base64: it.base64,
+        documentOwner: it.documentOwner, person_ids: it.person_ids || [] })),
       pulled: (state.pulledImages || [])
         .filter((it) => { const o = currentPhotoOwner();
           return o && photoOwnerMatches(it, o) && photoSourceProven(it, o); })
@@ -31483,10 +31907,10 @@ function importExtractedJson(e) {
       const importOwner = currentPhotoOwner();
       const sameImportHead = !!(prevImportOwner && importOwner
         && photoIdsMatch(prevImportOwner.id, importOwner.id)
-        && (!prevImportOwner.dob || !importOwner.dob
-          || photoDobIso(prevImportOwner.dob) === photoDobIso(importOwner.dob))
-        && photoNamesCompatible(prevImportOwner, importOwner));
+        && photoDobIso(prevImportOwner.dob)
+        && photoDobIso(prevImportOwner.dob) === photoDobIso(importOwner.dob));
       if (!sameImportHead) {
+        fcClearFamilyCarriers('import');
         state.head = []; state.other = []; state.pulledImages = [];
         renderPreviews('head'); renderPreviews('other');
         renderPulledImages();
@@ -31526,7 +31950,12 @@ function restoreImportedImages(images) {
       if (!im || typeof im.base64 !== 'string' || !im.base64) return;
       if (im.base64.length > 8 * 1024 * 1024 || !/^[A-Za-z0-9+/=\s]+$/.test(im.base64)) return;
       if (state[category].some((it) => it.base64 === im.base64)) return;
-      state[category].push({ id: nextId++, base64: im.base64, name: im.name || 'Card.jpg', relation: 'Auto', boundRef: null, boundRefs: [], source: 'upload' });
+      const item = { id: nextId++, base64: im.base64, name: im.name || 'Card.jpg',
+        relation: 'Auto', boundRef: null, boundRefs: [], source: 'upload',
+        documentOwner: im.documentOwner, person_ids: im.person_ids || [] };
+      if (!fcDocumentPhotoBelongs(item, state.lastExtracted,
+          { allowUnstampedForRecord: true })) return;
+      state[category].push(fcStampDocumentPhoto(item, category, state.lastExtracted));
       restored++;
     });
   };
