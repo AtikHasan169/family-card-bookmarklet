@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.387-live';
+const CURRENT_VERSION_TAG = 'v4.9.388-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,12 +530,12 @@ const CURRENT_VERSION_TAG = 'v4.9.387-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v241';
+const EXPECTED_INJECTOR_VERSION = 'v242';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
 // from snapshot v1 (50858 rows). No fetch:
-// hand-pick cascade + NID-back name resolve work offline.
+// hand-pick cascade + name resolve work offline.
 // Ward names are exact: baseline/pattern reconstruction was
 // verified row-by-row by tools/build-bd-locations.js, with
 // exact-name exceptions where a pattern cannot reproduce a row.
@@ -653,7 +653,10 @@ function fcBdLocResolve(parentId, type, name, locationType) {
   if (!want) return null;
   const scoped = parentId
     ? fcBdLocChildren(parentId, type, locationType) : [];
-  const pool = scoped.length ? scoped
+  // Parent chosen: children of that parent only. A global
+  // fallback refilled cleared descendants (Kushtia under
+  // Dhaka) and made the division pick look unchanged.
+  const pool = parentId ? scoped
     : fcBdLocations().rows.filter((r) => r.type === type
       && (locationType === undefined || locationType === null
         || r.location_type === Number(locationType)));
@@ -3441,68 +3444,6 @@ function fcAddressFieldVisible(head, key) {
   return true;
 }
 
-// (v4.9.385) Parse the head NID-back ঠিকানা raw line when the
-// AI returns it whole: labelled segments fill only blank
-// permanent parts, source becomes nid_back. Never present/
-// default values; unlabelled text stays village/road text.
-function fcParseNidBackAddress(head) {
-  if (!head || typeof head !== 'object') return head;
-  const raw = String(head.permanent_address_raw_text || '').trim();
-  if (!raw) return head;
-  const en = (v) => String(v || '').replace(/[০-৯]/g,
-    (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)));
-  const setBlank = (k, v) => {
-    v = String(v || '').trim().replace(/[,;।]+$/, '').trim();
-    if (v && fcAddressBlank(head[k])) head[k] = v;
-  };
-  const textParts = [];
-  for (const seg0 of raw.split(/[\n;]+/)) {
-    for (const segRaw of seg0.split(',')) {
-      const seg = segRaw.trim();
-      if (!seg) continue;
-      let m;
-      if ((m = seg.match(/^(?:বাসা\/হোল্ডিং|বাসা|হোল্ডিং|গ্রাম\/রাস্তা|গ্রাম|রাস্তা)\s*[:：-]?\s*(.+)$/))) {
-        textParts.push(m[1].trim());
-      } else if ((m = seg.match(/^ডাকঘর\s*[:：-]?\s*(.+)$/))) {
-        const pc = en(m[1]).match(/\d{4}/);
-        if (pc) setBlank('permanent_address_post_code', pc[0]);
-        const po = m[1].replace(/[০-৯0-9]/g, '').trim();
-        if (po) textParts.push(po);
-      } else if ((m = seg.match(/^(?:পোস্ট\s*কোড|পোস্টকোড)\s*[:：-]?\s*([০-৯0-9]{4})/))) {
-        setBlank('permanent_address_post_code', en(m[1]));
-      } else if ((m = seg.match(/^ওয়ার্ড(?:\s*নং)?\s*[:：-]?\s*([০-৯0-9]+)/))) {
-        setBlank('permanent_address_ward_name', en(m[1]));
-      } else if ((m = seg.match(/^(?:বিভাগ)\s*[:：-]?\s*(.+)$/))
-          || (m = seg.match(/^(.+?)\s+বিভাগ$/))) {
-        setBlank('permanent_address_division_name', m[1]);
-      } else if ((m = seg.match(/^(?:জেলা)\s*[:：-]?\s*(.+)$/))
-          || (m = seg.match(/^(.+?)\s+জেলা$/))) {
-        setBlank('permanent_address_district_name', m[1]);
-      } else if ((m = seg.match(/^(?:উপজেলা|থানা)\s*[:：-]?\s*(.+)$/))
-          || (m = seg.match(/^(.+?)\s+(?:উপজেলা|থানা)$/))) {
-        setBlank('permanent_address_thana_name', m[1]);
-      } else if ((m = seg.match(/^(?:ইউনিয়ন)\s*[:：-]?\s*(.+)$/))
-          || (m = seg.match(/^(.+?)\s+ইউনিয়ন$/))) {
-        setBlank('permanent_address_union_name', m[1]);
-      } else if ((m = seg.match(/^(?:সিটি\s*কর্পোরেশন)\s*[:：-]?\s*(.+)$/))
-          || (m = seg.match(/^(.+?)\s+সিটি\s*কর্পোরেশন$/))) {
-        setBlank('permanent_address_city_name', m[1]);
-      } else if ((m = seg.match(/^(?:পৌরসভা)\s*[:：-]?\s*(.+)$/))
-          || (m = seg.match(/^(.+?)\s+পৌরসভা$/))) {
-        setBlank('permanent_address_pouro_name', m[1]);
-      } else {
-        textParts.push(seg);
-      }
-    }
-  }
-  if (textParts.length) {
-    setBlank('permanent_address_text', textParts.join(', '));
-  }
-  head.permanent_address_source = 'nid_back';
-  delete head.permanent_address_defaulted;
-  head.same_as_permanent = 0;
-  return head;
-}
 // (v4.9.380) Seed present from existing Saved Area/account
 // preset exact; permanent blank defaults up to the same preset
 // (Chapra where setting/account is Chapra) whether Same is ON
@@ -3512,9 +3453,6 @@ function fcParseNidBackAddress(head) {
 // seeded over.
 function fcSeedAddressFromSetting(head, defs) {
   if (!head || typeof head !== 'object') return head;
-  if (typeof fcParseNidBackAddress === 'function') {
-    fcParseNidBackAddress(head);
-  }
   const d = (defs && typeof defs === 'object') ? defs : {};
   const presets = (typeof areaPresets !== 'undefined' && areaPresets)
     ? areaPresets : {};
@@ -3570,19 +3508,28 @@ function fcSeedAddressFromSetting(head, defs) {
     head.address_ward_key = String(presets.ward_key);
   }
   // Account hierarchy first (exact IDs/names from logged-in page).
+  // (v4.9.388) Account hierarchy seeds only rows matching the
+  // already-chosen parent chain; a hand-picked Dhaka division
+  // must not refill Kushtia/Kumarkhali/Chapra descendants.
+  const chainRow = (row, parentRow) => row && (!parentRow
+    || Number(row.parent_id) === Number(parentRow.id)) ? row : null;
   let division = setRow('address_', 'division',
-    rowById(account.divisionId, 'division')
+    rowById(head.address_division_id, 'division')
+    || rowById(account.divisionId, 'division')
     || resolveName(null, 'division', account.division, null));
   let district = setRow('address_', 'district',
-    rowById(account.districtId, 'district')
+    chainRow(rowById(head.address_district_id, 'district'), division)
+    || chainRow(rowById(account.districtId, 'district'), division)
     || resolveName(division && division.id, 'district',
       account.district, null));
   let thana = setRow('address_', 'thana',
-    rowById(account.upazilaId, 'thana')
+    chainRow(rowById(head.address_thana_id, 'thana'), district)
+    || chainRow(rowById(account.upazilaId, 'thana'), district)
     || resolveName(district && district.id, 'thana',
       account.upazila, 2));
   let union = setRow('address_', 'union',
-    rowById(account.unionId, 'union')
+    chainRow(rowById(head.address_union_id, 'union'), thana)
+    || chainRow(rowById(account.unionId, 'union'), thana)
     || resolveName(thana && thana.id, 'union', account.union, 2));
   // Chapra setting signature (ward 7/8/9 + post 7010) when no
   // account hierarchy is available (e.g. login page screenshot):
@@ -3654,6 +3601,34 @@ function fcSeedAddressFromSetting(head, defs) {
 function fcResolveHeadAddressOffline(head) {
   if (!head || typeof fcBdLocResolve !== 'function') return head;
   for (const side of ['address_', 'permanent_address_']) {
+    // (v4.9.388) Clear stale descendants whose ancestor chain
+    // contradicts the picked division/district (Dhaka pick).
+    if (typeof fcBdLocById === 'function') {
+      const divId = Number(head[side + 'division_id']) || 0;
+      const distId = Number(head[side + 'district_id']) || 0;
+      for (const kind of ['district', 'thana', 'city',
+          'district_pouro', 'union', 'pouro', 'city_thana', 'ward']) {
+        const row = Number(head[side + kind + '_id'])
+          ? fcBdLocById(Number(head[side + kind + '_id'])) : null;
+        if (!row) continue;
+        const anc = []; let cur = row;
+        while (cur && cur.parent_id) {
+          anc.push(Number(cur.parent_id));
+          cur = fcBdLocById(cur.parent_id);
+        }
+        if ((divId && kind === 'district'
+              && Number(row.parent_id) !== divId)
+            || (divId && kind !== 'district' && !anc.includes(divId))
+            || (distId && kind !== 'district'
+              && Number(head[side + 'district_id'])
+              && anc.length && !anc.includes(distId)
+              && ['thana', 'city', 'district_pouro', 'union',
+                'pouro', 'city_thana', 'ward'].includes(kind))) {
+          head[side + kind + '_id'] = undefined;
+          head[side + kind + '_name'] = undefined;
+        }
+      }
+    }
     const get = (k) => head[side + k];
     const set = (k, v) => { head[side + k] = v; };
     const applyRow = (kind, row) => {
@@ -3666,7 +3641,16 @@ function fcResolveHeadAddressOffline(head) {
       const existing = Number(get(kind + '_id')) || 0;
       if (existing && typeof fcBdLocById === 'function') {
         const row = fcBdLocById(existing);
-        if (row && row.type === type) return applyRow(kind, row);
+        if (row && row.type === type) {
+          // (v4.9.388) Stale child under a newly picked parent
+          // (Kushtia under Dhaka) clears; it never re-renders.
+          if (parentId && Number(row.parent_id) !== Number(parentId)) {
+            set(kind + '_id', undefined);
+            set(kind + '_name', undefined);
+            return null;
+          }
+          return applyRow(kind, row);
+        }
       }
       const name = get(kind + '_name');
       return name ? applyRow(kind,
@@ -3753,177 +3737,6 @@ function fcAddressMissingList(record) {
     }
   }
   return out;
-}
-
-// (v4.9.387) Second focused head-back extraction: only the
-// female head's NID back is uploaded for permanent address, but
-// the main AI JSON often returns every permanent_address_*
-// blank. When a head back image is present in Section 1 and the
-// main permanent is blank/partial, one focused second AI call
-// reads only the back ঠিকানা (strict JSON raw + parts) and
-// merges exact into blank main fields. Same as Present turns
-// OFF, permanent boxes show, present Setting stays untouched.
-// Member images (Section 2) are never sent to this call.
-// Failure/blank second answer: exact advisory + manual boxes
-// (Same OFF, no Chapra/present default fill).
-const FC_HEAD_BACK_PERMANENT_KEYS = [
-  'permanent_address_raw_text',
-  'permanent_address_division_name',
-  'permanent_address_district_name',
-  'permanent_address_thana_name',
-  'permanent_address_union_name',
-  'permanent_address_pouro_name',
-  'permanent_address_city_name',
-  'permanent_address_city_thana_name',
-  'permanent_address_district_pouro_name',
-  'permanent_address_ward_name',
-  'permanent_address_post_code',
-  'permanent_address_text',
-];
-function fcHeadBackValueBlank(v) {
-  return v === undefined || v === null || String(v).trim() === '';
-}
-function fcHeadBackPermanentState(head) {
-  if (!head || typeof head !== 'object') return 'blank';
-  const has = (...keys) => keys.some((k) => !fcHeadBackValueBlank(head[k]));
-  if (!FC_HEAD_BACK_PERMANENT_KEYS.some((k) => has(k))) return 'blank';
-  const core = has('permanent_address_division_name')
-    && has('permanent_address_district_name')
-    && has('permanent_address_thana_name',
-      'permanent_address_city_name',
-      'permanent_address_district_pouro_name')
-    && has('permanent_address_union_name',
-      'permanent_address_pouro_name',
-      'permanent_address_city_thana_name',
-      'permanent_address_district_pouro_name')
-    && has('permanent_address_text')
-    && has('permanent_address_post_code');
-  return core ? 'complete' : 'partial';
-}
-// Which Section 1 images may carry the head back? Uploads are
-// unlabelled: head front + husband front + head back (only the
-// head's back is uploaded). Signals, strongest first: a file
-// named back, an S1 image no person was read from (the back has
-// no name/photo, so it stays untagged), head tagged with two
-// images (front + back), three Section 1 images, or two images
-// with no husband (head front + back). Head + husband fronts
-// only (both tagged, husband present) = no back, no second call.
-function fcHeadBackCandidate(parsed, headItems) {
-  const items = (Array.isArray(headItems) ? headItems : [])
-    .filter((item) => item && item.base64);
-  if (!items.length) {
-    return { present: false, items: [], reason: 'no-section1-images' };
-  }
-  const used = new Set();
-  const headTags = new Set();
-  let memberS1 = false;
-  let husband = false;
-  const collect = (rec, isHead) => {
-    const tags = rec && Array.isArray(rec.source_images)
-      ? rec.source_images : [];
-    for (const tag of tags) {
-      const t = String(tag || '').trim();
-      if (!/^S1_\d+$/.test(t)) continue;
-      used.add(t);
-      if (isHead) headTags.add(t); else memberS1 = true;
-    }
-  };
-  if (parsed && typeof parsed === 'object') {
-    collect(parsed.head, true);
-    for (const m of (Array.isArray(parsed.family_members)
-      ? parsed.family_members : [])) {
-      collect(m, false);
-      if (m && String(m.relation || '').trim() === 'Husband') {
-        husband = true;
-      }
-    }
-  }
-  const named = items.filter((item) =>
-    /back|পিছন|পেছন/i.test(String(item.name || '')));
-  if (named.length) {
-    return { present: true, items: named, reason: 'named-back' };
-  }
-  const unused = items.filter((item, i) => !used.has('S1_' + (i + 1)));
-  if (unused.length && used.size) {
-    return { present: true, items: unused,
-      reason: 'untagged-section1-image' };
-  }
-  if (headTags.size >= 2) {
-    return { present: true,
-      items: items.filter((item, i) => headTags.has('S1_' + (i + 1))),
-      reason: 'head-front-and-back-tags' };
-  }
-  if (items.length >= 3) {
-    return { present: true, items, reason: 'section1-head-husband-back' };
-  }
-  if (items.length === 2 && !husband && !memberS1) {
-    return { present: true, items, reason: 'head-front-and-back' };
-  }
-  return { present: false, items: [], reason: 'no-head-back-image' };
-}
-function fcBuildHeadBackPrompt() {
-  return 'Read ONLY the female head wife NID BACK ঠিকানা (permanent address) from the provided image(s) and return strict JSON only, no explanation, no markdown.\n'
-    + 'The back side has no name and no photo: it shows ঠিকানা (address), রক্তের গ্রুপ (blood group) and signature area. Front sides (name/photo/NID number) may also be in the images — ignore every front completely. Only the head wife back was uploaded; never read a husband or member address.\n'
-    + 'Copy the whole printed ঠিকানা line exactly as printed into permanent_address_raw_text, then split it into the parts below. Copy Bangla exactly character-for-character; ward and post code digits in English (0-9). Leave only truly unreadable parts "". Never guess, never use present/default area, never invent a part that is not printed.\n'
-    + 'If no back ঠিকানা is visible or it is completely unreadable, return every field "" and permanent_address_source "".\n'
-    + 'JSON SCHEMA:\n'
-    + '{"permanent_address_source":"nid_back","permanent_address_raw_text":"","permanent_address_division_name":"","permanent_address_district_name":"","permanent_address_thana_name":"","permanent_address_union_name":"","permanent_address_pouro_name":"","permanent_address_city_name":"","permanent_address_city_thana_name":"","permanent_address_district_pouro_name":"","permanent_address_ward_name":"","permanent_address_post_code":"","permanent_address_text":""}';
-}
-function fcParseHeadBackPermanentText(text) {
-  let obj = null;
-  const raw = String(text || '').trim()
-    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  try { obj = JSON.parse(raw); } catch (_) {
-    const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
-    if (a !== -1 && b > a) {
-      try { obj = JSON.parse(raw.substring(a, b + 1)); } catch (_) {}
-    }
-  }
-  if (!obj || typeof obj !== 'object') return null;
-  const src = (obj.head && typeof obj.head === 'object') ? obj.head
-    : (obj.permanent_address && typeof obj.permanent_address === 'object')
-      ? obj.permanent_address
-      : (obj.permanent && typeof obj.permanent === 'object')
-        ? obj.permanent : obj;
-  const out = {};
-  for (const k of FC_HEAD_BACK_PERMANENT_KEYS) {
-    const v = src[k];
-    out[k] = (v === undefined || v === null) ? '' : String(v).trim();
-  }
-  return out;
-}
-// Merge exact: second focused values fill only blank main
-// fields; a non-blank main part is never overwritten. Any
-// second value marks nid_back + Same OFF.
-function fcMergeHeadBackPermanent(head, second) {
-  if (!head || typeof head !== 'object'
-      || !second || typeof second !== 'object') return 0;
-  let merged = 0;
-  let anySecond = false;
-  for (const k of FC_HEAD_BACK_PERMANENT_KEYS) {
-    const v = String(second[k] || '').trim();
-    if (!v) continue;
-    anySecond = true;
-    if (fcHeadBackValueBlank(head[k])) {
-      head[k] = v;
-      merged++;
-    }
-  }
-  if (anySecond) {
-    head.permanent_address_source = 'nid_back';
-    head.same_as_permanent = 0;
-    delete head.permanent_address_defaulted;
-  }
-  return merged;
-}
-// Failure path: permanent boxes open for hand entry, Same OFF,
-// no present/Chapra default fills the blank permanent parts.
-function fcForceManualPermanentBoxes(head) {
-  if (!head || typeof head !== 'object') return head;
-  head.permanent_address_source = 'nid_back';
-  head.same_as_permanent = 0;
-  delete head.permanent_address_defaulted;
-  return head;
 }
 
 const MEMBER_FIELDS = [
@@ -12296,22 +12109,27 @@ function fcEnsurePresentAddressPreset() {
       ? fcBdLocResolve(parentId || null, type, name, lt) : null;
   const account = (typeof deviceBhataUser !== 'undefined'
     && deviceBhataUser) ? deviceBhataUser : {};
+  // (v4.9.388) Account seed only rows matching the chosen
+  // chain: picking Dhaka division clears descendants and the
+  // account Kushtia chain must not refill under Dhaka.
+  const chainRow = (row, parentRow) => row && (!parentRow
+    || Number(row.parent_id) === Number(parentRow.id)) ? row : null;
   let division = fcPresentPresetSetRow('division',
     rowById(areaPresets.division_id, 'division')
     || rowById(account.divisionId, 'division')
     || resolve(null, 'division', account.division, null));
   let district = fcPresentPresetSetRow('district',
-    rowById(areaPresets.district_id, 'district')
-    || rowById(account.districtId, 'district')
+    chainRow(rowById(areaPresets.district_id, 'district'), division)
+    || chainRow(rowById(account.districtId, 'district'), division)
     || resolve(division && division.id, 'district',
       account.district, null));
   let thana = fcPresentPresetSetRow('thana',
-    rowById(areaPresets.thana_id, 'thana')
-    || rowById(account.upazilaId, 'thana')
+    chainRow(rowById(areaPresets.thana_id, 'thana'), district)
+    || chainRow(rowById(account.upazilaId, 'thana'), district)
     || resolve(district && district.id, 'thana', account.upazila, 2));
   let union = fcPresentPresetSetRow('union',
-    rowById(areaPresets.union_id, 'union')
-    || rowById(account.unionId, 'union')
+    chainRow(rowById(areaPresets.union_id, 'union'), thana)
+    || chainRow(rowById(account.unionId, 'union'), thana)
     || resolve(thana && thana.id, 'union', account.union, 2));
   const wardNo = toEnglishDigits(areaPresets.ward_no || '')
     .replace(/\D+/g, '');
@@ -12390,6 +12208,63 @@ function fcEnsurePresentAddressPreset() {
   return JSON.stringify(areaPresets) !== before;
 }
 function fcCleanPresentAddressPreset() {
+  // (v4.9.388) Clear any child whose parent no longer matches
+  // the picked chain, so district options are Dhaka-only after
+  // a Dhaka division pick (no stale Kushtia prepended).
+  if (typeof fcBdLocById === 'function') {
+    const parentOf = { district: 'division', thana: 'district',
+      city: 'district', district_pouro: 'district',
+      union: 'thana', pouro: 'thana', city_thana: 'city' };
+    for (const [kind, parentKind] of Object.entries(parentOf)) {
+      const row = Number(areaPresets[kind + '_id'])
+        ? fcBdLocById(Number(areaPresets[kind + '_id'])) : null;
+      const parentId = Number(areaPresets[parentKind + '_id']) || 0;
+      if (row && parentId && Number(row.parent_id) !== parentId) {
+        areaPresets[kind + '_id'] = '';
+        areaPresets[kind + '_name'] = '';
+      }
+    }
+    // Full ancestor chain: thana/union/ward whose division
+    // ancestor differs from picked division clears too.
+    const ancestorIds = (row) => {
+      const ids = []; let cur = row;
+      while (cur && cur.parent_id) {
+        ids.push(Number(cur.parent_id));
+        cur = fcBdLocById(cur.parent_id);
+      }
+      return ids;
+    };
+    for (const kind of ['district', 'thana', 'city',
+        'district_pouro', 'union', 'pouro', 'city_thana', 'ward']) {
+      const row = Number(areaPresets[kind + '_id'])
+        ? fcBdLocById(Number(areaPresets[kind + '_id'])) : null;
+      if (!row) continue;
+      const anc = ancestorIds(row);
+      const divId = Number(areaPresets.division_id) || 0;
+      const distId = Number(areaPresets.district_id) || 0;
+      if ((divId && kind !== 'district' && !anc.includes(divId))
+          || (divId && kind === 'district'
+            && Number(row.parent_id) !== divId)
+          || (distId && ['thana', 'city', 'district_pouro',
+              'union', 'pouro', 'city_thana', 'ward'].includes(kind)
+            && !anc.includes(distId))) {
+        areaPresets[kind + '_id'] = '';
+        areaPresets[kind + '_name'] = '';
+        if (kind === 'ward') areaPresets.ward_no = '';
+      }
+    }
+    const wardRow = Number(areaPresets.ward_id)
+      ? fcBdLocById(Number(areaPresets.ward_id)) : null;
+    const wardParent = Number(areaPresets.union_id)
+      || Number(areaPresets.pouro_id)
+      || Number(areaPresets.city_thana_id)
+      || Number(areaPresets.district_pouro_id) || 0;
+    if (wardRow && wardParent
+        && Number(wardRow.parent_id) !== wardParent) {
+      areaPresets.ward_id = ''; areaPresets.ward_name = '';
+      areaPresets.ward_no = '';
+    }
+  }
   const has = (kind) => !!String(areaPresets[kind + '_id'] || '').trim()
     || !!String(areaPresets[kind + '_name'] || '').trim();
   let lt = Number(areaPresets.location_type_id) || 0;
@@ -12481,7 +12356,7 @@ function fcRenderPresentAddressPresetSelects() {
       }
     } catch (_) { rows = []; }
     const curId = Number(areaPresets[kind + '_id']) || 0;
-    if (curId && !rows.some((r) => r.id === curId)) {
+    if (curId && !rows.some((r) => r.id === curId) && !parentId) {
       const cur = fcBdLocById(curId);
       if (cur) rows = [cur, ...rows];
     }
@@ -26170,17 +26045,13 @@ STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 6. PROFESSION ALIAS: Only when a document explicitly proves it, set "profession_alias" to "mpo_teacher" for এমপিওভুক্ত/MPO Teacher, "government_teacher" for সরকারি/Government Teacher, or "private_non_mpo_teacher" for বেসরকারি (নন-এমপিও)/Private (Non-MPO) Teacher. Ambiguous "Teacher" or "শিক্ষক" alone MUST stay blank; never guess MPO/Government/Private.
 
-HEAD NID-BACK PERMANENT ADDRESS RULE (MANDATORY — do not skip):
-- Section 1 images include the female head wife's NID FRONT and BACK. The back side has no name/photo: it shows ঠিকানা (address), রক্তের গ্রুপ (blood group) and signature area. Find that back image in Section 1 and read its printed ঠিকানা in full. A back image belongs to the head wife even though no name is printed on it.
-- Read permanent address ONLY from the female head wife's own NID back ঠিকানা. Never husband/member back, never present/default area, never guess from other cards.
-- Copy the whole ঠিকানা line exactly as printed into "permanent_address_raw_text", then split it into: permanent_address_division_name (বিভাগ), permanent_address_district_name (জেলা), permanent_address_thana_name (উপজেলা/থানা), permanent_address_union_name (ইউনিয়ন), permanent_address_pouro_name (পৌরসভা), permanent_address_city_name (সিটি কর্পোরেশন), permanent_address_city_thana_name (city থানা), permanent_address_district_pouro_name (জেলা পৌরসভা), permanent_address_ward_name (ওয়ার্ড নং, English digits), permanent_address_post_code (ডাকঘর post code, English digits), permanent_address_text (বাসা/হোল্ডিং + গ্রাম/রাস্তা + ডাকঘর name, exact Bangla).
-- If the head back ঠিকানা is readable at all — even partially — set "permanent_address_source": "nid_back" and fill every part you can read; leave only truly unreadable parts "". Never return all permanent_address_* blank when a ঠিকানা is visible.
-- Only if no head back image exists or its ঠিকানা is completely unreadable: every permanent_address_* field "" and "permanent_address_source": "". Do not infer missing parts from present/default area.
+PERMANENT ADDRESS RULE:
+- Permanent address is hand-picked in the panel. Do NOT read any NID back ঠিকানা and do NOT return permanent_address_* fields.
 
 JSON SCHEMA:
 {
   "head": {
-    "relation": "Head/Self", "relation_evidence": "", "relation_confidence": 0, "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "marital_evidence_text": "", "marital_confidence": 0, "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "permanent_address_source": "", "permanent_address_raw_text": "", "permanent_address_division_name": "", "permanent_address_district_name": "", "permanent_address_thana_name": "", "permanent_address_union_name": "", "permanent_address_pouro_name": "", "permanent_address_city_name": "", "permanent_address_city_thana_name": "", "permanent_address_district_pouro_name": "", "permanent_address_ward_name": "", "permanent_address_post_code": "", "permanent_address_text": "", "source_images": ["S1_1"]
+    "relation": "Head/Self", "relation_evidence": "", "relation_confidence": 0, "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "marital_evidence_text": "", "marital_confidence": 0, "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "source_images": ["S1_1"]
   },
   "family_members": [
     {
@@ -27074,10 +26945,20 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'permanent_address_defaulted', 'permanent_address_raw_text', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
   const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
+    // (v4.9.388) Extract: permanent_* from AI is ignored;
+    // only previous hand-picked values carry (else branch).
+    if (!preserveOrder && k.startsWith('permanent_address_')) {
+      if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = String(headHouseholdPrev[k]).trim();
+      continue;
+    }
     if (hHouse[k] !== undefined && hHouse[k] !== null && String(hHouse[k]).trim() !== '') head[k] = String(hHouse[k]).trim();
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = String(headHouseholdPrev[k]).trim();
   }
   for (const k of headIdKeys) {
+    if (!preserveOrder && k.startsWith('permanent_address_')) {
+      if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = Number(headHouseholdPrev[k]);
+      continue;
+    }
     if (hHouse[k] !== undefined && hHouse[k] !== null && String(hHouse[k]).trim() !== '') head[k] = Number(hHouse[k]);
     else if (headHouseholdPrev && headHouseholdPrev[k] !== undefined && headHouseholdPrev[k] !== null && String(headHouseholdPrev[k]).trim() !== '') head[k] = Number(headHouseholdPrev[k]);
   }
@@ -27091,28 +26972,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     }
     fcApplyBankSelectionToHead(head);
   }
-  // (v4.9.385) AI extract returned permanent parts but forgot
-  // the source tag: they can only come from the head NID back,
-  // so mark nid_back (Same OFF, boxes show, no default fill).
-  if (!preserveOrder && head.permanent_address_source !== 'nid_back'
-      && ['permanent_address_raw_text',
-        'permanent_address_division_name',
-        'permanent_address_district_name',
-        'permanent_address_thana_name',
-        'permanent_address_union_name',
-        'permanent_address_pouro_name',
-        'permanent_address_city_name',
-        'permanent_address_city_thana_name',
-        'permanent_address_district_pouro_name',
-        'permanent_address_ward_name',
-        'permanent_address_post_code',
-        'permanent_address_text'].some((k) =>
-        h[k] !== undefined && h[k] !== null
-        && String(h[k]).trim() !== '')) {
-    head.permanent_address_source = 'nid_back';
-    delete head.permanent_address_defaulted;
-    head.same_as_permanent = 0;
-  }
+  // (v4.9.388) Permanent address is hand-picked only: AI
+  // permanent_address_* values are ignored on extract; a
+  // previous same-family hand pick already carried above stands.
   // (v4.9.375) Same as Present default ON; NID-back permanent
   // exact wins present/default, back absent panel/current stands.
   if (typeof fcSeedAddressFromSetting === 'function') {
@@ -30793,164 +30655,6 @@ function reapplyStoredBrnPortalSpellings() {
 }
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
-// (v4.9.387) One JSON AI call on the same provider route as
-// extraction (socket first for custom/custom_fast, HTTP stream
-// then plain fallback; Google direct), used only by the second
-// focused head-back extraction. Main extraction transport is
-// untouched.
-async function fcAiGenerateJsonText(opts) {
-  const provider = opts.provider;
-  const model = opts.model;
-  const prompt = opts.prompt;
-  const images = Array.isArray(opts.images) ? opts.images : [];
-  const signal = opts.signal || null;
-  if (provider === 'custom' || provider === 'custom_fast') {
-    const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '')
-      .replace(/\/$/, '');
-    const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
-    const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING)
-      || 'off';
-    if (typeof socketGenerateText === 'function') {
-      try {
-        return await socketGenerateText({
-          baseUrl, customBearer, fast: provider === 'custom_fast',
-          model, prompt, thinkingMode,
-          images: images.map((img) => 'data:image/jpeg;base64,' + img),
-          onProgress: opts.onProgress || null, signal,
-        });
-      } catch (socketErr) {
-        if (!socketErr || !socketErr.socketFallback) throw socketErr;
-      }
-    }
-    if (provider === 'custom_fast') {
-      const sendFast = async (stream) => {
-        const formData = new FormData();
-        formData.append('model', model);
-        formData.append('thinking_mode', thinkingMode);
-        formData.append('json_mode', 'true');
-        formData.append('temporary', 'true');
-        formData.append('stream', stream ? 'true' : 'false');
-        formData.append('prompt', prompt);
-        for (let i = 0; i < images.length; i++) {
-          const blob = await fetch('data:image/jpeg;base64,' + images[i])
-            .then((r) => r.blob());
-          formData.append('files', blob, 'image_' + i + '.jpg');
-        }
-        const headers = {};
-        if (customBearer) headers.Authorization = 'Bearer ' + customBearer;
-        Object.assign(headers,
-          (typeof deviceAuthHeaders === 'function'
-            ? deviceAuthHeaders() : {}));
-        const res = await fetch(baseUrl + '/api/generate/fast', {
-          method: 'POST', headers, body: formData, signal,
-        });
-        if (!res.ok) {
-          const payload = await res.json().catch(() => ({}));
-          throw new Error(payload?.error?.message || payload?.error
-            || payload?.detail || ('HTTP ' + res.status));
-        }
-        return res;
-      };
-      const streamed = await readStreamedText(await sendFast(true),
-        opts.onProgress || null);
-      if (streamed !== null) return streamed;
-      const payload = await (await sendFast(false)).json()
-        .catch(() => ({}));
-      return payload?.text || payload?.response || '';
-    }
-    const sendCustom = async (stream) => {
-      const res = await fetch(baseUrl + '/api/generate', {
-        method: 'POST',
-        headers: Object.assign({
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + customBearer,
-        }, (typeof deviceAuthHeaders === 'function'
-          ? deviceAuthHeaders() : {})),
-        body: JSON.stringify({
-          model, thinking: thinkingMode !== 'off',
-          thinking_mode: thinkingMode, json_mode: true,
-          temporary: true, stream, prompt,
-          images: images.map((img) => 'data:image/jpeg;base64,' + img),
-        }),
-        signal,
-      });
-      if (!res.ok) {
-        const payload = await res.json().catch(() => ({}));
-        throw new Error(payload?.error?.message || payload?.error
-          || payload?.detail || ('HTTP ' + res.status));
-      }
-      return res;
-    };
-    const streamed = await readStreamedText(await sendCustom(true),
-      opts.onProgress || null);
-    if (streamed !== null) return streamed;
-    const payload = await (await sendCustom(false)).json()
-      .catch(() => ({}));
-    return payload?.text || payload?.response || '';
-  }
-  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/'
-    + encodeURIComponent(model) + ':generateContent';
-  const parts = [{ text: prompt }];
-  for (const img of images) {
-    parts.push({ inlineData: { mimeType: 'image/jpeg', data: img } });
-  }
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'x-goog-api-key': opts.apiKey },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: { responseMimeType: 'application/json',
-        temperature: 0.1 },
-    }),
-    signal,
-  });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(payload?.error?.message || ('HTTP ' + res.status));
-  }
-  return payload?.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text || '').join('\n').trim() || '';
-}
-// (v4.9.387) Run the second head-back call when needed; returns
-// an exact advisory string ('' when complete or no back). The
-// main extraction still lands on failure — permanent boxes
-// open for hand entry instead of losing the whole extract.
-async function fcRunSecondHeadBackExtraction(parsed, opts) {
-  const head = parsed && parsed.head;
-  if (!head || typeof head !== 'object') return '';
-  if (fcHeadBackPermanentState(head) === 'complete') return '';
-  const cand = fcHeadBackCandidate(parsed, opts.headItems);
-  if (!cand.present) return '';
-  setStatus('Main AI missed permanent address — reading head '
-    + 'NID back ঠিকানা only...', 'loading');
-  try {
-    const text = await fcAiGenerateJsonText({
-      provider: opts.provider, apiKey: opts.apiKey, model: opts.model,
-      prompt: fcBuildHeadBackPrompt(),
-      images: cand.items.map((item) => item.base64),
-      signal: opts.signal || null,
-    });
-    const second = fcParseHeadBackPermanentText(text);
-    const merged = fcMergeHeadBackPermanent(head, second);
-    if (merged > 0) {
-      return fcHeadBackPermanentState(head) === 'complete' ? ''
-        : 'Head NID back ঠিকানা read partially — check permanent '
-          + 'address boxes and fill missing parts manually.';
-    }
-    fcForceManualPermanentBoxes(head);
-    return 'Head NID back ঠিকানা could not be read — permanent '
-      + 'address boxes are open, fill them manually.';
-  } catch (err) {
-    fcForceManualPermanentBoxes(head);
-    const why = (err && err.name === 'AbortError')
-      ? 'cancelled/timed out'
-      : String((err && err.message) || err);
-    return 'Head NID back extraction failed (' + why + ') — '
-      + 'permanent address boxes are open, fill them manually.';
-  }
-}
-
 async function runExtraction() {
   const extractGen = ++familyGeneration;
   fcClearFamilyCarriers('extract');
@@ -31015,7 +30719,6 @@ async function runExtraction() {
   // controller the Stop button uses.
   let extractionTimedOut = false;
   let landed = false;
-  let headBackAdvisory = '';
   const extractionTimeout = setTimeout(() => {
     extractionTimedOut = true;
     extractController.abort();
@@ -31024,7 +30727,7 @@ async function runExtraction() {
   try {
     const parts = [
       { text: buildPrompt() },
-      { text: '\n--- SECTION 1: HEAD (WIFE), HUSBAND & NID BACK ---\n' }
+      { text: '\n--- SECTION 1: HEAD (WIFE) & HUSBAND ---\n' }
     ];
     state.head.forEach((item, i) => {
       parts.push({ text: `Image Tag: S1_${i + 1} (Section 1 Image #${i + 1}):` });
@@ -31232,15 +30935,6 @@ async function runExtraction() {
     }
 
     if (extractGen !== familyGeneration) return;
-    // (v4.9.387) Main AI JSON permanent blank/partial + head
-    // back present: second focused head-back-only extraction
-    // before normalize, so merge/Same OFF/boxes/offline IDs
-    // all land in one render. Present Setting untouched.
-    headBackAdvisory = await fcRunSecondHeadBackExtraction(parsed, {
-      provider, apiKey, model, headItems: state.head,
-      signal: extractController.signal,
-    });
-    if (extractGen !== familyGeneration) return;
     const prevExtractOwner = currentPhotoOwner();
     const normalized = normalizeOutput(parsed, false, state.lastExtracted, { source: 'extract', generation: extractGen });
     if (extractGen !== familyGeneration) return;
@@ -31293,8 +30987,7 @@ async function runExtraction() {
     runBenefitBatchCheck(normalized);
     $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     const defs = normalized.form_defaults;
-    setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`
-      + (headBackAdvisory ? ' • ' + headBackAdvisory : ''), 'ok');
+    setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
     // (v4.9.136) One extract work event per successful landing.
     if (typeof deviceRecordEvent === 'function') void deviceRecordEvent('extract');
   } catch (err) {

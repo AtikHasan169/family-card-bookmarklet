@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v241';
+  const FC_INJECT_ACTUAL_VERSION = 'v242';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -286,7 +286,7 @@
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
 // from snapshot v1 (50858 rows). No fetch:
-// hand-pick cascade + NID-back name resolve work offline.
+// hand-pick cascade + name resolve work offline.
 // Ward names are exact: baseline/pattern reconstruction was
 // verified row-by-row by tools/build-bd-locations.js, with
 // exact-name exceptions where a pattern cannot reproduce a row.
@@ -404,7 +404,10 @@ function fcBdLocResolve(parentId, type, name, locationType) {
   if (!want) return null;
   const scoped = parentId
     ? fcBdLocChildren(parentId, type, locationType) : [];
-  const pool = scoped.length ? scoped
+  // Parent chosen: children of that parent only. A global
+  // fallback refilled cleared descendants (Kushtia under
+  // Dhaka) and made the division pick look unchanged.
+  const pool = parentId ? scoped
     : fcBdLocations().rows.filter((r) => r.type === type
       && (locationType === undefined || locationType === null
         || r.location_type === Number(locationType)));
@@ -17451,8 +17454,16 @@ function fcChapraPaymentBanks(locationIds) {
     for (const step of (fcReqResult.steps || [])) {
       if (step.status === 'running') {
         step.status = failedSeen ? 'skipped' : 'failed';
-        if (!failedSeen) { step.detail = 'stopped by user'; failedSeen = true; }
-      } else if (step.status === 'pending') step.status = 'skipped';
+        step.detail = failedSeen
+          ? 'stopped by user — outcome not proven'
+          : 'stopped by user';
+        failedSeen = true;
+      } else if (step.status === 'pending') {
+        step.status = 'skipped';
+        // (v242) Pending was never attempted; do not keep the
+        // planned detail (e.g. direct save_tab + /show).
+        step.detail = 'not attempted — stopped by user';
+      }
     }
     if (!failedSeen) fcReqStep('user-stop', 'Stopped by user', 'failed', 'stopped by user', { silent: true });
     fcReqResultPatch({ status: 'stopped', stopStage: 'user-stop',
@@ -23511,7 +23522,8 @@ function fcChapraPaymentBanks(locationIds) {
     const ben = (shown && shown.beneficiary) || {};
     if (tab === 'image') return ['image','signature','house_image']
       .every((f) => ben[f] && !String(ben[f]).startsWith('data:')
-        && String(ben[f]).length > 3);
+        && String(ben[f]).length > 3
+        && !isPlaceholderPhotoValue(ben[f]));
     if (tab === 'personal_info') {
       if (!(ben.mobile || ben.spouse_name_bn || ben.father_name_bn)) return false;
       const headP = (payload && payload.head) || {};
@@ -24345,9 +24357,31 @@ function fcChapraPaymentBanks(locationIds) {
       : 'Request: halnagad tabs queued on current page…',
       fcReqVisualEnabled() ? { progressMinimize: true, visualPhase: 'opening' } : {});
     const tabFailures = [];
+    // (v242) Exact halnagad photo proof: stored untouched slot
+    // proves from initial /show; supplied slot must land a
+    // non-placeholder value, changed from pre-save when an old
+    // value existed (old value alone never passes a replace),
+    // or the exact linked stored key that was sent.
+    const halPhotoKey = (v) => String(v || '').trim()
+      .replace(/^https?:\/\/[^/]+\//i, '').replace(/[?#].*$/, '')
+      .replace(/^\/+/, '');
+    const halImageSlotProven = (benNow, payloadObj, f) => {
+      const now = benNow && benNow[f];
+      if (!now || String(now).startsWith('data:')
+          || String(now).length <= 3
+          || isPlaceholderPhotoValue(now)) return false;
+      const sent = payloadObj && payloadObj[f];
+      if (!sent) return halStoredPhotoSlots.includes(f);
+      if (!String(sent).startsWith('data:')
+          && halPhotoKey(sent) === halPhotoKey(now)) return true;
+      const pre = ben[f];
+      if (!pre || String(pre).startsWith('data:')
+          || isPlaceholderPhotoValue(pre)) return true;
+      return halPhotoKey(now) !== halPhotoKey(pre);
+    };
     const runHalTab = async (tab) => {
       let shownTab = shown;
-      const tabMissingList = [...(tabBlockedMissing[tab] || [])];
+      let tabMissingList = [...(tabBlockedMissing[tab] || [])];
       fcReqThrowIfCancelled('halnagad ' + tab);
       const tabProof = fcReqHalTabProof(tab, shownTab, payload, memberRows);
       // Resume from eligibility: completed prior tabs skip on
@@ -24390,6 +24424,37 @@ function fcChapraPaymentBanks(locationIds) {
         return { tab, missing: [] };
       }
       const payloadObj = await tabPayload(tab, false);
+      if (tab === 'image') {
+        tabMissingList = fcReqUniqueList([...tabMissingList,
+          ...(tabBlockedMissing.image || [])]);
+        const supplied = ['image','signature','house_image']
+          .filter((f) => payloadObj[f]);
+        if (!supplied.length) {
+          // (v242) No supplied photo: never POST an empty
+          // Image tab. Exact missing slots, other tabs already
+          // continued, Resume Image only after adding photos.
+          const reasons = [];
+          for (const f of ['image','signature','house_image']) {
+            if (halStoredPhotoSlots.includes(f)) {
+              fcReqStep('photo-' + f, f, 'done',
+                'stored + /show read-back verified', { silent: true });
+              continue;
+            }
+            const known = tabMissingList.find((x) =>
+              x.startsWith(f + ' '));
+            const reason = known
+              || (f + ' — photo missing in panel');
+            reasons.push(reason);
+            fcReqStep('photo-' + f, f, 'failed',
+              reason + ' — upload not attempted', { silent: true });
+          }
+          fcReqStep('image', 'image', 'failed',
+            'photo missing in panel — upload not attempted; '
+            + 'Resume Image only');
+          return { tab, missing: fcReqUniqueList([
+            ...tabMissingList, ...reasons]) };
+        }
+      }
       {
         const miss = fcReqTabMissing(tab, payloadObj, {
           memberRows, pmtMissing: pmtBuilt.missing,
@@ -24460,7 +24525,11 @@ function fcChapraPaymentBanks(locationIds) {
             + ' network/server error — checking /show before resend…');
           try {
             const shownNow = await show();
-            if (fcReqHalTabProof(tab, shownNow, payload, memberRows)) {
+            if (tab === 'image'
+              ? ['image','signature','house_image'].every((f) =>
+                  halImageSlotProven(shownNow.beneficiary || {},
+                    payloadObj, f))
+              : fcReqHalTabProof(tab, shownNow, payload, memberRows)) {
               shownTab = shownNow;
               body = { status: true, uncertainSaveProved: true };
               fcReqStep(tab, tab, 'running',
@@ -24500,22 +24569,74 @@ function fcChapraPaymentBanks(locationIds) {
         throw fcReqError('halnagad readback ' + tab, new Error('identity mismatch'));
       }
       if (tab === 'image') {
+        // (v242) Bounded identity-proven /show re-reads when a
+        // supplied slot has not landed yet; no second POST.
+        let photoRetries = 0;
+        const suppliedNow = ['image','signature','house_image']
+          .filter((f) => payloadObj[f]);
+        const provenNow = (shownX) => suppliedNow.every((f) =>
+          halImageSlotProven((shownX && shownX.beneficiary) || {},
+            payloadObj, f));
+        if (suppliedNow.length && !provenNow(shownTab)
+            && !(body && body.uncertainSaveProved)) {
+          for (const delay of [600, 900, 1300, 1800, 2500]) {
+            fcReqThrowIfCancelled('halnagad image read-back');
+            await new Promise((r) => setTimeout(r, delay));
+            fcReqThrowIfCancelled('halnagad image read-back');
+            let shownRetry = null;
+            try { shownRetry = await show(); } catch (_) { continue; }
+            const benRetry = (shownRetry && shownRetry.beneficiary) || {};
+            const idRetry = String(benRetry.verification_number
+              || benRetry.nid || benRetry.brn_id || '')
+              .replace(/\D+/g, '');
+            if (idRetry
+                && !fcIdsMatch(idRetry,
+                  verification.verification_number)) continue;
+            photoRetries++;
+            shownTab = shownRetry;
+            if (provenNow(shownTab)) break;
+          }
+        }
+        const benImg = shownTab.beneficiary || {};
         const slots = {};
+        const slotReasons = [];
         let done = 0;
         for (const f of ['image','signature','house_image']) {
-          slots[f] = !!(ben2[f] && !String(ben2[f]).startsWith('data:'));
-          if (slots[f]) done++;
+          slots[f] = halImageSlotProven(benImg, payloadObj, f);
+          if (slots[f]) { done++; continue; }
+          if (!payloadObj[f]) {
+            const known = tabMissingList.find((x) =>
+              x.startsWith(f + ' '));
+            slotReasons.push((known
+              || (f + ' — photo missing in panel'))
+              + ' — upload not attempted');
+          } else {
+            slotReasons.push(f
+              + ' — uploaded but missing on /show read-back'
+              + (photoRetries
+                ? ' after ' + photoRetries + ' re-read(s)' : ''));
+          }
         }
-        fcReqResultPatch({ photos: { done, total: 3, slots } });
+        fcReqResultPatch({ photos: { done, total: 3, slots },
+          halnagadPhotoRetries: photoRetries });
         fcReqClearMissingPhotoSlots(Object.fromEntries(
           ['image','signature','house_image']
             .filter((f) => slots[f]).map((f) => ['photo-' + f, true])));
         for (const f of ['image','signature','house_image']) {
           fcReqStep('photo-' + f, f, slots[f] ? 'done' : 'failed',
-            slots[f] ? 'saved + /show read-back' : 'missing on read-back', { silent: true });
+            slots[f]
+              ? 'saved + /show read-back'
+                + (photoRetries && payloadObj[f]
+                  ? ' after ' + photoRetries + ' re-read(s)' : '')
+              : slotReasons.find((x) => x.startsWith(f + ' '))
+                || 'missing on read-back', { silent: true });
         }
-        if (done < 3) throw fcReqError('halnagad image', new Error('photos missing: '
-          + ['image','signature','house_image'].filter((f) => !slots[f]).join(', ')));
+        if (done < 3) {
+          fcReqStep('image', 'image', 'failed',
+            slotReasons.join('; ') + ' — Resume Image only');
+          throw fcReqError('halnagad image', new Error(
+            slotReasons.join('; ')));
+        }
       }
       if (tab === 'personal_info') {
         const readBn = String(ben2.spouse_name_bn || '').trim();
@@ -24687,7 +24808,12 @@ function fcChapraPaymentBanks(locationIds) {
     {
       // Independent tabs gather in parallel; Tab View visual
       // fill shares the DOM so it is sequential-continue.
-      const jobs = tabs.map((tab) => ({ key: tab,
+      // (v242) Photos last: non-photo tabs gather first, Image
+      // runs after them (never races same record), then final
+      // /show + consent. Tab View remains sequential.
+      const orderedTabs = [...tabs.filter((t) => t !== 'image'),
+        ...tabs.filter((t) => t === 'image')];
+      const jobs = orderedTabs.map((tab) => ({ key: tab,
         run: () => runHalTab(tab) }));
       const outcomes = fcReqVisualEnabled()
         ? await (async () => {
@@ -24695,7 +24821,14 @@ function fcChapraPaymentBanks(locationIds) {
             for (const job of jobs) out.push(...await fcReqGather([job]));
             return out;
           })()
-        : await fcReqGather(jobs);
+        : await (async () => {
+            const nonImage = jobs.filter((j) => j.key !== 'image');
+            const imageJobs = jobs.filter((j) => j.key === 'image');
+            const out = await fcReqGather(nonImage);
+            if (fcRequestCancelled) return out;
+            out.push(...await fcReqGather(imageJobs));
+            return out;
+          })();
       for (const outcome of outcomes) {
         if (!outcome.ok) {
           if (fcRequestCancelled) throw outcome.error;
