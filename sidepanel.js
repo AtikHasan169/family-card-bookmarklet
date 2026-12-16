@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.379-live';
+const CURRENT_VERSION_TAG = 'v4.9.380-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.379-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v233';
+const EXPECTED_INJECTOR_VERSION = 'v234';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3187,6 +3187,36 @@ const HOUSEHOLD_FIELDS = [
   // record (headTextKeys / HEAD_ONLY_KEYS / injector payload).
   { key: 'mobile_number', label: 'Mobile (মোবাইল)' },
   { key: 'mfs_provider_id', label: 'MFS (মোবাইল ব্যাংকিং)', type: 'mfs_select' },
+  // (v4.9.380) Address right after contact, before PMT picks:
+  // present setting/account preset, permanent Chapra-default
+  // editable any place. One section only, no duplicate.
+  { key: 'same_as_permanent', label: 'Same as Permanent', type: 'same_permanent_toggle', section: 'ঠিকানা (Address)' },
+  { key: 'address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_division_name', label: 'Division', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_district_name', label: 'District', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_thana_name', label: 'Thana/Upazila', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_union_name', label: 'Union', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_pouro_name', label: 'Pouroshava', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_city_name', label: 'City', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_city_thana_name', label: 'City Thana', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_district_pouro_name', label: 'District Pouroshava', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_ward_name', label: 'Ward', type: 'location_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_post_code', label: 'Post Code', section: 'ঠিকানা (Address)' },
+  { key: 'address_text', label: 'Address (ঠিকানা)', section: 'ঠিকানা (Address)' },
+  { key: 'permanent_address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_division_name', label: 'Division', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_district_name', label: 'District', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_thana_name', label: 'Thana/Upazila', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_union_name', label: 'Union', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_pouro_name', label: 'Pouroshava', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_city_name', label: 'City', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_city_thana_name', label: 'City Thana', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_district_pouro_name', label: 'District Pouroshava', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_ward_name', label: 'Ward', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_post_code', label: 'Post Code', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_text', label: 'Address (ঠিকানা)', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
   // PMT leftover picks (v4.9.69): the questions Auto-Fill + presets
   // leave behind. Unsectioned so they always show (also on a New
   // Form). Labels are the site's own question text, word for word
@@ -3228,33 +3258,6 @@ const HOUSEHOLD_FIELDS = [
   { key: 'account_name', label: 'Account Name', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'account_owner', label: 'Account Owner', type: 'info', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'account_number', label: 'Account Number', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
-  { key: 'same_as_permanent', label: 'Same as Permanent', type: 'same_permanent_toggle', section: 'ঠিকানা (Address)' },
-  { key: 'address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_division_name', label: 'Division', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_district_name', label: 'District', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_thana_name', label: 'Thana/Upazila', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_union_name', label: 'Union', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_pouro_name', label: 'Pouroshava', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_city_name', label: 'City', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_city_thana_name', label: 'City Thana', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_district_pouro_name', label: 'District Pouroshava', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_ward_name', label: 'Ward', type: 'location_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_post_code', label: 'Post Code', section: 'ঠিকানা (Address)' },
-  { key: 'address_text', label: 'Address (ঠিকানা)', section: 'ঠিকানা (Address)' },
-  { key: 'permanent_address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_division_name', label: 'Division', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_district_name', label: 'District', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_thana_name', label: 'Thana/Upazila', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_union_name', label: 'Union', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_pouro_name', label: 'Pouroshava', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_city_name', label: 'City', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_city_thana_name', label: 'City Thana', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_district_pouro_name', label: 'District Pouroshava', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_ward_name', label: 'Ward', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_post_code', label: 'Post Code', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_text', label: 'Address (ঠিকানা)', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
   { key: 'program_male', label: 'Male Members (পুরুষ)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
   { key: 'program_female', label: 'Female Members (নারী)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
   { key: 'program_hijra', label: 'Hijra Members (হিজড়া)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
@@ -3424,6 +3427,120 @@ function fcAddressFieldVisible(head, key) {
   if (rest === 'city_name' || rest === 'city_thana_name') return lt === 3;
   if (rest === 'district_pouro_name') return lt === 1;
   return true;
+}
+// (v4.9.380) Seed present from existing Saved Area/account
+// preset exact; permanent blank defaults up to the same preset
+// (Chapra where setting/account is Chapra) whether Same is ON
+// or OFF, then stays hand-editable to any place. A hand pick
+// clears the default marker so rerender never refills Chapra
+// over a chosen other place. NID-back permanent is never
+// seeded over.
+function fcSeedAddressFromSetting(head, defs) {
+  if (!head || typeof head !== 'object') return head;
+  const d = (defs && typeof defs === 'object') ? defs : {};
+  const presets = (typeof areaPresets !== 'undefined' && areaPresets)
+    ? areaPresets : {};
+  const account = (typeof deviceBhataUser !== 'undefined'
+    && deviceBhataUser) ? deviceBhataUser : {};
+  const village = String(d.village || presets.village || '').trim();
+  const wardNo = String(d.ward_no || presets.ward_no || '')
+    .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+    .replace(/\D+/g, '');
+  const post = String(d.post_code || presets.post_code || '')
+    .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+    .replace(/\D+/g, '');
+  const setRow = (side, kind, row) => {
+    if (!row) return null;
+    if (fcAddressBlank(head[side + kind + '_id'])
+        && fcAddressBlank(head[side + kind + '_name'])) {
+      head[side + kind + '_id'] = row.id;
+      head[side + kind + '_name'] = row.name_bn || row.name_en || '';
+    }
+    return row;
+  };
+  const rowById = (id, type) => {
+    const row = (typeof fcBdLocById === 'function' && Number(id))
+      ? fcBdLocById(Number(id)) : null;
+    return row && row.type === type ? row : null;
+  };
+  const resolveName = (parentId, type, name, lt) =>
+    (name && typeof fcBdLocResolve === 'function')
+      ? fcBdLocResolve(parentId || null, type, name, lt) : null;
+  // Account hierarchy first (exact IDs/names from logged-in page).
+  let division = setRow('address_', 'division',
+    rowById(account.divisionId, 'division')
+    || resolveName(null, 'division', account.division, null));
+  let district = setRow('address_', 'district',
+    rowById(account.districtId, 'district')
+    || resolveName(division && division.id, 'district',
+      account.district, null));
+  let thana = setRow('address_', 'thana',
+    rowById(account.upazilaId, 'thana')
+    || resolveName(district && district.id, 'thana',
+      account.upazila, 2));
+  let union = setRow('address_', 'union',
+    rowById(account.unionId, 'union')
+    || resolveName(thana && thana.id, 'union', account.union, 2));
+  // Chapra setting signature (ward 7/8/9 + post 7010) when no
+  // account hierarchy is available (e.g. login page screenshot):
+  // Khulna 4 -> Kushtia 48 -> Kumarkhali 395 -> Chapra 4019.
+  if (!division && !district && !thana && !union
+      && post === '7010' && ['7', '8', '9'].includes(wardNo)) {
+    division = setRow('address_', 'division', rowById(4, 'division'));
+    district = setRow('address_', 'district', rowById(48, 'district'));
+    thana = setRow('address_', 'thana', rowById(395, 'thana'));
+    union = setRow('address_', 'union', rowById(4019, 'union'));
+  }
+  const unionId = Number(head.address_union_id)
+    || (union && union.id) || 0;
+  if (unionId && wardNo && typeof fcBdLocChildren === 'function'
+      && fcAddressBlank(head.address_ward_id)) {
+    const ward = fcBdLocChildren(unionId, 'ward').find((r) => {
+      const m = String(r.name_en || '').match(/\d+/);
+      return r.display_order === Number(wardNo)
+        || (m && Number(m[0]) === Number(wardNo));
+    });
+    setRow('address_', 'ward', ward);
+  }
+  if (fcAddressBlank(head.address_text) && village) {
+    head.address_text = village;
+  }
+  if (fcAddressBlank(head.address_post_code) && post) {
+    head.address_post_code = post;
+  }
+  if (typeof fcResolveHeadAddressOffline === 'function') {
+    fcResolveHeadAddressOffline(head);
+  }
+  // Permanent blank (or still only the seeded default) defaults
+  // up to present preset, Same ON or OFF. Explicit/NID-back
+  // permanent stands; differing permanent turns Same OFF in
+  // fcApplySameAsPermanentToHead.
+  const permBlank = FC_ADDRESS_HEAD_PAIRS.every(([perm]) =>
+    /location_type|ward_key/.test(perm)
+    || fcAddressBlank(head[perm]));
+  const permDefaulted = head.permanent_address_defaulted === true
+    || head.permanent_address_defaulted === 'true'
+    || head.permanent_address_defaulted === 1;
+  if ((permBlank || permDefaulted)
+      && head.permanent_address_source !== 'nid_back') {
+    for (const [perm, pres] of FC_ADDRESS_HEAD_PAIRS) {
+      if (!fcAddressBlank(head[pres])) head[perm] = head[pres];
+    }
+    if (!fcAddressBlank(head.permanent_address_union_id)
+        || !fcAddressBlank(head.permanent_address_text)) {
+      head.permanent_address_defaulted = true;
+    }
+  }
+  if (typeof fcApplySameAsPermanentToHead === 'function') {
+    fcApplySameAsPermanentToHead(head);
+  }
+  if (typeof fcResolveHeadAddressOffline === 'function') {
+    fcResolveHeadAddressOffline(head);
+  }
+  if (typeof fcCleanAddressBranch === 'function') {
+    fcCleanAddressBranch(head);
+  }
+  return head;
 }
 // (v4.9.376) Offline whole-BD address resolve: NID-back / hand
 // names -> exact bhata IDs from coded snapshot, parent-scoped.
@@ -19248,6 +19365,11 @@ function syncJsonOutput() {
   if (!state.lastExtracted) return;
   if (panelCameraWorkDeferred) { deferredJsonSyncPending = true; return; }
   if (state.lastExtracted.head
+      && typeof fcSeedAddressFromSetting === 'function') {
+    fcSeedAddressFromSetting(state.lastExtracted.head,
+      state.lastExtracted.form_defaults);
+  }
+  if (state.lastExtracted.head
       && typeof fcApplySameAsPermanentToHead === 'function') {
     fcApplySameAsPermanentToHead(state.lastExtracted.head);
     const addrMissing = fcAddressMissingList(state.lastExtracted);
@@ -20725,8 +20847,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     try {
       if (kind === 'division') options = fcBdLocChildren(null, 'division');
       else if (parentId) options = fcBdLocChildren(parentId, typeOf[kind], ltOf[kind]);
-      else if (kind === 'district') {
-        options = fcBdLocations().rows.filter((r) => r.type === 'district');
+      else if (kind !== 'ward') {
+        // (v4.9.380) Always a usable offline dropdown, even
+        // before a parent is picked; pick resolves parents.
+        options = fcBdLocations().rows.filter((r) =>
+          r.type === typeOf[kind]
+          && (ltOf[kind] === undefined
+            || r.location_type === ltOf[kind]));
       }
     } catch (_) { options = []; }
     inputEl = document.createElement('select');
@@ -20753,6 +20880,12 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       : (curName ? 'name:' + curName : '');
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
+      if (side === 'permanent_address_') {
+        delete targetObj.permanent_address_defaulted;
+        if (targetObj.permanent_address_source === 'nid_back') {
+          targetObj.permanent_address_source = 'panel';
+        }
+      }
       const descendants = {
         division: ['district', 'thana', 'union', 'pouro', 'city', 'city_thana', 'district_pouro', 'ward'],
         district: ['thana', 'union', 'pouro', 'city', 'city_thana', 'district_pouro', 'ward'],
@@ -20934,9 +21067,20 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
+    if ((f.type === 'location_type_select'
+          || f.type === 'sub_location_type_select')
+        && (targetObj[f.key] === undefined
+          || targetObj[f.key] === null
+          || String(targetObj[f.key]).trim() === '')
+        && typeof fcCleanAddressBranch === 'function') {
+      fcCleanAddressBranch(targetObj);
+    }
     inputEl.value = targetObj[f.key] !== undefined && targetObj[f.key] !== null && String(targetObj[f.key]).trim() !== '' ? String(targetObj[f.key]) : '';
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
+      if (f.key.startsWith('permanent_address_')) {
+        delete targetObj.permanent_address_defaulted;
+      }
       targetObj[f.key] = v === '' ? undefined : Number(v);
       // (v4.9.379) Branch switch clears opposite-branch values.
       if ((f.type === 'location_type_select'
@@ -25785,7 +25929,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // record's values carry over for the same person — or from a blank
   // in-progress form with no NID yet (headHouseholdPrev) — so nothing
   // bleeds across families.
-  const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
+  const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'permanent_address_defaulted', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
   const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
     if (hHouse[k] !== undefined && hHouse[k] !== null && String(hHouse[k]).trim() !== '') head[k] = String(hHouse[k]).trim();
@@ -25807,6 +25951,10 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   }
   // (v4.9.375) Same as Permanent default ON; NID-back permanent
   // exact wins present/default, back absent panel/current stands.
+  if (typeof fcSeedAddressFromSetting === 'function') {
+    fcSeedAddressFromSetting(head,
+      (raw && raw.form_defaults) || (prev && prev.form_defaults));
+  }
   if (typeof fcApplySameAsPermanentToHead === 'function') {
     // (v4.9.379) Default ON for new/blank/restored legacy records
     // even when sides differ; only an explicit OFF (0) separates.
@@ -27579,6 +27727,7 @@ function makeMemberHead(memberIdx) {
 // name by hand and adds members with Add Member; no photos or AI
 // extract needed.
 function blankFormData() {
+  const data = (() => {
   // PMT leftover picks (v4.9.69): the user defaults — kitchen Yes,
   // dining No, land 0.5 acre, diesel 0, LPG 0 (fuel is wood). The
   // floor/wall/roof stay empty on every fresh form (v4.9.122: no
@@ -27617,6 +27766,13 @@ function blankFormData() {
     _fcIdentity: { headKey: '',
       generation: (typeof familyGeneration !== 'undefined') ? familyGeneration : 0 },
   };
+  })();
+  // (v4.9.380) Blank form address seeds from Saved Area/account
+  // preset at once; permanent defaults up to Chapra, editable.
+  if (typeof fcSeedAddressFromSetting === 'function') {
+    fcSeedAddressFromSetting(data.head, data.form_defaults);
+  }
+  return data;
 }
 function newBlankForm() {
   familyGeneration++;
@@ -27951,6 +28107,12 @@ function buildCashUsageCard(data) {
 }
 
 function renderExtractedCards(data) {
+  // (v4.9.380) Restored/blank record: seed address before DOM
+  // build so dropdowns never render blank plain fields.
+  if (data && data.head
+      && typeof fcSeedAddressFromSetting === 'function') {
+    fcSeedAddressFromSetting(data.head, data.form_defaults);
+  }
   if (data) ensureWeightedCashUsages(data);
   // (v4.9.316) Final family graph before panel render:
   // benefit checks/derived values may have filled after
@@ -28139,6 +28301,7 @@ function renderExtractedCards(data) {
     // reveals separate দেয়াল/ছাদ selects in a fallback row below.
     // minmax(0,1fr) columns shrink instead of overflowing the tablet.
     let homePartsRow = null;
+    let lastAddressSection = '';
     const HOME_PART_LABELS = { pmt_floor: 'মেঝে', pmt_wall: 'দেয়াল', pmt_roof: 'ছাদ' };
 
     fields.forEach((f) => {
@@ -28238,6 +28401,19 @@ function renderExtractedCards(data) {
         const warnEl = floorInput.querySelector ? floorInput.querySelector('[data-pmt-warning="1"]') : null;
         if (warnEl) { warnEl.style.gridColumn = '1 / -1'; homePartsRow.appendChild(warnEl); }
         return;
+      }
+      // (v4.9.380) One address section, clear Present/Permanent
+      // headings so repeated cascade labels are not confusing.
+      if (f.section && /ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section)
+          && f.section !== lastAddressSection) {
+        lastAddressSection = f.section;
+        const h = document.createElement('div');
+        h.dataset.addressSection = f.section;
+        h.style.cssText = 'font-size:12px; font-weight:800; color:var(--accent); padding:8px 2px 2px;';
+        h.textContent = /স্থায়ী/.test(f.section)
+          ? 'স্থায়ী ঠিকানা (Permanent Address)'
+          : 'বর্তমান ঠিকানা (Present Address)';
+        body.appendChild(h);
       }
       const r = document.createElement('div');
       r.className = 'record-row';
