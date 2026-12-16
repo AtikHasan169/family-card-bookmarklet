@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.384-live';
+const CURRENT_VERSION_TAG = 'v4.9.385-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.384-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v238';
+const EXPECTED_INJECTOR_VERSION = 'v239';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3331,6 +3331,14 @@ function fcApplySameAsPresentToHead(head) {
   } else {
     head.same_as_permanent = Number(head.same_as_permanent) === 1 ? 1 : 0;
   }
+  // (v4.9.385) NID-back permanent is exact separate even when
+  // partial or equal to present: Same OFF, boxes show, and no
+  // present/default value fills its blank parts.
+  if (head.permanent_address_source === 'nid_back') {
+    head.same_as_permanent = 0;
+    delete head.permanent_address_defaulted;
+    return head;
+  }
   if (head.same_as_permanent !== 1) return head;
   const permDefaulted = head.permanent_address_defaulted === true
     || head.permanent_address_defaulted === 'true'
@@ -3432,6 +3440,69 @@ function fcAddressFieldVisible(head, key) {
   if (rest === 'district_pouro_name') return lt === 1;
   return true;
 }
+
+// (v4.9.385) Parse the head NID-back ঠিকানা raw line when the
+// AI returns it whole: labelled segments fill only blank
+// permanent parts, source becomes nid_back. Never present/
+// default values; unlabelled text stays village/road text.
+function fcParseNidBackAddress(head) {
+  if (!head || typeof head !== 'object') return head;
+  const raw = String(head.permanent_address_raw_text || '').trim();
+  if (!raw) return head;
+  const en = (v) => String(v || '').replace(/[০-৯]/g,
+    (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)));
+  const setBlank = (k, v) => {
+    v = String(v || '').trim().replace(/[,;।]+$/, '').trim();
+    if (v && fcAddressBlank(head[k])) head[k] = v;
+  };
+  const textParts = [];
+  for (const seg0 of raw.split(/[\n;]+/)) {
+    for (const segRaw of seg0.split(',')) {
+      const seg = segRaw.trim();
+      if (!seg) continue;
+      let m;
+      if ((m = seg.match(/^(?:বাসা\/হোল্ডিং|বাসা|হোল্ডিং|গ্রাম\/রাস্তা|গ্রাম|রাস্তা)\s*[:：-]?\s*(.+)$/))) {
+        textParts.push(m[1].trim());
+      } else if ((m = seg.match(/^ডাকঘর\s*[:：-]?\s*(.+)$/))) {
+        const pc = en(m[1]).match(/\d{4}/);
+        if (pc) setBlank('permanent_address_post_code', pc[0]);
+        const po = m[1].replace(/[০-৯0-9]/g, '').trim();
+        if (po) textParts.push(po);
+      } else if ((m = seg.match(/^(?:পোস্ট\s*কোড|পোস্টকোড)\s*[:：-]?\s*([০-৯0-9]{4})/))) {
+        setBlank('permanent_address_post_code', en(m[1]));
+      } else if ((m = seg.match(/^ওয়ার্ড(?:\s*নং)?\s*[:：-]?\s*([০-৯0-9]+)/))) {
+        setBlank('permanent_address_ward_name', en(m[1]));
+      } else if ((m = seg.match(/^(?:বিভাগ)\s*[:：-]?\s*(.+)$/))
+          || (m = seg.match(/^(.+?)\s+বিভাগ$/))) {
+        setBlank('permanent_address_division_name', m[1]);
+      } else if ((m = seg.match(/^(?:জেলা)\s*[:：-]?\s*(.+)$/))
+          || (m = seg.match(/^(.+?)\s+জেলা$/))) {
+        setBlank('permanent_address_district_name', m[1]);
+      } else if ((m = seg.match(/^(?:উপজেলা|থানা)\s*[:：-]?\s*(.+)$/))
+          || (m = seg.match(/^(.+?)\s+(?:উপজেলা|থানা)$/))) {
+        setBlank('permanent_address_thana_name', m[1]);
+      } else if ((m = seg.match(/^(?:ইউনিয়ন)\s*[:：-]?\s*(.+)$/))
+          || (m = seg.match(/^(.+?)\s+ইউনিয়ন$/))) {
+        setBlank('permanent_address_union_name', m[1]);
+      } else if ((m = seg.match(/^(?:সিটি\s*কর্পোরেশন)\s*[:：-]?\s*(.+)$/))
+          || (m = seg.match(/^(.+?)\s+সিটি\s*কর্পোরেশন$/))) {
+        setBlank('permanent_address_city_name', m[1]);
+      } else if ((m = seg.match(/^(?:পৌরসভা)\s*[:：-]?\s*(.+)$/))
+          || (m = seg.match(/^(.+?)\s+পৌরসভা$/))) {
+        setBlank('permanent_address_pouro_name', m[1]);
+      } else {
+        textParts.push(seg);
+      }
+    }
+  }
+  if (textParts.length) {
+    setBlank('permanent_address_text', textParts.join(', '));
+  }
+  head.permanent_address_source = 'nid_back';
+  delete head.permanent_address_defaulted;
+  head.same_as_permanent = 0;
+  return head;
+}
 // (v4.9.380) Seed present from existing Saved Area/account
 // preset exact; permanent blank defaults up to the same preset
 // (Chapra where setting/account is Chapra) whether Same is ON
@@ -3441,6 +3512,9 @@ function fcAddressFieldVisible(head, key) {
 // seeded over.
 function fcSeedAddressFromSetting(head, defs) {
   if (!head || typeof head !== 'object') return head;
+  if (typeof fcParseNidBackAddress === 'function') {
+    fcParseNidBackAddress(head);
+  }
   const d = (defs && typeof defs === 'object') ? defs : {};
   const presets = (typeof areaPresets !== 'undefined' && areaPresets)
     ? areaPresets : {};
@@ -25525,19 +25599,21 @@ STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 1. NEVER READ FROM SIGNATURE: Extract 'name_bn' and 'name_en' ONLY from the printed "নাম:" and "Name:" text fields.
 2. EXACT NAME COPY: Copy every name character-for-character exactly as printed on the card, including every space, dot and punctuation mark. This applies to 'name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn' and 'mother_name_en' for the head and every family member. Do not add or remove a space after MD./MST./Mst. or between name parts: if the card prints "MD.APTAB" with no space, return "MD.APTAB", never "MD. APTAB"; if the card prints a space, keep that space. Do not normalize, correct or respell any name, even if the printed spelling looks wrong.
 3. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
-4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. A proposed Husband is the FIRST item in 'family_members' ("relation": "Husband"), with evidence/confidence from all cards together.
+4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. Keep 'family_members' in the exact order the documents appear in the images (document order) — never move the Husband or anyone else first, never sort by age.
 5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 6. PROFESSION ALIAS: Only when a document explicitly proves it, set "profession_alias" to "mpo_teacher" for এমপিওভুক্ত/MPO Teacher, "government_teacher" for সরকারি/Government Teacher, or "private_non_mpo_teacher" for বেসরকারি (নন-এমপিও)/Private (Non-MPO) Teacher. Ambiguous "Teacher" or "শিক্ষক" alone MUST stay blank; never guess MPO/Government/Private.
 
-HEAD NID-BACK PERMANENT ADDRESS RULE:
-- Read permanent address ONLY from the female head wife's own NID back side printed ঠিকানা. Never husband/member back, never present/default area.
-- Copy exact Bangla as printed into permanent_address_division_name, permanent_address_district_name, permanent_address_thana_name, permanent_address_union_name, permanent_address_pouro_name, permanent_address_city_name, permanent_address_ward_name, permanent_address_post_code, permanent_address_text (বাসা/হোল্ডিং, গ্রাম/রাস্তা, ডাকঘর exact). English digits for post code/ward number.
-- If head back absent or unreadable: every permanent_address_* field "" and "permanent_address_source": "". If back read: "permanent_address_source": "nid_back". Do not infer missing parts.
+HEAD NID-BACK PERMANENT ADDRESS RULE (MANDATORY — do not skip):
+- Section 1 images include the female head wife's NID FRONT and BACK. The back side has no name/photo: it shows ঠিকানা (address), রক্তের গ্রুপ (blood group) and signature area. Find that back image in Section 1 and read its printed ঠিকানা in full. A back image belongs to the head wife even though no name is printed on it.
+- Read permanent address ONLY from the female head wife's own NID back ঠিকানা. Never husband/member back, never present/default area, never guess from other cards.
+- Copy the whole ঠিকানা line exactly as printed into "permanent_address_raw_text", then split it into: permanent_address_division_name (বিভাগ), permanent_address_district_name (জেলা), permanent_address_thana_name (উপজেলা/থানা), permanent_address_union_name (ইউনিয়ন), permanent_address_pouro_name (পৌরসভা), permanent_address_city_name (সিটি কর্পোরেশন), permanent_address_city_thana_name (city থানা), permanent_address_district_pouro_name (জেলা পৌরসভা), permanent_address_ward_name (ওয়ার্ড নং, English digits), permanent_address_post_code (ডাকঘর post code, English digits), permanent_address_text (বাসা/হোল্ডিং + গ্রাম/রাস্তা + ডাকঘর name, exact Bangla).
+- If the head back ঠিকানা is readable at all — even partially — set "permanent_address_source": "nid_back" and fill every part you can read; leave only truly unreadable parts "". Never return all permanent_address_* blank when a ঠিকানা is visible.
+- Only if no head back image exists or its ঠিকানা is completely unreadable: every permanent_address_* field "" and "permanent_address_source": "". Do not infer missing parts from present/default area.
 
 JSON SCHEMA:
 {
   "head": {
-    "relation": "Head/Self", "relation_evidence": "", "relation_confidence": 0, "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "marital_evidence_text": "", "marital_confidence": 0, "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "permanent_address_source": "", "permanent_address_division_name": "", "permanent_address_district_name": "", "permanent_address_thana_name": "", "permanent_address_union_name": "", "permanent_address_pouro_name": "", "permanent_address_city_name": "", "permanent_address_ward_name": "", "permanent_address_post_code": "", "permanent_address_text": "", "source_images": ["S1_1"]
+    "relation": "Head/Self", "relation_evidence": "", "relation_confidence": 0, "doc_type": "NID", "name_bn": "", "name_en": "", "father_name_bn": "", "father_name_en": "", "mother_name_bn": "", "mother_name_en": "", "nid": "", "dob": "DD-MM-YYYY", "marital_evidence": "", "marital_evidence_text": "", "marital_confidence": 0, "spouse_name_bn": "", "spouse_name_en": "", "father_in_law_name_bn": "", "father_in_law_name_en": "", "mother_in_law_name_bn": "", "mother_in_law_name_en": "", "profession_alias": "", "permanent_address_source": "", "permanent_address_raw_text": "", "permanent_address_division_name": "", "permanent_address_district_name": "", "permanent_address_thana_name": "", "permanent_address_union_name": "", "permanent_address_pouro_name": "", "permanent_address_city_name": "", "permanent_address_city_thana_name": "", "permanent_address_district_pouro_name": "", "permanent_address_ward_name": "", "permanent_address_post_code": "", "permanent_address_text": "", "source_images": ["S1_1"]
   },
   "family_members": [
     {
@@ -26428,7 +26504,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // record's values carry over for the same person — or from a blank
   // in-progress form with no NID yet (headHouseholdPrev) — so nothing
   // bleeds across families.
-  const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'permanent_address_defaulted', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
+  const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'account_name', 'account_number', 'mfs_number', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'permanent_address_defaulted', 'permanent_address_raw_text', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
   const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
     if (hHouse[k] !== undefined && hHouse[k] !== null && String(hHouse[k]).trim() !== '') head[k] = String(hHouse[k]).trim();
@@ -26447,6 +26523,28 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       head.bank_defaulted = true;
     }
     fcApplyBankSelectionToHead(head);
+  }
+  // (v4.9.385) AI extract returned permanent parts but forgot
+  // the source tag: they can only come from the head NID back,
+  // so mark nid_back (Same OFF, boxes show, no default fill).
+  if (!preserveOrder && head.permanent_address_source !== 'nid_back'
+      && ['permanent_address_raw_text',
+        'permanent_address_division_name',
+        'permanent_address_district_name',
+        'permanent_address_thana_name',
+        'permanent_address_union_name',
+        'permanent_address_pouro_name',
+        'permanent_address_city_name',
+        'permanent_address_city_thana_name',
+        'permanent_address_district_pouro_name',
+        'permanent_address_ward_name',
+        'permanent_address_post_code',
+        'permanent_address_text'].some((k) =>
+        h[k] !== undefined && h[k] !== null
+        && String(h[k]).trim() !== '')) {
+    head.permanent_address_source = 'nid_back';
+    delete head.permanent_address_defaulted;
+    head.same_as_permanent = 0;
   }
   // (v4.9.375) Same as Present default ON; NID-back permanent
   // exact wins present/default, back absent panel/current stands.
@@ -27047,14 +27145,10 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     }
   }
 
-  if (!preserveOrder) {
-    deduped.sort((a, b) => {
-      if (a.relation === 'Husband' && b.relation !== 'Husband') return -1;
-      if (b.relation === 'Husband' && a.relation !== 'Husband') return 1;
-      if (a.dob && b.dob) return dobToSortable(a.dob).localeCompare(dobToSortable(b.dob));
-      return 0;
-    });
-  }
+  // (v4.9.385) Members stay in input/document order on every
+  // path (extract, pull, import, session, payload): no husband-
+  // first, no age/DOB sorting — Member 2 stays second so the
+  // panel matches the documents being checked.
 
   if (raw?.form_defaults) {
     if (!areaPresets.ward_no && raw.form_defaults.ward_no) areaPresets.ward_no = s(raw.form_defaults.ward_no);
@@ -27486,8 +27580,8 @@ function bindExtractedDataToThumbnails(data) {
   // (v4.9.315) Photo attribution follows the person ID:
   // stamp each bound photo with its person's normalized
   // NID/BRN before clearing index refs, so a re-extract
-  // that reorders members (husband first, DOB sort) or
-  // returns no source_images rebinds by ID, not position.
+  // that returns members in a different order or returns no
+  // source_images rebinds by ID, not position.
   const prevData315 = state.lastExtracted;
   const stamp315 = (item) => {
     const ids = new Set(Array.isArray(item.person_ids)
@@ -29187,10 +29281,12 @@ function renderExtractedCards(data) {
   // before any extraction attempt ends — the head/member cards are
   // blank defaults with no data yet. Household / 2500 below are NOT
   // part of People and follow the formCardsGateOpen rule instead.
-  // (v4.9.381) Clean main order: Head/Personal -> Address ->
-  // Programme/PMT (household card) -> Family -> Cash -> External
-  // detail -> Photos (separate card after results). Bank hidden
-  // from main flow; Settings/Advanced only.
+  // (v4.9.385) Panel flow order: Household Counts, Gender &
+  // Religion first (summary card above these cards) -> Household
+  // Head -> Permanent Address (Same as Present) -> Family
+  // Members in input/document order -> Programme/PMT ->
+  // Cash/External -> Photos (separate card after results).
+  // Bank hidden from main flow; Settings/Advanced only.
   const gateOpen = formCardsGateOpen(data);
   if (peopleCardsVisible(data) && data.head) {
     container.appendChild(buildEditableCard(data.head, HEAD_FIELDS, false));
@@ -29206,6 +29302,20 @@ function renderExtractedCards(data) {
     }
   }
 
+  // (v4.9.385) Family Members immediately after Permanent
+  // Address, in input/document order, so extracted data matches
+  // the documents without scrolling past Programme/PMT.
+  if (peopleCardsVisible(data)) {
+    if (Array.isArray(data.family_members)) data.family_members.forEach((m, i) => container.appendChild(buildEditableCard(m, MEMBER_FIELDS, true, i)));
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn';
+    addBtn.textContent = '+ সদস্য যোগ করুন (Add Member)';
+    addBtn.style.cssText = 'width:100%; margin:6px 0 2px; padding:8px; font-weight:700;';
+    addBtn.addEventListener('click', addManualMember);
+    container.appendChild(addBtn);
+  }
+
   // Household / other info (v4.9.78): Step 2 — everything that is
   // NOT one person's personal info, on the head record, in the user's
   // order (mobile + MFS first, then floor/wall/roof, then the rest of
@@ -29219,16 +29329,6 @@ function renderExtractedCards(data) {
       f.key !== 'same_as_permanent'
       && !/ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section || ''));
     container.appendChild(buildEditableCard(data.head, householdFields, false, 0, { household: true, title: 'Programme & PMT', tag: 'Mobile • Programme • PMT', showProgramDetail: true, mobileMembers: data.family_members }));
-  }
-  if (peopleCardsVisible(data)) {
-    if (Array.isArray(data.family_members)) data.family_members.forEach((m, i) => container.appendChild(buildEditableCard(m, MEMBER_FIELDS, true, i)));
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn';
-    addBtn.textContent = '+ সদস্য যোগ করুন (Add Member)';
-    addBtn.style.cssText = 'width:100%; margin:6px 0 2px; padding:8px; font-weight:700;';
-    addBtn.addEventListener('click', addManualMember);
-    container.appendChild(addBtn);
   }
 
   // Cash usage — the 2500 Tk distribution (v4.9.37).
