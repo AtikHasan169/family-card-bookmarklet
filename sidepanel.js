@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.381-live';
+const CURRENT_VERSION_TAG = 'v4.9.382-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.381-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v235';
+const EXPECTED_INJECTOR_VERSION = 'v236';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3133,9 +3133,9 @@ const HEAD_FIELDS = [
   { key: 'mother_name_bn', label: 'Mother (BN)' },
   { key: 'mother_name_en', label: 'Mother (EN)' },
   { key: 'gender', label: 'Gender', type: 'gender_select' },
-  { key: 'religion', label: 'ধর্ম (All Religion)', type: 'religion_select' },
-  { key: 'address_text', label: 'গ্রাম (Village)' },
-  { key: 'address_post_code', label: 'পোস্ট কোড (Post Code)' },
+  // (v4.9.382) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live in the
+  // Household Counts, Gender & Religion summary card only —
+  // never duplicated on the Head card.
   { key: 'dob', label: 'DOB (DD-MM-YYYY)' },
   { key: 'nid', label: 'NID / BRN No' },
   // Doc Type under the number (v4.9.54): the number is typed first
@@ -3408,12 +3408,17 @@ function fcAddressFieldVisible(head, key) {
   const side = key.startsWith('permanent_address_')
     ? 'permanent_address_' : key.startsWith('address_') ? 'address_' : null;
   if (!side) return true;
-  // (v4.9.381) Present full address hidden: Setting background
-  // incl. ward. Head/personal shows only গ্রাম + পোস্ট কোড.
-  // Permanent fields show ON (derived, disabled) and OFF
-  // (Chapra default, editable any place).
-  if (side === 'address_') {
-    return key === 'address_text' || key === 'address_post_code';
+  // (v4.9.382) Present full address hidden: Setting background.
+  // ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড show in Household
+  // Counts, Gender & Religion. Permanent boxes are HIDDEN
+  // while Same as Present is ON (derived from present) and
+  // SHOW when OFF (Chapra default, editable any place).
+  if (side === 'address_') return false;
+  if (Number((head || {}).same_as_permanent) === 1
+      || (head || {}).same_as_permanent === undefined
+      || (head || {}).same_as_permanent === null
+      || String((head || {}).same_as_permanent).trim() === '') {
+    return false;
   }
   const rest = key.slice(side.length);
   const { lt, sub } = fcAddressBranchOf(head || {}, side);
@@ -27265,6 +27270,166 @@ function renderHouseholdSummaryCard(data) {
   femaleInp.readOnly = true; femaleInp.title = 'সদস্যদের থেকে অটো';
   rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', femaleInp, () => defs.female_count));
   rows.appendChild(buildCopyRow('শিশু সংখ্যা (<18)', makeNumberInput('fcSummaryChildrenCount', 'children_under_18', 'fcPillChildrenCount'), () => defs.children_under_18));
+
+  // (v4.9.382) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live HERE,
+  // inside Household Counts, Gender & Religion — with Copy,
+  // exactly once in the panel (not on the Head card).
+  {
+    const head = data.head || (data.head = {});
+    const syncSummary = () => {
+      syncJsonOutput();
+      saveSessionState();
+    };
+    // ধর্ম (All Religion): one pick for the whole family.
+    const religionSel = document.createElement('select');
+    religionSel.id = 'fcSummaryReligion';
+    religionSel.setAttribute('data-field', 'religion');
+    religionSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid #bbf7d0; background:var(--emerald-soft); color:var(--emerald); border-radius:5px; cursor:pointer; width:100%;';
+    RELIGION_OPTIONS.forEach((opt) => {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      religionSel.appendChild(o);
+    });
+    religionSel.value = head.religion || defs.religion || 'Islam';
+    if (!RELIGION_OPTIONS.some((o) => o.value === religionSel.value)) {
+      religionSel.value = 'Islam';
+    }
+    religionSel.addEventListener('change', () => {
+      const val = religionSel.value;
+      const label = RELIGION_OPTIONS.find(
+        (r) => r.value === val)?.label || val;
+      head.religion = val;
+      head.religion_id = RELIGION_ID_MAP[val] || 96;
+      head.religion_explicit = true;
+      defs.religion = val;
+      defs.religion_id = head.religion_id;
+      defs.religion_label = label;
+      (data.family_members || []).forEach((m) => {
+        m.religion = val;
+        m.religion_id = head.religion_id;
+      });
+      const badge = headEl.querySelector('.record-tag');
+      if (badge) badge.textContent = label;
+      syncSummary();
+    });
+    rows.appendChild(buildCopyRow('ধর্ম (All Religion)',
+      religionSel,
+      () => RELIGION_OPTIONS.find(
+        (r) => r.value === religionSel.value)?.label
+        || religionSel.value));
+
+    // গ্রাম (Village): present village, per-family sync;
+    // Same as Present ON copies exact to permanent.
+    const villageInp = document.createElement('input');
+    villageInp.id = 'fcSummaryVillage';
+    villageInp.type = 'text';
+    villageInp.setAttribute('data-field', 'address_text');
+    villageInp.value = head.address_text || defs.village || '';
+    villageInp.placeholder = '—';
+    villageInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
+    villageInp.addEventListener('input', () => {
+      head.address_text = villageInp.value;
+      defs.village = String(villageInp.value || '').trim();
+      defs.village_custom = !!defs.village;
+      if (typeof fcApplySameAsPresentToHead === 'function') {
+        fcApplySameAsPresentToHead(head);
+      }
+      syncSummary();
+    });
+    rows.appendChild(buildCopyRow('গ্রাম (Village)', villageInp,
+      () => villageInp.value));
+
+    // ওয়ার্ড নং (Ward No): from Setting, hand-pick here.
+    // Options are the present parent's offline wards; picking
+    // sets present ward id/name/key + form_defaults.ward_no,
+    // Same ON copies exact to permanent.
+    const wardParentId = Number(head.address_union_id
+      || head.address_pouro_id || head.address_city_thana_id
+      || head.address_district_pouro_id) || 0;
+    const wardRows = wardParentId
+      && typeof fcBdLocChildren === 'function'
+      ? fcBdLocChildren(wardParentId, 'ward') : [];
+    const wardNoOf = (r) => {
+      const m = String((r && r.name_en) || '').match(/\d+/);
+      return m ? String(Number(m[0]))
+        : String((r && r.display_order) || '');
+    };
+    const curWardNo = String(defs.ward_no
+      || (typeof areaPresets !== 'undefined'
+        && areaPresets && areaPresets.ward_no) || '')
+      .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+      .replace(/\D+/g, '')
+      || wardNoOf(wardRows.find(
+        (r) => Number(r.id) === Number(head.address_ward_id)));
+    const wardSel = document.createElement('select');
+    wardSel.id = 'fcSummaryWard';
+    wardSel.setAttribute('data-field', 'address_ward_name');
+    wardSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
+    const wardBlank = document.createElement('option');
+    wardBlank.value = '';
+    wardBlank.textContent = '—';
+    wardSel.appendChild(wardBlank);
+    wardRows.forEach((r) => {
+      const o = document.createElement('option');
+      o.value = wardNoOf(r);
+      o.textContent = r.name_bn || r.name_en || o.value;
+      o.dataset.wardId = String(r.id);
+      wardSel.appendChild(o);
+    });
+    if (curWardNo && !wardRows.some(
+        (r) => wardNoOf(r) === curWardNo)) {
+      const o = document.createElement('option');
+      o.value = curWardNo;
+      o.textContent = 'ওয়ার্ড নং ' + curWardNo;
+      wardSel.appendChild(o);
+    }
+    wardSel.value = curWardNo;
+    wardSel.addEventListener('change', () => {
+      const no = String(wardSel.value || '').replace(/\D+/g, '');
+      defs.ward_no = no;
+      const hit = wardRows.find((r) => wardNoOf(r) === no);
+      if (hit) {
+        head.address_ward_id = hit.id;
+        head.address_ward_name = hit.name_bn || hit.name_en || '';
+        head.address_ward_key = head.address_union_id
+          ? 'ward_id_union' : head.address_pouro_id
+          ? 'ward_id_pouro' : head.address_city_thana_id
+          ? 'ward_id_city' : 'ward_id_dist';
+      } else if (!no) {
+        head.address_ward_id = undefined;
+        head.address_ward_name = undefined;
+      }
+      if (typeof fcApplySameAsPresentToHead === 'function') {
+        fcApplySameAsPresentToHead(head);
+      }
+      syncSummary();
+    });
+    rows.appendChild(buildCopyRow('ওয়ার্ড নং (Ward No)', wardSel,
+      () => wardSel.value));
+
+    // পোস্ট কোড (Post Code): present post, per-family sync;
+    // Same as Present ON copies exact to permanent.
+    const postInp = document.createElement('input');
+    postInp.id = 'fcSummaryPostCode';
+    postInp.type = 'text';
+    postInp.setAttribute('data-field', 'address_post_code');
+    postInp.value = head.address_post_code || defs.post_code || '';
+    postInp.placeholder = '—';
+    postInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
+    postInp.addEventListener('input', () => {
+      const val = toEnglishDigits(postInp.value).replace(/\D+/g, '');
+      postInp.value = val;
+      head.address_post_code = val;
+      defs.post_code = val;
+      if (typeof fcApplySameAsPresentToHead === 'function') {
+        fcApplySameAsPresentToHead(head);
+      }
+      syncSummary();
+    });
+    rows.appendChild(buildCopyRow('পোস্ট কোড (Post Code)', postInp,
+      () => postInp.value));
+  }
 
   card.appendChild(rows);
   wrap.appendChild(card);
