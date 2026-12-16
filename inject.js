@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v226';
+  const FC_INJECT_ACTUAL_VERSION = 'v227';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -17128,12 +17128,16 @@
         && fcIdsMatch(proven.headId, fcPayloadHeadId(payload))) return true;
     return false;
   }
-  function fcMarkProvenPhotoPath(owner, slot, path, im) {
+  function fcMarkProvenPhotoPath(owner, slot, path, im, headId) {
     try {
-      if (!owner || !slot || !path) return;
+      // (v227) Proven path is always the relative stored key,
+      // bound to the payload head even when the panel image
+      // carries no owner stamp (cross-family guard).
+      const key = fcPhotoStoredKey(path);
+      if (!owner || !slot || !key || isPlaceholderPhotoValue(key)) return;
       owner._fcProvenPhotoPaths = owner._fcProvenPhotoPaths || {};
-      owner._fcProvenPhotoPaths[slot] = { path: String(path),
-        headId: String((im && im.owner && im.owner.id) || ''),
+      owner._fcProvenPhotoPaths[slot] = { path: key,
+        headId: String((im && im.owner && im.owner.id) || headId || ''),
         hash: String((im && (im.byteHash || im.hash)) || '') };
     } catch (_) {}
   }
@@ -18655,15 +18659,39 @@
   // earlier modules must reach owner AND media VM (website reads
   // draftId/data.draft_id, not only editingDraftId), response
   // path shapes vary, and exact server errors must survive.
-  function fcReqPhotoPathFrom(body) {
-    if (typeof body === 'string' && body.trim()
-        && !body.trim().startsWith('data:')) return body.trim();
-    if (!body || typeof body !== 'object') return null;
-    for (const k of ['path','file_path','stored_path','media_path','url']) {
-      if (typeof body[k] === 'string' && body[k].trim()) return body[k].trim();
-    }
-    return fcReqPhotoPathFrom(body.data)
-      || fcReqPhotoPathFrom(body.media) || null;
+  function fcReqPhotoPathFrom(body, slot) {
+    // (v227) Upload response path normalized to the relative
+    // stored key: a raw https URL riding module=all is dropped
+    // by the server / mismatches read-back. Wrapped shapes
+    // (data/application/media/photos/result, slot-keyed) are
+    // searched; https-only with no extractable stored key
+    // returns null so the slot fails exact, never counts done.
+    const seen = new Set();
+    const walk = (v, depth) => {
+      if (depth > 6 || v === null || v === undefined) return null;
+      if (typeof v === 'string') {
+        const key = fcPhotoStoredKey(v);
+        return key && !isPlaceholderPhotoValue(key) ? key : null;
+      }
+      if (typeof v !== 'object' || seen.has(v)) return null;
+      seen.add(v);
+      const keys = [...(slot ? [slot] : []),
+        'path', 'file_path', 'stored_path', 'media_path', 'url'];
+      for (const k of keys) {
+        if (typeof v[k] === 'string' && v[k].trim()
+            && !v[k].trim().startsWith('data:')) {
+          const key = fcPhotoStoredKey(v[k]);
+          if (key && !isPlaceholderPhotoValue(key)) return key;
+        }
+      }
+      for (const k of ['data', 'application', 'media', 'photos',
+          'result', 'file']) {
+        const hit = walk(v[k], depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    return walk(body, 0);
   }
   function fcReqPropagateDraftId(draftId, vms) {
     if (!draftId) return;
@@ -18820,7 +18848,8 @@
             { payload: o.payload, im, vms: [owner, ...(o.vms || [])] });
           if (linkedKey) {
             if (owner.data) owner.data[slot] = linkedKey;
-            fcMarkProvenPhotoPath(owner, slot, linkedKey, im);
+            fcMarkProvenPhotoPath(owner, slot, linkedKey, im,
+            o.payload ? fcPayloadHeadId(o.payload) : '');
             if (o.vms) fcReqSetStoredPhoto(o.vms, slot, linkedKey);
             return linkedKey;
           }
@@ -18831,6 +18860,9 @@
         if (file.size > 204800) throw new Error(
           'photo still ' + file.size + ' bytes after compression (limit 204800)');
         let res;
+        const staleSlotPath = owner.data
+          && typeof owner.data[slot] === 'string'
+          ? owner.data[slot] : null;
         if (o.directPost) {
           // (v166) Bypass website uploadMediaField (returned
           // null/no stored path): direct authenticated POST,
@@ -18853,13 +18885,17 @@
         } else {
           res = await owner.uploadMediaField(slot, file);
         }
-        const path = fcReqPhotoPathFrom(res)
-          || (!o.directPost && owner.data && typeof owner.data[slot] === 'string'
-            && !owner.data[slot].startsWith('data:') ? owner.data[slot] : null);
-        if (!path) throw new Error('media upload returned no stored path'
+        const path = fcReqPhotoPathFrom(res, slot)
+          || (!o.directPost && owner.data
+            && typeof owner.data[slot] === 'string'
+            && owner.data[slot] !== staleSlotPath
+            ? fcReqPhotoPathFrom(owner.data[slot], slot) : null);
+        if (!path) throw new Error(
+          'media upload returned https-only/no stored key — slot not counted'
           + (res && res.message ? ': ' + res.message : ''));
         if (owner.data) owner.data[slot] = path;
-        fcMarkProvenPhotoPath(owner, slot, path, im);
+        fcMarkProvenPhotoPath(owner, slot, path, im,
+          o.payload ? fcPayloadHeadId(o.payload) : '');
         fcScheduleWebsiteCountRefresh('normal-photo-' + slot);
         if (o.vms) fcReqSetStoredPhoto(o.vms, slot, path);
         return path;
@@ -18867,7 +18903,7 @@
         lastErr = e;
         const status = e && e.response && e.response.status;
         const definite = status === 422 || status === 400
-          || /422|validation|file type|too large|format not|unsupported|corrupt|re-add/i
+          || /422|validation|file type|too large|format not|unsupported|corrupt|re-add|no stored key|https-only/i
             .test(fcReqPhotoErrorText(e));
         if (definite || attempt === FC_REQ_AUTO_RESUME_MAX - 1) break;
       }
@@ -19007,7 +19043,7 @@
       if (body && body.success === false) {
         throw new Error(fcReqServerErrorText(body) || 'media upload rejected');
       }
-      const path = fcReqPhotoPathFrom(body);
+      const path = fcReqPhotoPathFrom(body, field);
       if (path) owner.data[field] = path;
       return path;
     };
@@ -21245,6 +21281,141 @@
       duplicatePerson, ambiguous,
       candidates: matched.length };
   }
+  // (v227) One photo-root extraction for every read-back proof:
+  // draft GET shapes seen in the wild nest the application under
+  // data, data.application, or application, with photo slots at
+  // the root or under media/photos. Every candidate root is
+  // searched so proof and mismatch check can never disagree
+  // about where a stored photo lives.
+  function fcReqReadbackRoots(readback) {
+    const roots = [];
+    const push = (v) => {
+      if (v && typeof v === 'object' && !roots.includes(v)) roots.push(v);
+    };
+    push(readback);
+    if (readback && typeof readback === 'object') {
+      push(readback.data);
+      push(readback.application);
+      if (readback.data && typeof readback.data === 'object') {
+        push(readback.data.application);
+      }
+      if (readback.application
+          && typeof readback.application === 'object') {
+        push(readback.application.data);
+      }
+    }
+    return roots;
+  }
+  function fcReqPhotoValueString(v) {
+    if (typeof v === 'string') return v;
+    if (v && typeof v === 'object') {
+      for (const k of ['path', 'url', 'file_path', 'stored_path',
+          'src', 'location']) {
+        if (typeof v[k] === 'string' && v[k]) return v[k];
+      }
+    }
+    return '';
+  }
+  function fcReqReadbackPhotoValue(readback, slot) {
+    for (const root of fcReqReadbackRoots(readback)) {
+      for (const holder of [root, root.media, root.photos]) {
+        if (!holder || typeof holder !== 'object') continue;
+        const v = fcReqPhotoValueString(holder[slot]);
+        if (v) return v;
+      }
+    }
+    return '';
+  }
+  function fcReqMaskPhotoPath(v) {
+    const key = fcPhotoStoredKey(v);
+    if (!key) return '(none)';
+    if (key.length <= 34) return key;
+    return key.slice(0, 18) + '…' + key.slice(-12);
+  }
+  // Exact per-slot photo proof detail for the final read-back:
+  // proven uploaded/linked path or source-proven panel https URL
+  // must equal the read-back stored key; a different photo never
+  // passes. Uploaded data photos with no proven path yet keep
+  // the identity-proven presence proof (server-assigned path).
+  function fcReqPhotoReadbackDetail(readback, payload, owner, mediaVm) {
+    const headId = fcPayloadHeadId(payload);
+    const slots = {};
+    const failing = [];
+    for (const f of ['image', 'signature', 'house_image']) {
+      const got = fcReqReadbackPhotoValue(readback, f);
+      const im = fcReqPanelPhoto(payload, f);
+      const proven = owner && owner._fcProvenPhotoPaths
+        && owner._fcProvenPhotoPaths[f];
+      const expected = [];
+      if (proven && proven.path
+          && fcIdsMatch(proven.headId, headId)) expected.push(proven.path);
+      if (im && /^https:\/\//i.test(String(im.dataUrl || ''))) {
+        expected.push(im.dataUrl);
+      }
+      let ok = false;
+      if (got && !isPlaceholderPhotoValue(got)) {
+        if (expected.length) {
+          ok = expected.some((e) => fcPhotoStoredKeysEqual(e, got));
+        } else if (im && String(im.dataUrl || '').startsWith('data:')) {
+          ok = true;
+        } else {
+          try {
+            const mp = storedMediaPath(mediaVm || owner, f);
+            if (mp) expected.push(mp);
+          } catch (_) {}
+          if (owner && owner.data && owner.data[f]) {
+            expected.push(owner.data[f]);
+          }
+          ok = !expected.length
+            || expected.some((e) => fcPhotoStoredKeysEqual(e, got));
+        }
+      }
+      slots[f] = { ok, got, expected: [...new Set(expected)] };
+      if (!ok) failing.push(f);
+    }
+    const text = failing.map((f) => {
+      const s = slots[f];
+      const exp = s.expected.length
+        ? s.expected.map(fcReqMaskPhotoPath).join(' | ') : '(presence)';
+      return f + ' — expected ' + exp + ', read-back '
+        + fcReqMaskPhotoPath(s.got);
+    }).join('; ');
+    return { ok: !failing.length, slots, failing, text };
+  }
+  // (v227) Bounded short re-reads for eventual consistency:
+  // module=all can save before the draft GET proves the photo
+  // paths (Resume then works). Retry only while identity holds
+  // and photos do not yet prove; stop the moment all 3 prove.
+  // A fetch error or identity-mismatched re-read never replaces
+  // the last identity-proven read-back.
+  async function fcReqRetryPhotoReadback(initial, fetchReadback,
+      evaluate, opts) {
+    const o = opts || {};
+    const delays = Array.isArray(o.delays) && o.delays.length
+      ? o.delays : [600, 900, 1300, 1800, 2500];
+    const sleep = o.sleep
+      || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    let readback = initial;
+    let evaluation = evaluate(readback);
+    let retries = 0;
+    while (!evaluation.ok && retries < delays.length) {
+      await sleep(delays[retries]);
+      if (o.throwIfCancelled) o.throwIfCancelled();
+      retries++;
+      let next = null;
+      try { next = await fetchReadback(); } catch (e) {
+        if (o.isCancelled && o.isCancelled(e)) throw e;
+        continue;
+      }
+      if (!next) continue;
+      const ev = evaluate(next);
+      if (!ev.identityOk) continue;
+      readback = next;
+      evaluation = ev;
+      if (o.onRetry) o.onRetry(retries, evaluation);
+    }
+    return { readback, retries, evaluation };
+  }
   // Normal module presence proof from draft read-back.
   function fcReqNormalModuleProof(readback, payload, pmtBuilt) {
     const text = JSON.stringify(readback || {});
@@ -21254,8 +21425,7 @@
       || readback)) || {};
     const has = (re) => re.test(text);
     const photoField = (f) => {
-      const v = root[f] || (root.media && root.media[f])
-        || (root.photos && root.photos[f]);
+      const v = fcReqReadbackPhotoValue(readback, f);
       const stored = (v && String(v).length > 3) ? String(v) : '';
       if (!stored) return false;
       // (v200) Slot presence alone is not proof: the read-back
@@ -27179,41 +27349,8 @@
     const headId = fcPayloadHeadId(payload);
     const checks = [];
     if (headId) checks.push(['identity', digits.includes(headId)]);
-    {
-      const rootP = (readback && (readback.data
-        && readback.data.application || readback.application
-        || readback.data || readback)) || {};
-      const photoOk = ['image', 'signature', 'house_image'].every((f) => {
-        const got = rootP[f] || (rootP.media && rootP.media[f])
-          || (rootP.photos && rootP.photos[f]) || '';
-        if (!got || isPlaceholderPhotoValue(got)) return false;
-        const im = fcReqPanelPhoto(payload, f);
-        const proven = owner && owner._fcProvenPhotoPaths
-          && owner._fcProvenPhotoPaths[f];
-        const expected = [];
-        if (proven && proven.path
-            && fcIdsMatch(proven.headId, headId)) expected.push(proven.path);
-        if (im && /^https:\/\//i.test(String(im.dataUrl || ''))) {
-          expected.push(im.dataUrl);
-        }
-        if (!expected.length) {
-          // Uploaded data photo / resumed slot: identity-proven
-          // read-back presence is the proof (path was server-
-          // assigned); owner/media paths only as fallback exact.
-          if (im && String(im.dataUrl || '').startsWith('data:')) return true;
-          try {
-            const mp = storedMediaPath(mediaVm || owner, f);
-            if (mp) expected.push(mp);
-          } catch (_) {}
-          if (owner && owner.data && owner.data[f]) {
-            expected.push(owner.data[f]);
-          }
-          if (!expected.length) return true;
-        }
-        return expected.some((e) => fcPhotoStoredKeysEqual(e, got));
-      });
-      checks.push(['photos', photoOk]);
-    }
+    checks.push(['photos',
+      fcReqPhotoReadbackDetail(readback, payload, owner, mediaVm).ok]);
     const memberCount = Array.isArray(payload.family_members)
       ? payload.family_members.length : 0;
     if (memberCount) {
@@ -28278,24 +28415,48 @@
             { draftId, scoreSource: 'server draft read-back' });
         }
       }
-      if (readback && readbackIdentityOk
-          && fcReqReadbackCheck(readback, payload, owner, mediaVm)
-            .includes('photos')) {
-        // (v215) One bounded re-read for eventual consistency:
-        // photos module just saved; exact key equivalence still
-        // decides, a different photo never passes on retry.
-        try {
-          await new Promise((r) => setTimeout(r, 800));
-          fcReqThrowIfCancelled('readback');
-          const rr = await owner.$axios.get(fcReqApiUrl(owner,
-            'family-card/applications/draft/'
-            + encodeURIComponent(String(draftId))),
-            { params: { lang: 'bn' }, timeout: 60000 });
-          const rb2 = (rr && rr.data && (rr.data.data || rr.data)) || {};
-          if (fcReqIdentityVerdict(payload,
-              fcReqHeadDetailFrom(rb2)).ok) readback = rb2;
-        } catch (e) {
-          if (fcRequestCancelled) throw e;
+      // (v227) Bounded short re-reads for eventual consistency:
+      // photos uploaded 3/3 and module=all saved, but the first
+      // draft GET may not prove the stored paths yet (Resume
+      // then works). Exact identity/slot/path proof still
+      // decides; a different photo never passes on retry.
+      let photoReadbackRetries = 0;
+      let photoReadbackDetail = (readback && readbackIdentityOk)
+        ? fcReqPhotoReadbackDetail(readback, payload, owner, mediaVm)
+        : null;
+      if (readback && readbackIdentityOk && photosDoneCount === 3
+          && photoReadbackDetail && !photoReadbackDetail.ok) {
+        const evaluatePhotoReadback = (rb) => {
+          const identityOk = !!fcReqIdentityVerdict(payload,
+            fcReqHeadDetailFrom(rb)).ok;
+          const detail = identityOk
+            ? fcReqPhotoReadbackDetail(rb, payload, owner, mediaVm)
+            : null;
+          return { identityOk, ok: !!(detail && detail.ok), detail };
+        };
+        const retried = await fcReqRetryPhotoReadback(readback,
+          async () => {
+            const rr = await owner.$axios.get(fcReqApiUrl(owner,
+              'family-card/applications/draft/'
+              + encodeURIComponent(String(draftId))),
+              { params: { lang: 'bn' }, timeout: 60000 });
+            return (rr && rr.data && (rr.data.data || rr.data)) || {};
+          },
+          evaluatePhotoReadback,
+          { throwIfCancelled: () => fcReqThrowIfCancelled('readback'),
+            isCancelled: () => !!fcRequestCancelled,
+            onRetry: (n, ev) => fcReqStep('readback', 'Read-back',
+              'running', 'photos not proven yet — re-read ' + n
+              + '/5' + (ev.detail && ev.detail.failing.length
+                ? ' (' + ev.detail.failing.join(', ') + ')' : '')) });
+        readback = retried.readback;
+        photoReadbackRetries = retried.retries;
+        if (retried.evaluation.detail) {
+          photoReadbackDetail = retried.evaluation.detail;
+        }
+        if (photoReadbackRetries) {
+          fcReqCaptureIds(readback, 'final draft read-back',
+            { draftId, scoreSource: 'server draft read-back' });
         }
       }
       if (readback && readbackIdentityOk) {
@@ -28354,14 +28515,27 @@
           pmtMissingAdvisory + ' — available PMT read-back verified',
           { silent: true });
       }
+      const mismatchDisplay = mismatch.map((x) => x === 'photos'
+        && photoReadbackDetail && photoReadbackDetail.text
+        ? 'photos: ' + photoReadbackDetail.text
+          + (photoReadbackRetries
+            ? ' (after ' + photoReadbackRetries
+              + ' photo read-back retries)' : '')
+        : x);
       if (mismatch.length) {
-        fcReqAddMissing(mismatch.map((x) => 'read-back: ' + x));
+        fcReqAddMissing(mismatchDisplay.map((x) => 'read-back: ' + x));
         recordGatherFailure('readback', new Error(
-          'saved draft does not match: ' + mismatch.join(', ')));
-        fcReqResultPatch({ readback: { status: 'mismatch', detail: mismatch.join(', ') } });
+          'saved draft does not match: ' + mismatchDisplay.join(', ')));
+        fcReqResultPatch({ readback: { status: 'mismatch',
+          detail: mismatchDisplay.join(', '),
+          photoRetries: photoReadbackRetries } });
       } else if (readback && readbackIdentityOk) {
         fcReqStep('readback', 'Read-back', 'done',
-          pmtMissingAdvisory ? 'match — ' + pmtMissingAdvisory : 'match');
+          (pmtMissingAdvisory ? 'match — ' + pmtMissingAdvisory : 'match')
+          + (photoReadbackRetries
+            ? ' — photos proved after ' + photoReadbackRetries
+              + ' read-back ' + (photoReadbackRetries === 1
+                ? 'retry' : 'retries') : ''));
       }
       const famRead = readback && readbackIdentityOk
         ? await fcReqResolveFamily(owner, [readback, { draft_id: draftId }])
@@ -28370,7 +28544,12 @@
         ...(readback && readbackIdentityOk && !mismatch.length
           ? { readback: { status: 'match',
               detail: 'draft read-back matched'
-                + (pmtMissingAdvisory ? ' — ' + pmtMissingAdvisory : '') } }
+                + (photoReadbackRetries
+                  ? ' — photos proved after ' + photoReadbackRetries
+                    + ' read-back ' + (photoReadbackRetries === 1
+                      ? 'retry' : 'retries') : '')
+                + (pmtMissingAdvisory ? ' — ' + pmtMissingAdvisory : ''),
+              photoRetries: photoReadbackRetries } }
           : {}),
         pmtMissing: [...pmtBuilt.missing],
         familyId: '', familyIdSource: '',
@@ -31775,7 +31954,7 @@
     const rememberLanded = (vm, field, key, newPath, newPreview, meta) => {
       try {
         const imL = images.find((x) => x && x.slot === field);
-        if (newPath && imL) fcMarkProvenPhotoPath(vm, field, newPath, imL);
+        if (newPath && imL) fcMarkProvenPhotoPath(vm, field, newPath, imL, photoHeadId);
       } catch (_) {}
       try {
         const m0 = meta || {};
