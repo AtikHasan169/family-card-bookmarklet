@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.385-live';
+const CURRENT_VERSION_TAG = 'v4.9.387-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.385-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v239';
+const EXPECTED_INJECTOR_VERSION = 'v241';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3753,6 +3753,177 @@ function fcAddressMissingList(record) {
     }
   }
   return out;
+}
+
+// (v4.9.387) Second focused head-back extraction: only the
+// female head's NID back is uploaded for permanent address, but
+// the main AI JSON often returns every permanent_address_*
+// blank. When a head back image is present in Section 1 and the
+// main permanent is blank/partial, one focused second AI call
+// reads only the back ঠিকানা (strict JSON raw + parts) and
+// merges exact into blank main fields. Same as Present turns
+// OFF, permanent boxes show, present Setting stays untouched.
+// Member images (Section 2) are never sent to this call.
+// Failure/blank second answer: exact advisory + manual boxes
+// (Same OFF, no Chapra/present default fill).
+const FC_HEAD_BACK_PERMANENT_KEYS = [
+  'permanent_address_raw_text',
+  'permanent_address_division_name',
+  'permanent_address_district_name',
+  'permanent_address_thana_name',
+  'permanent_address_union_name',
+  'permanent_address_pouro_name',
+  'permanent_address_city_name',
+  'permanent_address_city_thana_name',
+  'permanent_address_district_pouro_name',
+  'permanent_address_ward_name',
+  'permanent_address_post_code',
+  'permanent_address_text',
+];
+function fcHeadBackValueBlank(v) {
+  return v === undefined || v === null || String(v).trim() === '';
+}
+function fcHeadBackPermanentState(head) {
+  if (!head || typeof head !== 'object') return 'blank';
+  const has = (...keys) => keys.some((k) => !fcHeadBackValueBlank(head[k]));
+  if (!FC_HEAD_BACK_PERMANENT_KEYS.some((k) => has(k))) return 'blank';
+  const core = has('permanent_address_division_name')
+    && has('permanent_address_district_name')
+    && has('permanent_address_thana_name',
+      'permanent_address_city_name',
+      'permanent_address_district_pouro_name')
+    && has('permanent_address_union_name',
+      'permanent_address_pouro_name',
+      'permanent_address_city_thana_name',
+      'permanent_address_district_pouro_name')
+    && has('permanent_address_text')
+    && has('permanent_address_post_code');
+  return core ? 'complete' : 'partial';
+}
+// Which Section 1 images may carry the head back? Uploads are
+// unlabelled: head front + husband front + head back (only the
+// head's back is uploaded). Signals, strongest first: a file
+// named back, an S1 image no person was read from (the back has
+// no name/photo, so it stays untagged), head tagged with two
+// images (front + back), three Section 1 images, or two images
+// with no husband (head front + back). Head + husband fronts
+// only (both tagged, husband present) = no back, no second call.
+function fcHeadBackCandidate(parsed, headItems) {
+  const items = (Array.isArray(headItems) ? headItems : [])
+    .filter((item) => item && item.base64);
+  if (!items.length) {
+    return { present: false, items: [], reason: 'no-section1-images' };
+  }
+  const used = new Set();
+  const headTags = new Set();
+  let memberS1 = false;
+  let husband = false;
+  const collect = (rec, isHead) => {
+    const tags = rec && Array.isArray(rec.source_images)
+      ? rec.source_images : [];
+    for (const tag of tags) {
+      const t = String(tag || '').trim();
+      if (!/^S1_\d+$/.test(t)) continue;
+      used.add(t);
+      if (isHead) headTags.add(t); else memberS1 = true;
+    }
+  };
+  if (parsed && typeof parsed === 'object') {
+    collect(parsed.head, true);
+    for (const m of (Array.isArray(parsed.family_members)
+      ? parsed.family_members : [])) {
+      collect(m, false);
+      if (m && String(m.relation || '').trim() === 'Husband') {
+        husband = true;
+      }
+    }
+  }
+  const named = items.filter((item) =>
+    /back|পিছন|পেছন/i.test(String(item.name || '')));
+  if (named.length) {
+    return { present: true, items: named, reason: 'named-back' };
+  }
+  const unused = items.filter((item, i) => !used.has('S1_' + (i + 1)));
+  if (unused.length && used.size) {
+    return { present: true, items: unused,
+      reason: 'untagged-section1-image' };
+  }
+  if (headTags.size >= 2) {
+    return { present: true,
+      items: items.filter((item, i) => headTags.has('S1_' + (i + 1))),
+      reason: 'head-front-and-back-tags' };
+  }
+  if (items.length >= 3) {
+    return { present: true, items, reason: 'section1-head-husband-back' };
+  }
+  if (items.length === 2 && !husband && !memberS1) {
+    return { present: true, items, reason: 'head-front-and-back' };
+  }
+  return { present: false, items: [], reason: 'no-head-back-image' };
+}
+function fcBuildHeadBackPrompt() {
+  return 'Read ONLY the female head wife NID BACK ঠিকানা (permanent address) from the provided image(s) and return strict JSON only, no explanation, no markdown.\n'
+    + 'The back side has no name and no photo: it shows ঠিকানা (address), রক্তের গ্রুপ (blood group) and signature area. Front sides (name/photo/NID number) may also be in the images — ignore every front completely. Only the head wife back was uploaded; never read a husband or member address.\n'
+    + 'Copy the whole printed ঠিকানা line exactly as printed into permanent_address_raw_text, then split it into the parts below. Copy Bangla exactly character-for-character; ward and post code digits in English (0-9). Leave only truly unreadable parts "". Never guess, never use present/default area, never invent a part that is not printed.\n'
+    + 'If no back ঠিকানা is visible or it is completely unreadable, return every field "" and permanent_address_source "".\n'
+    + 'JSON SCHEMA:\n'
+    + '{"permanent_address_source":"nid_back","permanent_address_raw_text":"","permanent_address_division_name":"","permanent_address_district_name":"","permanent_address_thana_name":"","permanent_address_union_name":"","permanent_address_pouro_name":"","permanent_address_city_name":"","permanent_address_city_thana_name":"","permanent_address_district_pouro_name":"","permanent_address_ward_name":"","permanent_address_post_code":"","permanent_address_text":""}';
+}
+function fcParseHeadBackPermanentText(text) {
+  let obj = null;
+  const raw = String(text || '').trim()
+    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try { obj = JSON.parse(raw); } catch (_) {
+    const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
+    if (a !== -1 && b > a) {
+      try { obj = JSON.parse(raw.substring(a, b + 1)); } catch (_) {}
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const src = (obj.head && typeof obj.head === 'object') ? obj.head
+    : (obj.permanent_address && typeof obj.permanent_address === 'object')
+      ? obj.permanent_address
+      : (obj.permanent && typeof obj.permanent === 'object')
+        ? obj.permanent : obj;
+  const out = {};
+  for (const k of FC_HEAD_BACK_PERMANENT_KEYS) {
+    const v = src[k];
+    out[k] = (v === undefined || v === null) ? '' : String(v).trim();
+  }
+  return out;
+}
+// Merge exact: second focused values fill only blank main
+// fields; a non-blank main part is never overwritten. Any
+// second value marks nid_back + Same OFF.
+function fcMergeHeadBackPermanent(head, second) {
+  if (!head || typeof head !== 'object'
+      || !second || typeof second !== 'object') return 0;
+  let merged = 0;
+  let anySecond = false;
+  for (const k of FC_HEAD_BACK_PERMANENT_KEYS) {
+    const v = String(second[k] || '').trim();
+    if (!v) continue;
+    anySecond = true;
+    if (fcHeadBackValueBlank(head[k])) {
+      head[k] = v;
+      merged++;
+    }
+  }
+  if (anySecond) {
+    head.permanent_address_source = 'nid_back';
+    head.same_as_permanent = 0;
+    delete head.permanent_address_defaulted;
+  }
+  return merged;
+}
+// Failure path: permanent boxes open for hand entry, Same OFF,
+// no present/Chapra default fills the blank permanent parts.
+function fcForceManualPermanentBoxes(head) {
+  if (!head || typeof head !== 'object') return head;
+  head.permanent_address_source = 'nid_back';
+  head.same_as_permanent = 0;
+  delete head.permanent_address_defaulted;
+  return head;
 }
 
 const MEMBER_FIELDS = [
@@ -14668,10 +14839,114 @@ function storedVerdictMatchesDob(stored, dob) {
   if (!stored || !stored.dob || !dob) return false;
   return normalizeVerdictDob(stored.dob) === normalizeVerdictDob(dob);
 }
+
+// (v4.9.386) e-Passport server session may need a human login:
+// a check failure can carry login_needed + the hCaptcha sitekey
+// (top level or nested under data/result). The panel then pauses
+// on ONE shared prompt (below), any user solves the hCaptcha, the
+// panel POSTs { captcha_token, verification_code? } to
+// <base>/api/nid/epassport/login with the device auth headers, and
+// the original check retries exactly once. GET
+// <base>/api/nid/epassport/session reports the shared server
+// session (sitekey / verification-code requirement / already
+// logged in by another user). No credential, captcha token or
+// verification code is stored or logged — they live only in the
+// prompt closure and are cleared when it closes.
+function epassportInfoFrom(payload) {
+  const objs = [];
+  const push = (o) => {
+    if (o && typeof o === 'object' && !Array.isArray(o) && !objs.includes(o)) objs.push(o);
+  };
+  push(payload);
+  if (payload && typeof payload === 'object') {
+    push(payload.data);
+    push(payload.result);
+    push(payload.session);
+    if (payload.data && typeof payload.data === 'object') {
+      push(payload.data.result);
+      push(payload.data.session);
+    }
+  }
+  let loginNeeded = false, sitekey = '', verificationRequired = false;
+  let message = '', loggedIn = false, loginNeededFalse = false;
+  for (const o of objs) {
+    if (o.login_needed === true || o.loginNeeded === true
+        || o.login_required === true || o.loginRequired === true) loginNeeded = true;
+    const code = String(o.code || o.error_code || '').trim().toLowerCase();
+    if (code === 'login_needed' || code === 'login_required'
+        || code === 'epassport_login_needed') loginNeeded = true;
+    if (!sitekey) {
+      sitekey = String(o.sitekey || o.site_key || o.hcaptcha_sitekey
+        || o.captcha_sitekey || '').trim();
+    }
+    if (o.verification_code_required === true
+        || o.requires_verification_code === true
+        || o.verification_required === true
+        || o.verificationCodeRequired === true) verificationRequired = true;
+    if (o.login_needed === false || o.loginNeeded === false
+        || o.login_required === false) loginNeededFalse = true;
+    if (o.logged_in === true || o.loggedIn === true
+        || o.authenticated === true || o.session_active === true
+        || o.sessionActive === true) loggedIn = true;
+    if (!message) {
+      const m = typeof o.error === 'string' ? o.error
+        : (typeof o.message === 'string' ? o.message
+          : (typeof o.detail === 'string' ? o.detail : ''));
+      if (m.trim()) message = m.trim();
+    }
+  }
+  if (loggedIn && objs.some((o) => o.login_needed === false
+      || o.loginNeeded === false)) loginNeeded = false;
+  return { loginNeeded, sitekey, verificationRequired, message, loggedIn, loginNeededFalse };
+}
+function epassportResponseError(r) {
+  const info = epassportInfoFrom(r && r.payload);
+  // The server's own words, exact — never replaced by a generic
+  // line when it sent one (a bare machine code is not a message).
+  if (info.message && !/^(login_needed|login_required|epassport_login_needed)$/i.test(info.message)) {
+    return info.message;
+  }
+  if (r && r.timedOut) return 'login timed out — try again';
+  const status = Number((r && r.status) || 0);
+  if (!status) return 'network error';
+  return 'login failed (HTTP ' + status + ')';
+}
+function epassportLoginSucceeded(r, sentCode) {
+  if (!r || !r.httpOk) return false;
+  const payload = r.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (payload.ok === false || payload.success === false) return false;
+  const info = epassportInfoFrom(payload);
+  if (info.loginNeeded && !info.loggedIn) return false;
+  // A verification code is still owed: this answer only asked for
+  // it, it did not complete the login.
+  if (info.verificationRequired && !sentCode && !info.loggedIn) return false;
+  return payload.ok === true || payload.success === true || info.loggedIn;
+}
+function epassportSessionLoggedIn(r) {
+  if (!r || !r.httpOk) return false;
+  const info = epassportInfoFrom(r.payload);
+  if (info.loginNeeded) return false;
+  if (info.loggedIn) return true;
+  // An explicit login_needed:false on a successful session answer
+  // also means the shared session is already logged in.
+  return info.loginNeededFalse
+    && !(r.payload && (r.payload.ok === false || r.payload.success === false));
+}
 function classifyNidCheckResult(input) {
   const inp = input || {};
   if (inp.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
   const payload = inp.payload;
+  // (v4.9.386) Login-needed is its own unverifiable outcome (never
+  // mismatch): checkNidViaEpassport intercepts it, prompts once
+  // through the shared hCaptcha modal and retries the check once.
+  const loginInfo = epassportInfoFrom(payload);
+  if (loginInfo.loginNeeded) {
+    return { verdict: 'unverifiable', reason: 'login needed', loginNeeded: true,
+      sitekey: loginInfo.sitekey,
+      verificationRequired: loginInfo.verificationRequired,
+      message: loginInfo.message };
+  }
   const status = Number(inp.status || 0);
   if (status === 200) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -14740,16 +15015,308 @@ async function nidCheckPost(url, body) {
     if (timer) clearTimeout(timer);
   }
 }
+
+// (v4.9.386) GET twin of nidCheckPost (e-Passport session status):
+// same timeout and device auth headers, no body, never cached.
+async function nidCheckGet(url) {
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), NID_CHECK_TIMEOUT_MS) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: Object.assign({},
+        (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    const payload = await res.json().catch(() => null);
+    return { httpOk: !!res.ok, status: res.status, payload };
+  } catch (_) {
+    if (ctrl && ctrl.signal.aborted) return { httpOk: false, status: 0, payload: null, timedOut: true };
+    return { httpOk: false, status: 0, payload: null };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 function formatNidDobForEpassport(dob) {
   const pad = (n) => String(n).padStart(2, '0');
   return dob.year + '-' + pad(dob.month) + '-' + pad(dob.day);
 }
-async function checkNidViaEpassport(nid, dob) {
-  const r = await nidCheckPost(checkProxyUrl('nid', 'epassport'), {
-    nid,
-    dob: formatNidDobForEpassport(dob),
+
+// (v4.9.386) One shared login prompt: every check that hits
+// login-needed while it is open awaits the same promise, and the
+// check holding the global NID queue awaits it too, so the queue
+// pauses in order and no second modal or duplicate login POST is
+// ever sent. Whoever solves it (this user, or another user whose
+// login the session poll sees) resumes every waiter; each waiter
+// then retries its own original check exactly once.
+let epassportLoginPrompt = null;
+let hcaptchaLoadPromise = null;
+function loadHcaptchaScript() {
+  const g = (typeof window !== 'undefined') ? window
+    : ((typeof globalThis !== 'undefined') ? globalThis : null);
+  if (g && g.hcaptcha && typeof g.hcaptcha.render === 'function') {
+    return Promise.resolve(g.hcaptcha);
+  }
+  if (hcaptchaLoadPromise) return hcaptchaLoadPromise;
+  hcaptchaLoadPromise = new Promise((resolve, reject) => {
+    if (typeof document === 'undefined' || !document.createElement
+        || !(document.head || document.body)) {
+      reject(new Error('hCaptcha could not load'));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://js.hcaptcha.com/1/api.js?render=explicit';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      const api = g && g.hcaptcha;
+      if (api && typeof api.render === 'function') resolve(api);
+      else reject(new Error('hCaptcha could not load'));
+    };
+    script.onerror = () => reject(new Error('hCaptcha could not load'));
+    (document.head || document.body).appendChild(script);
   });
-  return classifyNidCheckResult(r);
+  // A failed load may be retried by a later prompt.
+  hcaptchaLoadPromise.catch(() => { hcaptchaLoadPromise = null; });
+  return hcaptchaLoadPromise;
+}
+function promptEpassportLogin(info) {
+  if (epassportLoginPrompt) return epassportLoginPrompt;
+  const start = info || {};
+  const promise = (async () => {
+    let sitekey = String(start.sitekey || '').trim();
+    let verificationRequired = !!start.verificationRequired;
+    let serverMessage = String(start.message || '').trim();
+    // Session first: another user may already have solved the
+    // shared server login, and it carries the sitekey / whether a
+    // verification code is required when the check failure did not.
+    const session = await nidCheckGet(checkProxyUrl('nid', 'epassport/session'));
+    const sessionInfo = epassportInfoFrom(session && session.payload);
+    if (epassportSessionLoggedIn(session)) {
+      return { ok: true, alreadyLoggedIn: true };
+    }
+    if (!sitekey) sitekey = sessionInfo.sitekey;
+    if (sessionInfo.verificationRequired) verificationRequired = true;
+    if (!serverMessage && sessionInfo.message
+        && !/^(login_needed|login_required|epassport_login_needed)$/i.test(sessionInfo.message)) {
+      serverMessage = sessionInfo.message;
+    }
+    if (typeof document === 'undefined' || !document.createElement
+        || !document.body) {
+      return { ok: false, cancelled: true };
+    }
+    return await new Promise((resolve) => {
+      let settled = false;
+      let captchaToken = '';
+      let widgetId = null;
+      let hcaptchaApi = null;
+      let submitting = false;
+      let pollTimer = null;
+      // Familiar modal/card, same shape as device activation.
+      const modal = document.createElement('div');
+      modal.id = 'epassportLoginModal';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-label', 'e-Passport login');
+      modal.style.cssText = 'position:fixed; inset:0; z-index:9999; display:flex; align-items:center; justify-content:center; background:rgba(9,9,11,0.72); padding:16px; box-sizing:border-box;';
+      const card = document.createElement('div');
+      card.className = 'epassport-login-card';
+      card.style.cssText = 'width:min(420px,100%); background:var(--surface,#fff); color:var(--text-main,#111); border:1px solid var(--border,#ddd); border-radius:14px; padding:18px; box-sizing:border-box; box-shadow:0 18px 50px rgba(0,0,0,.35);';
+      const title = document.createElement('div');
+      title.textContent = 'e-Passport login needed';
+      title.style.cssText = 'font-size:17px; font-weight:800; margin-bottom:8px;';
+      const msg = document.createElement('div');
+      msg.id = 'epassportLoginMsg';
+      msg.textContent = serverMessage
+        || 'Solve the captcha to log in and resume the NID check.';
+      msg.style.cssText = 'font-size:13px; line-height:1.45; margin-bottom:12px;';
+      const captchaEl = document.createElement('div');
+      captchaEl.id = 'epassportCaptcha';
+      captchaEl.style.cssText = 'display:flex; justify-content:center; margin-bottom:12px; min-height:78px;';
+      const codeWrap = document.createElement('div');
+      codeWrap.id = 'epassportVerificationWrap';
+      codeWrap.style.cssText = verificationRequired ? '' : 'display:none;';
+      const codeLabel = document.createElement('div');
+      codeLabel.textContent = 'Verification code';
+      codeLabel.style.cssText = 'font-size:11.5px; font-weight:600; color:var(--text-sub,#52525b); margin-bottom:4px;';
+      const codeInput = document.createElement('input');
+      codeInput.id = 'epassportVerificationCode';
+      codeInput.type = 'text';
+      codeInput.placeholder = 'Verification code';
+      codeInput.setAttribute('autocomplete', 'one-time-code');
+      codeInput.setAttribute('spellcheck', 'false');
+      codeInput.style.cssText = 'width:100%; box-sizing:border-box; padding:10px; font-size:14px; border:1px solid var(--border,#ccc); border-radius:8px; margin-bottom:10px; background:var(--surface,#fff); color:var(--text-main,#111);';
+      codeWrap.appendChild(codeLabel);
+      codeWrap.appendChild(codeInput);
+      const errorEl = document.createElement('div');
+      errorEl.id = 'epassportLoginError';
+      errorEl.setAttribute('role', 'alert');
+      errorEl.style.cssText = 'display:none; font-size:12.5px; line-height:1.45; color:var(--danger,#dc2626); margin-bottom:10px;';
+      const solveBtn = document.createElement('button');
+      solveBtn.id = 'epassportLoginBtn';
+      solveBtn.type = 'button';
+      solveBtn.textContent = 'Solve & Resume';
+      solveBtn.disabled = true;
+      solveBtn.style.cssText = 'width:100%; padding:11px; font-size:14px; font-weight:800; background:var(--accent,#2563eb); color:#fff; border:none; border-radius:8px; cursor:pointer; margin-bottom:8px;';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.id = 'epassportLoginCancelBtn';
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.style.cssText = 'width:100%; padding:9px; font-size:13px; font-weight:700; background:transparent; color:var(--muted,#666); border:1px solid var(--border,#ccc); border-radius:8px; cursor:pointer;';
+      const note = document.createElement('div');
+      note.textContent = 'NID checks are paused until login is done.';
+      note.style.cssText = 'font-size:11.5px; color:var(--muted,#666); margin-top:10px; text-align:center;';
+      card.appendChild(title);
+      card.appendChild(msg);
+      card.appendChild(captchaEl);
+      card.appendChild(codeWrap);
+      card.appendChild(errorEl);
+      card.appendChild(solveBtn);
+      card.appendChild(cancelBtn);
+      card.appendChild(note);
+      modal.appendChild(card);
+      document.body.appendChild(modal);
+      const showError = (text) => {
+        errorEl.textContent = text || '';
+        errorEl.style.display = text ? '' : 'none';
+      };
+      const refreshSolve = () => {
+        solveBtn.disabled = submitting || !captchaToken;
+        solveBtn.style.opacity = solveBtn.disabled ? '0.55' : '';
+      };
+      const onKeydown = (e) => {
+        if (e && (e.key === 'Escape' || e.keyCode === 27)) finish({ ok: false, cancelled: true });
+      };
+      const finish = (out) => {
+        if (settled) return;
+        settled = true;
+        // Token and code never outlive the prompt.
+        captchaToken = '';
+        codeInput.value = '';
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (typeof document !== 'undefined' && document.removeEventListener) {
+          document.removeEventListener('keydown', onKeydown);
+        }
+        if (hcaptchaApi && widgetId !== null
+            && typeof hcaptchaApi.remove === 'function') {
+          try { hcaptchaApi.remove(widgetId); } catch (_) {}
+        }
+        if (modal.remove) modal.remove();
+        else if (modal.parentNode) modal.parentNode.removeChild(modal);
+        resolve(out);
+      };
+      if (document.addEventListener) document.addEventListener('keydown', onKeydown);
+      cancelBtn.addEventListener('click', () => finish({ ok: false, cancelled: true }));
+      // Another user solving the shared server login resumes this
+      // prompt too — no second solve is asked for.
+      if (typeof setInterval === 'function') {
+        pollTimer = setInterval(async () => {
+          if (settled || submitting) return;
+          const s = await nidCheckGet(checkProxyUrl('nid', 'epassport/session'));
+          if (settled) return;
+          if (epassportSessionLoggedIn(s)) {
+            finish({ ok: true, alreadyLoggedIn: true });
+          }
+        }, 5000);
+        if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
+      }
+      solveBtn.addEventListener('click', async () => {
+        if (settled || submitting) return;
+        if (!captchaToken) { showError('Solve the captcha first.'); return; }
+        const code = String(codeInput.value || '').trim();
+        if (verificationRequired && !code) {
+          showError('Verification code needed.');
+          if (codeInput.focus) codeInput.focus();
+          return;
+        }
+        submitting = true;
+        refreshSolve();
+        showError('');
+        const body = { captcha_token: captchaToken };
+        if (code) body.verification_code = code;
+        const r = await nidCheckPost(
+          checkProxyUrl('nid', 'epassport/login'), body);
+        // Single-use: the token is spent whatever the answer was.
+        captchaToken = '';
+        if (settled) return;
+        if (epassportLoginSucceeded(r, !!code)) {
+          finish({ ok: true });
+          return;
+        }
+        submitting = false;
+        const rInfo = epassportInfoFrom(r && r.payload);
+        if (rInfo.sitekey) sitekey = rInfo.sitekey;
+        if (rInfo.verificationRequired && !verificationRequired) {
+          verificationRequired = true;
+          codeWrap.style.cssText = '';
+          if (codeInput.focus) codeInput.focus();
+        }
+        // Exact server error, modal stays open for a fresh solve.
+        showError(epassportResponseError(r));
+        if (hcaptchaApi && widgetId !== null
+            && typeof hcaptchaApi.reset === 'function') {
+          try { hcaptchaApi.reset(widgetId); } catch (_) {}
+        }
+        refreshSolve();
+      });
+      refreshSolve();
+      if (!sitekey) {
+        showError(serverMessage || epassportResponseError(session));
+        return;
+      }
+      loadHcaptchaScript().then((api) => {
+        if (settled) return;
+        hcaptchaApi = api;
+        const dark = !!(document.documentElement
+          && document.documentElement.getAttribute
+          && document.documentElement.getAttribute('data-theme') === 'dark');
+        try {
+        widgetId = api.render(captchaEl, {
+          sitekey,
+          theme: dark ? 'dark' : 'light',
+          callback: (token) => {
+            captchaToken = String(token || '');
+            showError('');
+            refreshSolve();
+          },
+          'expired-callback': () => { captchaToken = ''; refreshSolve(); },
+          'error-callback': (err) => {
+            captchaToken = '';
+            showError('hCaptcha error: ' + String(err || 'unknown'));
+            refreshSolve();
+          },
+        });
+        } catch (err) {
+          showError(String((err && err.message) || err));
+        }
+      }).catch((err) => {
+        if (!settled) showError(String((err && err.message) || err));
+      });
+    });
+  })();
+  epassportLoginPrompt = promise;
+  const clear = () => {
+    if (epassportLoginPrompt === promise) epassportLoginPrompt = null;
+  };
+  promise.then(clear, clear);
+  return promise;
+}
+async function checkNidViaEpassport(nid, dob) {
+  const body = { nid, dob: formatNidDobForEpassport(dob) };
+  const out = classifyNidCheckResult(
+    await nidCheckPost(checkProxyUrl('nid', 'epassport'), body));
+  if (!out.loginNeeded) return out;
+  const login = await promptEpassportLogin(out);
+  // Cancel (or no way to prompt): unverifiable, login needed —
+  // never mismatch, and the original check is not retried.
+  if (!login || !login.ok) return { verdict: 'unverifiable', reason: 'login needed' };
+  // Retry the original check exactly once; a second login-needed
+  // answer ends here instead of prompting in a loop.
+  const retry = classifyNidCheckResult(
+    await nidCheckPost(checkProxyUrl('nid', 'epassport'), body));
+  if (retry.loginNeeded) return { verdict: 'unverifiable', reason: 'login needed' };
+  return retry;
 }
 // Mobile-vs-NID check (v4.9.148, auto v4.9.149): Income Tax TIN
 // endpoint via the check proxy — POST <base>/api/nid/mobile
@@ -30226,6 +30793,164 @@ function reapplyStoredBrnPortalSpellings() {
 }
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
+// (v4.9.387) One JSON AI call on the same provider route as
+// extraction (socket first for custom/custom_fast, HTTP stream
+// then plain fallback; Google direct), used only by the second
+// focused head-back extraction. Main extraction transport is
+// untouched.
+async function fcAiGenerateJsonText(opts) {
+  const provider = opts.provider;
+  const model = opts.model;
+  const prompt = opts.prompt;
+  const images = Array.isArray(opts.images) ? opts.images : [];
+  const signal = opts.signal || null;
+  if (provider === 'custom' || provider === 'custom_fast') {
+    const baseUrl = (localStorage.getItem(STORAGE_CUSTOM_URL) || '')
+      .replace(/\/$/, '');
+    const customBearer = localStorage.getItem(STORAGE_CUSTOM_BEARER) || '';
+    const thinkingMode = localStorage.getItem(STORAGE_CUSTOM_THINKING)
+      || 'off';
+    if (typeof socketGenerateText === 'function') {
+      try {
+        return await socketGenerateText({
+          baseUrl, customBearer, fast: provider === 'custom_fast',
+          model, prompt, thinkingMode,
+          images: images.map((img) => 'data:image/jpeg;base64,' + img),
+          onProgress: opts.onProgress || null, signal,
+        });
+      } catch (socketErr) {
+        if (!socketErr || !socketErr.socketFallback) throw socketErr;
+      }
+    }
+    if (provider === 'custom_fast') {
+      const sendFast = async (stream) => {
+        const formData = new FormData();
+        formData.append('model', model);
+        formData.append('thinking_mode', thinkingMode);
+        formData.append('json_mode', 'true');
+        formData.append('temporary', 'true');
+        formData.append('stream', stream ? 'true' : 'false');
+        formData.append('prompt', prompt);
+        for (let i = 0; i < images.length; i++) {
+          const blob = await fetch('data:image/jpeg;base64,' + images[i])
+            .then((r) => r.blob());
+          formData.append('files', blob, 'image_' + i + '.jpg');
+        }
+        const headers = {};
+        if (customBearer) headers.Authorization = 'Bearer ' + customBearer;
+        Object.assign(headers,
+          (typeof deviceAuthHeaders === 'function'
+            ? deviceAuthHeaders() : {}));
+        const res = await fetch(baseUrl + '/api/generate/fast', {
+          method: 'POST', headers, body: formData, signal,
+        });
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload?.error?.message || payload?.error
+            || payload?.detail || ('HTTP ' + res.status));
+        }
+        return res;
+      };
+      const streamed = await readStreamedText(await sendFast(true),
+        opts.onProgress || null);
+      if (streamed !== null) return streamed;
+      const payload = await (await sendFast(false)).json()
+        .catch(() => ({}));
+      return payload?.text || payload?.response || '';
+    }
+    const sendCustom = async (stream) => {
+      const res = await fetch(baseUrl + '/api/generate', {
+        method: 'POST',
+        headers: Object.assign({
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + customBearer,
+        }, (typeof deviceAuthHeaders === 'function'
+          ? deviceAuthHeaders() : {})),
+        body: JSON.stringify({
+          model, thinking: thinkingMode !== 'off',
+          thinking_mode: thinkingMode, json_mode: true,
+          temporary: true, stream, prompt,
+          images: images.map((img) => 'data:image/jpeg;base64,' + img),
+        }),
+        signal,
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        throw new Error(payload?.error?.message || payload?.error
+          || payload?.detail || ('HTTP ' + res.status));
+      }
+      return res;
+    };
+    const streamed = await readStreamedText(await sendCustom(true),
+      opts.onProgress || null);
+    if (streamed !== null) return streamed;
+    const payload = await (await sendCustom(false)).json()
+      .catch(() => ({}));
+    return payload?.text || payload?.response || '';
+  }
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/'
+    + encodeURIComponent(model) + ':generateContent';
+  const parts = [{ text: prompt }];
+  for (const img of images) {
+    parts.push({ inlineData: { mimeType: 'image/jpeg', data: img } });
+  }
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'x-goog-api-key': opts.apiKey },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseMimeType: 'application/json',
+        temperature: 0.1 },
+    }),
+    signal,
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(payload?.error?.message || ('HTTP ' + res.status));
+  }
+  return payload?.candidates?.[0]?.content?.parts
+    ?.map((p) => p.text || '').join('\n').trim() || '';
+}
+// (v4.9.387) Run the second head-back call when needed; returns
+// an exact advisory string ('' when complete or no back). The
+// main extraction still lands on failure — permanent boxes
+// open for hand entry instead of losing the whole extract.
+async function fcRunSecondHeadBackExtraction(parsed, opts) {
+  const head = parsed && parsed.head;
+  if (!head || typeof head !== 'object') return '';
+  if (fcHeadBackPermanentState(head) === 'complete') return '';
+  const cand = fcHeadBackCandidate(parsed, opts.headItems);
+  if (!cand.present) return '';
+  setStatus('Main AI missed permanent address — reading head '
+    + 'NID back ঠিকানা only...', 'loading');
+  try {
+    const text = await fcAiGenerateJsonText({
+      provider: opts.provider, apiKey: opts.apiKey, model: opts.model,
+      prompt: fcBuildHeadBackPrompt(),
+      images: cand.items.map((item) => item.base64),
+      signal: opts.signal || null,
+    });
+    const second = fcParseHeadBackPermanentText(text);
+    const merged = fcMergeHeadBackPermanent(head, second);
+    if (merged > 0) {
+      return fcHeadBackPermanentState(head) === 'complete' ? ''
+        : 'Head NID back ঠিকানা read partially — check permanent '
+          + 'address boxes and fill missing parts manually.';
+    }
+    fcForceManualPermanentBoxes(head);
+    return 'Head NID back ঠিকানা could not be read — permanent '
+      + 'address boxes are open, fill them manually.';
+  } catch (err) {
+    fcForceManualPermanentBoxes(head);
+    const why = (err && err.name === 'AbortError')
+      ? 'cancelled/timed out'
+      : String((err && err.message) || err);
+    return 'Head NID back extraction failed (' + why + ') — '
+      + 'permanent address boxes are open, fill them manually.';
+  }
+}
+
 async function runExtraction() {
   const extractGen = ++familyGeneration;
   fcClearFamilyCarriers('extract');
@@ -30290,6 +31015,7 @@ async function runExtraction() {
   // controller the Stop button uses.
   let extractionTimedOut = false;
   let landed = false;
+  let headBackAdvisory = '';
   const extractionTimeout = setTimeout(() => {
     extractionTimedOut = true;
     extractController.abort();
@@ -30506,6 +31232,15 @@ async function runExtraction() {
     }
 
     if (extractGen !== familyGeneration) return;
+    // (v4.9.387) Main AI JSON permanent blank/partial + head
+    // back present: second focused head-back-only extraction
+    // before normalize, so merge/Same OFF/boxes/offline IDs
+    // all land in one render. Present Setting untouched.
+    headBackAdvisory = await fcRunSecondHeadBackExtraction(parsed, {
+      provider, apiKey, model, headItems: state.head,
+      signal: extractController.signal,
+    });
+    if (extractGen !== familyGeneration) return;
     const prevExtractOwner = currentPhotoOwner();
     const normalized = normalizeOutput(parsed, false, state.lastExtracted, { source: 'extract', generation: extractGen });
     if (extractGen !== familyGeneration) return;
@@ -30558,7 +31293,8 @@ async function runExtraction() {
     runBenefitBatchCheck(normalized);
     $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     const defs = normalized.form_defaults;
-    setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
+    setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`
+      + (headBackAdvisory ? ' • ' + headBackAdvisory : ''), 'ok');
     // (v4.9.136) One extract work event per successful landing.
     if (typeof deviceRecordEvent === 'function') void deviceRecordEvent('extract');
   } catch (err) {
