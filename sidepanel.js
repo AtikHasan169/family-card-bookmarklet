@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.380-live';
+const CURRENT_VERSION_TAG = 'v4.9.381-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.380-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v234';
+const EXPECTED_INJECTOR_VERSION = 'v235';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -888,6 +888,10 @@ function fcApplyBankSelectionToHead(head, opts) {
         if (dist.parent_id) head.bank_division_id = dist.parent_id;
       }
     }
+  }
+  if (!Number(head.account_owner_id)) {
+    head.account_owner_id = 142; // Myself / Self
+    if (!head.account_owner) head.account_owner = 'নিজ';
   }
   if (sel.defaulted) head.bank_defaulted = true;
   return sel;
@@ -3129,7 +3133,9 @@ const HEAD_FIELDS = [
   { key: 'mother_name_bn', label: 'Mother (BN)' },
   { key: 'mother_name_en', label: 'Mother (EN)' },
   { key: 'gender', label: 'Gender', type: 'gender_select' },
-  { key: 'religion', label: 'Religion (ধর্ম)', type: 'religion_select' },
+  { key: 'religion', label: 'ধর্ম (All Religion)', type: 'religion_select' },
+  { key: 'address_text', label: 'গ্রাম (Village)' },
+  { key: 'address_post_code', label: 'পোস্ট কোড (Post Code)' },
   { key: 'dob', label: 'DOB (DD-MM-YYYY)' },
   { key: 'nid', label: 'NID / BRN No' },
   // Doc Type under the number (v4.9.54): the number is typed first
@@ -3190,7 +3196,7 @@ const HOUSEHOLD_FIELDS = [
   // (v4.9.380) Address right after contact, before PMT picks:
   // present setting/account preset, permanent Chapra-default
   // editable any place. One section only, no duplicate.
-  { key: 'same_as_permanent', label: 'Same as Permanent', type: 'same_permanent_toggle', section: 'ঠিকানা (Address)' },
+  { key: 'same_as_permanent', label: 'Same as Present', type: 'same_present_toggle', section: 'ঠিকানা (Address)' },
   { key: 'address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'ঠিকানা (Address)' },
   { key: 'address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'ঠিকানা (Address)' },
   { key: 'address_division_name', label: 'Division', type: 'location_select', section: 'ঠিকানা (Address)' },
@@ -3256,7 +3262,7 @@ const HOUSEHOLD_FIELDS = [
   { key: 'branch_name', label: 'Branch', type: 'branch_select', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'bank_division_name', label: 'Bank Division', type: 'info', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'account_name', label: 'Account Name', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
-  { key: 'account_owner', label: 'Account Owner', type: 'info', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
+  { key: 'account_owner', label: 'Account Owner', type: 'account_owner_select', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'account_number', label: 'Account Number', section: 'যোগাযোগ ও ব্যাংক (Bank)' },
   { key: 'program_male', label: 'Male Members (পুরুষ)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
   { key: 'program_female', label: 'Female Members (নারী)', type: 'info', section: 'আর্থ-সামাজিক তথ্য (Socio-Economic)' },
@@ -3279,82 +3285,68 @@ const HOUSEHOLD_FIELDS = [
   { key: 'nominee_nationality', label: 'Nominee Nationality', section: 'নমিনি (Nominee)', hideWhenEmpty: true }
 ];
 
-// (v4.9.375) Address invariant: permanent side is female head
-// NID-back exact when back was added (permanent_address_source
-// 'nid_back'); back absent = editable panel permanent/current.
-// Same as Permanent default ON copies permanent -> present exact;
-// OFF present stays separate. Present/default never fills a blank
-// back-exact permanent field.
+// (v4.9.381) Address direction: Same as Present default ON.
+// Present Saved Area/account setting is the source; permanent
+// copies present exact. OFF permanent defaults up to Chapra
+// (setting/account preset) and is editable to any BD place.
+// NID-back/hand differing permanent turns Same OFF exact and is
+// never overwritten. Website payload flag remains
+// same_as_permanent (1 only when both sides are equal).
 const FC_ADDRESS_HEAD_PAIRS = [
-  ['permanent_address_division_id', 'address_division_id'],
-  ['permanent_address_district_id', 'address_district_id'],
-  ['permanent_address_location_type_id', 'address_location_type_id'],
-  ['permanent_address_sub_location_type_id', 'address_sub_location_type_id'],
-  ['permanent_address_thana_id', 'address_thana_id'],
-  ['permanent_address_union_id', 'address_union_id'],
-  ['permanent_address_pouro_id', 'address_pouro_id'],
-  ['permanent_address_city_id', 'address_city_id'],
-  ['permanent_address_city_thana_id', 'address_city_thana_id'],
-  ['permanent_address_district_pouro_id', 'address_district_pouro_id'],
-  ['permanent_address_ward_id', 'address_ward_id'],
-  ['permanent_address_ward_key', 'address_ward_key'],
-  ['permanent_address_division_name', 'address_division_name'],
-  ['permanent_address_district_name', 'address_district_name'],
-  ['permanent_address_thana_name', 'address_thana_name'],
-  ['permanent_address_union_name', 'address_union_name'],
-  ['permanent_address_pouro_name', 'address_pouro_name'],
-  ['permanent_address_city_name', 'address_city_name'],
-  ['permanent_address_city_thana_name', 'address_city_thana_name'],
-  ['permanent_address_district_pouro_name', 'address_district_pouro_name'],
-  ['permanent_address_ward_name', 'address_ward_name'],
-  ['permanent_address_location_type_name', 'address_location_type_name'],
-  ['permanent_address_post_code', 'address_post_code'],
-  ['permanent_address_text', 'address_text'],
+  ['address_division_id', 'permanent_address_division_id'],
+  ['address_district_id', 'permanent_address_district_id'],
+  ['address_location_type_id', 'permanent_address_location_type_id'],
+  ['address_sub_location_type_id', 'permanent_address_sub_location_type_id'],
+  ['address_thana_id', 'permanent_address_thana_id'],
+  ['address_union_id', 'permanent_address_union_id'],
+  ['address_pouro_id', 'permanent_address_pouro_id'],
+  ['address_city_id', 'permanent_address_city_id'],
+  ['address_city_thana_id', 'permanent_address_city_thana_id'],
+  ['address_district_pouro_id', 'permanent_address_district_pouro_id'],
+  ['address_ward_id', 'permanent_address_ward_id'],
+  ['address_ward_key', 'permanent_address_ward_key'],
+  ['address_division_name', 'permanent_address_division_name'],
+  ['address_district_name', 'permanent_address_district_name'],
+  ['address_thana_name', 'permanent_address_thana_name'],
+  ['address_union_name', 'permanent_address_union_name'],
+  ['address_pouro_name', 'permanent_address_pouro_name'],
+  ['address_city_name', 'permanent_address_city_name'],
+  ['address_city_thana_name', 'permanent_address_city_thana_name'],
+  ['address_district_pouro_name', 'permanent_address_district_pouro_name'],
+  ['address_ward_name', 'permanent_address_ward_name'],
+  ['address_location_type_name', 'permanent_address_location_type_name'],
+  ['address_post_code', 'permanent_address_post_code'],
+  ['address_text', 'permanent_address_text'],
 ];
 function fcAddressBlank(v) {
   return v === undefined || v === null || String(v).trim() === ''
     || String(v).trim() === '0';
 }
-function fcApplySameAsPermanentToHead(head) {
+function fcApplySameAsPresentToHead(head) {
   if (!head || typeof head !== 'object') return head;
   if (head.same_as_permanent === undefined
       || head.same_as_permanent === null
       || String(head.same_as_permanent).trim() === '') {
-    head.same_as_permanent = 1; // default ON
+    head.same_as_permanent = 1; // Same as Present default ON
   } else {
     head.same_as_permanent = Number(head.same_as_permanent) === 1 ? 1 : 0;
   }
   if (head.same_as_permanent !== 1) return head;
-  const backExact = head.permanent_address_source === 'nid_back';
-  // (v4.9.379) Present uses existing setting/account preset
-  // exact: a differing permanent (e.g. NID-back other place)
-  // cannot overwrite it; Same turns OFF/separate. Matching
-  // permanent copies only ward/post/text into present.
-  if (['division','district','thana','union','pouro','city',
-      'city_thana','district_pouro'].some((k) =>
-        !fcAddressBlank(head['address_' + k + '_id']))) {
-    const chainKinds = ['division', 'district', 'thana', 'union',
-      'pouro', 'city', 'city_thana', 'district_pouro'];
-    const differs = chainKinds.some((k) => {
-      const perm = head['permanent_address_' + k + '_id'];
-      const pres = head['address_' + k + '_id'];
-      return !fcAddressBlank(perm) && !fcAddressBlank(pres)
-        && String(perm) !== String(pres);
-    });
-    if (differs) { head.same_as_permanent = 0; return head; }
-    for (const k of ['ward_id', 'ward_name', 'ward_key',
-        'post_code', 'text']) {
-      const perm = head['permanent_address_' + k];
-      if (!fcAddressBlank(perm)) head['address_' + k] = perm;
-    }
-    return head;
-  }
-  for (const [perm, pres] of FC_ADDRESS_HEAD_PAIRS) {
-    if (!fcAddressBlank(head[perm])) {
-      head[pres] = head[perm];
-    } else if (!backExact && !fcAddressBlank(head[pres])) {
-      head[perm] = head[pres];
-    }
+  const permDefaulted = head.permanent_address_defaulted === true
+    || head.permanent_address_defaulted === 'true'
+    || head.permanent_address_defaulted === 1;
+  // Explicit differing permanent (NID-back or hand pick) is
+  // exact separate: Same turns OFF, neither side overwrites.
+  const differs = !permDefaulted && FC_ADDRESS_HEAD_PAIRS.some(
+    ([pres, perm]) => !fcAddressBlank(head[pres])
+      && !fcAddressBlank(head[perm])
+      && String(head[pres]).trim() !== String(head[perm]).trim());
+  if (differs) { head.same_as_permanent = 0; return head; }
+  // Present -> permanent exact. Blank present fields do not
+  // erase a seeded permanent default; seed fills present first
+  // in normal paths.
+  for (const [pres, perm] of FC_ADDRESS_HEAD_PAIRS) {
+    if (!fcAddressBlank(head[pres])) head[perm] = head[pres];
   }
   return head;
 }
@@ -3416,6 +3408,13 @@ function fcAddressFieldVisible(head, key) {
   const side = key.startsWith('permanent_address_')
     ? 'permanent_address_' : key.startsWith('address_') ? 'address_' : null;
   if (!side) return true;
+  // (v4.9.381) Present full address hidden: Setting background
+  // incl. ward. Head/personal shows only গ্রাম + পোস্ট কোড.
+  // Permanent fields show ON (derived, disabled) and OFF
+  // (Chapra default, editable any place).
+  if (side === 'address_') {
+    return key === 'address_text' || key === 'address_post_code';
+  }
   const rest = key.slice(side.length);
   const { lt, sub } = fcAddressBranchOf(head || {}, side);
   if (['division_name', 'district_name', 'location_type_id',
@@ -3514,8 +3513,8 @@ function fcSeedAddressFromSetting(head, defs) {
   // Permanent blank (or still only the seeded default) defaults
   // up to present preset, Same ON or OFF. Explicit/NID-back
   // permanent stands; differing permanent turns Same OFF in
-  // fcApplySameAsPermanentToHead.
-  const permBlank = FC_ADDRESS_HEAD_PAIRS.every(([perm]) =>
+  // fcApplySameAsPresentToHead.
+  const permBlank = FC_ADDRESS_HEAD_PAIRS.every(([, perm]) =>
     /location_type|ward_key/.test(perm)
     || fcAddressBlank(head[perm]));
   const permDefaulted = head.permanent_address_defaulted === true
@@ -3523,7 +3522,7 @@ function fcSeedAddressFromSetting(head, defs) {
     || head.permanent_address_defaulted === 1;
   if ((permBlank || permDefaulted)
       && head.permanent_address_source !== 'nid_back') {
-    for (const [perm, pres] of FC_ADDRESS_HEAD_PAIRS) {
+    for (const [pres, perm] of FC_ADDRESS_HEAD_PAIRS) {
       if (!fcAddressBlank(head[pres])) head[perm] = head[pres];
     }
     if (!fcAddressBlank(head.permanent_address_union_id)
@@ -3531,8 +3530,8 @@ function fcSeedAddressFromSetting(head, defs) {
       head.permanent_address_defaulted = true;
     }
   }
-  if (typeof fcApplySameAsPermanentToHead === 'function') {
-    fcApplySameAsPermanentToHead(head);
+  if (typeof fcApplySameAsPresentToHead === 'function') {
+    fcApplySameAsPresentToHead(head);
   }
   if (typeof fcResolveHeadAddressOffline === 'function') {
     fcResolveHeadAddressOffline(head);
@@ -3624,21 +3623,27 @@ function fcAddressMissingList(record) {
   const head = (record && record.head) || {};
   const defs = (record && record.form_defaults) || {};
   const backExact = head.permanent_address_source === 'nid_back';
+  const same = Number(head.same_as_permanent) === 1 && !backExact;
   const out = [];
   const has = (...vals) => vals.some((v) => !fcAddressBlank(v));
-  if (backExact) {
-    if (!has(head.permanent_address_division_id, head.permanent_address_division_name)) out.push('Permanent Address Division');
-    if (!has(head.permanent_address_district_id, head.permanent_address_district_name)) out.push('Permanent Address District');
-    if (!has(head.permanent_address_thana_id, head.permanent_address_thana_name)) out.push('Permanent Address Thana/Upazila');
-    if (!has(head.permanent_address_text)) out.push('Permanent Address Village/Road');
-    if (!has(head.permanent_address_post_code)) out.push('Permanent Address Post Code');
-  } else {
-    if (!has(head.permanent_address_text, head.address_text, defs.village)) out.push('Permanent Address Village/Road');
-    if (!has(head.permanent_address_post_code, head.address_post_code, defs.post_code)) out.push('Permanent Address Post Code');
+  if (!has(head.address_text, defs.village)) {
+    out.push('Present Address Village/Road');
   }
-  if (Number(head.same_as_permanent) !== 1) {
-    if (!has(head.address_text, defs.village)) out.push('Present Address Village/Road');
-    if (!has(head.address_post_code, defs.post_code)) out.push('Present Address Post Code');
+  if (!has(head.address_post_code, defs.post_code)) {
+    out.push('Present Address Post Code');
+  }
+  if (!same) {
+    if (backExact) {
+      if (!has(head.permanent_address_division_id, head.permanent_address_division_name)) out.push('Permanent Address Division');
+      if (!has(head.permanent_address_district_id, head.permanent_address_district_name)) out.push('Permanent Address District');
+      if (!has(head.permanent_address_thana_id, head.permanent_address_thana_name)) out.push('Permanent Address Thana/Upazila');
+    }
+    if (!has(head.permanent_address_text)) {
+      out.push('Permanent Address Village/Road');
+    }
+    if (!has(head.permanent_address_post_code)) {
+      out.push('Permanent Address Post Code');
+    }
   }
   return out;
 }
@@ -19313,7 +19318,6 @@ function recalculateHouseholdSummary(data) {
   if ($('fcSummaryMaleCount')) $('fcSummaryMaleCount').value = String(data.form_defaults.male_count);
   if ($('fcSummaryFemaleCount')) $('fcSummaryFemaleCount').value = String(data.form_defaults.female_count);
   if ($('fcSummaryChildrenCount')) $('fcSummaryChildrenCount').value = String(data.form_defaults.children_under_18);
-  if ($('fcSummaryReligion')) $('fcSummaryReligion').value = data.form_defaults.religion;
 
   if ($('fcPillTotalMembers')) $('fcPillTotalMembers').textContent = `${data.form_defaults.total_members} জন`;
   if ($('fcPillMaleCount')) $('fcPillMaleCount').textContent = `${data.form_defaults.male_count} জন`;
@@ -19370,8 +19374,8 @@ function syncJsonOutput() {
       state.lastExtracted.form_defaults);
   }
   if (state.lastExtracted.head
-      && typeof fcApplySameAsPermanentToHead === 'function') {
-    fcApplySameAsPermanentToHead(state.lastExtracted.head);
+      && typeof fcApplySameAsPresentToHead === 'function') {
+    fcApplySameAsPresentToHead(state.lastExtracted.head);
     const addrMissing = fcAddressMissingList(state.lastExtracted);
     if (addrMissing.length) {
       const msg = 'Missing: ' + addrMissing.join('; ')
@@ -20044,6 +20048,25 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj.religion_explicit = true;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
+      // Head ধর্ম (All Religion): one pick for whole family.
+      if (isHeadCard && state.lastExtracted
+          && state.lastExtracted.head === targetObj) {
+        const defs = state.lastExtracted.form_defaults
+          || (state.lastExtracted.form_defaults = {});
+        defs.religion = targetObj.religion;
+        defs.religion_id = targetObj.religion_id;
+        defs.religion_label = RELIGION_OPTIONS.find(
+          (r) => r.value === targetObj.religion)?.label
+          || targetObj.religion;
+        (state.lastExtracted.family_members || []).forEach((m) => {
+          m.religion = targetObj.religion;
+          m.religion_id = targetObj.religion_id;
+        });
+        syncJsonOutput();
+        notifyChange('religion', targetObj.religion);
+        renderExtractedCards(state.lastExtracted);
+        return;
+      }
       syncJsonOutput();
       notifyChange('religion', targetObj.religion);
     });
@@ -20909,8 +20932,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (typeof fcResolveHeadAddressOffline === 'function') {
         fcResolveHeadAddressOffline(targetObj);
       }
-      if (typeof fcApplySameAsPermanentToHead === 'function') {
-        fcApplySameAsPermanentToHead(targetObj);
+      if (typeof fcApplySameAsPresentToHead === 'function') {
+        fcApplySameAsPresentToHead(targetObj);
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
@@ -21087,8 +21110,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
             || f.type === 'sub_location_type_select')
           && typeof fcCleanAddressBranch === 'function') {
         fcCleanAddressBranch(targetObj);
-        if (typeof fcApplySameAsPermanentToHead === 'function') {
-          fcApplySameAsPermanentToHead(targetObj);
+        if (typeof fcApplySameAsPresentToHead === 'function') {
+          fcApplySameAsPresentToHead(targetObj);
         }
       }
       toggleWarning(inputEl);
@@ -21102,10 +21125,45 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         renderExtractedCards(state.lastExtracted);
       }
     });
-  } else if (f.type === 'same_permanent_toggle') {
-    // (v4.9.375) Address tab toggle, default ON: present copies
-    // permanent (female head NID-back when present, else panel
-    // permanent/current). OFF keeps present separate.
+  } else if (f.type === 'account_owner_select') {
+    // (v4.9.381) Bank edit lives in Settings/Advanced only.
+    // Default owner Self/Myself (142); explicit pick stands.
+    if (typeof fcApplyBankSelectionToHead === 'function') {
+      fcApplyBankSelectionToHead(targetObj);
+    }
+    inputEl = document.createElement('select');
+    inputEl.setAttribute('data-field', 'account_owner');
+    inputEl.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface-muted); color:var(--text-main); border-radius:5px; cursor:pointer; width:100%;';
+    const ownerOpts = (typeof fcRefLookup === 'function')
+      ? fcRefLookup(37) : [];
+    for (const o of ownerOpts) {
+      const opt = document.createElement('option');
+      opt.value = String(o.id);
+      opt.textContent = (o.value_bn || '') + ' (' + (o.value_en || o.id) + ')';
+      inputEl.appendChild(opt);
+    }
+    if (!ownerOpts.length) {
+      const opt = document.createElement('option');
+      opt.value = '142'; opt.textContent = 'নিজ (Myself)';
+      inputEl.appendChild(opt);
+    }
+    inputEl.value = String(Number(targetObj.account_owner_id) || 142);
+    inputEl.addEventListener('change', (e) => {
+      const id = Number(e.target.value) || 142;
+      const hit = ownerOpts.find((o) => Number(o.id) === id);
+      targetObj.account_owner_id = id;
+      targetObj.account_owner = hit
+        ? (hit.value_bn || hit.value_en) : 'নিজ';
+      delete targetObj.bank_defaulted;
+      toggleWarning(inputEl);
+      if (onUpdateMeta) onUpdateMeta();
+      syncJsonOutput();
+      notifyChange('account_owner_id', id);
+    });
+  } else if (f.type === 'same_present_toggle') {
+    // (v4.9.381) Same as Present, default ON: present Saved
+    // Area/account setting is source, permanent copies present.
+    // OFF permanent defaults Chapra, editable any place.
     inputEl = document.createElement('input');
     inputEl.type = 'checkbox';
     inputEl.setAttribute('data-field', 'same_as_permanent');
@@ -21118,8 +21176,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.checked = Number(targetObj.same_as_permanent) === 1;
     inputEl.addEventListener('change', (e) => {
       targetObj.same_as_permanent = e.target.checked ? 1 : 0;
-      if (typeof fcApplySameAsPermanentToHead === 'function') {
-        fcApplySameAsPermanentToHead(targetObj);
+      if (typeof fcApplySameAsPresentToHead === 'function') {
+        fcApplySameAsPresentToHead(targetObj);
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
@@ -21249,6 +21307,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       let incomeEditValid = false;
       if (f.key === 'nid' || f.key === 'nid_or_brn') {
         val = toEnglishDigits(val).replace(/\s+/g, '');
+      } else if (f.key === 'address_post_code'
+          || f.key === 'permanent_address_post_code') {
+        val = toEnglishDigits(val).replace(/\D+/g, '');
+        inputEl.value = val;
       } else if (f.key === 'mobile_number') {
         // Mobile (v4.9.49): English digits only, as you type.
         val = toEnglishDigits(val).replace(/\D+/g, '');
@@ -21291,6 +21353,21 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         inputEl.value = val;
       }
       targetObj[f.key] = val;
+      // Head গ্রাম/পোস্ট কোড: present village/post, per-family
+      // form_defaults sync; Same ON copies exact to permanent.
+      if ((f.key === 'address_text' || f.key === 'address_post_code')
+          && state.lastExtracted
+          && state.lastExtracted.head === targetObj) {
+        const defs = state.lastExtracted.form_defaults
+          || (state.lastExtracted.form_defaults = {});
+        if (f.key === 'address_text') {
+          defs.village = String(val || '').trim();
+          defs.village_custom = !!defs.village;
+        } else defs.post_code = String(val || '');
+        if (typeof fcApplySameAsPresentToHead === 'function') {
+          fcApplySameAsPresentToHead(targetObj);
+        }
+      }
       // Hand-typed income provenance (v4.9.233, v4.9.370): a typed
       // income is real and profession/country changes must never
       // move it. Hand-typed 0 is explicit too — it must overwrite a
@@ -25949,19 +26026,19 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     }
     fcApplyBankSelectionToHead(head);
   }
-  // (v4.9.375) Same as Permanent default ON; NID-back permanent
+  // (v4.9.375) Same as Present default ON; NID-back permanent
   // exact wins present/default, back absent panel/current stands.
   if (typeof fcSeedAddressFromSetting === 'function') {
     fcSeedAddressFromSetting(head,
       (raw && raw.form_defaults) || (prev && prev.form_defaults));
   }
-  if (typeof fcApplySameAsPermanentToHead === 'function') {
+  if (typeof fcApplySameAsPresentToHead === 'function') {
     // (v4.9.379) Default ON for new/blank/restored legacy records
     // even when sides differ; only an explicit OFF (0) separates.
     if (typeof fcResolveHeadAddressOffline === 'function') {
       fcResolveHeadAddressOffline(head);
     }
-    fcApplySameAsPermanentToHead(head);
+    fcApplySameAsPresentToHead(head);
     if (typeof fcResolveHeadAddressOffline === 'function') {
       fcResolveHeadAddressOffline(head);
     }
@@ -27189,74 +27266,6 @@ function renderHouseholdSummaryCard(data) {
   rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', femaleInp, () => defs.female_count));
   rows.appendChild(buildCopyRow('শিশু সংখ্যা (<18)', makeNumberInput('fcSummaryChildrenCount', 'children_under_18', 'fcPillChildrenCount'), () => defs.children_under_18));
 
-  // Religion Selector for Entire Family
-  const relSel = document.createElement('select');
-  relSel.id = 'fcSummaryReligion';
-  relSel.style.cssText = 'padding:4px 8px; font-size:12px; font-weight:700; border:1px solid #bbf7d0; background:var(--emerald-soft); color:var(--emerald); border-radius:5px; width:100%; cursor:pointer;';
-  RELIGION_OPTIONS.forEach(opt => {
-    const o = document.createElement('option');
-    o.value = opt.value;
-    o.textContent = opt.label;
-    relSel.appendChild(o);
-  });
-  relSel.value = defs.religion || 'Islam';
-  relSel.addEventListener('change', (e) => {
-    const newRel = e.target.value;
-    const newRelId = RELIGION_ID_MAP[newRel] || 96;
-    defs.religion = newRel;
-    defs.religion_id = newRelId;
-    defs.religion_label = RELIGION_OPTIONS.find(r => r.value === newRel)?.label || newRel;
-    if (state.lastExtracted.head) {
-      state.lastExtracted.head.religion = newRel;
-      state.lastExtracted.head.religion_id = newRelId;
-    }
-    if (Array.isArray(state.lastExtracted.family_members)) {
-      state.lastExtracted.family_members.forEach(m => {
-        m.religion = newRel;
-        m.religion_id = newRelId;
-      });
-    }
-    renderExtractedCards(state.lastExtracted);
-  });
-  rows.appendChild(buildCopyRow('ধর্ম (All Religion)', relSel, () => defs.religion_label));
-
-  // Village Name Quick Row (v4.9.181): per-family village like Post
-  // Code — editing changes only this family, never the default preset.
-  // Blank falls back to the default preset on recalculate/New Form.
-  const villageInp = document.createElement('input');
-  villageInp.type = 'text';
-  villageInp.id = 'fcSummaryVillage';
-  villageInp.placeholder = 'গ্রামের নাম';
-  villageInp.value = defs.village || areaPresets.village || '';
-  villageInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:700; border:1px solid var(--border-hover); background:var(--surface); color:var(--text-main); border-radius:5px; width:100%;';
-  villageInp.addEventListener('input', () => {
-    const cur = state.lastExtracted && state.lastExtracted.form_defaults;
-    if (!cur) return;
-    cur.village = villageInp.value.trim();
-    cur.village_custom = !!cur.village;
-    $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2);
-    saveSessionState();
-  });
-  rows.appendChild(buildCopyRow('গ্রাম (Village)', villageInp, () => (state.lastExtracted && state.lastExtracted.form_defaults && state.lastExtracted.form_defaults.village) || defs.village));
-
-  // Post Code Quick Row (from NID back or Saved Preset)
-  const postInp = document.createElement('input');
-  postInp.type = 'text';
-  postInp.placeholder = 'e.g. 7030';
-  postInp.value = defs.post_code || areaPresets.post_code || '';
-  postInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:700; border:1px solid var(--border-hover); background:var(--surface); color:var(--text-main); border-radius:5px; width:100%;';
-  postInp.addEventListener('input', () => {
-    const cleanPost = toEnglishDigits(postInp.value).replace(/\D+/g, '');
-    postInp.value = cleanPost;
-    defs.post_code = cleanPost;
-    areaPresets.post_code = cleanPost;
-    if ($('presetPostCodeInput')) $('presetPostCodeInput').value = cleanPost;
-    saveCredentialsEverywhere(undefined, undefined, areaPresets);
-    $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2);
-    saveSessionState();
-  });
-  rows.appendChild(buildCopyRow('পোস্ট কোড (Post Code)', postInp, () => defs.post_code));
-
   card.appendChild(rows);
   wrap.appendChild(card);
 }
@@ -28302,6 +28311,25 @@ function renderExtractedCards(data) {
     // minmax(0,1fr) columns shrink instead of overflowing the tablet.
     let homePartsRow = null;
     let lastAddressSection = '';
+    const fcSectionGroupsDone = new Set();
+    const fcAddSectionHeading = (group, label) => {
+      if (fcSectionGroupsDone.has(group)) return;
+      fcSectionGroupsDone.add(group);
+      const h = document.createElement('button');
+      h.type = 'button';
+      h.dataset.fcSectionHeading = group;
+      h.setAttribute('aria-expanded', 'true');
+      h.style.cssText = 'width:100%; text-align:left; font-size:12px; font-weight:800; color:var(--accent); padding:8px 2px 2px; background:none; border:none; cursor:pointer;';
+      h.textContent = '▾ ' + label;
+      h.addEventListener('click', () => {
+        const open = h.getAttribute('aria-expanded') !== 'false';
+        h.setAttribute('aria-expanded', open ? 'false' : 'true');
+        h.textContent = (open ? '▸ ' : '▾ ') + label;
+        body.querySelectorAll('[data-fc-section-group="' + group + '"]')
+          .forEach((row) => { row.style.display = open ? 'none' : ''; });
+      });
+      body.appendChild(h);
+    };
     const HOME_PART_LABELS = { pmt_floor: 'মেঝে', pmt_wall: 'দেয়াল', pmt_roof: 'ছাদ' };
 
     fields.forEach((f) => {
@@ -28310,7 +28338,7 @@ function renderExtractedCards(data) {
       // not on a New Form, AI record, Pull, Import, or refresh
       // restore. The data still rides the record for Auto-Fill and
       // export; only the display is hidden.
-      if (f.section && !/ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section) && !['bank_select', 'bank_district_select', 'branch_select'].includes(f.type)) return;
+      if (f.section && !/ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section)) return;
       // (v4.9.379) Only the applicable address branch renders.
       if (typeof fcAddressFieldVisible === 'function'
           && !fcAddressFieldVisible(targetObj, f.key)) return;
@@ -28402,22 +28430,22 @@ function renderExtractedCards(data) {
         if (warnEl) { warnEl.style.gridColumn = '1 / -1'; homePartsRow.appendChild(warnEl); }
         return;
       }
-      // (v4.9.380) One address section, clear Present/Permanent
-      // headings so repeated cascade labels are not confusing.
-      if (f.section && /ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section)
-          && f.section !== lastAddressSection) {
-        lastAddressSection = f.section;
-        const h = document.createElement('div');
-        h.dataset.addressSection = f.section;
-        h.style.cssText = 'font-size:12px; font-weight:800; color:var(--accent); padding:8px 2px 2px;';
-        h.textContent = /স্থায়ী/.test(f.section)
-          ? 'স্থায়ী ঠিকানা (Permanent Address)'
-          : 'বর্তমান ঠিকানা (Present Address)';
-        body.appendChild(h);
+      // (v4.9.381) After Head only Permanent Address card:
+      // Same as Present toggle + permanent fields. Present full
+      // address hidden, Setting background incl. ward.
+      if (f.key === 'pmt_ownership') {
+        fcAddSectionHeading('programme-pmt', 'Programme & PMT');
       }
       const r = document.createElement('div');
       r.className = 'record-row';
       r.style.gridTemplateColumns = '105px 1fr auto';
+      if (f.key === 'same_as_permanent'
+          || /^permanent_address_/.test(f.key)) {
+        r.dataset.fcSectionGroup = 'address';
+      } else if (/^pmt_|^program_abroad_/.test(f.key)
+          || f.key === 'no_of_room') {
+        r.dataset.fcSectionGroup = 'programme-pmt';
+      }
 
       const kEl = document.createElement('span');
       kEl.className = 'row-key';
@@ -28428,10 +28456,11 @@ function renderExtractedCards(data) {
       // value overwrites the form on the next fill; head cards keep
       // recording head corrections.
       const inputEl = createFieldControl(f, targetObj, refreshHeader, body, isMember ? (k, v) => recordMemberCorrection(targetObj, k, v) : recordHeadCorrection, !isMember);
-      // (v4.9.375) Present rows are derived while Same as
-      // Permanent is ON; OFF makes them editable separate.
-      if (/^address_/.test(f.key) && Number(targetObj.same_as_permanent) === 1
-          && inputEl && 'disabled' in inputEl) inputEl.disabled = true;
+      if (/^permanent_address_/.test(f.key)
+          && Number(targetObj.same_as_permanent) === 1
+          && inputEl && 'disabled' in inputEl) {
+        inputEl.disabled = true; // derived from present Setting
+      }
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'btn btn-xs field-copy-btn';
@@ -28576,18 +28605,23 @@ function renderExtractedCards(data) {
   // before any extraction attempt ends — the head/member cards are
   // blank defaults with no data yet. Household / 2500 below are NOT
   // part of People and follow the formCardsGateOpen rule instead.
-  if (peopleCardsVisible(data)) {
-    if (data.head) container.appendChild(buildEditableCard(data.head, HEAD_FIELDS, false));
-    if (Array.isArray(data.family_members)) data.family_members.forEach((m, i) => container.appendChild(buildEditableCard(m, MEMBER_FIELDS, true, i)));
-
-    // Manual entry (v4.9.37): add as many blank member cards as needed.
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn';
-    addBtn.textContent = '+ সদস্য যোগ করুন (Add Member)';
-    addBtn.style.cssText = 'width:100%; margin:6px 0 2px; padding:8px; font-weight:700;';
-    addBtn.addEventListener('click', addManualMember);
-    container.appendChild(addBtn);
+  // (v4.9.381) Clean main order: Head/Personal -> Address ->
+  // Programme/PMT (household card) -> Family -> Cash -> External
+  // detail -> Photos (separate card after results). Bank hidden
+  // from main flow; Settings/Advanced only.
+  const gateOpen = formCardsGateOpen(data);
+  if (peopleCardsVisible(data) && data.head) {
+    container.appendChild(buildEditableCard(data.head, HEAD_FIELDS, false));
+    // Address immediately after Household Head.
+    if (gateOpen) {
+      const addressFields = HOUSEHOLD_FIELDS.filter((f) =>
+        f.key === 'same_as_permanent'
+        || /স্থায়ী ঠিকানা/.test(f.section || ''));
+      container.appendChild(buildEditableCard(data.head, addressFields,
+        false, 0, { household: true,
+          title: 'স্থায়ী ঠিকানা (Permanent Address)',
+          tag: 'Same as Present', mobileMembers: data.family_members }));
+    }
   }
 
   // Household / other info (v4.9.78): Step 2 — everything that is
@@ -28598,8 +28632,22 @@ function renderExtractedCards(data) {
   // so its fields still record head
   // corrections, and the payload is unchanged.
   // (v4.9.83) Gated: hidden while the form is still blank.
-  const gateOpen = formCardsGateOpen(data);
-  if (data.head && gateOpen) container.appendChild(buildEditableCard(data.head, HOUSEHOLD_FIELDS, false, 0, { household: true, title: 'Household & Other Info (পরিবার ও অন্যান্য তথ্য)', tag: 'Mobile • MFS • PMT', showProgramDetail: true, mobileMembers: data.family_members }));
+  if (data.head && gateOpen) {
+    const householdFields = HOUSEHOLD_FIELDS.filter((f) =>
+      f.key !== 'same_as_permanent'
+      && !/ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section || ''));
+    container.appendChild(buildEditableCard(data.head, householdFields, false, 0, { household: true, title: 'Programme & PMT', tag: 'Mobile • Programme • PMT', showProgramDetail: true, mobileMembers: data.family_members }));
+  }
+  if (peopleCardsVisible(data)) {
+    if (Array.isArray(data.family_members)) data.family_members.forEach((m, i) => container.appendChild(buildEditableCard(m, MEMBER_FIELDS, true, i)));
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn';
+    addBtn.textContent = '+ সদস্য যোগ করুন (Add Member)';
+    addBtn.style.cssText = 'width:100%; margin:6px 0 2px; padding:8px; font-weight:700;';
+    addBtn.addEventListener('click', addManualMember);
+    container.appendChild(addBtn);
+  }
 
   // Cash usage — the 2500 Tk distribution (v4.9.37).
   // (v4.9.83) Gated: hidden while the form is still blank.
@@ -28616,7 +28664,45 @@ function renderExtractedCards(data) {
   // re-check its gate here. renderPulledImages only builds DOM and
   // attaches handlers — it never calls back here, so no cycle.
   renderPulledImages();
+  if (typeof renderBankAdvanced === 'function') renderBankAdvanced(data);
   syncJsonOutput();
+}
+
+// (v4.9.381) Bank hidden from main flow. Default Sonali /
+// Nandalalpur / Owner Self applies in background; explicit bank,
+// district, branch, account name/number/owner edit only in
+// Settings -> Advanced (details#bankAdvanced).
+function renderBankAdvanced(data) {
+  const host = document.getElementById
+    ? document.getElementById('bankAdvancedFields') : null;
+  if (!host) return;
+  host.replaceChildren();
+  const head = data && data.head;
+  if (!head) {
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:11px; color:var(--muted);';
+    note.textContent = 'Default: Sonali Bank, Nandalalpur Branch, Owner Self.';
+    host.appendChild(note);
+    return;
+  }
+  if (typeof fcApplyBankSelectionToHead === 'function') {
+    fcApplyBankSelectionToHead(head);
+  }
+  const bankFields = HOUSEHOLD_FIELDS.filter((f) =>
+    /যোগাযোগ ও ব্যাংক/.test(f.section || ''));
+  for (const f of bankFields) {
+    const row = document.createElement('div');
+    row.className = 'record-row';
+    row.dataset.bankAdvancedField = f.key;
+    row.style.gridTemplateColumns = '105px 1fr';
+    const lab = document.createElement('span');
+    lab.className = 'row-key';
+    lab.textContent = f.label;
+    const inputEl = createFieldControl(f, head, null, host,
+      recordHeadCorrection, true);
+    row.append(lab, inputEl);
+    host.appendChild(row);
+  }
 }
 
 const KNOWN_KEY_OPTIONS = {

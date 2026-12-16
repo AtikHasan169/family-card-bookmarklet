@@ -2608,6 +2608,11 @@
             </select>
           </div>
         </div>
+
+        <details id="bankAdvanced" style="margin-top:8px; border:1px solid var(--border); border-radius:6px; padding:6px 8px;">
+          <summary style="font-size:12px; font-weight:700; cursor:pointer;">Advanced — Bank (default Sonali / Nandalalpur / Owner Self)</summary>
+          <div id="bankAdvancedFields" style="margin-top:6px; display:flex; flex-direction:column; gap:4px;"></div>
+        </details>
       </div>
     </section>
 
@@ -2813,7 +2818,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.380';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.381';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
