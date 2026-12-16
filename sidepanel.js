@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.382-live';
+const CURRENT_VERSION_TAG = 'v4.9.383-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.382-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v236';
+const EXPECTED_INJECTOR_VERSION = 'v237';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3133,7 +3133,7 @@ const HEAD_FIELDS = [
   { key: 'mother_name_bn', label: 'Mother (BN)' },
   { key: 'mother_name_en', label: 'Mother (EN)' },
   { key: 'gender', label: 'Gender', type: 'gender_select' },
-  // (v4.9.382) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live in the
+  // (v4.9.383) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live in the
   // Household Counts, Gender & Religion summary card only —
   // never duplicated on the Head card.
   { key: 'dob', label: 'DOB (DD-MM-YYYY)' },
@@ -3408,7 +3408,7 @@ function fcAddressFieldVisible(head, key) {
   const side = key.startsWith('permanent_address_')
     ? 'permanent_address_' : key.startsWith('address_') ? 'address_' : null;
   if (!side) return true;
-  // (v4.9.382) Present full address hidden: Setting background.
+  // (v4.9.383) Present full address hidden: Setting background.
   // ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড show in Household
   // Counts, Gender & Religion. Permanent boxes are HIDDEN
   // while Same as Present is ON (derived from present) and
@@ -3470,6 +3470,31 @@ function fcSeedAddressFromSetting(head, defs) {
   const resolveName = (parentId, type, name, lt) =>
     (name && typeof fcBdLocResolve === 'function')
       ? fcBdLocResolve(parentId || null, type, name, lt) : null;
+  // (v4.9.383) Present Address setting selects are exact source.
+  for (const kind of ['division', 'district', 'thana', 'union',
+      'pouro', 'city', 'city_thana', 'district_pouro', 'ward']) {
+    const pid = Number(presets[kind + '_id']) || 0;
+    const pname = String(presets[kind + '_name'] || '').trim();
+    if (pid && fcAddressBlank(head['address_' + kind + '_id'])) {
+      head['address_' + kind + '_id'] = pid;
+      if (pname) head['address_' + kind + '_name'] = pname;
+    } else if (pname
+        && fcAddressBlank(head['address_' + kind + '_name'])) {
+      head['address_' + kind + '_name'] = pname;
+    }
+  }
+  if (Number(presets.location_type_id)
+      && fcAddressBlank(head.address_location_type_id)) {
+    head.address_location_type_id = Number(presets.location_type_id);
+  }
+  if (Number(presets.sub_location_type_id)
+      && fcAddressBlank(head.address_sub_location_type_id)) {
+    head.address_sub_location_type_id =
+      Number(presets.sub_location_type_id);
+  }
+  if (presets.ward_key && fcAddressBlank(head.address_ward_key)) {
+    head.address_ward_key = String(presets.ward_key);
+  }
   // Account hierarchy first (exact IDs/names from logged-in page).
   let division = setRow('address_', 'division',
     rowById(account.divisionId, 'division')
@@ -3497,9 +3522,12 @@ function fcSeedAddressFromSetting(head, defs) {
   }
   const unionId = Number(head.address_union_id)
     || (union && union.id) || 0;
-  if (unionId && wardNo && typeof fcBdLocChildren === 'function'
+  const wardParentId = unionId || Number(head.address_pouro_id)
+    || Number(head.address_city_thana_id)
+    || Number(head.address_district_pouro_id) || 0;
+  if (wardParentId && wardNo && typeof fcBdLocChildren === 'function'
       && fcAddressBlank(head.address_ward_id)) {
-    const ward = fcBdLocChildren(unionId, 'ward').find((r) => {
+    const ward = fcBdLocChildren(wardParentId, 'ward').find((r) => {
       const m = String(r.name_en || '').match(/\d+/);
       return r.display_order === Number(wardNo)
         || (m && Number(m[0]) === Number(wardNo));
@@ -4323,7 +4351,18 @@ const areaPresets = {
   ward_no: '',
   post_code: '',
   area_type_id: 1,
-  is_ethnic: 0
+  is_ethnic: 0,
+  // (v4.9.383) Present Address setting: full offline cascade.
+  division_id: '', division_name: '',
+  district_id: '', district_name: '',
+  location_type_id: '', sub_location_type_id: '',
+  thana_id: '', thana_name: '',
+  union_id: '', union_name: '',
+  pouro_id: '', pouro_name: '',
+  city_id: '', city_name: '',
+  city_thana_id: '', city_thana_name: '',
+  district_pouro_id: '', district_pouro_name: '',
+  ward_id: '', ward_name: '', ward_key: ''
 };
 
 let rawImage = null;
@@ -5234,6 +5273,11 @@ function deviceSetBhataPageInfo(info) {
     || JSON.stringify(counts) !== JSON.stringify(deviceSidebarCounts);
   if (user) deviceBhataUser = user;
   if (counts) deviceSidebarCounts = counts;
+  if (user && typeof syncAreaPresetInputs === 'function'
+      && typeof document !== 'undefined'
+      && document.getElementById('presetDivisionSelect')) {
+    syncAreaPresetInputs();
+  }
   // Fresh identity/counts: report them to the server promptly with a
   // forced status check (daily snapshots), unless bypass/no token.
   if (changed && (user || counts) && !deviceIsLocalBypass() && deviceToken()) {
@@ -11945,50 +11989,409 @@ function saveCredentialsEverywhere(apiKey, model, presetsObj) {
   postToParent({ action: 'FC_SAVE_API_KEY', apiKey, model, areaPresets: presetsObj });
 }
 
+const FC_PRESENT_PRESET_KEYS = [
+  'division_id', 'division_name', 'district_id', 'district_name',
+  'location_type_id', 'sub_location_type_id',
+  'thana_id', 'thana_name', 'union_id', 'union_name',
+  'pouro_id', 'pouro_name', 'city_id', 'city_name',
+  'city_thana_id', 'city_thana_name',
+  'district_pouro_id', 'district_pouro_name',
+  'ward_id', 'ward_name', 'ward_key'];
+const FC_PRESENT_PRESET_SELECTS = [
+  ['division', 'presetDivisionSelect', 'division', null, null],
+  ['district', 'presetDistrictSelect', 'district', 'division', null],
+  ['thana', 'presetThanaSelect', 'thana', 'district', 2],
+  ['union', 'presetUnionSelect', 'union', 'thana', 2],
+  ['pouro', 'presetPouroSelect', 'pouro', 'thana', 2],
+  ['city', 'presetCitySelect', 'city', 'district', 3],
+  ['city_thana', 'presetCityThanaSelect', 'thana', 'city', 3],
+  ['district_pouro', 'presetDistrictPouroSelect', 'city', 'district', 1],
+  ['ward', 'presetWardSelect', 'ward', null, null]];
+function fcMergePresentPreset(src, onlyIfBlank) {
+  if (!src || typeof src !== 'object') return false;
+  let changed = false;
+  for (const key of ['village', 'ward_no', 'post_code',
+      ...FC_PRESENT_PRESET_KEYS]) {
+    if (src[key] === undefined || src[key] === null) continue;
+    const val = String(src[key]);
+    if (onlyIfBlank && String(areaPresets[key] || '').trim()) continue;
+    if (String(areaPresets[key] || '') !== val) {
+      areaPresets[key] = val; changed = true;
+    }
+  }
+  if (src.area_type_id !== undefined) {
+    const val = Number(src.area_type_id) || 1;
+    if (areaPresets.area_type_id !== val) {
+      areaPresets.area_type_id = val; changed = true;
+    }
+  }
+  if (src.is_ethnic !== undefined) {
+    const val = Number(src.is_ethnic) || 0;
+    if (areaPresets.is_ethnic !== val) {
+      areaPresets.is_ethnic = val; changed = true;
+    }
+  }
+  return changed;
+}
+function fcPresentPresetSetRow(kind, row) {
+  if (!row || String(areaPresets[kind + '_id'] || '').trim()) return row;
+  areaPresets[kind + '_id'] = String(row.id);
+  areaPresets[kind + '_name'] = row.name_bn || row.name_en || '';
+  return row;
+}
+function fcEnsurePresentAddressPreset() {
+  if (typeof fcBdLocById !== 'function') return false;
+  const before = JSON.stringify(areaPresets);
+  const rowById = (id, type) => {
+    const row = Number(id) ? fcBdLocById(Number(id)) : null;
+    return row && row.type === type ? row : null;
+  };
+  const resolve = (parentId, type, name, lt) =>
+    name && typeof fcBdLocResolve === 'function'
+      ? fcBdLocResolve(parentId || null, type, name, lt) : null;
+  const account = (typeof deviceBhataUser !== 'undefined'
+    && deviceBhataUser) ? deviceBhataUser : {};
+  let division = fcPresentPresetSetRow('division',
+    rowById(areaPresets.division_id, 'division')
+    || rowById(account.divisionId, 'division')
+    || resolve(null, 'division', account.division, null));
+  let district = fcPresentPresetSetRow('district',
+    rowById(areaPresets.district_id, 'district')
+    || rowById(account.districtId, 'district')
+    || resolve(division && division.id, 'district',
+      account.district, null));
+  let thana = fcPresentPresetSetRow('thana',
+    rowById(areaPresets.thana_id, 'thana')
+    || rowById(account.upazilaId, 'thana')
+    || resolve(district && district.id, 'thana', account.upazila, 2));
+  let union = fcPresentPresetSetRow('union',
+    rowById(areaPresets.union_id, 'union')
+    || rowById(account.unionId, 'union')
+    || resolve(thana && thana.id, 'union', account.union, 2));
+  const wardNo = toEnglishDigits(areaPresets.ward_no || '')
+    .replace(/\D+/g, '');
+  // Chapra account/setting signature: Khulna -> Kushtia ->
+  // Kumarkhali -> Chapra, ward 7/8/9, post 7010.
+  if (!division && !district && !thana && !union
+      && String(areaPresets.post_code || '') === '7010'
+      && ['7', '8', '9'].includes(wardNo)) {
+    division = fcPresentPresetSetRow('division', rowById(4, 'division'));
+    district = fcPresentPresetSetRow('district', rowById(48, 'district'));
+    thana = fcPresentPresetSetRow('thana', rowById(395, 'thana'));
+    union = fcPresentPresetSetRow('union', rowById(4019, 'union'));
+  }
+  for (const kind of ['pouro', 'city', 'city_thana',
+      'district_pouro', 'ward']) {
+    const type = { pouro: 'pouro', city: 'city',
+      city_thana: 'thana', district_pouro: 'city',
+      ward: 'ward' }[kind];
+    fcPresentPresetSetRow(kind, rowById(areaPresets[kind + '_id'], type));
+  }
+  if (!areaPresets.ward_id && wardNo) {
+    const parentId = Number(areaPresets.union_id)
+      || Number(areaPresets.pouro_id)
+      || Number(areaPresets.city_thana_id)
+      || Number(areaPresets.district_pouro_id) || 0;
+    if (parentId && typeof fcBdLocChildren === 'function') {
+      const ward = fcBdLocChildren(parentId, 'ward').find((r) =>
+        r.display_order === Number(wardNo)
+        || Number(String(r.name_en || '').match(/\d+/)?.[0])
+          === Number(wardNo));
+      fcPresentPresetSetRow('ward', ward);
+    }
+  }
+  if (areaPresets.ward_id && !wardNo) {
+    const ward = rowById(areaPresets.ward_id, 'ward');
+    if (ward) {
+      areaPresets.ward_no = String(ward.display_order
+        || String(ward.name_en || '').match(/\d+/)?.[0] || '');
+    }
+  }
+  // A hand-picked child proves its exact offline parents.
+  const deriveParent = (childKind, parentKind, parentType) => {
+    const child = rowById(areaPresets[childKind + '_id'],
+      { district: 'district', thana: 'thana', union: 'union',
+        pouro: 'pouro', city: 'city', city_thana: 'thana',
+        district_pouro: 'city', ward: 'ward' }[childKind]);
+    if (child && child.parent_id) {
+      fcPresentPresetSetRow(parentKind,
+        rowById(child.parent_id, parentType));
+    }
+  };
+  deriveParent('district', 'division', 'division');
+  deriveParent('thana', 'district', 'district');
+  deriveParent('city', 'district', 'district');
+  deriveParent('district_pouro', 'district', 'district');
+  deriveParent('union', 'thana', 'thana');
+  deriveParent('pouro', 'thana', 'thana');
+  deriveParent('city_thana', 'city', 'city');
+  const wardRow = rowById(areaPresets.ward_id, 'ward');
+  if (wardRow && wardRow.parent_id) {
+    const parent = fcBdLocById(wardRow.parent_id);
+    if (parent) {
+      const parentKind = { union: 'union', pouro: 'pouro',
+        thana: 'city_thana', city: 'district_pouro' }[parent.type];
+      if (parentKind) fcPresentPresetSetRow(parentKind, parent);
+    }
+  }
+  deriveParent('district', 'division', 'division');
+  deriveParent('thana', 'district', 'district');
+  deriveParent('city', 'district', 'district');
+  deriveParent('district_pouro', 'district', 'district');
+  deriveParent('union', 'thana', 'thana');
+  deriveParent('pouro', 'thana', 'thana');
+  deriveParent('city_thana', 'city', 'city');
+  fcCleanPresentAddressPreset();
+  return JSON.stringify(areaPresets) !== before;
+}
+function fcCleanPresentAddressPreset() {
+  const has = (kind) => !!String(areaPresets[kind + '_id'] || '').trim()
+    || !!String(areaPresets[kind + '_name'] || '').trim();
+  let lt = Number(areaPresets.location_type_id) || 0;
+  let sub = Number(areaPresets.sub_location_type_id) || 0;
+  if (![1, 2, 3].includes(lt)) {
+    lt = has('district_pouro') ? 1
+      : (has('city') || has('city_thana')) ? 3 : 2;
+  }
+  if (lt === 2) {
+    if (has('union') && has('pouro')) sub = sub === 1 ? 1 : 2;
+    else if (has('pouro')) sub = 1;
+    else if (has('union')) sub = 2;
+    if (![1, 2].includes(sub)) sub = 2;
+  } else sub = 0;
+  const clear = (kinds) => {
+    for (const kind of kinds) {
+      areaPresets[kind + '_id'] = '';
+      areaPresets[kind + '_name'] = '';
+    }
+  };
+  if (lt === 1) {
+    clear(['thana', 'union', 'pouro', 'city', 'city_thana']);
+    areaPresets.ward_key = 'ward_id_dist';
+  } else if (lt === 3) {
+    clear(['thana', 'union', 'pouro', 'district_pouro']);
+    areaPresets.ward_key = 'ward_id_city';
+  } else {
+    clear(['city', 'city_thana', 'district_pouro']);
+    if (sub === 1) {
+      clear(['union']); areaPresets.ward_key = 'ward_id_pouro';
+    } else {
+      clear(['pouro']); areaPresets.ward_key = 'ward_id_union';
+    }
+  }
+  areaPresets.location_type_id = String(lt);
+  areaPresets.sub_location_type_id = lt === 2 ? String(sub) : '';
+  return { lt, sub };
+}
+function fcRenderPresentAddressPresetSelects() {
+  const { lt, sub } = fcCleanPresentAddressPreset();
+  const visible = {
+    division: true, district: true, location_type: true,
+    sub_location_type: lt === 2, thana: lt === 2,
+    union: lt === 2 && sub === 2, pouro: lt === 2 && sub === 1,
+    city: lt === 3, city_thana: lt === 3,
+    district_pouro: lt === 1, ward: true };
+  for (const [kind, visibleNow] of Object.entries(visible)) {
+    const wrap = document.querySelector(
+      '[data-present-preset-wrap="' + kind + '"]');
+    if (wrap) wrap.style.display = visibleNow ? '' : 'none';
+  }
+  const fill = (id, rows, value) => {
+    const sel = $(id);
+    if (!sel) return;
+    sel.innerHTML = '';
+    const blank = document.createElement('option');
+    blank.value = ''; blank.textContent = '—';
+    sel.appendChild(blank);
+    for (const row of rows || []) {
+      const opt = document.createElement('option');
+      opt.value = String(row.id);
+      opt.textContent = row.name_bn || row.name_en || String(row.id);
+      sel.appendChild(opt);
+    }
+    sel.value = value ? String(value) : '';
+  };
+  fill('presetLocationTypeSelect', LOCATION_TYPE_OPTIONS,
+    areaPresets.location_type_id);
+  fill('presetSubLocationTypeSelect', SUB_LOCATION_TYPE_OPTIONS,
+    areaPresets.sub_location_type_id);
+  for (const [kind, id, type, parentKind, locType]
+      of FC_PRESENT_PRESET_SELECTS) {
+    let parentId = null;
+    if (kind === 'ward') {
+      parentId = Number(areaPresets.union_id)
+        || Number(areaPresets.pouro_id)
+        || Number(areaPresets.city_thana_id)
+        || Number(areaPresets.district_pouro_id) || null;
+    } else if (parentKind) {
+      parentId = Number(areaPresets[parentKind + '_id']) || null;
+    }
+    let rows = [];
+    try {
+      if (kind === 'division') rows = fcBdLocChildren(null, 'division');
+      else if (parentId) rows = fcBdLocChildren(parentId, type, locType);
+      else if (kind !== 'ward') {
+        rows = fcBdLocations().rows.filter((r) => r.type === type
+          && (locType === null || r.location_type === locType));
+      }
+    } catch (_) { rows = []; }
+    const curId = Number(areaPresets[kind + '_id']) || 0;
+    if (curId && !rows.some((r) => r.id === curId)) {
+      const cur = fcBdLocById(curId);
+      if (cur) rows = [cur, ...rows];
+    }
+    fill(id, rows, curId);
+  }
+}
+function fcApplyPresentPresetToRecord() {
+  const data = state.lastExtracted;
+  if (!data || !data.head) return;
+  const head = data.head;
+  const pairs = [
+    ['division_id', 'address_division_id'],
+    ['division_name', 'address_division_name'],
+    ['district_id', 'address_district_id'],
+    ['district_name', 'address_district_name'],
+    ['location_type_id', 'address_location_type_id'],
+    ['sub_location_type_id', 'address_sub_location_type_id'],
+    ['thana_id', 'address_thana_id'],
+    ['thana_name', 'address_thana_name'],
+    ['union_id', 'address_union_id'],
+    ['union_name', 'address_union_name'],
+    ['pouro_id', 'address_pouro_id'],
+    ['pouro_name', 'address_pouro_name'],
+    ['city_id', 'address_city_id'],
+    ['city_name', 'address_city_name'],
+    ['city_thana_id', 'address_city_thana_id'],
+    ['city_thana_name', 'address_city_thana_name'],
+    ['district_pouro_id', 'address_district_pouro_id'],
+    ['district_pouro_name', 'address_district_pouro_name'],
+    ['ward_id', 'address_ward_id'],
+    ['ward_name', 'address_ward_name'],
+    ['ward_key', 'address_ward_key']];
+  for (const [presetKey, headKey] of pairs) {
+    const val = String(areaPresets[presetKey] || '').trim();
+    head[headKey] = val
+      ? (/_id$/.test(headKey) ? Number(val) : val) : undefined;
+  }
+  head.address_text = areaPresets.village || undefined;
+  head.address_post_code = areaPresets.post_code || undefined;
+  data.form_defaults = data.form_defaults || {};
+  data.form_defaults.village = areaPresets.village || '';
+  data.form_defaults.ward_no = areaPresets.ward_no || '';
+  data.form_defaults.post_code = areaPresets.post_code || '';
+  const permDefaulted = head.permanent_address_defaulted === true
+    || head.permanent_address_defaulted === 'true'
+    || head.permanent_address_defaulted === 1;
+  if (Number(head.same_as_permanent) !== 1 && permDefaulted) {
+    for (const [pres, perm] of FC_ADDRESS_HEAD_PAIRS) {
+      head[perm] = head[pres];
+    }
+  }
+  if (typeof fcResolveHeadAddressOffline === 'function') {
+    fcResolveHeadAddressOffline(head);
+  }
+  if (typeof fcApplySameAsPresentToHead === 'function') {
+    fcApplySameAsPresentToHead(head);
+  }
+  if (typeof fcCleanAddressBranch === 'function') {
+    fcCleanAddressBranch(head);
+  }
+}
 function loadAreaPresetsFromLocal() {
   try {
     const raw = localStorage.getItem(STORAGE_AREA_PRESETS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        if (parsed.village !== undefined) areaPresets.village = String(parsed.village);
-        if (parsed.ward_no !== undefined) areaPresets.ward_no = String(parsed.ward_no);
-        if (parsed.post_code !== undefined) areaPresets.post_code = String(parsed.post_code);
-        if (parsed.area_type_id !== undefined) areaPresets.area_type_id = Number(parsed.area_type_id) || 1;
-        if (parsed.is_ethnic !== undefined) areaPresets.is_ethnic = Number(parsed.is_ethnic) || 0;
-      }
-    }
+    if (raw) fcMergePresentPreset(JSON.parse(raw), false);
   } catch (e) {}
   syncAreaPresetInputs();
 }
 
 function syncAreaPresetInputs() {
+  const seeded = fcEnsurePresentAddressPreset();
   if ($('presetVillageInput')) $('presetVillageInput').value = areaPresets.village || '';
-  if ($('presetWardInput')) $('presetWardInput').value = areaPresets.ward_no || '';
   if ($('presetPostCodeInput')) $('presetPostCodeInput').value = areaPresets.post_code || '';
   if ($('presetAreaTypeSelect')) $('presetAreaTypeSelect').value = String(areaPresets.area_type_id ?? 1);
   if ($('presetEthnicSelect')) $('presetEthnicSelect').value = String(areaPresets.is_ethnic ?? 0);
+  fcRenderPresentAddressPresetSelects();
+  if (seeded) {
+    saveCredentialsEverywhere(undefined, undefined, areaPresets);
+  }
 }
 
-function handleAreaPresetChange() {
+function handleAreaPresetChange(event) {
   areaPresets.village = ($('presetVillageInput')?.value || '').trim();
-  areaPresets.ward_no = toEnglishDigits($('presetWardInput')?.value || '').trim();
   areaPresets.post_code = toEnglishDigits($('presetPostCodeInput')?.value || '').replace(/\D+/g, '').trim();
   areaPresets.area_type_id = Number($('presetAreaTypeSelect')?.value || 1);
   areaPresets.is_ethnic = Number($('presetEthnicSelect')?.value || 0);
-
-  if ($('presetWardInput') && $('presetWardInput').value !== areaPresets.ward_no) {
-    $('presetWardInput').value = areaPresets.ward_no;
-  }
   if ($('presetPostCodeInput') && $('presetPostCodeInput').value !== areaPresets.post_code) {
     $('presetPostCodeInput').value = areaPresets.post_code;
   }
-
   saveCredentialsEverywhere(undefined, undefined, areaPresets);
-
   if (state.lastExtracted) {
+    const targetId = event && event.target && event.target.id;
+    if (!['presetAreaTypeSelect', 'presetEthnicSelect']
+        .includes(targetId)) {
+      fcApplyPresentPresetToRecord();
+    }
     recalculateHouseholdSummary(state.lastExtracted);
     $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2);
+    if (typeof renderExtractedCards === 'function') {
+      renderExtractedCards(state.lastExtracted);
+    }
+    saveSessionState();
+  }
+}
+function handlePresentPresetSelectChange(kind, value) {
+  const descendants = {
+    division: ['district', 'thana', 'union', 'pouro', 'city',
+      'city_thana', 'district_pouro', 'ward'],
+    district: ['thana', 'union', 'pouro', 'city', 'city_thana',
+      'district_pouro', 'ward'],
+    thana: ['union', 'pouro', 'ward'],
+    city: ['city_thana', 'ward'],
+    district_pouro: ['ward'], city_thana: ['ward'],
+    union: ['ward'], pouro: ['ward'], ward: [] }[kind] || [];
+  for (const child of descendants) {
+    areaPresets[child + '_id'] = '';
+    areaPresets[child + '_name'] = '';
+  }
+  if (kind === 'location_type') {
+    areaPresets.location_type_id = value ? String(Number(value)) : '';
+    if (Number(value) !== 2) areaPresets.sub_location_type_id = '';
+    for (const child of ['thana', 'union', 'pouro', 'city',
+        'city_thana', 'district_pouro', 'ward']) {
+      areaPresets[child + '_id'] = '';
+      areaPresets[child + '_name'] = '';
+    }
+  } else if (kind === 'sub_location_type') {
+    areaPresets.sub_location_type_id = value ? String(Number(value)) : '';
+    for (const child of ['union', 'pouro', 'ward']) {
+      areaPresets[child + '_id'] = '';
+      areaPresets[child + '_name'] = '';
+    }
+  } else {
+    const row = value ? fcBdLocById(Number(value)) : null;
+    areaPresets[kind + '_id'] = row ? String(row.id) : '';
+    areaPresets[kind + '_name'] = row
+      ? (row.name_bn || row.name_en || '') : '';
+    if (kind === 'ward') {
+      areaPresets.ward_no = row
+        ? String(row.display_order
+          || String(row.name_en || '').match(/\d+/)?.[0] || '') : '';
+    }
+    if (descendants.includes('ward')) areaPresets.ward_no = '';
+  }
+  fcCleanPresentAddressPreset();
+  saveCredentialsEverywhere(undefined, undefined, areaPresets);
+  syncAreaPresetInputs();
+  if (state.lastExtracted) {
+    fcApplyPresentPresetToRecord();
+    recalculateHouseholdSummary(state.lastExtracted);
+    $('rawJsonOutput').textContent =
+      JSON.stringify(state.lastExtracted, null, 2);
+    if (typeof renderExtractedCards === 'function') {
+      renderExtractedCards(state.lastExtracted);
+    }
     saveSessionState();
   }
 }
@@ -12193,7 +12596,7 @@ function initApp() {
     });
   }
 
-  ['presetVillageInput', 'presetWardInput', 'presetPostCodeInput'].forEach(id => {
+  ['presetVillageInput', 'presetPostCodeInput'].forEach(id => {
     const el = $(id);
     if (el) el.addEventListener('input', handleAreaPresetChange);
   });
@@ -12201,6 +12604,22 @@ function initApp() {
     const el = $(id);
     if (el) el.addEventListener('change', handleAreaPresetChange);
   });
+  for (const [kind, id] of [
+      ['division', 'presetDivisionSelect'],
+      ['district', 'presetDistrictSelect'],
+      ['location_type', 'presetLocationTypeSelect'],
+      ['sub_location_type', 'presetSubLocationTypeSelect'],
+      ['thana', 'presetThanaSelect'],
+      ['union', 'presetUnionSelect'],
+      ['pouro', 'presetPouroSelect'],
+      ['city', 'presetCitySelect'],
+      ['city_thana', 'presetCityThanaSelect'],
+      ['district_pouro', 'presetDistrictPouroSelect'],
+      ['ward', 'presetWardSelect']]) {
+    const el = $(id);
+    if (el) el.addEventListener('change', (e) =>
+      handlePresentPresetSelectChange(kind, e.target.value));
+  }
 
   bindQuickCopyBtn('copyPresetVillageBtn', () => areaPresets.village);
   bindQuickCopyBtn('copyPresetWardBtn', () => areaPresets.ward_no);
@@ -13009,9 +13428,7 @@ function handleIncomingMessages(e) {
     }
     if (e.data.areaPresets && typeof e.data.areaPresets === 'object') {
       const p = e.data.areaPresets;
-      if (!areaPresets.village && p.village) areaPresets.village = String(p.village);
-      if (!areaPresets.ward_no && p.ward_no) areaPresets.ward_no = String(p.ward_no);
-      if (!areaPresets.post_code && p.post_code) areaPresets.post_code = String(p.post_code);
+      fcMergePresentPreset(p, true);
       if (p.area_type_id !== undefined) areaPresets.area_type_id = Number(p.area_type_id) || 1;
       if (p.is_ethnic !== undefined) areaPresets.is_ethnic = Number(p.is_ethnic) || 0;
       try { localStorage.setItem(STORAGE_AREA_PRESETS, JSON.stringify(areaPresets)); } catch (_) {}
@@ -22339,7 +22756,7 @@ function clearAll() {
   renderPulledImages();
   $('resultsWrap').classList.remove('visible');
   $('autofillBtn').disabled = true; { const rb=$('requestBtn'); if(rb) rb.disabled=true; }
-  setStatus('All cleared — uploads, record and draft photos (Saved Area settings kept for next family).', 'idle');
+  setStatus('All cleared — uploads, record and draft photos (Present Address setting kept for next family).', 'idle');
 }
 
 function fileToBase64(file) {
@@ -27271,7 +27688,7 @@ function renderHouseholdSummaryCard(data) {
   rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', femaleInp, () => defs.female_count));
   rows.appendChild(buildCopyRow('শিশু সংখ্যা (<18)', makeNumberInput('fcSummaryChildrenCount', 'children_under_18', 'fcPillChildrenCount'), () => defs.children_under_18));
 
-  // (v4.9.382) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live HERE,
+  // (v4.9.383) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live HERE,
   // inside Household Counts, Gender & Religion — with Copy,
   // exactly once in the panel (not on the Head card).
   {

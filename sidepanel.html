@@ -2501,7 +2501,7 @@
   <section class="helper-check-result" id="helperCheckResult" aria-live="polite" hidden></section>
 
   <main class="container">
-    <!-- Settings Drawer: API Key + Saved Area Address (Village/Road, Ward No, Post Code) -->
+    <!-- Settings Drawer: API Key + Present Address offline cascade -->
     <section class="settings-drawer" id="settingsDrawer">
       <div class="form-grid">
         <div>
@@ -2563,7 +2563,50 @@
         </div>
 
         <div class="settings-divider">
-          <span>📌 Saved Area &amp; Defaults (Auto-Saved)</span>
+          <span>Present Address</span>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
+          <div id="presetDivisionSelectWrap" data-present-preset-wrap="division">
+            <div class="field-label"><span>বিভাগ (Division)</span></div>
+            <select id="presetDivisionSelect" aria-label="বিভাগ (Division)"></select>
+          </div>
+          <div id="presetDistrictSelectWrap" data-present-preset-wrap="district">
+            <div class="field-label"><span>জেলা (District)</span></div>
+            <select id="presetDistrictSelect" aria-label="জেলা (District)"></select>
+          </div>
+          <div id="presetLocationTypeSelectWrap" data-present-preset-wrap="location_type">
+            <div class="field-label"><span>এলাকার ধরণ (Location Type)</span></div>
+            <select id="presetLocationTypeSelect" aria-label="এলাকার ধরণ (Location Type)"></select>
+          </div>
+          <div id="presetSubLocationTypeSelectWrap" data-present-preset-wrap="sub_location_type">
+            <div class="field-label"><span>সাব লোকেশন (Sub Location Type)</span></div>
+            <select id="presetSubLocationTypeSelect" aria-label="সাব লোকেশন (Sub Location Type)"></select>
+          </div>
+          <div id="presetThanaSelectWrap" data-present-preset-wrap="thana">
+            <div class="field-label"><span>উপজেলা / থানা (Thana / Upazila)</span></div>
+            <select id="presetThanaSelect" aria-label="উপজেলা / থানা (Thana / Upazila)"></select>
+          </div>
+          <div id="presetUnionSelectWrap" data-present-preset-wrap="union">
+            <div class="field-label"><span>ইউনিয়ন (Union)</span></div>
+            <select id="presetUnionSelect" aria-label="ইউনিয়ন (Union)"></select>
+          </div>
+          <div id="presetPouroSelectWrap" data-present-preset-wrap="pouro">
+            <div class="field-label"><span>পৌরসভা (Pouroshava)</span></div>
+            <select id="presetPouroSelect" aria-label="পৌরসভা (Pouroshava)"></select>
+          </div>
+          <div id="presetCitySelectWrap" data-present-preset-wrap="city">
+            <div class="field-label"><span>সিটি কর্পোরেশন (City)</span></div>
+            <select id="presetCitySelect" aria-label="সিটি কর্পোরেশন (City)"></select>
+          </div>
+          <div id="presetCityThanaSelectWrap" data-present-preset-wrap="city_thana">
+            <div class="field-label"><span>সিটি থানা (City Thana)</span></div>
+            <select id="presetCityThanaSelect" aria-label="সিটি থানা (City Thana)"></select>
+          </div>
+          <div id="presetDistrictPouroSelectWrap" data-present-preset-wrap="district_pouro">
+            <div class="field-label"><span>জেলা পৌরসভা (District Pouroshava)</span></div>
+            <select id="presetDistrictPouroSelect" aria-label="জেলা পৌরসভা (District Pouroshava)"></select>
+          </div>
         </div>
 
         <div>
@@ -2578,7 +2621,7 @@
           <div>
             <div class="field-label"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><line x1="4" y1="9" x2="20" y2="9"></line><line x1="4" y1="15" x2="20" y2="15"></line><line x1="10" y1="3" x2="8" y2="21"></line><line x1="16" y1="3" x2="14" y2="21"></line></svg>ওয়ার্ড নং (Ward No)</span></div>
             <div class="input-group">
-              <input id="presetWardInput" aria-label="Ward number" type="text" placeholder="যেমন: 4" autocomplete="off">
+              <select id="presetWardSelect" aria-label="Ward number"></select>
               <button type="button" class="btn btn-xs btn-ic ic-copy field-copy-btn" id="copyPresetWardBtn">Copy</button>
             </div>
           </div>
@@ -2818,7 +2861,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.382';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.383';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);
