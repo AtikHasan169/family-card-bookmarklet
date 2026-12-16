@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.378-live';
+const CURRENT_VERSION_TAG = 'v4.9.379-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.378-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v232';
+const EXPECTED_INJECTOR_VERSION = 'v233';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3323,6 +3323,29 @@ function fcApplySameAsPermanentToHead(head) {
   }
   if (head.same_as_permanent !== 1) return head;
   const backExact = head.permanent_address_source === 'nid_back';
+  // (v4.9.379) Present uses existing setting/account preset
+  // exact: a differing permanent (e.g. NID-back other place)
+  // cannot overwrite it; Same turns OFF/separate. Matching
+  // permanent copies only ward/post/text into present.
+  if (['division','district','thana','union','pouro','city',
+      'city_thana','district_pouro'].some((k) =>
+        !fcAddressBlank(head['address_' + k + '_id']))) {
+    const chainKinds = ['division', 'district', 'thana', 'union',
+      'pouro', 'city', 'city_thana', 'district_pouro'];
+    const differs = chainKinds.some((k) => {
+      const perm = head['permanent_address_' + k + '_id'];
+      const pres = head['address_' + k + '_id'];
+      return !fcAddressBlank(perm) && !fcAddressBlank(pres)
+        && String(perm) !== String(pres);
+    });
+    if (differs) { head.same_as_permanent = 0; return head; }
+    for (const k of ['ward_id', 'ward_name', 'ward_key',
+        'post_code', 'text']) {
+      const perm = head['permanent_address_' + k];
+      if (!fcAddressBlank(perm)) head['address_' + k] = perm;
+    }
+    return head;
+  }
   for (const [perm, pres] of FC_ADDRESS_HEAD_PAIRS) {
     if (!fcAddressBlank(head[perm])) {
       head[pres] = head[perm];
@@ -3334,6 +3357,74 @@ function fcApplySameAsPermanentToHead(head) {
 }
 
 
+
+// (v4.9.379) Conditional address branch UI only. Present uses
+// existing setting/account preset exact (unchanged); permanent
+// is editable any place from whole-BD offline hand-pick. Only
+// the applicable branch is visible/required; opposite-branch
+// values are cleared.
+function fcAddressBranchOf(head, side) {
+  const g = (k) => head && head[side + k];
+  const has = (k) => !fcAddressBlank(g(k + '_id'))
+    || !fcAddressBlank(g(k + '_name'));
+  let lt = Number(g('location_type_id')) || 0;
+  let sub = Number(g('sub_location_type_id')) || 0;
+  if (![1, 2, 3].includes(lt)) {
+    if (has('district_pouro')) lt = 1;
+    else if (has('city') || has('city_thana')) lt = 3;
+    else lt = 2;
+  }
+  if (lt === 2) {
+    if (has('union') && has('pouro')) sub = sub === 1 ? 1 : 2;
+    else if (has('pouro')) sub = 1;
+    else if (has('union')) sub = 2;
+    if (![1, 2].includes(sub)) sub = 2;
+  } else sub = 0;
+  return { lt, sub };
+}
+function fcCleanAddressBranch(head) {
+  if (!head || typeof head !== 'object') return head;
+  for (const side of ['address_', 'permanent_address_']) {
+    const { lt, sub } = fcAddressBranchOf(head, side);
+    const clear = (kinds) => {
+      for (const k of kinds) {
+        head[side + k + '_id'] = undefined;
+        head[side + k + '_name'] = undefined;
+      }
+    };
+    if (lt === 1) {
+      clear(['thana', 'union', 'pouro', 'city', 'city_thana']);
+      head[side + 'ward_key'] = 'ward_id_dist';
+    } else if (lt === 3) {
+      clear(['thana', 'union', 'pouro', 'district_pouro']);
+      head[side + 'ward_key'] = 'ward_id_city';
+    } else {
+      clear(['city', 'city_thana', 'district_pouro']);
+      if (sub === 1) { clear(['union']); head[side + 'ward_key'] = 'ward_id_pouro'; }
+      else { clear(['pouro']); head[side + 'ward_key'] = 'ward_id_union'; }
+    }
+    head[side + 'location_type_id'] = lt;
+    head[side + 'sub_location_type_id'] = lt === 2 ? sub : undefined;
+  }
+  return head;
+}
+function fcAddressFieldVisible(head, key) {
+  if (key === 'same_as_permanent') return true;
+  const side = key.startsWith('permanent_address_')
+    ? 'permanent_address_' : key.startsWith('address_') ? 'address_' : null;
+  if (!side) return true;
+  const rest = key.slice(side.length);
+  const { lt, sub } = fcAddressBranchOf(head || {}, side);
+  if (['division_name', 'district_name', 'location_type_id',
+      'ward_name', 'post_code', 'text'].includes(rest)) return true;
+  if (rest === 'sub_location_type_id') return lt === 2;
+  if (rest === 'thana_name') return lt === 2;
+  if (rest === 'union_name') return lt === 2 && sub === 2;
+  if (rest === 'pouro_name') return lt === 2 && sub === 1;
+  if (rest === 'city_name' || rest === 'city_thana_name') return lt === 3;
+  if (rest === 'district_pouro_name') return lt === 1;
+  return true;
+}
 // (v4.9.376) Offline whole-BD address resolve: NID-back / hand
 // names -> exact bhata IDs from coded snapshot, parent-scoped.
 // Existing exact IDs win; names canonicalise from the ID row.
@@ -3405,6 +3496,9 @@ function fcResolveHeadAddressOffline(head) {
         set('sub_location_type_id', 2); set('ward_key', 'ward_id_union');
       }
     }
+  }
+  if (typeof fcCleanAddressBranch === 'function') {
+    fcCleanAddressBranch(head);
   }
   return head;
 }
@@ -20844,10 +20938,25 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj[f.key] = v === '' ? undefined : Number(v);
+      // (v4.9.379) Branch switch clears opposite-branch values.
+      if ((f.type === 'location_type_select'
+            || f.type === 'sub_location_type_select')
+          && typeof fcCleanAddressBranch === 'function') {
+        fcCleanAddressBranch(targetObj);
+        if (typeof fcApplySameAsPermanentToHead === 'function') {
+          fcApplySameAsPermanentToHead(targetObj);
+        }
+      }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
       syncJsonOutput();
       notifyChange(f.key, v === '' ? null : Number(v));
+      if ((f.type === 'location_type_select'
+            || f.type === 'sub_location_type_select')
+          && cardContainer && typeof renderExtractedCards === 'function'
+          && state.lastExtracted) {
+        renderExtractedCards(state.lastExtracted);
+      }
     });
   } else if (f.type === 'same_permanent_toggle') {
     // (v4.9.375) Address tab toggle, default ON: present copies
@@ -21324,6 +21433,8 @@ function showImageViewer(item) {
       formList.style.cssText = 'display:flex; flex-direction:column; gap:7px;';
 
       fields.forEach((f) => {
+        if (typeof fcAddressFieldVisible === 'function'
+            && !fcAddressFieldVisible(targetObj, f.key)) return;
         const row = document.createElement('div');
         row.style.cssText = 'display:grid; grid-template-columns:105px 1fr auto; align-items:center; gap:6px;';
         const lbl = document.createElement('label');
@@ -25697,16 +25808,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // (v4.9.375) Same as Permanent default ON; NID-back permanent
   // exact wins present/default, back absent panel/current stands.
   if (typeof fcApplySameAsPermanentToHead === 'function') {
-    // Legacy/pull record with differing sides and no flag keeps
-    // its separate present address; new records default ON.
-    if (preserveOrder && (head.same_as_permanent === undefined
-        || head.same_as_permanent === null)
-        && typeof FC_ADDRESS_HEAD_PAIRS !== 'undefined'
-        && FC_ADDRESS_HEAD_PAIRS.some(([perm, pres]) =>
-          !fcAddressBlank(head[perm]) && !fcAddressBlank(head[pres])
-          && String(head[perm]).trim() !== String(head[pres]).trim())) {
-      head.same_as_permanent = 0;
-    }
+    // (v4.9.379) Default ON for new/blank/restored legacy records
+    // even when sides differ; only an explicit OFF (0) separates.
     if (typeof fcResolveHeadAddressOffline === 'function') {
       fcResolveHeadAddressOffline(head);
     }
@@ -27515,7 +27618,6 @@ function blankFormData() {
       generation: (typeof familyGeneration !== 'undefined') ? familyGeneration : 0 },
   };
 }
-
 function newBlankForm() {
   familyGeneration++;
   fcClearFamilyCarriers('new-form');
@@ -28046,6 +28148,9 @@ function renderExtractedCards(data) {
       // restore. The data still rides the record for Auto-Fill and
       // export; only the display is hidden.
       if (f.section && !/ঠিকানা \(Address\)|স্থায়ী ঠিকানা/.test(f.section) && !['bank_select', 'bank_district_select', 'branch_select'].includes(f.type)) return;
+      // (v4.9.379) Only the applicable address branch renders.
+      if (typeof fcAddressFieldVisible === 'function'
+          && !fcAddressFieldVisible(targetObj, f.key)) return;
       if (f.hideWhenEmpty && (targetObj[f.key] === undefined || targetObj[f.key] === null || String(targetObj[f.key]).trim() === '')) return;
       if (HOME_PART_LABELS[f.key]) {
         // দেয়াল/ছাদ render inside the floor row (combo + fallback).
@@ -28151,7 +28256,6 @@ function renderExtractedCards(data) {
       // Permanent is ON; OFF makes them editable separate.
       if (/^address_/.test(f.key) && Number(targetObj.same_as_permanent) === 1
           && inputEl && 'disabled' in inputEl) inputEl.disabled = true;
-
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'btn btn-xs field-copy-btn';

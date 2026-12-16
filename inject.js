@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v232';
+  const FC_INJECT_ACTUAL_VERSION = 'v233';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -9803,7 +9803,20 @@ function fcChapraPaymentBanks(locationIds) {
   function halnagadAddressWants(payload, defs) {
     const head = (payload && payload.head) || {};
     const d = defs || {};
-    const same = panelAddressExplicitSameFlag(payload) !== false;
+    let same = panelAddressExplicitSameFlag(payload) !== false;
+    // (v4.9.379) Present setting preset exact: differing
+    // permanent stays separate, Same OFF.
+    if (same) {
+      const chain = ['division', 'district', 'thana', 'union',
+        'pouro', 'city', 'city_thana', 'district_pouro'];
+      const differs = chain.some((k) => {
+        const perm = head['permanent_address_' + k + '_id'];
+        const pres = head['address_' + k + '_id'];
+        return Number(perm) > 0 && Number(pres) > 0
+          && Number(perm) !== Number(pres);
+      });
+      if (differs) same = false;
+    }
     const permanentExact = head.permanent_address_source === 'nid_back';
     const permVillage = String(head.permanent_address_text || '').trim()
       || (permanentExact ? ''
@@ -23215,6 +23228,45 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return out;
   }
+  // (v4.9.379) Opposite-branch clear for address payload sides:
+  // Upazila+Union never carries pouro/city/district-pouro, etc.
+  function fcCleanAddressPayloadBranch(out) {
+    for (const prefix of ['', 'permanent_']) {
+      const has = (k) => Number(out[prefix + k]) > 0;
+      let lt = Number(out[prefix + 'location_type']) || 0;
+      let sub = Number(out[prefix + 'sub_location_type']) || 0;
+      if (![1, 2, 3].includes(lt)) {
+        if (has('district_pouro_id')) lt = 1;
+        else if (has('city_id') || has('city_thana_id')) lt = 3;
+        else lt = 2;
+      }
+      if (lt === 2) {
+        if (has('union_id') && has('pouro_id')) sub = sub === 1 ? 1 : 2;
+        else if (has('pouro_id')) sub = 1;
+        else if (has('union_id')) sub = 2;
+        if (![1, 2].includes(sub)) sub = 2;
+      } else sub = 0;
+      const clear = (keys) => {
+        for (const k of keys) out[prefix + k] = null;
+      };
+      if (lt === 1) {
+        clear(['thana_id','union_id','pouro_id','city_id',
+          'city_thana_id','ward_id_union','ward_id_pouro',
+          'ward_id_city']);
+      } else if (lt === 3) {
+        clear(['thana_id','union_id','pouro_id','district_pouro_id',
+          'ward_id_union','ward_id_pouro','ward_id_dist']);
+      } else {
+        clear(['city_id','city_thana_id','district_pouro_id',
+          'ward_id_city','ward_id_dist']);
+        if (sub === 1) clear(['union_id','ward_id_union']);
+        else clear(['pouro_id','ward_id_pouro']);
+      }
+      out[prefix + 'location_type'] = lt;
+      out[prefix + 'sub_location_type'] = lt === 2 ? sub : null;
+    }
+    return out;
+  }
   function fcReqAddressPayload(payload, ben, auto) {
     const head = (payload && payload.head) || {};
     const defs = (payload && payload.form_defaults) || {};
@@ -23304,7 +23356,18 @@ function fcChapraPaymentBanks(locationIds) {
     // mirrored. Village default only fills a still-blank
     // address after derivation, never creates a false differ.
     fcResolveAddressNames(payload, out);
-    const explicit = panelAddressExplicitSameFlag(payload);
+    fcCleanAddressPayloadBranch(out);
+    // (v4.9.379) Present setting preset exact: differing
+    // permanent => Same OFF, present never overwritten.
+    let explicit = panelAddressExplicitSameFlag(payload);
+    {
+      const differs = ['division_id', 'district_id', 'thana_id',
+        'union_id', 'pouro_id', 'city_id', 'city_thana_id',
+        'district_pouro_id'].some((k) =>
+          Number(out['permanent_' + k]) > 0 && Number(out[k]) > 0
+          && Number(out['permanent_' + k]) !== Number(out[k]));
+      if (differs) explicit = false;
+    }
     const derived = fcDeriveSameAsPermanent(out, explicit,
       { permanentExact });
     for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
@@ -23326,6 +23389,8 @@ function fcChapraPaymentBanks(locationIds) {
         out.permanent_address = out.address;
       }
     }
+    out.same_as_permanent = derived.same;
+    fcCleanAddressPayloadBranch(out);
     out.same_as_permanent = derived.same;
     return out;
   }
