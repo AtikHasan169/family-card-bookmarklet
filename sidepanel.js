@@ -521,7 +521,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.383-live';
+const CURRENT_VERSION_TAG = 'v4.9.384-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -530,7 +530,7 @@ const CURRENT_VERSION_TAG = 'v4.9.383-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v237';
+const EXPECTED_INJECTOR_VERSION = 'v238';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3197,8 +3197,8 @@ const HOUSEHOLD_FIELDS = [
   // present setting/account preset, permanent Chapra-default
   // editable any place. One section only, no duplicate.
   { key: 'same_as_permanent', label: 'Same as Present', type: 'same_present_toggle', section: 'ঠিকানা (Address)' },
-  { key: 'address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'ঠিকানা (Address)' },
-  { key: 'address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_location_type_id', label: 'এলাকার ধরণ (Location Type)', type: 'location_type_select', section: 'ঠিকানা (Address)' },
+  { key: 'address_sub_location_type_id', label: 'সাব লোকেশন (Sub Location Type)', type: 'sub_location_type_select', section: 'ঠিকানা (Address)' },
   { key: 'address_division_name', label: 'Division', type: 'location_select', section: 'ঠিকানা (Address)' },
   { key: 'address_district_name', label: 'District', type: 'location_select', section: 'ঠিকানা (Address)' },
   { key: 'address_thana_name', label: 'Thana/Upazila', type: 'location_select', section: 'ঠিকানা (Address)' },
@@ -3210,8 +3210,8 @@ const HOUSEHOLD_FIELDS = [
   { key: 'address_ward_name', label: 'Ward', type: 'location_select', section: 'ঠিকানা (Address)' },
   { key: 'address_post_code', label: 'Post Code', section: 'ঠিকানা (Address)' },
   { key: 'address_text', label: 'Address (ঠিকানা)', section: 'ঠিকানা (Address)' },
-  { key: 'permanent_address_location_type_id', label: 'Location Type', type: 'location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
-  { key: 'permanent_address_sub_location_type_id', label: 'Sub Location Type', type: 'sub_location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_location_type_id', label: 'এলাকার ধরণ (Location Type)', type: 'location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
+  { key: 'permanent_address_sub_location_type_id', label: 'সাব লোকেশন (Sub Location Type)', type: 'sub_location_type_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
   { key: 'permanent_address_division_name', label: 'Division', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
   { key: 'permanent_address_district_name', label: 'District', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
   { key: 'permanent_address_thana_name', label: 'Thana/Upazila', type: 'location_select', section: 'স্থায়ী ঠিকানা (Permanent Address)' },
@@ -12206,7 +12206,7 @@ function fcRenderPresentAddressPresetSelects() {
     for (const row of rows || []) {
       const opt = document.createElement('option');
       opt.value = String(row.id);
-      opt.textContent = row.name_bn || row.name_en || String(row.id);
+      opt.textContent = row.label || row.name_bn || row.name_en || '—';
       sel.appendChild(opt);
     }
     sel.value = value ? String(value) : '';
@@ -21318,7 +21318,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     for (const r of options) {
       const o = document.createElement('option');
       o.value = String(r.id);
-      o.textContent = r.name_bn || r.name_en || String(r.id);
+      o.textContent = r.label || r.name_bn || r.name_en || '—';
       inputEl.appendChild(o);
     }
     inputEl.value = curId ? String(curId)
