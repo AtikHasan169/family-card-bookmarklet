@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v224';
+  const FC_INJECT_ACTUAL_VERSION = 'v226';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -5815,13 +5815,46 @@
               overrideVal = pats0.livelihoodIds[0];
             }
           }
-          if (field.key === 'literacy_id') {
-            const eduCorrected = (forceSets.rowKeys.has('education_status_id') && idx === headRowIdx)
-              || (memberForcedKeys !== null && memberForcedKeys.has('education_status_id'));
+          if (field.key === 'literacy_id' || field.key === 'health_condition_id') {
+            // (v225) Pure Request / unopened tab: no rendered
+            // control exists to derive through patterns. Explicit
+            // panel/hand value wins; blank derives from education
+            // (88->243, 188->242, other valid->241) or disabled
+            // evidence (disabled->206, otherwise->203). A filled
+            // website row was already skipped above unless this
+            // field is correction-forced, and background passes
+            // have no force set, so manual filled values stand.
+            const explicitVal = m[field.key]
+              ?? m[field.key.replace(/_id$/, '')];
+            const eduCorrected = field.key === 'literacy_id'
+              && ((forceSets.rowKeys.has('education_status_id')
+                  && idx === headRowIdx)
+                || (memberForcedKeys !== null
+                  && memberForcedKeys.has('education_status_id')));
             if (eduCorrected) {
-              const eduRaw = m.education_status_id ?? m.education_status ?? row.education_status_id;
-              const n = Number(eduRaw);
-              overrideVal = Number.isNaN(n) ? undefined : (n === 88 ? 243 : n === 188 ? 242 : 241);
+              overrideVal = fcLiteracyForEducation(
+                m.education_status_id ?? m.education_status
+                ?? row.education_status_id) ?? undefined;
+            } else if (explicitVal !== undefined && explicitVal !== null
+                && String(explicitVal).trim() !== '') {
+              overrideVal = explicitVal;
+            } else if (field.key === 'literacy_id') {
+              overrideVal = fcLiteracyForEducation(
+                m.education_status_id ?? m.education_status
+                ?? row.education_status_id)
+                ?? memberOverrides[field.key];
+            } else {
+              overrideVal = fcHealthForDisabledEvidence(m, row)
+                ?? memberOverrides[field.key];
+            }
+            const validIds = field.key === 'literacy_id'
+              ? FC_LITERACY_IDS : FC_HEALTH_IDS;
+            if (!validIds.includes(Number(overrideVal))) {
+              unfilled.push('Member ' + (idx + 1) + ': ' + field.key
+                + (field.key === 'literacy_id'
+                  ? ' (education missing/invalid — literacy cannot derive)'
+                  : ' (disabled Yes/No missing — health cannot derive)'));
+              continue;
             }
           }
           let num = Number(overrideVal);
@@ -5864,30 +5897,41 @@
         // education (the block below does that when overrideVal is
         // empty). Covers the head row too — its education correction
         // already forces the literacy field.
-        if (field.key === 'literacy_id') {
-          const eduCorrected = (forceSets.rowKeys.has('education_status_id') && idx === headRowIdx)
-            || (memberForcedKeys !== null && memberForcedKeys.has('education_status_id'));
-          if (eduCorrected) overrideVal = undefined;
-        }
-        // Literacy follows the education: নিরক্ষর (88) -> "cannot read
-        // or write" (243); Play/KG (188) -> "read only" (242). Class 1+
-        // keeps the age-derived "read and write" (241). Literacy is
-        // resolved before education in this loop, so check the panel's
-        // explicit education (and the row) here.
-        if (field.key === 'literacy_id' && (overrideVal === undefined || overrideVal === null || String(overrideVal).trim() === '')) {
-          const eduRaw = m.education_status_id ?? m.education_status ?? row.education_status_id;
-          let eduLitId = null;
-          if (eduRaw !== undefined && eduRaw !== null && String(eduRaw).trim() !== '') {
-            if (/^\d+$/.test(String(eduRaw).trim())) {
-              const n = Number(eduRaw);
-              if (n === LOOKUP_IDS.education.none) eduLitId = LOOKUP_IDS.literacy.no;
-              else if (n === LOOKUP_IDS.education.prePrimary) eduLitId = LOOKUP_IDS.literacy.readOnly;
-            } else {
+        if (field.key === 'literacy_id' || field.key === 'health_condition_id') {
+          // Same precedence as the no-rendered-control branch
+          // (v225): explicit panel/hand wins, blank derives from
+          // education/disabled evidence. Rendered age patterns
+          // remain only as the existing fallback when evidence is
+          // absent; pure Request/no-render reports exact Missing.
+          const explicitVal = m[field.key]
+            ?? m[field.key.replace(/_id$/, '')];
+          const eduCorrected = field.key === 'literacy_id'
+            && ((forceSets.rowKeys.has('education_status_id')
+                && idx === headRowIdx)
+              || (memberForcedKeys !== null
+                && memberForcedKeys.has('education_status_id')));
+          if (eduCorrected) {
+            overrideVal = fcLiteracyForEducation(
+              m.education_status_id ?? m.education_status
+              ?? row.education_status_id) ?? undefined;
+          } else if (explicitVal !== undefined && explicitVal !== null
+              && String(explicitVal).trim() !== '') {
+            overrideVal = explicitVal;
+          } else if (field.key === 'literacy_id') {
+            const eduRaw = m.education_status_id ?? m.education_status
+              ?? row.education_status_id;
+            let eduLitId = fcLiteracyForEducation(eduRaw);
+            if (eduLitId === null && eduRaw !== undefined
+                && eduRaw !== null && String(eduRaw).trim() !== ''
+                && !/^\d+$/.test(String(eduRaw).trim())) {
               if (OPTION_PATTERNS.educationNone.some(re => re.test(String(eduRaw)))) eduLitId = LOOKUP_IDS.literacy.no;
               else if (OPTION_PATTERNS.educationPrePrimary.some(re => re.test(String(eduRaw)))) eduLitId = LOOKUP_IDS.literacy.readOnly;
             }
+            if (eduLitId !== null) overrideVal = eduLitId;
+          } else {
+            const derivedHealth = fcHealthForDisabledEvidence(m, row);
+            if (derivedHealth !== null) overrideVal = derivedHealth;
           }
-          if (eduLitId !== null) overrideVal = eduLitId;
         }
         // String disability type ("physical", "শারীরিক") -> real id.
         if (field.key === 'disability_type_id' && typeof overrideVal === 'string' && overrideVal.trim() && !/^\d+$/.test(overrideVal.trim())) {
@@ -7089,11 +7133,113 @@
   // option ids 501-520. Writing an applicationPmt Q500 entry (the
   // old path) changed nothing on screen. Panel pick wins.
   // Panel income may be typed with commas / Bangla digits.
+  // Canonical estimate_annual_income wins over the legacy duplicate
+  // `income` alias; the alias is only a fallback when canonical is
+  // blank, so explicit canonical 0 never resurrects a stale alias.
   function panelIncomeValue(m) {
-    const raw = m && m.estimate_annual_income;
+    let raw = m && m.estimate_annual_income;
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      raw = m && m.income;
+    }
     if (raw === undefined || raw === null || String(raw).trim() === '') return null;
-    const n = Number(toEnDigits(String(raw)).replace(/[^0-9.]/g, ''));
+    const text = toEnDigits(String(raw)).trim();
+    if (/^-/.test(text)) return null;
+    const n = Number(text.replace(/[^0-9.]/g, ''));
     return Number.isFinite(n) ? n : null;
+  }
+  // Hand-typed income provenance (v225): explicit 0 is a real
+  // value and must overwrite a guessed website row / country
+  // guess. Pulled/imported 0 without this marker still guesses.
+  function panelIncomeExplicit(m) {
+    return !!(m && m.income_explicit === true
+      && panelIncomeValue(m) !== null);
+  }
+  function panelIncomeExplicitZero(m) {
+    return panelIncomeExplicit(m) && panelIncomeValue(m) === 0;
+  }
+  // A recorded income correction is hand-explicit even when an old
+  // payload's record still carries the guessed value / no marker.
+  // Apply it to the payload people before Auto-Fill's member loop
+  // so matched, fresh, halnagad and Request model paths all read
+  // the same exact value, including 0.
+  function fcCorrectionForMember(corrMembers, m, i) {
+    if (!corrMembers || typeof corrMembers !== 'object') return null;
+    const id = String((m && (m.nid_or_brn || m.nid || m.brn_id
+      || m.verification_number)) || '').replace(/\D+/g, '');
+    const direct = (id && corrMembers[id]) || corrMembers[i]
+      || corrMembers[String(i)] || corrMembers['idx:' + i] || null;
+    if (direct) return direct;
+    if (typeof canonicalCorrectionIdKey === 'function' && m) {
+      const canon = canonicalCorrectionIdKey(id, m.dob || m.date_of_birth,
+        m.doc_type);
+      if (canon) {
+        for (const k of Object.keys(corrMembers)) {
+          if (canonicalCorrectionIdKey(k, m.dob || m.date_of_birth,
+              m.doc_type) === canon) return corrMembers[k];
+        }
+      }
+    }
+    return null;
+  }
+  function fcApplyIncomeCorrections(payload) {
+    if (!payload || typeof payload !== 'object') return payload;
+    const corr = payload.corrections || {};
+    const apply = (person, value) => {
+      if (!person || value === undefined || value === null
+          || String(value).trim() === '') return;
+      const n = Number(toEnDigits(String(value)).replace(/,/g, ''));
+      if (!Number.isFinite(n) || n < 0) return;
+      person.estimate_annual_income = n;
+      person.income_explicit = true;
+      delete person.income;
+    };
+    if (corr.head) apply(payload.head, corr.head.estimate_annual_income);
+    const members = Array.isArray(payload.family_members)
+      ? payload.family_members : [];
+    const corrMembers = corr.members || {};
+    members.forEach((m, i) => {
+      if (!m) return;
+      const c = fcCorrectionForMember(corrMembers, m, i);
+      if (c) apply(m, c.estimate_annual_income);
+    });
+    return payload;
+  }
+  // Literacy/health derivation shared by no-rendered-control
+  // Auto-Fill, Request derived rows and owner reconciliation.
+  // Explicit valid panel/hand/filled values win at call sites;
+  // these helpers only derive from sufficient evidence.
+  const FC_EDUCATION_IDS = [88, 188, 189, 190, 191, 192, 89, 193,
+    90, 91, 92, 93, 94, 194, 195, 196, 197, 198, 199];
+  const FC_LITERACY_IDS = [241, 242, 243];
+  const FC_HEALTH_IDS = [203, 204, 205, 206];
+  function fcLiteracyForEducation(raw) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      return null;
+    }
+    const n = Number(toEnDigits(String(raw)).trim());
+    if (!FC_EDUCATION_IDS.includes(n)) return null;
+    return n === 88 ? 243 : n === 188 ? 242 : 241;
+  }
+  function fcDisabledEvidence(m, row) {
+    const vals = [m && m.is_disabled, m && m.is_member_disabled,
+      row && row.is_member_disabled, row && row.is_disabled];
+    for (const v of vals) {
+      if (v === 0 || v === 1 || v === '0' || v === '1') {
+        return Number(v) === 1;
+      }
+    }
+    const type = (m && m.disability_type_id)
+      ?? (row && row.disability_type_id);
+    if (type !== undefined && type !== null
+        && String(type).trim() !== '' && Number(type) > 0) return true;
+    const benefit = String((m && (m.benefit_program || m.program
+      || m.current_program || m.benefit_card_name)) || '');
+    if (/disabilit|disabled|প্রতিবন্ধী/i.test(benefit)) return true;
+    return null;
+  }
+  function fcHealthForDisabledEvidence(m, row) {
+    const disabled = fcDisabledEvidence(m, row);
+    return disabled === null ? null : (disabled ? 206 : 203);
   }
   function roomsOptionId(v) {
     const n = Number(v);
@@ -8682,7 +8828,11 @@
       if (hasTextVal(m.name_en) && !hasTextVal(row.name_en)
           && (!lockedW.has('name_en') || isDigitsOnlyName(row.name_en))) return true;
       if (hasTextVal(m.dob) && isEmptyModelVal(row.dob) && isEmptyModelVal(row.date_of_birth) && !lockedW.has('dob')) return true;
-      if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
+      if (panelIncomeExplicitZero(m)
+          && isEmptyModelVal(row.estimate_annual_income)) return true;
+      if (!panelIncomeExplicit(m)
+          && (panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0)
+          && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
       // Student radio (v72): lone wipe must trigger re-apply — it was
       // missing from the key list below, so '' survived when every
       // other field was filled. Panel flag / Student profession wins
@@ -9310,8 +9460,27 @@
         else put('is_dss_training_or_financial_benefit', 0); if(benH&&benH.dssDetailsProvided&&(typeof row.dss_benefit_details!=='string'||!row.dss_benefit_details.trim())&&benH.dssDetails){setReactive(vm,row,'dss_benefit_details',benH.dssDetails);done.members=true;}
         if (m.disability_type_id) put('disability_type_id', Number(m.disability_type_id));
         // Income: site 0 is a wipe/default, not a hand edit — panel
-        // value wins over 0 (empty-only otherwise).
-        if ((panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0) && !(Number(row.estimate_annual_income) > 0)) {
+        // value wins over 0 (empty-only otherwise). A recorded
+        // income correction is the one background exception: it
+        // lands exact, including hand 0 over a guessed nonzero.
+        // Without a correction, explicit 0 only heals a blank row
+        // and never overwrites a manual nonzero website edit.
+        const incomeCorrected = !!(
+          (force && force.rowKeys && force.rowKeys.has('estimate_annual_income')
+            && idx === 0)
+          || (force && force.memberByIdx && force.memberByIdx.get(idx)
+            && force.memberByIdx.get(idx).has('estimate_annual_income')));
+        if (incomeCorrected && panelIncomeValue(m) !== null
+            && Number(row.estimate_annual_income) !== panelIncomeValue(m)) {
+          setReactive(vm, row, 'estimate_annual_income', panelIncomeValue(m));
+          done.members = true;
+        } else if (panelIncomeExplicitZero(m)
+            && isEmptyModelVal(row.estimate_annual_income)) {
+          setReactive(vm, row, 'estimate_annual_income', 0);
+          done.members = true;
+        } else if (!panelIncomeExplicit(m)
+            && (panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0)
+            && !(Number(row.estimate_annual_income) > 0)) {
           setReactive(vm, row, 'estimate_annual_income',
             panelIncomeValue(m) > 0 ? panelIncomeValue(m) : rollIncome(abroadCountryIncomeMid(m)));
           done.members = true;
@@ -9493,6 +9662,24 @@
             }
           }
         }
+      }
+    } catch (_) {}
+    try {
+      if (Array.isArray(vm.familyMembers)) {
+        targetMemberList.forEach((m, idx) => {
+          const row = vm.familyMembers[idx];
+          if (!row || !m || panelIncomeValue(m) === null) return;
+          const corrected = !!(
+            (force && force.rowKeys
+              && force.rowKeys.has('estimate_annual_income') && idx === 0)
+            || (force && force.memberByIdx && force.memberByIdx.get(idx)
+              && force.memberByIdx.get(idx).has('estimate_annual_income')));
+          if (corrected
+              && Number(row.estimate_annual_income) !== panelIncomeValue(m)) {
+            signals.push('correction-member:' + idx
+              + ':estimate_annual_income');
+          }
+        });
       }
     } catch (_) {}
     if (halnagadMemberWiped(vm, targetMemberList)) signals.push('member');
@@ -9982,7 +10169,10 @@
       if (!row) return false;
       for (const k of mKeys) if (isEmptyModelVal(row[k])) return false;
       if (Number(row.is_member_disabled) === 1 && isEmptyModelVal(row.disability_type_id)) return false;
-      if ((panelIncomeValue(targetMemberList[idx]) > 0 || abroadCountryIncomeMid(targetMemberList[idx]) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86) country income must land
+      if (panelIncomeExplicitZero(targetMemberList[idx])
+          && Number(row.estimate_annual_income) !== 0) return false;
+      if (!panelIncomeExplicit(targetMemberList[idx])
+          && (panelIncomeValue(targetMemberList[idx]) > 0 || abroadCountryIncomeMid(targetMemberList[idx]) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86) country income must land
     }
     // (v116) Benefit exact-set is part of fully-filled: a missing
     // programme 162 (or extras beside it) must not fast-path skip.
@@ -10310,6 +10500,7 @@
   async function runAutofill(payload, seqOpts) {
     seqOpts = seqOpts || {};
     normalizePayloadScripts(payload); // v32: Bangla-digit NID -> English, wrong-script name letters stripped
+    fcApplyIncomeCorrections(payload);
     {
       const yearErrors = fcIdYearErrors(payload);
       if (yearErrors.length) {
@@ -11101,7 +11292,7 @@
                 const zeroValueProf = isHeadRowM
                   ? (m.profession !== undefined && m.profession !== null && String(m.profession).trim() !== '' && HEAD_PROFESSION_INCOME[Number(m.profession)] === 0)
                   : (m.livelihood_profession_id !== undefined && m.livelihood_profession_id !== null && String(m.livelihood_profession_id).trim() !== '' && PROFESSION_INCOME[Number(m.livelihood_profession_id)] === 0);
-                if (panelIncNum !== 0 || (isStudentRowM && !abroadAdultM) || (zeroValueProf && !abroadAdultM)) {
+                if (panelIncNum !== 0 || panelIncomeExplicitZero(m) || (isStudentRowM && !abroadAdultM) || (zeroValueProf && !abroadAdultM)) {
                   setReactive(vmMembers, row, 'estimate_annual_income', panelIncNum);
                 } else if (abroadAdultM && !(Number(row.estimate_annual_income) > 0)) {
                   setReactive(vmMembers, row, 'estimate_annual_income', rollIncome(abroadCountryIncomeMid(m)));
@@ -11210,7 +11401,12 @@
           const isHeadRow = relId === 260 || relName === 'Head/Self';
           const isStudentRow = memAge !== null && memAge >= 6 && memAge <= 24 && (memAge < 18 || (isHeadRow ? Number(m.profession) === 106 : (m.livelihood_profession_id === undefined || m.livelihood_profession_id === null || String(m.livelihood_profession_id).trim() === '' || Number(m.livelihood_profession_id) === 220))); // (v81) explicit earning profession at student age earns
           const abroadAdult = abroadCountryIncomeMid(m) > 0; // (v86) country income beats student 0
-          if ((!isStudentRow || abroadAdult) && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
+          const explicitZeroIncome = panelIncomeExplicitZero(m);
+          if (explicitZeroIncome) {
+            // Hand-typed 0 (v225) overwrites a guessed website row
+            // and beats profession/country guessing below.
+            setReactive(vmMembers, row, 'estimate_annual_income', 0);
+          } else if ((!isStudentRow || abroadAdult) && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
             setReactive(vmMembers, row, 'estimate_annual_income', panelIncomeValue(m));
           }
 
@@ -11232,7 +11428,9 @@
           // empty for the guess too — on a fresh form every row starts
           // at 0, so without this the guess would never land except
           // for a husband.
-          if (isHeadRow) {
+          if (explicitZeroIncome) {
+            // Exact hand 0 already landed; never guess over it.
+          } else if (isHeadRow) {
             if (isEmptyModelVal(row.estimate_annual_income) || (Number(row.estimate_annual_income) === 0 && incomeMidForHeadRecord(m) !== 0)) {
               setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForHeadRecord(m));
             }
@@ -11276,6 +11474,7 @@
       // always runs the passes.
       const memberSets = memberCorrectionSets((payload.corrections && payload.corrections.members) || null, targetMemberList);
       correctionSets.memberByIdx = memberSets.byIdx;
+      correctionSets.memberByIdxDetail = memberSets.byIdxDetail;
       correctionSets.memberNameByIdx = memberSets.nameByIdx;
       correctionSets.count += memberSets.count;
       const forcePmt = {
@@ -17559,12 +17758,41 @@
       fcReqThrowIfCancelled(job && job.key);
       return job.run();
     }));
-    return settled.map((outcome, i) => ({
+    const outcomes = settled.map((outcome, i) => ({
       key: list[i] && list[i].key,
       ok: outcome.status === 'fulfilled',
       value: outcome.status === 'fulfilled' ? outcome.value : undefined,
       error: outcome.status === 'rejected' ? outcome.reason : null,
     }));
+    // (v226) Auto-resume rounds: only failed jobs whose error
+    // is a server-load/network failure resume, sequentially
+    // (reduced concurrency after a 429), short waits, at most
+    // 5 rounds total. Completed jobs never rerun; validation/
+    // identity/missing-data failures stay exact for Resume.
+    for (let round = 2; round <= FC_REQ_AUTO_RESUME_MAX; round++) {
+      if (fcRequestCancelled) break;
+      const retryIdx = outcomes
+        .map((o, i) => (!o.ok && o.error
+          && !o.error._fcAutoResumeExhausted
+          && fcReqRetryableNetError(o.error)) ? i : -1)
+        .filter((i) => i >= 0);
+      if (!retryIdx.length) break;
+      await fcReqAutoResumeWait(round - 1,
+        'auto-resume ' + retryIdx.map((i) => outcomes[i].key).join(', '),
+        null, outcomes[retryIdx[0]].error);
+      for (const i of retryIdx) {
+        if (fcRequestCancelled) break;
+        fcReqThrowIfCancelled(list[i] && list[i].key);
+        try {
+          outcomes[i] = { key: outcomes[i].key, ok: true,
+            value: await list[i].run(), error: null };
+        } catch (e) {
+          outcomes[i] = { key: outcomes[i].key, ok: false,
+            value: undefined, error: e };
+        }
+      }
+    }
+    return outcomes;
   }
   function fcReqMarkDependentSkipped(reason, exceptKeys) {
     if (!fcReqResult) return;
@@ -17712,6 +17940,7 @@
       openFallbackReason: (prev && prev.openFallbackReason) || '',
       openKind: (prev && prev.openKind) || '',
       error: '', stopStage: '', finalizeResponse: null,
+      autoResumeExhausted: false,
       missing: prev && Array.isArray(prev.missing) ? [...prev.missing] : [],
       completed: [], failed: [], skipped: [],
       completedSteps: [], failedSteps: [],
@@ -18555,13 +18784,14 @@
       throw new Error('photo owner identity mismatch — not uploaded');
     }
     let lastErr = null; let attemptsMade = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // (v226) Server-load upload failures auto-resume up to 5
+    // attempts with short waits; definite validation below
+    // still stops exact. Completed slots never re-enter here.
+    for (let attempt = 0; attempt < FC_REQ_AUTO_RESUME_MAX; attempt++) {
       attemptsMade = attempt + 1;
       if (attempt > 0) {
-        let wait = attempt === 1 ? 700 : 1800;
-        try { const seam = Number(window.__FC_PHOTO_RETRY_MS__);
-          if (Number.isFinite(seam) && seam >= 0 && seam < wait) wait = seam; } catch (_) {}
-        if (wait) await new Promise((r) => setTimeout(r, wait));
+        await fcReqAutoResumeWait(attempt, 'photo ' + slot + ' upload',
+          'photo-' + slot, lastErr);
         fcReqThrowIfCancelled('photo-' + slot);
       }
       try {
@@ -18639,7 +18869,7 @@
         const definite = status === 422 || status === 400
           || /422|validation|file type|too large|format not|unsupported|corrupt|re-add/i
             .test(fcReqPhotoErrorText(e));
-        if (definite || attempt === 2) break;
+        if (definite || attempt === FC_REQ_AUTO_RESUME_MAX - 1) break;
       }
     }
     throw new Error(fcReqPhotoErrorText(lastErr)
@@ -19469,7 +19699,7 @@
         const row = { ...(r || {}) };
         for (const k of ['abroad_country','abroad_country_id',
           'profession_alias','benefit_card_id','benefit_auto_card_id',
-          'benefit_program','income_explicit','_lockedFields']) {
+          'benefit_program','income_explicit','income','_lockedFields']) {
           delete row[k];
         }
         return row;
@@ -19511,7 +19741,7 @@
       const id = String(r.verification_number || r.nid || r.brn_id || '').replace(/\D+/g, '');
       if (id) locked[id] = r;
     }
-    const mapRow = (m, isHead) => {
+    const mapRow = (m, isHead, corrObj) => {
       const id = String(m.nid_or_brn || m.nid || m.verification_number || m.brn_id || '').replace(/\D+/g, '');
       const old = locked[id] || {};
       const row = { ...old };
@@ -19521,8 +19751,22 @@
         'health_condition_id','disability_type_id','is_ssnp_covered','is_dss_training_or_financial_benefit',
         'facilities_ids','is_abroad','verification_type',
         'is_gov_job_holder','is_member_disabled','is_disabled','dob','gender',
-        'benefit_card_id','benefit_auto_card_id'];
+        'benefit_card_id','benefit_auto_card_id','income_explicit'];
       for (const f of fields) if (m[f] !== undefined && m[f] !== null && m[f] !== '') row[f] = m[f];
+      // Canonical income wins over legacy alias; alias only fills
+      // a blank canonical value. A correction is hand-explicit.
+      if ((row.estimate_annual_income === undefined
+          || row.estimate_annual_income === null
+          || String(row.estimate_annual_income).trim() === '')
+          && m.income !== undefined && m.income !== null
+          && String(m.income).trim() !== '') {
+        row.estimate_annual_income = m.income;
+      }
+      if (corrObj && corrObj.estimate_annual_income !== undefined
+          && corrObj.estimate_annual_income !== null
+          && String(corrObj.estimate_annual_income).trim() !== '') {
+        row.income_explicit = true;
+      }
       row.date_of_birth = fcNormalizeDobIso(row.date_of_birth || m.dob
         || old.dob || old.date_of_birth) || row.date_of_birth || '';
       row.dob = row.date_of_birth;
@@ -19551,9 +19795,22 @@
       if (blank(row.education_status_id) && !blank(m.education_status)) {
         row.education_status_id = m.education_status;
       }
-      if (blank(row.literacy_id) && !blank(row.education_status_id)) {
-        const edu = Number(row.education_status_id);
-        row.literacy_id = edu === 88 ? 243 : edu === 188 ? 242 : 241;
+      {
+        const eduCorrected = corrObj
+          && corrObj.education_status_id !== undefined
+          && corrObj.education_status_id !== null
+          && String(corrObj.education_status_id).trim() !== '';
+        if (eduCorrected) {
+          row.literacy_id = fcLiteracyForEducation(
+            row.education_status_id) ?? '';
+        } else if (!blank(row.literacy_id)) {
+          if (!FC_LITERACY_IDS.includes(Number(row.literacy_id))) {
+            row.literacy_id = '';
+          } else row.literacy_id = Number(row.literacy_id);
+        } else {
+          row.literacy_id = fcLiteracyForEducation(
+            row.education_status_id) ?? '';
+        }
       }
       if (blank(row.gender_id)) {
         const gText = String(m.gender || old.gender || '').toLowerCase();
@@ -19640,16 +19897,27 @@
         : (row.is_disabled !== undefined && row.is_disabled !== null
           && String(row.is_disabled).trim() !== ''
           ? Number(row.is_disabled) === 1 : null);
-      const disabled = explicitDisabled !== null ? explicitDisabled
-        : Number(row.is_member_disabled) === 1
-        || Number(row.is_disabled) === 1
-        || [204, 205, 206].includes(Number(row.health_condition_id))
-        || !blank(row.disability_type_id)
-        || /disabilit|disabled|প্রতিবন্ধী/.test(benefitText);
-      row.is_member_disabled = disabled ? 1 : 0;
+      const healthExplicit = !blank(row.health_condition_id)
+        && FC_HEALTH_IDS.includes(Number(row.health_condition_id));
+      const disabledEvidence = explicitDisabled !== null
+        ? explicitDisabled
+        : ([204, 205, 206].includes(Number(row.health_condition_id))
+          || !blank(row.disability_type_id)
+          || /disabilit|disabled|প্রতিবন্ধী/.test(benefitText)
+          ? true : null);
+      const disabled = disabledEvidence === true;
+      row.is_member_disabled = disabledEvidence === null
+        ? '' : (disabled ? 1 : 0);
       delete row.is_disabled;
-      if (blank(row.health_condition_id)) {
+      if (healthExplicit) {
+        row.health_condition_id = Number(row.health_condition_id);
+      } else if (blank(row.health_condition_id)
+          && disabledEvidence !== null) {
         row.health_condition_id = disabled ? 206 : 203;
+      } else {
+        // Invalid explicit health, or no disabled evidence:
+        // exact Missing rather than guessing fit/disabled.
+        row.health_condition_id = '';
       }
       if (blank(row.is_ssnp_covered)) row.is_ssnp_covered = 0;
       if (blank(row.is_dss_training_or_financial_benefit)) {
@@ -19703,20 +19971,51 @@
         row.is_currently_student =
           Number(row.livelihood_profession_id) === 220 ? 1 : 0;
       }
-      if (blank(row.estimate_annual_income)
-          || Number(row.estimate_annual_income) <= 0) {
-        // (v172) Abroad Yes with blank country: panel-only
-        // abroad_country defaults Other for income; explicit
-        // country stays panel-only, never a site row field.
-        const countryMid = (typeof abroadCountryIncomeMid === 'function')
-          ? abroadCountryIncomeMid({ is_abroad: row.is_abroad,
+      {
+        const incomeExplicit = row.income_explicit === true
+          && panelIncomeValue(row) !== null;
+        if (incomeExplicit) {
+          // Hand/correction exact, including 0 abroad: never
+          // replace with profession/country guess.
+          row.estimate_annual_income = panelIncomeValue(row);
+        } else if (blank(row.estimate_annual_income)
+            || Number(row.estimate_annual_income) <= 0) {
+          // Blank or pulled/imported unmarked 0 guesses, mirroring
+          // Auto-Fill. Abroad Yes with blank country defaults
+          // Other for income; country stays panel-only.
+          const countryMid = (typeof abroadCountryIncomeMid === 'function')
+            ? abroadCountryIncomeMid({ is_abroad: row.is_abroad,
+                abroad_country: m.abroad_country || old.abroad_country,
+                dob: row.date_of_birth }) : 0;
+          const dobT = Date.parse(row.date_of_birth || '');
+          const age = Number.isFinite(dobT)
+            ? Math.floor((Date.now() - dobT) / 31557600000) : null;
+          const studentRow = !countryMid && (
+            Number(row.livelihood_profession_id) === 220
+            || (isHead && Number(m.profession) === 106)
+            || (age !== null && age >= 6 && age <= 24
+              && (age < 18
+                || blank(row.livelihood_profession_id)
+                || Number(row.livelihood_profession_id) === 220)));
+          if (countryMid) {
+            row.estimate_annual_income = rollIncome(countryMid);
+          } else if (studentRow) {
+            row.estimate_annual_income = 0;
+          } else if (isHead) {
+            row.estimate_annual_income = incomeGuessForHeadRecord({
+              ...m, livelihood_profession_id:
+                row.livelihood_profession_id });
+          } else {
+            row.estimate_annual_income = incomeGuessForMember({
+              ...m, is_abroad: row.is_abroad,
               abroad_country: m.abroad_country || old.abroad_country,
-              dob: row.date_of_birth }) : 0;
-        row.estimate_annual_income = countryMid
-          ? rollIncome(countryMid)
-          : (blank(row.estimate_annual_income)
-              || Number(row.estimate_annual_income) < 0
-              ? 0 : Number(row.estimate_annual_income));
+              dob: row.date_of_birth,
+              livelihood_profession_id: row.livelihood_profession_id,
+            }, relName || (isHusband ? 'Husband' : ''));
+          }
+        } else {
+          row.estimate_annual_income = Number(row.estimate_annual_income);
+        }
       }
       delete row.abroad_country; delete row.abroad_country_id;
       delete row.income_explicit; delete row.benefit_program;
@@ -19728,18 +20027,87 @@
       delete row._lockedFields; delete row.profession_alias;
       return row;
     };
-    return [mapRow({ ...head, ...(corr.head || {}) }, true),
+    return [mapRow({ ...head, ...(corr.head || {}) }, true, corr.head || {}),
       ...((payload && payload.family_members) || [])
         .filter((m) => m && m.relation !== 'Head/Self' && Number(m.relationship_id || 0) !== 260)
         .map((m, i) => {
-          const mid = String(m.nid_or_brn || m.nid
-            || m.verification_number || '').replace(/\D+/g, '');
-          const mc = (corr.members && (corr.members[mid]
-            || corr.members[i] || corr.members[String(i)])) || {};
-          return mapRow({ ...m, ...mc }, false);
+          const mc = fcCorrectionForMember(corr.members, m, i) || {};
+          return mapRow({ ...m, ...mc }, false, mc);
         })];
   }
 
+
+  // (v225) Owner-model reconciliation: pure Request may skip
+  // rendered option sync (synthetic owner) or leave blank
+  // literacy/health in owner.familyMembers while preflight
+  // derived rows show 241/203. Before gates/FormData, fill blank
+  // owner literacy/health/disabled/income from the same derived
+  // rows and land explicit/correction income exact (including
+  // 0 over a guessed row). Filled manual website literacy/health
+  // values stand; explicit panel values were already applied by
+  // Auto-Fill/derived rows and are not guessed over here.
+  function fcReqReconcileFamilyModel(owner, payload) {
+    if (!owner || !Array.isArray(owner.familyMembers) || !payload) {
+      return owner;
+    }
+    fcApplyIncomeCorrections(payload);
+    const derived = fcReqMemberRows(payload, null);
+    const people = [payload.head || {},
+      ...((payload.family_members || []).filter((m) => m
+        && m.relation !== 'Head/Self'
+        && Number(m.relationship_id || 0) !== 260))];
+    const idOf = (r) => String((r && (r.verification_number
+      || r.nid_or_brn || r.nid || r.brn_id)) || '').replace(/\D+/g, '');
+    derived.forEach((want, i) => {
+      const wantId = idOf(want);
+      const row = (wantId && owner.familyMembers.find(
+        (r) => idOf(r) === wantId)) || owner.familyMembers[i];
+      if (!row) return;
+      const person = people[i] || {};
+      const blank = (v) => v === undefined || v === null
+        || String(v).trim() === '';
+      const corr = payload.corrections || {};
+      const personCorr = i === 0 ? (corr.head || {})
+        : (fcCorrectionForMember(corr.members, person, i - 1) || {});
+      const literacyCorrected = !blank(personCorr.literacy_id)
+        || !blank(personCorr.education_status_id);
+      const healthCorrected = !blank(personCorr.health_condition_id);
+      const explicitLiteracy = FC_LITERACY_IDS.includes(
+        Number(person.literacy_id));
+      const explicitHealth = FC_HEALTH_IDS.includes(
+        Number(person.health_condition_id));
+      if ((blank(row.literacy_id) || literacyCorrected
+          || explicitLiteracy) && !blank(want.literacy_id)) {
+        row.literacy_id = want.literacy_id;
+      }
+      if ((blank(row.health_condition_id) || healthCorrected
+          || explicitHealth) && !blank(want.health_condition_id)) {
+        row.health_condition_id = want.health_condition_id;
+      }
+      if (!blank(person.education_status_id)
+          && FC_EDUCATION_IDS.includes(
+            Number(person.education_status_id))
+          && !blank(want.education_status_id)) {
+        row.education_status_id = want.education_status_id;
+      }
+      const disabledExplicit = [0, 1, '0', '1'].includes(
+        person.is_disabled) || [0, 1, '0', '1'].includes(
+        person.is_member_disabled);
+      if ((blank(row.is_member_disabled) || disabledExplicit
+          || healthCorrected) && !blank(want.is_member_disabled)) {
+        row.is_member_disabled = want.is_member_disabled;
+      }
+      if (panelIncomeExplicit(person)) {
+        row.estimate_annual_income = panelIncomeValue(person);
+      } else if (blank(row.estimate_annual_income)
+          && !blank(want.estimate_annual_income)) {
+        row.estimate_annual_income = want.estimate_annual_income;
+      }
+      delete row.income;
+      delete row.income_explicit;
+    });
+    return owner;
+  }
 
   // (v160) Exact required Family Members fields still blank
   // after derivation. Disability type is the panel actual type
@@ -19760,7 +20128,34 @@
         if (!r || r[k] === undefined || r[k] === null
             || String(r[k]).trim() === '') out.push(who + ': ' + label);
       }
-      if (!r || ![0, 1].includes(Number(r.is_member_disabled))) {
+      if (r && r.education_status_id !== undefined
+          && r.education_status_id !== null
+          && String(r.education_status_id).trim() !== ''
+          && !FC_EDUCATION_IDS.includes(Number(r.education_status_id))) {
+        out.push(who + ': education (invalid ID)');
+      }
+      if (r && r.literacy_id !== undefined && r.literacy_id !== null
+          && String(r.literacy_id).trim() !== ''
+          && !FC_LITERACY_IDS.includes(Number(r.literacy_id))) {
+        out.push(who + ': literacy (invalid ID)');
+      }
+      if (r && r.health_condition_id !== undefined
+          && r.health_condition_id !== null
+          && String(r.health_condition_id).trim() !== ''
+          && !FC_HEALTH_IDS.includes(Number(r.health_condition_id))) {
+        out.push(who + ': health condition (invalid ID)');
+      }
+      if (r && (r.estimate_annual_income === undefined
+          || r.estimate_annual_income === null
+          || String(r.estimate_annual_income).trim() === ''
+          || !Number.isFinite(Number(r.estimate_annual_income))
+          || Number(r.estimate_annual_income) < 0)) {
+        out.push(who + ': annual income');
+      }
+      if (!r || r.is_member_disabled === undefined
+          || r.is_member_disabled === null
+          || String(r.is_member_disabled).trim() === ''
+          || ![0, 1].includes(Number(r.is_member_disabled))) {
         out.push(who + ': member disabled Yes/No');
       }
       // Disabled Yes reveals disability type: panel actual
@@ -20030,31 +20425,123 @@
     }
     return false;
   }
+  // (v226) Auto-resume coordinator. Server-load failures
+  // (429 Too Many Attempts / 408 / 5xx / network / timeout)
+  // resume automatically with SHORT waits only — Atik's real
+  // runs succeed within 1-5 attempts, so no long cooldown is
+  // imposed: waits are about 2/4/6/8/10s between at most 5
+  // attempts. An explicit server Retry-After header is the
+  // only longer wait, shown as a countdown with Stop live.
+  // One global rate gate staggers parallel module/tab retries
+  // so they never all retry at the same moment after a 429.
+  const FC_REQ_AUTO_RESUME_MAX = 10;
+  // Cloudflare/server verification: Atik clicks each attempt
+  // Atik directed 10 per cycle as well, then
+  // automatic Resume/new cycle (up to 3 cycles in panel).
+  const FC_CAPTCHA_SERVER_MAX = 10;
+  const FC_REQ_AUTO_RESUME_WAITS = [2000, 4000, 6000, 8000, 10000,
+    2000, 4000, 6000, 8000, 10000];
+  let fcReqRateGateUntil = 0;
+  let fcReqRateGateSeq = 0;
+  function fcReqAutoResumeSeamMs() {
+    try {
+      if (typeof window !== 'undefined'
+          && window.__FC_AUTO_RESUME_MS__ !== undefined
+          && Number(window.__FC_AUTO_RESUME_MS__) >= 0) {
+        return Number(window.__FC_AUTO_RESUME_MS__);
+      }
+    } catch (_) {}
+    return null;
+  }
+  function fcReqRetryAfterMs(e) {
+    try {
+      const h = (e && e.response && e.response.headers) || {};
+      const raw = h['retry-after'] ?? h['Retry-After'];
+      if (raw === undefined || raw === null || raw === '') return 0;
+      const secs = Number(raw);
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(120000, Math.round(secs * 1000));
+      }
+      const when = Date.parse(String(raw));
+      if (Number.isFinite(when)) {
+        return Math.min(120000, Math.max(0, when - Date.now()));
+      }
+    } catch (_) {}
+    return 0;
+  }
+  function fcReqAutoResumeWaitMs(attempt, e) {
+    const seam = fcReqAutoResumeSeamMs();
+    if (seam !== null) return seam;
+    const base = FC_REQ_AUTO_RESUME_WAITS[
+      Math.min(Math.max(1, attempt), FC_REQ_AUTO_RESUME_WAITS.length) - 1];
+    // Stagger slot: parallel failures resume one after another,
+    // never in the same instant.
+    const slot = (fcReqRateGateSeq++ % 5) * 400;
+    return Math.max(base, fcReqRetryAfterMs(e)) + slot;
+  }
+  async function fcReqAutoResumeWait(attempt, label, stepKey, e) {
+    const waitMs = fcReqAutoResumeWaitMs(attempt, e);
+    fcReqRateGateUntil = Math.max(fcReqRateGateUntil,
+      Date.now() + waitMs);
+    const deadline = Date.now() + waitMs;
+    let lastShown = -1;
+    for (;;) {
+      fcReqThrowIfCancelled(label);
+      const remain = deadline - Date.now();
+      if (remain <= 0) break;
+      const secs = Math.ceil(remain / 1000);
+      if (secs !== lastShown && waitMs >= 1000) {
+        lastShown = secs;
+        const text = label + ' — server busy/Too Many Attempts, '
+          + 'auto-resume attempt ' + Math.min(attempt + 1,
+            FC_REQ_AUTO_RESUME_MAX) + '/' + FC_REQ_AUTO_RESUME_MAX
+          + ' in ' + secs + 's (Stop cancels)';
+        if (stepKey) fcReqStep(stepKey, stepKey, 'running', text);
+        try { fcReqStatus('Request: ' + text); } catch (_) {}
+      }
+      await new Promise((r) => setTimeout(r,
+        Math.min(250, Math.max(1, remain))));
+    }
+    fcReqThrowIfCancelled(label);
+  }
+  async function fcReqWaitRateGate(label) {
+    // A retry that starts while another step's 429 gate is
+    // still closed waits its turn instead of hammering.
+    for (;;) {
+      fcReqThrowIfCancelled(label);
+      const remain = fcReqRateGateUntil - Date.now();
+      if (remain <= 0) return;
+      await new Promise((r) => setTimeout(r,
+        Math.min(250, Math.max(1, remain))));
+    }
+  }
   // (v160) Per-tab network/server retry classification: no
   // response (network/timeout), 5xx, 408, 429 retry the SAME
   // tab with backoff; 4xx validation never retries.
   function fcReqRetryableNetError(e) {
     if (!e) return false;
+    if (e._fcAutoResumeExhausted) return false;
     const status = Number(e.response && e.response.status) || 0;
     if (status) return status >= 500 || status === 408 || status === 429;
     const code = String(e.code || '');
     const msg = String(e.message || e || '').toLowerCase();
     return code === 'ECONNABORTED' || code === 'ERR_NETWORK'
-      || /network|timeout|timed out|failed to fetch|socket|econnreset|502|503|504/.test(msg)
+      || /network|timeout|timed out|failed to fetch|socket|econnreset|502|503|504|too many attempts/.test(msg)
       || !e.response;
   }
   async function fcReqNetRetry(fn, label, stepKey) {
     let last = null;
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    for (let attempt = 1; attempt <= FC_REQ_AUTO_RESUME_MAX; attempt++) {
       fcReqThrowIfCancelled(label);
+      if (attempt > 1) await fcReqWaitRateGate(label);
       try { return await fn(attempt); } catch (e) {
         last = e;
-        if (!fcReqRetryableNetError(e) || attempt === 4) throw e;
-        if (stepKey) fcReqStep(stepKey, stepKey, 'running',
-          label + ' network/server error — retrying '
-          + (attempt + 1) + '/4 (same step, no restart)');
-        await new Promise((r) => setTimeout(r,
-          [2000, 5000, 10000][attempt - 1] || 10000));
+        if (!fcReqRetryableNetError(e)) throw e;
+        if (attempt === FC_REQ_AUTO_RESUME_MAX) {
+          try { e._fcAutoResumeExhausted = true; } catch (_) {}
+          throw e;
+        }
+        await fcReqAutoResumeWait(attempt, label, stepKey, e);
       }
     }
     throw last;
@@ -20852,8 +21339,21 @@
             .map((m) => String(m.nid_or_brn || m.nid
               || m.verification_number || '').replace(/\D+/g, '')))]
           .filter(Boolean);
-        return has(/family_members/)
-          && ids.every((id) => digits.includes(id));
+        if (!has(/family_members/)
+            || !ids.every((id) => digits.includes(id))) return false;
+        const roots = [readback, readback && readback.data,
+          readback && readback.application,
+          readback && readback.data && readback.data.application,
+          readback && readback.beneficiary,
+          readback && readback.data && readback.data.beneficiary]
+          .filter(Boolean);
+        const rows = roots.map((r) => r.family_members
+          || r.familyMembers || r.members).find(Array.isArray);
+        if (!Array.isArray(rows) || !rows.length) return false;
+        const wantRows = fcReqMemberRows(payload, null);
+        if (rows.length < wantRows.length) return false;
+        return !fcReqMemberReadbackMismatch(rows, wantRows,
+          { incomeExactZeroOnly: true }).length;
       })(),
       cash_usage: (() => {
         const gotC = fcReqCashRowsFromReadback(readback);
@@ -21519,10 +22019,14 @@
     out.same_as_permanent = derived.same;
     return out;
   }
-  // (v218) Exact Family Members read-back for the fields that
-  // were silently wrong: marital status, SSNP, DSS and Govt
-  // Card. Rows match by identity first, then position.
-  function fcReqMemberReadbackMismatch(rows, memberRows) {
+  // (v218, v225) Exact Family Members read-back for the fields
+  // that were silently wrong: marital status, SSNP, DSS, Govt
+  // Card, literacy, health and income. Rows match by identity
+  // first, then position. Normal proof regenerates derived rows,
+  // so it compares income exact only for want 0 (a regenerated
+  // rolled guess must not false-fail); halnagad compares the
+  // exact rows it sent, including nonzero income.
+  function fcReqMemberReadbackMismatch(rows, memberRows, opts) {
     const gotRows = Array.isArray(rows) ? rows : [];
     const wantRows = Array.isArray(memberRows) ? memberRows : [];
     const idOf = (r) => String((r && (r.verification_number
@@ -21561,6 +22065,34 @@
       if (facilitiesOf(got) !== facilitiesOf(want)) {
         out.push(who + ': Govt Card want ['
           + facilitiesOf(want) + '] got [' + facilitiesOf(got) + ']');
+      }
+      for (const [key, label] of [['literacy_id', 'literacy'],
+          ['health_condition_id', 'health condition']]) {
+        const wantVal = want[key];
+        if (wantVal === undefined || wantVal === null
+            || String(wantVal).trim() === '') continue;
+        const gotVal = got[key];
+        if (gotVal === undefined || gotVal === null
+            || String(gotVal).trim() === ''
+            || Number(gotVal) !== Number(wantVal)) {
+          out.push(who + ': ' + label + ' want ' + Number(wantVal)
+            + ' got ' + (gotVal === undefined || gotVal === null
+              || String(gotVal).trim() === '' ? 'blank' : gotVal));
+        }
+      }
+      const wantIncome = want.estimate_annual_income;
+      if (wantIncome !== undefined && wantIncome !== null
+          && String(wantIncome).trim() !== ''
+          && (!(opts && opts.incomeExactZeroOnly)
+            || Number(wantIncome) === 0)) {
+        const gotIncome = got.estimate_annual_income ?? got.income;
+        if (gotIncome === undefined || gotIncome === null
+            || String(gotIncome).trim() === ''
+            || Number(gotIncome) !== Number(wantIncome)) {
+          out.push(who + ': annual income want ' + Number(wantIncome)
+            + ' got ' + (gotIncome === undefined || gotIncome === null
+              || String(gotIncome).trim() === '' ? 'blank' : gotIncome));
+        }
       }
     });
     return out;
@@ -22415,7 +22947,7 @@
       // response/5xx: server may have saved) checks /show proof
       // before any resend; proof present = saved, no duplicate.
       let body = null;
-      const saveAttempts = 4;
+      const saveAttempts = FC_REQ_AUTO_RESUME_MAX;
       for (let attempt = 1; attempt <= saveAttempts; attempt++) {
         fcReqThrowIfCancelled('halnagad ' + tab);
         try {
@@ -22452,8 +22984,7 @@
               break;
             }
           } catch (_) { /* /show also down: backoff, then resend */ }
-          await new Promise((r) => setTimeout(r,
-            [2000, 5000, 10000][attempt - 1] || 10000));
+          await fcReqAutoResumeWait(attempt, 'halnagad ' + tab, tab, e);
         }
       }
       fcScheduleWebsiteCountRefresh('halnagad-save-' + tab);
@@ -22468,8 +22999,7 @@
               'read-back network/server error — retrying /show '
               + (attempt + 1) + '/' + saveAttempts
               + ' (tab already saved, not resent)');
-            await new Promise((r) => setTimeout(r,
-              [2000, 5000, 10000][attempt - 1] || 10000));
+            await fcReqAutoResumeWait(attempt, 'halnagad ' + tab, tab, e);
           }
         }
         if (readErr) {
@@ -22534,7 +23064,7 @@
             fcReqStep(tab, tab, 'failed',
               'read-back mismatch: ' + mismatch.join('; '));
             throw fcReqError('halnagad readback family_members',
-              new Error('member marital/SSNP/DSS/Govt Card mismatch '
+              new Error('member field mismatch '
                 + 'on /show read-back: ' + mismatch.join('; ')));
           }
         }
@@ -23518,15 +24048,15 @@
   // manual completion. No token is stored in result/state logs.
   async function fcTurnstileRenderDirect(st, siteKey) {
     const turnstile = await fcTurnstileLoadScript();
-    if (fcCaptchaOcrState !== st || st.submitted) return false;
-    let box = document.getElementById('fc-turnstile-overlay');
-    if (box && box._fcSiteKey === siteKey
-        && box._fcWidgetId !== undefined) {
-      box.style.display = '';
-      try { turnstile.reset(box._fcWidgetId); } catch (_) {}
-      return true;
-    }
+    if (fcCaptchaOcrState !== st || st.submitted
+        || fcRequestCancelled) return false;
+    // (v226) Always render a FRESH widget bound to the live
+    // state/generation/attempt. Reusing a leftover overlay
+    // kept callbacks closing over a previous run, so a fresh
+    // completion was silently dropped while Cloudflare showed
+    // verified.
     fcTurnstileRemoveOverlay();
+    let box;
     box = document.createElement('div');
     box.id = 'fc-turnstile-overlay';
     box.setAttribute('role', 'dialog');
@@ -23550,18 +24080,26 @@
     document.body.appendChild(box);
     box._fcSiteKey = siteKey;
     const generation = st.generation;
+    const renderAttempt = st.attempt;
+    box._fcState = st; box._fcGeneration = generation;
+    box._fcAttempt = renderAttempt;
+    const liveWidget = () => fcCaptchaOcrState === st
+      && generation === st.generation
+      && renderAttempt === st.attempt
+      && document.getElementById('fc-turnstile-overlay') === box;
     box._fcWidgetId = turnstile.render(host, {
       sitekey: siteKey,
       callback: (token) => {
-        if (fcCaptchaOcrState !== st || generation !== st.generation
-            || st.submitted || !token) return;
-        note.textContent = 'Turnstile completed — verifying…';
+        if (!liveWidget() || st.submitted || st.refreshing
+            || !token) return;
+        note.textContent = 'Cloudflare completed — waiting for '
+          + 'server verification…';
         window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'),
-          { detail: { answer: String(token), attempt: st.attempt,
+          { detail: { answer: String(token), attempt: renderAttempt,
               source: 'manual', captchaDriver: 'turnstile' } }));
       },
       'expired-callback': () => {
-        if (fcCaptchaOcrState !== st) return;
+        if (!liveWidget() || st.submitted || st.refreshing) return;
         note.textContent = 'Turnstile expired — complete it again.';
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
@@ -23571,7 +24109,7 @@
         try { turnstile.reset(box._fcWidgetId); } catch (_) {}
       },
       'error-callback': (code) => {
-        if (fcCaptchaOcrState !== st) return;
+        if (!liveWidget() || st.submitted || st.refreshing) return;
         note.textContent = 'Turnstile error — stop and press Request again.';
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
@@ -23582,7 +24120,7 @@
           message: 'Request: Turnstile error — stop and retry…' });
       },
       'timeout-callback': () => {
-        if (fcCaptchaOcrState !== st) return;
+        if (!liveWidget() || st.submitted || st.refreshing) return;
         note.textContent = 'Turnstile timed out — complete it again.';
         try { turnstile.reset(box._fcWidgetId); } catch (_) {}
       },
@@ -23597,11 +24135,33 @@
     const generation = st.generation;
     const started = Date.now();
     let lastEmit = 0;
+    // (v226) A token already present before this wait is
+    // stale/consumed: never submit it. Clear baseline-equal
+    // carriers and reset the website widget so a FRESH manual
+    // completion produces a different token.
+    const baseline = fcWebsiteTurnstileToken();
+    if (baseline) {
+      try {
+        document.querySelectorAll(
+          'input[name="cf-turnstile-response"]').forEach((h) => {
+          if (h && String(h.value || '').trim() === baseline
+              && !h.closest('#fc-turnstile-overlay')) h.value = '';
+        });
+      } catch (_) {}
+      try {
+        if (window.turnstile
+            && typeof window.turnstile.reset === 'function') {
+          window.turnstile.reset();
+        }
+      } catch (_) {}
+    }
     while (Date.now() - started < 300000 && !fcRequestCancelled
         && fcCaptchaOcrState === st && generation === st.generation
         && !st.submitted) {
       const token = fcWebsiteTurnstileToken();
-      if (token) {
+      if (token && token !== baseline
+          && !(st.usedTurnstileTokens
+            && st.usedTurnstileTokens.has(token))) {
         window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'),
           { detail: { answer: token, attempt: st.attempt,
               source: 'manual', captchaDriver: 'turnstile' } }));
@@ -23627,7 +24187,9 @@
       const hiddenInputs = document.querySelectorAll(
         'input[name="cf-turnstile-response"]');
       for (const hidden of hiddenInputs) {
-        if (hidden && String(hidden.value || '').trim()) {
+        if (hidden && String(hidden.value || '').trim()
+            && !(hidden.closest
+              && hidden.closest('#fc-turnstile-overlay'))) {
           return String(hidden.value).trim();
         }
       }
@@ -23644,13 +24206,8 @@
         if (token.length >= 80) return token;
       }
     }
-    try {
-      if (window.turnstile
-          && typeof window.turnstile.getResponse === 'function') {
-        const token = String(window.turnstile.getResponse() || '').trim();
-        if (token.length >= 80) return token;
-      }
-    } catch (_) {}
+    // (v226) No unqualified turnstile.getResponse(): without a
+    // widget ID it cannot prove which widget produced a token.
     return '';
   }
   // (v191) Direct Request Turnstile order: when the website
@@ -23777,7 +24334,7 @@
     if (status) stage = 'captcha-http-' + status;
     else if (/timeout|ECONNABORTED/i.test(code + ' ' + raw)) stage = 'captcha-timeout';
     else if (error && error.stage) stage = error.stage;
-    const e = new Error('GET /captcha attempt ' + attempt + '/5 failed'
+    const e = new Error('GET /captcha attempt ' + attempt + '/' + FC_REQ_AUTO_RESUME_MAX + ' failed'
       + (status ? ' (HTTP ' + status + ')' : '')
       + ' (' + stage + '): ' + raw);
     e.stage = stage; e.status = status; e.attempt = attempt;
@@ -23822,7 +24379,7 @@
               && attempt < 2);
           if (!retryable || attempt === 5 || fcRequestCancelled) throw lastError;
           await new Promise((r) => setTimeout(r,
-            status === 429 ? 5000 * attempt : attempt * 1000));
+            fcReqAutoResumeWaitMs(attempt, lastError)));
         }
       }
       throw lastError || new Error('GET /captcha failed (captcha-fetch-failed)');
@@ -23992,22 +24549,44 @@
             || fieldErrors.captcha_token;
           const msg = fcReqServerErrorText(e);
           const alreadyBeneficiary = fcReqAlreadyBeneficiaryOutcome(body);
-          if (captchaErr && (errorFields.length === 1 || alreadyBeneficiary)) {
-            return { captchaRejected: true,
+          const httpStatus = Number(e && e.response
+            && e.response.status) || 0;
+          if (captchaErr && (errorFields.length === 1 || alreadyBeneficiary)
+              && httpStatus !== 429 && httpStatus !== 408
+              && httpStatus < 500) {
+            return { captchaRejected: true, retryableServer: false,
+              httpStatus,
               error: Array.isArray(captchaErr) ? captchaErr.join('; ')
                 : String(captchaErr || 'captcha rejected') };
           }
-          if (alreadyBeneficiary) {
+          if (alreadyBeneficiary && httpStatus !== 429
+              && httpStatus !== 408 && httpStatus < 500) {
             return { verified: true, alreadyBeneficiary: true,
               decision: fcReqBenefitDecision(body), body, source, vm };
           }
+          // (v226) Server-load failure is NOT a captcha
+          // rejection: exact status/message, fresh widget
+          // after a short wait, bounded attempts. Narrow
+          // network test so a local error never consumes one.
+          const netCode = String((e && e.code) || '');
+          const retryableServer = httpStatus === 429
+            || httpStatus === 408 || httpStatus >= 500
+            || (!httpStatus && (netCode === 'ECONNABORTED'
+              || netCode === 'ERR_NETWORK'
+              || /network|timeout|timed out|failed to fetch|too many attempts/i
+                .test(String((e && e.message) || msg || ''))));
+          if (retryableServer) {
+            return { captchaRejected: true, networkRetry: true,
+              retryableServer: true, httpStatus,
+              retryAfterMs: fcReqRetryAfterMs(e),
+              error: (httpStatus ? 'HTTP ' + httpStatus + ': ' : '')
+                + (msg || (e && e.message)
+                  || 'network/server error during Verify') };
+          }
           if (!errorFields.length && /captcha|turnstile/i.test(msg)
               && !/date of birth|program|programme|name|verification_number/i.test(msg)) {
-            return { captchaRejected: true, error: msg || 'captcha rejected' };
-          }
-          if (fcReqRetryableNetError(e)) {
-            return { captchaRejected: true, networkRetry: true,
-              error: 'network/server error during Verify — fresh captcha, retrying (not terminal)' };
+            return { captchaRejected: true, retryableServer: false,
+              httpStatus, error: msg || 'captcha rejected' };
           }
           return { verified: false, error: fcReqError('verification', e), source, vm };
         }
@@ -24782,6 +25361,9 @@
       payload, direct: null, image: '', fingerprint: '',
       source: website ? 'website' : 'direct',
       at: Date.now(), submitted: false, refreshing: false, generation: 0,
+      // (v226) Server verification attempts are counted apart
+      // from widget attempts; used tokens are memory-only.
+      serverVerifyAttempts: 0, usedTurnstileTokens: new Set(),
       onVerified: opts.onVerified || null, onError: opts.onError || null,
       queuedAnswer: '', queuedSource: '' };
     fcCaptchaOcrState = st;
@@ -25028,13 +25610,12 @@
     return st;
   }
   async function fcCaptchaRefreshDirect(st, reason) {
-    if (!st || st.refreshing) return false;
+    if (!st || st.refreshing || fcRequestCancelled
+        || fcCaptchaOcrState !== st) return false;
     st.refreshing = true; st.submitted = false; st.queuedAnswer = ''; st.fetchFailed = false; st.at = Date.now();
-    // (v195) Turnstile rearm reuses the exact v4.9.328 overlay
-    // (reset, original callback). Bumping generation here made
-    // that callback silently drop the fresh token while the
-    // widget showed Verifying. Stop still bumps generation.
-    if (st.driver !== 'turnstile') st.generation++;
+    // (v226) Every refresh renders a fresh widget bound to
+    // the new generation; older callbacks/waits are invalid.
+    st.generation++;
     const generation = st.generation;
     const website = st.source === 'website';
     const refreshStage = website ? 'website-captcha-refreshing' : 'captcha-refreshing';
@@ -25173,29 +25754,89 @@
   // running/retrying until exhausted-manual-only, Stop or
   // timeout — never failed on rejection.
   const FC_CAPTCHA_OCR_MAX_REJECTIONS = 3;
-  async function fcCaptchaRefreshAndRearm(st, reason) {
+  async function fcCaptchaRefreshAndRearm(st, reason, outcome) {
     if (st.driver === 'turnstile') {
-      // Rejected/expired token: fresh widget, manual completion
-      // again. OCR counters never apply to Turnstile.
-      st.submitted = false; st.queuedAnswer = '';
+      // (v226) At most 10 server verification attempts per cycle.
+      // Server-load failure waits about 2s before a fresh
+      // widget (Atik: succeeds within 1-5 clicks; no long
+      // cooldown); plain captcha rejection rearms at once.
+      const used = Number(st.serverVerifyAttempts || 0);
+      fcTurnstileRemoveOverlay();
+      if (used >= FC_CAPTCHA_SERVER_MAX) {
+        const exact = 'Server verification failed after '
+          + used + '/' + FC_CAPTCHA_SERVER_MAX + ' attempts: '
+          + (reason || 'captcha rejected')
+          + ' — press Request/Resume to retry manually.';
+        if (st.timeoutTimer) clearTimeout(st.timeoutTimer);
+        if (st.elapsedTimer) clearInterval(st.elapsedTimer);
+        fcReqStep('captcha-ocr', 'Complete Turnstile manually',
+          'failed', exact, { silent: true });
+        fcReqStep('verification', 'Verification', 'failed', exact);
+        fcReqResultPatch({ verification: 'failed',
+          autoResumeExhausted: true,
+          captcha: { method: 'manual',
+            stage: 'turnstile-server-exhausted', driver: 'turnstile',
+            error: exact, attempt: st.attempt,
+            serverAttempts: used, source: st.source || 'direct' } });
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-server-exhausted',
+          captchaSource: st.source || 'direct',
+          captchaRefreshing: false, captchaError: exact,
+          captchaStatus: exact, message: 'Request: ' + exact });
+        const onError = st.onError; st.onError = null;
+        if (onError) onError(new Error(exact));
+        return false;
+      }
+      st.submitted = true; st.refreshing = true;
+      st.queuedAnswer = '';
       if (typeof st.resetCaptchaTimeout === 'function') {
         st.resetCaptchaTimeout();
       }
+      const serverBusy = !!(outcome && outcome.retryableServer);
+      const waitMs = serverBusy
+        ? Math.max(fcReqAutoResumeSeamMs() ?? 2000,
+            Math.min(120000, Number(outcome.retryAfterMs || 0)))
+        : 0;
+      const statusText = serverBusy
+        ? 'Server busy (' + (reason || 'Too Many Attempts')
+          + ') — fresh Turnstile in '
+          + Math.max(1, Math.ceil(waitMs / 1000)) + 's (server attempt '
+          + (used + 1) + '/' + FC_CAPTCHA_SERVER_MAX + '). Stop cancels.'
+        : 'Turnstile rejected — complete the fresh widget on the page (server attempt '
+          + (used + 1) + '/' + FC_CAPTCHA_SERVER_MAX + ').';
       fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'running',
-        'Turnstile rejected — fresh widget, complete again');
+        statusText);
       fcReqResultPatch({ status: 'running', stopStage: '', error: '',
-        captcha: { method: 'manual', stage: 'turnstile-rejected-retry',
+        captcha: { method: 'manual',
+          stage: serverBusy ? 'turnstile-retry-waiting'
+            : 'turnstile-rejected-retry',
           driver: 'turnstile', error: reason || 'captcha rejected',
-          attempt: st.attempt, source: st.source || 'direct' },
-        verification: 'retrying — captcha rejected' });
+          attempt: st.attempt, serverAttempts: used,
+          source: st.source || 'direct' },
+        verification: serverBusy
+          ? 'retrying — server busy' : 'retrying — captcha rejected' });
       fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
         captchaAttempt: st.attempt, captchaDriver: 'turnstile',
-        captchaStage: 'turnstile-rejected-retry',
+        captchaStage: serverBusy ? 'turnstile-retry-waiting'
+          : 'turnstile-rejected-retry',
         captchaSource: st.source || 'direct', captchaRefreshing: true,
-        captchaManualOnly: true,
-        progressExpand: true,
-        captchaStatus: 'Turnstile rejected — complete the fresh widget on the page.',
-        message: 'Request: Turnstile rejected — complete it again…' });
+        captchaManualOnly: true, progressExpand: true,
+        captchaStatus: statusText,
+        message: 'Request: ' + statusText });
+      if (waitMs > 0) {
+        const generation = st.generation;
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+          if (fcRequestCancelled || fcCaptchaOcrState !== st
+              || generation !== st.generation) return false;
+          await new Promise((r) => setTimeout(r,
+            Math.min(100, Math.max(1, deadline - Date.now()))));
+        }
+        if (fcRequestCancelled || fcCaptchaOcrState !== st
+            || generation !== st.generation) return false;
+      }
+      st.refreshing = false; st.submitted = false;
       return fcCaptchaRefreshDirect(st, reason || 'turnstile rejected');
     }
     const source = st.answerSource === 'ocr' ? 'ocr' : 'manual';
@@ -25300,6 +25941,18 @@
       try { window.__FC_CAPTCHA_REFRESH_QUEUED__ = Date.now(); } catch (_) {}
       return;
     }
+    if (st.refreshing) {
+      // Refresh tapped during rearm/refresh wait must not be
+      // lost: run it once the current refresh settles.
+      const deadline = Date.now() + 15000;
+      while (st.refreshing && Date.now() < deadline
+          && !fcRequestCancelled && fcCaptchaOcrState === st
+          && fcReqResult && fcReqResult.status === 'running') {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (fcRequestCancelled || fcCaptchaOcrState !== st
+          || !fcReqResult || fcReqResult.status !== 'running') return;
+    }
     await fcCaptchaRefreshDirect(st, 'user refresh');
   });
   fcOnWindow(fcEvent('CAPTCHA_ANSWER'), async (event) => {
@@ -25328,29 +25981,60 @@
         message: 'Request: manual captcha answer saved — waiting…' });
       return;
     }
+    // (v226) A consumed Turnstile token is never submitted
+    // twice and never counts as a new server attempt.
+    if (st.driver === 'turnstile') {
+      st.usedTurnstileTokens = st.usedTurnstileTokens || new Set();
+      if (st.usedTurnstileTokens.has(answer)) {
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: st.attempt, captchaDriver: 'turnstile',
+          captchaStage: 'turnstile-waiting', captchaManualOnly: true,
+          captchaStatus: 'That Turnstile completion was already used — complete the fresh widget.' });
+        return;
+      }
+      st.usedTurnstileTokens.add(answer);
+      st.serverVerifyAttempts = Number(st.serverVerifyAttempts || 0) + 1;
+    }
     st.submitted = true;
     fcReqStep('captcha-ocr', st.driver === 'turnstile'
       ? 'Complete Turnstile manually' : 'Captcha OCR / manual', 'done',
-      st.answerSource + ' answer submitted', { silent: true });
+      st.driver === 'turnstile'
+        ? 'Cloudflare completed — server verifying (attempt '
+          + st.serverVerifyAttempts + '/' + FC_CAPTCHA_SERVER_MAX + ')'
+        : st.answerSource + ' answer submitted', { silent: true });
     fcReqStep('verification', 'Verification', 'running',
       st.source === 'website' ? 'website Verify' : 'direct card-verification');
     fcReqResultPatch({ captcha: { method: st.answerSource,
-      stage: st.answerSource === 'ocr' ? 'ocr-filled' : 'manual-filled',
+      // (v226) Cloudflare completed is NOT server accepted;
+      // only fcCaptchaMarkAccepted emits 'accepted'.
+      stage: st.driver === 'turnstile' ? 'turnstile-completed'
+        : st.answerSource === 'ocr' ? 'ocr-filled' : 'manual-filled',
       driver: st.driver || '', attempt: st.attempt,
+      serverAttempts: st.serverVerifyAttempts || 0,
       source: st.source || 'direct' },
       verification: 'verifying' });
     if (st.driver === 'turnstile') {
       fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
         captchaAttempt: st.attempt, captchaDriver: 'turnstile',
-        captchaStage: 'accepted', progressExpand: true,
-        captchaStatus: 'Turnstile completed — verifying…' });
+        captchaStage: 'turnstile-completed', progressExpand: true,
+        captchaStatus: 'Cloudflare Turnstile completed — waiting for server verification (attempt '
+          + st.serverVerifyAttempts + '/' + FC_CAPTCHA_SERVER_MAX + ')…' });
     }
     try { seqStatusPill(''); } catch (_) {}
+    const verifyGeneration = st.generation;
+    const verifyAttempt = st.attempt;
     const outcome = await st.direct.verify(answer, st.answerSource);
     if (fcRequestCancelled) return;
+    // Refresh during server verification invalidates this
+    // outcome: the fresh widget's token must verify exactly
+    // once, and the old outcome cannot satisfy/block it.
+    if (fcCaptchaOcrState !== st
+        || verifyGeneration !== st.generation
+        || verifyAttempt !== st.attempt) return;
     if (outcome && outcome.captchaRejected) {
       st.submitted = false;
-      await fcCaptchaRefreshAndRearm(st, outcome.error || 'captcha answer rejected');
+      await fcCaptchaRefreshAndRearm(st,
+        outcome.error || 'captcha answer rejected', outcome);
       return;
     }
     if (outcome && outcome.verified) {
@@ -25561,23 +26245,16 @@
       // list page-data left Verification blank and popup waiting.
       // Programme failure gates only Verify/save, with exact stage.
       const pageDataPromise = (async () => {
-        let lastError = null;
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          try {
-            const res = await vm.$axios.get(
-              fcReqApiUrl(vm, 'global/getApplicationPageData'),
-              { timeout: 15000 });
-            return { ok: true, data: (res && res.data) || {} };
-          } catch (error) {
-            lastError = error;
-            const status = Number(error && error.response
-              && error.response.status) || 0;
-            if (attempt === 2 || (status && status < 500
-                && status !== 408 && status !== 429)) break;
-            await new Promise((r) => setTimeout(r, 500));
-          }
+        try {
+          // (v226) Page-data auto-resumes short rounds on
+          // server load; it still runs parallel to captcha.
+          const res = await fcReqNetRetry(() => vm.$axios.get(
+            fcReqApiUrl(vm, 'global/getApplicationPageData'),
+            { timeout: 15000 }), 'application page-data', 'preparing');
+          return { ok: true, data: (res && res.data) || {} };
+        } catch (error) {
+          return { ok: false, error };
         }
-        return { ok: false, error: lastError };
       })();
       const inMatchingHalnagad = existing.kind === 'halnagad'
         && existing.identityMatch;
@@ -25715,20 +26392,46 @@
       let preview = {};
       let previewError = null;
       let previewHttpStatus = null;
-      try {
-        const res = await vm.$axios.post(fcReqApiUrl(vm,
-          '/global/online-application/family-card-halnagad/eligibility'),
-          { verification_number: verification.verification_number,
-            verification_type: verification.verification_type,
-            date_of_birth: verification.dob, preview: true }, { timeout: 60000 });
-        previewHttpStatus = Number(res && res.status) || null;
-        preview = (res && res.data !== undefined) ? res.data : {};
-      } catch (e) {
-        previewError = e;
-        previewHttpStatus = Number(e && e.response
-          && e.response.status) || null;
-        preview = (e && e.response && e.response.data !== undefined)
-          ? e.response.data : {};
+      // (v226) Preview auto-resumes on server load (429/408/
+      // 5xx/network) up to 5 short rounds; verification is
+      // already accepted, so no Cloudflare again. A structured
+      // body (gate/beneficiary/validation) is never retried
+      // and a failed preview still never falls through Normal.
+      for (let attempt = 1; attempt <= FC_REQ_AUTO_RESUME_MAX; attempt++) {
+        fcReqThrowIfCancelled('benefit-decision');
+        try {
+          const res = await vm.$axios.post(fcReqApiUrl(vm,
+            '/global/online-application/family-card-halnagad/eligibility'),
+            { verification_number: verification.verification_number,
+              verification_type: verification.verification_type,
+              date_of_birth: verification.dob, preview: true }, { timeout: 60000 });
+          previewHttpStatus = Number(res && res.status) || null;
+          preview = (res && res.data !== undefined) ? res.data : {};
+          previewError = null;
+          break;
+        } catch (e) {
+          previewError = e;
+          previewHttpStatus = Number(e && e.response
+            && e.response.status) || null;
+          preview = (e && e.response && e.response.data !== undefined)
+            ? e.response.data : {};
+          const structuredBody = preview && typeof preview === 'object'
+            && (preview.can_offer_migrate !== undefined
+              || preview.eligible !== undefined || preview.code
+              || preview.gate_code || preview.error_code
+              || preview.beneficiary || preview.application
+              || preview.current_program);
+          if (structuredBody || !fcReqRetryableNetError(e)
+              || attempt === FC_REQ_AUTO_RESUME_MAX) {
+            if (attempt === FC_REQ_AUTO_RESUME_MAX
+                && fcReqRetryableNetError(e)) {
+              try { e._fcAutoResumeExhausted = true; } catch (_) {}
+            }
+            break;
+          }
+          await fcReqAutoResumeWait(attempt,
+            'eligibility preview', 'benefit-decision', e);
+        }
       }
       const decision = fcReqBenefitDecision(preview);
       // (v222) Classify the preview itself before any routing:
@@ -26030,11 +26733,25 @@
   }
   function fcReqError(moduleName, err) {
     let msg = '';
-    try { msg = fcReqServerErrorText(err) || String(err || 'request failed'); }
-    catch (_) { msg = 'request failed'; }
-    return new Error('Request mode stopped at ' + moduleName + ': '
+    try {
+      msg = (err && err._fcExactMessage && err.message)
+        || fcReqServerErrorText(err) || String(err || 'request failed');
+    } catch (_) { msg = 'request failed'; }
+    const wrapped = new Error('Request mode stopped at ' + moduleName + ': '
       + String(msg).slice(0, 1200)
       + ' — nothing was finalized. Press Request Draft/Submit to retry.');
+    // (v226) Preserve transport shape so auto-resume can tell
+    // a server-load failure from validation after wrapping.
+    try {
+      if (err && err.response) wrapped.response = err.response;
+      if (err && err.code) wrapped.code = err.code;
+      if (err && err._fcAutoResumeExhausted) {
+        wrapped._fcAutoResumeExhausted = true;
+        if (fcReqResult) fcReqResult.autoResumeExhausted = true;
+      }
+      wrapped._fcStage = moduleName;
+    } catch (_) {}
+    return wrapped;
   }
   async function fcReqSaveModule(owner, moduleName, draftId, opts) {
     opts = opts || {};
@@ -26051,6 +26768,10 @@
     if (['address','all'].includes(moduleName)
         && typeof fcReqApplySameAsPermanent === 'function') {
       fcReqApplySameAsPermanent(owner, opts.payload || {});
+    }
+    if (['family','all'].includes(moduleName)) {
+      try { fcReqReconcileFamilyModel(owner, opts.payload || {}); }
+      catch (_) {}
     }
     if (fcReqVisualEnabled()) {
       await fcReqVisualFillNormal(moduleName, owner,
@@ -26315,11 +27036,36 @@
         || moduleName === 'pmt') { // v271: read-back proof layer only
       let readback;
       try {
-        const rr = await owner.$axios.get(fcReqApiUrl(owner,
-          'family-card/applications/draft/' + encodeURIComponent(String(id))),
-          { params: { lang: 'bn' }, timeout: 60000 });
+        const rr = await fcReqNetRetry(() => owner.$axios.get(
+          fcReqApiUrl(owner,
+            'family-card/applications/draft/' + encodeURIComponent(String(id))),
+          { params: { lang: 'bn' }, timeout: 60000 }),
+          moduleName + ' read-back', moduleName);
         readback = (rr && rr.data && (rr.data.data || rr.data)) || {};
-      } catch (e) { throw fcReqError(moduleName + ' readback', e); }
+      } catch (e) {
+        // (v226) Distinguish save success from read-back GET
+        // failure: the POST already succeeded, only proof is
+        // missing. Bank is never marked done without proof.
+        if (moduleName === 'bank') {
+          const status = Number(e && e.response
+            && e.response.status) || 0;
+          const wrapped = new Error('Bank save succeeded; '
+            + 'read-back GET failed'
+            + (status ? ' (HTTP ' + status + ')' : '')
+            + ' after auto-resume — Bank not marked done; '
+            + 'Resume retries Bank read-back only: '
+            + (fcReqServerErrorText(e) || (e && e.message)
+              || 'request failed'));
+          wrapped._fcExactMessage = true;
+          if (e && e.response) wrapped.response = e.response;
+          if (e && e._fcAutoResumeExhausted) {
+            wrapped._fcAutoResumeExhausted = true;
+          }
+          fcReqStep('bank', 'bank', 'failed', wrapped.message);
+          throw fcReqError('bank readback', wrapped);
+        }
+        throw fcReqError(moduleName + ' readback', e);
+      }
       fcReqReconcileAddressBankMissing(readback);
       let proof = fcReqNormalModuleProof(readback, opts.payload || {},
         opts.pmtBuilt || owner._fcPmtBuilt);
@@ -26341,16 +27087,29 @@
           return fcReqSaveModule(owner, 'pmt', id,
             { ...opts, _pmtResaved: true, _pmtReadbackRetried: true });
         }
-        if (moduleName === 'bank' && !opts._bankResaved) {
-          // (v171) Wrongly-present account name/number in
-          // read-back: clear and re-save Bank once.
-          fcReqClearBankAccount(owner, opts.payload || {});
-          return fcReqSaveModule(owner, 'bank', id,
-            { ...opts, _bankResaved: true });
+        if (moduleName === 'bank') {
+          // (v226) GET succeeded but proof is blank/mismatch:
+          // re-save Bank then read back again, within the same
+          // bounded 5 rounds. Completed modules never restart.
+          const round = Number(opts._bankProofRound || 1);
+          if (round < FC_REQ_AUTO_RESUME_MAX) {
+            fcReqStep('bank', 'bank', 'running',
+              'Bank save succeeded; read-back proof blank/mismatch'
+              + ' — re-saving Bank, attempt ' + (round + 1) + '/'
+              + FC_REQ_AUTO_RESUME_MAX);
+            await fcReqAutoResumeWait(round,
+              'bank proof re-save', 'bank', null);
+            fcReqClearBankAccount(owner, opts.payload || {});
+            return fcReqSaveModule(owner, 'bank', id,
+              { ...opts, _bankResaved: true,
+                _bankProofRound: round + 1 });
+          }
         }
         let detail = moduleName + ' read-back proof failed';
         if (moduleName === 'bank') {
-          detail = 'bank name/branch read-back blank/mismatch';
+          detail = 'Bank save succeeded; read-back proof '
+            + 'bank name/branch blank/mismatch after '
+            + FC_REQ_AUTO_RESUME_MAX + ' rounds — Bank not done';
         } else if (moduleName === 'pmt') {
           const pp = fcReqPmtProof(readback,
             opts.pmtBuilt || owner._fcPmtBuilt);
@@ -26371,9 +27130,25 @@
             ['branch_name', 'bank branch']]) {
           const want = Number(owner.data[key]);
           if (!want || !new RegExp('"' + key + '"\\s*:\\s*"?' + want + '"?').test(text)) {
+            const round = Number(opts._bankProofRound || 1);
+            if (round < FC_REQ_AUTO_RESUME_MAX) {
+              fcReqStep('bank', 'bank', 'running',
+                'Bank save succeeded; ' + label
+                + ' ID read-back blank/mismatch — re-saving Bank, '
+                + 'attempt ' + (round + 1) + '/'
+                + FC_REQ_AUTO_RESUME_MAX);
+              await fcReqAutoResumeWait(round,
+                'bank proof re-save', 'bank', null);
+              fcReqClearBankAccount(owner, opts.payload || {});
+              return fcReqSaveModule(owner, 'bank', id,
+                { ...opts, _bankResaved: true,
+                  _bankProofRound: round + 1 });
+            }
             fcReqStep(moduleName, moduleName, 'failed',
-              label + ' ID read-back blank/mismatch (diagnostic — '
-              + 'continuing v271 sequence; final read-back decides)');
+              'Bank save succeeded; ' + label
+              + ' ID read-back blank/mismatch after '
+              + FC_REQ_AUTO_RESUME_MAX
+              + ' rounds — Bank not done (final read-back decides)');
             owner._fcLastReadback = readback;
             return id;
           }
@@ -26447,8 +27222,12 @@
         readback && readback.data && readback.data.application].filter(Boolean);
       const rows = rootsF.map((r) => r.family_members || r.familyMembers
         || r.members).find(Array.isArray);
-      checks.push(['family', Array.isArray(rows) ? rows.length >= memberCount
-        : /family_members/.test(text)]);
+      const wantRowsF = fcReqMemberRows(payload, null);
+      checks.push(['family', Array.isArray(rows)
+        ? rows.length >= wantRowsF.length
+          && !fcReqMemberReadbackMismatch(rows, wantRowsF,
+            { incomeExactZeroOnly: true }).length
+        : false]);
     }
     if (owner && owner._fcPmtBuilt) {
       const proof = fcReqPmtProof(readback, owner._fcPmtBuilt);
@@ -26661,6 +27440,7 @@
       }
       fcReqStep('prepare', 'Prepare form data', 'done');
       const owner = reqOpts.owner || reqOpts.syntheticOwner;
+      try { fcReqReconcileFamilyModel(owner, payload); } catch (_) {}
       // (v166) Cash Tk2500 must land on owner rows even when the
       // cash tab never hydrated / model prep skipped it.
       try { syncCashUsage(owner, [owner, ...(getVueNodes().allVms || [])],
@@ -26684,9 +27464,11 @@
       let preReadback = null;
       if (draftId) {
         try {
-          const res = await owner.$axios.get(fcReqApiUrl(owner,
-            'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
-            { params: { lang: 'bn' }, timeout: 60000 });
+          const res = await fcReqNetRetry(() => owner.$axios.get(
+            fcReqApiUrl(owner,
+              'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
+            { params: { lang: 'bn' }, timeout: 60000 }),
+            'draft read-back', 'readback');
           preReadback = (res && res.data && (res.data.data || res.data)) || {};
         } catch (e) {
           if (resume.draftId
@@ -27468,9 +28250,11 @@
           detail: 'no draft — personal/module save failed' } });
       } else {
         try {
-          const res = await owner.$axios.get(fcReqApiUrl(owner,
-            'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
-            { params: { lang: 'bn' }, timeout: 60000 });
+          const res = await fcReqNetRetry(() => owner.$axios.get(
+            fcReqApiUrl(owner,
+              'family-card/applications/draft/' + encodeURIComponent(String(draftId))),
+            { params: { lang: 'bn' }, timeout: 60000 }),
+            'draft read-back', 'readback');
           readback = (res && res.data && (res.data.data || res.data)) || {};
         } catch (e) {
           if (fcRequestCancelled) throw e;

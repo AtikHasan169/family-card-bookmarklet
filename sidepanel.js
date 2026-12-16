@@ -324,7 +324,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.369-live';
+const CURRENT_VERSION_TAG = 'v4.9.372-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -333,7 +333,7 @@ const CURRENT_VERSION_TAG = 'v4.9.369-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v224';
+const EXPECTED_INJECTOR_VERSION = 'v226';
 let injectorVersionKnown = '';
 let injectorLoadFailedKnown = false;
 let injectorVersionWaiters = [];
@@ -1223,6 +1223,7 @@ function rederiveMemberIncome(entry, oldMids) {
   if (!blank && newMid > 0 && isGuessedIncome(Number(cur), newMid)) return false;
   entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
   delete entry.income_explicit;
+  delete entry.income;
   return true;
 }
 // --- end profession income table ---
@@ -12253,7 +12254,8 @@ function handleIncomingMessages(e) {
       }
       const rr = detail0.requestResult;
       const cstage = String((rr.captcha && rr.captcha.stage) || '');
-      if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(cstage)
+      if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout',
+       'turnstile-server-exhausted'].includes(cstage)
           || (['draft-ready', 'submitted'].includes(rr.status))
           || (rr.status === 'stopped'
             && !['captcha-fetch-failed', 'captcha-wait-timeout',
@@ -18754,18 +18756,21 @@ function displayTextValue(v) {
 // Annual income preview (v4.9.344): exact input stays exact; badge
 // beside it shows k from 1000 below 1 lakh, lakh from 100000.
 // Typing shortcuts convert to exact annual income: 10k, 1.5 lakh,
-// 2.6L. Incomplete/invalid shortcut text never replaces the stored
-// exact value, so tapping Auto-Fill/Request mid-type cannot send it.
+// 2.6L. A single trailing * means the typed amount is monthly, so
+// 2000* and 2k* both store annual 24000 (v4.9.370). Incomplete or
+// invalid shortcut text never replaces the stored exact value, so
+// tapping Auto-Fill/Request mid-type cannot send it.
 function parseAnnualIncomeInput(raw) {
   if (raw === undefined || raw === null) return null;
   const text = toEnglishDigits(String(raw)).trim().toLowerCase()
     .replace(/,/g, '').replace(/\s+/g, ' ');
   if (!text) return null;
-  const m = text.match(/^(\d+(?:\.\d+)?)\s*(k|lakh|lac|l)?$/);
+  const m = text.match(/^(\d+(?:\.\d+)?)\s*(k|lakh|lac|l)?\s*(\*)?$/);
   if (!m) return null;
   const amount = Number(m[1]);
   if (!Number.isFinite(amount) || amount < 0) return null;
-  const mult = !m[2] ? 1 : (m[2] === 'k' ? 1000 : 100000);
+  const mult = (!m[2] ? 1 : (m[2] === 'k' ? 1000 : 100000))
+    * (m[3] ? 12 : 1);
   return Math.round(amount * mult);
 }
 function formatAnnualIncomePreview(raw) {
@@ -19811,7 +19816,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.type = 'text';
     inputEl.setAttribute('data-field', f.key);
     inputEl.value = displayTextValue(f.key.endsWith('_en') && typeof targetObj[f.key] === 'string' ? targetObj[f.key].toUpperCase() : targetObj[f.key]);
-    inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : (f.key === 'estimate_annual_income' ? '75000 / 75k / 1.5 lakh' : '—');
+    inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : (f.key === 'estimate_annual_income' ? '75000 / 75k / 2000*' : '—');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
 
@@ -19896,6 +19901,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('input', (e) => {
       let val = inputEl.value;
       const oldVal = targetObj[f.key];
+      let incomeEditValid = false;
       if (f.key === 'nid' || f.key === 'nid_or_brn') {
         val = toEnglishDigits(val).replace(/\s+/g, '');
       } else if (f.key === 'mobile_number') {
@@ -19912,14 +19918,18 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const parsedIncome = parseAnnualIncomeInput(val);
         if (parsedIncome !== null) {
           val = String(parsedIncome);
-          // Complete shortcut becomes the exact number immediately;
-          // plain exact typing is left untouched.
-          if (/[a-z]/i.test(inputEl.value)) inputEl.value = val;
+          incomeEditValid = true;
+          // Complete shortcut becomes the exact annual number
+          // immediately (2000* -> 24000); plain exact typing is
+          // left untouched.
+          if (/[a-z*]/i.test(inputEl.value)) inputEl.value = val;
         } else if (String(val).trim() === '') {
           val = '';
+          incomeEditValid = true;
         } else {
-          // Incomplete shortcut (e.g. "1.5 la"): keep last exact
-          // stored value until the shortcut is complete/valid.
+          // Incomplete/invalid shortcut (e.g. "1.5 la", "*",
+          // "2000**", negative): keep last exact stored value and
+          // its explicit marker until the shortcut is valid.
           val = oldVal;
         }
       }
@@ -19936,11 +19946,17 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         inputEl.value = val;
       }
       targetObj[f.key] = val;
-      // Hand-typed income provenance (v4.9.233): a typed income is
-      // real and profession/country changes must never move it.
-      if (f.key === 'estimate_annual_income') {
-        if (String(val).trim() === '' || Number(val) === 0) delete targetObj.income_explicit;
+      // Hand-typed income provenance (v4.9.233, v4.9.370): a typed
+      // income is real and profession/country changes must never
+      // move it. Hand-typed 0 is explicit too — it must overwrite a
+      // guessed website income, unlike a pulled/imported unmarked
+      // 0. Blank clears the marker and returns to guessing. The
+      // legacy duplicate `income` alias is removed so a stale
+      // nonzero alias can never resurrect over explicit 0.
+      if (f.key === 'estimate_annual_income' && incomeEditValid) {
+        if (String(val).trim() === '') delete targetObj.income_explicit;
         else targetObj.income_explicit = true;
+        delete targetObj.income;
         refreshAnnualIncomePreview(inputEl);
       }
       if (f.key === 'dob') {
@@ -19988,6 +20004,14 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if ((f.key === 'mobile_number' || f.key === 'nid' || f.key === 'nid_or_brn' || f.key === 'dob')
         && typeof scheduleMobileAutoCheck === 'function') {
         scheduleMobileAutoCheck(targetObj, !!(state.lastExtracted && state.lastExtracted.head === targetObj));
+      }
+      // A valid hand income edit is a correction (v4.9.370),
+      // including exact 0 and a monthly shortcut's annual value:
+      // Auto-Fill/Request must land it over a guessed website row
+      // and correction landing must prove it. Invalid/incomplete
+      // text records nothing new.
+      if (f.key === 'estimate_annual_income' && incomeEditValid) {
+        notifyChange(f.key, targetObj[f.key]);
       }
       syncJsonOutput();
       // Typing a DOB fills blank derived fields live (the fill runs in
@@ -24000,6 +24024,17 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder) {
     if (old.income_explicit === true && !rawIncExplicit) {
       person.income_explicit = true;
     }
+    // A recorded hand income correction is exact, including 0
+    // (v4.9.370): it beats a guessed normalized value and any
+    // stale duplicate alias.
+    if (hasCorr('estimate_annual_income')) {
+      person.estimate_annual_income = Number(corr.estimate_annual_income);
+      person.income_explicit = true;
+      delete person.income;
+    } else if (person.income_explicit === true
+        && !blank(person.estimate_annual_income)) {
+      delete person.income;
+    }
   }
   return rekeys;
 }
@@ -24382,6 +24417,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     head.estimate_annual_income = incomeGuessForHeadRecord(head);
     delete head.income_explicit;
   }
+  if (head.income_explicit === true) delete head.income;
   if (preserveOrder && (h.is_ssnp_covered === 0 || h.is_ssnp_covered === 1 || h.is_ssnp_covered === '0' || h.is_ssnp_covered === '1')) {
     head.is_ssnp_covered = Number(h.is_ssnp_covered);
   } else if (headPrev && (headPrev.is_ssnp_covered === 0 || headPrev.is_ssnp_covered === 1)) {
@@ -24931,6 +24967,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       entry.estimate_annual_income = incomeGuessForMember(entry, entry.livelihood_profession_id);
       delete entry.income_explicit;
     }
+    if (entry.income_explicit === true) delete entry.income;
     // (v4.9.122) Govt job holder: the profession drives it — Govt Job
     // (213) => Yes (1), any other profession => No (0). The site
     // never derives it and the card has no row for it (removed
@@ -29141,7 +29178,8 @@ function updateRequestCaptchaBox(detail) {
     openRequestProgressPopup();
   }
   if (typeof ensureRequestProgressPopup === 'function'
-      && !['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
+      && !['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout',
+       'turnstile-server-exhausted'].includes(stage)) {
     ensureRequestProgressPopup(detail);
   }
   if (['image-not-found', 'captcha-fetch-failed', 'captcha-refresh-failed',
@@ -29151,7 +29189,8 @@ function updateRequestCaptchaBox(detail) {
       && typeof openRequestProgressPopup === 'function') {
     openRequestProgressPopup();
   }
-  if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout'].includes(stage)) {
+  if (['accepted', 'brn-no-captcha', 'user-stopped', 'captcha-timeout',
+       'turnstile-server-exhausted'].includes(stage)) {
     removeRequestCaptchaBox(); return;
   }
   const box = ensureRequestCaptchaBox(detail);
@@ -29159,7 +29198,8 @@ function updateRequestCaptchaBox(detail) {
   const attempt = Number(detail.captchaAttempt || 0);
   if (['input-not-found', 'fill-failed', 'verify-button-unavailable',
        'answer-rejected', 'answer-rejected-retry',
-       'answer-rejected-manual', 'captcha-fetch-failed'].includes(stage)
+       'answer-rejected-manual', 'captcha-fetch-failed',
+       'turnstile-rejected-retry', 'turnstile-retry-waiting'].includes(stage)
       && box._fcCaptchaResetSubmitted) {
     // Injector could not use the answer: manual box stays usable.
     box._fcCaptchaResetSubmitted();
@@ -29175,7 +29215,9 @@ function updateRequestCaptchaBox(detail) {
       && box.dataset.captchaDriver !== 'turnstile'
       && !(box._fcCaptchaSubmitted && box._fcCaptchaSubmitted())) {
     void runRequestCaptchaOcrOnBox(box, detail.captchaImage, attempt, Number(box.dataset.seq || 0));
-  } else if (!detail.captchaImage) {
+  } else if (!detail.captchaImage
+      && !['turnstile-completed', 'turnstile-retry-waiting',
+           'turnstile-server-exhausted'].includes(stage)) {
     armRequestCaptchaWatchdog(box, attempt);
   }
 }
@@ -29296,6 +29338,10 @@ function clearRequestResult(reason) {
     try { postToParent({ action: 'FC_HALNAGAD_GATE', clear: true }); } catch (_) {}
     try { halnagadAutoStartToken = null; } catch (_) {}
   }
+  if (typeof cancelRequestAutoResumeCycle === 'function') {
+    cancelRequestAutoResumeCycle();
+  }
+  try { requestAutoResumeCycle = 1; } catch (_) {}
   requestResultState = null;
   try { pendingRequestResumeMeta = null; } catch (_) {}
   requestProgressHeadBinding = '';
@@ -29621,6 +29667,9 @@ function saveRequestResult(r) {
   } catch (_) {}
   renderRequestResultCard();
   if (typeof renderRequestProgressPopup === 'function') renderRequestProgressPopup();
+  if (typeof maybeRequestAutoResumeCycle === 'function') {
+    maybeRequestAutoResumeCycle(clean);
+  }
 }
 function mergeRequestResultCaptcha(captcha) {
   const base = requestResultState;
@@ -30127,6 +30176,22 @@ function normalizeRequestProgressSteps(r) {
   if (stage === 'brn-no-captcha') {
     set('captcha-image', 'skipped', 'BRN — no captcha');
     set('captcha-ocr', 'skipped', 'BRN — no captcha');
+  } else if (stage === 'turnstile-completed') {
+    // (v4.9.372) Cloudflare done, server not yet accepted.
+    set('captcha-image', 'done', 'Cloudflare Turnstile completed');
+    set('captcha-ocr', 'done',
+      'Cloudflare completed — server verifying');
+    set('verification', 'running', 'server verification');
+  } else if (stage === 'turnstile-retry-waiting') {
+    set('captcha-image', 'done', 'Turnstile widget shown on page');
+    set('captcha-ocr', 'running',
+      'server busy — fresh Turnstile shortly (auto-resume)');
+    set('verification', 'running', 'retrying — server busy');
+  } else if (stage === 'turnstile-server-exhausted') {
+    set('captcha-image', 'failed', 'server verification exhausted');
+    set('captcha-ocr', 'failed',
+      '10 server attempts failed — auto-Resume cycle / Resume to retry');
+    set('verification', 'failed', 'server verification failed');
   } else if (/turnstile/.test(stage)
       && !['turnstile-script-failed'].includes(stage)) {
     set('captcha-image', 'done', 'Turnstile widget shown on page');
@@ -30299,10 +30364,48 @@ function requestResumeMetaOf(r) {
     headName: String(r.headName || ''),
   };
 }
-function startRequestResume() {
+let requestAutoResumeCycle = 1;
+let requestAutoResumeTimer = null;
+let requestAutoResumeScheduledRun = 0;
+function requestAutoResumeDecision(r, cycle) {
+  if (!r || !r.autoResumeExhausted) return false;
+  if (r.stopStage === 'user-stop') return false;
+  if (!['stopped', 'draft-ready'].includes(r.status)) return false;
+  return Number(cycle || 1) < 3;
+}
+function cancelRequestAutoResumeCycle() {
+  if (requestAutoResumeTimer) clearTimeout(requestAutoResumeTimer);
+  requestAutoResumeTimer = null;
+  requestAutoResumeScheduledRun = 0;
+}
+function maybeRequestAutoResumeCycle(r) {
+  if (!requestAutoResumeDecision(r, requestAutoResumeCycle)) return;
+  if (!requestResumeAvailable(r)) return;
+  const run = Number(r._progressRun || 0);
+  if (requestAutoResumeScheduledRun === run && run) return;
+  requestAutoResumeScheduledRun = run;
+  const next = requestAutoResumeCycle + 1;
+  setStatus('Server busy — auto-Resume cycle ' + next
+    + '/3 in 2s (Stop to cancel). Completed steps stay done.', 'err');
+  requestAutoResumeTimer = setTimeout(() => {
+    requestAutoResumeTimer = null;
+    requestAutoResumeScheduledRun = 0;
+    if (requestResultState !== r) return;
+    if (!requestAutoResumeDecision(r, requestAutoResumeCycle)) return;
+    requestAutoResumeCycle = next;
+    startRequestResume(true);
+  }, 2000);
+}
+function startRequestResume(autoCycle) {
   const r = requestResultState;
   if (!requestResumeAvailable(r)) {
     setStatus('Resume is not available for this result.', 'err'); return;
+  }
+  if (!autoCycle) {
+    // Manual Resume always resets the cycle counter, even
+    // after the 3-cycle auto cap.
+    cancelRequestAutoResumeCycle();
+    requestAutoResumeCycle = 1;
   }
   const meta = requestResumeMetaOf(r);
   if (['draft', 'tabview', 'submit'].includes(meta.fillMode)) {
@@ -30663,6 +30766,12 @@ function renderRequestProgressPopup() {
           + Math.max(0, Math.round(
             (Date.now() - (requestProgressCaptchaStartedAt || requestProgressStartedAt)) / 1000))
           + 's · ' + captchaStage + ' · total ' + requestProgressElapsedText()
+        : captchaStage === 'turnstile-completed' && !final
+          ? 'Cloudflare completed — server verifying · '
+            + requestProgressElapsedText()
+        : captchaStage === 'turnstile-retry-waiting' && !final
+          ? 'Server busy — auto-resume shortly · '
+            + requestProgressElapsedText()
         : turnstileWaiting && !final
           ? 'Complete Turnstile manually · ' + requestProgressElapsedText()
           : ((current ? current.label : 'Preparing') + ' · ' + requestProgressElapsedText());
@@ -30775,7 +30884,9 @@ function renderRequestProgressPopup() {
       pill.style.bottom = (((dock && dock.offsetHeight) || 96) + 8) + 'px';
       const captchaStage = r.captcha && r.captcha.stage;
       const captchaNeeded = !final && captchaStage
-        && !['accepted', 'brn-no-captcha'].includes(captchaStage)
+        && !['accepted', 'brn-no-captcha', 'turnstile-completed',
+             'turnstile-retry-waiting',
+             'turnstile-server-exhausted'].includes(captchaStage)
         && steps.some((step) => step.key === 'captcha-ocr'
           && ['running', 'pending'].includes(step.status));
       if (pillText) pillText.textContent = final
@@ -30792,6 +30903,12 @@ function renderRequestProgressPopup() {
   }
 }
 function stopRequestProgressPopup() {
+  if (typeof cancelRequestAutoResumeCycle === 'function'
+      && requestAutoResumeTimer) {
+    cancelRequestAutoResumeCycle();
+    setStatus('Auto-Resume cancelled — Resume is in the result card.', 'err');
+    return;
+  }
   if (!isExplicitRequestRun(requestProgressExplicitRun)
       || requestProgressIsFinal(requestResultState)) return;
   if (requestProgressHeadBinding
