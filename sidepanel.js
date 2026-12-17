@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.431-live';
+const CURRENT_VERSION_TAG = 'v4.9.433-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.431-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v285';
+const EXPECTED_INJECTOR_VERSION = 'v287';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -5853,6 +5853,41 @@ try {
   localStorage.setItem('fc_pro_fill_mode', fillMode);
 } catch (_) {}
 let requestModeEnabled = true;
+// (v4.9.432) Auto-Fill three-way selector like the Request
+// Draft | Tab View | Submit switch: Full | Tab Fill | Tab Auto.
+// Selector only picks the mode; the main Auto-Fill press runs it
+// through the existing v428 dispatch ('' = Full, unchanged).
+// (v4.9.433) Full is the v427 behaviour and the default on
+// every panel open; tab modes are session-only picks and are
+// never restored over Full.
+let autofillMode432 = 'full';
+function autofillModeLabel432(mode) {
+  return mode === 'tab' ? 'Tab Fill' : mode === 'tab-auto' ? 'Tab Auto' : 'Full';
+}
+function paintAutofillMode432() {
+  const sw = $('autofillModeSwitch');
+  if (sw) sw.dataset.mode = autofillMode432;
+  document.querySelectorAll('[data-autofill-mode]').forEach((btn) => {
+    const active = btn.dataset.autofillMode === autofillMode432;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  try { if (typeof scheduleHelperSwitchDroplet === 'function') scheduleHelperSwitchDroplet(); } catch (_) {}
+  const ab = $('autofillBtn');
+  if (ab) {
+    const svg = ab.querySelector('svg');
+    ab.textContent = '';
+    if (svg) ab.appendChild(svg);
+    ab.appendChild(document.createTextNode(autofillMode432 === 'full'
+      ? '2. Auto-Fill Form'
+      : '2. Auto-Fill · ' + autofillModeLabel432(autofillMode432)));
+    ab.title = autofillMode432 === 'tab'
+      ? 'Tab Fill: press once, each tab fills on arrival; press Next yourself'
+      : autofillMode432 === 'tab-auto'
+        ? 'Tab Auto: fill tab, auto Next, continue tab by tab'
+        : 'Full Auto-Fill: all data except photos before Verify, photos after Verify';
+  }
+}
 let tabVisualEnabled = fillMode === 'tabview';
 let requestTestEnabled = fillMode !== 'submit';
 // (v4.9.325) One label per mode everywhere: button, progress
@@ -14360,20 +14395,24 @@ function initApp() {
   $('stopExtractBtn').addEventListener('click', () => {
     if (extractionController) extractionController.abort();
   });
-  $('autofillBtn').addEventListener('click', () => triggerFormAutofill(false));
-  // (v4.9.428) Three Auto-Fill ways, same fill functions:
-  // Full (above), Tab Fill (current tab, manual Next),
-  // Tab Auto (fill -> auto Next -> continue).
-  { const tf = $('tabFillBtn'), ta = $('tabAutoBtn'), ab = $('autofillBtn');
-    if (tf) tf.addEventListener('click', () => triggerFormAutofill(false, null, 'tab'));
-    if (ta) ta.addEventListener('click', () => triggerFormAutofill(false, null, 'tab-auto'));
-    const syncTabBtns428 = () => { const d = !ab || ab.disabled;
-      if (tf) tf.disabled = d; if (ta) ta.disabled = d; };
-    syncTabBtns428();
-    if (ab && typeof MutationObserver === 'function') {
-      new MutationObserver(syncTabBtns428)
-        .observe(ab, { attributes: true, attributeFilter: ['disabled'] });
-    } }
+  // (v4.9.432) Three Auto-Fill ways behind one segmented
+  // selector like Request: Full | Tab Fill | Tab Auto. Picking a
+  // segment only selects; the main Auto-Fill press runs the
+  // selected mode through the existing v428 dispatch.
+  $('autofillBtn').addEventListener('click', () =>
+    triggerFormAutofill(false, null, autofillMode432 === 'full' ? '' : autofillMode432));
+  paintAutofillMode432();
+  document.querySelectorAll('[data-autofill-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      autofillMode432 = btn.dataset.autofillMode;
+      paintAutofillMode432();
+      setStatus(autofillMode432 === 'tab'
+        ? 'Tab Fill — press Auto-Fill once; each tab fills on arrival as you press Next yourself.'
+        : autofillMode432 === 'tab-auto'
+          ? 'Tab Auto — Auto-Fill fills each tab, auto Next, and continues.'
+          : 'Full — Auto-Fill fills all data except photos before Verify.', 'ok');
+    });
+  });
   { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', async () => {
     if (!requestModeEnabled) return;
     if (!state.lastExtracted || !state.lastExtracted.head) {
@@ -25771,6 +25810,9 @@ function clearCurrentFamilyCheckResult() {
 }
 function clearAll() {
   invalidateFamilyAsync();
+  // (v4.9.433) Stale benefit note must clear with the family.
+  state.halnagad = null;
+  if (typeof renderHalnagadNote === 'function') renderHalnagadNote();
   if (typeof fcHeldClear420 === 'function') fcHeldClear420();
   fcClearFamilyCarriers('reset');
   if (typeof clearServerScore === 'function') clearServerScore();

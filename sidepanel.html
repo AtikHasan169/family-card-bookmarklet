@@ -114,7 +114,10 @@
       gap: 8px;
     }
 
-    .autofill-tab-row { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    /* (v4.9.432) Auto-Fill three-way segmented selector, same
+       helper-switch design as Draft | Tab View | Submit. */
+    #autofillModeSwitch { grid-column: 1 / -1; width: 100%; max-width: 100%; }
+    #autofillModeSwitch .helper-switch-btn { flex: 1 1 0; min-width: 0; text-align: center; }
     .credit-line { grid-column: 1 / -1; text-align: center; font-size: 11px; color: var(--text-muted); padding-top: 2px; }
     .credit-line a { color: var(--accent); font-weight: 650; text-decoration: none; }
     .credit-line a:hover { text-decoration: underline; }
@@ -594,7 +597,7 @@
       border-color: rgba(255,255,255,.2);
       box-shadow: inset 0 1px 0 rgba(255,255,255,.24), inset 0 -1px 0 rgba(0,0,0,.35), 0 6px 16px -10px rgba(0,0,0,.8);
     }
-    html[data-theme="dark"] #aiTabBtn.active, html[data-theme="dark"] #fillModeSwitch .helper-switch-btn.active { background: transparent; color: #09090b; }
+    html[data-theme="dark"] #aiTabBtn.active, html[data-theme="dark"] #fillModeSwitch .helper-switch-btn.active, html[data-theme="dark"] #autofillModeSwitch .helper-switch-btn.active { background: transparent; color: #09090b; }
     html[data-theme="dark"] #fillModeSwitch[data-mode="tabview"] .helper-switch-btn.active { color: #fff; }
     html[data-theme="dark"] .helper-switch-droplet {
       background: radial-gradient(26px 10px at 35% 0%, rgba(255,255,255,.72), rgba(255,255,255,0) 72%), linear-gradient(180deg, rgba(250,250,250,.96), rgba(212,212,216,.92));
@@ -2761,10 +2764,14 @@
   </main>
 
   <footer class="bottom-dock">
+    <div class="helper-switch" id="autofillModeSwitch" data-mode="full" role="tablist" aria-label="Auto-Fill mode"><span class="helper-switch-droplet" aria-hidden="true"></span>
+      <button type="button" class="helper-switch-btn active" data-autofill-mode="full" role="tab" aria-selected="true" title="Full: current Auto-Fill, all data except photos before Verify">Full</button>
+      <button type="button" class="helper-switch-btn" data-autofill-mode="tab" role="tab" aria-selected="false" title="Tab Fill: fill current tab only; press Next yourself">Tab Fill</button>
+      <button type="button" class="helper-switch-btn" data-autofill-mode="tab-auto" role="tab" aria-selected="false" title="Tab Auto: fill tab, auto Next, continue tab by tab">Tab Auto</button>
+    </div>
     <button type="button" class="btn btn-accent" id="extractBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>1. Extract with AI</button>
     <button type="button" class="btn btn-danger" id="stopExtractBtn" style="display:none;"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>Stop Extraction</button>
     <button type="button" class="btn btn-emerald" id="autofillBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>2. Auto-Fill Form</button>
-    <div class="autofill-tab-row"><button type="button" class="btn btn-emerald" id="tabFillBtn" disabled title="Fill current tab only; press Next yourself">Tab Fill</button><button type="button" class="btn btn-emerald" id="tabAutoBtn" disabled title="Fill tab, auto Next, continue tab by tab">Tab Auto</button></div>
     <button type="button" class="btn" id="requestBtn" disabled title="Request Test: save/read back draft only, no consent or final submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="M22 2 15 22l-4-9-9-4Z"></path></svg>Request Draft</button>
     <div class="credit-line">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div>
   </footer>
@@ -2863,7 +2870,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.431';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.433';
       var sc = document.createElement('script');
       sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
       document.body.appendChild(sc);

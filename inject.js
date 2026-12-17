@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v285';
+  const FC_INJECT_ACTUAL_VERSION = 'v287';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16777,6 +16777,26 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return out;
   }
+  // (v4.9.433) Address cascade landing check: site division/
+  // district watchers clear descendants async, so IDs written
+  // in one pass can vanish (permanent division only, rest
+  // blank). Compare live addressForm IDs with canonical want.
+  function fcAddressCascadeMissing433(want, af) {
+    const keys = ['division_id','district_id','thana_id','union_id',
+      'pouro_id','city_id','city_thana_id','district_pouro_id',
+      'ward_id_union','ward_id_pouro','ward_id_city','ward_id_dist',
+      'location_type','sub_location_type'];
+    const missing = [];
+    for (const base of keys) {
+      for (const k of [base, 'permanent_' + base]) {
+        const w = Number(want && want[k]);
+        if (!(w > 0)) continue;
+        if (!af || !(k in af)) continue;
+        if (Number(af[k]) !== w) missing.push(k);
+      }
+    }
+    return missing;
+  }
   async function fcRunNormalTabFill428(payload, opts) {
     const info = fcNormalTabInfo428();
     const detail = await runAutofill(payload, {
@@ -16791,10 +16811,77 @@ function fcChapraPaymentBanks(locationIds) {
       message: 'Tab Fill (' + info.key + '): current tab only filled'
         + (missing.length
           ? ' — incomplete: ' + missing.join('; ')
-            + '. Fix, then press Tab Fill again or Next manually.'
-          : ' — press Next yourself.') };
+            + '. Fix, then press Tab Fill again or Next manually — next tabs fill on arrival.'
+          : ' — press Next yourself; next tab fills on arrival.') };
     fcDispatchAutofill(payload, out);
     return out;
+  }
+  // (v4.9.433) Tab Fill like the reference code: press once,
+  // then the visible tab fills on arrival as the operator
+  // presses Next manually. No auto Next, no save, once per
+  // head identity + tab; re-press force-refills current tab.
+  // Existing scoped fill functions only.
+  let fcTabFillWatch433 = null;
+  function fcTabFillIdentity433(payload) {
+    return String(fcPayloadHeadId(payload) || '') + '|'
+      + String(fcPayloadHeadDob(payload) || '');
+  }
+  function fcStopTabFillWatch433() {
+    if (fcTabFillWatch433 && fcTabFillWatch433.timer) {
+      clearInterval(fcTabFillWatch433.timer);
+    }
+    fcTabFillWatch433 = null;
+  }
+  function fcTabFillCurrentKey433(kind) {
+    try {
+      if (kind === 'halnagad') {
+        const vm = halnagadVmNow();
+        return vm ? halnagadTabInfo(vm).key : '';
+      }
+      return fcNormalTabInfo428().key;
+    } catch (_) { return ''; }
+  }
+  async function fcTabFillWatchTick433() {
+    const w = fcTabFillWatch433;
+    if (!w || w.busy || autofillInFlight) return;
+    const key = fcTabFillCurrentKey433(w.kind);
+    if (!key || key === 'nominee' || w.done.has(key)) return;
+    if (w.kind === 'normal' && key !== 'verification') {
+      const st = fcVerificationState(fcPayloadHeadId(w.payload),
+        fcPayloadHeadDob(w.payload));
+      if (!(st.verified && st.identityMatch)) return;
+    }
+    w.busy = true;
+    try {
+      if (w.kind === 'halnagad') {
+        await runHalnagadSequential(w.payload, { tabFill428: true });
+      } else {
+        await fcRunNormalTabFill428(w.payload);
+      }
+      if (fcTabFillWatch433 === w) w.done.add(key);
+    } catch (_) {
+    } finally { w.busy = false; }
+  }
+  function fcArmTabFillWatch433(payload, kind) {
+    const identity = fcTabFillIdentity433(payload);
+    if (fcTabFillWatch433
+        && fcTabFillWatch433.identity === identity
+        && fcTabFillWatch433.kind === kind) {
+      fcTabFillWatch433.payload = payload;
+      return fcTabFillWatch433;
+    }
+    fcStopTabFillWatch433();
+    const w = { payload, kind, identity, done: new Set(),
+      busy: false, timer: null };
+    w.timer = setInterval(() => { fcTabFillWatchTick433(); }, 800);
+    if (w.timer && w.timer.unref) w.timer.unref();
+    fcTabFillWatch433 = w;
+    return w;
+  }
+  function fcMarkTabFillDone433(payload, kind, key) {
+    const w = fcArmTabFillWatch433(payload, kind);
+    if (key) w.done.add(key);
+    return w;
   }
   async function fcRunNormalTabAuto428(payload) {
     const done = [];
@@ -16822,8 +16909,20 @@ function fcChapraPaymentBanks(locationIds) {
         continue;
       }
       try { seqStatusPill('Tab Auto: filling ' + info.key + '…'); } catch (_) {}
-      const detail = await runAutofill(payload, {
-        inner: true, tabScope428: info.key });
+      // (v4.9.433) Bounded per-tab fill: never sit on
+      // 'filling personal…' forever; exact timeout status.
+      const detail = await Promise.race([
+        runAutofill(payload, { inner: true, tabScope428: info.key }),
+        new Promise((resolve) => {
+          const t433 = setTimeout(() => resolve({
+            version: FC_INJECT_VERSION, success: false,
+            autofillMode428: 'tab-auto', tabKey428: info.key,
+            message: 'Tab Auto stopped at ' + info.key
+              + ': fill timed out after 60s (fields may be filled).'
+              + ' Press Tab Auto to continue, or Next yourself.' }), 60000);
+          if (t433 && t433.unref) t433.unref();
+        }),
+      ]);
       lastDetail = detail;
       const missing = fcTabMissing428(detail, info.key);
       if (missing.length) {
@@ -16845,34 +16944,52 @@ function fcChapraPaymentBanks(locationIds) {
       // then goNextTab/goToTab. Wait for tab to advance.
       const beforeId = Number(info.vm.activeTab);
       let advanced = false;
+      const waitAdvance433 = async (ms) => {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 250));
+          const now = fcNormalTabInfo428();
+          if (now.key !== info.key
+              || Number(now.vm && now.vm.activeTab) !== beforeId) {
+            return true;
+          }
+        }
+        return false;
+      };
+      // (v4.9.433) Advance chain with phase pill: Next button
+      // (draft save) -> goNextTab -> goToTab -> activeTab.
+      // One silent no-advance no longer stalls the sequence.
+      try { seqStatusPill('Tab Auto: ' + info.key
+        + ' filled, pressing Next…'); } catch (_) {}
       const nextBtn = [...document.querySelectorAll('button')].find((b) =>
         !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
         && !b.disabled && /পরবর্তী ধাপ|next/i.test(b.textContent || ''));
-      try {
-        if (nextBtn) nextBtn.click();
-        else if (typeof info.vm.goNextTab === 'function') {
-          await info.vm.goNextTab();
-        } else if (typeof info.vm.goToTab === 'function') {
-          await info.vm.goToTab(fcNormalTabId(nextKey));
-        } else if ('activeTab' in info.vm) {
-          info.vm.activeTab = fcNormalTabId(nextKey);
-        }
-      } catch (_) {}
-      const deadline = Date.now() + 15000;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 250));
-        const now = fcNormalTabInfo428();
-        if (now.key !== info.key
-            || Number(now.vm && now.vm.activeTab) !== beforeId) {
-          advanced = true; break;
-        }
+      const advanceTries433 = [
+        async () => { if (nextBtn) nextBtn.click(); },
+        async () => {
+          if (typeof info.vm.goNextTab === 'function') {
+            await info.vm.goNextTab();
+          }
+        },
+        async () => {
+          if (typeof info.vm.goToTab === 'function') {
+            await info.vm.goToTab(fcNormalTabId(nextKey));
+          } else if ('activeTab' in info.vm) {
+            info.vm.activeTab = fcNormalTabId(nextKey);
+          }
+        },
+      ];
+      for (const try433 of advanceTries433) {
+        try { await try433(); } catch (_) {}
+        advanced = await waitAdvance433(5000);
+        if (advanced) break;
       }
       if (!advanced) {
         const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
           success: false, autofillMode428: 'tab-auto',
           tabKey428: info.key,
           message: 'Tab Auto stopped at ' + info.key
-            + ': filled, but Next did not advance (website validation).'
+            + ': filled, but Next did not advance after Next button, goNextTab and goToTab (website validation).'
             + ' Fix this tab, then press Tab Auto to continue.' };
         fcDispatchAutofill(payload, out);
         return out;
@@ -18287,6 +18404,36 @@ function fcChapraPaymentBanks(locationIds) {
           : [];
         { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
+        // (v4.9.433) Cascade re-land: division/district site
+        // watchers clear descendants after our pass (permanent
+        // Dhaka division only, district/upazila/union/ward
+        // blank). Bounded only-empty re-passes in address
+        // scope until both sides match canonical IDs.
+        if (halNeedsAddress && !seqOpts.requestSynthetic) {
+          for (let pass433 = 0; pass433 < 4; pass433++) {
+            let missing433 = [];
+            try {
+              const owner433 = getVueNodes().allVms
+                .find((v) => v && v.addressForm);
+              const want433 = fcReqAddressPayload(payload, {},
+                fcWebsiteAddressAutoIds(owner433));
+              missing433 = fcAddressCascadeMissing433(want433,
+                owner433 ? owner433.addressForm : null);
+            } catch (_) { missing433 = []; }
+            if (!missing433.length) break;
+            await new Promise((r) => setTimeout(r, 600));
+            if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
+            const fresh433 = getVueNodes();
+            await syncOptionSelects(
+              fresh433.vmHead || vmHead,
+              fresh433.vmMembers || vmMembers, memberRows,
+              targetMemberList,
+              getHeadTargetObj(fresh433.vmHead || vmHead) || headTarget,
+              payload.head || null, defs, true, correctionSets,
+              null, { background: correctionSets.count === 0,
+                scope428: tabScope428 || 'address' });
+          }
+        }
         // PMT + program additional fields (counts, location, age/education
         // bands). Runs after the option sync so head/spouse education ids
         // are already in the models for the PMT band mapping. A third
@@ -21881,11 +22028,12 @@ candidates.sort((a, b) => a.rank - b.rank);
     let detail = null;
     if (!payload._fcRequestMode
         && fcAutofillMode428(payload) === 'tab') {
-      // (v4.9.428) Tab Fill stays manual after Verify.
-      detail = { version: FC_INJECT_VERSION, success: true,
-        autofillMode428: 'tab', consent: 'manual', consentMissing: [],
-        message: 'Verified — press Tab Fill on the current tab, then Next yourself. Photos fill on the photos tab.' };
-      fcDispatchAutofill(payload, detail);
+      // (v4.9.433) Tab Fill watcher: fill current tab now,
+      // each next tab fills on arrival; Next stays manual.
+      fcArmTabFillWatch433(payload, 'normal');
+      detail = await fcRunNormalTabFill428(payload);
+      fcMarkTabFillDone433(payload, 'normal',
+        fcNormalTabInfo428().key);
       return true;
     }
     if (!payload._fcRequestMode
@@ -22657,6 +22805,10 @@ candidates.sort((a, b) => a.rank - b.rank);
         message: 'Autofill is already running — please wait, one click is enough.' });
       return;
     }
+    if (payload._fcRequestMode
+        || fcAutofillMode428(payload) !== 'tab') {
+      fcStopTabFillWatch433();
+    }
     if (payload._fcRequestMode) {
       await fcRunRequestAnyPage(payload, hal ? 'halnagad' : 'normal');
       return;
@@ -22676,8 +22828,15 @@ candidates.sort((a, b) => a.rank - b.rank);
       // (v4.9.428) Halnagad Tab Fill = current tab only, no
       // save/Next; Full and Tab Auto = existing sequence
       // (one tab inject -> save -> continue, consent manual).
+      if (fcAutofillMode428(payload) === 'tab') {
+        fcArmTabFillWatch433(payload, 'halnagad');
+      }
       await runHalnagadSequential(payload,
         fcAutofillMode428(payload) === 'tab' ? { tabFill428: true } : null);
+      if (fcAutofillMode428(payload) === 'tab') {
+        fcMarkTabFillDone433(payload, 'halnagad',
+          fcTabFillCurrentKey433('halnagad'));
+      }
     }
     else {
       const fullNormal = async () => {
@@ -22696,7 +22855,10 @@ candidates.sort((a, b) => a.rank - b.rank);
         } catch (_) {}
         if (payload._fcRequestMode) await fcRunRequestAnyPage(payload, 'normal');
         else if (fcAutofillMode428(payload) === 'tab') {
+          fcArmTabFillWatch433(payload, 'normal');
           await fcRunNormalTabFill428(payload);
+          fcMarkTabFillDone433(payload, 'normal',
+            fcNormalTabInfo428().key);
         } else if (fcAutofillMode428(payload) === 'tab-auto') {
           await fcRunNormalTabAuto428(payload);
         } else await runAutofill(payload);
@@ -22833,9 +22995,14 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcClearHalnagadCarry();
         try { consentContext = null; } catch (_) {}
         const arm428 = fcArmPreVerifyContinuation(payload, fill);
+        if (fcAutofillMode428(payload) === 'tab') {
+          fcArmTabFillWatch433(payload, 'normal');
+        }
         if (fcAutofillMode428(payload) === 'tab'
             && fcNormalTabInfo428().key !== 'verification') {
           await fcRunNormalTabFill428(payload, { dataOnly426: true });
+          fcMarkTabFillDone433(payload, 'normal',
+            fcNormalTabInfo428().key);
         } else {
           window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
             detail: { version: FC_INJECT_VERSION,
@@ -22852,7 +23019,7 @@ candidates.sort((a, b) => a.rank - b.rank);
                 : 'Verification filled — complete the captcha, then press Verify. '
                   + (fcAutofillMode428(payload) === 'tab-auto'
                     ? 'Tab Auto will then fill tab by tab, photos after Verify, consent last.'
-                    : 'Then press Tab Fill on the next tab.') }
+                    : 'Then press Next yourself — Tab Fill fills each tab on arrival.') }
           }));
         }
         return;
