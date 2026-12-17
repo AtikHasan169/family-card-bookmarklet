@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v293';
+  const FC_INJECT_ACTUAL_VERSION = 'v294';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -12703,15 +12703,40 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return '';
   }
+  // (v4.9.440) Member proof is identity-mapped, never index:
+  // Verify/photo draft creation rebuilds/shifts familyMembers,
+  // so rows[idx] read blank/shifted rows and members 3-5
+  // reported every field missing while their identity rows
+  // held the values (or vice versa). Unmapped target = missing.
+  function fcIdentityMemberRows440(vmMembers, targetMemberList) {
+    const rows = (vmMembers && Array.isArray(vmMembers.familyMembers))
+      ? vmMembers.familyMembers : [];
+    try {
+      const hasIdentity440 = Array.isArray(targetMemberList)
+        && targetMemberList.some((m) => m
+          && (m.nid_or_brn || m.nid || m.brn_id
+            || m.verification_number || m.dob || m.date_of_birth));
+      if (rows.length && hasIdentity440
+          && typeof fcMapTargetRows === 'function') {
+        const map = fcMapTargetRows(targetMemberList, rows,
+          { beneficiary: vmMembers && vmMembers.beneficiary,
+            allowEmpty: true });
+        if (map && Array.isArray(map.mapped)
+            && map.mapped.some(Boolean)) return map.mapped;
+      }
+    } catch (_) {}
+    return rows;
+  }
   // (v4.9.424) Exact Member/PMT/Programme missing list: consent
   // result must name the fields, never only the generic group.
   function fcExactMemberPmtProgrammeMissing424(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs){
     const out=[]; const add=x=>{if(x&&!out.includes(x))out.push(x);};
     try{
-      const rows=(vmMembers&&Array.isArray(vmMembers.familyMembers))?vmMembers.familyMembers:[];
+      const rowsRaw440=(vmMembers&&Array.isArray(vmMembers.familyMembers))?vmMembers.familyMembers:[];
+      const rows=fcIdentityMemberRows440(vmMembers,targetMemberList);
       const labels={literacy_id:'literacy',education_status_id:'education',livelihood_profession_id:'profession',health_condition_id:'health condition',maritial_status_id:'marital status',is_currently_student:'student flag',is_gov_job_holder:'govt job holder',is_ssnp_covered:'SSNP',is_dss_training_or_financial_benefit:'DSS',disability_type_id:'disability type',estimate_annual_income:'annual income'};
       const mKeys=['literacy_id','education_status_id','livelihood_profession_id','health_condition_id','maritial_status_id','is_currently_student','is_gov_job_holder','is_ssnp_covered','is_dss_training_or_financial_benefit'];
-      if(rows.length!==(targetMemberList||[]).length)add('Member rows '+rows.length+'/'+(targetMemberList||[]).length);
+      if(rowsRaw440.length!==(targetMemberList||[]).length)add('Member rows '+rowsRaw440.length+'/'+(targetMemberList||[]).length);
       (targetMemberList||[]).forEach((m,idx)=>{
         const row=rows[idx]; if(!row){add('Member '+(idx+1)+' row');return;}
         for(const k of mKeys)if(isEmptyModelVal(row[k]))add('Member '+(idx+1)+' '+labels[k]);
@@ -16557,8 +16582,11 @@ function fcChapraPaymentBanks(locationIds) {
   // re-driving everything. Conservative: anything unknown or empty
   // means "not fully filled" (the normal passes run).
   function isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) {
-    const rows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
-    if (!targetMemberList.length || rows.length !== targetMemberList.length) return false;
+    const rowsRaw440 = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
+    if (!targetMemberList.length || rowsRaw440.length !== targetMemberList.length) return false;
+    // (v4.9.440) Identity-mapped rows: shifted website order
+    // must not fail (or pass) the wrong member.
+    const rows = fcIdentityMemberRows440(vmMembers, targetMemberList);
     const mKeys = ['literacy_id', 'education_status_id', 'livelihood_profession_id', 'health_condition_id', 'maritial_status_id', 'is_currently_student', 'is_gov_job_holder', 'is_ssnp_covered', 'is_dss_training_or_financial_benefit'];
     for (let idx = 0; idx < targetMemberList.length; idx++) {
       const row = rows[idx];
@@ -16601,7 +16629,11 @@ function fcChapraPaymentBanks(locationIds) {
       if (isEmptyModelVal(headTarget[k])) return false;
     }
     if (!validHeadProfessionId(headTarget.profession)) return false;
-    if (rows[0] && !validLivelihoodId(rows[0].livelihood_profession_id)) return false;
+    { const headIdx440 = targetMemberList.findIndex((m) => m
+        && ((m.relation || '') === 'Head/Self'
+          || Number(m.relationship_id || m.relation_id || 0) === 260));
+      const headRow440 = rows[headIdx440 >= 0 ? headIdx440 : 0];
+      if (headRow440 && !validLivelihoodId(headRow440.livelihood_profession_id)) return false; }
     // PMT: every derivable question answered. Questions with an
     // explicit null/false override are skipped (nothing to verify).
     if (houseSizeScalarWiped(vmHead, allVms, headTarget, targetMemberList.length)) return false;
@@ -22801,6 +22833,88 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return false; // bounded: proceed, pending retry is the backstop
   }
+  // (v4.9.440) Members 3-5 blank after Verify/photos: the
+  // data-pushed continuation was photo-only (v437), but Verify
+  // / photo draft creation rebuilds the dynamic family section
+  // and blanks option/radio/income fields on shifted rows.
+  // Bounded explicit re-land (existing sync only, only-empty +
+  // corrections) on identity rows, before consent proof.
+  // Hand-filled values stand; exact missing decides stop.
+  async function fcRelandMembersAfterVerify440(payload) {
+    try {
+      const ctx = consentContext;
+      if (!ctx || ctx.kind !== 'normal') return [];
+      const targets = ctx.targetMemberList || [];
+      if (!targets.length) return [];
+      const missingNow440 = () => {
+        const nodes = getVueNodes();
+        return fcExactMemberPmtProgrammeMissing424(nodes.vmHead,
+          nodes.vmMembers, nodes.allVms,
+          getHeadTargetObj(nodes.vmHead), targets, ctx.counts,
+          ctx.defs).filter((x) => /^Member /.test(x));
+      };
+      let missing = missingNow440();
+      if (!missing.length) return missing;
+      const correctionsHead440 = (payload && payload.corrections
+        && payload.corrections.head) || null;
+      const correctionSets440 = headCorrectionSets(correctionsHead440);
+      const memberSets440 = memberCorrectionSets(
+        (payload && payload.corrections
+          && payload.corrections.members) || null, targets);
+      correctionSets440.memberByIdx = memberSets440.byIdx;
+      correctionSets440.memberByIdxDetail = memberSets440.byIdxDetail;
+      correctionSets440.memberNameByIdx = memberSets440.nameByIdx;
+      correctionSets440.count += memberSets440.count;
+      for (let pass440 = 0; pass440 < 3 && missing.length; pass440++) {
+        const nodes = getVueNodes();
+        const vmM = nodes.vmMembers;
+        if (!vmM || !Array.isArray(vmM.familyMembers)) break;
+        trimExcessMemberRows(vmM, targets.length);
+        reorderMemberRowsToTarget(vmM, targets);
+        await syncOptionSelects(nodes.vmHead, vmM,
+          vmM.familyMembers, targets,
+          getHeadTargetObj(nodes.vmHead),
+          (payload && payload.head) || null, ctx.defs || {},
+          true, correctionSets440);
+        const mapped440 = fcIdentityMemberRows440(vmM, targets);
+        targets.forEach((m, idx) => {
+          const row = mapped440[idx];
+          if (!row || !m) return;
+          if (panelIncomeExplicitZero(m)) {
+            if (Number(row.estimate_annual_income) !== 0) {
+              setReactive(vmM, row, 'estimate_annual_income', 0);
+            }
+          } else if (isEmptyModelVal(row.estimate_annual_income)) {
+            const panelInc440 = panelIncomeValue(m);
+            const want440 = (panelInc440 !== null && panelInc440 > 0)
+              ? panelInc440
+              : incomeGuessForMember(m,
+                  canonicalRelationName(m.relation
+                    || m.relationship || ''));
+            if (want440 !== null && want440 !== undefined
+                && String(want440).trim() !== '') {
+              setReactive(vmM, row, 'estimate_annual_income',
+                Number(want440) || 0);
+            }
+          }
+        });
+        try { fcApplyHealthCorrection437(vmM, vmM.familyMembers,
+          targets, memberSets440); } catch (_) {}
+        try { if (vmM.$forceUpdate) vmM.$forceUpdate(); } catch (_) {}
+        try { if (typeof vmM.$nextTick === 'function') {
+          await vmM.$nextTick(); } } catch (_) {}
+        await new Promise((r) => setTimeout(r, 350));
+        const nodes2 = getVueNodes();
+        if (nodes2.vmMembers
+            && Array.isArray(nodes2.vmMembers.familyMembers)) {
+          trimExcessMemberRows(nodes2.vmMembers, targets.length);
+          reorderMemberRowsToTarget(nodes2.vmMembers, targets);
+        }
+        missing = missingNow440();
+      }
+      return missing;
+    } catch (_) { return []; }
+  }
   async function fcRunPreVerifyContinuation(rec) {
     if (!rec || rec.claimed) return false;
     if (autofillInFlight) fcClearStaleAutofill424();
@@ -22894,6 +23008,10 @@ candidates.sort((a, b) => a.rank - b.rank);
               message: String((e && e.message) || e) })), slots: [] };
         }
       }
+      // (v4.9.440) Re-land member fields the Verify/photo
+      // rebuild blanked, before consent proof. Photo-only
+      // otherwise: no second full run, no result overwrite.
+      await fcRelandMembersAfterVerify440(payload);
       const hasConsent426 = !!(consentContext
         && consentContext.kind === 'normal'
         && fcIdsMatch(consentContext.headId, rec.id, rec.headDob));
