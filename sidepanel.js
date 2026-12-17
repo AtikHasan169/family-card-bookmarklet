@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.437-live';
+const CURRENT_VERSION_TAG = 'v4.9.438-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.437-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v291';
+const EXPECTED_INJECTOR_VERSION = 'v292';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -37554,7 +37554,7 @@ function sendAutofillPayload(opts) {
         _fcBinding: { ...pendingAutofillBinding },
         verdict: known.verdict, program: known.program || '',
         verdictAt: Number(known.at) || 0,
-        actionAt: Date.now(),
+        actionAt: Number(opts.halActionAt438) || Date.now(),
         headDob: fcRecordDobKey(state.lastExtracted.head || {}),
         armOnly: true, verification, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '' } }) === true;
       if (posted) {
@@ -37630,6 +37630,7 @@ function sendAutofillPayload(opts) {
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
   if (opts && opts.autofillMode428 && !opts.requestMode) payload._fcAutofillMode428 = opts.autofillMode428;
+  if (opts && opts.halActionAt438) payload._fcHalActionAt438 = Number(opts.halActionAt438);
   if (opts && opts.requestMode) { payload._fcRequestMode = true; payload._fcRequestRun = opts._progressRun; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; if (opts.resumeMeta) payload._fcResume = opts.resumeMeta; }
   // Unified pre-Verify partial: every panel Auto-Fill carries the
   // verification subset + benefit verdict. Injector writes only
@@ -37770,7 +37771,22 @@ async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
     });
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
+  // (v4.9.438) Panel press binds halnagad popup auto-Yes for
+  // Full, Tab Fill, Tab Auto and Request alike, before any
+  // payload/gate path can drop the carrier.
+  const halActionAt438 = Date.now();
+  try {
+    const halId438 = (typeof halnagadHeadIdOf === 'function')
+      ? halnagadHeadIdOf(state.lastExtracted) : '';
+    if (halId438) postToParent({ action: 'FC_HAL_ACTION_BIND',
+      id: halId438,
+      headDob: (typeof fcRecordDobKey === 'function')
+        ? fcRecordDobKey(state.lastExtracted.head || {}) : '',
+      actionAt: halActionAt438,
+      mode: requestMode ? 'request' : (autofillMode428 || 'full') });
+  } catch (_) {}
   sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode,
+    halActionAt438,
     autofillMode428: requestMode ? '' : (autofillMode428 || ''),
     requestTest: !!requestMode && requestTestEnabled,
     tabVisual: !!requestMode && tabVisualEnabled, _progressRun: progressRun,

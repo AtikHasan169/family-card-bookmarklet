@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v291';
+  const FC_INJECT_ACTUAL_VERSION = 'v292';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -12181,8 +12181,10 @@ function fcChapraPaymentBanks(locationIds) {
       // (v38) allVms is not a parameter here — the address tab's model
       // lives on its own component VM, so re-scan for it (the fill
       // does the same at its start and after mounting tabs).
-      const afOwnerS = getCachedVueNodes().allVms.find((v) => v && v.addressForm);
-      const afS = afOwnerS ? afOwnerS.addressForm : null;
+      const foundS438 = (typeof fcAddressModel438 === 'function')
+        ? fcAddressModel438(getCachedVueNodes().allVms) : null;
+      const afOwnerS = foundS438 ? foundS438.vm : null;
+      const afS = foundS438 ? foundS438.af : null;
       const autoH = (typeof fcWebsiteAddressAutoIds === 'function')
         ? fcWebsiteAddressAutoIds(afOwnerS) : {};
       const canonAddr = (typeof fcReqAddressPayload === 'function')
@@ -13973,8 +13975,51 @@ function fcChapraPaymentBanks(locationIds) {
     // every array. Explicit Auto-Fill writes the exact wanted id
     // (counts/DSS/MFS/abroad); background (halnagad watcher) stays
     // blank-only so a manual website edit stands.
-    const progState = resolveProgramState(vmHead, allVms, headTarget);
+    let progState = resolveProgramState(vmHead, allVms, headTarget);
+    // (v4.9.438) Programme tab empty yet 'filled': field
+    // definitions (programDetails.additional_field /
+    // displayAdditionalFields) had not loaded, so nothing
+    // rendered while model writes verified. Explicit scoped
+    // programme fill waits bounded, triggers the site's own
+    // getProgramName once, re-resolves; still empty is exact
+    // progMissing below, never filled.
+    if (!pmtOnly428 && !background
+        && !(Array.isArray(progState.fields)
+          && progState.fields.length)) {
+      let triggered438 = false;
+      const deadline438 = Date.now() + 6000;
+      while (Date.now() < deadline438) {
+        const vms438 = [vmHead, ...(allVms || [])].filter(Boolean);
+        if (!triggered438) {
+          triggered438 = true;
+          for (const v of vms438) {
+            if (v && typeof v.getProgramName === 'function'
+                && Array.isArray(v.programs) && v.programs.length
+                && v.data && Number(v.data.program_id) > 0
+                && !v.programDetails) {
+              try { await v.getProgramName(); } catch (_) {}
+              break;
+            }
+          }
+        }
+        let fresh438 = null;
+        try { fresh438 = getVueNodes(); } catch (_) {}
+        progState = resolveProgramState(
+          (fresh438 && fresh438.vmHead) || vmHead,
+          (fresh438 && fresh438.allVms) || allVms, headTarget);
+        if (Array.isArray(progState.fields)
+            && progState.fields.length) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      for (const v of [vmHead, ...(allVms || [])]) {
+        if (v && typeof v.$forceUpdate === 'function') {
+          try { v.$forceUpdate(); } catch (_) {}
+        }
+      }
+    }
     const progFields = progState.fields;
+    const progFieldsLoaded438 = Array.isArray(progFields)
+      && progFields.length > 0;
     const progWanted = pmtOnly428 ? new Set() : new Set([...derivedProg.keys(),
       ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
     const progChoiceByFid = new Map();
@@ -14029,6 +14074,15 @@ function fcChapraPaymentBanks(locationIds) {
     // no array at all is missing, never "verified". Background
     // mode verifies blank-only (manual non-blank stands).
     const progMissing = [];
+    if (!pmtOnly428 && !progFieldsLoaded438) {
+      // Definitions never rendered: exact stop, not filled.
+      for (const fid of progChoiceByFid.keys()) {
+        if (!onlyProgIds || onlyProgIds.has(Number(fid))) {
+          progMissing.push(Number(fid));
+        }
+      }
+      if (!progMissing.length) progMissing.push(96);
+    }
     for (const [fid, wantId] of progChoiceByFid) {
       if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
       if (!progState.valuesArrays.length) { progMissing.push(Number(fid)); continue; }
@@ -16848,7 +16902,8 @@ function fcChapraPaymentBanks(locationIds) {
       if (typeof document === 'undefined') return null;
       return document.querySelector(
         '[data-family-card-tab="' + activeId + '"], #tab'
-        + activeId);
+        + activeId
+        + ', .v-window-item--active, .v-tab-item--active');
     } catch (_) { return null; }
   }
   function fcAttachInputEditGuard435(input) {
@@ -17000,55 +17055,217 @@ function fcChapraPaymentBanks(locationIds) {
       for (const k of [base, 'permanent_' + base]) {
         const w = Number(want && want[k]);
         if (!(w > 0)) continue;
-        if (!af || !(k in af)) continue;
-        if (Number(af[k]) !== w) missing.push(k);
+        // (v4.9.438) Absent key on the live model is missing,
+        // never skipped as landed.
+        if (!af || Number(af[k]) !== w) missing.push(k);
       }
     }
     return missing;
   }
-  // (v4.9.437) Permanent cascade landing proof: sequential
-  // parent->child writes with settle waits (site watchers
-  // clear descendants async), then exact proof. Missing
-  // addressForm is missing, never vacuous filled.
-  async function fcLandAddressCascade437(payload) {
-    const owner = fcAddressLiveOwner(getVueNodes().allVms, null);
-    const af = owner ? owner.addressForm : null;
-    const want = fcReqAddressPayload(payload, {},
-      fcWebsiteAddressAutoIds(owner));
-    if (!af) return ['addressForm'];
-    const order = ['location_type','sub_location_type',
-      'division_id','district_id','thana_id','union_id',
-      'pouro_id','city_id','city_thana_id','district_pouro_id',
-      'ward_id_union','ward_id_pouro','ward_id_city','ward_id_dist'];
-    for (const base of order) {
-      for (const k of ['permanent_' + base, base]) {
-        const w = Number(want[k]);
-        if (!(w > 0) || !(k in af)) continue;
-        if (Number(af[k]) !== w) {
-          setReactive(owner, af, k, w);
-          await new Promise((r) => setTimeout(r, 300));
+  // (v4.9.438) Real Vue address model discovery: normal form
+  // address lives in vm.data (app.js data.permanent_* =
+  // collection, data.* = permanent section); addressForm is
+  // the halnagad mixin only. Searching addressForm alone on
+  // the normal form found nothing, so cascade proof stopped
+  // 'addressForm' and permanent descendants stayed blank.
+  function fcAddressModel438(allVms) {
+    const hasAddrKeys = (o) => o && typeof o === 'object'
+      && ('permanent_division_id' in o || 'division_id' in o
+        || 'permanent_district_id' in o || 'district_id' in o);
+    let best = null;
+    for (const vm of (allVms || [])) {
+      if (!vm || typeof vm !== 'object') continue;
+      const connected = !vm.$el || vm.$el.isConnected !== false;
+      const cands = [];
+      if (hasAddrKeys(vm.addressForm)) {
+        cands.push({ vm, af: vm.addressForm, kind: 'addressForm',
+          score: 40 });
+      }
+      for (const key of ['data', 'form']) {
+        if (hasAddrKeys(vm[key])) {
+          cands.push({ vm, af: vm[key], kind: key, score: 30 });
         }
       }
-    }
-    for (const k of ['permanent_post_code','post_code',
-        'permanent_address','address']) {
-      if (want[k] && k in af
-          && String(af[k] ?? '') !== String(want[k])) {
-        setReactive(owner, af, k, want[k]);
+      for (const c of cands) {
+        if (connected) c.score += 4;
+        if ('sameAsPermanent' in vm) c.score += 2;
+        if (typeof vm.hydrateAddressCascade === 'function') c.score += 2;
+        if (typeof vm.permanent_onChangeDivision === 'function'
+            || typeof vm.onChangeDivision === 'function') c.score += 1;
+        if (!best || c.score > best.score) best = c;
       }
     }
-    if (owner.$forceUpdate) owner.$forceUpdate();
-    await new Promise((r) => setTimeout(r, 350));
-    const owner2 = fcAddressLiveOwner(getVueNodes().allVms, null);
-    const af2 = owner2 ? owner2.addressForm : null;
-    if (!af2) return ['addressForm'];
-    return fcAddressCascadeMissing433(want, af2);
+    return best;
   }
+  // (v4.9.438) Sequential cascade landing on the real model:
+  // write parent, run the site's own child-option loader
+  // (input handlers only; a model write alone leaves child
+  // selects with no items, displaying blank), then write the
+  // child. Loaders that clear siblings run before the child
+  // write. Exact proof after; missing model is exact stop.
+  async function fcLandAddressCascade438(payload) {
+    const found = fcAddressModel438(getVueNodes().allVms);
+    if (!found) return ['addressForm'];
+    const owner = found.vm, af = found.af;
+    const want = fcReqAddressPayload(payload, {},
+      fcWebsiteAddressAutoIds(owner));
+    const race438 = async (fn) => {
+      try {
+        const r = fn();
+        if (r && typeof r.then === 'function') {
+          await Promise.race([r,
+            new Promise((res) => setTimeout(res, 4000))]);
+        }
+      } catch (_) {}
+    };
+    const write438 = (k) => {
+      const w = Number(want[k]);
+      if (w > 0 && Number(af[k]) !== w) setReactive(owner, af, k, w);
+      return w;
+    };
+    const load438 = async (names, arg) => {
+      for (const n of names) {
+        if (typeof owner[n] === 'function') {
+          await race438(() => owner[n](arg));
+          return;
+        }
+      }
+    };
+    const side438 = async (prefix) => {
+      const P = prefix === 'permanent_';
+      const lt = Number(want[prefix + 'location_type']) || 0;
+      write438(prefix + 'division_id');
+      await load438([P ? 'permanent_onChangeDivision'
+        : 'onChangeDivision'], want[prefix + 'division_id']);
+      write438(prefix + 'district_id');
+      await load438([P ? 'permanent_onChangeDistrict'
+        : 'onChangeDistrict'], want[prefix + 'district_id']);
+      write438(prefix + 'location_type');
+      await load438([P ? 'permanent_LocationType' : 'LocationType'], lt);
+      if (lt === 2) {
+        write438(prefix + 'thana_id');
+        await load438([P ? 'permanent_onChangeUpazila'
+          : 'onChangeUpazila'], want[prefix + 'thana_id']);
+        write438(prefix + 'sub_location_type');
+        // Sub loader clears union/pouro sibling: run it before
+        // writing union/pouro, then rewrite thana if cleared.
+        await load438([P ? 'onChangeSubLocationTypePermanent'
+          : 'onChangeSubLocationType'],
+          want[prefix + 'sub_location_type']);
+        write438(prefix + 'thana_id');
+        write438(prefix + 'union_id');
+        if (Number(want[prefix + 'union_id']) > 0) {
+          await load438([P ? 'permanent_onChangeUnion'
+            : 'onChangeUnion'], want[prefix + 'union_id']);
+        }
+        write438(prefix + 'pouro_id');
+        if (Number(want[prefix + 'pouro_id']) > 0) {
+          await load438([P ? 'Permanent_onChangePouro'
+            : 'onChangePouro'], want[prefix + 'pouro_id']);
+        }
+      } else if (lt === 3) {
+        write438(prefix + 'city_id');
+        await load438([P ? 'permanent_onChangeCity' : 'onChangeCity'],
+          want[prefix + 'city_id']);
+        write438(prefix + 'city_thana_id');
+        await load438([P ? 'Permanent_OnChangeCityThana'
+          : 'OnChangeCityThana'], want[prefix + 'city_thana_id']);
+      } else if (lt === 1) {
+        write438(prefix + 'district_pouro_id');
+        await load438([P ? 'Permanent_onChangeDistrictPouro'
+          : 'onChangeDistrictPouro'],
+          want[prefix + 'district_pouro_id']);
+      }
+      for (const b of ['ward_id_union', 'ward_id_pouro',
+          'ward_id_city', 'ward_id_dist']) write438(prefix + b);
+      for (const b of ['post_code', 'address']) {
+        const k = prefix + b;
+        if (want[k] && String(af[k] ?? '') !== String(want[k])) {
+          setReactive(owner, af, k, want[k]);
+        }
+      }
+    };
+    // Collection (permanent_*) first, permanent section second;
+    // second pass re-lands anything a loader cleared.
+    for (let pass = 0; pass < 2; pass++) {
+      await side438('permanent_');
+      await side438('');
+      if (typeof owner.hydrateAddressCascade === 'function') {
+        await race438(() => owner.hydrateAddressCascade('permanent_'));
+        await race438(() => owner.hydrateAddressCascade(''));
+        for (const k of Object.keys(want)) {
+          if (Number(want[k]) > 0) write438(k);
+        }
+      }
+      if (owner.$forceUpdate) owner.$forceUpdate();
+      await new Promise((r) => setTimeout(r, 300));
+      const found2 = fcAddressModel438(getVueNodes().allVms);
+      if (!found2) return ['addressForm'];
+      const missing = fcAddressCascadeMissing433(want, found2.af);
+      if (!missing.length) return [];
+      if (pass === 1) return missing;
+    }
+    return ['addressForm'];
+  }
+  const fcLandAddressCascade437 = fcLandAddressCascade438;
   // (v4.9.437) Visible tab progress like ZIP manipulation:
   // status pill per tab waiting/filling/filled/next/stopped
   // exact, and the website tab panel is scrolled into view
   // so advance/fill is visibly seen on the page.
   // (v4.9.437) Simple status pill progress only; no HUD.
+  // (v4.9.438) Tab panel shrink/empty after fill: Vuetify
+  // v-tabs-items sets inline height on .v-window__container
+  // from the active item at transition time; fields filling
+  // after that leave the section shrunk with fields hidden
+  // (programme/cash/external/consent). Clear stale inline
+  // height, force update, resize, scroll into view.
+  function fcExpandTabPanel438(doc) {
+    doc = doc || (typeof document !== 'undefined' ? document : null);
+    if (!doc || !doc.querySelector) return false;
+    let panel = null;
+    try {
+      panel = doc.querySelector(
+        '.v-window-item--active, .v-tab-item--active');
+    } catch (_) {}
+    if (!panel) return false;
+    const clear438 = (el) => {
+      if (!el || !el.style) return;
+      el.style.height = 'auto';
+      el.style.maxHeight = 'none';
+      el.style.overflow = 'visible';
+    };
+    clear438(panel);
+    let node = panel.parentElement;
+    for (let i = 0; node && i < 4; i++) {
+      const cls = String(node.className || '');
+      if (/v-window__container|v-tabs-items|v-window\b/.test(cls)) {
+        clear438(node);
+      }
+      node = node.parentElement;
+    }
+    try {
+      const vm = panel.__vue__;
+      if (vm && typeof vm.$forceUpdate === 'function') {
+        vm.$forceUpdate();
+        if (typeof vm.$nextTick === 'function') {
+          vm.$nextTick(() => clear438(panel));
+        }
+      }
+    } catch (_) {}
+    try {
+      if (typeof window !== 'undefined'
+          && typeof window.dispatchEvent === 'function'
+          && typeof Event === 'function') {
+        window.dispatchEvent(new Event('resize'));
+      }
+    } catch (_) {}
+    try {
+      if (panel.scrollIntoView) {
+        panel.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    } catch (_) {}
+    return true;
+  }
   function fcTabProgress436(mode, key, phase, extra, detail) {
     try {
       const label = mode === 'tab-auto' ? 'Tab Auto' : 'Tab Fill';
@@ -17062,6 +17279,11 @@ function fcChapraPaymentBanks(locationIds) {
         panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
       if (info && info.vm && info.vm.$forceUpdate) info.vm.$forceUpdate();
+      if (phase === 'filled' || phase === 'stopped'
+          || phase === 'next') {
+        fcExpandTabPanel438();
+        setTimeout(() => fcExpandTabPanel438(), 350);
+      }
       try {
         const oldHud = document.getElementById('fc-tab-hud436');
         if (oldHud) oldHud.remove();
@@ -18841,12 +19063,14 @@ function fcChapraPaymentBanks(locationIds) {
           for (let pass433 = 0; pass433 < 4; pass433++) {
             let missing433 = [];
             try {
-              const owner433 = getVueNodes().allVms
-                .find((v) => v && v.addressForm);
+              const found433 = fcAddressModel438(
+                getVueNodes().allVms);
               const want433 = fcReqAddressPayload(payload, {},
-                fcWebsiteAddressAutoIds(owner433));
-              missing433 = fcAddressCascadeMissing433(want433,
-                owner433 ? owner433.addressForm : null);
+                fcWebsiteAddressAutoIds(
+                  found433 ? found433.vm : null));
+              missing433 = found433
+                ? fcAddressCascadeMissing433(want433, found433.af)
+                : ['addressForm'];
             } catch (_) { missing433 = []; }
             if (!missing433.length) break;
             await new Promise((r) => setTimeout(r, 600));
@@ -18867,13 +19091,14 @@ function fcChapraPaymentBanks(locationIds) {
           // (v4.9.435) Still-missing cascade is an exact scoped
           // incomplete, never a silent advance with blanks.
           try {
-            const owner435 = getVueNodes().allVms
-              .find((v) => v && v.addressForm);
+            const found435 = fcAddressModel438(
+              getVueNodes().allVms);
             const want435 = fcReqAddressPayload(payload, {},
-              fcWebsiteAddressAutoIds(owner435));
-            const still435 = owner435 && owner435.addressForm
-              ? fcAddressCascadeMissing433(want435,
-                owner435.addressForm) : ['addressForm'];
+              fcWebsiteAddressAutoIds(
+                found435 ? found435.vm : null));
+            const still435 = found435
+              ? fcAddressCascadeMissing433(want435, found435.af)
+              : ['addressForm'];
             if (still435.length) {
               optionUnfilled.push('Address cascade not landed: '
                 + still435.join(', '));
@@ -21652,7 +21877,8 @@ candidates.sort((a, b) => a.rank - b.rank);
     const dob = fcNormalizeDobIso(headDob || '');
     if (!nid || !dob) return null;
     fcHalActionBinding430 = { id: nid, headDob: dob,
-      actionAt: Number(actionAt) || Date.now(), kind: kind || 'autofill' };
+      actionAt: Number(actionAt) || Date.now(),
+      kind: kind || 'autofill', mode: kind || 'autofill' };
     return fcHalActionBinding430;
   }
   function fcHalPopupDecision430(input) {
@@ -22686,6 +22912,15 @@ candidates.sort((a, b) => a.rank - b.rank);
     void fcRunPreVerifyContinuation(rec);
   }
 
+  // (v4.9.438) Press-time bind for Full/Tab Fill/Tab Auto/
+  // Request: popup auto-Yes never depends on which payload or
+  // gate carrier survives the mode path.
+  fcOnWindow(fcEvent('HAL_ACTION_BIND'), (event) => {
+    const d = event && event.detail;
+    if (!d || !d.id) return;
+    fcHalBindAction430(d.id, d.headDob, d.mode || 'full',
+      Number(d.actionAt) || Date.now());
+  });
   fcOnWindow(fcEvent('HALNAGAD_GATE'), (event) => {
     const d = event && event.detail;
     if (!d) return;
@@ -22705,14 +22940,25 @@ candidates.sort((a, b) => a.rank - b.rank);
       || (d.autoStart && (d.autoStart.headDob || d.autoStart.dob))
       || (d.verification && (d.verification.dob
         || d.verification.date_of_birth)) || '');
+    const prevGate438 = halnagadGate;
     halnagadGate = { id: String(d.id || '').replace(/\D+/g, ''),
       verdict: fcVerdictFresh(verdictAt) ? String(d.verdict || '') : '',
       program: fcVerdictFresh(verdictAt) ? String(d.program || '') : '',
       at: actionAt430 || verdictAt, verdictAt,
       actionAt: actionAt430, headDob: gateHeadDob430 };
+    // (v4.9.438) A benefit-check gate publish (no panel action)
+    // must not erase a press-time action for the same head.
+    if (!halnagadGate.actionAt && prevGate438
+        && Number(prevGate438.actionAt)
+        && fcIdsMatch(prevGate438.id, halnagadGate.id,
+          prevGate438.headDob || halnagadGate.headDob)) {
+      halnagadGate.actionAt = Number(prevGate438.actionAt);
+      if (!halnagadGate.headDob) halnagadGate.headDob = prevGate438.headDob;
+    }
     if (actionAt430) {
       fcHalBindAction430(halnagadGate.id, gateHeadDob430,
-        d.requestMode ? 'request' : 'autofill', actionAt430);
+        d.requestMode ? 'request' : (d.autofillMode428 || 'full'),
+        actionAt430);
     }
     {
       const cont = fcPreVerifyRecord();
@@ -23244,7 +23490,9 @@ candidates.sort((a, b) => a.rank - b.rank);
     try {
       fcHalBindAction430(fcPayloadHeadId(payload),
         fcPayloadHeadDob(payload),
-        payload._fcRequestMode ? 'request' : 'autofill', Date.now());
+        payload._fcRequestMode ? 'request'
+          : (fcAutofillMode428(payload) || 'full'),
+        Number(payload._fcHalActionAt438) || Date.now());
     } catch (_) {}
     if (payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
     {
