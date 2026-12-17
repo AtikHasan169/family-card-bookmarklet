@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v287';
+  const FC_INJECT_ACTUAL_VERSION = 'v288';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16816,23 +16816,26 @@ function fcChapraPaymentBanks(locationIds) {
     fcDispatchAutofill(payload, out);
     return out;
   }
-  // (v4.9.433) Tab Fill like the reference code: press once,
-  // then the visible tab fills on arrival as the operator
-  // presses Next manually. No auto Next, no save, once per
-  // head identity + tab; re-press force-refills current tab.
-  // Existing scoped fill functions only.
-  let fcTabFillWatch433 = null;
-  function fcTabFillIdentity433(payload) {
+  // (v4.9.434) Resident watcher architecture, implemented
+  // independently: the injector lives inside the bhata page
+  // and watches tab arrival itself (MutationObserver with
+  // 250ms debounce + 2.5s interval), calling the existing
+  // scoped section handlers. The panel sends data/mode/stop
+  // once; no repeated panel command per tab. Tab Fill only:
+  // Full (v427) and Tab Auto advance are unchanged, halnagad
+  // consent/save rules stay with the existing sequence.
+  // Fill once per head identity + tab; a tab the user edits
+  // by hand is never overwritten; person or route change
+  // stops the watcher outright.
+  let fcResidentWatch434 = null;
+  let fcResidentLastStop434 = '';
+  const FC_RESIDENT_DEBOUNCE_MS434 = 250;
+  const FC_RESIDENT_INTERVAL_MS434 = 2500;
+  function fcResidentIdentity434(payload) {
     return String(fcPayloadHeadId(payload) || '') + '|'
       + String(fcPayloadHeadDob(payload) || '');
   }
-  function fcStopTabFillWatch433() {
-    if (fcTabFillWatch433 && fcTabFillWatch433.timer) {
-      clearInterval(fcTabFillWatch433.timer);
-    }
-    fcTabFillWatch433 = null;
-  }
-  function fcTabFillCurrentKey433(kind) {
+  function fcResidentCurrentKey434(kind) {
     try {
       if (kind === 'halnagad') {
         const vm = halnagadVmNow();
@@ -16841,11 +16844,81 @@ function fcChapraPaymentBanks(locationIds) {
       return fcNormalTabInfo428().key;
     } catch (_) { return ''; }
   }
-  async function fcTabFillWatchTick433() {
-    const w = fcTabFillWatch433;
+  function fcResidentRoute434() {
+    try {
+      if ((typeof isHalnagadUpdatePath === 'function'
+            && isHalnagadUpdatePath())
+          || (typeof halnagadVmNow === 'function'
+            && halnagadVmNow())) return 'halnagad';
+    } catch (_) {}
+    return 'normal';
+  }
+  function fcResidentPersonOk434(w) {
+    // Stop only on positive mismatch evidence: a verified /
+    // dialog identity that is not this head. Unverified or
+    // not-yet-loaded state waits, it does not stop.
+    try {
+      const st = fcVerificationState(fcPayloadHeadId(w.payload),
+        fcPayloadHeadDob(w.payload));
+      if (st && st.verified && !st.identityMatch) return false;
+      if (st && st.dialogOpen && st.dialogId
+          && !fcIdsMatch(fcPayloadHeadId(w.payload), st.dialogId,
+            fcPayloadHeadDob(w.payload))) return false;
+    } catch (_) {}
+    return true;
+  }
+  function fcResidentStop434(reason) {
+    const w = fcResidentWatch434;
+    if (reason) fcResidentLastStop434 = String(reason);
+    if (!w) return;
+    fcResidentWatch434 = null;
+    try { if (w.observer) w.observer.disconnect(); } catch (_) {}
+    if (w.timer) clearInterval(w.timer);
+    if (w.debounce) clearTimeout(w.debounce);
+    try {
+      if (typeof document !== 'undefined' && w.editHandler) {
+        document.removeEventListener('input', w.editHandler, true);
+        document.removeEventListener('change', w.editHandler, true);
+      }
+    } catch (_) {}
+  }
+  function fcResidentEditGuard434(event) {
+    const w = fcResidentWatch434;
+    if (!w || w.busy) return; // our own fill events are not edits
+    try {
+      const t = event && event.target;
+      if (t && t.closest
+          && t.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')) {
+        return;
+      }
+    } catch (_) {}
+    const key = fcResidentCurrentKey434(w.kind);
+    if (key && key !== 'nominee') w.edited.add(key);
+  }
+  function fcResidentSchedule434() {
+    const w = fcResidentWatch434;
+    if (!w) return;
+    if (w.debounce) clearTimeout(w.debounce);
+    w.debounce = setTimeout(() => {
+      w.debounce = null;
+      fcResidentTick434();
+    }, FC_RESIDENT_DEBOUNCE_MS434);
+    if (w.debounce && w.debounce.unref) w.debounce.unref();
+  }
+  async function fcResidentTick434() {
+    const w = fcResidentWatch434;
     if (!w || w.busy || autofillInFlight) return;
-    const key = fcTabFillCurrentKey433(w.kind);
-    if (!key || key === 'nominee' || w.done.has(key)) return;
+    if (fcResidentRoute434() !== w.kind) {
+      fcResidentStop434('route changed');
+      return;
+    }
+    if (!fcResidentPersonOk434(w)) {
+      fcResidentStop434('person changed');
+      return;
+    }
+    const key = fcResidentCurrentKey434(w.kind);
+    if (!key || key === 'nominee'
+        || w.done.has(key) || w.edited.has(key)) return;
     if (w.kind === 'normal' && key !== 'verification') {
       const st = fcVerificationState(fcPayloadHeadId(w.payload),
         fcPayloadHeadDob(w.payload));
@@ -16858,30 +16931,71 @@ function fcChapraPaymentBanks(locationIds) {
       } else {
         await fcRunNormalTabFill428(w.payload);
       }
-      if (fcTabFillWatch433 === w) w.done.add(key);
+      if (fcResidentWatch434 === w) w.done.add(key);
     } catch (_) {
     } finally { w.busy = false; }
   }
-  function fcArmTabFillWatch433(payload, kind) {
-    const identity = fcTabFillIdentity433(payload);
-    if (fcTabFillWatch433
-        && fcTabFillWatch433.identity === identity
-        && fcTabFillWatch433.kind === kind) {
-      fcTabFillWatch433.payload = payload;
-      return fcTabFillWatch433;
+  function fcResidentArm434(payload, kind) {
+    const identity = fcResidentIdentity434(payload);
+    if (fcResidentWatch434
+        && fcResidentWatch434.identity === identity
+        && fcResidentWatch434.kind === kind) {
+      fcResidentWatch434.payload = payload;
+      return fcResidentWatch434;
     }
-    fcStopTabFillWatch433();
+    fcResidentStop434('replaced');
     const w = { payload, kind, identity, done: new Set(),
-      busy: false, timer: null };
-    w.timer = setInterval(() => { fcTabFillWatchTick433(); }, 800);
+      edited: new Set(), busy: false, timer: null,
+      observer: null, debounce: null, editHandler: null };
+    fcResidentWatch434 = w;
+    w.timer = setInterval(() => { fcResidentTick434(); },
+      FC_RESIDENT_INTERVAL_MS434);
     if (w.timer && w.timer.unref) w.timer.unref();
-    fcTabFillWatch433 = w;
+    try {
+      if (typeof MutationObserver !== 'undefined'
+          && typeof document !== 'undefined' && document.body) {
+        w.observer = new MutationObserver((mutations) => {
+          const relevant = (mutations || []).some((m) => {
+            const t = m && m.target;
+            return !(t && t.closest
+              && t.closest('#fc-seq-status,#fc-floating-root,#fc-helper-root'));
+          });
+          if (relevant) fcResidentSchedule434();
+        });
+        w.observer.observe(document.body,
+          { childList: true, subtree: true });
+      }
+    } catch (_) { w.observer = null; }
+    try {
+      if (typeof document !== 'undefined') {
+        w.editHandler = (event) => fcResidentEditGuard434(event);
+        document.addEventListener('input', w.editHandler, true);
+        document.addEventListener('change', w.editHandler, true);
+      }
+    } catch (_) { w.editHandler = null; }
     return w;
   }
-  function fcMarkTabFillDone433(payload, kind, key) {
-    const w = fcArmTabFillWatch433(payload, kind);
-    if (key) w.done.add(key);
+  function fcResidentMarkDone434(payload, kind, key) {
+    const w = fcResidentArm434(payload, kind);
+    if (key) { w.done.add(key); w.edited.delete(key); }
     return w;
+  }
+  // v433 names kept as thin aliases for existing call sites.
+  function fcTabFillIdentity433(payload) {
+    return fcResidentIdentity434(payload);
+  }
+  function fcStopTabFillWatch433() { fcResidentStop434('stopped'); }
+  function fcTabFillCurrentKey433(kind) {
+    return fcResidentCurrentKey434(kind);
+  }
+  async function fcTabFillWatchTick433() {
+    return fcResidentTick434();
+  }
+  function fcArmTabFillWatch433(payload, kind) {
+    return fcResidentArm434(payload, kind);
+  }
+  function fcMarkTabFillDone433(payload, kind, key) {
+    return fcResidentMarkDone434(payload, kind, key);
   }
   async function fcRunNormalTabAuto428(payload) {
     const done = [];
@@ -20181,6 +20295,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           halnagadSeqStop = true;
           seqStopExplicit = true;
           suppressFallbackRefill = true;
+          try { fcResidentStop434('stopped by user'); } catch (_) {}
           fcSeqStopPill431();
         });
         el.appendChild(span); el.appendChild(btn);
@@ -25387,6 +25502,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     try { seqStatusPill(''); } catch (_) {}
   }
   fcOnWindow(fcEvent('REQUEST_STOP'), (event) => {
+    try { fcResidentStop434('stopped by user'); } catch (_) {}
     const d = (event && event.detail) || {};
     const run = Number(d._progressRun || d.requestRun || d.run || 0);
     if (!run) return;
