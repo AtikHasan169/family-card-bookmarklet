@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.418-live';
+const CURRENT_VERSION_TAG = 'v4.9.419-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.418-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v272';
+const EXPECTED_INJECTOR_VERSION = 'v273';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -31936,8 +31936,9 @@ function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?lis
 //   151/149, PMT assets 437/561/566/592, PMT occupation 402.
 // - Housing (269) only when rented (ownership 573/574).
 // - Other (274) never generated (needs a written detail).
-// Food/Medical/Clothing/Savings are always eligible;
-// Loan repayment is never generated (no debt evidence field).
+// Food/Medical/Savings are always eligible; Clothing (270)
+// is always 0 in generated cash (v4.9.419; hand-typed clothing
+// remains allowed). Loan repayment is never generated.
 // Medical rises with disabled/elderly/health evidence, Food
 // with family size. Total is exactly cap (2500) always.
 function cashRuleEvidence(data) {
@@ -32041,6 +32042,7 @@ function cashRowsRuleSafe(data, rows) {
   if (amt(268) > 0 && !ev.student) return false;
   if (amt(271) > 0 && !ev.incomeActivity) return false;
   if (amt(269) > 0 && !ev.rented) return false;
+  if (amt(270) > 0) return false; // generated Clothing always 0
   if (amt(273) > 0) return false;
   if (amt(274) > 0) return false;
   return true;
@@ -32051,7 +32053,7 @@ function weightedCashUsages(data) {
   let food = ev.student ? 500 : 600;
   let medical = ev.healthNeed ? 700 : 500;
   let education = ev.students >= 3 ? 400 : ev.student ? 300 : 0;
-  let clothing = ev.students >= 3 ? 250 : 200;
+  let clothing = 0; // (v4.9.419) generated Clothing always 0
   let housing = ev.rented ? 400 : 0;
   let savings = 0, loan = 0, income = 0;
   if (ev.people >= 8) food += 200;
@@ -32075,12 +32077,11 @@ function weightedCashUsages(data) {
     if (income < 0) income = 0;
   } else {
     // No income activity: remainder goes to always-eligible
-    // Food/Medical/Clothing/Savings, never to 271 or Loan.
+    // Food/Medical/Savings, never to 270, 271 or Loan.
     savings = 300; loan = 0;
     let extra = rest();
     const grow = [['food', 900, () => food, (v) => { food = v; }],
       ['medical', 800, () => medical, (v) => { medical = v; }],
-      ['clothing', 400, () => clothing, (v) => { clothing = v; }],
       ['savings', 600, () => savings, (v) => { savings = v; }]];
     for (const [, max, get, set] of grow) {
       if (extra <= 0) break;
@@ -32128,7 +32129,7 @@ function randomCashUsages(data, rng) {
     [267, base.get(267) || 500, 200, 900, 1],
     [268, base.get(268) || 0, 200, 500, ev.student ? 1 : 0],
     [269, base.get(269) || 0, 200, 600, ev.rented ? 1 : 0],
-    [270, base.get(270) || 200, 100, 500, 1],
+    [270, 0, 100, 500, 0], // generated Clothing always 0
     [271, base.get(271) || 0, 200, 1400, ev.incomeActivity ? 1 : 0],
     [272, base.get(272) || 0, 100, 500, base.get(272) ? 1 : 0.35],
     [273, 0, 100, 500, 0]
@@ -32146,7 +32147,7 @@ function randomCashUsages(data, rng) {
   // Balance to exactly cap in 50 steps across eligible rows
   // only (excluded evidence categories stay 0), respecting
   // each category min/max.
-  const order = [271, 266, 267, 270, 268, 269, 272, 273];
+  const order = [271, 266, 267, 268, 269, 272, 273];
   const bounds = new Map(specs.map(([id, , min, max]) => [id, [min, max]]));
   let guard = 0;
   while (totalOf() !== cap && guard++ < 500) {
@@ -32315,11 +32316,18 @@ function buildCashUsageCard(data) {
     const cur = Array.isArray(data.cash_usages) ? data.cash_usages.find((u) => Number(u.lookup_id) === opt.id) : null;
     amt.value = cur && Number(cur.amount || 0) > 0 ? String(cur.amount) : '';
     amt.addEventListener('input', () => {
-      const v = Math.max(0, Math.floor(Number(amt.value || 0) || 0));
-      // (v4.9.369) No cap-others clamp: increasing one category
-      // while the total is already 2500 must stick; the live total
-      // warning shows the temporary imbalance and final gates
-      // still require exactly 2500. No silent auto-balance.
+      const typed = Math.max(0, Math.floor(Number(amt.value || 0) || 0));
+      // (v4.9.419) Hand-typed amount clamps to the room left:
+      // cap - other categories. Typing 7000 with others 1900
+      // becomes 600; with others 0 it becomes 2500. Other
+      // categories are never auto-balanced/changed.
+      const others = (data.cash_usages || []).reduce((sum, u) =>
+        sum + (Number(u.lookup_id) === opt.id ? 0
+          : Math.max(0, Number(u.amount) || 0)), 0);
+      const v = Math.min(typed, Math.max(0, cap - others));
+      if (amt.value !== '' && Number(amt.value) !== v) {
+        amt.value = String(v);
+      }
       setUsage(opt.id, v);
       data.cash_usage_source = 'explicit-modified';
       refreshTotal();
