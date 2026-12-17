@@ -1189,7 +1189,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.416-live';
+const CURRENT_VERSION_TAG = 'v4.9.417-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1198,7 +1198,7 @@ const CURRENT_VERSION_TAG = 'v4.9.416-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v270';
+const EXPECTED_INJECTOR_VERSION = 'v271';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -30691,7 +30691,7 @@ function renderHouseholdSummaryCard(data) {
   rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', femaleInp, () => defs.female_count));
   rows.appendChild(buildCopyRow('শিশু সংখ্যা (<18)', makeNumberInput('fcSummaryChildrenCount', 'children_under_18', 'fcPillChildrenCount'), () => defs.children_under_18));
 
-  // (v4.9.383) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live HERE,
+  // (v4.9.417) ধর্ম / ওয়ার্ড নং / গ্রাম / পোস্ট কোড live HERE,
   // inside Household Counts, Gender & Religion — with Copy,
   // exactly once in the panel (not on the Head card).
   {
@@ -30762,9 +30762,6 @@ function renderHouseholdSummaryCard(data) {
       }
       syncSummary();
     });
-    rows.appendChild(buildCopyRow('গ্রাম (Village)', villageInp,
-      () => villageInp.value));
-
     // ওয়ার্ড নং (Ward No): from Setting, hand-pick here.
     // Options are the present parent's offline wards; picking
     // sets present ward id/name/key + form_defaults.ward_no,
@@ -30834,6 +30831,8 @@ function renderHouseholdSummaryCard(data) {
     });
     rows.appendChild(buildCopyRow('ওয়ার্ড নং (Ward No)', wardSel,
       () => wardSel.value));
+    rows.appendChild(buildCopyRow('গ্রাম (Village)', villageInp,
+      () => villageInp.value));
 
     // পোস্ট কোড (Post Code): present post, per-family sync;
     // Same as Present ON copies exact to permanent.
