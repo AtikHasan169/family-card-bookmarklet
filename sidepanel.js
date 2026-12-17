@@ -1189,7 +1189,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.415-live';
+const CURRENT_VERSION_TAG = 'v4.9.416-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1198,7 +1198,7 @@ const CURRENT_VERSION_TAG = 'v4.9.415-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v269';
+const EXPECTED_INJECTOR_VERSION = 'v270';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -3994,6 +3994,7 @@ function fcAddressBlank(v) {
 }
 function fcApplySameAsPresentToHead(head) {
   if (!head || typeof head !== 'object') return head;
+  const explicitOn416 = Number(head.same_as_permanent) === 1;
   if (head.same_as_permanent === undefined
       || head.same_as_permanent === null
       || String(head.same_as_permanent).trim() === '') {
@@ -4015,8 +4016,14 @@ function fcApplySameAsPresentToHead(head) {
     || head.permanent_address_defaulted === 1;
   // Explicit differing permanent (NID-back or hand pick) is
   // exact separate: Same turns OFF, neither side overwrites.
+  // (v4.9.416) Edited Household Counts gram: a gram-only
+  // difference (Setting-seeded permanent, marker absent) is
+  // not an explicit differing permanent. Same ON copies the
+  // edited gram to permanent and stays ON. A differing
+  // hierarchy/post/ward still turns Same OFF below.
   const differs = !permDefaulted && FC_ADDRESS_HEAD_PAIRS.some(
-    ([pres, perm]) => !fcAddressBlank(head[pres])
+    ([pres, perm]) => (pres !== 'address_text' || !explicitOn416)
+      && !fcAddressBlank(head[pres])
       && !fcAddressBlank(head[perm])
       && String(head[pres]).trim() !== String(head[perm]).trim());
   if (differs) { head.same_as_permanent = 0; return head; }
@@ -5338,7 +5345,9 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
     && isFreshAt(storedRaw.at, 1800000));
   let stored = storedFresh ? storedRaw : null;
   if (stored && stored.memberEvidenceOnly === true && o.isHead !== false) {
-    person.benefit_unverified = true;
+    // (v4.9.416) Member-scoped evidence is not head evidence:
+    // ignore it for the head, but do not mark the head
+    // benefit_unverified or stop Auto-Fill dispatch.
     stored = null;
   }
   if (stored) {
@@ -18201,7 +18210,7 @@ function publishHalnagadGateIdentity(data) {
         : benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob));
       if (stored && stored.verdict === 'unverifiable') {
         head.benefit_unverified = true;
-      } else if (stored && stored.verdict) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
+      } else if (stored && stored.verdict && stored.memberEvidenceOnly !== true) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
     }
     if (head.benefit_unverified === true) { verdict = ''; stored = null; }
     if (!verdict && head.benefit_unverified !== true && typeof knownHalnagadBenefitForHead === 'function') {
@@ -29985,7 +29994,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // else the pulled head address text, else the carried village.
   // Never seeds the default preset.
   const familyVillage = (Number(head.same_as_permanent) === 1
-      && s(head.permanent_address_text))
+      && s(head.permanent_address_text)
+      && !(raw?.form_defaults?.village_custom === true
+        && s(raw?.form_defaults?.village)))
     ? s(head.permanent_address_text)
     : (s(raw?.form_defaults?.village)
       || s(head.address_text) || s(head.permanent_address_text)
