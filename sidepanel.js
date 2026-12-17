@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.438-live';
+const CURRENT_VERSION_TAG = 'v4.9.439-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.438-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v292';
+const EXPECTED_INJECTOR_VERSION = 'v293';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -15560,9 +15560,17 @@ function handleIncomingMessages(e) {
       if (vd.armOnlyFailed || vd.continuationCancelled) {
         // Auto-Fill arm failure clears its token; a stale Request
         // event must not clear the current run's token.
+        // (v4.9.439) Fresh same-head press binding/gate is NOT
+        // wiped: popup auto-Yes after manual Verify must
+        // still bind. Only stale/absent token clears gate.
         if (!vd.requestMode || activeRequestEvent) {
+          const freshTok439 = !!(halnagadAutoStartToken
+            && Date.now() - Number(halnagadAutoStartToken.at || 0)
+              < 1800000);
           halnagadAutoStartToken = null;
-          postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
+          if (!freshTok439) {
+            postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
+          }
         }
       }
       if (!vd.requestMode || activeRequestEvent) {
@@ -18463,7 +18471,12 @@ async function checkSingleBenefit(record, cardEl, opts) {
     // verdict) or stale none/unverifiable is overridden by the
     // live server dialog in the injector, with announcement.
     if (opts.isHead && typeof postToParent === 'function') {
+      // (v4.9.439) headDob rides the gate publish; NO
+      // actionAt — benefit check alone is not a panel
+      // action and must not bind popup auto-Yes.
       try { postToParent({ action: 'FC_HALNAGAD_GATE', id: chk.value,
+        headDob: (typeof fcRecordDobKey === 'function')
+          ? fcRecordDobKey(record || {}) : '',
         verdict: out && out.memberEvidenceOnly ? 'unverifiable' : out && out.verdict, program: (out && (out.program || out.statusSource)) || '',
         verdictAt: Number(out && out.at) || Date.now() }); } catch (_) {}
     }
@@ -18571,6 +18584,8 @@ function publishHalnagadGateIdentity(data) {
     const verdictAt = (stored && stored.at) || (known && known.at) || 0;
     const freshVerdict = isFreshAt(verdictAt, 1800000);
     postToParent({ action: 'FC_HALNAGAD_GATE', id,
+      headDob: (typeof fcRecordDobKey === 'function')
+        ? fcRecordDobKey(head || {}) : '',
       verdict: freshVerdict ? verdict : '',
       program: freshVerdict ? program : '', verdictAt });
   } catch (_) {}
@@ -37556,7 +37571,13 @@ function sendAutofillPayload(opts) {
         verdictAt: Number(known.at) || 0,
         actionAt: Number(opts.halActionAt438) || Date.now(),
         headDob: fcRecordDobKey(state.lastExtracted.head || {}),
-        armOnly: true, verification, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '' } }) === true;
+        armOnly: true, verification, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0,
+        // (v4.9.439) Full record rides the arm-only gate
+        // (injector memory only, nothing pushed to the form)
+        // so fingerprint/identity arm on the real payload,
+        // not a head stub that can never match.
+        payload: JSON.parse(JSON.stringify(state.lastExtracted)),
+        autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '' } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;

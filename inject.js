@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v292';
+  const FC_INJECT_ACTUAL_VERSION = 'v293';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -9133,18 +9133,38 @@ function fcChapraPaymentBanks(locationIds) {
       && (flag.headDob || flag.dob)) || '');
     const payloadDob = fcNormalizeDobIso((payload && payload.head
       && (payload.head.dob || payload.head.date_of_birth)) || '');
+    // (v4.9.439) Arm failure must not wipe a fresh same-head
+    // token/binding: a failed re-arm leaves the live press
+    // binding for popup auto-Yes intact.
+    const fcArmFail439 = () => {
+      const prev439 = fcHalnagadAutoStart;
+      const freshSame439 = !!(prev439 && !prev439.used
+        && flagId && fcIdsMatch(prev439.id, flagId, flagDob, true)
+        && fcNormalizeDobIso(prev439.headDob || '') === flagDob
+        && Date.now() - Number(prev439.at || 0) < 1800000);
+      if (!freshSame439) {
+        fcHalnagadAutoStart = null;
+        try { window.__FC_HALNAGAD_AUTOSTART__ = null; } catch (_) {}
+      }
+      return null;
+    };
     if (!flagId || !headId || !fcIdsMatch(flagId, headId, flagDob, true)
         || !flagDob || !payloadDob || payloadDob !== flagDob) {
-      fcHalnagadAutoStart = null;
-      try { window.__FC_HALNAGAD_AUTOSTART__ = null; } catch (_) {}
-      return null;
+      return fcArmFail439();
     }
-    const recomputedFp407 = fcPayloadFingerprint(payload);
-    if (flag && flag.fingerprint
+    // (v4.9.439) Arm-only gate carries only verification +
+    // fingerprint of the FULL panel record; recomputing from
+    // the head stub (or a stripped payload) can never match,
+    // so arming always failed 'could not be armed'. Identity
+    // ID+DOB exact above is the proof; trust the panel
+    // fingerprint on the arm-only path. Full payload path
+    // stays strict.
+    const armOnly439 = !!(armOpts && armOpts.armOnly);
+    const recomputedFp407 = (armOnly439 && flag && flag.fingerprint)
+      ? String(flag.fingerprint) : fcPayloadFingerprint(payload);
+    if (!armOnly439 && flag && flag.fingerprint
         && String(flag.fingerprint) !== recomputedFp407) {
-      fcHalnagadAutoStart = null;
-      try { window.__FC_HALNAGAD_AUTOSTART__ = null; } catch (_) {}
-      return null;
+      return fcArmFail439();
     }
     fcHalnagadAutoStart = { id: headId, headDob: flagDob, at: Date.now(), used: false,
       fingerprint: recomputedFp407,
@@ -10467,11 +10487,38 @@ function fcChapraPaymentBanks(locationIds) {
             // from self_member_source and is never proof.
             const want = toEnDigits(String(val)).replace(/\D+/g, '');
             const gotForm = toEnDigits(String((headTarget && headTarget.mobile) || '')).replace(/\D+/g, '');
-            const gotRow = toEnDigits(String((headRow && headRow.mobile_number) || '')).replace(/\D+/g, '');
+            // (v4.9.439) Self row located by identity, not
+            // index: excess/shifted rows must not fail proof
+            // when the real Self row holds the number.
+            const headEntry439 = headRowIdx >= 0
+              ? targetMemberList[headRowIdx] : null;
+            const headId439 = String((headEntry439
+              && (headEntry439.nid_or_brn || headEntry439.nid
+                || headEntry439.verification_number)) || '')
+              .replace(/\D+/g, '');
+            const headDob439 = String((headEntry439
+              && (headEntry439.dob || headEntry439.date_of_birth)) || '')
+              .slice(0, 10);
+            const selfRow439 = (memberRows || []).find((r) => r
+              && headId439
+              && fcIdsMatch(headId439,
+                String(r.verification_number || r.nid || r.brn_id || '')
+                  .replace(/\D+/g, ''), headDob439, true)
+              && (!headDob439
+                || String(r.dob || r.date_of_birth || '').slice(0, 10)
+                  === headDob439)) || headRow;
+            const gotRow = toEnDigits(String((selfRow439 && selfRow439.mobile_number) || '')).replace(/\D+/g, '');
             const halMobileOnly = !!(opts
               && (opts.halnagadPersonalMobileOnly || opts.halnagad));
+            // (v4.9.439) Scoped Personal tab proof is
+            // data.mobile only (visible field); Self-row
+            // proof is deferred to Family/Consent/Full
+            // where the Self row is filled/located. Tab Auto
+            // stopped at Personal with mobile visible
+            // because the Family-tab Self row was required.
+            const personalOnly439 = !!(opts && opts.personalTab439);
             (want && gotForm === want
-              && (halMobileOnly || gotRow === want)
+              && (halMobileOnly || personalOnly439 || gotRow === want)
               ? landed : pending).push('head:' + key);
             continue;
           }
@@ -16790,15 +16837,46 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return true;
   }
+  // (v4.9.439) Blank excess row: no identity/name/DOB/mobile/
+  // parents/spouse, not Self/locked. Site defaults (religion,
+  // nationality, verification_type, is_* 0, relationship
+  // default) do NOT make it populated — strict empty check
+  // never trimmed real blank rows, leaving 14/6 after
+  // Verify/photos and shifting members 2-5 proof.
+  function isBlankExcessMemberRow439(row) {
+    if (!row || typeof row !== 'object' || row.is_self) return false;
+    if (Number(row.relationship_id) === 260
+        || Number(row.relation_id) === 260) return false;
+    if (Array.isArray(row._lockedFields) && row._lockedFields.length) return false;
+    const identityKeys439 = ['verification_number', 'nid', 'brn_id',
+      'nid_or_brn', 'name_bn', 'name_en', 'dob', 'date_of_birth',
+      'mobile_number', 'mobile', 'father_name_bn', 'father_name_en',
+      'mother_name_bn', 'mother_name_en', 'spouse_name_bn',
+      'spouse_name_en'];
+    return identityKeys439.every((k) =>
+      row[k] === undefined || row[k] === null
+      || String(row[k]).trim() === '');
+  }
   function trimExcessMemberRows(vmMembers, targetLength) {
     const rows = vmMembers && Array.isArray(vmMembers.familyMembers) ? vmMembers.familyMembers : null;
     const target = Math.max(0, Number(targetLength) || 0);
     if (!rows || !target) return { trimmed: 0, excess: rows ? rows.length : 0, blocked: false };
     let trimmed = 0;
     try {
-      while (rows.length > target && isTrimmableEmptyMemberRow(rows[rows.length - 1])) {
-        rows.splice(rows.length - 1, 1);
-        trimmed++;
+      // Blank excess anywhere (not only trailing), reverse
+      // order, down to exact target. Populated/self/locked
+      // rows are never trimmed here.
+      for (let idx = rows.length - 1;
+          idx >= 0 && rows.length > target; idx--) {
+        if (isTrimmableEmptyMemberRow(rows[idx])
+            || isBlankExcessMemberRow439(rows[idx])) {
+          const before = rows.length;
+          if (typeof vmMembers.removeFamilyMember === 'function') {
+            try { vmMembers.removeFamilyMember(idx); } catch (_) {}
+          }
+          if (rows.length === before) rows.splice(idx, 1);
+          if (rows.length < before) trimmed++;
+        }
       }
     } catch (_) {}
     return { trimmed, excess: Math.max(0, rows.length - target), blocked: rows.length > target };
@@ -17018,7 +17096,13 @@ function fcChapraPaymentBanks(locationIds) {
       ...(detail.correctionsPending || [])];
     for (const entry of all) {
       const entryKey = fcTabEntryKey435(entry);
-      if (entryKey && entryKey === tab435) add(entry);
+      // (v4.9.439) head:mobile_number pending at Personal =
+      // data.mobile wrong; at Family/Consent = deferred
+      // Self-row proof wrong. Both block their own tab.
+      if (String(entry) === 'head:mobile_number'
+          && ['personal', 'family', 'consent'].includes(tab435)) {
+        add(entry);
+      } else if (entryKey && entryKey === tab435) add(entry);
       else if (!entryKey && tab435 === 'consent') add(entry);
     }
     if (tab435 === 'photos') {
@@ -17687,8 +17771,28 @@ function fcChapraPaymentBanks(locationIds) {
       }
       if (rows.length < before) removed++;
     }
+    // (v4.9.439) Blank unmapped excess rows (site defaults
+    // only) removed anywhere down to exact target; mapped
+    // blank target row and Self/locked rows stay.
+    const target439 = (targetMemberList || []).length;
+    for (let idx = rows.length - 1;
+        idx >= 0 && rows.length > target439; idx--) {
+      const row = rows[idx];
+      if (!row || mappedSet.has(row)
+          || fcRowIsSelf(row, vmMembers.beneficiary)
+          || !isBlankExcessMemberRow439(row)) continue;
+      const before = rows.length;
+      if (typeof vmMembers.removeFamilyMember === 'function') {
+        try { vmMembers.removeFamilyMember(idx); } catch (_) {}
+      }
+      if (rows.length === before) {
+        try { rows.splice(idx, 1); } catch (_) {}
+      }
+      if (rows.length < before) removed++;
+    }
     const remaining = rows.filter((row) =>
       row && !isTrimmableEmptyMemberRow(row)
+      && !isBlankExcessMemberRow439(row)
       && !mappedSet.has(row)).length;
     const excessCount = Math.max(0,
       rows.length - (targetMemberList || []).length);
@@ -18542,10 +18646,15 @@ function fcChapraPaymentBanks(locationIds) {
           if (!seqOpts.inner) fcDispatchAutofill(payload, detail);
           return detail;
         }
-        if (excessResult.removed) {
-          memberRowNote = ' Removed ' + excessResult.removed
-            + ' extra populated member row(s) from another family.';
+        if (excessResult.removed || trimResult.trimmed) {
+          memberRowNote = ' Removed '
+            + (excessResult.removed + trimResult.trimmed)
+            + ' extra member row(s).';
         }
+        // (v4.9.439) Exact row count + identity order before
+        // index-based member writes.
+        rowsReordered = reorderMemberRowsToTarget(vmMembers, targetMemberList)
+          || rowsReordered;
 
         // Refill detection: if the form already holds this payload's
         // people (second click on a slow network), later passes must
@@ -19367,10 +19476,23 @@ function fcChapraPaymentBanks(locationIds) {
       // row before landing proof / consent evaluation.
       try { fcApplyHealthCorrection437(vmMembers, landingRows424,
         targetMemberList, memberSets); } catch (_) {}
+      // (v4.9.439) Verify/photo continuation and watchers can
+      // leave blank excess rows (14/6) after the main fill;
+      // trim blank excess + identity reorder before proof so
+      // members 2-5 land/prove on their own rows.
+      try {
+        trimExcessMemberRows(vmMembers, targetMemberList.length);
+        reorderMemberRowsToTarget(vmMembers, targetMemberList);
+        if (vmMembers && Array.isArray(vmMembers.familyMembers)) {
+          landingRows424 = vmMembers.familyMembers;
+        }
+      } catch (_) {}
       const landing0=correctionLanding(correctionsHead, memberSets, headTarget, landingRows424, targetMemberList,
         ((getVueNodes().allVms || []).find((v) => v
           && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows,
         { halnagadPersonalMobileOnly: !!fcHalForm, owner: vmHead,
+          personalTab439: ['personal', 'personal_info', 'verification']
+            .includes(tabScope428),
           mode: fcHalForm ? 'halnagad' : 'normal' });
       const consentExtras={optionUnfilled,landingPending:landing0.pending,photoResults,cashUsage};
       // (v132) No consent evaluation/removal/status on halnagad
@@ -21872,13 +21994,40 @@ candidates.sort((a, b) => a.rank - b.rank);
   // old verdict with a fresh press still binds auto-Yes; a gate
   // published by benefit check alone is NOT a panel action.
   let fcHalActionBinding430 = null; // {id, headDob, actionAt, kind}
+  // (v4.9.439) Persist press binding on window with identity +
+  // expiry so an injector reload/reinjection between press,
+  // Verify and popup does not lose auto-Yes binding.
+  function fcHalBinding439() {
+    if (fcHalActionBinding430) return fcHalActionBinding430;
+    try {
+      const rec = window.__FC_HAL_ACTION_BINDING__;
+      if (rec && rec.id && fcNormalizeDobIso(rec.headDob || '')
+          && Number(rec.expiresAt) > Date.now()
+          && Number(rec.actionAt) <= Date.now() + 60000) {
+        fcHalActionBinding430 = { id: fcHalNormId(rec.id),
+          headDob: fcNormalizeDobIso(rec.headDob),
+          actionAt: Number(rec.actionAt),
+          kind: rec.kind || 'autofill', mode: rec.mode || rec.kind || 'autofill' };
+        return fcHalActionBinding430;
+      }
+      if (rec) window.__FC_HAL_ACTION_BINDING__ = null;
+    } catch (_) {}
+    return null;
+  }
+  function fcHalClearBinding439() {
+    fcHalActionBinding430 = null;
+    try { window.__FC_HAL_ACTION_BINDING__ = null; } catch (_) {}
+  }
   function fcHalBindAction430(id, headDob, kind, actionAt) {
     const nid = fcHalNormId(id);
     const dob = fcNormalizeDobIso(headDob || '');
     if (!nid || !dob) return null;
+    const at439 = Number(actionAt) || Date.now();
     fcHalActionBinding430 = { id: nid, headDob: dob,
-      actionAt: Number(actionAt) || Date.now(),
+      actionAt: at439,
       kind: kind || 'autofill', mode: kind || 'autofill' };
+    try { window.__FC_HAL_ACTION_BINDING__ = {
+      ...fcHalActionBinding430, expiresAt: at439 + 1800000 }; } catch (_) {}
     return fcHalActionBinding430;
   }
   function fcHalPopupDecision430(input) {
@@ -21962,7 +22111,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       const tok = fcAutoStartToken();
       if (tok) return 'tok:' + (tok.fingerprint || '') + ':' + (tok.dialogAt || '');
     } catch (_) {}
-    if (fcHalActionBinding430) {
+    if (fcHalBinding439()) {
       return 'action:' + (fcHalActionBinding430.actionAt || '');
     }
     return halnagadGate ? 'gate:' + (halnagadGate.at || '') : 'page';
@@ -22928,7 +23077,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcArmOnlyGeneration++;
       fcArmOnlyInFlightKey = '';
       fcCancelPreVerify('cleared', { dispatch: false });
-      halnagadGate = null; fcHalActionBinding430 = null;
+      halnagadGate = null; fcHalClearBinding439();
       fcClearAutoStart(); fcClearHalnagadCarry();
       try { fcClearPendingPhotosForFamily(); } catch (_) {}
       return;
@@ -23016,7 +23165,13 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
           if (generation !== fcArmOnlyGeneration) return;
           if (fill && fill.verifiedMismatch) {
-            halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
+            // (v4.9.439) Arm failure does not wipe fresh
+            // same-head gate/binding; popup identity check
+            // still blocks a different person.
+            if (!fcHalBinding439()
+                || Date.now() - Number(fcHalActionBinding430.actionAt || 0) >= 1800000) {
+              halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
+            }
             window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
               detail: { version: FC_INJECT_VERSION, success: false,
                 verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, armOnlyFailed: true,
@@ -23024,7 +23179,9 @@ candidates.sort((a, b) => a.rank - b.rank);
             }));
             return;
           }
-          const tok = fcArmAutoStart({ head: { nid: halnagadGate.id,
+          const tok = fcArmAutoStart(
+            (d.payload && d.payload.head) ? d.payload
+              : { head: { nid: halnagadGate.id,
               dob: (d.autoStart && (d.autoStart.headDob || d.autoStart.dob))
                 || (d.verification && (d.verification.dob
                   || d.verification.date_of_birth)) || '' } },
@@ -23150,7 +23307,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         }
         if (/^(না|no\b)/i.test(txt)) {
           fcClearAutoStart(); // user No wins for this opening
-          fcHalActionBinding430 = null;
+          fcHalClearBinding439();
           const vm = halnagadDialogVm();
           if (vm && vm.halnagadDialog) {
             halnagadUserSaidNo = String(vm.halnagadDialogAnimKey || '')
@@ -23301,7 +23458,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         const liveDialog = true;
         const boundToken = fcAutoStartToken();
         const boundPre = fcPreVerifyRecord();
-        const boundDob416 = (fcHalActionBinding430 && fcHalActionBinding430.headDob)
+        const boundDob416 = (fcHalBinding439() && fcHalActionBinding430.headDob)
           || (boundToken && boundToken.headDob)
           || (boundPre && boundPre.headDob)
           || (halnagadGate && halnagadGate.headDob) || '';
@@ -23309,7 +23466,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           formId: formIdNorm,
           formDob: (vm.data && (vm.data.date_of_birth || vm.data.dob)) || '',
           gate: halnagadGate, token: boundToken, pre: boundPre,
-          action: fcHalActionBinding430, now: Date.now() });
+          action: fcHalBinding439(), now: Date.now() });
         if (!decision430.bound) {
           if (opening.reported !== decision430.reasonKind) {
             opening.reported = decision430.reasonKind;
