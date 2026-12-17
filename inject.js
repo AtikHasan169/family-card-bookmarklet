@@ -131,7 +131,7 @@
   // name+size (not 0 B) while data[field] stays the stored path;
   // label metadata persists and the photo watcher reapplies it
   // after reload/remount. No File left in data[field].
-  // v141: fixing v264 (NOT v251 flow): normal partial
+  // v141: fixing v267 (NOT v251 flow): normal partial
   // Verification only pre-Verify kept; photo bytes manual
   // dataURL decode (no fetch(data:)), panel blob conversion,
   // gateway/relative resolve, stripped detection, pre-Verify
@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v262';
+  const FC_INJECT_ACTUAL_VERSION = 'v276';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -273,7 +273,7 @@
       if (m) {
         const panelN = Number(m[1]);
         const expected = panelN - 125;
-        if (panelN >= 240 && panelN < 269 && expected >= 115 && expected < 144) {
+        if (panelN >= 240 && panelN < 270 && expected >= 115 && expected < 145) {
           return 'v' + expected;
         }
       }
@@ -1570,29 +1570,12 @@ function fcChapraPaymentBanks(locationIds) {
       || Number(alias) === w;
   }
   function fcPouroSyncPermanent(obj, owner) {
-    // (v408 B2) Permanent pouro ward resolves only from
-    // permanent pool bound to permanent pouro.
+    // (v409 B9) Site-exact: permanent pouro is
+    // permanent_ward_id_pouro only. Invented alias stripped,
+    // never copied, never conflict.
     if (!obj || typeof obj !== 'object') return obj;
-    const opts = fcPouroOptsFrom(owner, obj, 'permanent');
-    const loaded = (opts.wardOptions || []).map((o) =>
-      Number(o && (o.id ?? o.value ?? o.ward_id))).filter((x) => x > 0);
-    const a = obj.permanent_ward_id_pouro;
-    const b = obj.permanent_ward_id_upazila_pouro;
-    const blank = (v) => v === undefined || v === null
-      || String(v).trim() === '' || Number(v) === 0;
-    if (blank(a) && !blank(b)) obj.permanent_ward_id_pouro = b;
-    else if (!blank(a) && !blank(b) && Number(a) !== Number(b)) {
-      if (loaded.includes(Number(a)) && !loaded.includes(Number(b))) {
-        obj.permanent_ward_id_upazila_pouro = a;
-      } else if (loaded.includes(Number(b))
-          && !loaded.includes(Number(a))) {
-        obj.permanent_ward_id_pouro = b;
-      } else obj._fcPermanentPouroAliasConflict = true;
-    }
-    if (Number(obj.permanent_ward_id_pouro)
-        === Number(obj.permanent_ward_id_upazila_pouro)) {
-      delete obj._fcPermanentPouroAliasConflict;
-    }
+    delete obj.permanent_ward_id_upazila_pouro;
+    delete obj._fcPermanentPouroAliasConflict;
     return obj;
   }
   function fcPouroOptsFrom(owner, obj, side) {
@@ -1688,7 +1671,18 @@ function fcChapraPaymentBanks(locationIds) {
   function fcSyncDisabilityKeys(row, person, opts) {
     if (!row || typeof row !== 'object') return row;
     const dis = fcDisabilityState(person || row);
+    { const src410 = person || row;
+      const vals410 = ['is_member_disabled','is_disabled']
+        .map((k) => src410[k]).filter((v) => v !== undefined
+          && v !== null && String(v).trim() !== '');
+      if (!dis.disabled && vals410.some((v) => Number(v) === 0 || /^(no|false)$/i.test(String(v).trim()))
+          && (vals410.some((v) => Number(v) === 1 || /^(yes|true)$/i.test(String(v).trim()))
+            || Number(src410.disability_type_id) > 0)) {
+        row.disabled_explicit = true;
+      } }
     row.is_member_disabled = dis.disabled ? 1 : 0;
+    if (!dis.disabled && Number(row.health_condition_id) === 206) row.health_condition_id = 203;
+    if (dis.disabled && Number(row.health_condition_id) === 203) row.health_condition_id = 206;
     // Live site rows carry is_member_disabled only; panel rows
     // keep both aliases in sync.
     if (opts && opts.siteOnly) delete row.is_disabled;
@@ -2527,12 +2521,25 @@ function fcChapraPaymentBanks(locationIds) {
     if (!vm) return '';
     // Live getActiveDraftId sources: draftId || data.draft_id ||
     // application.draft_id || route (route handled separately).
-    const v = vm.editingDraftId ?? vm.draftId ?? vm.draftApplicationId
-      ?? vm.draftApplicationBusinessId
-      ?? (vm.data && vm.data.draft_id)
-      ?? (vm.application && vm.application.draft_id)
-      ?? (vm.draftApplicant && vm.draftApplicant.draft_id) ?? '';
+    const v = [vm.editingDraftId, vm.draftId,
+      vm.data && vm.data.draft_id,
+      vm.application && vm.application.draft_id]
+      .find((x) => x !== null && x !== undefined
+        && String(x).trim() !== '') ?? '';
     return (v === null || v === undefined) ? '' : String(v).trim();
+  }
+  function fcMediaDraftIds410(vms) {
+    const ids = [];
+    for (const v of (vms || []).filter(Boolean)) {
+      try { if (v.$el && v.$el.isConnected === false) continue; } catch (_) {}
+      for (const id of [v.editingDraftId, v.draftId,
+          v.data && v.data.draft_id,
+          v.application && v.application.draft_id]) {
+        if (id !== null && id !== undefined && String(id).trim() !== ''
+            && !ids.includes(String(id).trim())) ids.push(String(id).trim());
+      }
+    }
+    return ids;
   }
   function mediaRouteDraftId(vm) {
     try {
@@ -2657,6 +2664,7 @@ function fcChapraPaymentBanks(locationIds) {
       for (const v of [vmHead, ...(allVms || [])]) {
         if (!v || seen.has(v)) continue;
         seen.add(v);
+        if (requireUpload && v.$el && v.$el.isConnected === false) continue;
         if (requireUpload
             ? (typeof v.uploadMediaField === 'function' || mediaVmMarkers(v).halnagad)
             : hasMediaStateVm(v)) cands.push(v);
@@ -3583,7 +3591,8 @@ function fcChapraPaymentBanks(locationIds) {
     const vDec = payload && payload._fcVerificationDecision;
     if (vDec && typeof vDec === 'object'
         && ['benefit','not_receiving','application',
-          'application_only','family_card_application']
+          'application_only','family_card_application',
+          'family_card_beneficiary']
           .includes(String(vDec.kind || vDec.verdict || ''))) return true;
     const vBody = payload && payload._fcVerificationBody;
     if (vBody && typeof vBody === 'object'
@@ -3597,7 +3606,8 @@ function fcChapraPaymentBanks(locationIds) {
     // carriers do not resurrect benefit evidence.
     if (verdict === 'none' && fresh) return false;
     if (fresh && ['benefit','not_receiving','application',
-        'application_only','family_card_application'].includes(verdict)) {
+        'application_only','family_card_application',
+        'family_card_beneficiary'].includes(verdict)) {
       return true;
     }
     const head = (payload && payload.head) || {};
@@ -3699,7 +3709,7 @@ function fcChapraPaymentBanks(locationIds) {
             ?? extra.doc_type) : extra);
       const mtypeKnown = mtype > 0;
       const mtypeOk = mtypeKnown && wantType > 0 && mtype === wantType;
-      if ((mid && id0 && !fcIdsMatch(mid, id0))
+      if ((mid && id0 && !fcIdsMatch(mid, id0, mdob || iso0))
           || (mid && mdob && iso0 && mdob !== iso0)) {
         // (v404 D H3) A marker stored under this identity's
         // canonical/legacy key but carrying other metadata is
@@ -3708,7 +3718,7 @@ function fcChapraPaymentBanks(locationIds) {
         return;
       }
       if (mtypeKnown && wantType > 0 && mtype !== wantType
-          && mid && fcIdsMatch(mid, id0) && mdob && mdob === iso0) {
+          && mid && fcIdsMatch(mid, id0, mdob) && mdob && mdob === iso0) {
         return; // BRN/NID distinct markers never block each other
       }
       if (!mid || !mdob || !iso0 || !mtypeOk) {
@@ -3751,7 +3761,7 @@ function fcChapraPaymentBanks(locationIds) {
         // + canonical type. Blank DOB/type is unknown: it blocks
         // blind create via lookup but is never cleared as a
         // specific proven marker.
-        if (mid && id && fcIdsMatch(mid, id)) {
+        if (mid && id && fcIdsMatch(mid, id, mdob || iso)) {
           if (iso && mdob && mdob === iso && mtypeOk) {
             seen.add(k); found.push({ key: k, marker });
           } else if (mtypeKnown && wantType > 0
@@ -4288,14 +4298,14 @@ function fcChapraPaymentBanks(locationIds) {
       const vmId = aliasIds[0] || '';
       const refill = o.refilledForHead || owner._fcRefilledForHead;
       const refillOk = !!(refill
-        && fcIdsMatch(refill.id || refill.headId, headId)
+        && fcIdsMatch(refill.id || refill.headId, headId, headDob, true)
         && fcNormalizeDobIso(refill.dob || refill.headDob || '')
           === headDob
         && Number(refill.generation) > 0
         && Number(refill.at || refill.timestamp) > 0
         && Number(refill.at || refill.timestamp) <= Date.now() + 60000);
       // Refill stamp never bypasses mismatched alias ID.
-      if (aliasIds.some((id) => !fcIdsMatch(id, headId))) {
+      if (aliasIds.some((id) => !fcIdsMatch(id, headId, headDob, !!(liveDob && liveDob === headDob)))) {
         throw new Error('direct save identity mismatch: form model is a different person — stopped before save, verification_number not overwritten');
       }
       if (liveDob && liveDob !== headDob) {
@@ -4399,7 +4409,7 @@ function fcChapraPaymentBanks(locationIds) {
         const meta = markerKey && fcUncertainMarkerRead(markerKey);
         const metaOk = !!(meta && markerIdentity
           && fcIdsMatch(meta.headId || meta.head_id
-            || meta.verification_number, headId)
+            || meta.verification_number, headId, headDob, true)
           && fcNormalizeDobIso(meta.dob || meta.date_of_birth || '')
             === headDob
           && fcUncertainStrictType(meta.verificationType
@@ -5389,7 +5399,7 @@ function fcChapraPaymentBanks(locationIds) {
         // sides first in every path; syncSameAsPermanent clicks
         // the tick afterwards only when panel says same.
         halnagadApplyAddress(vmHead, getVueNodes().allVms, payload || null,
-          { village: villageVal, ward_no: wardVal, post_code: postVal }, false);
+          { village: villageVal, village_custom: defs && defs.village_custom === true, ward_no: wardVal, post_code: postVal }, false);
       } catch (_) {}
       if (wardVal) {
         ['ward',  'ward_number', 'present_ward'].forEach(k => {
@@ -6168,7 +6178,11 @@ function fcChapraPaymentBanks(locationIds) {
       const av = h[a], bv = h[b];
       if (!isEmptyModelVal(av) && String(av).trim() !== '') present = true;
       if (!isEmptyModelVal(bv) && String(bv).trim() !== '') permanent = true;
-      if (!isEmptyModelVal(av) && !isEmptyModelVal(bv) && norm(av) !== norm(bv)) differ = true;
+      if (!isEmptyModelVal(av) && !isEmptyModelVal(bv) && norm(av) !== norm(bv)
+          && !(a === 'address_text' && defs.village_custom === true
+            && String(defs.village || '').trim()
+            && String(defs.village).trim() === String(h.address_text || '').trim()
+            && Number(h.same_as_permanent) === 1)) differ = true;
     }
     const defEvidence = [defs.village, defs.post_code, defs.ward_no]
       .some((v) => v !== undefined && v !== null && String(v).trim() !== '');
@@ -6231,13 +6245,15 @@ function fcChapraPaymentBanks(locationIds) {
         const sub = Number(o[prefix + 'sub_location_type']) || 0;
         if (!sub) out.push(prefix + 'sub_location_type');
         else if (sub === 2) {
-          if (blank(o[prefix + 'ward_id_union']
-              ?? o[prefix + 'ward_id_upazila_union'])) {
+          if (blank(prefix ? o[prefix + 'ward_id_union']
+              : (o[prefix + 'ward_id_union']
+                ?? o[prefix + 'ward_id_upazila_union']))) {
             out.push(prefix + 'ward_id_union');
           }
         } else if (sub === 1) {
-          if (blank(o[prefix + 'ward_id_pouro']
-              ?? o[prefix + 'ward_id_upazila_pouro'])) {
+          if (blank(prefix ? o[prefix + 'ward_id_pouro']
+              : (o[prefix + 'ward_id_pouro']
+                ?? o[prefix + 'ward_id_upazila_pouro']))) {
             out.push(prefix + 'ward_id_pouro');
           }
         }
@@ -6264,7 +6280,7 @@ function fcChapraPaymentBanks(locationIds) {
     else same = presentEvidence ? 1 : 0;
     if (same === 1) {
       for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
-        out[perm] = blank(out[coll]) ? null : out[coll];
+        if (!blank(out[coll])) out[perm] = out[coll];
       }
       // (v408 C M3) Site completeness both sides exact.
       const missing408 = fcAddressSiteMissing(out);
@@ -6344,9 +6360,16 @@ function fcChapraPaymentBanks(locationIds) {
           continue;
         }
         if (merged[k] === undefined || fcAddressNormVal(merged[k]) === '') continue;
+        const gramOverwrite416 = k === 'address'
+          && defs.village_custom === true
+          && String(defs.village || '').trim()
+          && String(defs.village).trim()
+            === String(head.address_text || merged[k] || '').trim();
         if (fcAddressNormVal(d[k]) === '' || same === 1
+            || gramOverwrite416
             || k.startsWith('permanent_')) d[k] = merged[k];
         if (fcAddressNormVal(af[k]) === '' || same === 1
+            || gramOverwrite416
             || k.startsWith('permanent_')) af[k] = merged[k];
         const panelKey = k.startsWith('permanent_')
           ? 'permanent_address_' + k.slice(10) : 'address_' + k;
@@ -6740,12 +6763,16 @@ function fcChapraPaymentBanks(locationIds) {
   let fcActiveWatcherBinding = null;
   function fcPayloadHeadId(payload) {
     const h = (payload && payload.head) || {};
+    const corr414 = (payload && payload.corrections
+      && payload.corrections.head) || {};
     const raw = (typeof fcRecordIdValue === 'function'
       ? fcRecordIdValue(h, true)
       : String(h.nid || h.nid_or_brn
         || h.verification_number || '').replace(/\D+/g, ''));
     return typeof fcCanonicalIdentityId === 'function'
-      ? fcCanonicalIdentityId(raw, h.dob || h.date_of_birth, 'NID')
+      ? fcCanonicalIdentityId(raw,
+          corr414.dob || corr414.date_of_birth
+            || h.dob || h.date_of_birth, 'NID')
       : raw;
   }
   // (v229) Canonical identity invariant. Head proof is NID + DOB
@@ -6975,14 +7002,13 @@ function fcChapraPaymentBanks(locationIds) {
         !== fcDobKeyValue(r.dob || r.date_of_birth)) return false;
     const gm = fcGenderIdOrNull(m.gender_id ?? m.gender) || 0;
     const gr = fcGenderIdOrNull(r.gender_id ?? r.gender) || 0;
-    if (gm && gr && gm !== gr) return false;
-    if (gm !== gr) return false;
+    if (gm && gr && gm !== gr) return false; // blank gender weaker, compatible
     const bnM = fcCanonNameVal(m.name_bn);
     const bnR = fcCanonNameVal(r.name_bn);
     const enM = fcCanonNameVal(m.name_en);
     const enR = fcCanonNameVal(r.name_en);
-    if (bnM && bnR && bnM !== bnR) return false;
-    if (enM && enR && enM !== enR) return false;
+    // (v409 B6) Shared script wins even if other script differs;
+    // no shared script is ambiguity, not duplicate creation.
     const shared = (bnM && bnM === bnR) || (enM && enM === enR);
     const bothBlank = !bnM && !enM && !bnR && !enR;
     return shared || bothBlank;
@@ -7081,6 +7107,19 @@ function fcChapraPaymentBanks(locationIds) {
         if (!dobOf(m) || !dobOf(r)) missingDob.push(idx);
       }
     });
+    // (v411) Global exact-signature assignment first.
+    (targets || []).forEach((m, idx) => {
+      if (!m || mapped[idx] || conflict(m)
+          || fcRecordCanonicalId(m, false)) return;
+      const rel = Number(m.relationship_id || m.relation_id || 0);
+      const exact = list.find((r, ri) => !used.has(ri) && r
+        && !conflict(r) && !fcRecordCanonicalId(r, false)
+        && roleOk(m, r)
+        && Number(r.relationship_id || r.relation_id || 0) === rel
+        && dobOf(r) === dobOf(m)
+        && fcBlankTwinSig408(r) === fcBlankTwinSig408(m));
+      if (exact) { mapped[idx] = exact; used.add(list.indexOf(exact)); }
+    });
     // (v406 B M3) Blank-ID twins name-aware; identical/
     // ambiguous twins fail (missing), never order-guess.
     (targets || []).forEach((m, idx) => {
@@ -7093,7 +7132,28 @@ function fcChapraPaymentBanks(locationIds) {
         && roleOk(m, r)
         && Number(r.relationship_id || r.relation_id || 0) === rel
         && dobOf(r) === dob);
-      if (!cands.length) return;
+      const nearBlankDob410 = list.filter((r, ri) => !used.has(ri) && r
+        && !conflict(r) && !fcRecordCanonicalId(r, false)
+        && roleOk(m, r)
+        && Number(r.relationship_id || r.relation_id || 0) === rel
+        && (!dob || !dobOf(r)) && dobOf(r) !== dob
+        && fcBlankTwinCompatible408({ ...m, dob: dobOf(r) || dob },
+          { ...r, dob: dobOf(r) || dob }));
+      const idCounterpart411 = list.some((r, ri) => !used.has(ri) && r
+        && !conflict(r) && fcRecordCanonicalId(r, false)
+        && roleOk(m, r)
+        && Number(r.relationship_id || r.relation_id || 0) === rel
+        && (dobOf(r) === dob || !dobOf(r) || !dob)
+        && fcBlankTwinCompatible408({ ...m, dob: dobOf(r) || dob },
+          { ...r, dob: dobOf(r) || dob }));
+      if (!cands.length) {
+        if (nearBlankDob410.length || idCounterpart411) {
+          missingDob.push(idx);
+          if (!mapped._fcAmbiguous407) mapped._fcAmbiguous407 = [];
+          mapped._fcAmbiguous407.push(idx);
+        }
+        return;
+      }
       const normN = (x) => fcCanonNameVal(x);
       const sig407 = (r) => fcBlankTwinSig408(r);
       const wantSig407 = sig407(m);
@@ -7107,19 +7167,58 @@ function fcChapraPaymentBanks(locationIds) {
         && !fcRecordCanonicalId(r, false) && sig407(r) === wantSig407).length;
       let row = null;
       const identicalGroup407 = targetCount407 > 1 || rowCount407 > 1;
-      if (identicalGroup407 && rowCount407 !== targetCount407) {
-        row = null; // identical blank-ID twins missing/extra: ambiguous
-      } else if (sameSig407.length === 1) row = sameSig407[0];
-      else if (sameSig407.length > 1 && rowCount407 === targetCount407) {
-        row = sameSig407[0]; // identical twins stable order
-      } else if (cands.length === 1 && !normN(m.name_bn)
-          && !normN(m.name_en)) row = cands[0];
+      // (v409 B6) Identical interchangeable twins map min(counts);
+      // deficit creates, surplus extras. Incompatible candidate
+      // is exact ambiguity, never duplicate creation.
+      const exact410 = cands.filter((r) => sig407(r) === wantSig407);
+      if (exact410.length >= 1) row = exact410[0];
+      else if (sameSig407.length === 1) row = sameSig407[0];
+      else if (cands.length === 1 && !normN(m.name_bn)
+          && !normN(m.name_en)
+          && !(fcGenderIdOrNull(m.gender_id ?? m.gender)
+            && fcGenderIdOrNull(cands[0].gender_id ?? cands[0].gender)
+            && fcGenderIdOrNull(m.gender_id ?? m.gender)
+              !== fcGenderIdOrNull(cands[0].gender_id ?? cands[0].gender))) {
+        row = cands[0];
+      }
       if (row) { mapped[idx] = row; used.add(list.indexOf(row)); }
-      else if (cands.length > 1 || sameSig407.length > 1
-          || (identicalGroup407 && rowCount407 !== targetCount407)) {
+      else if (cands.length >= 1) {
         missingDob.push(idx);
         if (!mapped._fcAmbiguous407) mapped._fcAmbiguous407 = [];
         mapped._fcAmbiguous407.push(idx);
+      }
+    });
+    (targets || []).forEach((m, idx) => {
+      if (!m || conflict(m)) return;
+      const rel0 = Number(m.relationship_id || m.relation_id || 0);
+      const counterpartUnused413 = list.some((r, ri) => !used.has(ri) && r
+        && !conflict(r)
+        && (!!fcRecordCanonicalId(r, false)
+          !== !!fcRecordCanonicalId(m, false))
+        && roleOk(m, r)
+        && Number(r.relationship_id || r.relation_id || 0) === rel0
+        && (dobOf(r) === dobOf(m) || !dobOf(r) || !dobOf(m))
+        && fcBlankTwinCompatible408({ ...m, dob: dobOf(r) || dobOf(m) },
+          { ...r, dob: dobOf(r) || dobOf(m) }));
+      if (counterpartUnused413) {
+        if (!mapped._fcAmbiguous407) mapped._fcAmbiguous407 = [];
+        if (!mapped._fcAmbiguous407.includes(idx)) mapped._fcAmbiguous407.push(idx);
+        if (!missingDob.includes(idx)) missingDob.push(idx);
+      }
+      if (!m || mapped[idx] || conflict(m)
+          || !fcRecordCanonicalId(m, false)) return;
+      const rel = Number(m.relationship_id || m.relation_id || 0);
+      const blankCounterpart411 = list.some((r, ri) => !used.has(ri) && r
+        && !conflict(r) && !fcRecordCanonicalId(r, false)
+        && roleOk(m, r)
+        && Number(r.relationship_id || r.relation_id || 0) === rel
+        && (dobOf(r) === dobOf(m) || !dobOf(r) || !dobOf(m))
+        && fcBlankTwinCompatible408({ ...m, dob: dobOf(r) || dobOf(m) },
+          { ...r, dob: dobOf(r) || dobOf(m) }));
+      if (blankCounterpart411) {
+        missingDob.push(idx);
+        if (!mapped._fcAmbiguous407) mapped._fcAmbiguous407 = [];
+        if (!mapped._fcAmbiguous407.includes(idx)) mapped._fcAmbiguous407.push(idx);
       }
     });
     if (o.allowEmpty) {
@@ -7164,8 +7263,7 @@ function fcChapraPaymentBanks(locationIds) {
             const targetCount407 = targets.filter((t) => t
               && !fcRecordCanonicalId(t, false)
               && sig407(t) === sig407(t407)).length;
-            if (rowCount407 > 0 && (rowCount407 >= targetCount407
-                || targetCount407 > 1)) continue;
+            if (rowCount407 >= targetCount407 && rowCount407 > 0) continue;
           }
         }
         // (v406 B H2) Self conflict hard-stops: never create
@@ -7310,7 +7408,7 @@ function fcChapraPaymentBanks(locationIds) {
     const maritalLabel408={102:'Unmarried',103:'Widow',104:'Separated',244:'Divorced',245:'Maritally Separated',276:'Widower'}[marital];
     if(maritalLabel408&&spouseRows407.length) spouseConflicts407.push('Marital status '+maritalLabel408+' conflicts with Husband/Wife member — stopped exact');
     {
-      const kept408=(Array.isArray(payload.identity_conflicts)?payload.identity_conflicts:[]).filter((x)=>!/spouse members|conflicts with Husband\/Wife member/i.test(String(x)));
+      const kept408=(Array.isArray(payload.identity_conflicts)?payload.identity_conflicts:[]).filter((x)=>!/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x)));
       payload.identity_conflicts=Array.from(new Set([...kept408,...spouseConflicts407]));
       if(!payload.identity_conflicts.length) delete payload.identity_conflicts;
     }
@@ -7336,7 +7434,7 @@ function fcChapraPaymentBanks(locationIds) {
         const stampedS=payload.full_form_dump._fcOwner
           &&payload.full_form_dump._fcOwner.headKey;
         const ownKeyS=(typeof fcHeadIdentityKey==='function')
-          ?fcHeadIdentityKey(payload):'';
+          ?(()=>{try{return fcHeadIdentityKey(payload);}catch(_){return '';}})():'';
         // (v402 D H1) Dump spouse only on exact NID+DOB or a
         // valid owner stamp equal to current head key. No-ID /
         // blank-DOB / different-DOB dump is rejected.
@@ -7449,23 +7547,31 @@ function fcChapraPaymentBanks(locationIds) {
   function fcMobileDigits(v) {
     const d = String(v ?? '').replace(/[০-৯]/g,
       (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c)).replace(/\D+/g, '');
-    return /^8801\d{9}$/.test(d) ? d.slice(2) : d;
+    const n = /^8801\d{9}$/.test(d) ? d.slice(2) : d;
+    // (v4.9.418) Valid mobile only: 0/short/invalid is blank,
+    // never a head/Self/panel/session/export/Request number.
+    return /^01\d{9}$/.test(n) ? n : '';
   }
   function fcPermanentMobileState(payload) {
     const head = (payload && payload.head) || {};
     const corr = (payload && payload.corrections
       && payload.corrections.head) || {};
-    if (Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')) {
-      return { has: true, value: fcMobileDigits(corr.permanent_mobile) || null };
-    }
-    if (Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
-      return { has: true, value: fcMobileDigits(head.permanent_mobile) || null };
-    }
-    if (Object.prototype.hasOwnProperty.call(head, 'permanent_address_mobile')) {
-      return { has: true,
-        value: fcMobileDigits(head.permanent_address_mobile) || null };
-    }
-    return { has: false, value: null };
+    // (v4.9.418) Explicit null/blank permanent stands; a
+    // non-blank invalid value (0/short) is absent/preserve,
+    // never an explicit null clear, and never erases a valid
+    // lower-priority carrier.
+    const stateOf = (obj, key) => {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) return null;
+      const raw = obj[key];
+      if (raw === null || String(raw).trim() === '')
+        return { has: true, value: null };
+      const v = fcMobileDigits(raw);
+      return v ? { has: true, value: v } : null;
+    };
+    return stateOf(corr, 'permanent_mobile')
+      || stateOf(head, 'permanent_mobile')
+      || stateOf(head, 'permanent_address_mobile')
+      || { has: false, value: null };
   }
   function fcEnforceMobileMapping(payload, opts) {
     if (!payload || !payload.head || typeof payload.head !== 'object') {
@@ -7476,14 +7582,56 @@ function fcChapraPaymentBanks(locationIds) {
       && typeof payload.corrections.head === 'object')
       ? payload.corrections.head : null;
     let changed = false;
+    const isSelfRow418 = (m) => !!m && (m.is_self === true
+      || Number(m.relationship_id || m.relation_id) === 260
+      || m.relation === 'Head/Self' || m.relation === 'Self');
     const corrMobile = corr ? fcMobileDigits(corr.mobile_number) : '';
-    const applicant = corrMobile
-      || fcMobileDigits(head.mobile_number || head.mobile || head.phone);
-    if (corrMobile && corr.mobile_number !== corrMobile) {
-      corr.mobile_number = corrMobile; changed = true;
+    // (v4.9.418) Restore order: valid correction, valid head,
+    // then a valid same-head Self-row carrier. A different
+    // member number is never adopted as applicant mobile.
+    const headKey418 = (typeof fcHeadIdentityKey === 'function')
+      ? (() => { try { return fcHeadIdentityKey(payload); } catch (_) { return ''; } })() : '';
+    const selfIdentityOk418 = (m) => {
+      if (!headKey418
+          || typeof fcHeadIdentityKey !== 'function') return true;
+      let k = ''; try { k = fcHeadIdentityKey({ head: m }); } catch (_) {}
+      return !k || k === headKey418;
+    };
+    let selfMobile418 = '';
+    for (const m of (Array.isArray(payload.family_members)
+        ? payload.family_members : [])) {
+      if (isSelfRow418(m) && selfIdentityOk418(m)) {
+        selfMobile418 = fcMobileDigits(
+          m.mobile_number || m.mobile || m.phone);
+        if (selfMobile418) break;
+      }
     }
-    if (applicant && head.mobile_number !== applicant) {
-      head.mobile_number = applicant; changed = true;
+    if (!selfMobile418 && payload.full_form_dump
+        && Array.isArray(payload.full_form_dump.family_members_raw)) {
+      for (const row of payload.full_form_dump.family_members_raw) {
+        if (isSelfRow418(row) && selfIdentityOk418(row)) {
+          selfMobile418 = fcMobileDigits(
+            row.mobile_number || row.mobile || row.phone);
+          if (selfMobile418) break;
+        }
+      }
+    }
+    const applicant = corrMobile
+      || fcMobileDigits(head.mobile_number || head.mobile || head.phone)
+      || selfMobile418;
+    if (corr && 'mobile_number' in corr) {
+      if (corrMobile && corr.mobile_number !== corrMobile) {
+        corr.mobile_number = corrMobile; changed = true;
+      } else if (!corrMobile) {
+        delete corr.mobile_number; changed = true;
+      }
+    }
+    if (applicant) {
+      if (head.mobile_number !== applicant) {
+        head.mobile_number = applicant; changed = true;
+      }
+    } else if ('mobile_number' in head) {
+      delete head.mobile_number; changed = true;
     }
     for (const k of ['mobile', 'phone', 'address_mobile']) {
       if (k in head) { delete head[k]; changed = true; }
@@ -7497,6 +7645,13 @@ function fcChapraPaymentBanks(locationIds) {
       if (corr && Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')
           && corr.permanent_mobile !== perm.value) {
         corr.permanent_mobile = perm.value; changed = true;
+      }
+    }
+    if (!perm.has) {
+      for (const obj of [head, corr]) {
+        if (obj && 'permanent_mobile' in obj) {
+          delete obj.permanent_mobile; changed = true;
+        }
       }
     }
     if ('permanent_address_mobile' in head) {
@@ -7523,6 +7678,8 @@ function fcChapraPaymentBanks(locationIds) {
       } else if (isSelf(m)) {
         if (applicant && m.mobile_number !== applicant) {
           m.mobile_number = applicant; changed = true;
+        } else if (!applicant && 'mobile_number' in m) {
+          delete m.mobile_number; changed = true;
         }
       } else if (!own || (applicant && own === applicant
           && !m.mobile_explicit && !m._fcMobileExplicit
@@ -7557,10 +7714,23 @@ function fcChapraPaymentBanks(locationIds) {
             'account_number', 'mfs_name']) {
           if (k in dh) { delete dh[k]; changed = true; }
         }
+        if ('mobile_number' in dh) {
+          const mv = fcMobileDigits(dh.mobile_number);
+          if (mv && dh.mobile_number !== mv) {
+            dh.mobile_number = mv; changed = true;
+          } else if (!mv) { delete dh.mobile_number; changed = true; }
+        }
         if (Object.prototype.hasOwnProperty.call(dh, 'permanent_mobile')) {
-          const v = fcMobileDigits(dh.permanent_mobile) || null;
-          if (dh.permanent_mobile !== v) { dh.permanent_mobile = v; changed = true; }
-          if (opts && opts.trustDump && !perm.has
+          const rawPerm418 = dh.permanent_mobile;
+          const v = (rawPerm418 === null
+            || String(rawPerm418).trim() === '')
+            ? null : fcMobileDigits(rawPerm418);
+          if (v === '') {
+            delete dh.permanent_mobile; changed = true;
+          } else if (dh.permanent_mobile !== v) {
+            dh.permanent_mobile = v; changed = true;
+          }
+          if (v !== '' && opts && opts.trustDump && !perm.has
               && !Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
             head.permanent_mobile = v; changed = true;
           }
@@ -7578,8 +7748,9 @@ function fcChapraPaymentBanks(locationIds) {
             if (own && row.mobile_number !== own) {
               row.mobile_number = own; changed = true;
             } else if (!own && 'mobile_number' in row
-                && row.mobile_number !== null) {
-              row.mobile_number = null; changed = true;
+                && row.mobile_number !== null
+                && String(row.mobile_number).trim() !== '') {
+              delete row.mobile_number; changed = true;
             }
           } else if (!own || (applicant && own === applicant)) {
             if ('mobile_number' in row) { delete row.mobile_number; changed = true; }
@@ -7621,7 +7792,7 @@ function fcChapraPaymentBanks(locationIds) {
     if (String(head.doc_type || '').toUpperCase() === 'BRN') {
       conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
     }
-    if (head && typeof head === 'object') head.doc_type = 'NID';
+    if (head && typeof head === 'object' && String(head.doc_type||'').toUpperCase() !== 'BRN') head.doc_type = 'NID';
     if (head && typeof head === 'object'
         && typeof fcApplyBankSelectionToHead === 'function') {
       fcApplyBankSelectionToHead(head);
@@ -7632,6 +7803,7 @@ function fcChapraPaymentBanks(locationIds) {
     if (!fcRecordAliasConflict(head, true)) {
       fcSyncRecordAliases(head, true);
     }
+    fcEnforceMobileMapping(payload);
     const headId = fcRecordCanonicalId(head, true);
     const headDob = fcDobKeyValue(head.dob || head.date_of_birth);
     const byId = new Map(); const members = [];
@@ -7658,6 +7830,8 @@ function fcChapraPaymentBanks(locationIds) {
         if (dob && firstDob && dob !== firstDob) {
           conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
             + ': family members have different dates of birth.');
+          members.push(m);
+          continue;
         }
         fcMergeDuplicatePerson(first, m);
         continue;
@@ -7735,8 +7909,10 @@ function fcChapraPaymentBanks(locationIds) {
       if (Object.keys(nextCorr).length) payload.corrections.members = nextCorr;
       else delete payload.corrections.members;
     }
-    const prior = Array.isArray(payload.identity_conflicts)
-      ? payload.identity_conflicts : [];
+    const prior = (Array.isArray(payload.identity_conflicts)
+      ? payload.identity_conflicts : []).filter((x) =>
+      !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x))
+      || /spouse members|conflicts with Husband\/Wife member/i.test(String(x)));
     const all = Array.from(new Set([...prior, ...conflicts]));
     if (all.length) payload.identity_conflicts = all;
     else delete payload.identity_conflicts;
@@ -7858,7 +8034,7 @@ function fcChapraPaymentBanks(locationIds) {
     const hg=(payload&&payload.halnagad)||{};
     const hgAt = Number(hg.at) || Date.parse(String(hg.at || '')) || 0;
     const hgOk = !!(hg.program && hg.headId && hg.headDob
-      && fcIdsMatch(hg.headId, fcPayloadHeadId(payload))
+      && fcIdsMatch(hg.headId, fcPayloadHeadId(payload), hg.headDob, true)
       && fcNormalizeDobIso(hg.headDob)
         === fcNormalizeDobIso(head.dob || head.date_of_birth || '')
       && hgAt && hgAt <= Date.now() + 60000
@@ -7984,7 +8160,42 @@ function fcChapraPaymentBanks(locationIds) {
   function fcPanelMobile(payload){
     const h=(payload&&payload.head)||{};
     const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
-    return toEnDigits(String(corr.mobile_number||h.mobile_number||h.mobile||'')).replace(/\D+/g,'');
+    // (v4.9.418) Valid only; valid correction/head, then a
+    // valid same-head Self carrier. 0/short is blank.
+    const headKey418=(typeof fcHeadIdentityKey==='function')
+      ?(()=>{try{return fcHeadIdentityKey(payload);}catch(_){return '';}})():'';
+    const selfOk418=(m)=>{
+      if(!headKey418||typeof fcHeadIdentityKey!=='function')return true;
+      let k='';try{k=fcHeadIdentityKey({head:m});}catch(_){}
+      return !k||k===headKey418;
+    };
+    let selfMob418='';
+    for(const m of (Array.isArray(payload&&payload.family_members)
+        ?payload.family_members:[])){
+      if(m&&(m.is_self===true
+          ||Number(m.relationship_id||m.relation_id)===260
+          ||m.relation==='Head/Self'||m.relation==='Self')
+          &&selfOk418(m)){
+        selfMob418=fcMobileDigits(m.mobile_number||m.mobile||m.phone);
+        if(selfMob418)break;
+      }
+    }
+    if(!selfMob418&&payload&&payload.full_form_dump
+        &&Array.isArray(payload.full_form_dump.family_members_raw)){
+      for(const row of payload.full_form_dump.family_members_raw){
+        if(row&&(row.is_self===true
+            ||Number(row.relationship_id||row.relation_id)===260
+            ||row.relation==='Head/Self'||row.relation==='Self')
+            &&selfOk418(row)){
+          selfMob418=fcMobileDigits(
+            row.mobile_number||row.mobile||row.phone);
+          if(selfMob418)break;
+        }
+      }
+    }
+    return fcMobileDigits(corr.mobile_number)
+      ||fcMobileDigits(h.mobile_number||h.mobile||h.phone)
+      ||selfMob418;
   }
   function fcIsMarriedSelected(vm, allVms){
     // (v247) ID only; site label substring treats Unmarried
@@ -8038,7 +8249,7 @@ function fcChapraPaymentBanks(locationIds) {
       unwrap(); return false;
     }
     if (vm._fcUnmarriedArm) {
-      if (fcIdsMatch(vm._fcUnmarriedArm.headId, headId)
+      if (fcIdsMatch(vm._fcUnmarriedArm.headId, headId, headDob, true)
           && vm._fcUnmarriedArm.headDob === headDob) {
         const arm0 = vm._fcUnmarriedArm;
         const installed = ['validateTab','buildTabPayload',
@@ -8094,7 +8305,7 @@ function fcChapraPaymentBanks(locationIds) {
           src.nid_or_brn, src.brn_id, src.brn]
           .map((v) => String(v || '').replace(/\D+/g, ''))
           .filter(Boolean);
-        if (!aliases.every((id) => fcIdsMatch(headId, id))) {
+        if (!aliases.every((id) => fcIdsMatch(headId, id, headDob))) {
           return false;
         }
         if (src === ben && aliases.length) benIdOk = true;
@@ -8384,16 +8595,32 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return {changed,mobile:mob,spouseChanged,maritalChanged,maritalStatus:personalTab?want.maritalStatus:0,hasHusband:spouseNames.hasHusband,marriedSelected,spouseBlocked,personalMobileOnly:true,tabKey,scoped:mobileTab};
   }
-  function fcIdsMatch(a, b) {
+  function fcIdsMatch(a, b, dob, allowSmart10) {
     const x = String(a || '').replace(/\D+/g, '');
     const y = String(b || '').replace(/\D+/g, '');
     if (!x || !y) return false;
+    const iso414 = fcNormalizeDobIso(dob || '');
+    const year414 = /^\d{4}-/.test(iso414) ? iso414.slice(0, 4) : '';
+    // Known DOB: every 17-digit side must start with the DOB
+    // birth year, even on exact match — wrong year stops.
+    if (year414 && ((x.length === 17 && x.slice(0, 4) !== year414)
+        || (y.length === 17 && y.slice(0, 4) !== year414))) return false;
     if (x === y) return true;
-    // Suffix match ONLY for 13-digit NID vs 17-digit birth-year
-    // prefixed form. 10-digit and BRN require exact match.
+    // 13<->17 is identity proof only with DOB-year proof:
+    // suffix alone never matches a wrong-birth-year 17-digit.
+    // 10-digit and BRN require exact match.
     const pair = x.length < y.length ? [x, y] : [y, x];
-    return pair[0].length === 13 && pair[1].length === 17
-      && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
+    if (pair[0].length === 13 && pair[1].length === 17) {
+      return !!year414 && pair[1].slice(0, 4) === year414
+        && pair[1].slice(-13) === pair[0];
+    }
+    // (v415) 10<->17 smart/old NID: compatible only when the
+    // caller opts in AND supplies the exact DOB (equality with
+    // the live DOB is checked by those callers) whose year the
+    // 17-digit starts with. Default stays exact-only.
+    return allowSmart10 === true && pair[0].length === 10
+      && pair[1].length === 17 && !!year414
+      && pair[1].slice(0, 4) === year414;
   }
   function fcIdentityIdsFrom(obj) {
     if (!obj || typeof obj !== 'object') return [];
@@ -8448,9 +8675,11 @@ function fcChapraPaymentBanks(locationIds) {
     const dobRequired = arguments.length >= 3;
     const wantDob = fcNormalizeDobIso(expectedDob || '');
     const expected = String(expectedId || '').replace(/\D+/g, '');
-    const ids = []; const dobs = [];
+    const ids = []; const dobs = []; let lockedBlank411 = false;
     for (const v of (vms || [])) {
       if (!v || (v.$el && v.$el.isConnected === false)) continue;
+      if (typeof fcAdminDobLockedFrom === 'function'
+          && fcAdminDobLockedFrom(v.data || v.form || v, v)) lockedBlank411 = true;
       const ben = v.beneficiary || (v.data && v.data.beneficiary) || null;
       const selfRows = (Array.isArray(v.familyMembers)
         ? v.familyMembers : [])
@@ -8470,14 +8699,14 @@ function fcChapraPaymentBanks(locationIds) {
       return { status: ids.length ? 'present' : 'blank', ids, dobs,
         matched: false };
     }
-    if (ids.some((id) => !fcIdsMatch(expected, id))) {
+    if (ids.some((id) => !fcIdsMatch(expected, id, wantDob, true))) {
       return { status: 'mismatch', ids, dobs, matched: false };
     }
-    if (!ids.some((id) => fcIdsMatch(expected, id))) {
+    if (!ids.some((id) => fcIdsMatch(expected, id, wantDob, true))) {
       return { status: 'blank', ids, dobs, matched: false };
     }
     if (dobRequired) {
-      if (!wantDob || !dobs.length
+      if (!wantDob || (!dobs.length && !lockedBlank411)
           || !dobs.every((d) => d === wantDob)) {
         return { status: dobs.length ? 'dob-mismatch' : 'dob-blank',
           ids, dobs, matched: false };
@@ -8515,8 +8744,8 @@ function fcChapraPaymentBanks(locationIds) {
       }
     }
     if (!expected) return { matched: false, mismatch: false, ids, dobs };
-    const idMatched = ids.some((id) => fcIdsMatch(expected, id));
-    const mismatch = ids.some((id) => !fcIdsMatch(expected, id));
+    const idMatched = ids.some((id) => fcIdsMatch(expected, id, wantDob, true));
+    const mismatch = ids.some((id) => !fcIdsMatch(expected, id, wantDob, true));
     const dobOk = !dobRequired || (!!wantDob && dobs.length > 0
       && dobs.every((d) => d === wantDob));
     return { matched: idMatched && !mismatch && dobOk,
@@ -8552,19 +8781,22 @@ function fcChapraPaymentBanks(locationIds) {
         || v.data || v.form));
     const draftIds407 = [];
     for (const v of activeVms407) {
-      let id = '';
-      try { id = (typeof mediaDraftIdValue === 'function' && mediaDraftIdValue(v)) || ''; } catch (_) {}
-      id = id || v.editingDraftId || v.draftApplicationBusinessId || '';
-      if (id && !draftIds407.includes(String(id))) draftIds407.push(String(id));
+      // (v409 B5) Raw VM carriers only: getActiveDraftId falls
+      // back to route, business ID is a different namespace.
+      for (const id of [v.editingDraftId, v.draftId,
+          v.data && v.data.draft_id,
+          v.application && v.application.draft_id]) {
+        if (id !== null && id !== undefined && String(id).trim() !== ''
+            && !draftIds407.includes(String(id).trim())) {
+          draftIds407.push(String(id).trim());
+        }
+      }
     }
-    // (v408 B8) Route draft_id exact vs VM: conflict
-    // invalidates draft binding.
-    if (draftIds407.length === 1) {
-      draftId = draftId && String(draftId) !== draftIds407[0]
-        ? '' : draftIds407[0];
-    } else if (draftIds407.length > 1 && !draftId) draftId = '';
-    else if (draftIds407.length > 1 && draftId
-        && !draftIds407.includes(String(draftId))) draftId = '';
+    const draftConflict409 = draftIds407.length > 1
+      || !!(draftId && draftIds407.length === 1
+        && String(draftId) !== draftIds407[0]);
+    if (draftConflict409) draftId = '';
+    else if (draftIds407.length === 1) draftId = draftIds407[0];
     return {
       id: fcPayloadHeadId(payload),
       headKey: fcHeadIdentityKey(payload),
@@ -8576,6 +8808,8 @@ function fcChapraPaymentBanks(locationIds) {
       epoch: fcWatcherEpoch,
       route: String((typeof location !== 'undefined' && location.pathname) || ''),
       draftId: draftId || '',
+      draftConflict: draftConflict409,
+      vmDraftIds: draftIds407,
       routeDraftId: route.draftId || '',
       tokenHash: route.tokenHash || '',
       at: Date.now(),
@@ -8612,14 +8846,14 @@ function fcChapraPaymentBanks(locationIds) {
         || Date.now() - Number(binding.at) > 30 * 60 * 1000) {
       return false;
     }
+    if (binding.draftConflict) return false;
     const route = fcRouteDraftToken();
     if (binding.routeDraftId) {
       if (!route.draftId
           || String(route.draftId) !== String(binding.routeDraftId)) {
         return false;
       }
-      if (binding.draftId
-          && String(binding.draftId) !== String(binding.routeDraftId)) {
+      if (String(binding.draftId || '') !== String(binding.routeDraftId)) {
         return false;
       }
     }
@@ -8628,10 +8862,12 @@ function fcChapraPaymentBanks(locationIds) {
         return false;
       }
     }
-    if (binding.draftId && Array.isArray(vms)) {
-      const now = fcFormBinding({ head: { nid: binding.id } }, binding.kind, vms);
-      if (!now.draftId
-          || String(now.draftId) !== String(binding.draftId)) return false;
+    if (Array.isArray(vms) && vms.length) {
+      const now = fcFormBinding({ head: { nid: binding.id,
+        dob: binding.headDob } }, binding.kind, vms);
+      if (now.draftConflict) return false;
+      if (binding.draftId && (!now.draftId
+          || String(now.draftId) !== String(binding.draftId))) return false;
     }
     if (o.requireDraft && !binding.draftId) return false;
     if (o.requireToken && !binding.tokenHash) return false;
@@ -8656,12 +8892,19 @@ function fcChapraPaymentBanks(locationIds) {
       try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = null; } catch (_) {}
       return null;
     }
+    const binding409 = fcFormBinding(payload, 'halnagad', vms || []);
+    if (binding409.draftConflict) {
+      fcHalnagadExplicitArm = null;
+      fcHalnagadArmClearedAt = Date.now();
+      try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = null; } catch (_) {}
+      return null;
+    }
     fcHalnagadExplicitArm = { id: armId, headKey: fcHeadIdentityKey(payload),
       headDob: fcDobKeyValue(payload && payload.head && (payload.head.dob || payload.head.date_of_birth)),
       runId: payload && payload._fcBinding ? payload._fcBinding.runId : '',
       generation: payload && payload._fcBinding ? payload._fcBinding.generation : '',
       at: Date.now(), source: source || 'autofill',
-      binding: fcFormBinding(payload, 'halnagad', vms || []) };
+      binding: binding409 };
     try { window.__FC_HALNAGAD_EXPLICIT_ARM__ = fcHalnagadExplicitArm; } catch (_) {}
     return fcHalnagadExplicitArm;
   }
@@ -8671,7 +8914,7 @@ function fcChapraPaymentBanks(locationIds) {
       && rec.binding.headDob
       && rec.binding.headKey === rec.headKey
       && rec.binding.headDob === rec.headDob
-      && fcIdsMatch(rec.binding.id || rec.id, rec.id)
+      && fcIdsMatch(rec.binding.id || rec.id, rec.id, rec.headDob, true)
       && Date.now() - (rec.at || 0) < 1800000
       && Number(rec.at || 0) <= Date.now() + 5000
       && (rec.at || 0) > fcHalnagadArmClearedAt);
@@ -8715,17 +8958,17 @@ function fcChapraPaymentBanks(locationIds) {
       return false;
     }
     const pid = fcPayloadHeadId(payload);
-    if (pid && !fcIdsMatch(arm.id, pid)) return false;
+    if (pid && !fcIdsMatch(arm.id, pid, arm.headDob)) return false;
     if (payload && arm.headKey && fcHeadIdentityKey(payload)
         && arm.headKey !== fcHeadIdentityKey(payload)) return false;
     if (arm.binding && (!arm.binding.headKey || !arm.binding.headDob)) return false;
     const bind = binding || arm.binding || null;
-    if (bind && bind.id && !fcIdsMatch(bind.id, arm.id)) return false;
+    if (bind && bind.id && !fcIdsMatch(bind.id, arm.id, arm.headDob)) return false;
     if (Array.isArray(vms)) {
       const live = fcLiveIdentityState(vms, arm.id, arm.headDob || (bind && bind.headDob) || '');
       if (!live.matched) return false;
       if (bind && !fcBindingStillValid(bind, vms, { ignoreEpoch: true,
-        requireToken: !!bind.tokenHash, requireDraft: !!bind.draftId })) return false;
+        requireToken: !!bind.tokenHash, requireDraft: !!(bind.draftId || bind.routeDraftId || bind.draftConflict) })) return false;
     }
     return true;
   }
@@ -8847,7 +9090,7 @@ function fcChapraPaymentBanks(locationIds) {
       && (flag.headDob || flag.dob)) || '');
     const payloadDob = fcNormalizeDobIso((payload && payload.head
       && (payload.head.dob || payload.head.date_of_birth)) || '');
-    if (!flagId || !headId || !fcIdsMatch(flagId, headId)
+    if (!flagId || !headId || !fcIdsMatch(flagId, headId, flagDob, true)
         || !flagDob || !payloadDob || payloadDob !== flagDob) {
       fcHalnagadAutoStart = null;
       try { window.__FC_HALNAGAD_AUTOSTART__ = null; } catch (_) {}
@@ -8931,10 +9174,10 @@ function fcChapraPaymentBanks(locationIds) {
     const active = fcActiveWatcherBinding;
     if (active && (active.kind !== 'normal'
         || active.headKey !== bind.headKey
-        || !fcIdsMatch(active.id, bind.id)
+        || !fcIdsMatch(active.id, bind.id, bind.headDob, true)
         || active.headDob !== bind.headDob)) return false;
     return fcBindingStillValid(bind, vms, {
-      requireDraft: !!bind.draftId, requireToken: !!bind.tokenHash });
+      requireDraft: !!(bind.draftId || bind.routeDraftId || bind.draftConflict), requireToken: !!bind.tokenHash });
   }
   function fcNormalWatcherGuard(epoch, binding) {
     return () => {
@@ -9789,7 +10032,7 @@ function fcChapraPaymentBanks(locationIds) {
       maritalIds = [LOOKUP_IDS.marital.unmarried];
     }
 
-    const isDisabled = Number(m.is_disabled) === 1 || Number(m.is_member_disabled) === 1;
+    const isDisabled = fcDisabilityState(m).disabled;
     const health = isDisabled ? OPTION_PATTERNS.healthUnfit : OPTION_PATTERNS.healthFit;
     const healthIds = isDisabled
       ? [LOOKUP_IDS.health.disabled, LOOKUP_IDS.health.completelyDisabled]
@@ -10518,28 +10761,29 @@ function fcChapraPaymentBanks(locationIds) {
             && fcDobKeyValue(r.dob || r.date_of_birth) === rowDob);
           if (sameRows.length > 1) {
             const rowSig407 = [fcCanonNameVal(row.name_bn),
-              fcCanonNameVal(row.name_en)].join('|');
+              fcCanonNameVal(row.name_en),
+              fcGenderIdOrNull(row.gender_id ?? row.gender) || 0].join('|');
             const distinct407 = new Set(sameRows.map((r) =>
-              [fcCanonNameVal(r.name_bn), fcCanonNameVal(r.name_en)].join('|')));
-            if (!rowSig407.replace('|','') || distinct407.size !== sameRows.length) return;
+              [fcCanonNameVal(r.name_bn), fcCanonNameVal(r.name_en),
+               fcGenderIdOrNull(r.gender_id ?? r.gender) || 0].join('|')));
+            if (!rowSig407.replace(/\|/g,'')) return;
           }
           const liveIds = new Set(rows.map((r) => idDob(r))
             .filter(Boolean));
           const cands0 = members.filter((m, idx) => !used.has(idx)
-            && !(idDob(m) && liveIds.has(idDob(m)))
+            && !fcRecordCanonicalId(m, false)
             && isSelfMember(m) === rowSelf
             && rowRel > 0
             && Number(m.relationship_id || m.relation_id || 0) === rowRel
             && rowDob
             && fcDobKeyValue(m.dob || m.date_of_birth) === rowDob);
-          const rowName407 = [fcCanonNameVal(row.name_bn),
-            fcCanonNameVal(row.name_en)].join('|');
-          const namedCands407 = rowName407.replace('|','')
-            ? cands0.filter((m) =>
-                [fcCanonNameVal(m.name_bn), fcCanonNameVal(m.name_en)].join('|')
-                  === rowName407)
-            : [];
-          const cands = namedCands407.length ? namedCands407 : cands0;
+          // (v409 B6) Shared-name/gender compatible only; never
+          // relation+DOB fallback onto wrong name/gender.
+          const compat410 = cands0.filter((m) =>
+            fcBlankTwinCompatible408(m, row));
+          const exact410 = compat410.filter((m) =>
+            fcBlankTwinSig408(m) === fcBlankTwinSig408(row));
+          const cands = exact410.length ? [exact410[0]] : compat410;
           if (cands.length === 1) {
             member = cands[0];
             used.add(members.indexOf(member));
@@ -10616,6 +10860,12 @@ function fcChapraPaymentBanks(locationIds) {
             dis.disabled ? 1 : 0) || changed;
         }
         if ('is_disabled' in row) { delete row.is_disabled; changed = true; }
+        if (!dis.disabled && Number(row.health_condition_id) === 206) {
+          changed = setReactive(vm, row, 'health_condition_id', 203) || changed;
+        }
+        if (dis.disabled && Number(row.health_condition_id) === 203) {
+          changed = setReactive(vm, row, 'health_condition_id', 206) || changed;
+        }
         const wantType = dis.disabled ? (dis.typeId || null) : null;
         if ((row.disability_type_id ?? null) !== wantType) {
           changed = fcSetReactiveClear(vm, row,
@@ -10689,7 +10939,7 @@ function fcChapraPaymentBanks(locationIds) {
           // account_number (Programme 24 does not require it); a
           // watcher-copied old/new mobile there is cleared, a
           // different explicit account number stands.
-          const mob = toEnDigits(String(v)).replace(/\D+/g, '');
+          const mob = fcMobileDigits(v);
           if (!mob) continue;
           const oldMob = toEnDigits(String(headTarget.mobile || '')).replace(/\D+/g, '');
           if (!background || !oldMob) changed = setReactive(vmHead, headTarget, 'mobile', mob) || changed;
@@ -10717,7 +10967,7 @@ function fcChapraPaymentBanks(locationIds) {
         // (v246) Halnagad never writes Self row mobile_number.
         if(halPersonalMobileOnly)continue;
         if (background && !isEmptyModelVal(headRow[k]) && !isDigitsOnlyName(headRow[k])) continue;
-        changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v) || changed;
+        changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? fcMobileDigits(v) : v) || changed;
       }
     }
     if (memberNameByIdx && memberNameByIdx.size && vmMembers && Array.isArray(vmMembers.familyMembers)) {
@@ -10784,11 +11034,21 @@ function fcChapraPaymentBanks(locationIds) {
       : String(raw || '').trim();
     const source = String((vm && vm.halnagadMigrateSource) || '').trim().toLowerCase();
     const rawStatus = (raw && typeof raw === 'object') ? raw.status : null;
-    const statusCode = (rawStatus === null || rawStatus === undefined || rawStatus === '')
+    const statusInvalid414 = typeof rawStatus === 'boolean'
+      || (rawStatus !== null && rawStatus !== undefined && rawStatus !== ''
+        && !/^\d+$/.test(String(rawStatus).trim()));
+    const statusCode = statusInvalid414 ? NaN
+      : (rawStatus === null || rawStatus === undefined || rawStatus === '')
       ? null : Number(rawStatus);
-    const isBeneficiary = source === 'beneficiary' && !!program && (statusCode === null || statusCode === undefined || Number(statusCode) === 1)
+    const programId414 = Number((raw && typeof raw === 'object'
+      && (raw.id || raw.main_program_id)) || 0);
+    const familyProgram414 = programId414 > 0 ? programId414 === 24
+      : /family\s*card|ফ্যামিলি\s*কার্ড/i.test(program);
+    const isBeneficiary = !familyProgram414 && !statusInvalid414
+      && source === 'beneficiary' && !!program
       && (statusCode === null || statusCode === 1);
-    const isNonReceiving = !!program && (source === 'application'
+    const isNonReceiving = !!program && (familyProgram414
+      || statusInvalid414 || source === 'application'
       || (source === 'beneficiary' && [2, 3, 4].includes(statusCode)));
     const benH = (vm && vm.beneficiary) || {};
     const selfH = benH.self_member_source || {};
@@ -10921,9 +11181,8 @@ function fcChapraPaymentBanks(locationIds) {
       set.add(f);
       for (const a of (aliases407[f] || [])) set.add(a);
     }
-    if (['nid','brn_id','brn','nid_or_brn','verification_number','verification_type','doc_type','document_type'].some((k) => set.has(k))) {
-      for (const k of ['nid','brn_id','brn','nid_or_brn','verification_number','verification_type','doc_type','document_type']) set.add(k);
-    }
+    // Exact site locks: verification_type and selected carrier
+    // lock separately; no identity expansion.
     return set;
   }
   function isLockedField(row, field) {
@@ -10945,12 +11204,12 @@ function fcChapraPaymentBanks(locationIds) {
     if (!person) return false;
     if (kind === 'ssnp') {
       return (person.ssnp_explicit === true
-          && person.benefit_ssnp_auto_no !== true)
+          && (person.benefit_ssnp_auto_no !== true || person.benefit_ssnp_auto === false))
         || Number(person.is_ssnp_covered) === 1
         || normalizeFacilityIds(person.facilities_ids !== undefined ? person.facilities_ids : person.facilities).length > 0;
     }
     return (person.dss_explicit === true
-        && person.benefit_dss_auto_no !== true)
+        && (person.benefit_dss_auto_no !== true || person.benefit_dss_auto === false))
       || Number(person.is_dss_training_or_financial_benefit) === 1;
   }
   // (v115) Benefit-card invariant, mirror of panel v4.9.239: the
@@ -10985,6 +11244,14 @@ function fcChapraPaymentBanks(locationIds) {
         if (inner !== undefined && inner !== null && inner !== '') { push(inner); return; }
         for (const k of Object.keys(v)) if (/^\d+$/.test(k) && v[k]) push(Number(k));
         return;
+      }
+      if (typeof v === 'string') {
+        const t = v.trim();
+        if (t.startsWith('[')) {
+          try { const p = JSON.parse(t); if (Array.isArray(p)) { p.forEach(push); return; } } catch (_) {}
+        } else if (/^\d+(?:\s*,\s*\d+)+$/.test(t)) {
+          t.split(',').forEach(push); return;
+        }
       }
       let n = Number(v);
       if (Number.isNaN(n) && typeof v === 'string'
@@ -11037,7 +11304,7 @@ function fcChapraPaymentBanks(locationIds) {
     if (absolute162) autoCardId = 162;
     const evidence = !o.clearAuto
       && !!(o.benefitEvidence || programText || evCard || autoCardId);
-    const handSsnpNo = person.ssnp_explicit === true && person.benefit_ssnp_auto_no !== true && Number(person.is_ssnp_covered) === 0;
+    const handSsnpNo = person.ssnp_explicit === true && (person.benefit_ssnp_auto_no !== true || person.benefit_ssnp_auto === false) && Number(person.is_ssnp_covered) === 0;
     let suppressed = !!autoCardId
       && Number(person.benefit_card_hand_deselected || 0) === autoCardId;
     if (suppressed && proofIn[String(autoCardId)]) suppressed = false;
@@ -11085,7 +11352,7 @@ function fcChapraPaymentBanks(locationIds) {
       // DSS Yes follows absolute 162 unless hand-explicit DSS No.
       if (absolute162 && Number(person.is_dss_training_or_financial_benefit) !== 1
           && !(person.dss_explicit === true
-            && person.benefit_dss_auto_no !== true
+            && (person.benefit_dss_auto_no !== true || person.benefit_dss_auto === false)
             && Number(person.is_dss_training_or_financial_benefit) === 0)) {
         person.is_dss_training_or_financial_benefit = 1;
         person.dss_explicit = true;
@@ -11118,7 +11385,7 @@ function fcChapraPaymentBanks(locationIds) {
         || !!Number(m.benefit_card_hand_deselected || 0)
         || !!benefitProgramTextOf(m) || !!Number(m.benefit_card_id || m.benefit_auto_card_id || 0));
       const handSsnpNo = !!(m && m.ssnp_explicit === true
-        && m.benefit_ssnp_auto_no !== true
+        && (m.benefit_ssnp_auto_no !== true || m.benefit_ssnp_auto === false)
         && Number(m.is_ssnp_covered) === 0);
       let halnagadResolved = false;
       if (isHead && halnagad.isNonReceiving && m) {
@@ -11188,7 +11455,7 @@ function fcChapraPaymentBanks(locationIds) {
           && benefitExplicit(over, 'ssnp')) { b.ssnp = Number(over.is_ssnp_covered); b.ssnpProvided = true; }
       if (!(isHead && halnagad.isNonReceiving) && !b.facilitiesProvided && (over.facilities_ids !== undefined || over.facilities !== undefined
             || benefitProgramTextOf(over) || Number(over.benefit_card_id || over.benefit_auto_card_id || 0))
-          && !(over.ssnp_explicit === true && over.benefit_ssnp_auto_no !== true && Number(over.is_ssnp_covered) === 0)) {
+          && !(over.ssnp_explicit === true && (over.benefit_ssnp_auto_no !== true || over.benefit_ssnp_auto === false) && Number(over.is_ssnp_covered) === 0)) {
         // member_options is pruned by the same invariant; an
         // explicit empty override list is exact-set too.
         b.facilities = sanitizeBenefitCards({ ...over });
@@ -11349,7 +11616,9 @@ function fcChapraPaymentBanks(locationIds) {
                 m.education_status_id ?? m.education_status
                 ?? row.education_status_id) ?? undefined;
             } else if (explicitVal !== undefined && explicitVal !== null
-                && String(explicitVal).trim() !== '') {
+                && String(explicitVal).trim() !== ''
+                && !(field.key === 'health_condition_id'
+                  && [203, 206].includes(Number(explicitVal)))) {
               overrideVal = explicitVal;
             } else if (field.key === 'literacy_id') {
               overrideVal = fcLiteracyForEducation(
@@ -11428,7 +11697,9 @@ function fcChapraPaymentBanks(locationIds) {
               m.education_status_id ?? m.education_status
               ?? row.education_status_id) ?? undefined;
           } else if (explicitVal !== undefined && explicitVal !== null
-              && String(explicitVal).trim() !== '') {
+              && String(explicitVal).trim() !== ''
+              && !(field.key === 'health_condition_id'
+                && [203, 206].includes(Number(explicitVal)))) {
             overrideVal = explicitVal;
           } else if (field.key === 'literacy_id') {
             const eduRaw = m.education_status_id ?? m.education_status
@@ -12332,12 +12603,12 @@ function fcChapraPaymentBanks(locationIds) {
       if(ctx.binding&&!fcBindingStillValid(ctx.binding,nodes.allVms))return false;
       if(!ctx.headId)return false; // blank identity fail closed
       {
-        const live=fcLiveIdentityState(nodes.allVms,ctx.headId);
+        const live=fcLiveIdentityState(nodes.allVms,ctx.headId,ctx.headDob);
         if(!live.matched)return false; // blank/mismatch fail closed
       }
       if(ctx.skippedTabs&&ctx.skippedTabs.length)return false;
       // (v141) No consent tick/removal/toast before Verify.
-      if(!fcStrictVerified(ctx.headId,nodes.allVms))return false;
+      if(!fcStrictVerified(ctx.headId,nodes.allVms,ctx.headDob))return false;
       const ht=getHeadTargetObj(nodes.vmHead);
       const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,
         nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,
@@ -12739,17 +13010,16 @@ function fcChapraPaymentBanks(locationIds) {
     return n === 88 ? 243 : n === 188 ? 242 : 241;
   }
   function fcDisabledEvidence(m, row) {
-    const vals = [m && m.is_disabled, m && m.is_member_disabled,
-      row && row.is_member_disabled, row && row.is_disabled];
-    for (const v of vals) {
-      if (v === 0 || v === 1 || v === '0' || v === '1') {
-        return Number(v) === 1;
-      }
-    }
-    const type = (m && m.disability_type_id)
-      ?? (row && row.disability_type_id);
-    if (type !== undefined && type !== null
-        && String(type).trim() !== '' && Number(type) > 0) return true;
+    // (v409 B7) Canonical either-No state is sole source.
+    const hasEvidence = (x) => !!x && (['is_member_disabled','is_disabled',
+      'disability_type_id'].some((k) =>
+        Object.prototype.hasOwnProperty.call(x, k)
+        && x[k] !== undefined && x[k] !== null
+        && String(x[k]).trim() !== '')
+      || x.disabled_explicit === true
+      || x._fcDisabilityExplicit === true);
+    if (hasEvidence(m)) return fcDisabilityState(m).disabled;
+    if (hasEvidence(row)) return fcDisabilityState(row).disabled;
     const benefit = String((m && (m.benefit_program || m.program
       || m.current_program || m.benefit_card_name)) || '');
     if (/disabilit|disabled|প্রতিবন্ধী/i.test(benefit)) return true;
@@ -13017,7 +13287,12 @@ function fcChapraPaymentBanks(locationIds) {
     // (v121) Programme-only background sync: model pass + index
     // alignment for Programme arrays only. No PMT controls/model/
     // grids/scalars are touched by the normal Programme watcher.
-    const programmeOnly = !!(syncOpts && syncOpts.programmeOnly);
+    const pmtLocked411 = [vmHead, ...(allVms || [])].some((v) => v
+      && v.pmtFirstEditAllowed === false
+      && (v.beneficiary || Array.isArray(v.visibleTabDefs)
+        || v.draftTabs || (syncOpts && syncOpts.halnagad)));
+    const programmeOnly = !!(syncOpts && syncOpts.programmeOnly)
+      || pmtLocked411;
     const unfilled = [];
     const gridNotes = [];
     const seenPmt = new Set();
@@ -14715,8 +14990,12 @@ function fcChapraPaymentBanks(locationIds) {
     // when Same ON, differing back/hand permanent exact OFF.
     const village = String(head.address_text || d.village || '').trim();
     const post = toEnDigits(String(head.address_post_code || d.post_code || '')).replace(/\D+/g, '');
-    if (same && ((head.permanent_address_text
+    const villageCustom416 = d.village_custom === true
+      && !!String(d.village || '').trim()
+      && String(d.village).trim() === village;
+    if (same && (((head.permanent_address_text
           && String(head.permanent_address_text).trim() !== village)
+          && !villageCustom416)
         || (head.permanent_address_post_code
           && toEnDigits(String(head.permanent_address_post_code)).replace(/\D+/g, '') !== post)
         || (Number(head.permanent_address_ward_id) > 0
@@ -14725,12 +15004,15 @@ function fcChapraPaymentBanks(locationIds) {
             !== Number(head.address_ward_id)))) {
       same = false;
     }
+    // Same OFF: permanent is explicit panel permanent only.
+    // Blank panel permanent => '' => put() no-ops and the site
+    // permanent stands. No present->permanent fallback.
+    // Same ON copies present exact; blank present => '' =>
+    // site permanent not wiped.
     const permVillage = same ? village
-      : (String(head.permanent_address_text || '').trim()
-        || (permanentExact ? '' : village));
+      : String(head.permanent_address_text || '').trim();
     const permPost = same ? post
-      : (toEnDigits(String(head.permanent_address_post_code || '')).replace(/\D+/g, '')
-        || (permanentExact ? '' : post));
+      : toEnDigits(String(head.permanent_address_post_code || '')).replace(/\D+/g, '');
     return {
       village,
       permVillage,
@@ -14741,7 +15023,7 @@ function fcChapraPaymentBanks(locationIds) {
       wardNo: toEnDigits(String(d.ward_no || '')).replace(/\D+/g, ''),
       permWardNo: toEnDigits(String(head.permanent_address_ward_name || '')).replace(/\D+/g, ''),
       wardId: Number(head.address_ward_id) > 0 ? Number(head.address_ward_id) : null,
-      villageCustom: d.village_custom === true && !!String(d.village || '').trim(),
+      villageCustom: villageCustom416 || (d.village_custom === true && !!String(d.village || '').trim()),
       wardKey: head.address_ward_key || '',
       permWardId: Number(head.permanent_address_ward_id) > 0 ? Number(head.permanent_address_ward_id) : null,
       permWardKey: head.permanent_address_ward_key || ''
@@ -14821,14 +15103,17 @@ function fcChapraPaymentBanks(locationIds) {
       (!isEmptyModelVal(af[perm]) && isEmptyModelVal(af[coll]))
       || (!isEmptyModelVal(af[coll]) && isEmptyModelVal(af[perm])))) return true;
     const wardEmpty = (prefix) => HALNAGAD_WARD_LISTS.every(([, k]) => isEmptyModelVal(af[prefix + k]));
-    const wardWritable = (prefix, id, key) => {
+    const wardWritable = (prefix, id, key, wardNo) => {
       if (id && key && (prefix + key) in af) return true;
-      const resolved = halnagadResolveWard(owner, prefix, w.wardNo);
+      const resolved = halnagadResolveWard(owner, prefix, wardNo);
       return !!(resolved && resolved.key in af);
     };
-    if (wardEmpty('') && wardWritable('', w.wardId, w.wardKey)) return true;
+    if (wardEmpty('') && wardWritable('', w.wardId, w.wardKey, w.wardNo)) return true;
     if (wardEmpty('permanent_')
-        && wardWritable('permanent_', w.permWardId || w.wardId, w.permWardKey || w.wardKey)) return true;
+        && wardWritable('permanent_',
+          w.permWardId || (w.same ? w.wardId : null),
+          w.permWardKey || (w.same ? w.wardKey : ''),
+          w.permWardNo || (w.same ? w.wardNo : ''))) return true;
     return false;
   }
   function halnagadApplyAddress(vm, allVms, payload, defs, permanentOnly, syncOpts) {
@@ -14853,15 +15138,14 @@ function fcChapraPaymentBanks(locationIds) {
       for (const k of ['division_id','district_id','thana_id','union_id',
           'location_type','sub_location_type']) {
         const permVal = headA['permanent_address_' + k]
-          ?? (w.permanentExact ? null : autoA['permanent_' + k]);
+          ?? (w.same && !w.permanentExact ? autoA['permanent_' + k] : null);
         put('permanent_' + k, permVal, true);
         put(k, w.same && permVal ? permVal
           : (headA['address_' + k] ?? autoA[k]), w.same);
       }
     }
     put('permanent_address', w.permVillage, true);
-    put('address', w.village, w.same
-      || (w.villageCustom && !(syncOpts && syncOpts.background)));
+    put('address', w.village, w.same || w.villageCustom);
     put('permanent_post_code', w.permPost, true);
     put('post_code', w.post, w.same);
     // (v246) Address mobile/permanent preserved: exact site
@@ -14882,7 +15166,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (anyFilled && prefix !== 'permanent_' && !w.same) return;
       if (id && key) { put(prefix + key, id, true); return; }
       const resolved = halnagadResolveWard(owner, prefix,
-        prefix === 'permanent_' ? (w.permWardNo || (w.permanentExact ? '' : w.wardNo)) : w.wardNo);
+        prefix === 'permanent_' ? (w.permWardNo || (w.same ? w.wardNo : '')) : w.wardNo);
       if (resolved) put(resolved.key, resolved.id, true);
     };
     // Differing addresses must not contaminate each other:
@@ -14922,6 +15206,8 @@ function fcChapraPaymentBanks(locationIds) {
     return { assets, assetsExplicit, rooms, houseSize, occupation, occupationForce };
   }
   function halnagadPmtWiped(vm, allVms, defs, totalRaw, q22Exact, rowCount) {
+    if ([vm, ...(allVms || [])].some((v) => v
+        && v.pmtFirstEditAllowed === false)) return false;
     const w = halnagadPmtWants(defs, totalRaw, q22Exact);
     if (w.houseSize && Number(rowCount) === w.houseSize && houseSizeScalarWiped(vm, allVms, vm && vm.form, w.houseSize)) return true;
     const { pmtArray, pmtVariables } = resolvePmtState(vm, allVms && allVms.length ? allVms : [vm], vm && vm.form);
@@ -14971,6 +15257,8 @@ function fcChapraPaymentBanks(locationIds) {
     return false;
   }
   function halnagadApplyPmt(vm, allVms, defs, totalRaw, q22Exact, rowCount) {
+    if ([vm, ...(allVms || [])].some((v) => v
+        && v.pmtFirstEditAllowed === false)) return false;
     const w = halnagadPmtWants(defs, totalRaw, q22Exact);
     let done = false;
     const rowsMatchHouse = Number(rowCount) === w.houseSize;
@@ -15274,14 +15562,14 @@ function fcChapraPaymentBanks(locationIds) {
     const mobileTabOnly = ['personal_info','family_card_info']
       .includes(tabInfoNow.key);
     const pairs = personalTabOnly
-      ? [['mobile', h.mobile_number],
+      ? [['mobile', fcPanelMobile(payload)],
          ['marital_status', husbandSig.maritalStatus || ''],
          ['spouse_name_bn', husbandSig.spouseBn],
          ['spouse_name_en', husbandSig.spouseEn],
          ['account_type', 1], ['bank_name', h.bank_name_id],
          ['branch_name', h.branch_name_id]]
       : mobileTabOnly
-        ? [['mobile', h.mobile_number],
+        ? [['mobile', fcPanelMobile(payload)],
            ['account_type', 1], ['bank_name', h.bank_name_id],
            ['branch_name', h.branch_name_id]]
         : [['account_type', 1],
@@ -15449,7 +15737,7 @@ function fcChapraPaymentBanks(locationIds) {
         const liveRow0 = Array.isArray(vm.familyMembers) ? vm.familyMembers[0] : null;
         const liveIdW = (vm.form && (vm.form.verification_number || vm.form.nid || vm.form.brn_id))
           || (liveRow0 && (liveRow0.verification_number || liveRow0.nid || liveRow0.brn_id)) || '';
-        if (liveIdW && !fcIdsMatch(fcPayloadHeadId(payload), liveIdW)) { clearInterval(timer); return; }
+        if (liveIdW && !fcIdsMatch(fcPayloadHeadId(payload), liveIdW, fcPayloadHeadDob(payload))) { clearInterval(timer); return; }
         // (v102) Pause during site saving/silent reload + grace;
         // recovery runs on the first tick after the rebuild settles.
         if (siteSavingGate([vm, cached.vmHead, cached.vmMembers], nowTick)) {
@@ -15775,7 +16063,7 @@ function fcChapraPaymentBanks(locationIds) {
       ? relId : (RELATION_ID_MAP[relName] || 160);
 
     const verType = Number(m.verification_type);
-    const idVal = String(m.verification_number || (verType === 2 ? m.brn_id : m.nid) || m.brn_id || m.nid || '').trim();
+    const idVal = String((verType === 2 ? (m.brn_id || m.verification_number) : (m.nid || m.verification_number)) || '').trim();
     const isBRN = verType === 2 || (!verType && idVal.length === 17 && Boolean(m.brn_id));
 
     const gVal = Number(m.gender_id || m.gender || 0);
@@ -15795,6 +16083,7 @@ function fcChapraPaymentBanks(locationIds) {
       religion_id: resolveReligionId(m,96),
       doc_type: isBRN ? 'BRN' : 'NID',
       nid_or_brn: idVal,
+      brn_id: String(m.brn_id || '').trim(),
       dob: m.date_of_birth || m.dob || '',
       // (v246) Own member mobile only; Pull canonicalize
       // removes an applicant-equal copy, diff stands.
@@ -16314,7 +16603,7 @@ function fcChapraPaymentBanks(locationIds) {
     // this, each click adds another watcher set and the form
     // keeps refilling.
     clearActiveWatchTimers();
-    try { const pp = photoWatchState.pendingVerification; if (pp) { if (!fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload))) fcClearPendingPhotosForFamily(); else { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms, { at: pp.at }); } } } catch (_) {}
+    try { const pp = photoWatchState.pendingVerification; if (pp) { if (!fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload), fcPayloadHeadDob(payload))) fcClearPendingPhotosForFamily(); else { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms, { at: pp.at }); } } } catch (_) {}
     if (!seqOpts.inner) fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' });
 
     try {
@@ -16370,7 +16659,8 @@ function fcChapraPaymentBanks(locationIds) {
       }
       const fcHalTabKey = fcHalVm && typeof halnagadTabInfo==='function'
         ? halnagadTabInfo(fcHalVm).key : (seqOpts.tabKey||'');
-      if (fcHalForm && (seqOpts.tabKey==='personal_info' || fcHalTabKey==='personal_info')) {
+      if (fcHalForm && !seqOpts.fcPrefill422
+          && (seqOpts.tabKey==='personal_info' || fcHalTabKey==='personal_info')) {
         // Halnagad Personal Info: phone/mobile, marital status,
         // husband name when married, then the
         // sequence saves/Next. No other field, photo, watcher or
@@ -16396,9 +16686,17 @@ function fcChapraPaymentBanks(locationIds) {
         return detail;
       }
 
-      const halTabKey = seqOpts.inner
+      if (fcHalForm && seqOpts.fcPrefill422 && fcHalVm) {
+        try { fcApplyHalnagadMobileOnly(payload, fcHalVm, allVms,
+          { explicit: true, tabKey: 'personal_info' }); } catch (_) {}
+      }
+      const halTabKey = seqOpts.fcPrefill422 ? 'family_members'
+        : seqOpts.inner
         ? (fcNormalizeHalnagadTabKey(seqOpts.tabKey) || fcHalTabKey) : '';
-      const halScoped = !!(seqOpts.inner && fcHalForm && halTabKey);
+      // (v4.9.422) Prefill fills ALL tab models (members incl.)
+      // in the same click before save order starts.
+      const halScoped = !seqOpts.fcPrefill422
+        && !!(seqOpts.inner && fcHalForm && halTabKey);
       const halNeedsDynamic = !halScoped
         || ['family_card_info', 'eligibility'].includes(halTabKey);
       const halNeedsBranch = !halScoped || halTabKey === 'bank_mfs_info';
@@ -16439,7 +16737,8 @@ function fcChapraPaymentBanks(locationIds) {
         if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
         const headId = fcPayloadHeadId(payload);
         if (headId) {
-          const live = fcLiveIdentityState(allVms, headId);
+          const live = fcLiveIdentityState(allVms, headId,
+            (payload.head || {}).dob || (payload.head || {}).date_of_birth || '');
           if (!live.matched) {
             return { version: FC_INJECT_VERSION, success: false, deferred: true,
               consent: 'manual', consentMissing: [],
@@ -16725,6 +17024,7 @@ function fcChapraPaymentBanks(locationIds) {
           // family_card_info here (personal_info returned
           // above); other halnagad tabs never write form.mobile.
           const halApplicantMobileTab = !fcHalForm
+            || seqOpts.fcPrefill422
             || halTabKey === 'family_card_info'
             || halTabKey === 'personal_info';
           if (halApplicantMobileTab
@@ -16827,12 +17127,23 @@ function fcChapraPaymentBanks(locationIds) {
               : (h.permanent_address_post_code
                 || (addrExact ? '' : h.address_post_code))]
           ];
+          const villageCustom416 = !!(payload && payload.form_defaults
+            && payload.form_defaults.village_custom === true
+            && String(payload.form_defaults.village || '').trim()
+            && String(payload.form_defaults.village).trim()
+              === String(h.address_text || '').trim());
           for (const [key, val] of addrTextPairs) {
               if (val === undefined || val === null || String(val).trim() === '') continue;
             const v = String(val).trim();
+            // (v4.9.416) Edited gram overwrites Setting gram
+            // already on website, refill or not. Permanent
+            // only when Same ON (explicit differing separate).
+            const gramOverwrite416 = villageCustom416
+              && (key === 'address'
+                || (key === 'permanent_address' && addrSame && !addrExact));
             // (v53) Refill correction, as the head text fields above.
-            if (key in headTarget && (isEmptyModelVal(headTarget[key]) || (isRefill && String(headTarget[key] ?? '') !== v))) setReactive(vmHead, headTarget, key, v);
-            if (afW && key in afW && (isEmptyModelVal(afW[key]) || (isRefill && String(afW[key] ?? '') !== v))) setReactive(afOwnerW, afW, key, v);
+            if (key in headTarget && (isEmptyModelVal(headTarget[key]) || gramOverwrite416 || (isRefill && String(headTarget[key] ?? '') !== v))) setReactive(vmHead, headTarget, key, v);
+            if (afW && key in afW && (isEmptyModelVal(afW[key]) || gramOverwrite416 || (isRefill && String(afW[key] ?? '') !== v))) setReactive(afOwnerW, afW, key, v);
           }
           // (v246) Permanent mobile explicit state only;
           // absent preserves owner/addressForm server value.
@@ -16997,7 +17308,7 @@ function fcChapraPaymentBanks(locationIds) {
         row0IsHead = Boolean(row0 && (
           fcIsProvenSelfRow(row0, vmMembers.beneficiary)
           || (cleanHeadId && r0Id
-            && fcIdsMatch(cleanHeadId, r0Id)
+            && fcIdsMatch(cleanHeadId, r0Id, payload.head && (payload.head.dob || payload.head.date_of_birth), true)
             && fcDobKeyValue(row0.dob || row0.date_of_birth)
             && fcDobKeyValue(row0.dob || row0.date_of_birth)
               === fcDobKeyValue(payload.head
@@ -17771,7 +18082,7 @@ function fcChapraPaymentBanks(locationIds) {
       // ticked/removed before Verify. Keep the context so
       // post-Verify photo proof re-evaluates and ticks then.
       const preVerifyConsent = consentEvaluate
-        && !fcStrictVerified(fcPayloadHeadId(payload), allVms);
+        && !fcStrictVerified(fcPayloadHeadId(payload), allVms, fcPayloadHeadDob(payload));
       if (preVerifyConsent
           && !consentMissing.some((x) => /pending NID verification/i.test(x))) {
         consentMissing.push('NID verification pending');
@@ -17782,7 +18093,7 @@ function fcChapraPaymentBanks(locationIds) {
         const pendingPhoto = !!(photoResults && (photoResults.pendingVerification || photoResults.deferred));
         consentContext = { targetMemberList, counts, defs, extras: consentExtras, at: Date.now(),
           expiresAt: Date.now() + ((pendingPhoto || preVerifyConsent) ? 1800000 : 600000),
-          headId: fcPayloadHeadId(payload),
+          headId: fcPayloadHeadId(payload), headDob: fcPayloadHeadDob(payload),
           binding: fcFormBinding(payload,'normal',allVms),
           skippedTabs: [],
           kind: 'normal' };
@@ -18083,31 +18394,28 @@ function fcChapraPaymentBanks(locationIds) {
     const pushCand = (p, rank) => {
       if (p && typeof p === 'object') candidates.push({ p, rank });
     };
-    for (const r of [extra, vm]) {
-      if (!r) continue;
-      pushCand(r.program, 1);
-      pushCand(r.selectedProgram, 1);
-      pushCand(r.programDetails, 2);
-      pushCand(r.main_program, 3);
-      pushCand(r.mainProgram, 3);
-      pushCand(r.programme, 3);
-      if (r.is_nominee_enabled !== undefined
-          || r.is_nominee_optional !== undefined) pushCand(r, 4);
-    }
-    for (const r of roots) {
-      if (r.is_nominee_enabled !== undefined
-          || r.is_nominee_optional !== undefined) pushCand(r, 5);
-    }
-    candidates.sort((a, b) => {
-      const aSel = selectedId
-        && Number(a.p.id ?? a.p.program_id) === selectedId ? 0 : 1;
-      const bSel = selectedId
-        && Number(b.p.id ?? b.p.program_id) === selectedId ? 0 : 1;
-      return aSel - bSel || a.rank - b.rank;
-    });
+    // (v410 C1) Site halnagad: programDetails = program||mainProgram.
+    // Fresh extra program/main first, VM program/main next;
+    // programDetails only when program carriers absent.
+    if (extra) { pushCand(extra.program, 0);
+      pushCand(extra.mainProgram, 1); pushCand(extra.main_program, 2); }
+    if (vm) { pushCand(vm.program, 3); pushCand(vm.mainProgram, 4);
+      pushCand(vm.main_program, 5); }
+    if (extra) pushCand(extra.selectedProgram, 6);
+    if (vm) pushCand(vm.selectedProgram, 7);
+    if (extra) pushCand(extra.programDetails, 8);
+    if (vm) pushCand(vm.programDetails, 9);
+    if (extra) pushCand(extra.programme, 10);
+    if (vm) pushCand(vm.programme, 11);
+    if (extra && (extra.is_nominee_enabled !== undefined
+        || extra.is_nominee_optional !== undefined)) pushCand(extra, 12);
+    if (vm && (vm.is_nominee_enabled !== undefined
+        || vm.is_nominee_optional !== undefined)) pushCand(vm, 13);
+candidates.sort((a, b) => a.rank - b.rank);
     const prog = candidates.length ? candidates[0].p : null;
     const enRaw = prog ? (prog.is_nominee_enabled
       ?? prog.nominee_enabled ?? prog.isNomineeEnabled) : undefined;
+    const progId409 = Number(prog && (prog.id ?? prog.program_id) || 0);
     const enabled = enRaw === undefined || enRaw === null
       || enRaw === '' || Number(enRaw) === 1;
     const optional = !!prog
@@ -18316,6 +18624,7 @@ function fcChapraPaymentBanks(locationIds) {
               fcExactValueEq(v, bankForm[k] ?? form[k] ?? data[k]));
           })(),
           eligibility: (() => {
+            if (vm && vm.pmtFirstEditAllowed === false) return true;
             const built = fcReqPmtValues({ beneficiary: benLike }, benLike,
               payload, memberRows);
             return fcReqPmtProof({ beneficiary: benLike,
@@ -18434,9 +18743,10 @@ function fcChapraPaymentBanks(locationIds) {
       const v = (vm && (vm[a] || vm[b])) || '';
       return !!v && !isPlaceholderPhotoValue(v);
     };
-    if (keys.includes('nominee')) {
+    {
       const nom407 = fcHalnagadNomineeState(vm);
-      if (nom407.populated || nom407.requiredBlank) out.push('nominee');
+      if (nom407.populated
+          || (keys.includes('nominee') && nom407.requiredBlank)) out.push('nominee');
     }
     if (keys.includes('image') && judgeable('image')
         && !draftKeys.includes('image')
@@ -19214,9 +19524,9 @@ function fcChapraPaymentBanks(locationIds) {
     const key = fcNormalizeHalnagadTabKey(info && info.key);
     if (key === 'personal_info') {
       const mob = fcPanelMobile(payload);
-      const liveMob = toEnDigits(String((vm && vm.form && vm.form.mobile) || '')).replace(/\D+/g, '');
-      if (!/^01\d{9}$/.test(mob)) add('Mobile number');
-      else if (liveMob !== mob) add('Mobile number not landed');
+      const liveMob = fcMobileDigits(vm && vm.form && vm.form.mobile);
+      if (!mob && !liveMob) add('Mobile number missing — enter a valid 11-digit mobile number (01…)');
+      else if (mob && liveMob !== mob) add('Mobile number not landed');
       const want=fcHalnagadPersonalWant(payload);
       const form=(vm&&vm.form)||{};
       if(!want.maritalStatus)add('Marital status missing in panel');
@@ -19258,7 +19568,10 @@ function fcChapraPaymentBanks(locationIds) {
       nominee: /nominee/i,
     };
     const pat = tabPatterns[key];
-    if (pat) all.filter((x) => pat.test(String(x))).forEach(add);
+    if (pat) all.filter((x) => pat.test(String(x))
+      && !(key === 'eligibility' && vm
+        && vm.pmtFirstEditAllowed === false
+        && /^PMT\b/i.test(String(x)))).forEach(add);
     if (key === 'image') {
       const photos = (detail && detail.photos) || {};
       for (const f of (photos.failed || [])) {
@@ -19676,9 +19989,9 @@ function fcChapraPaymentBanks(locationIds) {
             const isDone = (k) => halnagadVerifiedSavedTabs.has(k);
             const nonConsent = infoS.keys.filter((k) => k !== 'consent'
               && k !== 'nominee');
-            if (infoS.keys.includes('nominee')
-                && (fcHalnagadNomineeState(vmS).populated
-                  || fcHalnagadNomineeState(vmS).requiredBlank)) {
+            if (fcHalnagadNomineeState(vmS).populated
+                || (infoS.keys.includes('nominee')
+                  && fcHalnagadNomineeState(vmS).requiredBlank)) {
               stopReason = fcHalnagadNomineeState(vmS).populated
                 ? 'incomplete on nominee: nominee is populated but nominee is never sent; clear it on the site or stop — no manual submit with a populated nominee'
                 : 'incomplete on nominee: required nominee is blank — nominee is never sent; exact incomplete stop, no manual submit';
@@ -19705,6 +20018,29 @@ function fcChapraPaymentBanks(locationIds) {
               + (skippedTabs.length
                 ? ' (saved: ' + skippedTabs.join(', ') + ')' : '') + '…');
           }
+        }
+      }
+      // (v4.9.422) One-click member fill: identity/nominee/
+      // view-only gates above already passed. Fill every tab
+      // model (family members included) NOW, then save tabs
+      // in site order below. An incomplete earlier tab can no
+      // longer leave members blank until a second click; each
+      // tab inner fill re-runs before its own save, healing
+      // any /show reload wipe. Prefill failure does not stop
+      // the save sequence (user Stop still does).
+      if (!stopReason && resumeQueue
+          && resumeQueue.some((k) => k !== 'consent')) {
+        seqStatusPill('Halnagad: filling all tabs (members included)…');
+        const preInfo422 = { key: 'family_members',
+          idx: Math.max(0, (halnagadTabInfo(halnagadVmNow()).keys || [])
+            .indexOf('family_members')), isLast: false };
+        const preDetail422 = await runHalnagadInnerFill(
+          preInfo422, { fcPrefill422: true });
+        if (preDetail422 && !fcBodyFailed(preDetail422)) {
+          lastDetail = preDetail422;
+        }
+        if (seqStopExplicit || halnagadSeqStop) {
+          stopReason = 'stopped by user';
         }
       }
       for (let guard = 0; !stopReason && guard < 24; guard++) {
@@ -20065,14 +20401,19 @@ function fcChapraPaymentBanks(locationIds) {
     if (stopReason && !(payload && payload._fcRequestMode)
         && !fcHalnagadViewOnly(halnagadVmNow())
         && !suppressFallbackRefill && !seqStopExplicit
-        && lastDetail && lastDetail.success !== false
+        && lastDetail
+        && !fcHalnagadNomineeState(halnagadVmNow()).populated
+        && !fcHalnagadNomineeState(halnagadVmNow()).requiredBlank
         && fcLiveIdentityState(getVueNodes().allVms, expectedId, expectedDob).matched) {
       try {
         autofillInFlight = true;
         const vmNow = halnagadVmNow();
         const infoNow = vmNow ? halnagadTabInfo(vmNow) : { key: stopTab };
+        // (v4.9.422) Refill ALL models after save /show wipe
+        // so members stay filled in the same click.
         lastDetail = await runAutofill(payload, { inner: true, finalTab: false,
-          armWatchers: true, tabKey: infoNow.key }) || lastDetail;
+          armWatchers: true, tabKey: 'family_members',
+          fcPrefill422: true }) || lastDetail;
         if (lastDetail && lastDetail.personalMobileOnly) {
           const targetList = [{ ...(payload.head || {}), relation: 'Head/Self', relationship_id: 260 },
             ...(payload.family_members || [])];
@@ -20232,16 +20573,20 @@ function fcChapraPaymentBanks(locationIds) {
   function fcHalNormId(v) {
     return toEnDigits(String(v || '')).replace(/\D+/g, '');
   }
-  function fcHalIdsCompatible(a, b) {
+  function fcHalIdsCompatible(a, b, dob) {
     const x = fcHalNormId(a); const y = fcHalNormId(b);
     if (!x || !y) return false;
-    if (fcIdsMatch(x, y)) return true;
+    if (fcIdsMatch(x, y, dob)) return true;
     // Same person can surface as 10-digit smart NID in the panel
     // gate and 17-digit old NID on the form (or reverse); the
     // live dialog identity is sufficient evidence for that pair.
     // Same-length mismatches and 13/17 suffix mismatches block.
     const lens = [x.length, y.length].sort((m, n) => m - n).join('/');
-    return lens === '10/17';
+    if (lens !== '10/17') return false;
+    const iso414 = fcNormalizeDobIso(dob || '');
+    const long414 = x.length === 17 ? x : y;
+    return !/^\d{4}-/.test(iso414)
+      || long414.slice(0, 4) === iso414.slice(0, 4);
   }
   function fcHalDialogRunKey() {
     try {
@@ -20365,8 +20710,15 @@ function fcChapraPaymentBanks(locationIds) {
     const data = vm.data;
     const currentId = String(data.verification_number || data.nid || data.brn_id || '')
       .replace(/\D+/g, '');
-    const identityMatch = !!(currentId && panelId && fcIdsMatch(currentId, panelId));
-    const identityMismatch = !!(currentId && panelId && !identityMatch);
+    const formDob409 = fcNormalizeDobIso(data.dob || data.date_of_birth || '');
+    const dobLocked409 = typeof fcAdminDobLockedFrom==='function'
+      && fcAdminDobLockedFrom(data, vm);
+    const dobExact409 = !!(panelDob && formDob409 && formDob409===panelDob);
+    const identityMatch = !!(currentId && panelId && fcIdsMatch(currentId, panelId, panelDob, true)
+      && (dobExact409 || dobLocked409));
+    const identityMismatch = !!(currentId && panelId
+      && (!fcIdsMatch(currentId, panelId, panelDob, true)
+        || (formDob409 && panelDob && formDob409!==panelDob)));
     const verified = vm.nidVerified === true || Number(vm.status_code) === 200
       || data.nidVerified === true || Number(data.status_code) === 200;
     if (verified && identityMismatch) {
@@ -20381,7 +20733,7 @@ function fcChapraPaymentBanks(locationIds) {
       // Identity may live in the member row/beneficiary while
       // verification data is blank (verified draft reopen).
       try {
-        const live = fcLiveIdentityState(getVueNodes().allVms, panelId);
+        const live = fcLiveIdentityState(getVueNodes().allVms, panelId, panelDob);
         if (live.matched) {
           return { ok: true, formFound: true, alreadyVerified: true,
             missing: [], captchaNeeded: false, changed: [],
@@ -20515,16 +20867,47 @@ function fcChapraPaymentBanks(locationIds) {
     const parts = parseDobParts(rawDob);
     return parts ? parts.iso : '';
   }
+  function fcCanonicalVerificationNumber(raw, dobIso) {
+    const digits = String(raw || '').replace(/\D+/g, '');
+    const year = /^\d{4}-/.test(dobIso || '') ? dobIso.slice(0, 4) : '';
+    const number = digits.length === 13 && year ? year + digits : digits;
+    const error = number.length === 17 && year
+        && number.slice(0, 4) !== year
+      ? '17-digit NID must start with DOB year ' + year
+        + ', but starts ' + number.slice(0, 4) + ' — fix ID/DOB first'
+      : '';
+    return { number: error ? '' : number, error };
+  }
   function fcVerificationFromPayload(payload) {
     const meta = (payload && payload._fcPreVerify) || {};
     if (meta.verification && typeof meta.verification === 'object') {
-      const rawMetaDob = meta.verification.dob
-        || meta.verification.date_of_birth || '';
+      const corrMeta414 = (payload && payload.corrections
+        && payload.corrections.head) || {};
+      const headMeta414 = (payload && payload.head) || {};
+      const rawMetaDob = corrMeta414.dob || corrMeta414.date_of_birth
+        || meta.verification.dob
+        || meta.verification.date_of_birth
+        || headMeta414.dob || headMeta414.date_of_birth || '';
       const isoMetaDob = fcNormalizeDobIso(rawMetaDob);
+      const canonMeta414 = fcCanonicalVerificationNumber(
+        meta.verification.verification_number, isoMetaDob);
       return { ...meta.verification, doc_type: 'NID', verification_type: 1, dob: isoMetaDob,
+        verification_number: canonMeta414.number,
+        id_year_error: canonMeta414.error,
         gender_id: (() => {
-          const rawG = meta.verification.gender_id
-            ?? meta.verification.gender;
+          // (v409 B1) Correction hasOwn wins incl. blank; then
+          // meta gender if key present; old meta without gender
+          // falls through to head instead of hard-blocking.
+          const head409 = (payload && payload.head) || {};
+          const corr409 = (payload && payload.corrections
+            && payload.corrections.head) || {};
+          const hasCorr409 = Object.prototype.hasOwnProperty.call(corr409,'gender_id')
+            || Object.prototype.hasOwnProperty.call(corr409,'gender');
+          const hasMeta409 = Object.prototype.hasOwnProperty.call(meta.verification,'gender_id')
+            || Object.prototype.hasOwnProperty.call(meta.verification,'gender');
+          const rawG = hasCorr409 ? (corr409.gender_id ?? corr409.gender)
+            : hasMeta409 ? (meta.verification.gender_id ?? meta.verification.gender)
+            : (head409.gender_id ?? head409.gender);
           if (rawG === undefined || rawG === null
               || String(rawG).trim() === '') return 0;
           return fcGenderIdOrNull(rawG) || 0;
@@ -20543,10 +20926,13 @@ function fcChapraPaymentBanks(locationIds) {
     const rawDob = corr.dob || corr.date_of_birth || head.dob
       || head.date_of_birth || '';
     const isoDob = fcNormalizeDobIso(rawDob);
+    const canon414 = fcCanonicalVerificationNumber(
+      fcRecordIdValue(head, true), isoDob);
     return {
       verification_type: 1,
       doc_type: docType,
-      verification_number: fcPayloadHeadId(payload),
+      verification_number: canon414.number,
+      id_year_error: canon414.error,
       name_bn: corr.name_bn || head.name_bn || '',
       name_en: corr.name_en || head.name_en || '',
       gender_id: (() => {
@@ -20584,14 +20970,17 @@ function fcChapraPaymentBanks(locationIds) {
       .replace(/\D+/g, '');
     if (!formId && expectedId) {
       try {
-        const live = fcLiveIdentityState(getVueNodes().allVms, expectedId);
+        const live = fcLiveIdentityState(getVueNodes().allVms, expectedId, expectedDob407);
         if (live.matched) formId = String(expectedId).replace(/\D+/g, '');
       } catch (_) {}
     }
+    const lockedBlank412 = !formDob407
+      && typeof fcAdminDobLockedFrom === 'function'
+      && fcAdminDobLockedFrom(data, vm);
     let verified = !!(vm && formId && expectedId
-      && (!expectedDob407 || (formDob407
+      && (!expectedDob407 || lockedBlank412 || (formDob407
         && formDob407 === expectedDob407))
-      && fcHalIdsCompatible(formId, expectedId)
+      && fcHalIdsCompatible(formId, expectedId, expectedDob407)
       && (vm.nidVerified === true || Number(vm.status_code) === 200
       || data.nidVerified === true || Number(data.status_code) === 200));
     if (!verified && vm) {
@@ -20601,7 +20990,11 @@ function fcChapraPaymentBanks(locationIds) {
           const vd = v.data || {};
           const vid = String(vd.verification_number || vd.nid || vd.brn_id || '')
             .replace(/\D+/g, '');
-          if (!vid || !expectedId || !fcIdsMatch(vid, expectedId)) return false;
+          if (!vid || !expectedId || !fcIdsMatch(vid, expectedId, expectedDob407, true)) return false;
+          const vDob409 = fcNormalizeDobIso(vd.dob || vd.date_of_birth || '');
+          if (expectedDob407 && vDob409 !== expectedDob407
+              && !(!vDob409 && typeof fcAdminDobLockedFrom==='function'
+                && fcAdminDobLockedFrom(vd, v))) return false;
           return v.nidVerified === true || Number(v.status_code) === 200
             || vd.nidVerified === true || Number(vd.status_code) === 200;
         });
@@ -20615,9 +21008,10 @@ function fcChapraPaymentBanks(locationIds) {
     const dialogId = dvm && dvm.data
       ? fcHalNormId(dvm.data.verification_number || dvm.data.nid || dvm.data.brn_id) : '';
     return { vm, data, formId, verified,
-      identityMatch: !!(formId && expectedId && fcHalIdsCompatible(formId, expectedId)
-        && (!expectedDob407 || (formDob407 && formDob407 === expectedDob407))),
-      identityMismatch: !!(formId && expectedId && (!fcHalIdsCompatible(formId, expectedId)
+      identityMatch: !!(formId && expectedId && fcHalIdsCompatible(formId, expectedId, expectedDob407)
+        && (!expectedDob407 || lockedBlank412
+          || (formDob407 && formDob407 === expectedDob407))),
+      identityMismatch: !!(formId && expectedId && (!fcHalIdsCompatible(formId, expectedId, expectedDob407)
         || (expectedDob407 && formDob407 && formDob407 !== expectedDob407))),
       dialogOpen: !!(dialogVm && dialogVm.halnagadDialog),
       dialogId,
@@ -20758,16 +21152,16 @@ function fcChapraPaymentBanks(locationIds) {
     // upload is joined/coalesced, never duplicated.
     try {
       const pp = photoWatchState.pendingVerification;
-      if (pp && fcIdsMatch(pp.headId || pp.headNid, rec.id)) {
+      if (pp && fcIdsMatch(pp.headId || pp.headNid, rec.id, rec.headDob)) {
         fcClearPendingPhotosForFamily();
       } else {
         const handed = window.__FC_PENDING_PHOTOS__;
-        if (handed && fcIdsMatch(handed.headId || handed.headNid, rec.id)) {
+        if (handed && fcIdsMatch(handed.headId || handed.headNid, rec.id, rec.headDob)) {
           window.__FC_PENDING_PHOTOS__ = null;
         }
       }
       const claim = photoWatchState.pendingClaim;
-      if (claim && claim.promise && fcIdsMatch(claim.headId, rec.id)) {
+      if (claim && claim.promise && fcIdsMatch(claim.headId, rec.id, rec.headDob)) {
         await Promise.race([
           Promise.resolve(claim.promise).catch(() => null),
           new Promise((r) => setTimeout(r, 20000)),
@@ -20787,7 +21181,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (photos && fcPhotoCommonFailure(photos, payload.images)
           && !isHalnagadUpdatePath() && !halnagadVmNow()) {
         const nodes = getVueNodes();
-        if (fcLiveIdentityState(nodes.allVms, rec.id).matched) {
+        if (fcLiveIdentityState(nodes.allVms, rec.id, rec.headDob).matched) {
           armPendingVerificationPhotos(payload, nodes.vmHead,
             nodes.allVms, { retry: true, at: Date.now(), retryCount: 0 });
         }
@@ -20813,7 +21207,7 @@ function fcChapraPaymentBanks(locationIds) {
     }
     if (!rec.headDob || Number(rec.at || 0) > Date.now() + 5000
         || fcPayloadFingerprint(rec.payload) !== rec.fingerprint
-        || !fcIdsMatch(fcPayloadHeadId(rec.payload), rec.id)
+        || !fcIdsMatch(fcPayloadHeadId(rec.payload), rec.id, rec.headDob, true)
         || fcNormalizeDobIso(rec.payload && rec.payload.head
           && (rec.payload.head.dob || rec.payload.head.date_of_birth))
           !== rec.headDob) {
@@ -20830,7 +21224,7 @@ function fcChapraPaymentBanks(locationIds) {
       return;
     }
     rec.noVmSince = 0;
-    if (st.dialogOpen && st.dialogId && !fcIdsMatch(rec.id, st.dialogId)) {
+    if (st.dialogOpen && st.dialogId && !fcIdsMatch(rec.id, st.dialogId, rec.headDob)) {
       fcCancelPreVerify('person changed', { dispatch: true, clearAutoStart: true });
       return;
     }
@@ -20931,7 +21325,7 @@ function fcChapraPaymentBanks(locationIds) {
       at: verdictAt, verdictAt };
     {
       const cont = fcPreVerifyRecord();
-      if (cont && halnagadGate.id && !fcIdsMatch(cont.id, halnagadGate.id)) {
+      if (cont && halnagadGate.id && !fcIdsMatch(cont.id, halnagadGate.id, cont.headDob)) {
         fcCancelPreVerify('person changed', { dispatch: true, clearAutoStart: true });
       } else if (cont && d.armOnly) {
         // Known-benefit halnagad path takes over; no normal full.
@@ -20975,7 +21369,7 @@ function fcChapraPaymentBanks(locationIds) {
             && (dialogVm0.data.verification_number || dialogVm0.data.nid
               || dialogVm0.data.brn_id);
           const dialogOpenMatch = !!(dialogVm0 && dialogVm0.halnagadDialog
-            && fcIdsMatch(halnagadGate.id, dialogId0));
+            && fcIdsMatch(halnagadGate.id, dialogId0, (d.autoStart && (d.autoStart.headDob || d.autoStart.dob)) || (d.verification && (d.verification.dob || d.verification.date_of_birth)) || ''));
           if (!alreadyHalnagad && !dialogOpenMatch) {
             // Known benefit: fill ONLY verification identity, then
             // arm. No normal-form/personal/address/bank/PMT/
@@ -21010,7 +21404,7 @@ function fcChapraPaymentBanks(locationIds) {
           if (dialogVm && dialogVm.halnagadDialog) {
             const fid = dialogVm.data && (dialogVm.data.verification_number
               || dialogVm.data.nid || dialogVm.data.brn_id);
-            if (fcIdsMatch(tok.id, fid)) {
+            if (fcIdsMatch(tok.id, fid, tok.headDob)) {
               tok.dialogKey = String(dialogVm.halnagadDialogAnimKey || '') + '|' + String(fid || '');
               tok.dialogAt = Date.now();
             }
@@ -21065,8 +21459,8 @@ function fcChapraPaymentBanks(locationIds) {
       })();
     }
   });
-  function gateIdMatches(gateId, formId) {
-    return fcHalIdsCompatible(gateId, formId);
+  function gateIdMatches(gateId, formId, dob) {
+    return fcHalIdsCompatible(gateId, formId, dob);
   }
   function halnagadDialogVm() {
     try {
@@ -21089,7 +21483,7 @@ function fcChapraPaymentBanks(locationIds) {
               const fid = vmY.data && (vmY.data.verification_number || vmY.data.nid || vmY.data.brn_id);
               const fidDob = fcNormalizeDobIso((vmY.data
                 && (vmY.data.date_of_birth || vmY.data.dob)) || '');
-              if (t0 && fcIdsMatch(t0.id, fid)
+              if (t0 && fcIdsMatch(t0.id, fid, t0.headDob, true)
                   && fidDob && fidDob === fcNormalizeDobIso(t0.headDob || '')) {
                 t0.dialogKey = String(vmY.halnagadDialogAnimKey || '') + '|' + String(fid || '');
                 t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
@@ -21098,7 +21492,7 @@ function fcChapraPaymentBanks(locationIds) {
             try {
               const cont = fcPreVerifyRecord();
               const fidY = vmY.data && (vmY.data.verification_number || vmY.data.nid || vmY.data.brn_id);
-              if (cont && fcIdsMatch(cont.id, fidY)) {
+              if (cont && fcIdsMatch(cont.id, fidY, cont.headDob)) {
                 cont.yesAt = Date.now();
                 cont.dialogSeenAt = cont.dialogSeenAt || Date.now();
                 cont.dialogKey = String(vmY.halnagadDialogAnimKey || '') + '|' + String(fidY || '');
@@ -21128,7 +21522,7 @@ function fcChapraPaymentBanks(locationIds) {
             try {
               const cont = fcPreVerifyRecord();
               const fidN = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
-              if (cont && fcIdsMatch(cont.id, fidN)) {
+              if (cont && fcIdsMatch(cont.id, fidN, cont.headDob)) {
                 cont.dialogSeenAt = cont.dialogSeenAt || Date.now();
                 cont.dialogKey = halnagadUserSaidNo;
                 cont.verifiedSince = 0;
@@ -21205,7 +21599,7 @@ function fcChapraPaymentBanks(locationIds) {
           const dialogExpected = vm.canOfferMigrate === true || vm.can_offer_migrate === true
             || ['already_family_card','application_already_family_card'].includes(gateCode);
           const formIdA = vm.data && (vm.data.verification_number || vm.data.nid || vm.data.brn_id);
-          if (verified && !dialogExpected && formIdA && fcIdsMatch(tokArm.id, formIdA)) {
+          if (verified && !dialogExpected && formIdA && fcIdsMatch(tokArm.id, formIdA, tokArm.headDob)) {
             if (!tokArm.verifiedSince) tokArm.verifiedSince = Date.now();
             else if (Date.now() - tokArm.verifiedSince > 3000 && !tokArm.fallbackSent) {
               tokArm.fallbackSent = true;
@@ -21268,10 +21662,12 @@ function fcChapraPaymentBanks(locationIds) {
         const liveDialog = true;
         const boundToken = fcAutoStartToken();
         const boundPre = fcPreVerifyRecord();
+        const boundDob416 = (boundToken && boundToken.headDob)
+          || (boundPre && boundPre.headDob) || '';
         const boundAction = !!((halnagadGate && halnagadGate.id
-            && gateIdMatches(halnagadGate.id, formIdNorm))
-          || (boundToken && fcHalIdsCompatible(boundToken.id, formIdNorm))
-          || (boundPre && fcHalIdsCompatible(boundPre.id, formIdNorm)));
+            && gateIdMatches(halnagadGate.id, formIdNorm, boundDob416))
+          || (boundToken && fcHalIdsCompatible(boundToken.id, formIdNorm, boundToken.headDob))
+          || (boundPre && fcHalIdsCompatible(boundPre.id, formIdNorm, boundPre.headDob)));
         if (!boundAction) {
           if (opening.reported !== 'unbound-dialog') {
             opening.reported = 'unbound-dialog';
@@ -21281,7 +21677,7 @@ function fcChapraPaymentBanks(locationIds) {
         }
         let reason = '';
         if (halnagadGate && halnagadGate.id) {
-          if (!gateIdMatches(halnagadGate.id, formIdNorm)) {
+          if (!gateIdMatches(halnagadGate.id, formIdNorm, boundDob416)) {
             if (opening.reported !== 'gate-mismatch') {
               opening.reported = 'gate-mismatch';
               fcHalYesBlocked('gate identity does not match live dialog identity');
@@ -21320,7 +21716,7 @@ function fcChapraPaymentBanks(locationIds) {
           } catch (_) {}
         }, 10000);
         try { const t0 = fcAutoStartToken();
-          if (t0 && fcHalIdsCompatible(t0.id, formIdNorm)) {
+          if (t0 && fcHalIdsCompatible(t0.id, formIdNorm, t0.headDob)) {
             t0.dialogKey = key; t0.dialogAt = Date.now(); t0.leaveRouteAt = Date.now();
           } else if (t0) fcClearAutoStart();
         } catch (_) {}
@@ -21397,7 +21793,7 @@ function fcChapraPaymentBanks(locationIds) {
     if (!d.ackNonce || !tok.ackNonce || d.ackNonce !== tok.ackNonce) return;
     if (!d.dialogKey || !tok.dialogKey || d.dialogKey !== tok.dialogKey) return;
     if (!d.fingerprint || !tok.fingerprint || d.fingerprint !== tok.fingerprint) return;
-    if (!d.id || !fcIdsMatch(tok.id, d.id)) return;
+    if (!d.id || !fcIdsMatch(tok.id, d.id, tok.headDob)) return;
     if (d.ok) { tok.used = true; return; }
     if (d.retryable) {
       tok.lastAskAt = 0;
@@ -21484,7 +21880,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (acc && tokAcc && acc.ackNonce && acc.ackNonce === tokAcc.ackNonce
           && acc.dialogKey === tokAcc.dialogKey
           && acc.fingerprint === tokAcc.fingerprint
-          && fcIdsMatch(tokAcc.id, acc.id)) {
+          && fcIdsMatch(tokAcc.id, acc.id, tokAcc.headDob)) {
         try { window.dispatchEvent(new CustomEvent(
           fcEvent('HALNAGAD_AUTO_START_ACCEPTED'), { detail: { ...acc } })); } catch (_) {}
       }
@@ -21529,7 +21925,7 @@ function fcChapraPaymentBanks(locationIds) {
         // Otherwise arm continuation and stop partial — never
         // push personal/member/PMT/bank/address/cash/photos/
         // draft/consent into an unverified form.
-        const stMissing = fcVerificationState(expectedId);
+        const stMissing = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
         if (stMissing.verified && stMissing.identityMatch) {
           await fullNormal(); return;
         }
@@ -21566,12 +21962,12 @@ function fcChapraPaymentBanks(locationIds) {
         } catch (_) { return false; }
       }) || /[?&]draft_id=/.test(String((typeof location !== 'undefined'
         && location && location.search) || ''));
-      const stNow = fcVerificationState(expectedId);
+      const stNow = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
       const unlocked = !!(stNow.vm && Number(stNow.vm.activeTab) > 0
         && stNow.identityMatch);
       if ((draftContext && fill.identityMismatch)
           || (stNow.dialogOpen && stNow.dialogId
-            && !fcIdsMatch(expectedId, stNow.dialogId))) {
+            && !fcIdsMatch(expectedId, stNow.dialogId, fcPayloadHeadDob(payload)))) {
         fcCancelPreVerify('form identity mismatch',
           { dispatch: false, clearAutoStart: true });
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
@@ -21588,7 +21984,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (fill.alreadyVerified
           || (stNow.verified && stNow.identityMatch)) {
         if (stNow.dialogOpen && stNow.dialogId
-            && fcIdsMatch(expectedId, stNow.dialogId)) {
+            && fcIdsMatch(expectedId, stNow.dialogId, fcPayloadHeadDob(payload))) {
           // Migration offer already open: pause normal full fill;
           // dialog decision (auto-Yes/No) drives continuation.
           fcArmAutoStart(payload);
@@ -21888,10 +22284,50 @@ function fcChapraPaymentBanks(locationIds) {
           && fcRowIsSelf(r, vm.beneficiary) === fcTargetIsSelf(row)
           && !idOf(r)
           && fcBlankTwinCompatible408(row, r));
-        if (relMatches.length > 1) {
+        const exact410 = relMatches.filter((r) =>
+          fcBlankTwinSig408(r) === fcBlankTwinSig408(row));
+        if (exact410.length >= 1) matches = [exact410[0]];
+        else if (relMatches.length >= 1) {
+          const laterExact411 = (rows || []).slice(
+            (rows || []).indexOf(row) + 1).filter((x) => x
+            && !idOf(x)
+            && Number(x.relationship_id) === Number(row.relationship_id));
+          const free411 = relMatches.filter((r) => {
+            const reserved = laterExact411.filter((x) =>
+              fcBlankTwinSig408(x) === fcBlankTwinSig408(r)).length;
+            const sameRows = relMatches.filter((y) =>
+              fcBlankTwinSig408(y) === fcBlankTwinSig408(r)).length;
+            return sameRows > reserved;
+          });
+          if (free411.length === 1) matches = free411;
+          else if (free411.length > 1
+              && new Set(free411.map((r) => fcBlankTwinSig408(r))).size === 1) {
+            matches = [free411[0]];
+          } else return fail('ambiguous blank-ID family twin');
+        }
+        else if (false) {
+          return fail('ambiguous blank-ID family twin');
+        } else if (existing.some((r, i) => !used.has(i)
+            && Number(r.relationship_id) === Number(row.relationship_id)
+            && fcRowIsSelf(r, vm.beneficiary) === fcTargetIsSelf(row)
+            && !idOf(r)
+            && (fcDobKeyValue(r.dob || r.date_of_birth)
+              === fcDobKeyValue(row.dob || row.date_of_birth)
+              || !fcDobKeyValue(r.dob || r.date_of_birth)
+              || !fcDobKeyValue(row.dob || row.date_of_birth)))) {
           return fail('ambiguous blank-ID family twin');
         }
-        matches = relMatches;
+      }
+      if (!matches.length && row.relationship_id) {
+        const counterpart411 = existing.some((r, i) => !used.has(i)
+          && Number(r.relationship_id) === Number(row.relationship_id)
+          && fcRowIsSelf(r, vm.beneficiary) === fcTargetIsSelf(row)
+          && (!!idOf(r) !== !!wantId)
+          && (dobOf(r) === wantDob || !dobOf(r) || !wantDob)
+          && fcBlankTwinCompatible408(
+            { ...row, dob: dobOf(r) || wantDob },
+            { ...r, dob: dobOf(r) || wantDob }));
+        if (counterpart411) return fail('ambiguous blank-ID family twin');
       }
       if (matches.length > 1) {
         return fail('ambiguous family row identity ' + wantId);
@@ -22944,7 +23380,8 @@ function fcChapraPaymentBanks(locationIds) {
     const count = built.checks.length
       + ((built.photoChecks && built.photoChecks.length) || 0);
     fcReqVisualEmit(key, label,
-      (phase === 'resume'
+      built.advisory ? built.advisory
+      : (phase === 'resume'
         ? 'saved values shown live (' + count + ' fields verified) — read-back skip'
         : 'visible values verified (' + count + ' fields) — saving next'),
       phase);
@@ -22965,7 +23402,8 @@ function fcChapraPaymentBanks(locationIds) {
       }
       fcReqVisualHighlight(fcReqVisualPane(vm, kind));
     }
-    fcReqVisualEmit(key, label, 'saved + read-back verified — shown live', 'saved');
+    fcReqVisualEmit(key, label,
+      (opts && opts.advisory) || 'saved + read-back verified — shown live', 'saved');
     await fcReqVisualPause('saved', key);
   }
   function fcReqVisualHalnagadBuilt(vm, tab, payloadObj, opts) {
@@ -23164,9 +23602,31 @@ function fcChapraPaymentBanks(locationIds) {
         }
       };
     } else if (tab === 'eligibility') {
-      const expected = (opts.pmtValues && opts.pmtValues.length)
-        ? opts.pmtValues : (p.pmt_values || []);
-      const house = opts.house || {};
+      const locked409 = opts.pmtLocked === true
+        || (opts.pmtLocked === undefined && !p.pmt_values
+          && opts.house && opts.pmtValues);
+      const existing409 = (Array.isArray(vm.applicationPmt)
+        ? vm.applicationPmt : []).map((e) => ({
+          variable_id: Number(e && (e.variable_id ?? e.id)),
+          sub_variable_ids: (() => { const v = e
+            && (e.sub_variables ?? e.sub_variable_ids);
+            return Array.isArray(v) ? [...v] : [v]; })() }))
+        .filter((e) => e.variable_id > 0);
+      const expected = locked409 ? existing409
+        : ((opts.pmtValues && opts.pmtValues.length)
+          ? opts.pmtValues : (p.pmt_values || []));
+      const house = locked409 ? {
+        house_size: vm.house_size ?? form.house_size
+          ?? (vm.data && vm.data.house_size),
+        per_room_score: vm.per_room_score ?? form.per_room_score
+          ?? (vm.data && vm.data.per_room_score),
+        no_of_people_score: vm.no_of_people_score
+          ?? form.no_of_people_score
+          ?? (vm.data && vm.data.no_of_people_score),
+        no_of_room: vm.no_of_room ?? form.no_of_room
+          ?? (vm.data && vm.data.no_of_room) } : (opts.house || {});
+      if (locked409) opts.advisory =
+        'PMT locked — existing saved PMT shown; panel picks not saved';
       const rows = () => {
         if (!Array.isArray(vm.applicationPmt)) vm.applicationPmt = [];
         return vm.applicationPmt;
@@ -23198,6 +23658,7 @@ function fcChapraPaymentBanks(locationIds) {
         }
       }
       apply = () => {
+        if (locked409) return; // never overwrite visible locked PMT
         const arr = rows();
         for (const e of expected) {
           const qid = Number(e.variable_id);
@@ -23345,7 +23806,8 @@ function fcChapraPaymentBanks(locationIds) {
         () => Number(vm.isDeclarationConsented) ? 1 : 0);
       apply = () => { vm.isDeclarationConsented = 1; };
     }
-    return { apply, checks, textChecks, photoChecks };
+    return { apply, checks, textChecks, photoChecks,
+      advisory: opts.advisory || '' };
   }
   async function fcReqVisualFillHalnagad(tab, payloadObj, opts) {
     if (!fcReqVisualEnabled()) return null;
@@ -24224,7 +24686,7 @@ function fcChapraPaymentBanks(locationIds) {
     // whatever the container order.
     if (details.some((d) => d.ambiguous)) {
       const base = details.find((d) => wantId
-        && fcIdsMatch(wantId, d.id) && d.dob === wantDob)
+        && fcIdsMatch(wantId, d.id, wantDob) && d.dob === wantDob)
         || details[0];
       return { ...base, ambiguous: true };
     }
@@ -24245,7 +24707,7 @@ function fcChapraPaymentBanks(locationIds) {
       }
     }
     if (wantId) {
-      const mine = details.filter((d) => fcIdsMatch(wantId, d.id));
+      const mine = details.filter((d) => fcIdsMatch(wantId, d.id, wantDob));
       if (mine.length) return mine.find((d) => d.dob && !d.brnOnly)
         || mine.find((d) => !d.brnOnly) || mine[0];
     }
@@ -24255,17 +24717,19 @@ function fcChapraPaymentBanks(locationIds) {
   function fcReqIdentityVerdict(payload, detail) {
     const want = fcVerificationFromPayload(payload || {});
     const d = detail || {};
+    if (want.id_year_error) return { ok: false,
+      duplicatePerson: false, reason: want.id_year_error };
     if (!d.id) return { ok: false, duplicatePerson: false,
       reason: 'no head identity proof in server record' };
     if (d.ambiguous) return { ok: false, duplicatePerson: false,
       reason: 'server record contains multiple head identities — adoption stopped' };
     if (d.brnOnly) return { ok: false, duplicatePerson: false,
       reason: 'server record head identity is BRN-only — head NID + DOB proof required' };
-    if (!fcIdsMatch(want.verification_number, d.id)) {
+    const wantDob = fcNormalizeDobIso(want.dob || '');
+    if (!fcIdsMatch(want.verification_number, d.id, wantDob)) {
       return { ok: false, duplicatePerson: false,
         reason: 'server record head ID belongs to another family' };
     }
-    const wantDob = fcNormalizeDobIso(want.dob || '');
     const gotDob = fcNormalizeDobIso(d.dob || '');
     if (!wantDob || !gotDob) {
       if (d.adminDobLocked && d.sameRecord !== false && wantDob
@@ -24299,10 +24763,13 @@ function fcChapraPaymentBanks(locationIds) {
     if (String(o.docType || '').toUpperCase() !== 'NID') {
       return { ok: false, reason: 'photo owner document type is not head NID' };
     }
-    if (!fcIdsMatch(want.verification_number, o.id)) {
-      return { ok: false, reason: 'photo belongs to another family (owner ID mismatch) — re-add it for this head' };
+    if (want.id_year_error) {
+      return { ok: false, reason: want.id_year_error };
     }
     const wantDob = fcNormalizeDobIso(want.dob || '');
+    if (!fcIdsMatch(want.verification_number, o.id, wantDob)) {
+      return { ok: false, reason: 'photo belongs to another family (owner ID mismatch) — re-add it for this head' };
+    }
     const ownerDob = fcNormalizeDobIso(o.dob || '');
     if (!wantDob || !ownerDob) {
       return { ok: false, reason: 'photo owner NID/DOB proof incomplete — re-add it for this head' };
@@ -24559,8 +25026,11 @@ function fcChapraPaymentBanks(locationIds) {
       for (const holder of [v.data, v.application, v.draftApplicant,
           v.beneficiary, v.form]) {
         if (!holder || typeof holder !== 'object') continue;
-        for (const k of ['draft_id','application_id','image','signature',
-            'house_image','nominee_image','nominee_signature']) {
+        // (v415) image/signature/house_image are decided by the
+        // proven-photo loop below: current-run owner-proven
+        // paths survive, everything else clears there.
+        for (const k of ['draft_id','application_id',
+            'nominee_image','nominee_signature']) {
           try {
             if (typeof holder[k] === 'string' && holder[k]
                 && !holder[k].startsWith('data:')) holder[k] = null;
@@ -24607,7 +25077,7 @@ function fcChapraPaymentBanks(locationIds) {
           (opts && (opts.headDob || opts.dob)) || '');
         const keep = !!(proven && keepHeadId && keepDob
           && fcNormalizeDobIso(proven.headDob || '') === keepDob
-          && fcIdsMatch(proven.headId, keepHeadId));
+          && fcIdsMatch(proven.headId, keepHeadId, keepDob, true));
         if (!keep && v._fcProvenPhotoPaths) {
           delete v._fcProvenPhotoPaths[slot];
         }
@@ -24619,6 +25089,10 @@ function fcChapraPaymentBanks(locationIds) {
               holder[slot] = null;
             }
           } catch (_) {}
+        }
+        if (keep && v.data && !(typeof v.data[slot] === 'string'
+            && v.data[slot])) {
+          try { v.data[slot] = proven.path; } catch (_) {}
         }
         try {
           const spec = typeof MEDIA_SLOT_KEYS !== 'undefined'
@@ -26672,7 +27146,23 @@ function fcChapraPaymentBanks(locationIds) {
       banks: [], branches: [],
       currentUser: dataRoot.current_user || dataRoot.currentUser
         || dataRoot.user || (ctx.vm && ctx.vm.currentUser) || null,
-      familyMembers: [], cashUsageRows: [], external_user_info: null,
+      // (v415) Seed the synthetic model from the production
+      // payload: derived member rows (Self/marital/livelihood
+      // exact) instead of blank rows model prep may leave.
+      familyMembers: (() => {
+        try {
+          return fcReqMemberRows(payload || {}, null).map((r, i) => ({
+            ...r, is_self: i === 0,
+            profession: i === 0
+              ? (head.profession ?? head.profession_id ?? '')
+              : (((payload.family_members || [])
+                  .filter((m) => m && m.relation !== 'Head/Self'
+                    && Number(m.relationship_id || 0) !== 260)[i - 1]
+                  || {}).profession ?? ''),
+          }));
+        } catch (_) { return []; }
+      })(),
+      cashUsageRows: [], external_user_info: null,
       isDeclarationConsented: 0,
       data: {
         program_id: mainId, sub_program_id: subId, verification_type: 1,
@@ -26729,6 +27219,30 @@ function fcChapraPaymentBanks(locationIds) {
         }
       },
     };
+    {
+      // (v415) Head marital/profession/livelihood seeded from
+      // head + corrections (personal module + completeness
+      // gate read owner.data.marital_status).
+      const headCorr415 = fcHeadWithCorrections(payload || {});
+      const marital415 = fcFirstValidMaritalId(
+        headCorr415.marital_status, headCorr415.maritial_status_id,
+        headCorr415.marital_status_id);
+      if (marital415) {
+        owner.data.marital_status = marital415;
+        owner.data.maritial_status_id = marital415;
+      }
+      if (headCorr415.profession !== undefined
+          && headCorr415.profession !== null
+          && String(headCorr415.profession).trim() !== '') {
+        owner.data.profession = headCorr415.profession;
+      }
+      if (headCorr415.livelihood_profession_id !== undefined
+          && headCorr415.livelihood_profession_id !== null
+          && String(headCorr415.livelihood_profession_id).trim() !== '') {
+        owner.data.livelihood_profession_id =
+          headCorr415.livelihood_profession_id;
+      }
+    }
     {
       // (v249) Site external object always exists (blank keys);
       // enabled flag gates tab visibility, not payload shape.
@@ -27533,8 +28047,17 @@ function fcChapraPaymentBanks(locationIds) {
       || (Number(d.branch_name) ? d.branch_name : null);
     let pick = fcReqBranchPick(branches, desiredBranchId,
       [head.branch_name]);
-    if (!pick && Number(d.branch_name)) pick = Number(d.branch_name);
-    if (!pick && panelBranchId) pick = panelBranchId;
+    // (v409 B2) Loaded list contains desired ID but proof
+    // rejected it (conflict): never restore first-hit fallback.
+    if (!pick && desiredBranchId && branches.some((b)=>
+        Number(b && (b.id ?? b.value)) === Number(desiredBranchId))) {
+      throw fcReqError('bank', new Error(
+        'bank branch mismatch/conflict — branch ' + desiredBranchId
+        + ' has conflicting loaded rows; pick the branch again '
+        + 'in the panel — Bank not saved'));
+    }
+    if (!pick && !branches.length && Number(d.branch_name)) pick = Number(d.branch_name);
+    if (!pick && !branches.length && panelBranchId) pick = panelBranchId;
     const pickObj = branches.find((b) =>
       Number(b && (b.id ?? b.value)) === Number(pick))
       || (pick && typeof fcBankBranchById === 'function'
@@ -27626,11 +28149,24 @@ function fcChapraPaymentBanks(locationIds) {
         branches = [...branches, exactRow];
       }
     }
-    pick = fcReqBranchPick(branches, desiredBranchId,
-      [head.branch_name]) || pick;
+    {
+      const pick409 = fcReqBranchPick(branches, desiredBranchId,
+        [head.branch_name]);
+      if (!pick409 && desiredBranchId && branches.some((b)=>
+          Number(b && (b.id ?? b.value)) === Number(desiredBranchId))) {
+        throw fcReqError('bank', new Error(
+          'bank branch mismatch/conflict — branch ' + desiredBranchId
+          + ' has conflicting loaded rows; pick the branch again '
+          + 'in the panel — Bank not saved'));
+      }
+      pick = pick409 || (!branches.length ? pick : null);
+    }
     if (!pick) {
       throw fcReqError('bank', new Error(
-        'bank branch missing — bank ' + (bank.name || bank.id)
+        (desiredBranchId ? 'bank branch mismatch — branch '
+          + desiredBranchId + ' is not under bank '
+          + (bank.name || bank.id) + '; '
+          : 'bank branch missing — bank ' + (bank.name || bank.id))
         + ' selected but branch blank; branch list ' + branches.length
         + ' option(s), no single/Nondolalpur/panel match — Bank not saved'));
     }
@@ -27790,9 +28326,22 @@ function fcChapraPaymentBanks(locationIds) {
       }
       out[k] = v;
     }
+    // (v4.9.418) Blank/invalid/absent row mobile is omitted
+    // (preserve website), never ''/0. Explicit null stands
+    // (non-Self applicant-copy clear / halnagad Self null).
+    if (!Object.prototype.hasOwnProperty.call(src, 'mobile_number')
+        || src.mobile_number === undefined
+        || (src.mobile_number !== null
+          && !fcMobileDigits(src.mobile_number))) {
+      delete out.mobile_number;
+    } else if (src.mobile_number !== null) {
+      out.mobile_number = fcMobileDigits(src.mobile_number);
+    }
     const dis = fcDisabilityState(src);
     out.is_member_disabled = dis.disabled ? 1 : 0;
     out.disability_type_id = dis.disabled ? (dis.typeId || null) : null;
+    if (!dis.disabled && Number(out.health_condition_id) === 206) out.health_condition_id = 203;
+    if (dis.disabled && Number(out.health_condition_id) === 203) out.health_condition_id = 206;
     const cleanSrc = { ...src };
     if (typeof fcEnforceUnder18Brn === 'function') {
       fcEnforceUnder18Brn(cleanSrc, cleanSrc.is_self === true
@@ -27894,9 +28443,16 @@ function fcChapraPaymentBanks(locationIds) {
     // other modules send neither.
     {
       const perm = (owner && owner._fcPermanentMobileState)
-        || (Object.prototype.hasOwnProperty.call(d, 'permanent_mobile')
-          ? { has: true, value: fcMobileDigits(d.permanent_mobile) || null }
-          : { has: false, value: null });
+        || (() => {
+          if (!Object.prototype.hasOwnProperty.call(
+              d, 'permanent_mobile')) return { has: false, value: null };
+          const raw = d.permanent_mobile;
+          if (raw === null || String(raw).trim() === '')
+            return { has: true, value: null };
+          const v = fcMobileDigits(raw);
+          return v ? { has: true, value: v }
+            : { has: false, value: null };
+        })();
       const applicant = fcMobileDigits(
         (owner && owner._fcApplicantMobile) || d.mobile);
       try { fd.delete('mobile'); } catch (_) {}
@@ -28104,7 +28660,9 @@ function fcChapraPaymentBanks(locationIds) {
           || false;
         const ownMob = fcMobileDigits(row.mobile_number);
         if (isSelfRow) {
-          row.mobile_number = applicantMob || ownMob || null;
+          const selfMob418 = applicantMob || ownMob;
+          if (selfMob418) row.mobile_number = selfMob418;
+          else delete row.mobile_number;
         } else if (!ownMob || ownMob === applicantMob) {
           row.mobile_number = null;
         } else {
@@ -28424,7 +28982,8 @@ function fcChapraPaymentBanks(locationIds) {
           && String(row[k]).trim() !== '');
       const explicitDisabled = aliasPresent || disRow.explicit
         ? disRow.disabled : null;
-      const healthExplicit = !blank(row.health_condition_id)
+      const healthExplicit = row.health_explicit === true
+        && !blank(row.health_condition_id)
         && FC_HEALTH_IDS.includes(Number(row.health_condition_id));
       const disabledEvidence = explicitDisabled !== null
         ? explicitDisabled
@@ -28436,10 +28995,11 @@ function fcChapraPaymentBanks(locationIds) {
       row.is_member_disabled = disabledEvidence === null
         ? '' : (disabled ? 1 : 0);
       row.is_disabled = row.is_member_disabled;
-      if (healthExplicit) {
+      if ((healthExplicit
+            && [204, 205].includes(Number(row.health_condition_id)))
+          || [204, 205].includes(Number(row.health_condition_id))) {
         row.health_condition_id = Number(row.health_condition_id);
-      } else if (blank(row.health_condition_id)
-          && disabledEvidence !== null) {
+      } else if (disabledEvidence !== null) {
         row.health_condition_id = disabled ? 206 : 203;
       } else {
         // Invalid explicit health, or no disabled evidence:
@@ -28469,7 +29029,8 @@ function fcChapraPaymentBanks(locationIds) {
       // remain; auto/legacy benefit values do not.
       if (isHead && requestBenefit && requestBenefit.receiving === false
           && ['beneficiary', 'beneficiary-only', 'application',
-            'application-only', 'none'].includes(requestBenefit.kind)) {
+            'application-only', 'none', 'family-card-beneficiary',
+            'family-card-application'].includes(requestBenefit.kind)) {
         const proof = strongBenefitCardProof(head);
         const sources = (head.facilities_card_sources
           && typeof head.facilities_card_sources === 'object')
@@ -28582,13 +29143,19 @@ function fcChapraPaymentBanks(locationIds) {
             row.mobile_number = fcMobileDigits(
               selfSrc.mobile_number);
           } else if (Object.prototype.hasOwnProperty.call(
-              old, 'mobile_number')) {
-            row.mobile_number = fcMobileDigits(old.mobile_number) || null;
+              old, 'mobile_number')
+              && (old.mobile_number === null
+                || fcMobileDigits(old.mobile_number))) {
+            row.mobile_number = old.mobile_number === null
+              ? null : fcMobileDigits(old.mobile_number);
           } else {
             delete row.mobile_number;
           }
         } else if (isHead) {
-          row.mobile_number = applicantMob || panelOwn || null;
+          const headMob418 = applicantMob || panelOwn
+            || fcMobileDigits(old.mobile_number);
+          if (headMob418) row.mobile_number = headMob418;
+          else delete row.mobile_number;
         } else if (panelOwn && (panelOwn !== applicantMob
             || m.mobile_explicit || m._fcMobileExplicit
             || m.mobile_hand
@@ -28596,8 +29163,11 @@ function fcChapraPaymentBanks(locationIds) {
               corrObj, 'mobile_number')))) {
           row.mobile_number = panelOwn;
         } else if (halnagadRows
-            && Object.prototype.hasOwnProperty.call(old, 'mobile_number')) {
-          row.mobile_number = fcMobileDigits(old.mobile_number) || null;
+            && Object.prototype.hasOwnProperty.call(old, 'mobile_number')
+            && (old.mobile_number === null
+              || fcMobileDigits(old.mobile_number))) {
+          row.mobile_number = old.mobile_number === null
+            ? null : fcMobileDigits(old.mobile_number);
         } else {
           const oldOwn = fcMobileDigits(old.mobile_number);
           row.mobile_number = (oldOwn && oldOwn !== applicantMob)
@@ -28680,6 +29250,46 @@ function fcChapraPaymentBanks(locationIds) {
       return owner;
     }
     fcApplyIncomeCorrections(payload);
+    // (v415) Personal marital seeded from head+corrections
+    // when the (synthetic) model left it blank/stale.
+    try {
+      const headCorr415 = fcHeadWithCorrections(payload);
+      const marital415 = fcFirstValidMaritalId(
+        headCorr415.marital_status, headCorr415.maritial_status_id,
+        headCorr415.marital_status_id);
+      if (marital415 && owner.data) {
+        owner.data.marital_status = marital415;
+        owner.data.maritial_status_id = marital415;
+      }
+      if (owner.data) {
+        // (v415) Spouse names seeded with marital: married +
+        // Husband/Wife member exact, otherwise blank.
+        const husband415 = typeof fcHalnagadHusband === 'function'
+          ? fcHalnagadHusband(payload) : null;
+        if (marital415 === 101 && husband415) {
+          if (!String(owner.data.spouse_name_bn || '').trim()) {
+            owner.data.spouse_name_bn = String(
+              headCorr415.spouse_name_bn || husband415.name_bn || '');
+          }
+          if (!String(owner.data.spouse_name_en || '').trim()) {
+            owner.data.spouse_name_en = String(
+              headCorr415.spouse_name_en || husband415.name_en || '');
+          }
+        } else if (marital415 && marital415 !== 101) {
+          owner.data.spouse_name_bn = '';
+          owner.data.spouse_name_en = '';
+        }
+      }
+      if (owner.data && headCorr415.livelihood_profession_id
+          !== undefined && headCorr415.livelihood_profession_id !== null
+          && String(headCorr415.livelihood_profession_id).trim() !== ''
+          && (owner.data.livelihood_profession_id === undefined
+            || owner.data.livelihood_profession_id === null
+            || String(owner.data.livelihood_profession_id).trim() === '')) {
+        owner.data.livelihood_profession_id =
+          headCorr415.livelihood_profession_id;
+      }
+    } catch (_) {}
     const derived = fcReqMemberRows(payload, null);
     const people = [payload.head || {},
       ...((payload.family_members || []).filter((m) => m
@@ -28690,15 +29300,40 @@ function fcChapraPaymentBanks(locationIds) {
       { beneficiary: owner.beneficiary });
     derived.forEach((want, i) => {
       if (fcRecordAliasConflict(want, false)) return;
-      const row = recMap.mapped[i];
+      let row = recMap.mapped[i];
       if (row && fcRecordAliasConflict(row, false)) return;
-      if (!row) return;
+      if (!row) {
+        // (v415) Self/member row never seeded in the model:
+        // create it from the derived production row, in order.
+        row = { ...want, is_self: i === 0 };
+        owner.familyMembers.splice(
+          Math.min(i, owner.familyMembers.length), 0, row);
+      }
       const person = people[i] || {};
       const blank = (v) => v === undefined || v === null
         || String(v).trim() === '';
       const corr = payload.corrections || {};
       const personCorr = i === 0 ? (corr.head || {})
         : (fcCorrectionForMember(corr.members, person, i - 1) || {});
+      // (v415) Blank owner-row fields fill from the derived
+      // production row (marital/livelihood/Self/identity);
+      // filled website values stand, explicit blank
+      // corrections stay blank because want is blank then.
+      row.is_self = i === 0;
+      for (const k415 of ['name_bn','name_en','father_name_bn',
+          'mother_name_bn','dob','date_of_birth','nid','brn_id',
+          'verification_type','verification_number',
+          'relationship_id','gender_id','marital_status_id',
+          'maritial_status_id','religion_id','education_status_id',
+          'livelihood_profession_id','is_gov_job_holder',
+          'is_ssnp_covered','is_dss_training_or_financial_benefit']) {
+        if (blank(row[k415]) && !blank(want[k415])) {
+          row[k415] = want[k415];
+        }
+      }
+      if (blank(row.profession) && !blank(person.profession)) {
+        row.profession = person.profession;
+      }
       const literacyCorrected = !blank(personCorr.literacy_id)
         || !blank(personCorr.education_status_id);
       const healthCorrected = !blank(personCorr.health_condition_id);
@@ -29009,14 +29644,14 @@ function fcChapraPaymentBanks(locationIds) {
       if (tab === 'eligibility' && field === 'no_of_room'
           && c.pmtMissingAdvisory) continue;
       if (field === 'family_members') {
-        const rowsM = o.family_members || c.memberRows;
+        const rowsM = c.memberRows || o.family_members;
         if (!Array.isArray(rowsM) || !rowsM.length) out.push(field);
         else out.push(...fcReqMemberMissing(rowsM));
         continue;
       }
       if (rule === 'required-11digit') {
         if (!/^01\d{9}$/.test(String(o[field] || '').replace(/\D+/g, ''))) {
-          out.push(field + ' (11-digit mobile)');
+          out.push(field + ' missing — enter a valid 11-digit mobile number (01…)');
         }
         continue;
       }
@@ -29342,15 +29977,13 @@ function fcChapraPaymentBanks(locationIds) {
       // app.js builder falls back to query.application_id as
       // draft_id: an unproven route id must be seen here so it
       // can be cleared, never silently reused for a new head.
-      let draftId = q.get('draft_id') || q.get('draftId')
-        || q.get('application_id') || '';
+      let draftId = q.get('draft_id') || q.get('draftId') || '';
       for (const v of vms) {
         if (!v) continue;
         if (!draftId) {
           try {
             draftId = (typeof v.getActiveDraftId === 'function'
-              && v.getActiveDraftId()) || v.editingDraftId
-              || v.draftApplicationId || '';
+              && v.getActiveDraftId()) || v.editingDraftId || '';
           } catch (_) {}
         }
         const d = v.data || {};
@@ -29412,15 +30045,27 @@ function fcChapraPaymentBanks(locationIds) {
       }
     }
     const text = fcReqServerErrorText(b);
-    const source = String(root.migrate_source || b.migrate_source || '')
-      .toLowerCase();
+    const sourceRaw414 = String(root.migrate_source || b.migrate_source || '')
+      .trim().toLowerCase();
+    const source = ['beneficiary', 'application'].includes(sourceRaw414)
+      ? sourceRaw414 : '';
     const program = root.current_program || b.current_program || null;
-    const beneficiaryId = root.beneficiary_id || b.beneficiary_id
-      || (root.beneficiary && root.beneficiary.id)
-      || (b.beneficiary && b.beneficiary.id) || '';
-    const applicationId = root.application_id || b.application_id
-      || (root.application && root.application.id)
-      || (b.application && b.application.id) || '';
+    const validId414 = (v) => {
+      if (typeof v === 'boolean' || v === null || v === undefined) return null;
+      if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null;
+      const t = String(v).trim();
+      return t && !/^(?:false|null|undefined|0+)$/i.test(t) ? t : null;
+    };
+    const beneficiaryId = [root.beneficiary_id, b.beneficiary_id,
+      root.beneficiary && root.beneficiary.id,
+      b.beneficiary && b.beneficiary.id].map(validId414).find(Boolean) || '';
+    const applicationId = [root.application_id, b.application_id,
+      root.application && root.application.id,
+      b.application && b.application.id].map(validId414).find(Boolean) || '';
+    const effSource414 = source
+      || (beneficiaryId ? 'beneficiary' : applicationId ? 'application' : '');
+    const canOffer414 = fcTruthyFlag(root.can_offer_migrate)
+      || fcTruthyFlag(b.can_offer_migrate);
     const programId = Number(root.main_program_id || b.main_program_id
       || root.current_program_id || b.current_program_id
       || (program && typeof program === 'object' && program.id) || 0);
@@ -29447,45 +30092,78 @@ function fcChapraPaymentBanks(locationIds) {
       if (/^(deleted|মুছে ফেলা|মুছে ফেলা হয়েছে|ডিলিট)$/.test(t)) return 4;
       return null;
     })();
-    const statusCode = statusTextCode !== null ? statusTextCode
+    const statusInvalid414 = typeof rawStatus === 'boolean'
+      || (rawStatus !== null && rawStatus !== undefined && rawStatus !== ''
+        && statusTextCode === null
+        && !/^\d+$/.test(String(rawStatus).trim()));
+    const statusCode = statusInvalid414 ? NaN
+      : statusTextCode !== null ? statusTextCode
       : (rawStatus === null || rawStatus === undefined
-        || rawStatus === '' || !Number.isFinite(Number(rawStatus)))
-        ? null : Number(rawStatus);
-    const statusSource = source === 'application'
-      ? 'application' : 'beneficiary';
+        || rawStatus === '') ? null : Number(rawStatus);
+    const statusSource = effSource414 || 'beneficiary';
     const statusLabel = benefitStatusLabel(statusSource, statusCode);
-    const receiving = (beneficiaryId || source === 'beneficiary')
-      && (statusCode === null || statusCode === 1);
     // (v405 hypothesis) A programme ID proving another
     // programme outranks a Family Card name; name routes
     // only when no programme ID is present.
     const familyCardProgram = programId > 0
       ? programId === 24
       : /family\s*card|ফ্যামিলি\s*কার্ড/i.test(programName);
-    const alreadyFamilyCard = codes.includes('already_family_card')
-      || codes.includes('application_already_family_card')
-      || /already applied under family card/i.test(text)
-      || /already.*family card.*application/i.test(text)
-      || (source === 'application' && familyCardProgram)
-      || (!!applicationId && familyCardProgram
-        && !fcTruthyFlag(root.can_offer_migrate));
-    if (alreadyFamilyCard) {
-      return { kind: 'family-card-application', canOffer: false, source: source || 'application',
+    const gateCodes414 = codes.filter((c) =>
+      ['gender_not_female','pmt_already_edited','age_below_18'].includes(c));
+    const gateOnly414 = codes.length > 0
+      && gateCodes414.length === codes.length;
+    const receiving = effSource414 === 'beneficiary'
+      && !familyCardProgram && !statusInvalid414
+      && !(gateOnly414 && !canOffer414)
+      && (statusCode === null || statusCode === 1);
+    const alreadyCode414 = codes.includes('already_family_card') ? 'beneficiary'
+      : codes.includes('application_already_family_card') ? 'application'
+      : /already applied under family card|already.*family card.*application/i.test(text)
+        ? 'application' : '';
+    const statusRangeBad414 = statusCode !== null
+      && !Number.isNaN(statusCode) && effSource414
+      && !(effSource414 === 'application'
+        ? [0,1,2,3,4,5] : [1,2,3,4]).includes(statusCode);
+    if ((statusInvalid414 || statusRangeBad414)
+        && (effSource414 || program || alreadyCode414)) {
+      return { kind: 'blocked', canOffer: false, familyCardProgram,
+        source: effSource414, codes, programId, programName,
+        programNameBn, programNameEn, statusCode: null,
+        statusLabel: '', statusSource: effSource414,
+        receiving: false,
+        detail: 'invalid programme status — benefit unverifiable' };
+    }
+    if (alreadyCode414 || (familyCardProgram && effSource414)) {
+      const famSource414 = effSource414 || alreadyCode414;
+      return { kind: famSource414 === 'beneficiary'
+          ? 'family-card-beneficiary' : 'family-card-application',
+        canOffer: false, familyCardProgram: true, source: famSource414,
         codes, programId, programName, programNameBn, programNameEn,
-        statusCode, statusLabel, statusSource, receiving,
-        applicationId,
+        statusCode,
+        statusLabel: benefitStatusLabel(famSource414, statusCode),
+        statusSource: famSource414, receiving: false,
+        beneficiaryId, applicationId,
         draftId: root.draft_id || b.draft_id || '',
         familyId: root.family_id || b.family_id || '',
-        detail: 'already applied under Family Card' };
+        detail: famSource414 === 'beneficiary'
+          ? 'already under Family Card'
+          : 'already applied under Family Card' };
+    }
+    if (gateOnly414 && !canOffer414
+        && (effSource414 || beneficiaryId || applicationId)) {
+      return { kind: 'blocked', canOffer: false, familyCardProgram,
+        source: effSource414, codes, programId, programName,
+        programNameBn, programNameEn, statusCode, statusLabel,
+        statusSource, receiving: false, gateCode: gateCodes414[0],
+        detail: 'halnagad gate refused: ' + gateCodes414.join(', ') };
     }
     if (codes.includes('application_missing')
         && !beneficiaryId && !applicationId && !program) {
       return { kind: 'none', canOffer: false, source, codes, programId, programName, programNameBn, programNameEn,
-        statusCode, statusLabel, statusSource, receiving,
+        statusCode, statusLabel, statusSource, receiving: false,
         detail: 'normal · no benefit (application_missing)' };
     }
-    const canOffer = fcTruthyFlag(root.can_offer_migrate)
-      || fcTruthyFlag(b.can_offer_migrate);
+    const canOffer = canOffer414;
     // (v220) A fresh non-Family beneficiary/application record
     // NEVER routes to Normal, whatever its status and whether
     // can_offer_migrate is true, false, or missing: Waiting also
@@ -29494,11 +30172,10 @@ function fcChapraPaymentBanks(locationIds) {
     // refusal stops exact instead of saving as Normal. Only a
     // Family Card programme record keeps the -only kind (existing
     // Family Card handling unchanged).
-    if (beneficiaryId || source === 'beneficiary'
-        || ((root.beneficiary || b.beneficiary) && program && source === 'beneficiary')) {
-      return { kind: familyCardProgram ? 'beneficiary-only' : 'beneficiary',
+    if (effSource414 === 'beneficiary') {
+      return { kind: 'beneficiary',
         canOffer, familyCardProgram,
-        source: source || 'beneficiary',
+        source: effSource414,
         codes, programId, programName, programNameBn, programNameEn,
         statusCode, statusLabel, statusSource, receiving,
         detail: familyCardProgram
@@ -29507,8 +30184,8 @@ function fcChapraPaymentBanks(locationIds) {
             + (programName ? ' · ' + programName : '')
             + (canOffer ? '' : ' · can_offer_migrate not true — confirm gate decides') };
     }
-    if (source === 'application' || applicationId) {
-      return { kind: familyCardProgram ? 'application-only' : 'application',
+    if (effSource414 === 'application') {
+      return { kind: 'application',
         canOffer, familyCardProgram, source: 'application',
         codes, programId, programName, programNameBn, programNameEn,
         statusCode, statusLabel, statusSource, receiving,
@@ -29530,7 +30207,7 @@ function fcChapraPaymentBanks(locationIds) {
         detail: 'halnagad beneficiary · can_offer_migrate' };
     }
     return { kind: 'none', canOffer, source, codes, programId, programName, programNameBn, programNameEn,
-        statusCode, statusLabel, statusSource, receiving,
+        statusCode, statusLabel, statusSource, receiving: false,
       detail: codes.length ? 'normal (' + codes.join(', ') + ')' : 'normal' };
   }
   // (v220) Exact halnagad gate reason: server code(s) plus
@@ -29631,8 +30308,11 @@ function fcChapraPaymentBanks(locationIds) {
     const kind = (decision && decision.kind) || 'none';
     const structured = ['beneficiary', 'application',
       'beneficiary-only', 'application-only'].includes(kind);
+    const validId414 = (v) => !(v === null || v === undefined
+      || v === false || v === 0
+      || /^(?:false|null|undefined|0+)$/i.test(String(v).trim()));
     const hasRecord = structured || roots.some((r) =>
-      r.beneficiary_id || r.application_id || r.draft_id
+      validId414(r.beneficiary_id) || validId414(r.application_id) || r.draft_id
       || r.family_id || r.beneficiary || r.application
       || r.current_program || r.current_program_id
       || r.main_program_id || r.program_id)
@@ -29702,9 +30382,18 @@ function fcChapraPaymentBanks(locationIds) {
     if (status && status >= 500) {
       return outcome('blocked', 'blocked (server error)');
     }
-    if (kind === 'family-card-application' && !canOffer
-        && !eligibleTrue) {
+    if (kind === 'family-card-application'
+        || kind === 'family-card-beneficiary') {
       return outcome('family-card', 'already Family Card');
+    }
+    if (kind === 'blocked') {
+      return outcome('blocked', 'gate refused — '
+        + ((decision && decision.detail) || 'benefit unverifiable'));
+    }
+    if (gate.length && !canOffer
+        && !codes.includes('already_family_card')
+        && !codes.includes('application_already_family_card')) {
+      return outcome('blocked', 'gate refused');
     }
     if (structured && !codes.includes('application_missing')) {
       return outcome('halnagad', 'structured record');
@@ -29755,7 +30444,8 @@ function fcChapraPaymentBanks(locationIds) {
   function fcReqMergeBenefitDecisions(a, b) {
     const x = a || {}; const y = b || {};
     const meaningful = (d) => d && ['beneficiary', 'beneficiary-only',
-      'application', 'application-only'].includes(d.kind);
+      'application', 'application-only', 'family-card-beneficiary',
+      'family-card-application', 'blocked'].includes(d.kind);
     const base = meaningful(y) ? y : (meaningful(x) ? x : y);
     const other = base === y ? x : y;
     const pick = (key) => {
@@ -29773,10 +30463,16 @@ function fcChapraPaymentBanks(locationIds) {
       statusCode: pick('statusCode') ?? null,
       statusLabel: pick('statusLabel') || '',
       statusSource: pick('statusSource') || '',
-      canOffer: !!(x.canOffer || y.canOffer),
+      canOffer: ['family-card-beneficiary',
+          'family-card-application', 'blocked'].includes(pick('kind'))
+        ? false : !!(x.canOffer || y.canOffer),
       familyCardProgram: !!(x.familyCardProgram || y.familyCardProgram),
-      receiving: base.receiving !== undefined
-        ? !!base.receiving : !!other.receiving };
+      receiving: ['family-card-beneficiary',
+          'family-card-application', 'blocked'].includes(pick('kind'))
+          || pick('source') === 'application'
+        ? false
+        : base.receiving !== undefined
+          ? !!base.receiving : !!other.receiving };
   }
   // (v218) Apply fresh Request eligibility to the payload head
   // before Personal/Family/Programme builders run. Migration
@@ -29784,8 +30480,12 @@ function fcChapraPaymentBanks(locationIds) {
   // migrate, but SSNP/DSS/card are No/No/none. A widow programme
   // also fixes marital status in every key.
   function fcReqApplyBenefitDecision(payload, decision) {
-    if (!payload || !decision
-        || decision.kind === 'family-card-application') return decision;
+    if (!payload || !decision) return decision;
+    if (decision.kind === 'blocked') {
+      const blockedHead = payload.head || (payload.head = {});
+      blockedHead.benefit_unverified = true;
+      return decision;
+    }
     const head = payload.head || (payload.head = {});
     const programme = [decision.programNameBn, decision.programNameEn,
       decision.programName].filter(Boolean).join(' ').trim();
@@ -29832,7 +30532,7 @@ function fcChapraPaymentBanks(locationIds) {
       const cardId = halnagadCardId(programme);
       const handSsnpNo = head.ssnp_explicit === true
         && Number(head.is_ssnp_covered) === 0
-        && head.benefit_ssnp_auto_no !== true;
+        && (head.benefit_ssnp_auto_no !== true || head.benefit_ssnp_auto === false);
       head.benefit_program = programme;
       head.benefit_card_id = cardId;
       if (!handSsnpNo) {
@@ -29850,7 +30550,7 @@ function fcChapraPaymentBanks(locationIds) {
         if (cardId === 162 && !handSsnpNo
             && !(head.dss_explicit === true
               && Number(head.is_dss_training_or_financial_benefit) === 0
-              && head.benefit_dss_auto_no !== true)) {
+              && (head.benefit_dss_auto_no !== true || head.benefit_dss_auto === false))) {
           head.is_dss_training_or_financial_benefit = 1;
           head.dss_explicit = true;
           head.benefit_dss_auto = true;
@@ -29867,7 +30567,8 @@ function fcChapraPaymentBanks(locationIds) {
         head.benefit_auto_card_id = 0;
       }
     } else if (['beneficiary', 'beneficiary-only', 'application',
-      'application-only', 'none'].includes(decision.kind)) {
+      'application-only', 'none', 'family-card-beneficiary',
+      'family-card-application'].includes(decision.kind)) {
       const proof = strongBenefitCardProof(head);
       const sources = (head.facilities_card_sources
         && typeof head.facilities_card_sources === 'object')
@@ -29891,7 +30592,7 @@ function fcChapraPaymentBanks(locationIds) {
         // later benefit evidence applies.
         const wasHandNo = head.ssnp_explicit === true
           && Number(head.is_ssnp_covered) === 0
-          && head.benefit_ssnp_auto_no !== true;
+          && (head.benefit_ssnp_auto_no !== true || head.benefit_ssnp_auto === false);
         head.is_ssnp_covered = 0;
         if (wasHandNo) {
           head.ssnp_explicit = true;
@@ -29906,7 +30607,7 @@ function fcChapraPaymentBanks(locationIds) {
             && Number(head.is_dss_training_or_financial_benefit) === 1)) {
         const wasHandDssNo = head.dss_explicit === true
           && Number(head.is_dss_training_or_financial_benefit) === 0
-          && head.benefit_dss_auto_no !== true;
+          && (head.benefit_dss_auto_no !== true || head.benefit_dss_auto === false);
         head.is_dss_training_or_financial_benefit = 0;
         if (wasHandDssNo) {
           head.dss_explicit = true;
@@ -30552,8 +31253,7 @@ function fcChapraPaymentBanks(locationIds) {
       ward_id_upazila_union: ['ward_id_upazila_union','ward_id_union'],
       // Permanent pouro: site key only, no invented alias.
       permanent_ward_id_pouro: ['permanent_ward_id_pouro'],
-      permanent_ward_id_union: ['permanent_ward_id_union',
-        'permanent_ward_id_upazila_union'],
+      permanent_ward_id_union: ['permanent_ward_id_union'],
     };
     const gotVal = (k) => {
       for (const kk of (alias[k] || [k])) {
@@ -30634,10 +31334,15 @@ function fcChapraPaymentBanks(locationIds) {
       if (vmSame408 !== null && dataSame408 !== null
           && vmSame408 !== dataSame408) {
         out.push('same_as_permanent');
-      } else if (gotSame === undefined
-          || Number(gotSame) !== Number(want.same_as_permanent)
-          || (vmSame408 !== null
-            && Number(gotSame) !== vmSame408)) {
+      } else if (gotSame !== undefined && gotSame !== null
+          && String(gotSame).trim() !== ''
+          && (Number(gotSame) !== Number(want.same_as_permanent)
+            || (vmSame408 !== null
+              && Number(gotSame) !== vmSame408))) {
+        // (v415) Address module deliberately omits
+        // same_as_permanent (site parity): an absent flag is
+        // not a mismatch; a returned flag compares exact.
+        // module=all still sends the exact flag.
         out.push('same_as_permanent');
       }
     }
@@ -31257,9 +31962,12 @@ function fcChapraPaymentBanks(locationIds) {
       })(),
       bank: fcBankExactProof(readback, payload, owner),
       nominee: (() => {
-        const headN = (payload && payload.head) || {};
-        const want = String(headN.nominee_en || headN.nominee_bn || '');
-        return !want || text.includes(want);
+        const rootN = (readback && (readback.data || readback.application
+          || readback)) || {};
+        const populatedN = ['nominee_en','nominee_bn','nominee_name_en',
+          'nominee_name_bn'].some((k) => rootN[k]
+          && String(rootN[k]).trim() !== '');
+        return !populatedN;
       })(),
       pmt: pmtBuilt ? fcReqPmtProof(readback, pmtBuilt).ok
         : has(/application_pmt|pmt_answers|sub_variable/),
@@ -32108,6 +32816,7 @@ function fcChapraPaymentBanks(locationIds) {
     const defs = (payload && payload.form_defaults) || {};
     ben = ben || {};
     const permanentExact = head.permanent_address_source === 'nid_back';
+    const explicitSame414 = panelAddressExplicitSameFlag(payload);
     const keys = ['permanent_division_id','permanent_district_id','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_post_code','permanent_address','permanent_mobile','division_id','district_id','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_union','ward_id_pouro','ward_id_dist','post_code','address'];
     const out = {};
     for (const k of keys) {
@@ -32137,6 +32846,7 @@ function fcChapraPaymentBanks(locationIds) {
         'permanent_location_type','permanent_sub_location_type']) {
       const cur = Number(out[k]);
       if ((!permanentExact || !k.startsWith('permanent_'))
+          && !(explicitSame414 === false && k.startsWith('permanent_'))
           && (!Number.isFinite(cur) || cur <= 0) && Number(autoIds[k]) > 0) {
         out[k] = Number(autoIds[k]);
       }
@@ -32160,10 +32870,12 @@ function fcChapraPaymentBanks(locationIds) {
       out.district_id = Number(head.bank_district_id
         ?? ben.bank_district_id ?? defs.district_id) || out.district_id;
     }
-    if (!permanentExact && !(Number(out.permanent_division_id) > 0)) {
+    if (!permanentExact && explicitSame414 !== false
+        && !(Number(out.permanent_division_id) > 0)) {
       out.permanent_division_id = out.division_id;
     }
-    if (!permanentExact && !(Number(out.permanent_district_id) > 0)) {
+    if (!permanentExact && explicitSame414 !== false
+        && !(Number(out.permanent_district_id) > 0)) {
       out.permanent_district_id = out.district_id;
     }
     const digits = (v) => (typeof toEnDigits === 'function'
@@ -32196,6 +32908,24 @@ function fcChapraPaymentBanks(locationIds) {
     // (v4.9.379) Present setting preset exact: differing
     // permanent => Same OFF, present never overwritten.
     let explicit = panelAddressExplicitSameFlag(payload);
+    // (v4.9.416) Stale payload: Same was ON, gram edited,
+    // permanent still Setting gram, hierarchy equal. Edited
+    // gram wins both sides; differing hierarchy stays OFF.
+    if (!permanentExact && defs.village_custom === true
+        && String(defs.village || '').trim()
+        && String(defs.village).trim()
+          === String(head.address_text || out.address || '').trim()) {
+      out.address = String(defs.village).trim();
+      const hierDiff416 = ['division_id','district_id','thana_id',
+        'union_id','pouro_id','city_id','city_thana_id',
+        'district_pouro_id'].some((k) =>
+          Number(out['permanent_' + k]) > 0
+          && Number(out[k]) > 0
+          && Number(out['permanent_' + k]) !== Number(out[k]));
+      if (explicit === true && !hierDiff416) {
+        out.permanent_address = out.address;
+      }
+    }
     {
       const differs = ['division_id', 'district_id', 'thana_id',
         'union_id', 'pouro_id', 'city_id', 'city_thana_id',
@@ -32232,9 +32962,18 @@ function fcChapraPaymentBanks(locationIds) {
     delete out.mobile;
     {
       const perm = fcPermanentMobileState(payload);
-      out.permanent_mobile = perm.has ? perm.value
-        : (Object.prototype.hasOwnProperty.call(ben, 'permanent_mobile')
-          ? (fcMobileDigits(ben.permanent_mobile) || null) : null);
+      if (perm.has) out.permanent_mobile = perm.value;
+      else if (Object.prototype.hasOwnProperty.call(
+          ben, 'permanent_mobile')
+          && (ben.permanent_mobile === null
+            || String(ben.permanent_mobile).trim() === ''
+            || fcMobileDigits(ben.permanent_mobile))) {
+        out.permanent_mobile = fcMobileDigits(ben.permanent_mobile)
+          || null;
+      } else {
+        // Absent/invalid permanent: omit, preserve website.
+        delete out.permanent_mobile;
+      }
     }
     return out;
   }
@@ -32357,6 +33096,14 @@ function fcChapraPaymentBanks(locationIds) {
           'is_currently_student','is_member_disabled','disability_type_id',
           'is_abroad','verification_type','is_gov_job_holder']) {
         if (!Object.prototype.hasOwnProperty.call(want, key)) continue;
+        // (v415) father_name_en/mother_name_en/is_abroad are
+        // not in FC_SITE_FAMILY_KEYS and are never sent
+        // (normal or halnagad): a new member read back without
+        // them is not a mismatch. A returned non-blank value
+        // still compares exact (stale value fails).
+        if (['father_name_en','mother_name_en','is_abroad'].includes(key)
+            && (got[key] === undefined || got[key] === null
+              || String(got[key]).trim() === '')) continue;
         let wantVal = want[key];
         let gotVal = got[key];
         if (key === 'relationship_id') gotVal = got.relationship_id ?? got.relation_id;
@@ -32602,8 +33349,10 @@ function fcChapraPaymentBanks(locationIds) {
           }
         }
         // (v246) Permanent mobile exact preserved/explicit.
-        if (fcMobileDigits(ben.permanent_mobile)
-            !== fcMobileDigits(want.permanent_mobile)) return false;
+        if (Object.prototype.hasOwnProperty.call(
+            want, 'permanent_mobile')
+            && fcMobileDigits(ben.permanent_mobile)
+              !== fcMobileDigits(want.permanent_mobile)) return false;
         if (ben.same_as_permanent === undefined
             || ben.same_as_permanent === null
             || Number(ben.same_as_permanent)
@@ -33319,12 +34068,24 @@ function fcChapraPaymentBanks(locationIds) {
     const decision = fcReqMergeBenefitDecisions(
       fcReqBenefitDecision(eligibility || {}),
       fcReqBenefitDecision(confirm));
-    if (decision.kind === 'family-card-application') {
-      return fcReqBlockedReturn('benefit-decision', new Error(
-        'Already applied under Family Card — halnagad eligibility '
-        + 'not used; search draft/applied/transferred/not-listed by '
-        + 'identity. Not submitted by this run; no duplicate created.'),
-        'blocked — already Family Card; halnagad tabs not attempted');
+    if (decision.kind === 'family-card-application'
+        || decision.kind === 'family-card-beneficiary'
+        || decision.kind === 'blocked') {
+      const directMsg414 = decision.kind === 'blocked'
+        ? 'Halnagad gate refused: ' + (decision.detail
+            || 'benefit unverifiable')
+            + ' — tabs not attempted, nothing saved as Normal.'
+        : decision.kind === 'family-card-beneficiary'
+        ? 'Already under Family Card'
+            + (decision.statusLabel ? ' — ' + decision.statusLabel : '')
+            + ' — halnagad not used, no duplicate created.'
+        : 'Already applied under Family Card — halnagad eligibility '
+          + 'not used; search draft/applied/transferred/not-listed by '
+          + 'identity. Not submitted by this run; no duplicate created.';
+      return fcReqBlockedReturn('benefit-decision', new Error(directMsg414),
+        decision.kind === 'blocked'
+          ? 'blocked — halnagad gate refused; tabs not attempted'
+          : 'blocked — already Family Card; halnagad tabs not attempted');
     }
     const access = confirm.access_token; // internal only, never emitted/stored
     if (access) fcReqVisualState.token = access;
@@ -33366,18 +34127,26 @@ function fcChapraPaymentBanks(locationIds) {
     // (v406 C H1) Populated nominee blocks after /show
     // identity, before tabs/finalize; no consent POST.
     {
+      // Live VM counts only if it is the identity-bound
+      // halnagad VM for this head; a normal/unrelated VM is
+      // never read for nominee state.
+      const liveHalVm = (isHalnagadUpdateVm(vm)
+        && fcHalnagadIdentityState([vm],
+          verification.verification_number, verification.dob).matched)
+        ? vm : null;
       const nomineeVm = { form: shown.form || ben,
         data: shown.data || ben, beneficiary: ben,
         program: shown.program || shown.main_program || null,
         mainProgram: shown.mainProgram || shown.main_program || null,
-        programDetails: shown.programDetails || vm.programDetails || null,
+        programDetails: shown.programDetails || (liveHalVm && liveHalVm.programDetails) || null,
         nomineeImageUrl: ben.nominee_image_url || ben.nominee_image,
         nomineeSignUrl: ben.nominee_signature_url
           || ben.nominee_signature,
         checkboxNomineeOptional: shown.checkboxNomineeOptional,
         is_nominnee_optional: ben.is_nominnee_optional };
       const nomState407 = fcHalnagadNomineeState(nomineeVm, shown);
-      const nomVm407 = fcHalnagadNomineeState(vm, shown);
+      const nomVm407 = liveHalVm ? fcHalnagadNomineeState(liveHalVm)
+        : { populated: false, requiredBlank: false };
       if (nomState407.populated || nomVm407.populated
           || nomState407.requiredBlank || nomVm407.requiredBlank) {
         const populated407 = nomState407.populated || nomVm407.populated;
@@ -33607,7 +34376,9 @@ function fcChapraPaymentBanks(locationIds) {
           father_name_en: String(headCorr.father_name_en ?? ben.father_name_en ?? '').toUpperCase(),
           mother_name_bn: headCorr.mother_name_bn ?? ben.mother_name_bn ?? '',
           mother_name_en: String(headCorr.mother_name_en ?? ben.mother_name_en ?? '').toUpperCase(),
-          mobile: fcPanelMobile(payload) || fcMobileDigits(ben.mobile),
+          ...(fcPanelMobile(payload) || fcMobileDigits(ben.mobile)
+            ? { mobile: fcPanelMobile(payload)
+                || fcMobileDigits(ben.mobile) } : {}),
           marital_status: personalWant.maritalStatus,
           spouse_name_bn: married ? (spouseNames.bn || null) : null,
           spouse_name_en: married ? (spouseNames.en || null) : null,
@@ -33616,7 +34387,9 @@ function fcChapraPaymentBanks(locationIds) {
       } else if (tab === 'address') Object.assign(a, addressPayload);
       else if (tab === 'family_card_info') Object.assign(a, {
         name_en: String(fcHeadWithCorrections(payload).name_en ?? ben.name_en ?? '').toUpperCase(), name_bn: fcHeadWithCorrections(payload).name_bn ?? ben.name_bn ?? '',
-        mobile: fcPanelMobile(payload) || fcMobileDigits(ben.mobile),
+        ...(fcPanelMobile(payload) || fcMobileDigits(ben.mobile)
+          ? { mobile: fcPanelMobile(payload)
+              || fcMobileDigits(ben.mobile) } : {}),
         application_allowance_values: allowance });
       else if (tab === 'bank_mfs_info') Object.assign(a, bankBuilt.payload);
       else if (tab === 'nominee') {
@@ -33800,7 +34573,7 @@ function fcChapraPaymentBanks(locationIds) {
           + pmtBuilt.missing.join(', ')
           + '; pick in panel and Resume to re-save Eligibility'
         : '';
-    if (pmtMissingAdvisory) {
+    if (pmtMissingAdvisory && shown.pmt_first_edit_allowed) {
       fcReqResultPatch({ pmtMissing: [...pmtBuilt.missing] });
     }
     for (const tab of tabs) {
@@ -33880,6 +34653,18 @@ function fcChapraPaymentBanks(locationIds) {
         if (landedPath && fcPhotoStoredKeysEqual(landedPath, now)) {
           return true;
         }
+        // (v415) Own image POST succeeded (explicit success
+        // body, not uncertain) and the identity-proven /show
+        // slot is proven changed/landed for this supplied
+        // owner-proven photo: stamp even when the save
+        // response carries no landed paths. Identity of the
+        // /show beneficiary is checked before the image
+        // block; old/source replace equality still blocks
+        // in the stamp loop.
+        if (fcBodySuccess(saveBody) && !fcBodyFailed(saveBody)
+            && halImageSlotProven(benNow, payloadObj, f)) {
+          return true;
+        }
       }
       const provenL = vm && vm._fcProvenPhotoPaths
         && vm._fcProvenPhotoPaths[f];
@@ -33927,6 +34712,9 @@ function fcChapraPaymentBanks(locationIds) {
         expectedDob: (payload.head || {}).dob
           || (payload.head || {}).date_of_birth,
         pmtValues, house: pmtBuilt.house, payload,
+        pmtLocked: !shown.pmt_first_edit_allowed,
+        advisory: tab === 'eligibility' && !shown.pmt_first_edit_allowed
+          ? 'PMT locked — existing saved PMT shown; panel picks not saved' : '',
         bankBuilt: tab === 'bank_mfs_info' ? bankBuilt : null };
       if (canSkip) {
         fcReqReconcileAddressBankMissing(shownTab);
@@ -35292,9 +36080,12 @@ function fcChapraPaymentBanks(locationIds) {
         (opts && opts.liveBen) || null),
       () => {
         const out = [];
-        const mobile = String(head.mobile_number || head.mobile || '')
-          .replace(/\D+/g, '');
-        if (!/^01\d{9}$/.test(mobile)) out.push('personal: mobile (11-digit)');
+        const mobile = fcPanelMobile(payload)
+          || fcMobileDigits((opts && opts.liveBen
+            && opts.liveBen.mobile))
+          || fcMobileDigits(vm && vm.data && vm.data.mobile)
+          || fcMobileDigits(vm && vm.form && vm.form.mobile);
+        if (!mobile) out.push('personal: mobile missing — enter a valid 11-digit mobile number (01…)');
         for (const [field, label] of [
             ['father_name_bn', 'personal: father name (Bangla)'],
             ['father_name_en', 'personal: father name (English)'],
@@ -36404,9 +37195,9 @@ function fcChapraPaymentBanks(locationIds) {
     let lastEmit = 0;
     let visibleSince = 0;
     while (Date.now() < deadline && !fcRequestCancelled) {
-      const st = fcVerificationState(expectedId);
+      const st = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
       if (st.dialogOpen && (!st.dialogId
-          || fcIdsMatch(expectedId, st.dialogId))) {
+          || fcIdsMatch(expectedId, st.dialogId, fcPayloadHeadDob(payload)))) {
         return { dialogOpen: true };
       }
       if (fcTabViewHalnagadOpenFor(expectedId, fcPayloadHeadDob(payload))) {
@@ -36520,7 +37311,7 @@ function fcChapraPaymentBanks(locationIds) {
         return { verified: true, alreadyBeneficiary: true,
           websiteHalnagad: true, source };
       }
-      const st = fcVerificationState(expectedId);
+      const st = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
       if (st.dialogOpen) {
         if (st.dialogId && !fcHalIdsCompatible(expectedId, st.dialogId)) {
           return { verified: false, error: fcReqError('verification',
@@ -36622,7 +37413,7 @@ function fcChapraPaymentBanks(locationIds) {
     const verification = fcVerificationFromPayload(payload);
     const fill = await fcTabViewPartialFill(payload);
     if (fill.alreadyVerified) {
-      const st = fcVerificationState(fcPayloadHeadId(payload));
+      const st = fcVerificationState(fcPayloadHeadId(payload), fcPayloadHeadDob(payload));
       if (st.dialogOpen) return fcTabViewWaitOutcome(payload, source);
       return { verified: true, source };
     }
@@ -36716,7 +37507,7 @@ function fcChapraPaymentBanks(locationIds) {
           websiteHalnagad: true, source: 'manual' } };
     }
     const fill = await fcTabViewPartialFill(payload);
-    const state0 = fcVerificationState(expectedId);
+    const state0 = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
     if (state0.dialogOpen || fcTabViewHalnagadOpenFor(expectedId, fcPayloadHeadDob(payload))) {
       return { image: '', source: 'website',
         outcome: await fcTabViewWaitOutcome(payload, 'manual') };
@@ -36775,7 +37566,7 @@ function fcChapraPaymentBanks(locationIds) {
             outcome: { verified: false,
               error: new Error('stopped by user — not submitted') } };
         }
-        const stateW = fcVerificationState(expectedId);
+        const stateW = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
         if (stateW.dialogOpen
             || fcTabViewHalnagadOpenFor(expectedId, fcPayloadHeadDob(payload))) {
           return { image: '', source: 'website', driver: 'turnstile',
@@ -37748,7 +38539,9 @@ function fcChapraPaymentBanks(locationIds) {
         // identity proof): clear it and start fresh for this
         // head. It must never be reused, saved into, finalized,
         // or skip NID verification for the new family.
-        fcReqClearStaleDraftState(ctx.vms, { headId: headIdNow });
+        fcReqClearStaleDraftState(ctx.vms, { headId: headIdNow,
+          headDob: (payload.head || {}).dob
+            || (payload.head || {}).date_of_birth || '' });
         if (resume.draftId === existing.draftId) resume.draftId = '';
         existing.kind = ''; existing.draftId = '';
         existing.familyId = ''; existing.submitted = false;
@@ -37822,7 +38615,7 @@ function fcChapraPaymentBanks(locationIds) {
         || (existing.kind === 'normal' && !!existing.draftId
           && existing.identityMatch)
         || (verification.verification_type !== 2
-          && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms));
+          && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms, fcPayloadHeadDob(payload)));
       payload._fcProgramCheckPromise = (async () => {
         // Programme selection always runs, including BRN,
         // already-verified and Resume paths.
@@ -38060,6 +38853,14 @@ function fcChapraPaymentBanks(locationIds) {
         alreadyBeneficiary = false;
       }
       fcReqApplyBenefitDecision(payload, decision);
+      if (decision.kind === 'family-card-beneficiary') {
+        alreadyBeneficiary = false;
+        return fcReqBlockedReturn('benefit-decision', new Error(
+          'Already under Family Card — status '
+          + (decision.statusLabel || 'unknown')
+          + '; no normal/halnagad save, no duplicate created.'),
+          'blocked — already under Family Card; nothing saved or submitted');
+      }
       if (decision.kind === 'family-card-application'
           || ((decision.kind === 'beneficiary-only'
               || decision.kind === 'application-only')
@@ -38639,7 +39440,7 @@ function fcChapraPaymentBanks(locationIds) {
         try { fd.delete('draft_id'); } catch (_) {}
         if (!draftId) {
           fcReqClearStaleDraftState([owner],
-            { headId: want.verification_number });
+            { headId: want.verification_number, headDob: want.dob });
         }
         try {
           fd.set('verification_number', String(want.verification_number));
@@ -38783,6 +39584,42 @@ function fcChapraPaymentBanks(locationIds) {
         if (!Array.isArray(rows) || !rows.length) {
           rows = fcReqMemberRows(payload, null);
         }
+        {
+          // (v415) Blank owner rows never persist when the
+          // production payload row is complete: fill blank
+          // site fields from the derived row matched by
+          // ID+DOB (index only when counts agree). Filled
+          // owner values stand.
+          const derived415 = fcReqMemberRows(payload, null);
+          const blank415 = (v) => v === undefined || v === null
+            || String(v).trim() === '';
+          rows.forEach((row, i415) => {
+            if (!row || typeof row !== 'object') return;
+            const rid415 = fcRecordIdValue(row, false);
+            const rdob415 = fcNormalizeDobIso(row.dob
+              || row.date_of_birth || '');
+            const want415 = derived415.find((w) =>
+              fcRecordIdValue(w, false) === rid415 && rid415
+              && fcNormalizeDobIso(w.dob || w.date_of_birth || '')
+                === rdob415)
+              || (rows.length === derived415.length
+                ? derived415[i415] : null);
+            if (!want415) return;
+            const site415 = fcSiteFamilyRow(want415);
+            for (const k415 of FC_SITE_FAMILY_KEYS) {
+              if (k415 === 'mobile_number') continue;
+              if (blank415(row[k415]) && !blank415(site415[k415])) {
+                row[k415] = site415[k415];
+              }
+            }
+            if (Number(want415.relationship_id) === 260) {
+              row.is_self = true;
+            } else if (row.is_self === true
+                && Number(row.relationship_id) !== 260) {
+              row.is_self = false;
+            }
+          });
+        }
         for (const row of rows) {
           if (!row || typeof row !== 'object') continue;
           for (const k of ['mobile','phone','address_mobile',
@@ -38792,7 +39629,11 @@ function fcChapraPaymentBanks(locationIds) {
             || Number(row.relationship_id) === 260
             || false;
           const ownMob = fcMobileDigits(row.mobile_number);
-          if (isSelfRow) row.mobile_number = applicant || ownMob || null;
+          if (isSelfRow) {
+            const selfMob418 = applicant || ownMob;
+            if (selfMob418) row.mobile_number = selfMob418;
+            else delete row.mobile_number;
+          }
           else if (!ownMob || ownMob === applicant) {
             row.mobile_number = null;
           } else row.mobile_number = ownMob;
@@ -39099,7 +39940,14 @@ function fcChapraPaymentBanks(locationIds) {
       // resets them before merging, never inherits the previous
       // family's hashes.
       if (String(owner._fcSyncHashDraftId || '') !== String(id)) {
-        owner.draftSyncHashes = {}; owner._fcSyncHashDraftId = String(id);
+        // (v409 B3) Bind website-loaded hashes before clearing;
+        // blank binding alone never wipes proven same-draft hashes.
+        const bound409 = !owner._fcSyncHashDraftId
+          && typeof fcSyncHashBindWebsiteLoaded === 'function'
+          && fcSyncHashBindWebsiteLoaded(owner, id, opts.payload || {});
+        if (!bound409) {
+          owner.draftSyncHashes = {}; owner._fcSyncHashDraftId = String(id);
+        }
       }
       if (typeof owner.applyDraftSyncHashesFromResponse === 'function') {
         owner.applyDraftSyncHashesFromResponse(body);
@@ -39455,8 +40303,8 @@ function fcChapraPaymentBanks(locationIds) {
     need(d.name_en, 'personal: name (English)');
     need(d.verification_number, 'personal: NID/BRN number');
     if (!fcAdminDobLockedFrom(d, owner)) need(d.date_of_birth, 'personal: date of birth');
-    if (!/^01\d{9}$/.test(String(d.mobile || '').replace(/\D+/g, ''))) {
-      out.push('personal: mobile (11-digit)');
+    if (!(fcPanelMobile(payload) || fcMobileDigits(d.mobile))) {
+      out.push('personal: mobile missing — enter a valid 11-digit mobile number (01…)');
     }
     if (fcMaritalGateApplies(payload, owner)) need(d.marital_status, 'personal: marital status');
     if (fcMaritalGateApplies(payload, owner) && Number(d.marital_status) === 101) {
@@ -39658,7 +40506,7 @@ function fcChapraPaymentBanks(locationIds) {
     const headId = fcPayloadHeadId(payload);
     try {
       let nodes = getVueNodes();
-      if (!reqOpts.alreadyVerified && !fcStrictVerified(headId, nodes.allVms)) {
+      if (!reqOpts.alreadyVerified && !fcStrictVerified(headId, nodes.allVms, fcPayloadHeadDob(opts.payload || {}))) {
         fcReqResultPatch({ verification: 'pending',
           error: 'solve the captcha and press Verify first', stopStage: 'verification' });
         const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION, success: false,
@@ -39723,7 +40571,9 @@ function fcChapraPaymentBanks(locationIds) {
       let draftId = resume.draftId
         || (existing.identityMatch ? existing.draftId : '') || null;
       if (!draftId) fcReqClearStaleDraftState([owner,
-        ...(getVueNodes().allVms || [])], { headId });
+        ...(getVueNodes().allVms || [])], { headId,
+          headDob: (payload.head || {}).dob
+            || (payload.head || {}).date_of_birth || '' });
       // Resume / open existing draft: read back first, identity
       // match, submitted check, module/photo proof for skipping.
       let proof = {};
@@ -39754,7 +40604,9 @@ function fcChapraPaymentBanks(locationIds) {
               + 'no duplicate created, missing collected');
           }
           draftId = null;
-          fcReqClearStaleDraftState([owner], { headId });
+          fcReqClearStaleDraftState([owner], { headId,
+            headDob: (payload.head || {}).dob
+              || (payload.head || {}).date_of_birth || '' });
         }
         if (preReadback) {
           fcReqCaptureIds(preReadback, 'existing draft read-back',
@@ -39779,7 +40631,9 @@ function fcChapraPaymentBanks(locationIds) {
           }
           if (!preVerdict.ok) {
             fcReqClearStaleDraftState([owner,
-              ...(getVueNodes().allVms || [])], { headId });
+              ...(getVueNodes().allVms || [])], { headId,
+              headDob: (payload.head || {}).dob
+                || (payload.head || {}).date_of_birth || '' });
             resume.draftId = ''; resume.completedSteps = [];
             resume.completed = new Set(); resume.failedStep = '';
             resume.verificationDone = false; resume.photos = [];
@@ -40316,6 +41170,7 @@ function fcChapraPaymentBanks(locationIds) {
             });
           await Promise.all(fallbackInfos.map(async (info) => {
             if (info.stored || landedSlots.includes(info.slot)) return;
+            if (!draftId || /draft conflict/i.test(info.underlying || '')) return;
             const im = fcReqPanelPhoto(payload, info.slot);
             if (!im || !im.dataUrl) return;
             fcReqStep('photo-' + info.slot, info.slot, 'running',
@@ -41349,7 +42204,8 @@ function fcChapraPaymentBanks(locationIds) {
     if (/^data:image\//i.test(v)) return true;
     try {
       const u = new URL(v, (typeof location !== 'undefined' && location.href) || undefined);
-      if (typeof location !== 'undefined' && u.origin === location.origin) return true;
+      if ((u.protocol === 'http:' || u.protocol === 'https:')
+        && typeof location !== 'undefined' && u.origin === location.origin) return true;
       if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
       if ((u.protocol === 'http:' || u.protocol === 'https:')
         && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
@@ -41509,9 +42365,7 @@ function fcChapraPaymentBanks(locationIds) {
   const PULLED_IMAGE_SLOTS = [
     { key: 'image', name: 'Applicant Photo', dataUrls: ['imageDataUrl'], urls: ['imageUrl'], files: ['image'], paths: ['draftStoredImagePath', 'storedImagePath'] },
     { key: 'signature', name: 'Signature', dataUrls: ['signatureDataUrl'], urls: ['signUrl'], files: ['signature'], paths: ['draftStoredSignaturePath', 'storedSignaturePath'] },
-    { key: 'house_image', name: 'House Photo', dataUrls: ['houseDataUrl'], urls: ['houseImageUrl'], files: ['house_image'], paths: ['draftStoredHouseImagePath', 'storedHouseImagePath'] },
-    { key: 'nominee_image', name: 'Nominee Photo', dataUrls: ['nomineeImageDataUrl'], urls: ['nomineeImageUrl'], files: ['nominee_image'], paths: ['draftStoredNomineeImagePath', 'storedNomineeImagePath'] },
-    { key: 'nominee_signature', name: 'Nominee Signature', dataUrls: ['nomineeSignatureDataUrl'], urls: ['nomineeSignUrl'], files: ['nominee_signature'], paths: ['draftStoredNomineeSignaturePath', 'storedNomineeSignaturePath'] }
+    { key: 'house_image', name: 'House Photo', dataUrls: ['houseDataUrl'], urls: ['houseImageUrl'], files: ['house_image'], paths: ['draftStoredHouseImagePath', 'storedHouseImagePath'] }
   ];
 
   async function collectPulledImages(vmHead, allVms, d, pulledHead) {
@@ -41613,7 +42467,7 @@ function fcChapraPaymentBanks(locationIds) {
   // (draftStored*Path / stored*Path) or a file the user just picked
   // on the form is skipped, never re-uploaded. One failed photo never
   // blocks the others or the text fill.
-  const AUTOFILL_PHOTO_FIELDS = ['image', 'signature', 'house_image', 'nominee_image', 'nominee_signature'];
+  const AUTOFILL_PHOTO_FIELDS = ['image', 'signature', 'house_image'];
 
   function findUploadMediaVm(vmHead, allVms) {
     return selectMediaVm(vmHead, allVms, true);
@@ -43108,6 +43962,8 @@ function fcChapraPaymentBanks(locationIds) {
     // Remount must not defeat coalesce when identity present;
     // blank identity must not coalesce across forms (vmId only then).
     return [binding.headKey, binding.id, binding.kind, binding.draftId,
+      binding.routeDraftId, binding.draftConflict ? 'conflict' : '',
+      (binding.vmDraftIds || []).join(','),
       binding.tokenHash, binding.runId, binding.generation,
       binding.id ? '' : vmId].join('|');
   }
@@ -43489,7 +44345,7 @@ function fcChapraPaymentBanks(locationIds) {
       && (payload.head.dob || payload.head.date_of_birth) || '');
     const ownerStale = (meta) => {
       if (!meta || meta.abandoned) return true;
-      if (meta.headId && headId && !fcIdsMatch(meta.headId, headId)) return true;
+      if (meta.headId && headId && !fcIdsMatch(meta.headId, headId, headDobQ, true)) return true;
       if ((meta.headDob || headDobQ)
           && fcNormalizeDobIso(meta.headDob || '') !== headDobQ) return true;
       if (meta.mediaVm && meta.mediaVm.$el && meta.mediaVm.$el.isConnected === false) return true;
@@ -43502,7 +44358,7 @@ function fcChapraPaymentBanks(locationIds) {
     // pending+sequence exactly one: pending + explicit sequence
     // exactly once (pending+sequence race: exactly one promise).
     if (st.pendingClaim && st.pendingClaim.promise
-        && fcIdsMatch(st.pendingClaim.headId, headId)
+        && fcIdsMatch(st.pendingClaim.headId, headId, headDobQ, true)
         && headDobQ
         && fcNormalizeDobIso(st.pendingClaim.headDob || '') === headDobQ
         && st.pendingClaim.photoKey === claimPhotoKey) {
@@ -43512,7 +44368,7 @@ function fcChapraPaymentBanks(locationIds) {
     }
     try {
       const pp = st.pendingVerification;
-      if (pp && fcIdsMatch(pp.headId || pp.headNid, headId)
+      if (pp && fcIdsMatch(pp.headId || pp.headNid, headId, headDobQ, true)
           && headDobQ
           && fcNormalizeDobIso(pp.headDob || '') === headDobQ
           && fcOnHalnagadForm(allVms)) fcClearPendingPhotosForFamily();
@@ -43711,29 +44567,44 @@ function fcChapraPaymentBanks(locationIds) {
   // number alone is NOT verification — pre-Verify normal photos
   // stay pending (never attempted/failed) and consent is not
   // evaluated/ticked until Verify succeeds.
-  function fcStrictVerified(expectedId, vms) {
+  function fcStrictVerified(expectedId, vms, expectedDob) {
     try {
-      const st = fcVerificationState(expectedId || '');
+      const st = fcVerificationState(expectedId || '', expectedDob || '');
       if (st.verified && (!expectedId || st.identityMatch)) return true;
     } catch (_) {}
     return (vms || []).some((v) => {
-      if (!v || !(Number(v.status_code) === 200 || v.nidVerified === true
+      if (!v || (v.$el && v.$el.isConnected === false) || !(Number(v.status_code) === 200 || v.nidVerified === true
         || (v.data && (Number(v.data.status_code) === 200
           || v.data.nidVerified === true)))) return false;
       if (!expectedId) return true;
       const vn = String((v.data && v.data.verification_number)
         || v.verification_number || '').replace(/\D+/g, '');
-      return !!vn && fcIdsMatch(vn, expectedId);
+      if (!vn || !fcIdsMatch(vn, expectedId, expectedDob, true)) return false;
+      const expDob409 = fcNormalizeDobIso(expectedDob || '');
+      if (!expDob409) return true;
+      const vDob409 = fcNormalizeDobIso((v.data && (v.data.dob
+        || v.data.date_of_birth)) || v.dob || v.date_of_birth || '');
+      return vDob409 === expDob409
+        || (!vDob409 && typeof fcAdminDobLockedFrom==='function'
+          && fcAdminDobLockedFrom(v.data || v, v));
     });
   }
-  function applicantVerifiedForPhotos(vms, headId) {
+  function applicantVerifiedForPhotos(vms, headId, headDob) {
     return (vms || []).some((v) => {
-      if (!v) return false;
+      if (!v || (v.$el && v.$el.isConnected === false)) return false;
       const d = v.data || {};
       const vn = String(d.verification_number || v.verification_number || '')
         .replace(/\D+/g, '');
       // (v200) Verified state counts only for this head identity.
-      if (headId && (!vn || !fcIdsMatch(vn, headId))) return false;
+      if (headId && (!vn || !fcIdsMatch(vn, headId, headDob, true))) return false;
+      const expDob409 = fcNormalizeDobIso(headDob || '');
+      if (expDob409) {
+        const vDob409 = fcNormalizeDobIso(d.dob || d.date_of_birth
+          || v.dob || v.date_of_birth || '');
+        if (vDob409 !== expDob409
+            && !(!vDob409 && typeof fcAdminDobLockedFrom==='function'
+              && fcAdminDobLockedFrom(d, v))) return false;
+      }
       if (Number(v.status_code) === 200 || v.nidVerified === true) return true;
       return !!mediaDraftIdValue(v) && !!vn;
     });
@@ -43754,13 +44625,13 @@ function fcChapraPaymentBanks(locationIds) {
     const existing = st.pendingVerification;
     const handed = (typeof window !== 'undefined' && window.__FC_PENDING_PHOTOS__) || null;
     const sameExisting = !(opts && opts.retry) && existing
-      && fcIdsMatch(existing.headId || existing.headNid, headId)
+      && fcIdsMatch(existing.headId || existing.headNid, headId, headDob, true)
       && headDob
       && fcNormalizeDobIso(existing.headDob || '') === headDob
       && existing.photoKey === photoKey;
     const at = sameExisting ? existing.at
       : ((opts && opts.at) || (!(opts && opts.retry) && handed
-        && fcIdsMatch(handed.headId || handed.headNid, headId)
+        && fcIdsMatch(handed.headId || handed.headNid, headId, headDob, true)
         && headDob
         && fcNormalizeDobIso(handed.headDob || '') === headDob
         ? handed.at : Date.now()));
@@ -43823,9 +44694,9 @@ function fcChapraPaymentBanks(locationIds) {
       // dialog pauses normal upload so auto-Yes can decide first;
       // user No/close releases it on a later tick.
       try {
-        const dst = fcVerificationState(rec.headId || rec.headNid);
+        const dst = fcVerificationState(rec.headId || rec.headNid, rec.headDob);
         if (dst.dialogOpen && dst.dialogId
-            && fcIdsMatch(rec.headId || rec.headNid, dst.dialogId)) return;
+            && fcIdsMatch(rec.headId || rec.headNid, dst.dialogId, rec.headDob)) return;
       } catch (_) {}
       if (!verifiedIdentityOk) return;
       if (st.pendingVerification !== rec) return;
@@ -43906,9 +44777,12 @@ function fcChapraPaymentBanks(locationIds) {
     return p;
   }
   async function ensureDraftForPhotosOnce(mediaVm, vmHead, allVms, opts) {
+    if (mediaVm && mediaVm.$el && mediaVm.$el.isConnected === false) {
+      return { mediaVm, error: 'Photos pending — media form disconnected' };
+    }
     if (!mediaVm || mediaVmKind(mediaVm) !== 'draft') return { mediaVm, error: '' };
     if (!mediaDraftIdValue(mediaVm) && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
-        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])], opts && opts.headId)) {
+        && !applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])], opts && opts.headId, opts && (opts.dob || opts.headDob || (opts.payload && fcPayloadHeadDob(opts.payload))))) {
       return { mediaVm, error: 'Photos pending NID verification' };
     }
     // (v139) Route-only draft id confirm/refresh: a confirmed VM
@@ -43918,9 +44792,19 @@ function fcChapraPaymentBanks(locationIds) {
     // blank); identity mismatch falls through to draft creation.
     {
       const vms0 = [mediaVm, vmHead, ...(allVms || [])].filter(Boolean);
-      let confirmed = '';
-      for (const v of vms0) { confirmed = mediaConfirmedDraftId(v); if (confirmed) break; }
+      const draftIds410 = fcMediaDraftIds410(vms0);
       const routeId = mediaRouteDraftId(mediaVm);
+      const locId411 = (() => { try {
+        return String(new URLSearchParams(String(location.search || ''))
+          .get('draft_id') || '').trim(); } catch (_) { return ''; } })();
+      if ((routeId && locId411 && routeId !== locId411)
+          || draftIds410.length > 1
+          || (routeId && draftIds410.length === 1
+            && routeId !== draftIds410[0])) {
+        return { mediaVm,
+          error: 'Photos pending — route/VM draft conflict, upload not attempted' };
+      }
+      let confirmed = draftIds410[0] || '';
       if ((confirmed || routeId || mediaDraftIdValue(mediaVm))
           && !(opts && String(opts.headId || '').replace(/\D+/g, ''))) {
         // Blank identity never accepts a stale draft.
@@ -43941,7 +44825,11 @@ function fcChapraPaymentBanks(locationIds) {
         }
         // Confirmed draft belongs to another identity: clear and
         // fall through to fresh creation for this head.
-        try { fcReqClearStaleDraftState(vms0, { headId: opts && opts.headId }); } catch (_) {}
+        try { fcReqClearStaleDraftState(vms0, { headId: opts && opts.headId,
+          headDob: (opts && (opts.dob || opts.headDob
+            || (opts.payload && opts.payload.head
+              && (opts.payload.head.dob
+                || opts.payload.head.date_of_birth)))) || '' }); } catch (_) {}
         confirmed = '';
       }
       if (routeId) {
@@ -43953,10 +44841,14 @@ function fcChapraPaymentBanks(locationIds) {
             const cand0 = findUploadMediaVm(fresh0.vmHead, fresh0.allVms);
             const pool0 = [cand0, mediaVm, fresh0.vmHead,
               ...(fresh0.allVms || [])].filter(Boolean);
-            for (const v of pool0) {
-              confirmed = mediaConfirmedDraftId(v);
-              if (confirmed) break;
+            const pollIds410 = fcMediaDraftIds410(pool0);
+            if (pollIds410.length > 1
+                || (routeId && pollIds410.length === 1
+                  && routeId !== pollIds410[0])) {
+              return { mediaVm,
+                error: 'Photos pending — route/VM draft conflict, upload not attempted' };
             }
+            confirmed = pollIds410[0] || '';
             if (confirmed) {
               let idOk0 = false;
               try {
@@ -44035,7 +44927,7 @@ function fcChapraPaymentBanks(locationIds) {
     // no draft_id. Verified applicant uploads directly; draft
     // linking save happens after upload. Never block all
     // photos on draft creation.
-    if (applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])], opts && opts.headId)
+    if (applicantVerifiedForPhotos([mediaVm, vmHead, ...(allVms || [])], opts && opts.headId, opts && (opts.dob || opts.headDob || (opts.payload && fcPayloadHeadDob(opts.payload))))
         || (opts && opts.allowNoDraft)) {
       return { mediaVm, error: '' };
     }
@@ -44274,7 +45166,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (!payload._fcAllowDraftCreate && !isHalnagadUpdatePath()
           && !fcOnHalnagadForm(allVms)
           && !fcStrictVerified(fcPayloadHeadId(payload),
-            [vmHead, ...(allVms || [])])) {
+            [vmHead, ...(allVms || [])], fcPayloadHeadDob(payload))) {
         armPendingVerificationPhotos(payload, vmHead, allVms);
         summary.deferred = true; summary.pendingVerification = true;
         summary.note = 'Photos pending NID verification — they will upload automatically after verification.';
@@ -44295,7 +45187,7 @@ function fcChapraPaymentBanks(locationIds) {
         && !isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()
         && !fcOnHalnagadForm(allVms)
         && !fcStrictVerified(fcPayloadHeadId(payload),
-          [mediaVm, vmHead, ...(allVms || [])])) {
+          [mediaVm, vmHead, ...(allVms || [])], fcPayloadHeadDob(payload))) {
       armPendingVerificationPhotos(payload, vmHead, allVms);
       summary.deferred = true; summary.pendingVerification = true;
       summary.note = 'Photos pending NID verification — they will upload automatically after verification.';
@@ -45873,7 +46765,7 @@ function fcChapraPaymentBanks(locationIds) {
         // Phone (v4.9.50): the head's mobile number, pulled back to the
         // panel card — the form's only mobile field is data.mobile on
         // the head form (the head row's mobile_number is the fallback).
-        mobile_number: toEnDigits(String(d.mobile || (headRowFound ? headRowPull.mobile_number : '') || '')).replace(/\D+/g, ''),
+        mobile_number: fcMobileDigits(d.mobile) || fcMobileDigits(headRowFound ? headRowPull.mobile_number : ''),
         // (v246) Permanent mobile separate optional: own-
         // property null/different pulled exact, never derived
         // from applicant mobile.
@@ -45882,8 +46774,13 @@ function fcChapraPaymentBanks(locationIds) {
               af, 'permanent_mobile')) ? af
             : (Object.prototype.hasOwnProperty.call(
               d, 'permanent_mobile') ? d : null);
-          return src ? { permanent_mobile:
-            fcMobileDigits(src.permanent_mobile) || null } : {};
+          if (!src) return {};
+          const rawPerm418 = src.permanent_mobile;
+          if (rawPerm418 === null
+              || String(rawPerm418).trim() === '')
+            return { permanent_mobile: null };
+          const vPerm418 = fcMobileDigits(rawPerm418);
+          return vPerm418 ? { permanent_mobile: vPerm418 } : {};
         })(),
         // General extras (v38): spouse, identification mark,
         // nationality, email, mobile operator, disability, household
