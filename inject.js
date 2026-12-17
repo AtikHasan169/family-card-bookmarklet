@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v278';
+  const FC_INJECT_ACTUAL_VERSION = 'v280';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16753,7 +16753,7 @@ function fcChapraPaymentBanks(locationIds) {
     // keeps refilling.
     clearActiveWatchTimers();
     try { const pp = photoWatchState.pendingVerification; if (pp) { if (!fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload), fcPayloadHeadDob(payload))) fcClearPendingPhotosForFamily(); else { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms, { at: pp.at }); } } } catch (_) {}
-    if (!seqOpts.inner) fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' });
+    if (!seqOpts.inner && !seqOpts.dataOnly426) fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' });
 
     try {
       if (!seqOpts.requestSynthetic) {
@@ -16808,7 +16808,7 @@ function fcChapraPaymentBanks(locationIds) {
       }
       const fcHalTabKey = fcHalVm && typeof halnagadTabInfo==='function'
         ? halnagadTabInfo(fcHalVm).key : (seqOpts.tabKey||'');
-      if (fcHalForm && !seqOpts.fcPrefill422
+      if (fcHalForm
           && (seqOpts.tabKey==='personal_info' || fcHalTabKey==='personal_info')) {
         // Halnagad Personal Info: phone/mobile, marital status,
         // husband name when married, then the
@@ -16835,17 +16835,12 @@ function fcChapraPaymentBanks(locationIds) {
         return detail;
       }
 
-      if (fcHalForm && seqOpts.fcPrefill422 && fcHalVm) {
-        try { fcApplyHalnagadMobileOnly(payload, fcHalVm, allVms,
-          { explicit: true, tabKey: 'personal_info' }); } catch (_) {}
-      }
-      const halTabKey = seqOpts.fcPrefill422 ? 'family_members'
-        : seqOpts.inner
+      const halTabKey = seqOpts.inner
         ? (fcNormalizeHalnagadTabKey(seqOpts.tabKey) || fcHalTabKey) : '';
-      // (v4.9.422) Prefill fills ALL tab models (members incl.)
-      // in the same click before save order starts.
-      const halScoped = !seqOpts.fcPrefill422
-        && !!(seqOpts.inner && fcHalForm && halTabKey);
+      // (v4.9.426) One tab inject -> save -> continue next tab.
+      // No prefill-all (supersedes v422); members fill when the
+      // family_members tab is reached in sequence.
+      const halScoped = !!(seqOpts.inner && fcHalForm && halTabKey);
       const halNeedsDynamic = !halScoped
         || ['family_card_info', 'eligibility'].includes(halTabKey);
       const halNeedsBranch = !halScoped || halTabKey === 'bank_mfs_info';
@@ -17173,7 +17168,6 @@ function fcChapraPaymentBanks(locationIds) {
           // family_card_info here (personal_info returned
           // above); other halnagad tabs never write form.mobile.
           const halApplicantMobileTab = !fcHalForm
-            || seqOpts.fcPrefill422
             || halTabKey === 'family_card_info'
             || halTabKey === 'personal_info';
           if (halApplicantMobileTab
@@ -18174,7 +18168,19 @@ function fcChapraPaymentBanks(locationIds) {
       // skip logic then sees the stored paths and uploads nothing.
       // A photo failure never fails the fill itself.
       let photoResults = null;
-      if (!seqOpts.inner && fcOnHalnagadForm(allVms)) {
+      if (seqOpts.dataOnly426) {
+        // (v4.9.426) Normal pre-Verify: all data, NO photos,
+        // no draft creation. Pending record + continuation
+        // upload photos after Verify, then consent evaluates.
+        try { armPendingVerificationPhotos(payload, vmHead, allVms); } catch (_) {}
+        photoResults = { attempted: 0, uploaded: 0, skipped: 0, failed: [],
+          slots: (Array.isArray(payload.images) ? payload.images : [])
+            .filter((im) => im && im.slot)
+            .map((im) => ({ slot: im.slot, status: 'pending-verification',
+              message: 'Photos fill after Verify.' })),
+          deferred: true, pendingVerification: true,
+          note: 'Photos pending NID verification — they will upload automatically after verification.' };
+      } else if (!seqOpts.inner && fcOnHalnagadForm(allVms)) {
         photoResults = { attempted: 0, uploaded: 0, skipped: 0, failed: [], slots: [], deferred: true,
           note: 'Form changed to halnagad — photos wait for halnagad Auto-Fill.' };
       } else if (seqOpts.inner && fcHalForm
@@ -18317,8 +18323,8 @@ function fcChapraPaymentBanks(locationIds) {
             || (vmHead.data && vmHead.data.draft_id)))) {
         fcScheduleWebsiteCountRefresh('autofill-draft');
       }
-      if (!seqOpts.inner && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, resultDetail);
-      if (!seqOpts.inner && !seqOpts.requestMode && !fcHalForm
+      if (!seqOpts.inner && !seqOpts.dataOnly426 && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, resultDetail);
+      if (!seqOpts.inner && !seqOpts.dataOnly426 && !seqOpts.requestMode && !fcHalForm
           && fillGeneration === autofillGeneration) {
         const scoreDraftId = String((photoResults && photoResults.draftId)
           || mediaConfirmedDraftId(vmHead)
@@ -18330,7 +18336,7 @@ function fcChapraPaymentBanks(locationIds) {
       return resultDetail;
     } catch (err) {
       const errDetail = { version: FC_INJECT_VERSION, success: false, message: `Autofill error: ${err.message}` };
-      if (!seqOpts.inner && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, errDetail);
+      if (!seqOpts.inner && !seqOpts.dataOnly426 && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, errDetail);
       return errDetail;
     } finally {
       if (!seqOpts.inner && fillGeneration === autofillGeneration) { autofillInFlight = false; autofillStartedAt424 = 0; }
@@ -20201,29 +20207,10 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
         }
       }
-      // (v4.9.422) One-click member fill: identity/nominee/
-      // view-only gates above already passed. Fill every tab
-      // model (family members included) NOW, then save tabs
-      // in site order below. An incomplete earlier tab can no
-      // longer leave members blank until a second click; each
-      // tab inner fill re-runs before its own save, healing
-      // any /show reload wipe. Prefill failure does not stop
-      // the save sequence (user Stop still does).
-      if (!stopReason && resumeQueue
-          && resumeQueue.some((k) => k !== 'consent')) {
-        seqStatusPill('Halnagad: filling all tabs (members included)…');
-        const preInfo422 = { key: 'family_members',
-          idx: Math.max(0, (halnagadTabInfo(halnagadVmNow()).keys || [])
-            .indexOf('family_members')), isLast: false };
-        const preDetail422 = await runHalnagadInnerFill(
-          preInfo422, { fcPrefill422: true });
-        if (preDetail422 && !fcBodyFailed(preDetail422)) {
-          lastDetail = preDetail422;
-        }
-        if (seqStopExplicit || halnagadSeqStop) {
-          stopReason = 'stopped by user';
-        }
-      }
+      // (v4.9.426) One tab inject -> save -> continue next
+      // tab sequentially. No prefill-all; an incomplete tab
+      // stops exact with Resume (saved tabs kept), members
+      // fill when family_members is reached.
       for (let guard = 0; !stopReason && guard < 24; guard++) {
         if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
         const vm0 = halnagadVmNow();
@@ -20579,57 +20566,8 @@ candidates.sort((a, b) => a.rank - b.rank);
       seqStatusPill('');
       autofillInFlight = false;
     }
-    if (stopReason && !(payload && payload._fcRequestMode)
-        && !fcHalnagadViewOnly(halnagadVmNow())
-        && !suppressFallbackRefill && !seqStopExplicit
-        && lastDetail
-        && !fcHalnagadNomineeState(halnagadVmNow()).populated
-        && !fcHalnagadNomineeState(halnagadVmNow()).requiredBlank
-        && fcLiveIdentityState(getVueNodes().allVms, expectedId, expectedDob).matched) {
-      try {
-        autofillInFlight = true; autofillStartedAt424 = Date.now();
-        const vmNow = halnagadVmNow();
-        const infoNow = vmNow ? halnagadTabInfo(vmNow) : { key: stopTab };
-        // (v4.9.422) Refill ALL models after save /show wipe
-        // so members stay filled in the same click.
-        lastDetail = await runAutofill(payload, { inner: true, finalTab: false,
-          armWatchers: true, tabKey: 'family_members',
-          fcPrefill422: true }) || lastDetail;
-        if (lastDetail && lastDetail.personalMobileOnly) {
-          const targetList = [{ ...(payload.head || {}), relation: 'Head/Self', relationship_id: 260 },
-            ...(payload.family_members || [])];
-          const defsFb = payload.form_defaults || {};
-          const forceFb = headCorrectionSets(fcFilterHalnagadHeadCorrections(
-            (payload.corrections && payload.corrections.head) || null, payload));
-          const fbCounts = fcProgramCountsFromPeople(targetList);
-          const countsFb = {
-            totalMembers: fbCounts.total,
-            maleCount: fbCounts.male,
-            femaleCount: fbCounts.female,
-            otherGenderCount: fbCounts.hijra,
-            bideshCount: fbCounts.abroadTotal,
-            abroadMale: fbCounts.abroadMale,
-            abroadFemale: fbCounts.abroadFemale,
-            abroadHijra: fbCounts.abroadHijra,
-            childrenUnder18: Number(defsFb.children_under_18 || 0),
-            religionId: defsFb.religion_id !== undefined ? normalizeReligionId(defsFb.religion_id) : 96,
-            isEthnic: Number(defsFb.is_ethnic || 0),
-            areaTypeId: Number(defsFb.area_type_id || 1),
-          };
-          const forcePmtFb = { qids: new Set([96, 138]), headEduId: null };
-          const nodesFb = getVueNodes();
-          const vmFb = halnagadVmNow() || nodesFb.vmHead;
-          try { watchSingleBranch(branchDesiredFromPayload(payload.head), vmFb, nodesFb.allVms, vmFb); } catch (_) {}
-          try { watchDynamicSections(vmFb, nodesFb.allVms, getHeadTargetObj(vmFb),
-            vmFb && Array.isArray(vmFb.familyMembers) ? vmFb.familyMembers : [],
-            targetList, payload.head || null, countsFb, defsFb, forcePmtFb, payload); } catch (_) {}
-          try { watchOptionSelects(vmFb, vmFb,
-            vmFb && Array.isArray(vmFb.familyMembers) ? vmFb.familyMembers : [],
-            targetList, getHeadTargetObj(vmFb), payload.head || null, defsFb, forceFb); } catch (_) {}
-          watchHalnagadUpdate(payload, targetList, defsFb, forceFb, countsFb, forcePmtFb);
-        }
-      } catch (_) {} finally { autofillInFlight = false; }
-    }
+    // (v4.9.426) No post-stop refill-all: exact stopped tab +
+    // Resume on next Auto-Fill (verified-saved tabs skipped).
     const base = lastDetail || { version: FC_INJECT_VERSION, success: false };
     const requestTestDone = !stopReason && payload && payload._fcRequestMode
       && payload._fcRequestTest;
@@ -21286,10 +21224,13 @@ candidates.sort((a, b) => a.rank - b.rank);
       noVmSince: 0,
       gateExpectedSince: 0,
       fillMissing: (fill && fill.missing) || [],
+      dataPushed426: !!(fill && fill.dataPushed426),
     };
     fcSetPreVerifyRecord(rec);
     try {
-      seqStatusPill('Verification filled — press Verify. Full Auto-Fill will continue automatically.');
+      seqStatusPill(fill && fill.dataPushed426
+        ? 'All data filled except photos — press Verify. Photos fill after Verify.'
+        : 'Verification filled — press Verify. Full Auto-Fill will continue automatically.');
     } catch (_) {}
     return rec;
   }
@@ -21393,7 +21334,54 @@ candidates.sort((a, b) => a.rank - b.rank);
     // not on the media/head VMs the photo path scans.
     payload._fcAllowDraftCreate = true;
     await fcWaitContinuationPhotoReadiness(payload, rec.id);
-    const detail = payload._fcRequestMode ? await fcRunRequestAnyPage(payload, 'normal') : await runAutofill(payload);
+    let detail = null;
+    if (rec.dataPushed426 && !payload._fcRequestMode
+        && consentContext && consentContext.kind === 'normal'
+        && fcIdsMatch(consentContext.headId, rec.id, rec.headDob)) {
+      // (v4.9.426) Data already pushed pre-Verify: after
+      // Verify start PHOTO fill, then consent evaluation.
+      const nodes426 = getVueNodes();
+      let photoResults426 = { attempted: 0, uploaded: 0, skipped: 0,
+        failed: [], slots: [] };
+      if (Array.isArray(payload.images) && payload.images.length) {
+        try { seqStatusPill('Verify done — filling photos…'); } catch (_) {}
+        try {
+          photoResults426 = await uploadPulledPhotos(payload,
+            nodes426.vmHead, nodes426.allVms) || photoResults426;
+        } catch (e) {
+          photoResults426 = { attempted: 0, uploaded: 0, skipped: 0,
+            failed: payload.images.map((im) => ({ slot: im && im.slot,
+              message: String((e && e.message) || e) })), slots: [] };
+        }
+      }
+      const ticked426 = fcConsentReevaluateAfterHeal(
+        'verify-photo-426', photoResults426);
+      let missing426 = [];
+      if (!ticked426) {
+        try {
+          const nodes2_426 = getVueNodes();
+          missing426 = consentMissingFields(nodes2_426.vmHead,
+            nodes2_426.vmMembers, nodes2_426.allVms,
+            getHeadTargetObj(nodes2_426.vmHead),
+            consentContext.targetMemberList, consentContext.counts,
+            consentContext.defs,
+            fcConsentFreshExtras(nodes2_426, photoResults426));
+        } catch (_) {}
+      }
+      const failed426 = (photoResults426.failed || []).length;
+      detail = { version: FC_INJECT_VERSION,
+        success: !failed426 && !missing426.length,
+        photos: photoResults426,
+        consent: ticked426 ? 'ticked' : 'blocked',
+        consentMissing: missing426,
+        message: 'Verify done — photos filled after Verify.'
+          + (ticked426 ? ' Consent tick: auto-ticked (form complete).'
+            : ' Consent tick removed — missing: '
+              + (missing426.join('; ') || 'photo proof') + '.') };
+      fcDispatchAutofill(payload, detail);
+    } else {
+      detail = payload._fcRequestMode ? await fcRunRequestAnyPage(payload, 'normal') : await runAutofill(payload);
+    }
     try {
       const photos = detail && detail.photos;
       if (photos && fcPhotoCommonFailure(photos, payload.images)
@@ -22236,6 +22224,61 @@ candidates.sort((a, b) => a.rank - b.rank);
           return;
         }
         await fullNormal();
+        return;
+      }
+      // (v4.9.426) Exact route decision: verdict 'none' is a
+      // known NORMAL route — push ALL data except photos
+      // before Verify (no draft/photo/consent), arm
+      // continuation so Verify starts photo fill then
+      // consent. Known benefit never reaches here (panel
+      // arm-only partial); unknown/unverifiable/checker-off
+      // stays partial below until Verify/dialog decides.
+      const verdict426 = String((payload._fcPreVerify
+        && payload._fcPreVerify.verdict) || '').toLowerCase();
+      if (verdict426 === 'none' && !fill.verifiedBlank) {
+        fcArmAutoStart(payload);
+        fcWatcherEpoch++;
+        clearActiveWatchTimers();
+        fcClearHalnagadCarry();
+        try { consentContext = null; } catch (_) {}
+        const arm426 = fcArmPreVerifyContinuation(payload,
+          { ...fill, dataPushed426: true });
+        const detail426 = await runAutofill(payload,
+          { dataOnly426: true });
+        const armFailed426 = !!(arm426 && arm426.armFailed);
+        const dataOk426 = !!(detail426 && detail426.success !== false);
+        let message426 = 'All data filled except photos — '
+          + (fill.captchaNeeded
+            ? 'complete the captcha, then press Verify. '
+            : 'press Verify. ')
+          + 'Photos will fill after Verify, then consent.';
+        if (!fill.ok && fill.missing && fill.missing.length) {
+          message426 = 'All data filled except photos; verification '
+            + 'missing ' + fill.missing.join(', ')
+            + '. Fill it manually, then press Verify. '
+            + 'Photos will fill after Verify, then consent.';
+        }
+        if (!dataOk426) {
+          message426 = String((detail426 && detail426.message)
+            || 'Data fill failed — press Auto-Fill again.');
+        } else if (armFailed426) {
+          message426 = 'All data filled except photos, but automatic '
+            + 'photo continuation could not be armed: ' + arm426.reason
+            + ' — press Auto-Fill again after Verify.';
+        }
+        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+          detail: { ...(detail426 || {}),
+            version: FC_INJECT_VERSION,
+            success: dataOk426 && fill.ok && !armFailed426,
+            verificationOnly: false, dataPushed426: true,
+            requestMode: false, _progressRun: 0, requestRun: 0,
+            preVerify: true,
+            verificationChanged: fill.changed || [],
+            verificationMissing: fill.missing || [],
+            captchaNeeded: !!fill.captchaNeeded,
+            consent: 'pending-verification',
+            message: message426 }
+        }));
         return;
       }
       // Partial only: stop every background pusher from a prior
@@ -36140,89 +36183,160 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (structuredAlready && !message) return true;
     return false;
   }
-  function fcReqVerifySuccess(body, verification) {
+  // (v4.9.425) Verification success aligned with app.js
+  // verifyCard: a resolved HTTP 2xx is site success — the
+  // site sets nidVerified/status_code=200, toasts
+  // data.message ("NID information verified successfully"),
+  // reads data.age and overwrites/locks name/nameEn/gender
+  // from the server carriers. Our old parser was stricter:
+  // a differing server name spelling, age-vs-DOB gap,
+  // gender carrier, or any errors carrier rejected the
+  // success and the success message itself was shown as
+  // the failure, stopping Request before photos. Now:
+  // site success shape (valid data.age OR verified-success
+  // message) is accepted; server name/nameEn/gender/age
+  // are corrections to apply, never blockers. Hard block
+  // only: explicit failure flag, captcha error,
+  // already-beneficiary routing, ID/DOB contradiction.
+  // Every stop names its exact sub-check.
+  function fcReqVerifyOutcome425(body, verification) {
+    const fail = (reason) => ({ ok: false, reason,
+      corrections: {} });
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return false;
+      return fail('response body missing/not an object');
     }
-    if (fcBodyFailed(body)) return false;
-    if (fcReqVerifyErrorEntries(body).length) return false;
+    if (fcBodyFailed(body)) {
+      return fail('explicit failure flag in response');
+    }
+    const v = verification || {};
+    const entries = fcReqVerifyErrorEntries(body);
+    const captchaEntry = entries.find((x) =>
+      /captcha|turnstile/i.test(x.field)
+      || /captcha|turnstile/i.test(x.code)
+      || /invalid captcha|captcha[^;]*(invalid|incorrect|wrong|expired|required|mismatch|failed)|turnstile[^;]*(invalid|incorrect|wrong|expired|required|mismatch|failed)/i
+        .test(x.text));
+    if (captchaEntry) return fail('captcha error in response');
+    if (fcReqAlreadyBeneficiaryOutcome(body)) {
+      return fail('already beneficiary/applied — halnagad routing');
+    }
     const data = (body.data && typeof body.data === 'object'
       && !Array.isArray(body.data)) ? body.data : null;
-    if (!data) return false;
-    const age = Number(data.age);
-    if (data.age === undefined || data.age === null
-        || String(data.age).trim() === ''
-        || !Number.isFinite(age) || age < 0 || age > 130
-        || !/^-?\d+(\.\d+)?$/.test(String(data.age).trim())) {
-      return false;
+    const roots425 = [body, data].filter(Boolean);
+    const successMessage = roots425.some((r) =>
+      /verified successfully|verification successful|successfully verified/i
+        .test(String(r.message || '')));
+    const ageRaw = data ? data.age : undefined;
+    const age = Number(ageRaw);
+    const ageValid = ageRaw !== undefined && ageRaw !== null
+      && String(ageRaw).trim() !== ''
+      && /^-?\d+(\.\d+)?$/.test(String(ageRaw).trim())
+      && Number.isFinite(age) && age >= 0 && age <= 130;
+    if (!ageValid && !successMessage) {
+      return fail(entries.length
+        ? 'no site success shape (data.age/verified-success '
+          + 'message missing); error entries: '
+          + entries.map((x) => (x.field ? x.field + ': ' : '')
+            + x.text).join('; ')
+        : 'no site success shape (data.age/verified-success '
+          + 'message missing)');
     }
-    // (v406 A M9) Age must agree with DOB/head identity.
-    // (v408 A M6) Exact floor of fractional server age; one-year
-    // tolerance only for birthday/server-date boundary, >1 fails.
-    {
-      const v0 = verification || {};
-      const dobWant0 = typeof fcNormalizeDobIso === 'function'
-        ? fcNormalizeDobIso(v0.dob || v0.date_of_birth || '') : '';
-      if (dobWant0 && typeof calculateAgeYears === 'function') {
-        const expectAge = calculateAgeYears(dobWant0);
-        if (expectAge !== null && expectAge !== undefined
-            && Math.abs(Math.floor(age) - expectAge) > 1) return false;
-      }
-    }
-    // Identity carriers, when present, must not contradict
-    // the verification identity.
-    const v = verification || {};
-    const idCarriers = [data.verification_number, data.nid,
+    // ID/DOB contradiction is the only identity hard block.
+    const idCarriers = data ? [data.verification_number, data.nid,
       data.nid_or_brn, data.brn_id].map((x) =>
-      String(x || '').replace(/\D+/g, '')).filter(Boolean);
+      String(x || '').replace(/\D+/g, '')).filter(Boolean) : [];
     if (v.verification_number && idCarriers.some((id) =>
         typeof fcIdsMatch === 'function'
-          ? !fcIdsMatch(v.verification_number, id)
-          : id !== String(v.verification_number))) return false;
-    const dobCarriers = [data.date_of_birth, data.dob,
+          ? !fcIdsMatch(v.verification_number, id, v.dob)
+          : id !== String(v.verification_number))) {
+      return fail('ID carrier mismatch (server ID differs '
+        + 'from verification ID)');
+    }
+    const dobCarriers = data ? [data.date_of_birth, data.dob,
       data.dateOfBirth].map((x) =>
       typeof fcNormalizeDobIso === 'function'
-        ? fcNormalizeDobIso(x || '') : '').filter(Boolean);
+        ? fcNormalizeDobIso(x || '') : '').filter(Boolean) : [];
     const wantDob = typeof fcNormalizeDobIso === 'function'
       ? fcNormalizeDobIso(v.dob || v.date_of_birth || '') : '';
     if (wantDob && dobCarriers.some((d) => d !== wantDob)) {
-      return false;
+      return fail('DOB carrier mismatch (server DOB differs '
+        + 'from verification DOB)');
     }
-    if (data.name === false || data.nameEn === false
-        || data.dateOfBirth === false || data.nid === false) {
-      return false;
+    const idDobEntry = entries.find((x) =>
+      /^(verification_number|nid|brn|nid_or_brn|national_id|date_of_birth|dob|birth_date)$/i
+        .test(String(x.field || '').trim())
+      && !fcReqAlreadyBeneficiaryText(x.text));
+    if (idDobEntry) {
+      return fail('ID/DOB error entry: '
+        + (idDobEntry.field ? idDobEntry.field + ': ' : '')
+        + idDobEntry.text);
     }
-    // Name/nameEn/gender when present contradicting blocks.
-    {
-      const v1 = verification || {};
-      const normN = (x) => (typeof fcCanonNameVal === 'function'
-        ? fcCanonNameVal(x)
-        : String(x || '').trim().toLowerCase().replace(/\s+/g, ' '));
-      const nameCarriers = [data.name, data.name_bn, data.nameBn]
-        .filter((x) => typeof x === 'string' && x.trim());
-      if (v1.name_bn && nameCarriers.some((x) =>
-          normN(x) !== normN(v1.name_bn)
-          && normN(x) !== normN(v1.name_en))) return false;
-      const enCarriers = [data.nameEn, data.name_en]
-        .filter((x) => typeof x === 'string' && x.trim());
-      if (v1.name_en && enCarriers.some((x) =>
-          normN(x) !== normN(v1.name_en))) return false;
-      const genderCarriers = [data.gender_id, data.genderId,
-        data.gender].filter((x) => x !== undefined && x !== null
+    // Server identity carriers are corrections (site locks
+    // them), applied by the caller — never blockers. Age
+    // differing from panel DOB age is likewise a server
+    // correction note, not a contradiction: ID+DOB were
+    // the verified identity.
+    const corrections = {};
+    if (data) {
+      const nameBn = [data.name, data.name_bn, data.nameBn]
+        .find((x) => typeof x === 'string' && x.trim());
+      if (nameBn) corrections.name_bn = nameBn.trim();
+      const nameEn = [data.nameEn, data.name_en]
+        .find((x) => typeof x === 'string' && x.trim());
+      if (nameEn) corrections.name_en = nameEn.trim();
+      const genderRaw = [data.gender_id, data.genderId, data.gender]
+        .find((x) => x !== undefined && x !== null
           && String(x).trim() !== '');
-      const wantGender = v1.gender_id ?? v1.gender;
-      if (wantGender !== undefined && wantGender !== null
-          && String(wantGender).trim() !== ''
+      if (genderRaw !== undefined
           && typeof fcGenderIdOrNull === 'function') {
-        const wg = fcGenderIdOrNull(wantGender);
-        if (!wg) return false;
-        if (genderCarriers.some((x) => {
-          const g = fcGenderIdOrNull(x);
-          return !g || g !== wg;
-        })) return false;
+        const g = fcGenderIdOrNull(genderRaw);
+        if (g) corrections.gender_id = g;
       }
+      if (ageValid) corrections.age = Math.floor(age);
     }
-    return true;
+    return { ok: true, reason: '', corrections };
+  }
+  function fcReqVerifySuccess(body, verification) {
+    return fcReqVerifyOutcome425(body, verification).ok;
+  }
+  // (v4.9.425) Apply server name/nameEn/gender corrections
+  // like app.js locks them: payload head (and existing
+  // corrections.head) take the server values; gender keeps
+  // the scale already used on each record (internal 1/2/3
+  // vs site 23/24/95). Verification object updated too.
+  function fcReqApplyVerifyCorrections425(payload, verification,
+      corrections) {
+    const c = corrections || {};
+    if (!c.name_bn && !c.name_en && !c.gender_id) return c;
+    const genderOnScale = (existing) => {
+      const n = Number(existing);
+      if ([1, 2, 3].includes(n)) {
+        return c.gender_id === 23 ? 1
+          : c.gender_id === 24 ? 2 : 3;
+      }
+      return c.gender_id;
+    };
+    const applyTo = (rec) => {
+      if (!rec || typeof rec !== 'object') return;
+      if (c.name_bn) rec.name_bn = c.name_bn;
+      if (c.name_en) rec.name_en = c.name_en;
+      if (c.gender_id) {
+        rec.gender_id = genderOnScale(rec.gender_id ?? rec.gender);
+      }
+    };
+    if (payload && typeof payload === 'object') {
+      applyTo(payload.head);
+      if (payload.corrections
+          && typeof payload.corrections === 'object') {
+        applyTo(payload.corrections.head);
+      }
+      payload._fcVerificationCorrections425 = { ...c };
+    }
+    if (verification && typeof verification === 'object') {
+      if (c.name_bn) verification.name_bn = c.name_bn;
+      if (c.name_en) verification.name_en = c.name_en;
+      if (c.gender_id) verification.gender_id = c.gender_id;
+    }
+    return c;
   }
   function fcCaptchaProgramId(payload, vm) {
     const head = (payload && payload.head) || {};
@@ -37070,8 +37184,12 @@ candidates.sort((a, b) => a.rank - b.rank);
               timeout: 60000 });
           const okBody = (res && res.data) || {};
           const alreadyOk = fcReqAlreadyBeneficiaryOutcome(okBody);
-          if (!alreadyOk
-              && !fcReqVerifySuccess(okBody, verification)) {
+          // (v4.9.425) Site-success alignment: outcome names
+          // the exact sub-check on stop; server name/nameEn/
+          // gender corrections apply on success.
+          const outcome425 = alreadyOk ? null
+            : fcReqVerifyOutcome425(okBody, verification);
+          if (!alreadyOk && !outcome425.ok) {
             const entries = fcReqVerifyErrorEntries(okBody);
             const captchaEntry = entries.find((x) =>
               /captcha|turnstile/i.test(x.field)
@@ -37088,12 +37206,18 @@ candidates.sort((a, b) => a.rank - b.rank);
             }
             return { verified: false,
               error: fcReqError('verification', new Error(
-                msgOk || 'verification response was not exact '
-                  + 'site success (data.age identity shape missing)')),
+                'verification stopped: ' + outcome425.reason
+                + (msgOk ? ' — server message: ' + msgOk : ''))),
               body: okBody, source, vm };
+          }
+          if (!alreadyOk && outcome425) {
+            fcReqApplyVerifyCorrections425(payload, verification,
+              outcome425.corrections);
           }
           return { verified: true,
             alreadyBeneficiary: alreadyOk,
+            corrections425: outcome425
+              ? outcome425.corrections : {},
             decision: fcReqBenefitDecision(okBody),
             body: okBody, source, vm };
         } catch (e) {
