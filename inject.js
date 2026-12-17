@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v288';
+  const FC_INJECT_ACTUAL_VERSION = 'v289';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13547,18 +13547,31 @@ function fcChapraPaymentBanks(locationIds) {
     // not be rendered yet, but the corrected id is the truth.
     const headRowEdu = headRowEducationId(memberRows, targetMemberList);
     const correctedHeadEdu = (forcePmt && forcePmt.headEduId) ? Number(forcePmt.headEduId) : 0;
-    const headEduId = Number(correctedHeadEdu || headRowEdu || (headTarget ? headTarget.education_status : 0) || 0);
+    // (v4.9.435) Scoped PMT tab runs before Family: live member
+    // rows are still blank, so Q14/Q18 fall back to the panel
+    // target education instead of staying blank.
+    const panelHead435 = targetMemberList.find((m) => m
+      && ((m.relation || '') === 'Head/Self'
+        || Number(m.relationship_id || m.relation_id || 0) === 260))
+      || headMember || {};
+    const panelHeadEdu435 = Number(panelHead435.education_status_id
+      || panelHead435.education_status || 0);
+    const headEduId = Number(correctedHeadEdu || headRowEdu
+      || (headTarget ? headTarget.education_status : 0)
+      || panelHeadEdu435 || 0);
     let spouseEduId = 0;
     targetMemberList.forEach((m, idx) => {
-      if ((m.relation === 'Husband' || m.relation === 'Wife') && memberRows[idx]) {
-        spouseEduId = Number(memberRows[idx].education_status_id || 0);
+      if (m.relation === 'Husband' || m.relation === 'Wife') {
+        spouseEduId = Number((memberRows[idx]
+          && memberRows[idx].education_status_id)
+          || m.education_status_id || m.education_status || 0);
       }
     });
 
     const derivedPmt = new Map();
     derivedPmt.set(576, Number(counts.isEthnic) === 1 ? 577 : 578);
     derivedPmt.set(530, counts.areaTypeId === 2 ? 532 : (counts.areaTypeId === 3 ? 531 : 534));
-    if (rowsMatchHouse && householdSizeNumber(counts.totalMembers)) derivedPmt.set(1, { number: Math.min(10, householdSizeNumber(counts.totalMembers)) });
+    if ((rowsMatchHouse || (syncOpts && syncOpts.scope428)) && householdSizeNumber(counts.totalMembers)) derivedPmt.set(1, { number: Math.min(10, householdSizeNumber(counts.totalMembers)) });
     derivedPmt.set(7, { number: counts.childrenUnder18 });
     if (headAge !== null) derivedPmt.set(12, headAge < 41 ? 439 : (headAge < 60 ? 440 : 441));
     const headBand = EDU_ID_TO_BAND[headEduId];
@@ -16736,28 +16749,157 @@ function fcChapraPaymentBanks(locationIds) {
     const key = rev[activeId] || keys[0] || 'verification';
     return { vm, keys, key, idx: Math.max(0, keys.indexOf(key)) };
   }
+  // (v4.9.435) Tab manipulation code copied/adapted from
+  // Atik's uploaded FamilyCard-main ZIP (2026-12-17,
+  // extension/content.js) per his direction: visible-panel
+  // detection, per-input user-edit guard, native-setter
+  // reactive DOM write, Vuetify menu-lock queue, section
+  // handler dispatch. Unsafe/irrelevant parts removed: no
+  // cloud backup, localStorage data, bridge events, GPS,
+  // toolbars or toasts. Our payload data, identity and
+  // benefit rules and Full v426 flow are unchanged; section
+  // handlers remain our existing scoped fill functions.
+  function fcIsElementVisible435(el) {
+    if (!el) return false;
+    if (el.style && el.style.display === 'none') return false;
+    try {
+      const cs = (typeof window !== 'undefined'
+        && window.getComputedStyle)
+        ? window.getComputedStyle(el) : null;
+      if (cs && (cs.display === 'none'
+          || cs.visibility === 'hidden')) return false;
+    } catch (_) {}
+    return true;
+  }
+  // Live portal keeps active class on hidden panels
+  // (display:none), so visibility decides arrival.
+  function fcIsPanelActiveVisible435(panel) {
+    return Boolean(panel && fcIsElementVisible435(panel));
+  }
+  function fcVisibleTabPanel435(activeId) {
+    try {
+      if (typeof document === 'undefined') return null;
+      return document.querySelector(
+        '[data-family-card-tab="' + activeId + '"], #tab'
+        + activeId);
+    } catch (_) { return null; }
+  }
+  function fcAttachInputEditGuard435(input) {
+    if (!input || input.__fcEditGuard435) return;
+    input.__fcEditGuard435 = true;
+    input.addEventListener('input', (e) => {
+      if (e.isTrusted && input.dataset) {
+        input.dataset.fcUserEdited = 'true';
+      }
+    });
+  }
+  let fcMenuQueue435 = Promise.resolve();
+  function fcWithVuetifyMenuLock435(taskFn) {
+    const run = fcMenuQueue435.then(
+      () => taskFn(), () => taskFn());
+    fcMenuQueue435 = run.catch(() => {});
+    return run;
+  }
+  function fcSetReactiveDomValue435(input, value, opts) {
+    opts = opts || {};
+    if (!input || value === undefined || value === null
+        || value === '' || input.disabled) return false;
+    const strVal = String(value).trim();
+    if (!strVal) return false;
+    const curVal = String(input.value || '').trim();
+    if (!opts.ignoreUserGuard && input.dataset
+        && input.dataset.fcUserEdited === 'true' && curVal) {
+      return false;
+    }
+    if (opts.respectNonEmpty && curVal) return curVal === strVal;
+    if (curVal === strVal) return true;
+    try {
+      const proto = input.tagName === 'TEXTAREA'
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(
+        proto, 'value') && Object.getOwnPropertyDescriptor(
+        proto, 'value').set;
+      if (nativeSetter) nativeSetter.call(input, strVal);
+      else input.value = strVal;
+    } catch (_) { input.value = strVal; }
+    try {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new Event('blur', { bubbles: true }));
+    } catch (_) {}
+    return String(input.value || '').trim() === strVal;
+  }
+  // Section dispatch like the ZIP handlers: whichever tab is
+  // visible/active, its handler runs; no auto-Next in Tab
+  // Fill, operator presses Next manually.
+  function fcResidentSectionHandler435(kind) {
+    return kind === 'halnagad'
+      ? (payload) => runHalnagadSequential(payload,
+          { tabFill428: true })
+      : (payload) => fcRunNormalTabFill428(payload);
+  }
+  // (v4.9.435) Incomplete checks are scoped to the current
+  // tab only. Member education/profession entries belong to
+  // the Family tab and must never block Personal (screenshot:
+  // Tab Auto stopped at personal for member fields, website
+  // never advanced). Entries are classified by owner/field,
+  // not by a loose keyword that crosses tabs.
+  function fcTabEntryKey435(entry) {
+    const s = String(entry || '');
+    const low = s.toLowerCase();
+    if (/^member[:\s]/i.test(s) || /^member rows?\b/i.test(s)) {
+      return 'family';
+    }
+    if (/^head:/i.test(s)) {
+      const field = low.slice(low.lastIndexOf(':') + 1);
+      if (/address|division|district|thana|upazila|union|pouro|city|ward|village|post_code/.test(field)) return 'address';
+      if (/bank|branch|account|mfs/.test(field)) return 'bank';
+      if (/programme|program|allowance/.test(field)) return 'program';
+      if (/pmt/.test(field)) return 'pmt';
+      if (/cash/.test(field)) return 'cash_usage';
+      if (/photo|image|signature|house_image/.test(field)) return 'photos';
+      if (/external|ethnic|abroad/.test(field)) return 'external';
+      return 'personal';
+    }
+    if (/cash usage|cash total|^cash\b/.test(low)) return 'cash_usage';
+    if (/photo|signature|house image|house_image/.test(low)) return 'photos';
+    if (/\bpmt\b|pmt q\d/.test(low)) return 'pmt';
+    if (/programme|program field|allowance/.test(low)) return 'program';
+    if (/bank|branch|account|mfs/.test(low)) return 'bank';
+    if (/address|division|district|upazila|thana|union|pouro|ward|village|post code|same-address/.test(low)) return 'address';
+    if (/external|ethnic|abroad/.test(low)) return 'external';
+    if (/member|family rows?/.test(low)) return 'family';
+    if (/verification|captcha|nid|brn|dob|date of birth/.test(low)) return 'verification';
+    if (/name|father|mother|marital|spouse|mobile|religion|gender|nationality|education|profession|age/.test(low)) return 'personal';
+    return '';
+  }
   function fcTabMissing428(detail, key) {
+    const alias435 = { personal_info: 'personal',
+      family_members: 'family', family_card_info: 'program',
+      bank_mfs_info: 'bank', eligibility: 'pmt',
+      image: 'photos', media: 'photos' };
+    const tab435 = alias435[key] || key;
     const out = [];
     const add = (x) => { if (x && !out.includes(x)) out.push(x); };
     if (!detail) { add('fill did not run'); return out; }
-    if (detail.success === false && detail.message) add(detail.message);
-    const pats = {
-      personal: /head:|name|father|mother|marital|spouse|mobile|religion|gender|nationality|education|profession/i,
-      address: /address|division|district|upazila|union|ward|village|post|mobile/i,
-      program: /programme|program|allowance/i,
-      bank: /bank|branch|account|mfs/i,
-      pmt: /pmt/i,
-      family: /member|education|profession|marital|health|ssnp|dss|facility|literacy|student|govt/i,
-      cash_usage: /cash/i,
-      photos: /photo|image|signature|house/i,
-      external: /external|ethnic|abroad/i,
-      consent: /consent|missing/i,
-    };
-    const pat = pats[key];
+    // Hard stops only: timeout / identity / user stop. A
+    // generic success=false message (corrections pending on
+    // another tab) never blocks this tab.
+    if (detail.tabStop435 || detail.identityConflict
+        || detail.idYearMismatch || detail.englishNameInvalid
+        || detail.stopped) {
+      if (detail.message) add(detail.message);
+      return out;
+    }
     const all = [...(detail.optionUnfilled || []),
       ...(detail.correctionsPending || [])];
-    if (pat) all.filter((x) => pat.test(String(x))).forEach(add);
-    if (key === 'photos') {
+    for (const entry of all) {
+      const entryKey = fcTabEntryKey435(entry);
+      if (entryKey && entryKey === tab435) add(entry);
+      else if (!entryKey && tab435 === 'consent') add(entry);
+    }
+    if (tab435 === 'photos') {
       const ph = detail.photos || {};
       for (const f of (ph.failed || [])) {
         add('Photo failed: ' + (f.slot || 'photo')
@@ -16770,8 +16912,8 @@ function fcChapraPaymentBanks(locationIds) {
         add('Photos pending verification');
       }
     }
-    if (key === 'consent') (detail.consentMissing || []).forEach(add);
-    if (key === 'cash_usage' && detail.cashUsage
+    if (tab435 === 'consent') (detail.consentMissing || []).forEach(add);
+    if (tab435 === 'cash_usage' && detail.cashUsage
         && detail.cashUsage.cashVerified === false) {
       add('Cash usage total not verified');
     }
@@ -16816,7 +16958,7 @@ function fcChapraPaymentBanks(locationIds) {
     fcDispatchAutofill(payload, out);
     return out;
   }
-  // (v4.9.434) Resident watcher architecture, implemented
+  // (v4.9.435) Resident watcher architecture, implemented
   // independently: the injector lives inside the bhata page
   // and watches tab arrival itself (MutationObserver with
   // 250ms debounce + 2.5s interval), calling the existing
@@ -16919,6 +17061,19 @@ function fcChapraPaymentBanks(locationIds) {
     const key = fcResidentCurrentKey434(w.kind);
     if (!key || key === 'nominee'
         || w.done.has(key) || w.edited.has(key)) return;
+    // (v4.9.435) ZIP manipulation: fill only when the tab
+    // panel is actually visible; hidden active panels wait.
+    try {
+      const info435 = w.kind === 'normal'
+        ? fcNormalTabInfo428() : null;
+      const panel435 = info435 && info435.vm
+        ? fcVisibleTabPanel435(info435.vm.activeTab) : null;
+      if (panel435 && !fcIsPanelActiveVisible435(panel435)) return;
+      if (panel435 && panel435.querySelectorAll) {
+        panel435.querySelectorAll('input,textarea')
+          .forEach((inp) => fcAttachInputEditGuard435(inp));
+      }
+    } catch (_) {}
     if (w.kind === 'normal' && key !== 'verification') {
       const st = fcVerificationState(fcPayloadHeadId(w.payload),
         fcPayloadHeadDob(w.payload));
@@ -16926,12 +17081,15 @@ function fcChapraPaymentBanks(locationIds) {
     }
     w.busy = true;
     try {
-      if (w.kind === 'halnagad') {
-        await runHalnagadSequential(w.payload, { tabFill428: true });
-      } else {
-        await fcRunNormalTabFill428(w.payload);
+      const detail435 = await fcResidentSectionHandler435(
+        w.kind)(w.payload);
+      // (v4.9.435) Incomplete tab is not done: revisiting it
+      // (arrival) retries the scoped fill like the ZIP watcher,
+      // instead of leaving blanks forever.
+      if (fcResidentWatch434 === w
+          && (!detail435 || detail435.success !== false)) {
+        w.done.add(key);
       }
-      if (fcResidentWatch434 === w) w.done.add(key);
     } catch (_) {
     } finally { w.busy = false; }
   }
@@ -17007,6 +17165,7 @@ function fcChapraPaymentBanks(locationIds) {
           autofillMode428: 'tab-auto', consent: 'manual',
           consentMissing: [],
           message: 'Tab Auto stopped: normal form tabs not found.' };
+        try { seqStatusPill(''); } catch (_) {}
         fcDispatchAutofill(payload, out);
         return out;
       }
@@ -17031,6 +17190,7 @@ function fcChapraPaymentBanks(locationIds) {
           const t433 = setTimeout(() => resolve({
             version: FC_INJECT_VERSION, success: false,
             autofillMode428: 'tab-auto', tabKey428: info.key,
+            tabStop435: true,
             message: 'Tab Auto stopped at ' + info.key
               + ': fill timed out after 60s (fields may be filled).'
               + ' Press Tab Auto to continue, or Next yourself.' }), 60000);
@@ -17047,6 +17207,7 @@ function fcChapraPaymentBanks(locationIds) {
             + ': incomplete: ' + missing.join('; ')
             + (done.length ? ' (done: ' + done.join(', ') + ')' : '')
             + '. Fix and press Tab Auto to continue.' };
+        try { seqStatusPill(''); } catch (_) {}
         fcDispatchAutofill(payload, out);
         return out;
       }
@@ -17094,7 +17255,9 @@ function fcChapraPaymentBanks(locationIds) {
         },
       ];
       for (const try433 of advanceTries433) {
-        try { await try433(); } catch (_) {}
+        try {
+          await fcWithVuetifyMenuLock435(() => try433());
+        } catch (_) {}
         advanced = await waitAdvance433(5000);
         if (advanced) break;
       }
@@ -17105,6 +17268,7 @@ function fcChapraPaymentBanks(locationIds) {
           message: 'Tab Auto stopped at ' + info.key
             + ': filled, but Next did not advance after Next button, goNextTab and goToTab (website validation).'
             + ' Fix this tab, then press Tab Auto to continue.' };
+        try { seqStatusPill(''); } catch (_) {}
         fcDispatchAutofill(payload, out);
         return out;
       }
@@ -18544,9 +18708,22 @@ function fcChapraPaymentBanks(locationIds) {
               targetMemberList,
               getHeadTargetObj(fresh433.vmHead || vmHead) || headTarget,
               payload.head || null, defs, true, correctionSets,
-              null, { background: correctionSets.count === 0,
-                scope428: tabScope428 || 'address' });
+              null, { scope428: tabScope428 || 'address' });
           }
+          // (v4.9.435) Still-missing cascade is an exact scoped
+          // incomplete, never a silent advance with blanks.
+          try {
+            const owner435 = getVueNodes().allVms
+              .find((v) => v && v.addressForm);
+            const want435 = fcReqAddressPayload(payload, {},
+              fcWebsiteAddressAutoIds(owner435));
+            const still435 = fcAddressCascadeMissing433(want435,
+              owner435 ? owner435.addressForm : null);
+            if (still435.length) {
+              optionUnfilled.push('Address cascade not landed: '
+                + still435.join(', '));
+            }
+          } catch (_) {}
         }
         // PMT + program additional fields (counts, location, age/education
         // bands). Runs after the option sync so head/spouse education ids
