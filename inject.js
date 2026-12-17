@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v289';
+  const FC_INJECT_ACTUAL_VERSION = 'v290';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16939,8 +16939,88 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return missing;
   }
+  // (v4.9.436) Visible tab progress like ZIP manipulation:
+  // status pill per tab waiting/filling/filled/next/stopped
+  // exact, and the website tab panel is scrolled into view
+  // so advance/fill is visibly seen on the page.
+  let fcTabHud436 = null;
+  function fcTabProgress436(mode, key, phase, extra, detail) {
+    try {
+      const label = mode === 'tab-auto' ? 'Tab Auto' : 'Tab Fill';
+      seqStatusPill(label + ': ' + key + ' ' + phase
+        + (extra ? ' — ' + extra : '') + (phase === 'filling'
+          || phase === 'waiting' || phase === 'next' ? '…' : '.'));
+      const info = fcNormalTabInfo428();
+      const panel = info && info.vm
+        ? fcVisibleTabPanel435(info.vm.activeTab) : null;
+      if (panel && panel.scrollIntoView) {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      if (info && info.vm && info.vm.$forceUpdate) info.vm.$forceUpdate();
+      // (v4.9.436) ZIP-like website overlay HUD: picture/icon,
+      // per-tab state chips, filled count per tab and total,
+      // visible on the website itself (not sidepanel-only).
+      if (typeof document === 'undefined' || !document.body) return;
+      const keys = (info && info.keys && info.keys.length)
+        ? info.keys.filter((k) => k !== 'nominee')
+        : ['verification','personal','photos','address','program',
+           'bank','pmt','family','cash_usage','external','consent'];
+      if (!fcTabHud436 || fcTabHud436.mode !== mode) {
+        fcTabHud436 = { mode, states: {}, counts: {} };
+      }
+      fcTabHud436.states[key] = phase;
+      const landed = detail && Array.isArray(detail.correctionsLanded)
+        ? detail.correctionsLanded.length : null;
+      const unfilled = detail && Array.isArray(detail.optionUnfilled)
+        ? detail.optionUnfilled.length : null;
+      if (landed !== null || unfilled !== null) {
+        fcTabHud436.counts[key] = (landed || 0) + ' filled'
+          + (unfilled ? ', ' + unfilled + ' manual' : '');
+      }
+      const doneCount = keys.filter(
+        (k) => fcTabHud436.states[k] === 'filled').length;
+      let hud = document.getElementById('fc-tab-hud436');
+      if (!hud) {
+        hud = document.createElement('div');
+        hud.id = 'fc-tab-hud436';
+        hud.style.cssText = 'position:fixed;right:12px;top:12px;'
+          + 'z-index:2147483001;background:rgba(15,42,67,.96);'
+          + 'color:#fff;font:600 12px system-ui;padding:10px 12px;'
+          + 'border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.4);'
+          + 'max-width:270px;min-width:210px';
+        document.body.appendChild(hud);
+      }
+      const icon = { filled: '✓', filling: '◐', waiting: '○',
+        next: '➜', stopped: '✕' };
+      const pic = '<svg width="22" height="22" viewBox="0 0 24 24"'
+        + ' fill="none" aria-hidden="true"><rect x="3" y="4" width="18"'
+        + ' height="16" rx="3" fill="#2563eb"/><circle cx="9" cy="10"'
+        + ' r="2" fill="#fff"/><path d="M4 18l5-5 3 3 3-3 5 5"'
+        + ' stroke="#fff" stroke-width="2" fill="none"/></svg>';
+      hud.innerHTML = '<div style="display:flex;gap:8px;'
+        + 'align-items:center;margin-bottom:6px">' + pic
+        + '<b>Family Card ' + label + '</b><span style="margin-left:auto">'
+        + doneCount + '/' + keys.length + ' tabs filled</span></div>'
+        + keys.map((k) => {
+          const st = fcTabHud436.states[k] || 'waiting';
+          const cnt = fcTabHud436.counts[k]
+            ? ' · ' + fcTabHud436.counts[k] : '';
+          const bg = st === 'filled' ? '#14532d'
+            : st === 'stopped' ? '#7f1d1d'
+            : (st === 'filling' || st === 'next') ? '#1d4ed8' : '#334155';
+          return '<div style="display:flex;gap:7px;align-items:center;'
+            + 'background:' + bg + ';border-radius:8px;padding:3px 8px;'
+            + 'margin:3px 0"><span>' + (icon[st] || '○') + '</span>'
+            + '<span>' + k + '</span><span style="margin-left:auto">'
+            + st + cnt + '</span></div>';
+        }).join('')
+        + (extra ? '<div style="margin-top:6px;opacity:.9">'
+          + String(extra).replace(/</g, '&lt;') + '</div>' : '');
+    } catch (_) {}
+  }
   async function fcRunNormalTabFill428(payload, opts) {
     const info = fcNormalTabInfo428();
+    fcTabProgress436('tab', info.key, 'filling');
     const detail = await runAutofill(payload, {
       inner: true, tabScope428: info.key,
       dataOnly426: !!(opts && opts.dataOnly426) });
@@ -16955,6 +17035,10 @@ function fcChapraPaymentBanks(locationIds) {
           ? ' — incomplete: ' + missing.join('; ')
             + '. Fix, then press Tab Fill again or Next manually — next tabs fill on arrival.'
           : ' — press Next yourself; next tab fills on arrival.') };
+    fcTabProgress436('tab', info.key,
+      missing.length ? 'stopped' : 'filled',
+      missing.length ? 'incomplete: ' + missing.join('; ')
+        : 'press Next yourself', detail);
     fcDispatchAutofill(payload, out);
     return out;
   }
@@ -17079,10 +17163,18 @@ function fcChapraPaymentBanks(locationIds) {
         fcPayloadHeadDob(w.payload));
       if (!(st.verified && st.identityMatch)) return;
     }
+    fcTabProgress436('tab', key, 'waiting', 'tab arrival');
     w.busy = true;
     try {
+      fcTabProgress436('tab', key, 'filling');
       const detail435 = await fcResidentSectionHandler435(
         w.kind)(w.payload);
+      fcTabProgress436('tab', key,
+        detail435 && detail435.success === false
+          ? 'stopped' : 'filled',
+        detail435 && detail435.success === false
+          ? String(detail435.message || 'incomplete')
+          : 'press Next yourself', detail435);
       // (v4.9.435) Incomplete tab is not done: revisiting it
       // (arrival) retries the scoped fill like the ZIP watcher,
       // instead of leaving blanks forever.
@@ -17165,7 +17257,8 @@ function fcChapraPaymentBanks(locationIds) {
           autofillMode428: 'tab-auto', consent: 'manual',
           consentMissing: [],
           message: 'Tab Auto stopped: normal form tabs not found.' };
-        try { seqStatusPill(''); } catch (_) {}
+        fcTabProgress436('tab-auto', 'tabs', 'stopped',
+          'normal form tabs not found');
         fcDispatchAutofill(payload, out);
         return out;
       }
@@ -17181,7 +17274,7 @@ function fcChapraPaymentBanks(locationIds) {
         await new Promise((r) => setTimeout(r, 300));
         continue;
       }
-      try { seqStatusPill('Tab Auto: filling ' + info.key + '…'); } catch (_) {}
+      fcTabProgress436('tab-auto', info.key, 'filling');
       // (v4.9.433) Bounded per-tab fill: never sit on
       // 'filling personal…' forever; exact timeout status.
       const detail = await Promise.race([
@@ -17207,7 +17300,8 @@ function fcChapraPaymentBanks(locationIds) {
             + ': incomplete: ' + missing.join('; ')
             + (done.length ? ' (done: ' + done.join(', ') + ')' : '')
             + '. Fix and press Tab Auto to continue.' };
-        try { seqStatusPill(''); } catch (_) {}
+        fcTabProgress436('tab-auto', info.key, 'stopped',
+          'incomplete: ' + missing.join('; '));
         fcDispatchAutofill(payload, out);
         return out;
       }
@@ -17234,8 +17328,10 @@ function fcChapraPaymentBanks(locationIds) {
       // (v4.9.433) Advance chain with phase pill: Next button
       // (draft save) -> goNextTab -> goToTab -> activeTab.
       // One silent no-advance no longer stalls the sequence.
-      try { seqStatusPill('Tab Auto: ' + info.key
-        + ' filled, pressing Next…'); } catch (_) {}
+      fcTabProgress436('tab-auto', info.key, 'filled',
+        'pressing Next');
+      fcTabProgress436('tab-auto', nextKey, 'next',
+        'website tab advancing');
       const nextBtn = [...document.querySelectorAll('button')].find((b) =>
         !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
         && !b.disabled && /পরবর্তী ধাপ|next/i.test(b.textContent || ''));
@@ -17268,12 +17364,16 @@ function fcChapraPaymentBanks(locationIds) {
           message: 'Tab Auto stopped at ' + info.key
             + ': filled, but Next did not advance after Next button, goNextTab and goToTab (website validation).'
             + ' Fix this tab, then press Tab Auto to continue.' };
-        try { seqStatusPill(''); } catch (_) {}
+        fcTabProgress436('tab-auto', info.key, 'stopped',
+          'Next did not advance (website validation)');
         fcDispatchAutofill(payload, out);
         return out;
       }
+      fcTabProgress436('tab-auto',
+        fcNormalTabInfo428().key, 'waiting', 'tab arrived');
     }
-    try { seqStatusPill(''); } catch (_) {}
+    fcTabProgress436('tab-auto', done[done.length - 1] || 'consent',
+      'filled', 'complete: ' + done.join(' → '));
     const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
       success: true, autofillMode428: 'tab-auto',
       message: 'Tab Auto complete: ' + done.join(' → ')
@@ -23274,7 +23374,10 @@ candidates.sort((a, b) => a.rank - b.rank);
       // arm-only partial); unknown/unverifiable/checker-off
       // stays partial below until Verify/dialog decides.
       const verdict426 = String((payload._fcPreVerify
-        && payload._fcPreVerify.verdict) || '').toLowerCase();
+        && payload._fcPreVerify.verdict)
+        || (payload.head && payload.head.benefit_verdict)
+        || (payload.halnagad && payload.halnagad.verdict)
+        || '').toLowerCase();
       if (verdict426 === 'none' && !fill.verifiedBlank
           && fcAutofillMode428(payload) !== 'full') {
         // (v4.9.428) Benefit-none tab modes pre-Verify: Tab

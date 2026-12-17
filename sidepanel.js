@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.435-live';
+const CURRENT_VERSION_TAG = 'v4.9.436-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.435-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v289';
+const EXPECTED_INJECTOR_VERSION = 'v290';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -14400,7 +14400,7 @@ function initApp() {
   // segment only selects; the main Auto-Fill press runs the
   // selected mode through the existing v428 dispatch.
   $('autofillBtn').addEventListener('click', () =>
-    triggerFormAutofill(false, null, autofillMode432 === 'full' ? '' : autofillMode432));
+    triggerFormAutofill(false, null, autofillMode432));
   paintAutofillMode432();
   document.querySelectorAll('[data-autofill-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -37639,9 +37639,25 @@ function sendAutofillPayload(opts) {
     const storedPre = (typeof storedBenefitVerdictFor === 'function'
       && state.lastExtracted.head)
       ? storedBenefitVerdictFor(state.lastExtracted.head) : null;
+    // (v4.9.436) Benefit-none evidence may live only in the
+    // record/session carriers (stored map empty or stale after
+    // reopen). Resolve it so Full Auto-Fill still pushes all
+    // data except photos pre-Verify instead of falling into
+    // unknown partial. Known benefit still arm-only above.
+    let verdictPre436 = String((storedPre && storedPre.verdict) || '');
+    let atPre436 = Number((storedPre && storedPre.at) || 0);
+    if (!verdictPre436 && typeof fcResolveBenefitEvidence === 'function') {
+      const resolved436 = fcResolveBenefitEvidence(state.lastExtracted);
+      if (resolved436 && resolved436.verdict
+          && (typeof isFreshAt !== 'function'
+            || isFreshAt(resolved436.at, 1800000))) {
+        verdictPre436 = String(resolved436.verdict || '');
+        atPre436 = Number(resolved436.at) || atPre436;
+      }
+    }
     payload._fcPreVerify = {
-      verdict: String((storedPre && storedPre.verdict) || ''),
-      at: Number((storedPre && storedPre.at) || 0),
+      verdict: verdictPre436,
+      at: atPre436,
       checkerOn: typeof nidCheckEnabled !== 'undefined' && !!nidCheckEnabled,
       verification: (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null,
