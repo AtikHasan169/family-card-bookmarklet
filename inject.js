@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v290';
+  const FC_INJECT_ACTUAL_VERSION = 'v291';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -10903,10 +10903,18 @@ function fcChapraPaymentBanks(locationIds) {
             dis.disabled ? 1 : 0) || changed;
         }
         if ('is_disabled' in row) { delete row.is_disabled; changed = true; }
-        if (!dis.disabled && Number(row.health_condition_id) === 206) {
+        const corrHealth437 = bag
+          && [203,204,205,206].includes(Number(bag.health_condition_id))
+          ? Number(bag.health_condition_id) : null;
+        if (corrHealth437 !== null
+            && Number(row.health_condition_id) !== corrHealth437) {
+          changed = setReactive(vm, row, 'health_condition_id',
+            corrHealth437) || changed;
+        } else if (corrHealth437 === null
+            && !dis.disabled && Number(row.health_condition_id) === 206) {
           changed = setReactive(vm, row, 'health_condition_id', 203) || changed;
-        }
-        if (dis.disabled && Number(row.health_condition_id) === 203) {
+        } else if (corrHealth437 === null
+            && dis.disabled && Number(row.health_condition_id) === 203) {
           changed = setReactive(vm, row, 'health_condition_id', 206) || changed;
         }
         const wantType = dis.disabled ? (dis.typeId || null) : null;
@@ -11638,6 +11646,55 @@ function fcChapraPaymentBanks(locationIds) {
   // live Vue row objects (same order as targetMemberList). `headMember` is
   // the payload head (for age/gender/relation-aware head defaults).
   // Returns an array of human-readable "not filled" notes for the result message.
+  // (v4.9.437) Correction detail want: a recorded member
+  // correction (e.g. health 203/206) wins over derivation.
+  // Derivation excluded 203/206 as non-explicit and flipped
+  // them from disability evidence, so health never landed.
+  function fcCorrectionWant437(forceSets, idx, key) {
+    try {
+      const detail = forceSets && forceSets.memberByIdxDetail
+        && forceSets.memberByIdxDetail.get(idx);
+      if (!detail) return undefined;
+      for (const targets of detail.values()) {
+        if (targets && targets.has(key)) return targets.get(key);
+      }
+    } catch (_) {}
+    return undefined;
+  }
+  function fcApplyHealthCorrection437(vm, rows, targetMemberList, memberSets) {
+    let changed = 0;
+    try {
+      if (!Array.isArray(rows) || !memberSets
+          || !memberSets.byIdxDetail) return 0;
+      for (const [idx, detail] of memberSets.byIdxDetail) {
+        let want;
+        for (const targets of detail.values()) {
+          if (targets && targets.has('health_condition_id')) {
+            want = targets.get('health_condition_id');
+          }
+        }
+        if (![203,204,205,206].includes(Number(want))) continue;
+        const m = targetMemberList[idx] || {};
+        const mid = m.nid_or_brn || m.nid || m.brn_id
+          || m.verification_number || '';
+        let row = rows[idx];
+        const rowId = row && (row.verification_number || row.nid
+          || row.brn_id || '');
+        if (!row || (mid && rowId
+            && !fcIdsMatch(rowId, mid, m.dob, true))) {
+          row = rows.find((r) => r && mid && fcIdsMatch(
+            r.verification_number || r.nid || r.brn_id || '',
+            mid, m.dob, true));
+        }
+        if (!row) continue;
+        if (Number(row.health_condition_id) !== Number(want)) {
+          setReactive(vm, row, 'health_condition_id', Number(want));
+          changed++;
+        }
+      }
+    } catch (_) {}
+    return changed;
+  }
   async function syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, headMember, defs, onlyEmpty, force, preCollectedControls, syncOpts) {
     const unfilled = [];
     const fcGuard = syncOpts && syncOpts.guard;
@@ -11763,7 +11820,12 @@ function fcChapraPaymentBanks(locationIds) {
               overrideVal = pats0.livelihoodIds[0];
             }
           }
-          if (field.key === 'literacy_id' || field.key === 'health_condition_id') {
+          const corrWant437a = typeof fcCorrectionWant437 === 'function'
+            ? fcCorrectionWant437(forceSets, idx, field.key) : undefined;
+          if (corrWant437a !== undefined && corrWant437a !== null
+              && String(corrWant437a).trim() !== '') {
+            overrideVal = corrWant437a;
+          } else if (field.key === 'literacy_id' || field.key === 'health_condition_id') {
             // (v225) Pure Request / unopened tab: no rendered
             // control exists to derive through patterns. Explicit
             // panel/hand value wins; blank derives from education
@@ -11847,7 +11909,12 @@ function fcChapraPaymentBanks(locationIds) {
         // education (the block below does that when overrideVal is
         // empty). Covers the head row too — its education correction
         // already forces the literacy field.
-        if (field.key === 'literacy_id' || field.key === 'health_condition_id') {
+        const corrWant437b = typeof fcCorrectionWant437 === 'function'
+          ? fcCorrectionWant437(forceSets, idx, field.key) : undefined;
+        if (corrWant437b !== undefined && corrWant437b !== null
+            && String(corrWant437b).trim() !== '') {
+          overrideVal = corrWant437b;
+        } else if (field.key === 'literacy_id' || field.key === 'health_condition_id') {
           // Same precedence as the no-rendered-control branch
           // (v225): explicit panel/hand wins, blank derives from
           // education/disabled evidence. Rendered age patterns
@@ -16939,11 +17006,49 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return missing;
   }
-  // (v4.9.436) Visible tab progress like ZIP manipulation:
+  // (v4.9.437) Permanent cascade landing proof: sequential
+  // parent->child writes with settle waits (site watchers
+  // clear descendants async), then exact proof. Missing
+  // addressForm is missing, never vacuous filled.
+  async function fcLandAddressCascade437(payload) {
+    const owner = fcAddressLiveOwner(getVueNodes().allVms, null);
+    const af = owner ? owner.addressForm : null;
+    const want = fcReqAddressPayload(payload, {},
+      fcWebsiteAddressAutoIds(owner));
+    if (!af) return ['addressForm'];
+    const order = ['location_type','sub_location_type',
+      'division_id','district_id','thana_id','union_id',
+      'pouro_id','city_id','city_thana_id','district_pouro_id',
+      'ward_id_union','ward_id_pouro','ward_id_city','ward_id_dist'];
+    for (const base of order) {
+      for (const k of ['permanent_' + base, base]) {
+        const w = Number(want[k]);
+        if (!(w > 0) || !(k in af)) continue;
+        if (Number(af[k]) !== w) {
+          setReactive(owner, af, k, w);
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+    }
+    for (const k of ['permanent_post_code','post_code',
+        'permanent_address','address']) {
+      if (want[k] && k in af
+          && String(af[k] ?? '') !== String(want[k])) {
+        setReactive(owner, af, k, want[k]);
+      }
+    }
+    if (owner.$forceUpdate) owner.$forceUpdate();
+    await new Promise((r) => setTimeout(r, 350));
+    const owner2 = fcAddressLiveOwner(getVueNodes().allVms, null);
+    const af2 = owner2 ? owner2.addressForm : null;
+    if (!af2) return ['addressForm'];
+    return fcAddressCascadeMissing433(want, af2);
+  }
+  // (v4.9.437) Visible tab progress like ZIP manipulation:
   // status pill per tab waiting/filling/filled/next/stopped
   // exact, and the website tab panel is scrolled into view
   // so advance/fill is visibly seen on the page.
-  let fcTabHud436 = null;
+  // (v4.9.437) Simple status pill progress only; no HUD.
   function fcTabProgress436(mode, key, phase, extra, detail) {
     try {
       const label = mode === 'tab-auto' ? 'Tab Auto' : 'Tab Fill';
@@ -16957,65 +17062,10 @@ function fcChapraPaymentBanks(locationIds) {
         panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
       if (info && info.vm && info.vm.$forceUpdate) info.vm.$forceUpdate();
-      // (v4.9.436) ZIP-like website overlay HUD: picture/icon,
-      // per-tab state chips, filled count per tab and total,
-      // visible on the website itself (not sidepanel-only).
-      if (typeof document === 'undefined' || !document.body) return;
-      const keys = (info && info.keys && info.keys.length)
-        ? info.keys.filter((k) => k !== 'nominee')
-        : ['verification','personal','photos','address','program',
-           'bank','pmt','family','cash_usage','external','consent'];
-      if (!fcTabHud436 || fcTabHud436.mode !== mode) {
-        fcTabHud436 = { mode, states: {}, counts: {} };
-      }
-      fcTabHud436.states[key] = phase;
-      const landed = detail && Array.isArray(detail.correctionsLanded)
-        ? detail.correctionsLanded.length : null;
-      const unfilled = detail && Array.isArray(detail.optionUnfilled)
-        ? detail.optionUnfilled.length : null;
-      if (landed !== null || unfilled !== null) {
-        fcTabHud436.counts[key] = (landed || 0) + ' filled'
-          + (unfilled ? ', ' + unfilled + ' manual' : '');
-      }
-      const doneCount = keys.filter(
-        (k) => fcTabHud436.states[k] === 'filled').length;
-      let hud = document.getElementById('fc-tab-hud436');
-      if (!hud) {
-        hud = document.createElement('div');
-        hud.id = 'fc-tab-hud436';
-        hud.style.cssText = 'position:fixed;right:12px;top:12px;'
-          + 'z-index:2147483001;background:rgba(15,42,67,.96);'
-          + 'color:#fff;font:600 12px system-ui;padding:10px 12px;'
-          + 'border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.4);'
-          + 'max-width:270px;min-width:210px';
-        document.body.appendChild(hud);
-      }
-      const icon = { filled: '✓', filling: '◐', waiting: '○',
-        next: '➜', stopped: '✕' };
-      const pic = '<svg width="22" height="22" viewBox="0 0 24 24"'
-        + ' fill="none" aria-hidden="true"><rect x="3" y="4" width="18"'
-        + ' height="16" rx="3" fill="#2563eb"/><circle cx="9" cy="10"'
-        + ' r="2" fill="#fff"/><path d="M4 18l5-5 3 3 3-3 5 5"'
-        + ' stroke="#fff" stroke-width="2" fill="none"/></svg>';
-      hud.innerHTML = '<div style="display:flex;gap:8px;'
-        + 'align-items:center;margin-bottom:6px">' + pic
-        + '<b>Family Card ' + label + '</b><span style="margin-left:auto">'
-        + doneCount + '/' + keys.length + ' tabs filled</span></div>'
-        + keys.map((k) => {
-          const st = fcTabHud436.states[k] || 'waiting';
-          const cnt = fcTabHud436.counts[k]
-            ? ' · ' + fcTabHud436.counts[k] : '';
-          const bg = st === 'filled' ? '#14532d'
-            : st === 'stopped' ? '#7f1d1d'
-            : (st === 'filling' || st === 'next') ? '#1d4ed8' : '#334155';
-          return '<div style="display:flex;gap:7px;align-items:center;'
-            + 'background:' + bg + ';border-radius:8px;padding:3px 8px;'
-            + 'margin:3px 0"><span>' + (icon[st] || '○') + '</span>'
-            + '<span>' + k + '</span><span style="margin-left:auto">'
-            + st + cnt + '</span></div>';
-        }).join('')
-        + (extra ? '<div style="margin-top:6px;opacity:.9">'
-          + String(extra).replace(/</g, '&lt;') + '</div>' : '');
+      try {
+        const oldHud = document.getElementById('fc-tab-hud436');
+        if (oldHud) oldHud.remove();
+      } catch (_) {}
     } catch (_) {}
   }
   async function fcRunNormalTabFill428(payload, opts) {
@@ -18809,6 +18859,10 @@ function fcChapraPaymentBanks(locationIds) {
               getHeadTargetObj(fresh433.vmHead || vmHead) || headTarget,
               payload.head || null, defs, true, correctionSets,
               null, { scope428: tabScope428 || 'address' });
+            try {
+              const still437 = await fcLandAddressCascade437(payload);
+              if (!still437.length) break;
+            } catch (_) {}
           }
           // (v4.9.435) Still-missing cascade is an exact scoped
           // incomplete, never a silent advance with blanks.
@@ -18817,8 +18871,9 @@ function fcChapraPaymentBanks(locationIds) {
               .find((v) => v && v.addressForm);
             const want435 = fcReqAddressPayload(payload, {},
               fcWebsiteAddressAutoIds(owner435));
-            const still435 = fcAddressCascadeMissing433(want435,
-              owner435 ? owner435.addressForm : null);
+            const still435 = owner435 && owner435.addressForm
+              ? fcAddressCascadeMissing433(want435,
+                owner435.addressForm) : ['addressForm'];
             if (still435.length) {
               optionUnfilled.push('Address cascade not landed: '
                 + still435.join(', '));
@@ -19083,6 +19138,10 @@ function fcChapraPaymentBanks(locationIds) {
           }
         } catch (_) {}
       }
+      // (v4.9.437) Health correction lands on identity-matched
+      // row before landing proof / consent evaluation.
+      try { fcApplyHealthCorrection437(vmMembers, landingRows424,
+        targetMemberList, memberSets); } catch (_) {}
       const landing0=correctionLanding(correctionsHead, memberSets, headTarget, landingRows424, targetMemberList,
         ((getVueNodes().allVms || []).find((v) => v
           && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows,
@@ -22381,7 +22440,15 @@ candidates.sort((a, b) => a.rank - b.rank);
     fcClearAutoStart();
     fcWatcherEpoch++;
     fcClearHalnagadCarry();
-    try { consentContext = null; } catch (_) {}
+    // (v4.9.437) Preserve same-identity consent context: clearing
+    // it here made dataPushed426 photo-only branch unreachable,
+    // so continuation re-ran full Auto-Fill after photos.
+    try {
+      if (!(consentContext && consentContext.kind === 'normal'
+          && fcIdsMatch(consentContext.headId, rec.id, rec.headDob))) {
+        consentContext = null;
+      }
+    } catch (_) { consentContext = null; }
     try {
       for (const [pk, r] of [...photoWatchState.pending]) {
         if (r && !r.normal) photoWatchState.pending.delete(pk);
@@ -22433,9 +22500,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       detail = await fcRunNormalTabAuto428(payload);
       return true;
     }
-    if (rec.dataPushed426 && !payload._fcRequestMode
-        && consentContext && consentContext.kind === 'normal'
-        && fcIdsMatch(consentContext.headId, rec.id, rec.headDob)) {
+    if (rec.dataPushed426 && !payload._fcRequestMode) {
+      // (v4.9.437) Data already pushed: photo-only continuation,
+      // once. Never a second full run / result overwrite.
       // (v4.9.426) Data already pushed pre-Verify: after
       // Verify start PHOTO fill, then consent evaluation.
       const nodes426 = getVueNodes();
@@ -22452,10 +22519,14 @@ candidates.sort((a, b) => a.rank - b.rank);
               message: String((e && e.message) || e) })), slots: [] };
         }
       }
-      const ticked426 = fcConsentReevaluateAfterHeal(
-        'verify-photo-426', photoResults426);
-      let missing426 = [];
-      if (!ticked426) {
+      const hasConsent426 = !!(consentContext
+        && consentContext.kind === 'normal'
+        && fcIdsMatch(consentContext.headId, rec.id, rec.headDob));
+      const ticked426 = hasConsent426
+        ? fcConsentReevaluateAfterHeal(
+          'verify-photo-426', photoResults426) : false;
+      let missing426 = hasConsent426 ? [] : ['consent context missing'];
+      if (hasConsent426 && !ticked426) {
         try {
           const nodes2_426 = getVueNodes();
           missing426 = consentMissingFields(nodes2_426.vmHead,
