@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.426-live';
+const CURRENT_VERSION_TAG = 'v4.9.427-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.426-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v280';
+const EXPECTED_INJECTOR_VERSION = 'v281';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -22554,10 +22554,26 @@ function recalculateHouseholdSummary(data) {
     religion: finalReligion,
     religion_id: finalReligionId,
     religion_label: RELIGION_OPTIONS.find(r => r.value === finalReligion)?.label || 'ইসলাম (Islam)',
-    village: String(prevDefaults.village || '').trim() || areaPresets.village || '',
-    village_custom: !!(prevDefaults.village_custom && String(prevDefaults.village || '').trim()),
-    ward_no: String(prevDefaults.ward_no || '').trim() || areaPresets.ward_no || '',
-    post_code: String(prevDefaults.post_code || '').trim() || areaPresets.post_code || '',
+    // (v4.9.427) Head/panel edit authoritative: stale imported
+    // form_defaults (Bohla/ward7) never override head village/
+    // ward/post (Char Chapra/ward8); hand-clear stands.
+    village: prevDefaults.village_custom
+      ? String((data.head && data.head.address_text) ?? prevDefaults.village ?? '').trim()
+      : (String((data.head && data.head.address_text) || '').trim()
+        || String(prevDefaults.village || '').trim() || areaPresets.village || ''),
+    village_custom: !!prevDefaults.village_custom,
+    ward_no: prevDefaults.ward_custom
+      ? String(prevDefaults.ward_no || '').trim()
+      : (String((data.head && data.head.address_ward_name) || '')
+          .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+          .replace(/\D+/g, '')
+        || String(prevDefaults.ward_no || '').trim() || areaPresets.ward_no || ''),
+    ward_custom: !!prevDefaults.ward_custom,
+    post_code: prevDefaults.post_custom
+      ? String((data.head && data.head.address_post_code) ?? prevDefaults.post_code ?? '').trim()
+      : (String((data.head && data.head.address_post_code) || '').trim()
+        || String(prevDefaults.post_code || '').trim() || areaPresets.post_code || ''),
+    post_custom: !!prevDefaults.post_custom,
     is_ethnic: Number((data && data.form_defaults
       && data.form_defaults.is_ethnic) ?? areaPresets.is_ethnic ?? 0),
     khudro_nrigosthi_label: Number(areaPresets.is_ethnic) === 1 ? 'হ্যাঁ (Yes)' : 'না (No)',
@@ -24712,6 +24728,11 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         inputEl.value = val;
       }
       targetObj[f.key] = val;
+      // (v4.9.427) Permanent hand edit is exact separate:
+      // seeded-default marker cleared so sync never overwrites.
+      if (f.key.startsWith('permanent_address_')) {
+        delete targetObj.permanent_address_defaulted;
+      }
       // Head গ্রাম/পোস্ট কোড: present village/post, per-family
       // form_defaults sync; Same ON copies exact to permanent.
       if ((f.key === 'address_text' || f.key === 'address_post_code')
@@ -24721,8 +24742,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           || (state.lastExtracted.form_defaults = {});
         if (f.key === 'address_text') {
           defs.village = String(val || '').trim();
-          defs.village_custom = !!defs.village;
-        } else defs.post_code = String(val || '');
+          defs.village_custom = true;
+        } else { defs.post_code = String(val || ''); defs.post_custom = true; }
         if (typeof fcApplySameAsPresentToHead === 'function') {
           fcApplySameAsPresentToHead(targetObj);
         }
@@ -30582,19 +30603,35 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // Per-family village (v4.9.181): import/session form_defaults wins,
   // else the pulled head address text, else the carried village.
   // Never seeds the default preset.
-  const familyVillage = (Number(head.same_as_permanent) === 1
-      && s(head.permanent_address_text)
-      && !(raw?.form_defaults?.village_custom === true
-        && s(raw?.form_defaults?.village)))
-    ? s(head.permanent_address_text)
-    : (s(raw?.form_defaults?.village)
-      || s(head.address_text) || s(head.permanent_address_text)
+  // (v4.9.427) Imported head present village wins over stale
+  // non-custom form_defaults village; custom panel village is
+  // the edit and syncs back onto head. Same ON permanent text
+  // only when present text blank.
+  const customVillage427 = raw?.form_defaults?.village_custom === true
+    && s(raw?.form_defaults?.village);
+  const familyVillage = customVillage427
+    ? s(raw.form_defaults.village)
+    : (s(head.address_text)
+      || (Number(head.same_as_permanent) === 1
+        ? s(head.permanent_address_text) : '')
+      || s(raw?.form_defaults?.village)
       || s(mergedFormDefaults.village));
-  if (familyVillage) {
-    mergedFormDefaults.village = familyVillage;
-    mergedFormDefaults.village_custom = s(raw?.form_defaults?.village)
-      ? raw?.form_defaults?.village_custom === true
-      : mergedFormDefaults.village_custom === true;
+  if (customVillage427) head.address_text = familyVillage;
+  mergedFormDefaults.village = familyVillage || '';
+  mergedFormDefaults.village_custom = !!customVillage427;
+  // Ward/post defaults sync from head exact (ward8), never
+  // stale imported ward7; custom clear stands.
+  const headWardNo427 = s(head.address_ward_name)
+    .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+    .replace(/\D+/g, '');
+  if (headWardNo427 && raw?.form_defaults?.ward_custom !== true) {
+    mergedFormDefaults.ward_no = headWardNo427;
+  }
+  if (s(head.address_post_code)
+      && raw?.form_defaults?.post_custom !== true) {
+    mergedFormDefaults.post_code = s(head.address_post_code)
+      .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+      .replace(/\D+/g, '');
   }
   const result = {
     head,
@@ -31355,8 +31392,10 @@ function renderHouseholdSummaryCard(data) {
     villageInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     villageInp.addEventListener('input', () => {
       head.address_text = villageInp.value;
-      defs.village = String(villageInp.value || '').trim();
-      defs.village_custom = !!defs.village;
+      const curDefs427 = (state.lastExtracted
+        && state.lastExtracted.form_defaults) || defs;
+      curDefs427.village = String(villageInp.value || '').trim();
+      curDefs427.village_custom = true;
       if (typeof fcApplySameAsPresentToHead === 'function') {
         fcApplySameAsPresentToHead(head);
       }
@@ -31377,13 +31416,18 @@ function renderHouseholdSummaryCard(data) {
       return m ? String(Number(m[0]))
         : String((r && r.display_order) || '');
     };
-    const curWardNo = String(defs.ward_no
-      || (typeof areaPresets !== 'undefined'
-        && areaPresets && areaPresets.ward_no) || '')
-      .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
-      .replace(/\D+/g, '')
-      || wardNoOf(wardRows.find(
-        (r) => Number(r.id) === Number(head.address_ward_id)));
+    // (v4.9.427) Head ward id/name first; stale defs ward7
+    // never displays over head ward8.
+    const curWardNo = wardNoOf(wardRows.find(
+        (r) => Number(r.id) === Number(head.address_ward_id)))
+      || String(head.address_ward_name || '')
+        .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+        .replace(/\D+/g, '').replace(/^0+(?=\d)/, '')
+      || String(defs.ward_no
+        || (typeof areaPresets !== 'undefined'
+          && areaPresets && areaPresets.ward_no) || '')
+        .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+        .replace(/\D+/g, '').replace(/^0+(?=\d)/, '');
     const wardSel = document.createElement('select');
     wardSel.id = 'fcSummaryWard';
     wardSel.setAttribute('data-field', 'address_ward_name');
@@ -31409,7 +31453,10 @@ function renderHouseholdSummaryCard(data) {
     wardSel.value = curWardNo;
     wardSel.addEventListener('change', () => {
       const no = String(wardSel.value || '').replace(/\D+/g, '');
-      defs.ward_no = no;
+      const curDefs427 = (state.lastExtracted
+        && state.lastExtracted.form_defaults) || defs;
+      curDefs427.ward_no = no;
+      curDefs427.ward_custom = true;
       const hit = wardRows.find((r) => wardNoOf(r) === no);
       if (hit) {
         head.address_ward_id = hit.id;
@@ -31445,7 +31492,10 @@ function renderHouseholdSummaryCard(data) {
       const val = toEnglishDigits(postInp.value).replace(/\D+/g, '');
       postInp.value = val;
       head.address_post_code = val;
-      defs.post_code = val;
+      const curDefs427 = (state.lastExtracted
+        && state.lastExtracted.form_defaults) || defs;
+      curDefs427.post_code = val;
+      curDefs427.post_custom = true;
       if (typeof fcApplySameAsPresentToHead === 'function') {
         fcApplySameAsPresentToHead(head);
       }

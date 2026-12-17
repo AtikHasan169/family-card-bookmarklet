@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v280';
+  const FC_INJECT_ACTUAL_VERSION = 'v281';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -5296,9 +5296,22 @@ function fcChapraPaymentBanks(locationIds) {
     const rowsMatchHouse = Number(targetLength) > 0
       && !!(vmMembers && Array.isArray(vmMembers.familyMembers))
       && vmMembers.familyMembers.length === Number(targetLength);
-    const villageVal = String(defs?.village || '').trim();
-    const wardVal = toEnDigits(String(defs?.ward_no || '').trim());
-    const postVal = toEnDigits(String(defs?.post_code || '').replace(/\D+/g, '').trim());
+    // (v4.9.427) Panel head authoritative over stale imported
+    // form_defaults; custom clear stands. Site keys: collection
+    // (present) = permanent_*, permanent section = unprefixed.
+    const head427 = (payload && payload.head) || {};
+    const villageVal = String(defs && defs.village_custom
+      ? (head427.address_text ?? defs.village ?? '')
+      : (head427.address_text || defs?.village || '')).trim();
+    const wardVal = toEnDigits(String(
+      toEnDigits(String(head427.address_ward_name || '')).replace(/\D+/g, '')
+      || (defs && defs.ward_custom ? (defs.ward_no || '') : (defs?.ward_no || ''))).trim());
+    const postVal = toEnDigits(String(defs && defs.post_custom
+      ? (head427.address_post_code ?? defs.post_code ?? '')
+      : (head427.address_post_code || defs?.post_code || '')).replace(/\D+/g, '').trim());
+    const addrEvidence427 = !!(head427.address_division_id
+      || head427.permanent_address_division_id
+      || head427.address_text || head427.permanent_address_text);
 
     const religionPattern = (() => {
       const rid = normalizeReligionId(religionId);
@@ -5381,15 +5394,18 @@ function fcChapraPaymentBanks(locationIds) {
       });
 
       if (postVal) {
-        setReactive(vmHead, d, 'post_code', postVal);
-        ['postal_code', 'postcode', 'zip_code', 'present_post_code', 'post_office'].forEach(k => {
-          if (k in d && typeof d[k] !== 'object') setReactive(vmHead, d, k, postVal);
-        });
+        // Present post -> collection key permanent_post_code;
+        // permanent section post from head permanent exact.
+        if ('permanent_post_code' in d) setReactive(vmHead, d, 'permanent_post_code', postVal);
+        const permPost427 = toEnDigits(String(head427.permanent_address_post_code || '')).replace(/\D+/g, '');
+        if (permPost427 && 'post_code' in d) setReactive(vmHead, d, 'post_code', permPost427);
+        else if (!addrEvidence427 && 'post_code' in d) setReactive(vmHead, d, 'post_code', postVal);
       }
       if (villageVal) {
-        ['village_bn', 'village_name', 'road', 'village_or_road', 'present_village', 'address', 'present_address'].forEach(k => {
-          if (k in d && typeof d[k] !== 'object') setReactive(vmHead, d, k, villageVal);
-        });
+        if ('permanent_address' in d) setReactive(vmHead, d, 'permanent_address', villageVal);
+        const permVillage427 = String(head427.permanent_address_text || '').trim();
+        if (permVillage427 && 'address' in d) setReactive(vmHead, d, 'address', permVillage427);
+        else if (!addrEvidence427 && 'address' in d) setReactive(vmHead, d, 'address', villageVal);
       }
       // (v67) Address tab model too: village/post/ward live in
       // addressForm (address/post_code/ward_id_*), not the head
@@ -5532,12 +5548,12 @@ function fcChapraPaymentBanks(locationIds) {
       }
 
       // D. Village / Road
-      if (villageVal && /গ্রাম|রাস্তা|পাড়া|মহল্লা|বাসা|হোল্ডিং|village|road|street|house no/.test(labelTxt) && !/সদস্য|member|size|কোথায়|কোথায়|অবস্থিত/.test(labelTxt)) {
+      if (!addrEvidence427 && villageVal && /গ্রাম|রাস্তা|পাড়া|মহল্লা|বাসা|হোল্ডিং|village|road|street|house no/.test(labelTxt) && !/সদস্য|member|size|কোথায়|কোথায়|অবস্থিত/.test(labelTxt)) {
         fillNumericOrTextInput(villageVal);
       }
 
       // E. Ward No
-      if (wardVal && /ওয়ার্ড|ওয়ার্ড|ward/.test(labelTxt)) {
+      if (!addrEvidence427 && wardVal && /ওয়ার্ড|ওয়ার্ড|ward/.test(labelTxt)) {
         const cleanEn = String(parseInt(wardVal, 10) || wardVal);
         const padEn = cleanEn.padStart(2, '0');
         const numRegex = new RegExp(`(^|\\D)(${cleanEn}|${padEn})(\\D|$)`);
@@ -5554,7 +5570,7 @@ function fcChapraPaymentBanks(locationIds) {
       }
 
       // F. Post Code
-      if (postVal && /পোস্ট\s*কোড|পোষ্ট\s*কোড|পোস্ট\s*অফিস|ডাকঘর|post\s*code|postal\s*code|postcode|post_code|zip/i.test(labelTxt)) {
+      if (!addrEvidence427 && postVal && /পোস্ট\s*কোড|পোষ্ট\s*কোড|পোস্ট\s*অফিস|ডাকঘর|post\s*code|postal\s*code|postcode|post_code|zip/i.test(labelTxt)) {
         fillNumericOrTextInput(postVal);
       }
 
@@ -6314,14 +6330,19 @@ function fcChapraPaymentBanks(locationIds) {
         const panelKey = k.startsWith('permanent_')
           ? 'permanent_address_' + k.slice(10) : 'address_' + k;
         const permanentExact = head.permanent_address_source === 'nid_back';
+        // (v4.9.427) Site key opposite panel side: internal
+        // present (unprefixed) = site permanent_* collection;
+        // internal permanent_* = site unprefixed permanent.
+        const siteKey427 = k.startsWith('permanent_')
+          ? k.slice(10) : 'permanent_' + k;
         let v = head[panelKey];
-        if (fcAddressNormVal(v) === '') v = head[k];
+        if (fcAddressNormVal(v) === '') v = head[siteKey427];
         if (fcAddressNormVal(v) === ''
             && !(permanentExact && k.startsWith('permanent_'))) {
-          v = af[k];
-          if (fcAddressNormVal(v) === '') v = d[k];
-          if (fcAddressNormVal(v) === '') v = ben[k];
-          if (fcAddressNormVal(v) === '') v = autoSame[k];
+          v = af[siteKey427];
+          if (fcAddressNormVal(v) === '') v = d[siteKey427];
+          if (fcAddressNormVal(v) === '') v = ben[siteKey427];
+          if (fcAddressNormVal(v) === '') v = autoSame[siteKey427];
         }
         if (fcAddressNormVal(v) !== '') sides[k] = v;
       }
@@ -6341,17 +6362,19 @@ function fcChapraPaymentBanks(locationIds) {
       { permanentExact: head.permanent_address_source === 'nid_back' });
     for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
       for (const k of [perm, coll]) {
+        const siteKey427 = k.startsWith('permanent_')
+          ? k.slice(10) : 'permanent_' + k;
         if (same === 1 && k.startsWith('permanent_')
             && (merged[k] === undefined
               || fcAddressNormVal(merged[k]) === '')) {
-          d[k] = null; af[k] = null;
+          d[siteKey427] = null; af[siteKey427] = null;
           const pk0 = 'permanent_address_' + k.slice(10);
           if (payload && payload.head) head[pk0] = null;
           continue;
         }
         if (same === 1 && (merged[k] === undefined
             || fcAddressNormVal(merged[k]) === '')) {
-          d[k] = null; af[k] = null;
+          d[siteKey427] = null; af[siteKey427] = null;
           if (payload && payload.head) {
             const pk407 = k.startsWith('permanent_')
               ? 'permanent_address_' + k.slice(10) : 'address_' + k;
@@ -6365,12 +6388,12 @@ function fcChapraPaymentBanks(locationIds) {
           && String(defs.village || '').trim()
           && String(defs.village).trim()
             === String(head.address_text || merged[k] || '').trim();
-        if (fcAddressNormVal(d[k]) === '' || same === 1
+        if (fcAddressNormVal(d[siteKey427]) === '' || same === 1
             || gramOverwrite416
-            || k.startsWith('permanent_')) d[k] = merged[k];
-        if (fcAddressNormVal(af[k]) === '' || same === 1
+            || k.startsWith('permanent_')) d[siteKey427] = merged[k];
+        if (fcAddressNormVal(af[siteKey427]) === '' || same === 1
             || gramOverwrite416
-            || k.startsWith('permanent_')) af[k] = merged[k];
+            || k.startsWith('permanent_')) af[siteKey427] = merged[k];
         const panelKey = k.startsWith('permanent_')
           ? 'permanent_address_' + k.slice(10) : 'address_' + k;
         if (payload && payload.head
@@ -6390,13 +6413,14 @@ function fcChapraPaymentBanks(locationIds) {
     const same = payload ? panelAddressSame(payload) : true;
     if (!same) return false;
     let healed = false;
-    // (v235) Present -> permanent only. Permanent never copies
-    // over present setting/account address.
+    // (v4.9.427) Site permanent_* is collection/present,
+    // unprefixed is permanent section: present -> permanent
+    // copies af[perm] into af[coll], never reverse.
     for (const [perm, coll] of ADDRESS_SIDE_PAIRS) {
-      if (!isEmptyModelVal(af[coll])
-          && (isEmptyModelVal(af[perm])
-            || String(af[perm]) !== String(af[coll]))) {
-        setReactive(owner, af, perm, af[coll]); healed = true;
+      if (!isEmptyModelVal(af[perm])
+          && (isEmptyModelVal(af[coll])
+            || String(af[coll]) !== String(af[perm]))) {
+        setReactive(owner, af, coll, af[perm]); healed = true;
       }
     }
     return healed;
@@ -15137,8 +15161,12 @@ function fcChapraPaymentBanks(locationIds) {
     const permanentExact = head.permanent_address_source === 'nid_back';
     // (v235) Present setting source; permanent copies present
     // when Same ON, differing back/hand permanent exact OFF.
-    const village = String(head.address_text || d.village || '').trim();
-    const post = toEnDigits(String(head.address_post_code || d.post_code || '')).replace(/\D+/g, '');
+    const village = String(d.village_custom
+      ? (head.address_text ?? d.village ?? '')
+      : (head.address_text || d.village || '')).trim();
+    const post = toEnDigits(String(d.post_custom
+      ? (head.address_post_code ?? d.post_code ?? '')
+      : (head.address_post_code || d.post_code || ''))).replace(/\D+/g, '');
     const villageCustom416 = d.village_custom === true
       && !!String(d.village || '').trim()
       && String(d.village).trim() === village;
@@ -15169,7 +15197,10 @@ function fcChapraPaymentBanks(locationIds) {
       permPost,
       same,
       permanentExact,
-      wardNo: toEnDigits(String(d.ward_no || '')).replace(/\D+/g, ''),
+      wardNo: toEnDigits(String(
+        toEnDigits(String(head.address_ward_name || '')).replace(/\D+/g, '')
+        || (d.ward_custom ? (d.ward_no || '') : (d.ward_no || ''))))
+        .replace(/\D+/g, '').replace(/^0+(?=\d)/, ''),
       permWardNo: toEnDigits(String(head.permanent_address_ward_name || '')).replace(/\D+/g, ''),
       wardId: Number(head.address_ward_id) > 0 ? Number(head.address_ward_id) : null,
       villageCustom: villageCustom416 || (d.village_custom === true && !!String(d.village || '').trim()),
@@ -15221,8 +15252,9 @@ function fcChapraPaymentBanks(locationIds) {
       for (const k of ['division_id','district_id','thana_id',
           'permanent_division_id','permanent_district_id',
           'permanent_thana_id']) {
+        // Site permanent_* = panel present; unprefixed = panel permanent.
         const panelKey = k.startsWith('permanent_')
-          ? 'permanent_address_' + k.slice(10) : 'address_' + k;
+          ? 'address_' + k.slice(10) : 'permanent_address_' + k;
         if (k in af && isEmptyModelVal(af[k])
             && (Number(headW[panelKey]) > 0 || Number(autoW[k]) > 0)) {
           return true;
@@ -15237,10 +15269,10 @@ function fcChapraPaymentBanks(locationIds) {
           && (fcMobileDigits(af.permanent_mobile) || null)
             !== perm.value) return true;
     }
-    if (w.village && 'address' in af && isEmptyModelVal(af.address)) return true;
-    if (w.permVillage && 'permanent_address' in af && isEmptyModelVal(af.permanent_address)) return true;
-    if (w.post && 'post_code' in af && isEmptyModelVal(af.post_code)) return true;
-    if (w.permPost && 'permanent_post_code' in af && isEmptyModelVal(af.permanent_post_code)) return true;
+    if (w.village && 'permanent_address' in af && isEmptyModelVal(af.permanent_address)) return true;
+    if (w.permVillage && 'address' in af && isEmptyModelVal(af.address)) return true;
+    if (w.post && 'permanent_post_code' in af && isEmptyModelVal(af.permanent_post_code)) return true;
+    if (w.permPost && 'post_code' in af && isEmptyModelVal(af.post_code)) return true;
     if (panelSameWipe && !isEmptyModelVal(af.permanent_address) && isEmptyModelVal(af.address)) return true;
     // Lone same-tick signal: values landed but /show reset the
     // tick (same addressForm object reused) — watcher must heal.
@@ -15257,9 +15289,9 @@ function fcChapraPaymentBanks(locationIds) {
       const resolved = halnagadResolveWard(owner, prefix, wardNo);
       return !!(resolved && resolved.key in af);
     };
-    if (wardEmpty('') && wardWritable('', w.wardId, w.wardKey, w.wardNo)) return true;
-    if (wardEmpty('permanent_')
-        && wardWritable('permanent_',
+    if (wardEmpty('permanent_') && wardWritable('permanent_', w.wardId, w.wardKey, w.wardNo)) return true;
+    if (wardEmpty('')
+        && wardWritable('',
           w.permWardId || (w.same ? w.wardId : null),
           w.permWardKey || (w.same ? w.wardKey : ''),
           w.permWardNo || (w.same ? w.wardNo : ''))) return true;
@@ -15286,17 +15318,20 @@ function fcChapraPaymentBanks(locationIds) {
       const autoA = fcWebsiteAddressAutoIds([vm, ...(allVms || [])]);
       for (const k of ['division_id','district_id','thana_id','union_id',
           'location_type','sub_location_type']) {
+        // Panel permanent -> site unprefixed; panel present
+        // -> site permanent_* collection. No cross-side fill
+        // when Same OFF (auto assigned is collection only).
         const permVal = headA['permanent_address_' + k]
           ?? (w.same && !w.permanentExact ? autoA['permanent_' + k] : null);
-        put('permanent_' + k, permVal, true);
-        put(k, w.same && permVal ? permVal
-          : (headA['address_' + k] ?? autoA[k]), w.same);
+        put(k, permVal, true);
+        put('permanent_' + k, w.same && permVal ? permVal
+          : (headA['address_' + k] ?? autoA['permanent_' + k]), true);
       }
     }
-    put('permanent_address', w.permVillage, true);
-    put('address', w.village, w.same || w.villageCustom);
-    put('permanent_post_code', w.permPost, true);
-    put('post_code', w.post, w.same);
+    put('address', w.permVillage, true);
+    put('permanent_address', w.village, true);
+    put('post_code', w.permPost, true);
+    put('permanent_post_code', w.post, true);
     // (v246) Address mobile/permanent preserved: exact site
     // address keys have permanent_mobile and no address
     // mobile. Only explicit panel permanent state writes
@@ -15312,17 +15347,17 @@ function fcChapraPaymentBanks(locationIds) {
     }
     const wardSide = (prefix, id, key) => {
       const anyFilled = HALNAGAD_WARD_LISTS.some(([, k]) => !isEmptyModelVal(af[prefix + k]));
-      if (anyFilled && prefix !== 'permanent_' && !w.same) return;
+      if (anyFilled && prefix === 'permanent_' && !w.same && !id) return;
       if (id && key) { put(prefix + key, id, true); return; }
       const resolved = halnagadResolveWard(owner, prefix,
-        prefix === 'permanent_' ? (w.permWardNo || (w.same ? w.wardNo : '')) : w.wardNo);
+        prefix === '' ? (w.permWardNo || (w.same ? w.wardNo : '')) : w.wardNo);
       if (resolved) put(resolved.key, resolved.id, true);
     };
     // Differing addresses must not contaminate each other:
     // cross-side ward fallback only when panel says same.
-    wardSide('', w.wardId || (panelSameAddr ? w.permWardId : null),
+    wardSide('permanent_', w.wardId || (panelSameAddr ? w.permWardId : null),
       w.wardKey || (panelSameAddr ? w.permWardKey : ''));
-    wardSide('permanent_', w.permWardId || (panelSameAddr ? w.wardId : null),
+    wardSide('', w.permWardId || (panelSameAddr ? w.wardId : null),
       w.permWardKey || (panelSameAddr ? w.wardKey : ''));
     return done;
   }
@@ -17258,14 +17293,16 @@ function fcChapraPaymentBanks(locationIds) {
           const afW = afOwnerW ? afOwnerW.addressForm : null;
           const addrSame = panelAddressExplicitSameFlag(payload) !== false;
           const addrExact = h.permanent_address_source === 'nid_back';
+          // Site permanent_* = collection/present; unprefixed
+          // = permanent section (app.js render order).
           const addrTextPairs = [
-            ['address', h.address_text],
-            ['post_code', h.address_post_code],
-            ['permanent_address', addrSame && !addrExact
+            ['permanent_address', h.address_text],
+            ['permanent_post_code', h.address_post_code],
+            ['address', addrSame && !addrExact
               ? h.address_text
               : (h.permanent_address_text
                 || (addrExact ? '' : h.address_text))],
-            ['permanent_post_code', addrSame && !addrExact
+            ['post_code', addrSame && !addrExact
               ? h.address_post_code
               : (h.permanent_address_post_code
                 || (addrExact ? '' : h.address_post_code))]
@@ -17282,11 +17319,11 @@ function fcChapraPaymentBanks(locationIds) {
             // already on website, refill or not. Permanent
             // only when Same ON (explicit differing separate).
             const gramOverwrite416 = villageCustom416
-              && (key === 'address'
-                || (key === 'permanent_address' && addrSame && !addrExact));
+              && (key === 'permanent_address'
+                || (key === 'address' && addrSame && !addrExact));
             // (v53) Refill correction, as the head text fields above.
-            if (key in headTarget && (isEmptyModelVal(headTarget[key]) || gramOverwrite416 || (isRefill && String(headTarget[key] ?? '') !== v))) setReactive(vmHead, headTarget, key, v);
-            if (afW && key in afW && (isEmptyModelVal(afW[key]) || gramOverwrite416 || (isRefill && String(afW[key] ?? '') !== v))) setReactive(afOwnerW, afW, key, v);
+            if (key in headTarget && String(headTarget[key] ?? '') !== v) setReactive(vmHead, headTarget, key, v);
+            if (afW && key in afW && String(afW[key] ?? '') !== v) setReactive(afOwnerW, afW, key, v);
           }
           // (v246) Permanent mobile explicit state only;
           // absent preserves owner/addressForm server value.
@@ -33108,10 +33145,33 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return out;
   }
+  // (v4.9.427) Site address keys are opposite panel naming:
+  // site permanent_* = collection/present (panel address_*),
+  // site unprefixed = permanent section (panel
+  // permanent_address_*), per app.js render/copySameAsPermanent.
+  function fcSwapAddressSideKeys427(obj) {
+    if (!obj || typeof obj !== 'object') return obj || {};
+    const bases427 = ['division_id','district_id','location_type',
+      'sub_location_type','thana_id','union_id','pouro_id','city_id',
+      'city_thana_id','district_pouro_id','ward_id_city',
+      'ward_id_union','ward_id_pouro','ward_id_dist','post_code',
+      'address','upazila'];
+    const out427 = { ...obj };
+    for (const b of bases427) {
+      const a = obj[b], c = obj['permanent_' + b];
+      if (c === undefined) delete out427[b]; else out427[b] = c;
+      if (a === undefined) delete out427['permanent_' + b];
+      else out427['permanent_' + b] = a;
+    }
+    return out427;
+  }
   function fcReqAddressPayload(payload, ben, auto) {
     const head = (payload && payload.head) || {};
     const defs = (payload && payload.form_defaults) || {};
-    ben = ben || {};
+    // Internal derivation: unprefixed = panel present,
+    // permanent_* = panel permanent. Ben/auto arrive in site
+    // keys, so swap them in; swap result back at return.
+    ben = fcSwapAddressSideKeys427(ben || {});
     const permanentExact = head.permanent_address_source === 'nid_back';
     const explicitSame414 = panelAddressExplicitSameFlag(payload);
     const keys = ['permanent_division_id','permanent_district_id','permanent_location_type','permanent_sub_location_type','permanent_thana_id','permanent_union_id','permanent_pouro_id','permanent_city_id','permanent_city_thana_id','permanent_district_pouro_id','permanent_ward_id_city','permanent_ward_id_union','permanent_ward_id_pouro','permanent_ward_id_dist','permanent_post_code','permanent_address','permanent_mobile','division_id','district_id','location_type','sub_location_type','thana_id','union_id','pouro_id','city_id','city_thana_id','district_pouro_id','ward_id_city','ward_id_union','ward_id_pouro','ward_id_dist','post_code','address'];
@@ -33135,7 +33195,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     // (v216) Website auto IDs fill blanks only: panel/ben
     // explicit values win, assigned-area auto fills both sides.
-    const autoIds = auto || fcWebsiteAddressAutoIds(null);
+    const autoIds = fcSwapAddressSideKeys427(auto || fcWebsiteAddressAutoIds(null));
     for (const k of ['division_id','district_id','thana_id','union_id',
         'location_type','sub_location_type',
         'permanent_division_id','permanent_district_id',
@@ -33272,7 +33332,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         delete out.permanent_mobile;
       }
     }
-    return out;
+    return fcSwapAddressSideKeys427(out);
   }
   // (v218, v225) Exact Family Members read-back for the fields
   // that were silently wrong: marital status, SSNP, DSS, Govt
@@ -47103,8 +47163,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           sub_location_type_id: pullId(g('sub_location_type'))
         };
       };
-      const pullAddress = buildAddress('');
-      const pullPermanentAddress = buildAddress('permanent_');
+      const pullAddress = buildAddress('permanent_');
+      const pullPermanentAddress = buildAddress('');
 
       const head = {
         doc_type: 'NID',
