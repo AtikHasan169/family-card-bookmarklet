@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.419-live';
+const CURRENT_VERSION_TAG = 'v4.9.420-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.419-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v273';
+const EXPECTED_INJECTOR_VERSION = 'v274';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -4139,77 +4139,8 @@ function fcAddressBranchOf(head, side) {
   return { lt, sub };
 }
 
-// (v4.9.389) Chapra village/area suggestions from voter
-// project EC area headers (codes 500892-500904), ward-filtered.
-// Suggestions only: hand typing always allowed, no personal data.
-const FC_CHAPRA_VILLAGES_BY_WARD = {
-  7: ['পাইকপাড়া', 'ইছাখালী', 'কাঞ্চনপুর', 'শানপুকুরিয়া',
-    'শ্যামপুর'],
-  8: ['কবুরাট', 'চাপড়া চরপাড়া ও পূর্বপাড়া', 'চাপড়া',
-    'ঢেকিপাড়া', 'ঢেঁকিপাড়া', 'বহলা গোবিন্দপুর', 'মাদুলিয়া',
-    'সিংদহ'],
-  9: ['ধর্মপাড়া', 'ভাড়রা'],
-};
-function fcChapraVillageSuggestions(wardNo, unionId) {
-  if (unionId !== undefined && unionId !== null
-      && String(unionId).trim() !== ''
-      && Number(unionId) !== 4019) return [];
-  const digits = String(wardNo ?? '')
-    .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
-    .replace(/\D+/g, '');
-  // (v4.9.418) Ward 07 / ০৭ is ward 7.
-  const no = digits ? String(Number(digits)) : '';
-  return (FC_CHAPRA_VILLAGES_BY_WARD[no] || []).slice();
-}
-function fcAttachVillageSuggestions(input, listId, wardNo, unionId) {
-  if (!input || typeof document === 'undefined') return null;
-  let list = document.getElementById(listId);
-  if (!list) {
-    list = document.createElement('datalist');
-    list.id = listId;
-    (input.parentNode || document.body).appendChild(list);
-  }
-  list.innerHTML = '';
-  const names418 = fcChapraVillageSuggestions(wardNo, unionId);
-  names418.forEach((name) => {
-    const o = document.createElement('option');
-    o.value = name;
-    list.appendChild(o);
-  });
-  input.setAttribute('list', listId);
-  input.setAttribute('autocomplete', 'off');
-  // (v4.9.418) Native datalist filters by current text: a
-  // gram from another ward hides the whole ward list. On
-  // focus/tap, a mismatched gram is temporarily cleared
-  // (full list shows; hand typing/pick still works) and
-  // restored on blur if nothing was picked/typed. A gram
-  // already in this ward's list is left untouched. No
-  // custom dropdown.
-  input._fcVillageSuggestions418 = names418;
-  if (!input._fcVillageFocus418
-      && typeof input.addEventListener === 'function') {
-    input._fcVillageFocus418 = true;
-    const clearMismatch418 = () => {
-      const names = input._fcVillageSuggestions418 || [];
-      const cur = String(input.value || '').trim();
-      if (names.length && cur && !names.includes(cur)) {
-        input._fcVillageRestore418 = input.value;
-        input.value = '';
-        try { if (input.select) input.select(); } catch (_) {}
-      }
-    };
-    input.addEventListener('focus', clearMismatch418);
-    input.addEventListener('pointerdown', clearMismatch418);
-    input.addEventListener('blur', () => {
-      if (String(input.value || '').trim() === ''
-          && input._fcVillageRestore418 !== undefined) {
-        input.value = input._fcVillageRestore418;
-      }
-      delete input._fcVillageRestore418;
-    });
-  }
-  return list;
-}
+// (v4.9.420) Gram/village is plain hand-written text only:
+// no dropdown suggestions anywhere.
 
 function fcCleanAddressBranch(head) {
   if (!head || typeof head !== 'object') return head;
@@ -13937,11 +13868,6 @@ function syncAreaPresetInputs() {
   if ($('presetAreaTypeSelect')) $('presetAreaTypeSelect').value = String(areaPresets.area_type_id ?? 1);
   if ($('presetEthnicSelect')) $('presetEthnicSelect').value = String(areaPresets.is_ethnic ?? 0);
   fcRenderPresentAddressPresetSelects();
-  if ($('presetVillageInput')) {
-    fcAttachVillageSuggestions($('presetVillageInput'),
-      'presetVillageSuggestions', areaPresets.ward_no,
-      areaPresets.union_id);
-  }
   if (seeded) {
     saveCredentialsEverywhere(undefined, undefined, areaPresets);
   }
@@ -14915,7 +14841,9 @@ function handleIncomingMessages(e) {
         || (Array.isArray(s.benefitVerdicts) && s.benefitVerdicts.length)
         || (Array.isArray(s.brnVerdicts) && s.brnVerdicts.length)
         || typeof s.extractionAttempted === 'boolean'
-        || typeof s.manualNewForm === 'boolean'));
+        || typeof s.manualNewForm === 'boolean'
+        || (s.heldPeople420 && s.heldPeople420.entries
+          && Object.keys(s.heldPeople420.entries).length)));
     if (!restoreUsable418) {
       if (fcDroppedRestoreKey418 !== 'empty') {
         fcDroppedRestoreKey418 = 'empty';
@@ -15042,6 +14970,9 @@ function handleIncomingMessages(e) {
             && s.halnagad.verdict !== 'none') {
           state.halnagad = s.halnagad;
         }
+        if (typeof fcHeldAdopt420 === 'function') {
+          fcHeldAdopt420(s.heldPeople420, state.lastExtracted);
+        }
         sessionRestored = true;
         renderPreviews('head');
         renderPreviews('other');
@@ -15159,6 +15090,10 @@ function handleIncomingMessages(e) {
       // (v4.9.143) Restore never auto-pushes; Auto-Fill is manual.
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true, null, { source: 'session' });
+        if (typeof fcHeldAdopt420 === 'function') {
+          fcHeldAdopt420(s.heldPeople420, state.lastExtracted);
+          fcHeldCapture420(state.lastExtracted);
+        }
         {
           const arb408 = fcArbitrateHalnagadCandidates(
             state.lastExtracted,
@@ -19305,7 +19240,21 @@ function fillIdentityBlankNames(kind, record, cardEl, portal, opts, phase) {
   return filled;
 }
 function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
-  if (!out || out.verdict !== 'correct') return;
+  if (!out || out.verdict !== 'correct') {
+    // (v4.9.420) Typed ID+DOB exact held restore + derive
+    // still settles; verdict flow itself is unchanged.
+    if (record && !(opts && opts.storeOnly)
+        && typeof fcHeldRestore420 === 'function') {
+      const isHead420 = !!(opts && opts.isHead)
+        || (typeof state !== 'undefined' && state.lastExtracted
+          && state.lastExtracted.head === record);
+      if (fcHeldRestore420(record, isHead420, cardEl)
+          && typeof saveSessionState === 'function') {
+        saveSessionState();
+      }
+    }
+    return;
+  }
   const cfg = identityNameConfig(kind);
   const key = String(id || '').replace(/\s+/g, '');
   let portal = null;
@@ -19390,6 +19339,18 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
   // (v4.9.366) Store-only with no portal data: never clear/repaint a
   // name note or pickers from a synthetic/duplicate record.
   if (opts && opts.storeOnly) return;
+  // (v4.9.420) Check settle: restore previous held values
+  // blank-only, derive remaining blanks, refill income,
+  // repaint selects (portal names above already win).
+  if (typeof fcHeldRestore420 === 'function') {
+    const isHead420 = !!(opts && opts.isHead)
+      || (typeof state !== 'undefined' && state.lastExtracted
+        && state.lastExtracted.head === record);
+    if (fcHeldRestore420(record, isHead420, cardEl)
+        && typeof saveSessionState === 'function') {
+      saveSessionState();
+    }
+  }
   setIdentityNameNote(kind, cardEl, id, identityNameNoteText(compareIdentityNames(kind, record, portal, opts, cardEl)));
   renderIdentityNamePickers(kind, cardEl, id, record, opts);
 }
@@ -20147,6 +20108,10 @@ function saveSessionStateNow() {
         && typeof fcRunFamilyGraph === 'function') {
       fcRunFamilyGraph(state.lastExtracted);
     }
+    if (state.lastExtracted
+        && typeof fcHeldCapture420 === 'function') {
+      fcHeldCapture420(state.lastExtracted);
+    }
     if (state.lastExtracted) sanitizeBenefitCardsInData(state.lastExtracted);
     if (state.lastExtracted) fcEnforceMobileMapping(state.lastExtracted);
     if (state.lastExtracted) if (typeof fcStripNomineeRecursive408 === 'function') fcStripNomineeRecursive408(state.lastExtracted);
@@ -20203,6 +20168,9 @@ function saveSessionStateNow() {
       nidPortalData: (typeof nidPortalData !== 'undefined') ? [...nidPortalData.entries()] : [],
       nidNamePicked: (typeof nidNamePicked !== 'undefined') ? [...nidNamePicked.entries()] : [],
       nidNameAi: (typeof nidNameAi !== 'undefined') ? [...nidNameAi.entries()] : [],
+      // (v4.9.420) Held person values by NID/BRN + DOB.
+      heldPeople420: (typeof fcHeldPeople420 !== 'undefined')
+        ? fcHeldPeople420 : null,
     };
     postToParent({ action: 'FC_SAVE_SESSION', sessionData: payload });
   } catch (e) {}
@@ -24547,18 +24515,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : (f.key === 'estimate_annual_income' ? '75000 / 75k / 2000*' : '—');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
-    if (f.key === 'permanent_address_text') {
-      const wardId = Number(targetObj.permanent_address_ward_id);
-      const wardNo = ({ 42765: 7, 42766: 8, 42767: 9 })[wardId]
-        || String(targetObj.permanent_address_ward_name || '')
-          .replace(/[০-৯]/g,
-            (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
-          .replace(/\D+/g, '');
-      fcAttachVillageSuggestions(inputEl,
-        'fcPermanentVillageSuggestions', wardNo,
-        targetObj.permanent_address_union_id);
-    }
-
     if (f.key === 'nid' || f.key === 'nid_or_brn') {
       inputEl.addEventListener('focus', () => {
         inputEl.dataset.fcPrevId = String(targetObj[f.key] || '');
@@ -24586,6 +24542,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const fixedAge = calculateAgeYears(targetObj.dob);
         if (fixedAge !== null && fixedAge >= 0) dobDerivedAge.set(targetObj, { age: fixedAge, ageFrac: calculateAgeFractional(targetObj.dob) });
         syncJsonOutput();
+        if (typeof fcHeldRestore420 === 'function'
+            && fcHeldRestore420(targetObj, !!isHead, cardContainer)) {
+          syncJsonOutput();
+        }
         if (cardContainer) refreshDerivedSelects(cardContainer, targetObj, !!isHead);
         // A DOB typed after the NID can make a 13-digit NID
         // convertible — convert the card's NID input now.
@@ -24622,6 +24582,16 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           syncJsonOutput();
         }
         inputEl.dataset.fcPrevId = String(targetObj[f.key] || '');
+        if (typeof fcHeldRestore420 === 'function') {
+          const isHead420 = !!(state.lastExtracted
+            && state.lastExtracted.head === targetObj);
+          if (fcHeldRestore420(targetObj, isHead420, cardContainer)) {
+            syncJsonOutput();
+            if (cardContainer) {
+              refreshDerivedSelects(cardContainer, targetObj, isHead420);
+            }
+          }
+        }
         toggleIdWarning(inputEl, targetObj, f.key);
       }
       // Mobile (v4.9.49): Bangla digits convert to English on blur;
@@ -24772,6 +24742,21 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         notifyChange(f.key, targetObj[f.key]);
       }
       syncJsonOutput();
+      // (v4.9.420) ID+DOB complete on Add New: previous held
+      // education/profession/income restore blank-only, then
+      // derive/guess/repaint. Hand-explicit values win.
+      if ((f.key === 'nid' || f.key === 'nid_or_brn'
+            || f.key === 'dob')
+          && typeof fcHeldRestore420 === 'function') {
+        const isHead420 = !!(state.lastExtracted
+          && state.lastExtracted.head === targetObj);
+        if (fcHeldRestore420(targetObj, isHead420, cardContainer)) {
+          syncJsonOutput();
+          if (cardContainer) {
+            refreshDerivedSelects(cardContainer, targetObj, isHead420);
+          }
+        }
+      }
       // Typing a DOB fills blank derived fields live (the fill runs in
       // syncJsonOutput above); show them in the selects right away.
       if (f.key === 'dob' && cardContainer) {
@@ -25689,6 +25674,7 @@ function clearCurrentFamilyCheckResult() {
 }
 function clearAll() {
   invalidateFamilyAsync();
+  if (typeof fcHeldClear420 === 'function') fcHeldClear420();
   fcClearFamilyCarriers('reset');
   if (typeof clearServerScore === 'function') clearServerScore();
   if (typeof clearRequestResult === 'function') clearRequestResult('reset');
@@ -29048,6 +29034,227 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder, source) {
   }
   return rekeys;
 }
+
+// (v4.9.420) Held person store: previous person values stay
+// by canonical NID/BRN + exact DOB across removal, absence
+// from a re-extract, and Add New + check. Bound to the
+// current head identity; a different head, New Form, or
+// Reset clears it (different family inherits nothing).
+// Session-persisted with the panel session.
+let fcHeldPeople420 = { headKey: '', generation: 0, entries: {} };
+let fcHeldRestoring420 = false;
+const FC_HELD_EXTRA_KEYS420 = [
+  'name_bn', 'name_en', 'relation', 'relationship_id',
+  'relation_hand_pick', 'marital_status', 'maritial_status_id',
+  'marital_hand_pick', 'marital_inference',
+  'estimate_annual_income', 'income_explicit'
+];
+function fcHeldBlank420(v) {
+  return v === undefined || v === null
+    || (typeof v === 'string' && v.trim() === '')
+    || (Array.isArray(v) && v.length === 0);
+}
+function fcHeldKey420(person) {
+  if (!person) return '';
+  const idKey = fcPersonIdKey(person);
+  const dobKey = (typeof fcRecordDobKey === 'function')
+    ? fcRecordDobKey(person) : '';
+  return idKey && dobKey ? idKey + '|' + dobKey : '';
+}
+function fcHeldHeadKey420(record) {
+  return (record && typeof fcHeadIdentityKey === 'function')
+    ? fcHeadIdentityKey(record) : '';
+}
+function fcHeldClear420() {
+  fcHeldPeople420 = { headKey: '',
+    generation: (typeof familyGeneration !== 'undefined')
+      ? familyGeneration : 0, entries: {} };
+}
+function fcHeldCapture420(record) {
+  if (!record || typeof record !== 'object') return;
+  const headKey = fcHeldHeadKey420(record);
+  if (headKey && fcHeldPeople420.headKey
+      && fcHeldPeople420.headKey !== headKey) {
+    fcHeldClear420(); // different family inherits nothing
+  }
+  if (headKey) fcHeldPeople420.headKey = headKey;
+  fcHeldPeople420.generation =
+    (typeof familyGeneration !== 'undefined') ? familyGeneration : 0;
+  const people = [];
+  if (record.head) people.push(record.head);
+  if (Array.isArray(record.family_members)) {
+    people.push(...record.family_members.filter(Boolean));
+  }
+  const counts = {};
+  people.forEach((person) => {
+    const k = fcHeldKey420(person);
+    if (k) counts[k] = (counts[k] || 0) + 1;
+  });
+  for (const person of people) {
+    const key = fcHeldKey420(person);
+    if (!key || counts[key] !== 1) continue; // duplicate: ambiguous
+    const entry = fcHeldPeople420.entries[key] || {};
+    for (const k of [...FC_PRESERVE_KEYS, ...FC_HELD_EXTRA_KEYS420]) {
+      const v = person[k];
+      if (fcHeldBlank420(v)) continue;
+      // Template defaults are not previous data.
+      if (k === 'relation' && v === 'Auto') continue;
+      entry[k] = Array.isArray(v) ? v.slice()
+        : (v && typeof v === 'object' ? { ...v } : v);
+    }
+    // Explicit income 0 is previous data and stands.
+    if (person.income_explicit === true
+        && !fcHeldBlank420(person.estimate_annual_income)) {
+      entry.estimate_annual_income =
+        Number(person.estimate_annual_income);
+      entry.income_explicit = true;
+    }
+    if (Object.keys(entry).length) {
+      fcHeldPeople420.entries[key] = entry;
+    }
+  }
+}
+function fcHeldAdopt420(saved, record) {
+  if (!saved || typeof saved !== 'object'
+      || !saved.entries || typeof saved.entries !== 'object') return;
+  const headKey = fcHeldHeadKey420(record);
+  if (saved.headKey && headKey && saved.headKey !== headKey) return;
+  if (fcHeldPeople420.headKey && saved.headKey
+      && fcHeldPeople420.headKey !== saved.headKey) return;
+  for (const [k, v] of Object.entries(saved.entries)) {
+    if (!k || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+    fcHeldPeople420.entries[k] = {
+      ...(fcHeldPeople420.entries[k] || {}), ...v };
+  }
+  if (saved.headKey) fcHeldPeople420.headKey = saved.headKey;
+  else if (headKey) fcHeldPeople420.headKey = headKey;
+}
+// Restore held values into blank fields only (hand-explicit
+// current values win), then derive remaining blanks and
+// refill the income guess. Returns true when anything moved.
+function fcHeldRestore420(person, isHead, cardEl) {
+  if (!person || fcHeldRestoring420) return false;
+  const data = (typeof state !== 'undefined') ? state.lastExtracted : null;
+  const headKey = fcHeldHeadKey420(data);
+  if (headKey && fcHeldPeople420.headKey
+      && fcHeldPeople420.headKey !== headKey) {
+    fcHeldClear420();
+    return false;
+  }
+  const key = fcHeldKey420(person);
+  let changed = false;
+  fcHeldRestoring420 = true;
+  try {
+    if (key && data) {
+      const people = [data.head,
+        ...(Array.isArray(data.family_members)
+          ? data.family_members : [])].filter(Boolean);
+      const sameKey = people.filter(
+        (p) => fcHeldKey420(p) === key);
+      const entry = sameKey.length === 1
+        ? fcHeldPeople420.entries[key] : null;
+      if (entry) {
+        // Add-member template defaults count as blank.
+        const templateBlank = (k, v) => {
+          if (fcHeldBlank420(v)) return true;
+          if (isHead) return false;
+          if (k === 'relation') return v === 'Auto';
+          if (k === 'is_disabled') {
+            return Number(v) === 0 && person.disabled_explicit !== true;
+          }
+          if (k === 'health_condition_id') return Number(v) === 203;
+          if (k === 'is_ssnp_covered') {
+            return Number(v) === 0 && person.ssnp_explicit !== true;
+          }
+          if (k === 'is_dss_training_or_financial_benefit') {
+            return Number(v) === 0 && person.dss_explicit !== true;
+          }
+          if (k === 'is_abroad') return Number(v) === 0;
+          return false;
+        };
+        for (const k of [...FC_PRESERVE_KEYS,
+            ...FC_HELD_EXTRA_KEYS420]) {
+          if (k === 'estimate_annual_income'
+              || k === 'income_explicit') continue;
+          if (fcHeldBlank420(entry[k])) continue;
+          if (!templateBlank(k, person[k])) continue;
+          person[k] = Array.isArray(entry[k]) ? entry[k].slice()
+            : (entry[k] && typeof entry[k] === 'object'
+              ? { ...entry[k] } : entry[k]);
+          changed = true;
+        }
+        // Income: explicit current (incl. 0) and non-zero
+        // current win; held income restores over blank/0.
+        const curInc = person.estimate_annual_income;
+        if (person.income_explicit !== true
+            && (fcHeldBlank420(curInc) || Number(curInc) === 0)
+            && !fcHeldBlank420(entry.estimate_annual_income)
+            && (Number(entry.estimate_annual_income) !== 0
+              || entry.income_explicit === true)) {
+          person.estimate_annual_income =
+            Number(entry.estimate_annual_income);
+          if (entry.income_explicit === true) {
+            person.income_explicit = true;
+          }
+          changed = true;
+        }
+      }
+    }
+    // Remaining blanks derive from DOB; income guesses from
+    // the (restored or derived) profession. Explicit 0 stands.
+    const hasSpouse = !!(data && Array.isArray(data.family_members)
+      && data.family_members.some((m) => m
+        && (m.relation === 'Husband' || m.relation === 'Wife')));
+    const flags = (typeof spousePresenceFlags === 'function')
+      ? spousePresenceFlags(data && data.family_members) : undefined;
+    if (typeof deriveFromDob === 'function'
+        && deriveFromDob(person, !!isHead, hasSpouse, flags).length) {
+      changed = true;
+    }
+    if (person.income_explicit !== true
+        && (fcHeldBlank420(person.estimate_annual_income)
+          || Number(person.estimate_annual_income) === 0)
+        && typeof incomeGuessForMember === 'function') {
+      const profId = isHead
+        ? person.livelihood_profession_id
+        : person.livelihood_profession_id;
+      if (!fcHeldBlank420(profId)) {
+        const guess = incomeGuessForMember(person, profId);
+        if (Number(person.estimate_annual_income || 0) !== guess) {
+          person.estimate_annual_income = guess;
+          changed = true;
+        }
+      }
+    }
+  } finally {
+    fcHeldRestoring420 = false;
+  }
+  if (changed && cardEl) {
+    if (typeof refreshDerivedSelects === 'function') {
+      refreshDerivedSelects(cardEl, person, !!isHead);
+    }
+    const setInput = (field, val) => {
+      const el = cardEl.querySelector(
+        `[data-field="${field}"]`);
+      if (el && 'value' in el) {
+        el.value = (val === undefined || val === null) ? '' : String(val);
+        if (typeof toggleWarning === 'function') toggleWarning(el);
+      }
+    };
+    setInput('estimate_annual_income', person.estimate_annual_income);
+    setInput('name_bn', person.name_bn);
+    setInput('name_en', person.name_en);
+    setInput('gender', person.gender);
+    setInput('religion', person.religion);
+    const relSel = cardEl.querySelector('select[data-field="relation"]')
+      || cardEl.querySelector('[data-field="relation"]');
+    if (relSel && person.relation && person.relation !== 'Auto') {
+      relSel.value = person.relation;
+    }
+  }
+  return changed;
+}
+
 // ID edited on the card: move ID-keyed state to the new
 // number. If another person already carries the new ID,
 // nothing moves (no cross-copy between duplicate rows).
@@ -30447,9 +30654,18 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // fcPreservePersonValues): runs after relation/marital
   // inference so hand picks restore over derived values,
   // before recalculateHouseholdSummary derives blank-only.
+  // (v4.9.420) Held store: capture previous people before
+  // replacement, then the landed record (extract/pull/
+  // import/session). Different-head landing clears first.
+  if (typeof fcHeldCapture420 === 'function') {
+    if (prev) fcHeldCapture420(prev);
+  }
   const fcRekeys315 = fcPreservePersonValues(
     result, raw, prev, preserveOrder,
     normOpts && normOpts.source);
+  if (typeof fcHeldCapture420 === 'function') {
+    fcHeldCapture420(result);
+  }
   // (v4.9.316) Preserve overlay can restore hand values
   // that unlock/block graph steps; run graph again so
   // spouse -> in-law -> widow order settles after it.
@@ -31082,11 +31298,6 @@ function renderHouseholdSummaryCard(data) {
     villageInp.setAttribute('data-field', 'address_text');
     villageInp.value = head.address_text || defs.village || '';
     villageInp.placeholder = '—';
-    fcAttachVillageSuggestions(villageInp,
-      'fcSummaryVillageSuggestions',
-      defs.ward_no || (typeof areaPresets !== 'undefined'
-        && areaPresets && areaPresets.ward_no),
-      head.address_union_id);
     villageInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     villageInp.addEventListener('input', () => {
       head.address_text = villageInp.value;
@@ -31157,8 +31368,6 @@ function renderHouseholdSummaryCard(data) {
         head.address_ward_id = undefined;
         head.address_ward_name = undefined;
       }
-      fcAttachVillageSuggestions(villageInp,
-        'fcSummaryVillageSuggestions', no, head.address_union_id);
       if (typeof fcApplySameAsPresentToHead === 'function') {
         fcApplySameAsPresentToHead(head);
       }
@@ -31818,6 +32027,7 @@ function blankFormData() {
 }
 function newBlankForm() {
   familyGeneration++;
+  if (typeof fcHeldClear420 === 'function') fcHeldClear420();
   fcClearFamilyCarriers('new-form');
   if (typeof clearRequestResult === 'function') clearRequestResult('new-form');
   if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
@@ -31849,6 +32059,7 @@ function newBlankForm() {
 function addManualMember() {
   const data = state.lastExtracted;
   if (!data) return;
+  if (typeof fcHeldCapture420 === 'function') fcHeldCapture420(data);
   if (!Array.isArray(data.family_members)) data.family_members = [];
   data.family_members.push({
     relation: 'Auto', relationship_id: null,
@@ -31912,6 +32123,7 @@ function removeMember(memberIdx) {
   const data = state.lastExtracted;
   if (!data || !Array.isArray(data.family_members) || !data.family_members[memberIdx]) return;
   const m = data.family_members[memberIdx];
+  if (typeof fcHeldCapture420 === 'function') fcHeldCapture420(data);
   data.family_members.splice(memberIdx, 1);
   renderExtractedCards(data);
   setStatus(`Removed ${m.name_bn || m.name_en || 'member'} from the panel.`, 'ok');
