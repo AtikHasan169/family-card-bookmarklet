@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v277';
+  const FC_INJECT_ACTUAL_VERSION = 'v278';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -12525,6 +12525,43 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return '';
   }
+  // (v4.9.424) Exact Member/PMT/Programme missing list: consent
+  // result must name the fields, never only the generic group.
+  function fcExactMemberPmtProgrammeMissing424(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs){
+    const out=[]; const add=x=>{if(x&&!out.includes(x))out.push(x);};
+    try{
+      const rows=(vmMembers&&Array.isArray(vmMembers.familyMembers))?vmMembers.familyMembers:[];
+      const labels={literacy_id:'literacy',education_status_id:'education',livelihood_profession_id:'profession',health_condition_id:'health condition',maritial_status_id:'marital status',is_currently_student:'student flag',is_gov_job_holder:'govt job holder',is_ssnp_covered:'SSNP',is_dss_training_or_financial_benefit:'DSS',disability_type_id:'disability type',estimate_annual_income:'annual income'};
+      const mKeys=['literacy_id','education_status_id','livelihood_profession_id','health_condition_id','maritial_status_id','is_currently_student','is_gov_job_holder','is_ssnp_covered','is_dss_training_or_financial_benefit'];
+      if(rows.length!==(targetMemberList||[]).length)add('Member rows '+rows.length+'/'+(targetMemberList||[]).length);
+      (targetMemberList||[]).forEach((m,idx)=>{
+        const row=rows[idx]; if(!row){add('Member '+(idx+1)+' row');return;}
+        for(const k of mKeys)if(isEmptyModelVal(row[k]))add('Member '+(idx+1)+' '+labels[k]);
+        try{if(fcDisabilityState(row).disabled&&isEmptyModelVal(row.disability_type_id))add('Member '+(idx+1)+' disability type');}catch(_){}
+        if(isEmptyModelVal(row.estimate_annual_income))add('Member '+(idx+1)+' annual income');
+      });
+      try{
+        const ps=resolvePmtState(vmHead,allVms,headTarget);
+        if(!ps.pmtArray)add('PMT answers');
+        else{
+          const want=((typeof eligibilityWantedIds==='function')?eligibilityWantedIds(defs,counts).pmt:[576,530,571,1,7,12,14,18,29,47,548,40,567,41,22]);
+          for(const qid of want){const e=findPmtEntryIn(ps.pmtArray,qid);if(!e||isEmptyModelVal(e.sub_variables))add('PMT Q'+qid);}
+        }
+      }catch(_){}
+      try{
+        const prog=resolveProgramState(vmHead,allVms,headTarget);
+        if(!prog.valuesArrays.length)add('Programme fields');
+        else{
+          const want=((typeof eligibilityWantedIds==='function')?eligibilityWantedIds(defs,counts).prog:[75,142,96,139,140,141,77]);
+          for(const fid of want){
+            const bad=prog.valuesArrays.some(arr=>{const e=arr.find(x=>x&&allowanceFieldId(x)===Number(fid));const cur=e?(e.allowance_program_additional_field_values_id??e.allow_addi_field_values_id):undefined;return isEmptyModelVal(cur);});
+            if(bad)add('Programme field '+fid);
+          }
+        }
+      }catch(_){}
+    }catch(_){}
+    return out;
+  }
   function consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,extras){
     const missing=[]; const add=x=>{if(x&&!missing.includes(x))missing.push(x);};
     const ht=headTarget||getHeadTargetObj(vmHead)||{};
@@ -12542,7 +12579,7 @@ function fcChapraPaymentBanks(locationIds) {
     else add('Account type');
     if(targetMemberList&&targetMemberList.length&&counts&&defs){
       let full=false; try{full=isFormFullyFilled(vmHead,vmMembers,allVms,ht,targetMemberList,counts,defs);}catch(_){}
-      if(!full)add('Member/PMT/Programme fields');
+      if(!full){const exact424=fcExactMemberPmtProgrammeMissing424(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs);if(exact424.length)exact424.forEach(add);else add('Member/PMT/Programme fields');}
     }
     const ex=extras||{};
     // (v138) One message per photo slot: a failed slot is also
@@ -16568,6 +16605,7 @@ function fcChapraPaymentBanks(locationIds) {
   }
 
   let autofillInFlight = false;
+  let autofillStartedAt424 = 0;
   let autofillGeneration = 0;
   function fcStalePhotoQueueOwner() {
     try {
@@ -16677,6 +16715,7 @@ function fcChapraPaymentBanks(locationIds) {
       }
     }
 
+    if (!seqOpts.inner && autofillInFlight && typeof fcClearStaleAutofill424 === 'function') fcClearStaleAutofill424();
     if (!seqOpts.inner && autofillInFlight) {
       fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Autofill is already running — please wait, one click is enough.' });
       return;
@@ -16703,7 +16742,7 @@ function fcChapraPaymentBanks(locationIds) {
     // requestModelOnly) must not claim it — finally clears only
     // for outer, so an inner claim leaked true forever and every
     // later Auto-Fill said "already running".
-    if (!seqOpts.inner) autofillInFlight = true;
+    if (!seqOpts.inner) { autofillInFlight = true; autofillStartedAt424 = Date.now(); }
     const fillGeneration = seqOpts.inner ? autofillGeneration : ++autofillGeneration;
     const fillEpoch = fcWatcherEpoch;
     const fillExpectHalnagad = !!seqOpts.inner;
@@ -17960,7 +17999,7 @@ function fcChapraPaymentBanks(locationIds) {
         if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
         await new Promise(r => setTimeout(r, isRefill ? 150 : 900));
         const lateUnfilled = (halNeedsOptionSync && !seqOpts.requestSynthetic)
-          ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: true })
+          ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: correctionSets.count === 0 })
           : [];
         { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
@@ -18174,7 +18213,39 @@ function fcChapraPaymentBanks(locationIds) {
           cashUsage = { ...cashUsage, effectiveTotal: eff.effectiveTotal, cashVerified: eff.cashVerified };
         } catch (_) { cashUsage = { ...cashUsage, effectiveTotal: null, cashVerified: false }; }
       }
-      const landing0=correctionLanding(correctionsHead, memberSets, headTarget, finalMemberRows, targetMemberList,
+      // (v4.9.424) Final explicit landing pass (normal only):
+      // member corrections must land + repaint before consent
+      // proof. Earlier passes can run before member controls
+      // mount / rows reorder; background pass strips force, so
+      // re-run explicit sync + dynamic with fresh nodes, bounded.
+      let landingRows424 = finalMemberRows;
+      if (!fcHalForm && !seqOpts.inner && !seqOpts.requestSynthetic && !alreadyFilled) {
+        try {
+          const cashRows424 = () => ((getVueNodes().allVms || []).find((v) => v && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows;
+          let pre424 = correctionLanding(correctionsHead, memberSets, headTarget, landingRows424, targetMemberList, cashRows424(), { owner: vmHead, mode: 'normal' });
+          for (let pass424 = 0; pass424 < 2 && (pre424.pending.length
+              || !isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs)); pass424++) {
+            const fresh424 = getVueNodes();
+            const vmM424 = fresh424.vmMembers || vmMembers;
+            const rows424 = (vmM424 && Array.isArray(vmM424.familyMembers)) ? vmM424.familyMembers : landingRows424;
+            const vh424 = fresh424.vmHead || vmHead;
+            const ht424 = getHeadTargetObj(vh424) || headTarget;
+            const vms424 = (fresh424.allVms && fresh424.allVms.length) ? fresh424.allVms : allVms;
+            await syncOptionSelects(vh424, vmM424, rows424, targetMemberList, ht424, payload.head || null, defs, true, correctionSets);
+            try { await syncDynamicSections(vh424, vms424, ht424, rows424, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400, payload, halnagad: false }); } catch (_) {}
+            try { if (vh424 && vh424.$forceUpdate) vh424.$forceUpdate(); } catch (_) {}
+            try { if (vmM424 && vmM424.$forceUpdate) vmM424.$forceUpdate(); } catch (_) {}
+            try { if (vmM424 && typeof vmM424.$nextTick === 'function') await vmM424.$nextTick(); } catch (_) {}
+            await new Promise(r => setTimeout(r, 350));
+            const fresh2_424 = getVueNodes();
+            const vmM2_424 = fresh2_424.vmMembers || vmM424;
+            landingRows424 = (vmM2_424 && Array.isArray(vmM2_424.familyMembers)) ? vmM2_424.familyMembers : rows424;
+            pre424 = correctionLanding(correctionsHead, memberSets, ht424, landingRows424, targetMemberList, cashRows424(), { owner: vh424, mode: 'normal' });
+            if (fcSeqStopped(seqOpts)) break;
+          }
+        } catch (_) {}
+      }
+      const landing0=correctionLanding(correctionsHead, memberSets, headTarget, landingRows424, targetMemberList,
         ((getVueNodes().allVms || []).find((v) => v
           && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows,
         { halnagadPersonalMobileOnly: !!fcHalForm, owner: vmHead,
@@ -18262,7 +18333,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (!seqOpts.inner && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, errDetail);
       return errDetail;
     } finally {
-      if (!seqOpts.inner && fillGeneration === autofillGeneration) autofillInFlight = false;
+      if (!seqOpts.inner && fillGeneration === autofillGeneration) { autofillInFlight = false; autofillStartedAt424 = 0; }
     }
   }
 
@@ -19837,7 +19908,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       autofillGeneration++; // prior run may no longer dispatch/clear
     }
-    autofillInFlight = true;
+    autofillInFlight = true; autofillStartedAt424 = Date.now();
     halnagadSeqActive = true;
     halnagadSeqStop = false;
     seqStopExplicit = false;
@@ -20516,7 +20587,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         && !fcHalnagadNomineeState(halnagadVmNow()).requiredBlank
         && fcLiveIdentityState(getVueNodes().allVms, expectedId, expectedDob).matched) {
       try {
-        autofillInFlight = true;
+        autofillInFlight = true; autofillStartedAt424 = Date.now();
         const vmNow = halnagadVmNow();
         const infoNow = vmNow ? halnagadTabInfo(vmNow) : { key: stopTab };
         // (v4.9.422) Refill ALL models after save /show wipe
@@ -21087,12 +21158,17 @@ candidates.sort((a, b) => a.rank - b.rank);
     const lockedBlank412 = !formDob407
       && typeof fcAdminDobLockedFrom === 'function'
       && fcAdminDobLockedFrom(data, vm);
+    const siteVerified424 = !!(vm && (vm.nidVerified === true
+      || Number(vm.status_code) === 200 || data.nidVerified === true
+      || Number(data.status_code) === 200));
+    // (v4.9.424) Site verified + ID match stands even when the
+    // DOB input is blank/not rendered (app.js sets nidVerified /
+    // status_code=200 on success); a present wrong DOB still fails.
     let verified = !!(vm && formId && expectedId
-      && (!expectedDob407 || lockedBlank412 || (formDob407
-        && formDob407 === expectedDob407))
+      && (!expectedDob407 || lockedBlank412 || !formDob407
+        || formDob407 === expectedDob407)
       && fcHalIdsCompatible(formId, expectedId, expectedDob407)
-      && (vm.nidVerified === true || Number(vm.status_code) === 200
-      || data.nidVerified === true || Number(data.status_code) === 200));
+      && siteVerified424);
     if (!verified && vm) {
       try {
         verified = (getVueNodes().allVms || []).some((v) => {
@@ -21118,9 +21194,10 @@ candidates.sort((a, b) => a.rank - b.rank);
     const dialogId = dvm && dvm.data
       ? fcHalNormId(dvm.data.verification_number || dvm.data.nid || dvm.data.brn_id) : '';
     return { vm, data, formId, verified,
+      siteVerified: siteVerified424, formDob: formDob407,
       identityMatch: !!(formId && expectedId && fcHalIdsCompatible(formId, expectedId, expectedDob407)
-        && (!expectedDob407 || lockedBlank412
-          || (formDob407 && formDob407 === expectedDob407))),
+        && (!expectedDob407 || lockedBlank412 || !formDob407
+          || formDob407 === expectedDob407)),
       identityMismatch: !!(formId && expectedId && (!fcHalIdsCompatible(formId, expectedId, expectedDob407)
         || (expectedDob407 && formDob407 && formDob407 !== expectedDob407))),
       dialogOpen: !!(dialogVm && dialogVm.halnagadDialog),
@@ -21149,21 +21226,47 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return true;
   }
+  // (v4.9.424) Stale in-flight watchdog + visible stall note.
+  function fcClearStaleAutofill424() {
+    try {
+      if (!autofillInFlight || !autofillStartedAt424) return false;
+      let limit424 = 90000;
+      try { const seam424 = Number(window.__FC_AUTOFILL_WATCHDOG_MS__);
+        if (Number.isFinite(seam424) && seam424 >= 100) limit424 = seam424; } catch (_) {}
+      if (Date.now() - autofillStartedAt424 < limit424) return false;
+      autofillInFlight = false; autofillStartedAt424 = 0;
+      autofillGeneration++;
+      try { seqStatusPill('Previous Auto-Fill was stuck — cleared, continuing.'); } catch (_) {}
+      return true;
+    } catch (_) { return false; }
+  }
+  function fcPreVerifyStall424(rec, msg) {
+    try {
+      if (rec && rec.lastStallNote424 === msg) return;
+      if (rec) { rec.lastStallNote424 = msg; fcSetPreVerifyRecord(rec); }
+      seqStatusPill(msg);
+    } catch (_) {}
+  }
   function fcArmPreVerifyContinuation(payload, fill) {
     let stored = payload;
     try { stored = JSON.parse(JSON.stringify(payload)); } catch (_) {}
     const meta = (payload && payload._fcPreVerify) || {};
     const flag = (payload && payload._fcHalnagadAutoStart) || {};
-    const headDob407 = fcNormalizeDobIso((payload && payload.head
-      && (payload.head.dob || payload.head.date_of_birth)) || '');
-    const flagDob407 = fcNormalizeDobIso(flag.headDob || flag.dob || '');
+    // (v4.9.424) Effective verification DOB: correction DOB wins
+    // (same value filled into Verification). Panel flag DOB /
+    // fingerprint are pre-canonicalization carriers and must not
+    // silently disarm continuation; identity proof is ID + DOB.
+    const headDob407 = fcNormalizeDobIso(
+      (fcVerificationFromPayload(payload) || {}).dob
+      || fcPayloadHeadDob(payload) || '');
     const recomputedFp407 = fcPayloadFingerprint(payload);
-    if (!fcPayloadHeadId(payload) || !headDob407
-        || (flagDob407 && flagDob407 !== headDob407)
-        || (flag.fingerprint
-          && String(flag.fingerprint) !== recomputedFp407)) {
+    if (!fcPayloadHeadId(payload) || !headDob407) {
       fcSetPreVerifyRecord(null);
-      return null;
+      const reason424 = !fcPayloadHeadId(payload)
+        ? 'head NID missing' : 'head date of birth missing';
+      try { seqStatusPill('Automatic continuation could not be armed: '
+        + reason424 + ' — press Auto-Fill again after Verify.'); } catch (_) {}
+      return { armFailed: true, reason: reason424 };
     }
     const rec = {
       id: fcPayloadHeadId(payload),
@@ -21241,7 +21344,12 @@ candidates.sort((a, b) => a.rank - b.rank);
     return false; // bounded: proceed, pending retry is the backstop
   }
   async function fcRunPreVerifyContinuation(rec) {
-    if (!rec || rec.claimed || autofillInFlight || halnagadSeqActive) return false;
+    if (!rec || rec.claimed) return false;
+    if (autofillInFlight) fcClearStaleAutofill424();
+    if (autofillInFlight || halnagadSeqActive) {
+      fcPreVerifyStall424(rec, 'Verify done — waiting for the running fill to finish, then full Auto-Fill starts.');
+      return false;
+    }
     rec.claimed = true;
     rec.claimedAt = Date.now();
     fcSetPreVerifyRecord(rec); // claimed record blocks duplicate on replacement/pageshow
@@ -21316,10 +21424,8 @@ candidates.sort((a, b) => a.rank - b.rank);
       return;
     }
     if (!rec.headDob || Number(rec.at || 0) > Date.now() + 5000
-        || fcPayloadFingerprint(rec.payload) !== rec.fingerprint
         || !fcIdsMatch(fcPayloadHeadId(rec.payload), rec.id, rec.headDob, true)
-        || fcNormalizeDobIso(rec.payload && rec.payload.head
-          && (rec.payload.head.dob || rec.payload.head.date_of_birth))
+        || fcNormalizeDobIso(fcPayloadHeadDob(rec.payload))
           !== rec.headDob) {
       fcCancelPreVerify('person changed', { dispatch: true, clearAutoStart: true });
       return;
@@ -21369,6 +21475,8 @@ candidates.sort((a, b) => a.rank - b.rank);
       return;
     }
     if (!st.verified) {
+      if (st.siteVerified) fcPreVerifyStall424(rec,
+        'Verify succeeded but the form identity/DOB does not match the panel person — full fill paused.');
       // Verify not done / captcha or identity failed: remain
       // partial, no full push, retry stays possible.
       rec.verifiedSince = 0;
@@ -21388,6 +21496,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     if (!st.identityMatch) return; // mismatch handled above
     if (st.dialogLoading || st.dialogExpected) {
+      fcPreVerifyStall424(rec, 'Verify done — waiting for the halnagad offer decision before full fill.');
       if (!rec.gateExpectedSince) rec.gateExpectedSince = now;
       rec.verifiedSince = 0;
       if (now - rec.gateExpectedSince > 15000 && !st.dialogLoading) {
@@ -21413,7 +21522,10 @@ candidates.sort((a, b) => a.rank - b.rank);
       && rec.payload._fcPreVerify.verification.verification_type)) || 0) === 2;
     const grace = rec.dialogSeenAt ? 3000
       : ((rec.verdict === 'none' || isBrn) ? 1000 : 3000);
-    if (now - rec.verifiedSince < grace) { fcSetPreVerifyRecord(rec); return; }
+    if (now - rec.verifiedSince < grace) {
+      fcPreVerifyStall424(rec, 'Verify done — full Auto-Fill starting…');
+      fcSetPreVerifyRecord(rec); return;
+    }
     void fcRunPreVerifyContinuation(rec);
   }
 
@@ -21975,6 +22087,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       hal = isHalnagadUpdatePath()
         || (getVueNodes().allVms || []).some((v) => isHalnagadUpdateVm(v));
     } catch (_) {}
+    if (autofillInFlight) fcClearStaleAutofill424();
     if (autofillInFlight && !(hal && fcStalePhotoQueueOwner())) {
       fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true,
         message: 'Autofill is already running — please wait, one click is enough.' });
@@ -22045,12 +22158,14 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcClearHalnagadCarry();
         try { consentContext = null; } catch (_) {}
         try { fcClearPendingPhotosForFamily(); } catch (_) {}
-        if (expectedId) fcArmPreVerifyContinuation(payload, fill);
+        const armMissing424 = expectedId ? fcArmPreVerifyContinuation(payload, fill) : { armFailed: true, reason: 'head NID missing' };
         window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
           detail: { version: FC_INJECT_VERSION, success: false,
             verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
             verificationMissing: ['verification form'],
-            message: 'Verification form not found — nothing else was filled. Open the verification tab, press Verify, and full Auto-Fill will continue automatically.' }
+            message: (armMissing424 && armMissing424.armFailed)
+              ? 'Verification form not found — nothing else was filled. Automatic continuation could not be armed: ' + armMissing424.reason + ' — press Auto-Fill again after Verify.'
+              : 'Verification form not found — nothing else was filled. Open the verification tab, press Verify, and full Auto-Fill will continue automatically.' }
         }));
         return;
       }
@@ -22102,6 +22217,14 @@ candidates.sort((a, b) => a.rank - b.rank);
           try { consentContext = null; } catch (_) {}
           try { fcClearPendingPhotosForFamily(); } catch (_) {}
           const recD = fcArmPreVerifyContinuation(payload, fill);
+          if (!recD || recD.armFailed) {
+            window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+              detail: { version: FC_INJECT_VERSION, success: false,
+                verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
+                message: 'Verification already done — halnagad offer is open, but automatic continuation could not be armed: ' + ((recD && recD.reason) || 'unknown') + ' — press Auto-Fill again after the offer decision.' }
+            }));
+            return;
+          }
           recD.dialogSeenAt = Date.now();
           recD.dialogKey = stNow.dialogKey;
           fcSetPreVerifyRecord(recD);
@@ -22129,7 +22252,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           if (rec && rec.normal) photoWatchState.pending.delete(pk);
         }
       } catch (_) {}
-      fcArmPreVerifyContinuation(payload, fill);
+      const armPartial424 = fcArmPreVerifyContinuation(payload, fill);
       let message;
       let success = true;
       if (fill.verifiedBlank) {
@@ -22143,6 +22266,11 @@ candidates.sort((a, b) => a.rank - b.rank);
         message = 'Verification filled — complete the captcha, then press Verify. Full Auto-Fill will continue automatically.';
       } else {
         message = 'Verification filled — press Verify. Full Auto-Fill will continue automatically.';
+      }
+      if (armPartial424 && armPartial424.armFailed) {
+        success = false;
+        message = 'Verification filled, but automatic continuation could not be armed: '
+          + armPartial424.reason + ' — press Auto-Fill again after Verify.';
       }
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
         detail: { version: FC_INJECT_VERSION, success,
