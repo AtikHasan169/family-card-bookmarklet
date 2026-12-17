@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v284';
+  const FC_INJECT_ACTUAL_VERSION = 'v285';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -19952,6 +19952,51 @@ candidates.sort((a, b) => a.rank - b.rank);
       + (state.pending ? '; website save promise still pending' : '')
       + ') — press Auto-Fill to resume', { timedOut: true });
   }
+  // (v4.9.431) User Stop must not leave the pill on
+  // 'stopping now…' forever. That text was written
+  // unconditionally, but only a running sequence's finally
+  // clears the pill — a pill shown outside a sequence
+  // (popup-blocked / offer-paused / auto-start note) kept the
+  // stopping text with nothing left to clear it. Now: no
+  // sequence running -> pill clears at once; sequence running
+  // -> stopping text, then a bounded watchdog replaces it
+  // with the stopped state (Stop button removed) if the
+  // sequence has not already cleared it. Resume press resets
+  // the stop flags at sequence start, which disarms the
+  // watchdog, so a resumed run's pill is never touched.
+  let fcSeqStopPillTimer431 = null;
+  function fcSeqStopPill431() {
+    try {
+      if (fcSeqStopPillTimer431) {
+        clearTimeout(fcSeqStopPillTimer431);
+        fcSeqStopPillTimer431 = null;
+      }
+      if (!halnagadSeqActive) { seqStatusPill(''); return 'cleared'; }
+      const el0 = document.getElementById('fc-seq-status');
+      const sp = document.getElementById('fc-seq-status-text');
+      if (sp) sp.textContent = 'Halnagad: stopping now — press Auto-Fill to resume…';
+      fcSeqStopPillTimer431 = setTimeout(() => {
+        fcSeqStopPillTimer431 = null;
+        try {
+          if (!seqStopExplicit && !halnagadSeqStop) return; // resumed
+          const el = document.getElementById('fc-seq-status');
+          const t = document.getElementById('fc-seq-status-text');
+          if (!el || el !== el0 || !t) return;
+          if (!/^Halnagad: stopping now/.test(String(t.textContent || ''))) return;
+          if (!halnagadSeqActive) { seqStatusPill(''); return; }
+          t.textContent = 'Halnagad: stopped — press Auto-Fill to resume.';
+          const b = el.querySelector('button');
+          if (b) b.remove();
+        } catch (_) {}
+      }, 2500);
+      try {
+        if (fcSeqStopPillTimer431 && fcSeqStopPillTimer431.unref) {
+          fcSeqStopPillTimer431.unref();
+        }
+      } catch (_) {}
+      return 'stopping';
+    } catch (_) { return 'cleared'; }
+  }
   function seqStatusPill(text) {
     try {
       // (v148) Request isolation: while a request runs, the pill
@@ -19989,8 +20034,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           halnagadSeqStop = true;
           seqStopExplicit = true;
           suppressFallbackRefill = true;
-          const sp = document.getElementById('fc-seq-status-text');
-          if (sp) sp.textContent = 'Halnagad: stopping now — press Auto-Fill to resume…';
+          fcSeqStopPill431();
         });
         el.appendChild(span); el.appendChild(btn);
         document.body.appendChild(el);
@@ -20212,6 +20256,10 @@ candidates.sort((a, b) => a.rank - b.rank);
     halnagadSeqActive = true;
     halnagadSeqStop = false;
     seqStopExplicit = false;
+    if (fcSeqStopPillTimer431) {
+      clearTimeout(fcSeqStopPillTimer431);
+      fcSeqStopPillTimer431 = null;
+    }
     suppressFallbackRefill = false;
     // (v137) Do NOT clear verified-saved tabs: resume state is
     // re-bound to identity+draft/token below and merged with
