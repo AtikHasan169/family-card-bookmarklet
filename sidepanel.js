@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.427-live';
+const CURRENT_VERSION_TAG = 'v4.9.430-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.427-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v281';
+const EXPECTED_INJECTOR_VERSION = 'v284';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -14361,6 +14361,19 @@ function initApp() {
     if (extractionController) extractionController.abort();
   });
   $('autofillBtn').addEventListener('click', () => triggerFormAutofill(false));
+  // (v4.9.428) Three Auto-Fill ways, same fill functions:
+  // Full (above), Tab Fill (current tab, manual Next),
+  // Tab Auto (fill -> auto Next -> continue).
+  { const tf = $('tabFillBtn'), ta = $('tabAutoBtn'), ab = $('autofillBtn');
+    if (tf) tf.addEventListener('click', () => triggerFormAutofill(false, null, 'tab'));
+    if (ta) ta.addEventListener('click', () => triggerFormAutofill(false, null, 'tab-auto'));
+    const syncTabBtns428 = () => { const d = !ab || ab.disabled;
+      if (tf) tf.disabled = d; if (ta) ta.disabled = d; };
+    syncTabBtns428();
+    if (ab && typeof MutationObserver === 'function') {
+      new MutationObserver(syncTabBtns428)
+        .observe(ab, { attributes: true, attributeFilter: ['disabled'] });
+    } }
   { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', async () => {
     if (!requestModeEnabled) return;
     if (!state.lastExtracted || !state.lastExtracted.head) {
@@ -15326,7 +15339,7 @@ function handleIncomingMessages(e) {
         }
         setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
         try {
-          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual,
+          const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual, autofillMode428: tok.autofillMode428 || '',
             _progressRun: tok.requestMode ? tok._progressRun : 0, autoStartAck: {
             id: detail.id, ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
@@ -15404,7 +15417,7 @@ function handleIncomingMessages(e) {
           || (typeof isExplicitRequestRun === 'function'
             && isExplicitRequestRun(tokF._progressRun)
             && requestProgressCancelledRun !== tokF._progressRun)) {
-        sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest, tabVisual: !!tokF.tabVisual,
+        sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest, tabVisual: !!tokF.tabVisual, autofillMode428: tokF.autofillMode428 || '',
           _progressRun: tokF.requestMode ? tokF._progressRun : 0 });
       }
     }
@@ -17420,25 +17433,28 @@ async function checkSingleNid(record, cardEl, opts) {
   // fresh check until now. A failed ('couldn't verify') verdict
   // still re-checks: there is nothing good stored.
   // (v4.9.131) A stored correct WITH portal names fills/applies
-  // from stored data on the tap (zero network). A stored correct
-  // WITHOUT portal names (checked under v4.9.130, which discarded
-  // them) fresh-checks once on a MANUAL tap so Check can fill/match
-  // names; batch/auto paths never network-check it.
-  const storedNid = nidCheckVerdicts.get(nid);
+  // from stored data on the tap (zero network).
+  // (v4.9.429) Same ID+exact DOB already checked in this
+  // record/session reuses the verdict with zero check API —
+  // including a stored correct without portal names, manual
+  // tap included. Changed ID/DOB misses the stored verdict
+  // and checks normally. 13-digit stored keys match their
+  // canonical 17-digit form.
+  const storedNid = nidCheckVerdicts.get(nid)
+    || (nid.length === 17 ? nidCheckVerdicts.get(nid.slice(-13)) : null);
   if (storedNid && storedVerdictMatchesDob(storedNid, dob) && (storedNid.verdict === 'correct' || storedNid.verdict === 'mismatch' || storedNid.verdict === 'not_found')) {
     if (storedNid.verdict !== 'correct') {
       setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
       return { verdict: storedNid.verdict, reason: storedNid.reason };
     }
-    const storedPortal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
+    const storedPortal = (typeof nidPortalData !== 'undefined')
+      ? (nidPortalData.get(nid)
+        || (nid.length === 17 ? nidPortalData.get(nid.slice(-13)) : null))
+      : null;
     const storedHasNames = !!storedPortal && ['name_english', 'father_bangla', 'mother_bangla'].some((f) => String(storedPortal[f] || '').trim());
-    if (storedHasNames || !opts.manual) {
-      setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason);
-      if (storedHasNames) applyOut({ verdict: 'correct', reason: '', data: storedPortal });
-      return { verdict: storedNid.verdict, reason: storedNid.reason };
-    }
-    // Manual tap, stored correct, no names: fall through to one
-    // fresh e-Passport check to fetch the names.
+    setNidVerdict(cardEl, nid, storedNid.verdict, storedNid.reason, dob);
+    if (storedHasNames) applyOut({ verdict: 'correct', reason: '', data: storedPortal });
+    return { verdict: storedNid.verdict, reason: storedNid.reason, reused429: true };
   }
   setNidVerdict(cardEl, nid, 'checking', '');
   // Join an overlapping check for the same NID instead of sending a
@@ -17456,13 +17472,17 @@ async function checkSingleNid(record, cardEl, opts) {
     // send a second POST for an already-decided NID — except the
     // manual stored-correct-without-names case above, which exists
     // precisely to fetch the names once.
-    const queuedStored = nidCheckVerdicts.get(nid);
+    const queuedStored = nidCheckVerdicts.get(nid)
+      || (nid.length === 17 ? nidCheckVerdicts.get(nid.slice(-13)) : null);
     if (queuedStored && storedVerdictMatchesDob(queuedStored, dob) && (queuedStored.verdict === 'correct' || queuedStored.verdict === 'mismatch' || queuedStored.verdict === 'not_found')) {
       if (queuedStored.verdict !== 'correct') return { verdict: queuedStored.verdict, reason: queuedStored.reason };
-      const queuedPortal = (typeof nidPortalData !== 'undefined') ? nidPortalData.get(nid) : null;
+      const queuedPortal = (typeof nidPortalData !== 'undefined')
+        ? (nidPortalData.get(nid)
+          || (nid.length === 17 ? nidPortalData.get(nid.slice(-13)) : null))
+        : null;
       const queuedHasNames = !!queuedPortal && ['name_english', 'father_bangla', 'mother_bangla'].some((f) => String(queuedPortal[f] || '').trim());
-      if (queuedHasNames) return { verdict: 'correct', reason: '', data: queuedPortal };
-      if (!opts.manual) return { verdict: queuedStored.verdict, reason: queuedStored.reason };
+      if (queuedHasNames) return { verdict: 'correct', reason: '', data: queuedPortal, reused429: true };
+      return { verdict: queuedStored.verdict, reason: queuedStored.reason, reused429: true };
     }
     const freshOut = await checkNidViaEpassport(nid, dob);
     // (v4.9.136) Completed fresh identity check (correct/mismatch/
@@ -19631,16 +19651,19 @@ async function checkSingleBrn(record, cardEl, opts) {
   const storedBrn = brnCheckVerdicts.get(brn);
   const storedPortal = (typeof brnPortalData !== 'undefined') ? brnPortalData.get(brn) : null;
   const storedPortalHasNames = !!storedPortal && ['name_bangla', 'name_english', 'father_bangla', 'mother_bangla'].some((f) => String(storedPortal[f] || '').trim());
-  const takeStoredBranch = storedBrn && storedVerdictMatchesDob(storedBrn, dob) && (storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found' || (storedBrn.verdict === 'correct' && storedPortalHasNames));
+  // (v4.9.429) Same BRN+exact DOB already checked reuses the
+  // verdict zero-API, stored correct without portal names
+  // included; changed BRN/DOB checks normally.
+  const takeStoredBranch = storedBrn && storedVerdictMatchesDob(storedBrn, dob) && (storedBrn.verdict === 'mismatch' || storedBrn.verdict === 'not_found' || storedBrn.verdict === 'correct');
   if (takeStoredBranch) {
-    setBrnVerdict(cardEl, brn, storedBrn.verdict, storedBrn.reason);
-    if (storedBrn.verdict === 'correct') {
+    setBrnVerdict(cardEl, brn, storedBrn.verdict, storedBrn.reason, dob);
+    if (storedBrn.verdict === 'correct' && storedPortalHasNames) {
       // (v4.9.127, v4.9.131) Stored portal names fill missing names
       // and correct mismatches on the tap, exactly as a fresh check
       // (portal absolute), with no captcha and no network.
       applyBrnNameCheck(record, cardEl, brn, { verdict: 'correct', reason: '', data: storedPortal }, opts);
     }
-    return { verdict: storedBrn.verdict, reason: storedBrn.reason };
+    return { verdict: storedBrn.verdict, reason: storedBrn.reason, reused429: true };
   }
   setBrnVerdict(cardEl, brn, 'checking', '');
   const brnFlightKey = brn + '|' + normalizeVerdictDob(dob);
@@ -37481,7 +37504,7 @@ function sendAutofillPayload(opts) {
         generation: familyGeneration, runId: pendingAutofillBinding.runId,
         at: Date.now(), used: false,
         fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
-        knownBenefit: true, verdict: known.verdict, program: known.program, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
+        knownBenefit: true, verdict: known.verdict, program: known.program, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
       const verification = (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null;
       const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
@@ -37489,7 +37512,9 @@ function sendAutofillPayload(opts) {
         _fcBinding: { ...pendingAutofillBinding },
         verdict: known.verdict, program: known.program || '',
         verdictAt: Number(known.at) || 0,
-        armOnly: true, verification, requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration } }) === true;
+        actionAt: Date.now(),
+        headDob: fcRecordDobKey(state.lastExtracted.head || {}),
+        armOnly: true, verification, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0, requestRun: (opts && opts.requestMode) ? opts._progressRun : 0, autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '' } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -37558,10 +37583,11 @@ function sendAutofillPayload(opts) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     halnagadAutoStartToken = id ? { id, headDob: fcRecordDobKey(state.lastExtracted.head || {}), at: Date.now(), used: false,
-      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
     if (id) payload._fcHalnagadAutoStart = { id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}) };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
+  if (opts && opts.autofillMode428 && !opts.requestMode) payload._fcAutofillMode428 = opts.autofillMode428;
   if (opts && opts.requestMode) { payload._fcRequestMode = true; payload._fcRequestRun = opts._progressRun; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; if (opts.resumeMeta) payload._fcResume = opts.resumeMeta; }
   // Unified pre-Verify partial: every panel Auto-Fill carries the
   // verification subset + benefit verdict. Injector writes only
@@ -37593,6 +37619,8 @@ function sendAutofillPayload(opts) {
     const postedGate = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
       id, verdict: known.verdict, program: known.program || '',
       verdictAt: Number(known.at) || 0,
+      actionAt: Date.now(),
+      headDob: fcRecordDobKey(state.lastExtracted.head || {}),
       armOnly: true, verification, requestMode: true,
       requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, _progressRun: opts._progressRun, requestRun: opts._progressRun, payload,
       autoStart: { id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}) } }) === true;
@@ -37614,7 +37642,7 @@ function sendAutofillPayload(opts) {
   return true;
 }
 
-async function triggerFormAutofill(requestMode, resumeMeta) {
+async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   let progressRun = 0;
   if (requestMode) {
     // Only the Request button starts the explicit run/popup.
@@ -37685,6 +37713,7 @@ async function triggerFormAutofill(requestMode, resumeMeta) {
     if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
   }
   sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode,
+    autofillMode428: requestMode ? '' : (autofillMode428 || ''),
     requestTest: !!requestMode && requestTestEnabled,
     tabVisual: !!requestMode && tabVisualEnabled, _progressRun: progressRun,
     resumeMeta: requestMode ? (resumeMeta || pendingRequestResumeMeta) : null });

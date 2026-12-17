@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v281';
+  const FC_INJECT_ACTUAL_VERSION = 'v284';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -5277,7 +5277,7 @@ function fcChapraPaymentBanks(locationIds) {
     return parts.join(' ').replace(/\*/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  function applySmartFormDefaults(vmHead, vmMembers, counts, defs = {}, targetLength, payload) {
+  function applySmartFormDefaults(vmHead, vmMembers, counts, defs = {}, targetLength, payload, scope428) {
     const {
       totalMembers,
       maleCount,
@@ -5291,6 +5291,13 @@ function fcChapraPaymentBanks(locationIds) {
     } = counts;
 
     const d = getHeadTargetObj(vmHead);
+    // (v4.9.428) Tab scope gates inside the same function.
+    const sc428 = scope428 || '';
+    const scCounts428 = !sc428 || ['program', 'family_card_info', 'external'].includes(sc428);
+    const scAddress428 = !sc428 || sc428 === 'address';
+    const scPersonal428 = !sc428 || ['personal', 'personal_info'].includes(sc428);
+    const scBank428 = !sc428 || ['bank', 'bank_mfs_info'].includes(sc428);
+    const scPmt428 = !sc428 || ['pmt', 'eligibility'].includes(sc428);
     const fcHalPersonalMobileOnly = (typeof isHalnagadUpdatePath==='function'&&isHalnagadUpdatePath())
       || (typeof isHalnagadUpdateVm==='function'&&isHalnagadUpdateVm(vmHead));
     const rowsMatchHouse = Number(targetLength) > 0
@@ -5324,21 +5331,21 @@ function fcChapraPaymentBanks(locationIds) {
     const siteAreaTypeId = siteLocationTypeId(areaTypeId);
 
     if (d) {
-      const locationChanged = setReactive(vmHead, d, 'location_type', siteAreaTypeId);
+      const locationChanged = scPmt428 ? setReactive(vmHead, d, 'location_type', siteAreaTypeId) : false;
       // Household Size: target rows are the truth; never write
       // scalar/aliases ahead of the actual member rows.
-      if (rowsMatchHouse && householdSizeNumber(totalMembers)) {
+      if (scCounts428 && rowsMatchHouse && householdSizeNumber(totalMembers)) {
         setReactive(vmHead, d, 'house_size', householdSizeNumber(totalMembers));
         applyHouseSizeScalar(vmHead, [vmHead, vmMembers], d, totalMembers);
       }
-      setReactive(vmHead, d, 'children_count', Number(childrenUnder18));
-      if(!fcHalPersonalMobileOnly){
+      if (scCounts428) setReactive(vmHead, d, 'children_count', Number(childrenUnder18));
+      if(scPersonal428 && !fcHalPersonalMobileOnly){
         setReactive(vmHead, d, 'religion', normalizeReligionId(religionId));
       }
-      setReactive(vmHead, d, 'other_gender_count', Number(otherGenderCount));
-      setReactive(vmHead, d, 'bidesh_count', Number(bideshCount));
+      if (scCounts428) setReactive(vmHead, d, 'other_gender_count', Number(otherGenderCount));
+      if (scCounts428) setReactive(vmHead, d, 'bidesh_count', Number(bideshCount));
 
-      if ('is_ethnic' in d) {
+      if (scCounts428 && 'is_ethnic' in d) {
         setReactive(vmHead, d, 'is_ethnic', typeof d.is_ethnic === 'boolean' ? Boolean(isEthnic) : Number(isEthnic));
       }
 
@@ -5352,28 +5359,28 @@ function fcChapraPaymentBanks(locationIds) {
         'house_size', 'total_member', 'total_members', 'family_member_count',
         'total_family_member', 'member_count', 'household_size', 'khana_member'
       ].forEach(k => {
-        if (rowsMatchHouse && k in d && householdSizeNumber(totalMembers)) setReactive(vmHead, d, k, householdSizeNumber(totalMembers));
+        if (scCounts428 && rowsMatchHouse && k in d && householdSizeNumber(totalMembers)) setReactive(vmHead, d, k, householdSizeNumber(totalMembers));
       });
 
       [
         'male_count', 'male_member', 'male_members', 'total_male', 'no_of_male',
         'number_of_male', 'khana_male', 'male_member_count', 'purush_count', 'male'
       ].forEach(k => {
-        if (k in d) setReactive(vmHead, d, k, Number(maleCount));
+        if (scCounts428 && k in d) setReactive(vmHead, d, k, Number(maleCount));
       });
 
       [
         'female_count', 'female_member', 'female_members', 'total_female', 'no_of_female',
         'number_of_female', 'khana_female', 'female_member_count', 'mohila_count', 'female'
       ].forEach(k => {
-        if (k in d) setReactive(vmHead, d, k, Number(femaleCount));
+        if (scCounts428 && k in d) setReactive(vmHead, d, k, Number(femaleCount));
       });
 
       [
         'other_gender_count', 'third_gender_count', 'hijra_count', 'other_member',
         'transgender_count', 'hijra_member', 'hijra', 'third_gender', 'khana_hijra'
       ].forEach(k => {
-        if (k in d) setReactive(vmHead, d, k, Number(otherGenderCount));
+        if (scCounts428 && k in d) setReactive(vmHead, d, k, Number(otherGenderCount));
       });
 
       [
@@ -5381,7 +5388,7 @@ function fcChapraPaymentBanks(locationIds) {
         'abroad_count', 'abroad_member', 'probashi_member', 'foreign_member',
         'overseas_member', 'probashi', 'bidesh', 'is_probashi', 'is_migrant', 'has_migrant'
       ].forEach(k => {
-        if (k in d) {
+        if (scCounts428 && k in d) {
           setReactive(vmHead, d, k, typeof d[k] === 'boolean' ? Boolean(bideshCount) : Number(bideshCount));
         }
       });
@@ -5390,10 +5397,10 @@ function fcChapraPaymentBanks(locationIds) {
         'children_count', 'child_count', 'no_of_children', 'number_of_children',
         'total_children', 'under_18_member', 'children_under_18', 'sishu_count', 'shishu_count'
       ].forEach(k => {
-        if (k in d) setReactive(vmHead, d, k, Number(childrenUnder18));
+        if (scCounts428 && k in d) setReactive(vmHead, d, k, Number(childrenUnder18));
       });
 
-      if (postVal) {
+      if (scAddress428 && postVal) {
         // Present post -> collection key permanent_post_code;
         // permanent section post from head permanent exact.
         if ('permanent_post_code' in d) setReactive(vmHead, d, 'permanent_post_code', postVal);
@@ -5401,7 +5408,7 @@ function fcChapraPaymentBanks(locationIds) {
         if (permPost427 && 'post_code' in d) setReactive(vmHead, d, 'post_code', permPost427);
         else if (!addrEvidence427 && 'post_code' in d) setReactive(vmHead, d, 'post_code', postVal);
       }
-      if (villageVal) {
+      if (scAddress428 && villageVal) {
         if ('permanent_address' in d) setReactive(vmHead, d, 'permanent_address', villageVal);
         const permVillage427 = String(head427.permanent_address_text || '').trim();
         if (permVillage427 && 'address' in d) setReactive(vmHead, d, 'address', permVillage427);
@@ -5410,14 +5417,14 @@ function fcChapraPaymentBanks(locationIds) {
       // (v67) Address tab model too: village/post/ward live in
       // addressForm (address/post_code/ward_id_*), not the head
       // model — empty-only so a pulled address is never clobbered.
-      try {
+      if (scAddress428) try {
         // Both-fill even checkbox absent: fill both address
         // sides first in every path; syncSameAsPermanent clicks
         // the tick afterwards only when panel says same.
         halnagadApplyAddress(vmHead, getVueNodes().allVms, payload || null,
           { village: villageVal, village_custom: defs && defs.village_custom === true, ward_no: wardVal, post_code: postVal }, false);
       } catch (_) {}
-      if (wardVal) {
+      if (scAddress428 && wardVal) {
         ['ward',  'ward_number', 'present_ward'].forEach(k => {
           if (k in d && typeof d[k] !== 'object') setReactive(vmHead, d, k, wardVal);
         });
@@ -5432,6 +5439,18 @@ function fcChapraPaymentBanks(locationIds) {
 
       const labelTxt = getControlLabel(wrap);
       if (!labelTxt) return;
+      if (sc428) {
+        const cat428 = /গ্রাম|রাস্তা|ওয়ার্ড|ওয়ার্ড|ward|পোস্ট|post\s*code|village|road/i.test(labelTxt) ? 'address'
+          : /অ্যাকাউন্টের\s*মালিকানা|হিসাবের\s*মালিকানা|মালিকানা|ব্যাংক\s*শাখা|শাখার\s*নাম|branch|ownership/i.test(labelTxt) ? 'bank'
+          : /ধর্ম|religion/i.test(labelTxt) ? 'personal'
+          : /খানাটি|বাসস্থানটি/.test(labelTxt) ? 'pmt'
+          : 'counts';
+        const ok428 = cat428 === 'address' ? scAddress428
+          : cat428 === 'bank' ? scBank428
+          : cat428 === 'personal' ? scPersonal428
+          : cat428 === 'pmt' ? scPmt428 : scCounts428;
+        if (!ok428) return;
+      }
       const vInst = getActiveVm(wrap);
 
       // PMT + program-additional-field selects are owned by
@@ -11623,7 +11642,9 @@ function fcChapraPaymentBanks(locationIds) {
     const unfilled = [];
     const fcGuard = syncOpts && syncOpts.guard;
     if (typeof fcGuard === 'function' && !fcGuard()) return unfilled;
-    if (vmMembers && Array.isArray(vmMembers.familyMembers)
+    if ((!syncOpts || !syncOpts.scope428
+        || ['family', 'family_members'].includes(syncOpts.scope428))
+        && vmMembers && Array.isArray(vmMembers.familyMembers)
         && Array.isArray(targetMemberList) && targetMemberList.length) {
       const map0 = fcReorderRowsToTargets(vmMembers,
         targetMemberList, { beneficiary: vmMembers.beneficiary,
@@ -11644,6 +11665,16 @@ function fcChapraPaymentBanks(locationIds) {
     const headRowIdx = targetMemberList.findIndex(m => m && ((m.relation || '') === 'Head/Self' || Number(m.relationship_id || m.relation_id || 0) === 260));
     const onlyMemberFields = syncOpts && syncOpts.onlyMemberFields
       ? new Set(syncOpts.onlyMemberFields) : null;
+    // (v4.9.428) Tab scope: same function, sections gated to
+    // the current tab only. No scope = Full, unchanged.
+    const scope428 = (syncOpts && syncOpts.scope428) || '';
+    const scopeFamily428 = !scope428
+      || ['family', 'family_members'].includes(scope428);
+    const scopePersonal428 = !scope428
+      || ['personal', 'personal_info'].includes(scope428);
+    const scopeAddress428 = !scope428 || scope428 === 'address';
+    const scopeBank428 = !scope428
+      || ['bank', 'bank_mfs_info'].includes(scope428);
     const memberOverrides = (defs && defs.member_options) || {};
     const headOverrides = (defs && defs.head_options) || {};
     // Per-member benefit (v26): Halnagad / panel member fields /
@@ -11698,6 +11729,7 @@ function fcChapraPaymentBanks(locationIds) {
     ];
 
     for (const field of memberSelectFields) {
+      if (!scopeFamily428) break;
       if (onlyMemberFields && !onlyMemberFields.has(field.key)) continue;
       const sample = firstSelectFor('member', field.key);
       if (!sample) {
@@ -11900,6 +11932,7 @@ function fcChapraPaymentBanks(locationIds) {
       { key: 'is_dss_training_or_financial_benefit', valueOf: () => 0 }
     ];
     for (const field of memberRadioFields) {
+      if (!scopeFamily428) break;
       if (onlyMemberFields && !onlyMemberFields.has(field.key)) continue;
       const rendered = byField.get('member.' + field.key) || [];
       for (let idx = 0; idx < targetMemberList.length; idx++) {
@@ -11951,6 +11984,7 @@ function fcChapraPaymentBanks(locationIds) {
     // watcher re-runs this block — but the model must hold the cards
     // from the first pass, so a re-fill still lands them.
     targetMemberList.forEach((m, idx) => {
+      if (!scopeFamily428) return;
       if (onlyMemberFields && !onlyMemberFields.has('facilities_ids')) return;
       const row = memberRows[idx];
       if (!row) return;
@@ -11989,7 +12023,7 @@ function fcChapraPaymentBanks(locationIds) {
     });
 
     // ---- Head selects (data.* / form.*): drive the single rendered control.
-    if (headTarget && headMember && !onlyMemberFields) {
+    if (headTarget && headMember && !onlyMemberFields && scopePersonal428) {
       const headAge = calculateAgeYears(headMember.dob);
       const headGenderId = resolveGenderId({ ...headMember, relation: 'Head/Self' });
       const headPats = memberOptionPatterns(
@@ -12075,7 +12109,8 @@ function fcChapraPaymentBanks(locationIds) {
     // next watcher pass. branch_name is included — the existing
     // single-branch watcher only fires when exactly one branch
     // exists, so a many-branch bank needs the pulled id.
-    if (headTarget && headMember && !onlyMemberFields) {
+    if (headTarget && headMember && !onlyMemberFields
+        && (scopeAddress428 || scopeBank428)) {
       // (v38) allVms is not a parameter here — the address tab's model
       // lives on its own component VM, so re-scan for it (the fill
       // does the same at its start and after mounting tabs).
@@ -12104,6 +12139,8 @@ function fcChapraPaymentBanks(locationIds) {
       ];
       const panelSameIds = panelAddressSame({ head: headMember, form_defaults: defs });
       for (const f of headIdFields) {
+        if (scope428 && f.scope === 'addressForm' && !scopeAddress428) continue;
+        if (scope428 && f.scope !== 'addressForm' && !scopeBank428) continue;
         const want = Number(f.value);
         if (!Number.isFinite(want) || want <= 0) continue;
         const modelObj = f.scope === 'addressForm' ? afS : headTarget;
@@ -12129,7 +12166,7 @@ function fcChapraPaymentBanks(locationIds) {
     }
 
     // MFS name + account prefix (v120)
-    try{
+    if (scopeBank428) try{
       const providerId=Number(headMember&&headMember.mfs_provider_id||defs.program_fields&&defs.program_fields[138]||0);
       const providerName={679:'Bkash',680:'Nagad',681:'Rocket',682:'Upay',683:'MCash'}[providerId];
       if(providerName&&headTarget&&Number(headTarget.account_type)===2&&'mfs_name' in headTarget&&isEmptyModelVal(headTarget.mfs_name)){
@@ -12142,7 +12179,7 @@ function fcChapraPaymentBanks(locationIds) {
     // ---- Address cascade: auto-pick when exactly one usable option exists.
     const geoKeyRe = /^(division|district|thana|union|ward|pouro|city|district_pouro|city_thana)(_id)?(_city|_dist|_pouro|_union)?$/;
     const geoKeyRe2 = /^(permanent_)?(division|district|thana|union|ward|pouro|city)/;
-    for (const c of onlyMemberFields ? [] : controls) {
+    for (const c of (onlyMemberFields || !scopeAddress428) ? [] : controls) {
       if (!c.isSelect) continue;
       const { scope, key } = classifyControl(c);
       if (!/^(data|form|addressForm)$/.test(scope)) continue;
@@ -12169,7 +12206,7 @@ function fcChapraPaymentBanks(locationIds) {
     // (form_defaults.head_options.education_status) still wins.
     const rowEdu = headRowEducationId(memberRows, targetMemberList);
     const hasHeadEduOverride = headOverrides.education_status !== undefined && headOverrides.education_status !== null;
-    if (rowEdu !== null && !hasHeadEduOverride && headTarget && !onlyMemberFields && (!background || isEmptyModelVal(headTarget.education_status))) {
+    if (rowEdu !== null && !hasHeadEduOverride && headTarget && !onlyMemberFields && scopePersonal428 && (!background || isEmptyModelVal(headTarget.education_status))) {
       for (const scope of ['data', 'form']) {
         const list = byField.get(scope + '.education_status') || [];
         for (const c of list) {
@@ -12194,6 +12231,7 @@ function fcChapraPaymentBanks(locationIds) {
     const litControls = byField.get('member.literacy_id') || [];
     const litOneToOne = litControls.length === memberRows.length;
     targetMemberList.forEach((m, idx) => {
+      if (!scopeFamily428) return;
       if (onlyMemberFields && !onlyMemberFields.has('literacy_id')) return;
       const row = memberRows[idx];
       if (!row) return;
@@ -13445,7 +13483,8 @@ function fcChapraPaymentBanks(locationIds) {
     {
       const vmMembers0 = [vmHead, ...(allVms || [])].find((v) => v
         && Array.isArray(v.familyMembers));
-      if (vmMembers0 && Array.isArray(targetMemberList)
+      if (!(syncOpts && syncOpts.scope428)
+          && vmMembers0 && Array.isArray(targetMemberList)
           && targetMemberList.length) {
         const map0 = fcReorderRowsToTargets(vmMembers0,
           targetMemberList, { beneficiary: vmMembers0.beneficiary,
@@ -13466,6 +13505,9 @@ function fcChapraPaymentBanks(locationIds) {
         || v.draftTabs || (syncOpts && syncOpts.halnagad)));
     const programmeOnly = !!(syncOpts && syncOpts.programmeOnly)
       || pmtLocked411;
+    // (v4.9.428) PMT tab scope: same function, programme
+    // section gated off (programmeOnly is the inverse).
+    const pmtOnly428 = !!(syncOpts && syncOpts.pmtOnly428);
     const unfilled = [];
     const gridNotes = [];
     const seenPmt = new Set();
@@ -13853,7 +13895,7 @@ function fcChapraPaymentBanks(locationIds) {
     // blank-only so a manual website edit stands.
     const progState = resolveProgramState(vmHead, allVms, headTarget);
     const progFields = progState.fields;
-    const progWanted = new Set([...derivedProg.keys(),
+    const progWanted = pmtOnly428 ? new Set() : new Set([...derivedProg.keys(),
       ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
     const progChoiceByFid = new Map();
     for (const fid of progWanted) {
@@ -13881,7 +13923,7 @@ function fcChapraPaymentBanks(locationIds) {
           if (!defIds.includes(Number(fid))) progChoiceByFid.delete(fid);
         }
       }
-      for(const arr of progState.valuesArrays) alignIndexedEntries(arr,defIds,e=>allowanceFieldId(e),id=>({allowance_program_additional_field_id:id,allowance_program_additional_fields_id:id,allowance_program_additional_field_values_id:null,value:null}),background); }
+      if (!pmtOnly428) for(const arr of progState.valuesArrays) alignIndexedEntries(arr,defIds,e=>allowanceFieldId(e),id=>({allowance_program_additional_field_id:id,allowance_program_additional_fields_id:id,allowance_program_additional_field_values_id:null,value:null}),background); }
     for (const [fid, wantId] of progChoiceByFid) {
       if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
       for (const progValues of progState.valuesArrays) {
@@ -16665,6 +16707,185 @@ function fcChapraPaymentBanks(locationIds) {
       { detail: bound }));
     return bound;
   }
+  // (v4.9.428) Three Auto-Fill ways, thin dispatch only:
+  // Full = existing runAutofill / halnagad sequence unchanged;
+  // Tab Fill = runAutofill scoped to current tab, manual Next;
+  // Tab Auto = scoped runAutofill per tab + auto Next.
+  // No duplicate fill code: every mode calls runAutofill.
+  function fcAutofillMode428(payload) {
+    const m = String((payload && payload._fcAutofillMode428) || '');
+    return ['tab', 'tab-auto'].includes(m) ? m : 'full';
+  }
+  function fcNormalTabInfo428() {
+    const nodes = getVueNodes();
+    const vms = [nodes.vmHead, nodes.vmMembers, ...(nodes.allVms || [])]
+      .filter(Boolean);
+    const vm = vms.find((v) => Array.isArray(v.visibleTabs)
+      && v.visibleTabs.length) || vms.find((v) => 'activeTab' in v) || null;
+    const rev = {};
+    for (const [k, id] of Object.entries(FC_NORMAL_TAB_IDS)) {
+      if (rev[id] === undefined) rev[id] = k;
+    }
+    const ids = vm && Array.isArray(vm.visibleTabs) && vm.visibleTabs.length
+      ? vm.visibleTabs.map((t) => Number(
+          t && typeof t === 'object' ? (t.id ?? t.value ?? t.tab_id) : t))
+          .filter((n) => Number.isFinite(n))
+      : Object.values(FC_NORMAL_TAB_IDS);
+    const keys = [...new Set(ids.map((id) => rev[id]).filter(Boolean))];
+    const activeId = vm ? Number(vm.activeTab) : NaN;
+    const key = rev[activeId] || keys[0] || 'verification';
+    return { vm, keys, key, idx: Math.max(0, keys.indexOf(key)) };
+  }
+  function fcTabMissing428(detail, key) {
+    const out = [];
+    const add = (x) => { if (x && !out.includes(x)) out.push(x); };
+    if (!detail) { add('fill did not run'); return out; }
+    if (detail.success === false && detail.message) add(detail.message);
+    const pats = {
+      personal: /head:|name|father|mother|marital|spouse|mobile|religion|gender|nationality|education|profession/i,
+      address: /address|division|district|upazila|union|ward|village|post|mobile/i,
+      program: /programme|program|allowance/i,
+      bank: /bank|branch|account|mfs/i,
+      pmt: /pmt/i,
+      family: /member|education|profession|marital|health|ssnp|dss|facility|literacy|student|govt/i,
+      cash_usage: /cash/i,
+      photos: /photo|image|signature|house/i,
+      external: /external|ethnic|abroad/i,
+      consent: /consent|missing/i,
+    };
+    const pat = pats[key];
+    const all = [...(detail.optionUnfilled || []),
+      ...(detail.correctionsPending || [])];
+    if (pat) all.filter((x) => pat.test(String(x))).forEach(add);
+    if (key === 'photos') {
+      const ph = detail.photos || {};
+      for (const f of (ph.failed || [])) {
+        add('Photo failed: ' + (f.slot || 'photo')
+          + (f.message ? ' (' + f.message + ')' : ''));
+      }
+      for (const slot of (ph.requiredMissing || [])) {
+        add('Required photo missing: ' + slot);
+      }
+      if (ph.deferred || ph.pendingVerification) {
+        add('Photos pending verification');
+      }
+    }
+    if (key === 'consent') (detail.consentMissing || []).forEach(add);
+    if (key === 'cash_usage' && detail.cashUsage
+        && detail.cashUsage.cashVerified === false) {
+      add('Cash usage total not verified');
+    }
+    return out;
+  }
+  async function fcRunNormalTabFill428(payload, opts) {
+    const info = fcNormalTabInfo428();
+    const detail = await runAutofill(payload, {
+      inner: true, tabScope428: info.key,
+      dataOnly426: !!(opts && opts.dataOnly426) });
+    const missing = fcTabMissing428(detail, info.key);
+    const out = { ...(detail || {}), version: FC_INJECT_VERSION,
+      autofillMode428: 'tab', tabKey428: info.key,
+      success: !missing.length && (!detail || detail.success !== false),
+      consentMissing: info.key === 'consent'
+        ? ((detail && detail.consentMissing) || []) : [],
+      message: 'Tab Fill (' + info.key + '): current tab only filled'
+        + (missing.length
+          ? ' — incomplete: ' + missing.join('; ')
+            + '. Fix, then press Tab Fill again or Next manually.'
+          : ' — press Next yourself.') };
+    fcDispatchAutofill(payload, out);
+    return out;
+  }
+  async function fcRunNormalTabAuto428(payload) {
+    const done = [];
+    let lastDetail = null;
+    for (let guard = 0; guard < 16; guard++) {
+      const info = fcNormalTabInfo428();
+      if (!info.vm || !info.keys.length) {
+        const out = { version: FC_INJECT_VERSION, success: false,
+          autofillMode428: 'tab-auto', consent: 'manual',
+          consentMissing: [],
+          message: 'Tab Auto stopped: normal form tabs not found.' };
+        fcDispatchAutofill(payload, out);
+        return out;
+      }
+      if (info.key === 'nominee') {
+        const nextKey = info.keys.slice(info.idx + 1)
+          .find((k) => k !== 'nominee');
+        if (!nextKey) break;
+        if (typeof info.vm.goToTab === 'function') {
+          await info.vm.goToTab(fcNormalTabId(nextKey));
+        } else if ('activeTab' in info.vm) {
+          info.vm.activeTab = fcNormalTabId(nextKey);
+        }
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      try { seqStatusPill('Tab Auto: filling ' + info.key + '…'); } catch (_) {}
+      const detail = await runAutofill(payload, {
+        inner: true, tabScope428: info.key });
+      lastDetail = detail;
+      const missing = fcTabMissing428(detail, info.key);
+      if (missing.length) {
+        const out = { ...(detail || {}), version: FC_INJECT_VERSION,
+          success: false, autofillMode428: 'tab-auto',
+          tabKey428: info.key,
+          message: 'Tab Auto stopped at ' + info.key
+            + ': incomplete: ' + missing.join('; ')
+            + (done.length ? ' (done: ' + done.join(', ') + ')' : '')
+            + '. Fix and press Tab Auto to continue.' };
+        fcDispatchAutofill(payload, out);
+        return out;
+      }
+      done.push(info.key);
+      if (info.key === 'consent' || info.idx >= info.keys.length - 1) break;
+      const nextKey = info.keys.slice(info.idx + 1)
+        .find((k) => k !== 'nominee') || 'consent';
+      // Auto Next: website Next button first (saves draft),
+      // then goNextTab/goToTab. Wait for tab to advance.
+      const beforeId = Number(info.vm.activeTab);
+      let advanced = false;
+      const nextBtn = [...document.querySelectorAll('button')].find((b) =>
+        !b.closest('#fc-floating-root,#fc-helper-root,#fc-seq-status')
+        && !b.disabled && /পরবর্তী ধাপ|next/i.test(b.textContent || ''));
+      try {
+        if (nextBtn) nextBtn.click();
+        else if (typeof info.vm.goNextTab === 'function') {
+          await info.vm.goNextTab();
+        } else if (typeof info.vm.goToTab === 'function') {
+          await info.vm.goToTab(fcNormalTabId(nextKey));
+        } else if ('activeTab' in info.vm) {
+          info.vm.activeTab = fcNormalTabId(nextKey);
+        }
+      } catch (_) {}
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250));
+        const now = fcNormalTabInfo428();
+        if (now.key !== info.key
+            || Number(now.vm && now.vm.activeTab) !== beforeId) {
+          advanced = true; break;
+        }
+      }
+      if (!advanced) {
+        const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
+          success: false, autofillMode428: 'tab-auto',
+          tabKey428: info.key,
+          message: 'Tab Auto stopped at ' + info.key
+            + ': filled, but Next did not advance (website validation).'
+            + ' Fix this tab, then press Tab Auto to continue.' };
+        fcDispatchAutofill(payload, out);
+        return out;
+      }
+    }
+    try { seqStatusPill(''); } catch (_) {}
+    const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
+      success: true, autofillMode428: 'tab-auto',
+      message: 'Tab Auto complete: ' + done.join(' → ')
+        + '. Consent checked last only when complete.' };
+    fcDispatchAutofill(payload, out);
+    return out;
+  }
   function fcReplaceExcessMemberRows(vmMembers, targetMemberList, payload) {
     const rows = vmMembers && Array.isArray(vmMembers.familyMembers)
       ? vmMembers.familyMembers : [];
@@ -16875,14 +17096,32 @@ function fcChapraPaymentBanks(locationIds) {
       // (v4.9.426) One tab inject -> save -> continue next tab.
       // No prefill-all (supersedes v422); members fill when the
       // family_members tab is reached in sequence.
+      // (v4.9.428) Tab Fill / Tab Auto scope the SAME fill core
+      // to one tab (normal key or halnagad key); Full = no scope.
+      const tabScope428 = seqOpts.tabScope428
+        ? (fcHalForm ? fcNormalizeHalnagadTabKey(seqOpts.tabScope428)
+          : String(seqOpts.tabScope428)) : '';
+      const scoped428 = !!tabScope428;
+      const scopeIs428 = (...keys) => !scoped428 || keys.includes(tabScope428);
       const halScoped = !!(seqOpts.inner && fcHalForm && halTabKey);
-      const halNeedsDynamic = !halScoped
-        || ['family_card_info', 'eligibility'].includes(halTabKey);
-      const halNeedsBranch = !halScoped || halTabKey === 'bank_mfs_info';
-      const halNeedsCash = !halScoped || halTabKey === 'cash_usage';
-      const halNeedsAddress = !halScoped || halTabKey === 'address';
-      const halNeedsOptionSync = !halScoped
-        || !['cash_usage', 'consent'].includes(halTabKey);
+      const halNeedsDynamic = tabScope428
+        ? ['family_card_info', 'eligibility', 'program', 'pmt'].includes(tabScope428)
+        : (!halScoped || ['family_card_info', 'eligibility'].includes(halTabKey));
+      const halNeedsBranch = tabScope428
+        ? ['bank_mfs_info', 'bank'].includes(tabScope428)
+        : (!halScoped || halTabKey === 'bank_mfs_info');
+      const halNeedsCash = tabScope428 ? tabScope428 === 'cash_usage'
+        : (!halScoped || halTabKey === 'cash_usage');
+      const halNeedsAddress = tabScope428 ? tabScope428 === 'address'
+        : (!halScoped || halTabKey === 'address');
+      const halNeedsOptionSync = tabScope428
+        ? ['personal', 'personal_info', 'family', 'family_members',
+           'address', 'bank', 'bank_mfs_info'].includes(tabScope428)
+        : (!halScoped || !['cash_usage', 'consent'].includes(halTabKey));
+      const scopeFamily428 = scopeIs428('family', 'family_members');
+      const scopePersonal428 = scopeIs428('personal', 'personal_info', 'verification');
+      const scopeAddress428 = scopeIs428('address');
+      const scopeBank428 = scopeIs428('bank', 'bank_mfs_info');
       const seqStoppedDetail = (message) => ({
         version: FC_INJECT_VERSION, success: false, stopped: true,
         consent: 'manual', consentMissing: [],
@@ -17028,7 +17267,7 @@ function fcChapraPaymentBanks(locationIds) {
       const familyReligionId = detectFamilyReligionId(payload);
       let memberRowNote = '';
 
-      if (payload.full_form_dump) {
+      if (!scoped428 && payload.full_form_dump) {
         const dump = payload.full_form_dump;
         // (v76) A stale dump name never overwrites a locked name or
         // the panel record's name — only a recorded correction may
@@ -17164,7 +17403,7 @@ function fcChapraPaymentBanks(locationIds) {
             ? (vmMembers.familyMembers.find(r => r && r.is_self) || vmMembers.familyMembers[0] || null)
             : null;
           const headLocked = lockedFieldSet(headRowForLock);
-          if (!fcHalForm && !headLocked.has('verification_type')) setReactive(vmHead, headTarget, 'verification_type', headIsNID ? 1 : 2);
+          if (scopePersonal428 && !fcHalForm && !headLocked.has('verification_type')) setReactive(vmHead, headTarget, 'verification_type', headIsNID ? 1 : 2);
           // (v47) Never write a blank ID / DOB / name over a filled
           // one: the panel sends '' when it has no value for a
           // person, and that '' used to wipe a name the site (NID
@@ -17172,21 +17411,21 @@ function fcChapraPaymentBanks(locationIds) {
           // the form — the draft then saved empty. A non-blank panel
           // value still overwrites, as before: the panel is the
           // source of truth and a name fixed there must still land.
-          if (!fcHalForm && !headLocked.has('nid') && !headLocked.has('brn_id') && hasTextVal(cleanHeadId)) {
+          if (scopePersonal428 && !fcHalForm && !headLocked.has('nid') && !headLocked.has('brn_id') && hasTextVal(cleanHeadId)) {
             setReactive(vmHead, headTarget, 'verification_number', cleanHeadId);
           }
-          if (!fcHalForm && !headLocked.has('dob') && hasTextVal(headModelDob)
+          if (scopePersonal428 && !fcHalForm && !headLocked.has('dob') && hasTextVal(headModelDob)
               && !fcAdminDobLockedFrom(headTarget, vmHead)) {
             setReactive(vmHead, headTarget, 'date_of_birth', headModelDob);
           }
 
-          if (!fcHalForm && (!headLocked.has('name_bn') || isDigitsOnlyName(headTarget.name_bn)) && hasTextVal(h.name_bn)) setReactive(vmHead, headTarget, 'name_bn', h.name_bn);
-          if (!fcHalForm && (!headLocked.has('name_en') || isDigitsOnlyName(headTarget.name_en)) && hasTextVal(h.name_en)) setReactive(vmHead, headTarget, 'name_en', h.name_en);
-          if (!fcHalForm && (!headLocked.has('father_name_bn') || isDigitsOnlyName(headTarget.father_name_bn))) {
+          if (scopePersonal428 && !fcHalForm && (!headLocked.has('name_bn') || isDigitsOnlyName(headTarget.name_bn)) && hasTextVal(h.name_bn)) setReactive(vmHead, headTarget, 'name_bn', h.name_bn);
+          if (scopePersonal428 && !fcHalForm && (!headLocked.has('name_en') || isDigitsOnlyName(headTarget.name_en)) && hasTextVal(h.name_en)) setReactive(vmHead, headTarget, 'name_en', h.name_en);
+          if (scopePersonal428 && !fcHalForm && (!headLocked.has('father_name_bn') || isDigitsOnlyName(headTarget.father_name_bn))) {
             if (hasTextVal(h.father_name_bn)) setReactive(vmHead, headTarget, 'father_name_bn', h.father_name_bn);
             if (hasTextVal(h.father_name_en)) setReactive(vmHead, headTarget, 'father_name_en', h.father_name_en);
           }
-          if (!fcHalForm && (!headLocked.has('mother_name_bn') || isDigitsOnlyName(headTarget.mother_name_bn))) {
+          if (scopePersonal428 && !fcHalForm && (!headLocked.has('mother_name_bn') || isDigitsOnlyName(headTarget.mother_name_bn))) {
             if (hasTextVal(h.mother_name_bn)) setReactive(vmHead, headTarget, 'mother_name_bn', h.mother_name_bn);
             if (hasTextVal(h.mother_name_en)) setReactive(vmHead, headTarget, 'mother_name_en', h.mother_name_en);
           }
@@ -17202,9 +17441,11 @@ function fcChapraPaymentBanks(locationIds) {
           // (v246) Halnagad applicant mobile only on
           // family_card_info here (personal_info returned
           // above); other halnagad tabs never write form.mobile.
-          const halApplicantMobileTab = !fcHalForm
+          const halApplicantMobileTab = (scopePersonal428 || scopeAddress428
+            || tabScope428 === 'family_card_info')
+            && (!fcHalForm
             || halTabKey === 'family_card_info'
-            || halTabKey === 'personal_info';
+            || halTabKey === 'personal_info');
           if (halApplicantMobileTab
               && (fcHalForm || !headLocked.has('mobile_number'))
               && (h.mobile_number || fcPanelMobile(payload))) {
@@ -17227,6 +17468,8 @@ function fcChapraPaymentBanks(locationIds) {
             ['account_number', fcExplicitBankAccount(payload).account_number]
           ];
           for (const [key, val] of headTextFields) {
+            if (scoped428 && ((key === 'account_name' || key === 'account_number')
+                ? !scopeBank428 : !scopePersonal428)) continue;
             if (fcHalForm && fcIsHalnagadPersonalKey(key)) continue; // personal only form.mobile/spouse on personal tab
             if (fcHalForm && (key === 'account_name' || key === 'account_number')) continue; // (v246) halnagad bank null below
             if (val === undefined || val === null || String(val).trim() === '' || !(key in headTarget)) continue;
@@ -17241,7 +17484,7 @@ function fcChapraPaymentBanks(locationIds) {
               setReactive(vmHead, headTarget, key, v);
             }
           }
-          if (!fcHalForm) {
+          if (scopePersonal428 && !fcHalForm) {
             const corrH = (payload.corrections
               && payload.corrections.head) || {};
             const maritalNow = fcFirstValidMaritalId(
@@ -17258,12 +17501,12 @@ function fcChapraPaymentBanks(locationIds) {
           // (v171) Account name/number: explicit panel only.
           // Clear any pre-existing watcher-copied mobile /
           // Not Applicable already in the model.
-          if (fcHalForm) {
+          if (scopeBank428 && fcHalForm) {
             fcHalnagadBankNullObj(headTarget, vmHead);
             if (vmHead && vmHead.bankForm) {
               fcHalnagadBankNullObj(vmHead.bankForm, vmHead);
             }
-          } else {
+          } else if (scopeBank428) {
             fcClearBankAccountObj(headTarget,
               fcExplicitBankAccount(payload), vmHead);
           }
@@ -17281,7 +17524,7 @@ function fcChapraPaymentBanks(locationIds) {
           // fill it from the form's own list when present, else the
           // payload's value when it is a real id, else 105.
           // Empty-only: never overwrites a value already on the form.
-          if (!fcHalForm && 'nationality' in headTarget && isEmptyModelVal(headTarget.nationality)) {
+          if (scopePersonal428 && !fcHalForm && 'nationality' in headTarget && isEmptyModelVal(headTarget.nationality)) {
             const natList = (vmHead && Array.isArray(vmHead.nationality)) ? vmHead.nationality : null;
             let natId = null;
             if (natList && natList[0] && natList[0].id !== undefined && natList[0].id !== null && String(natList[0].id).trim() !== '') natId = natList[0].id;
@@ -17312,7 +17555,7 @@ function fcChapraPaymentBanks(locationIds) {
             && String(payload.form_defaults.village || '').trim()
             && String(payload.form_defaults.village).trim()
               === String(h.address_text || '').trim());
-          for (const [key, val] of addrTextPairs) {
+          for (const [key, val] of (scopeAddress428 ? addrTextPairs : [])) {
               if (val === undefined || val === null || String(val).trim() === '') continue;
             const v = String(val).trim();
             // (v4.9.416) Edited gram overwrites Setting gram
@@ -17327,7 +17570,7 @@ function fcChapraPaymentBanks(locationIds) {
           }
           // (v246) Permanent mobile explicit state only;
           // absent preserves owner/addressForm server value.
-          {
+          if (scopeAddress428) {
             const permState = fcPermanentMobileState(payload);
             if (permState.has) {
               if ('permanent_mobile' in headTarget
@@ -17343,7 +17586,7 @@ function fcChapraPaymentBanks(locationIds) {
             }
           }
 
-          if (!fcHalForm && !isVerificationPage) {
+          if (scopePersonal428 && !fcHalForm && !isVerificationPage) {
             if (!headLocked.has('gender_id')) {
               setReactive(vmHead, headTarget, 'gender_id', headGenderId);
             }
@@ -17353,14 +17596,14 @@ function fcChapraPaymentBanks(locationIds) {
           }
         }
 
-        if (isVerificationPage && cleanHeadId) {
+        if (scopePersonal428 && isVerificationPage && cleanHeadId) {
           const nidInp = document.querySelector('input[name*="nid" i], input[name*="verification" i], input[placeholder*="জাতীয় পরিচয়পত্র"], input[placeholder*="এনআইডি"], input[type="text"]:not([placeholder*="ক্যাপচা"]):not([placeholder*="উত্তর"])');
           if (nidInp && !nidInp.readOnly && !nidInp.disabled) {
             setNativeInputValue(nidInp, cleanHeadId);
           }
         }
 
-        if (!fcHalForm && !(headTarget && fcAdminDobLockedFrom(headTarget, vmHead))) await selectDateViaVuetifyCalendar(h.dob, 0);
+        if (scopePersonal428 && !fcHalForm && !(headTarget && fcAdminDobLockedFrom(headTarget, vmHead))) await selectDateViaVuetifyCalendar(h.dob, 0);
       }
 
       const allPeopleForCount = [];
@@ -17470,7 +17713,7 @@ function fcChapraPaymentBanks(locationIds) {
       // Cash usage (v27): how many categories were filled + the total.
       let cashUsage = { filled: 0, total: 0 };
 
-      if (vmMembers && Array.isArray(vmMembers.familyMembers)) {
+      if (scopeFamily428 && vmMembers && Array.isArray(vmMembers.familyMembers)) {
         const row0 = vmMembers.familyMembers[0];
         const r0Id = row0 ? String(row0.verification_number || row0.nid || row0.brn_id || '').trim() : '';
         const hasLockedFirstRowDom = Boolean(document.querySelector('.bg-gray-cursor-not-allowed'));
@@ -17888,8 +18131,18 @@ function fcChapraPaymentBanks(locationIds) {
         }
       }
 
-      defs.branch_name_id=payload.head&&payload.head.branch_name_id; defs.branch_name=payload.head&&payload.head.branch_name; applySmartFormDefaults(vmHead, vmMembers, counts, defs, targetMemberList.length, payload);
-      syncAllGenderAndReligionSelects(headGenderId, targetMemberList, row0IsHead, familyReligionId, isVerificationPage, vmMembers && vmMembers.familyMembers, headTarget);
+      if (!targetMemberList.length) {
+        // (v4.9.428) Scoped non-family tab: target list for
+        // counts/dynamic/consent proof only, no row writes.
+        targetMemberList = [
+          ...(payload.head ? [{ ...payload.head, relation: 'Head/Self',
+            relationship_id: 260, is_self: true }] : []),
+          ...(Array.isArray(payload.family_members)
+            ? payload.family_members : [])];
+        row0IsHead = !!payload.head;
+      }
+      defs.branch_name_id=payload.head&&payload.head.branch_name_id; defs.branch_name=payload.head&&payload.head.branch_name; applySmartFormDefaults(vmHead, vmMembers, counts, defs, targetMemberList.length, payload, tabScope428);
+      if (scopeFamily428 || scopePersonal428) syncAllGenderAndReligionSelects(headGenderId, targetMemberList, row0IsHead, familyReligionId, isVerificationPage, vmMembers && vmMembers.familyMembers, headTarget);
 
       // NEW: fill the dropdowns/radios the old injector skipped (livelihood,
       // literacy, education, marital, health, disability type, SSNP/DSS
@@ -17948,7 +18201,7 @@ function fcChapraPaymentBanks(locationIds) {
       // so without this a corrected name never lands. Runs on every
       // fill that carries one, fast path or not (the count already
       // skips the fast path, so the passes below run too).
-      applyNameCorrections(correctionSets.name, memberSets.nameByIdx, vmHead, vmMembers, headTarget, targetMemberList,
+      if (scopePersonal428 || scopeFamily428) applyNameCorrections(correctionSets.name, memberSets.nameByIdx, vmHead, vmMembers, headTarget, targetMemberList,
         { halnagadPersonalMobileOnly: fcHalForm });
       // Fast path: if the form already holds this payload
       // completely, skip the passes and their waits — a re-click
@@ -18024,13 +18277,13 @@ function fcChapraPaymentBanks(locationIds) {
         if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
         const memberRows = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
         optionUnfilled = (halNeedsOptionSync && !seqOpts.requestSynthetic)
-          ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, isRefill, correctionSets)
+          ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, isRefill, correctionSets, null, { scope428: tabScope428 })
           : [];
         { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
         await new Promise(r => setTimeout(r, isRefill ? 150 : 900));
         const lateUnfilled = (halNeedsOptionSync && !seqOpts.requestSynthetic)
-          ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: correctionSets.count === 0 })
+          ? await syncOptionSelects(vmHead, vmMembers, memberRows, targetMemberList, headTarget, payload.head || null, defs, true, correctionSets, null, { background: correctionSets.count === 0, scope428: tabScope428 })
           : [];
         { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
@@ -18049,7 +18302,7 @@ function fcChapraPaymentBanks(locationIds) {
         // Unchanged missing fingerprint three passes running stops
         // early (e.g. Q22 ambiguous manual pick) with honest notes.
         let dynRes = halNeedsDynamic
-          ? await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt, { payload, halnagad: !!(seqOpts && seqOpts.halnagad) })
+          ? await syncDynamicSections(vmHead, allVms, headTarget, memberRows, targetMemberList, payload.head || null, counts, defs, false, forcePmt, { payload, halnagad: !!(seqOpts && seqOpts.halnagad), scope428: tabScope428, programmeOnly: ['program','family_card_info'].includes(tabScope428), pmtOnly428: ['pmt','eligibility'].includes(tabScope428), onlyPmtIds: ['program','family_card_info'].includes(tabScope428) ? [] : undefined, onlyProgIds: ['pmt','eligibility'].includes(tabScope428) ? [] : undefined })
           : { unfilled: [], gridNotes: [], progMissing: [] };
         { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         let dynUnfilledAll = [...(dynRes.unfilled || [])];
@@ -18077,7 +18330,7 @@ function fcChapraPaymentBanks(locationIds) {
               const vmM2 = fresh2.vmMembers || vmMembers;
               if (vmM2 && Array.isArray(vmM2.familyMembers) && vmM2.familyMembers.length) rows2 = vmM2.familyMembers;
             } catch (_) {}
-            dynRes = await syncDynamicSections(vh2, vms2, ht2, rows2, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400, payload, halnagad: !!(seqOpts && seqOpts.halnagad) });
+            dynRes = await syncDynamicSections(vh2, vms2, ht2, rows2, targetMemberList, payload.head || null, counts, defs, true, forcePmt, { waitMs: 400, payload, halnagad: !!(seqOpts && seqOpts.halnagad), scope428: tabScope428, programmeOnly: ['program','family_card_info'].includes(tabScope428), pmtOnly428: ['pmt','eligibility'].includes(tabScope428), onlyPmtIds: ['program','family_card_info'].includes(tabScope428) ? [] : undefined, onlyProgIds: ['pmt','eligibility'].includes(tabScope428) ? [] : undefined });
             { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
             dynUnfilledAll.push(...(dynRes.unfilled || []));
             gridCheckNotes.push(...(dynRes.gridNotes || []));
@@ -18143,7 +18396,7 @@ function fcChapraPaymentBanks(locationIds) {
       // (v132) A normal fill that raced SPA navigation into
       // halnagad arms NOTHING here; only the explicit halnagad
       // sequence (inner runs) arms halnagad watchers.
-      if (!isHalnagadForm && !seqOpts.inner) {
+      if (!isHalnagadForm && !seqOpts.inner && !scoped428) {
         try { watchNormalBankProgramme(vmHead, allVms, vmMembers, headTarget, finalMemberRows, targetMemberList, payload.head || null, counts, defs, payload.head || null, payload); } catch (_) {}
       }
       if (isHalnagadForm && seqOpts.inner && seqOpts.armWatchers) {
@@ -18155,7 +18408,7 @@ function fcChapraPaymentBanks(locationIds) {
 
       // Spouse name (shows only when head marital status = Married): fill
       // from the Husband/Wife member when one is in the household.
-      try {
+      if (scopePersonal428) try {
         const personalWant = fcHalnagadPersonalWant(payload);
         const spouseNames = {bn:personalWant.spouseBn,en:personalWant.spouseEn,
           hasHusband:personalWant.hasHusband};
@@ -18205,7 +18458,11 @@ function fcChapraPaymentBanks(locationIds) {
       // skip logic then sees the stored paths and uploads nothing.
       // A photo failure never fails the fill itself.
       let photoResults = null;
-      if (seqOpts.dataOnly426) {
+      if (scoped428 && !['photos', 'media', 'image'].includes(tabScope428)) {
+        photoResults = { attempted: 0, uploaded: 0, skipped: 0, failed: [],
+          slots: [], deferred: true,
+          note: 'Photos fill on the photos tab.' };
+      } else if (seqOpts.dataOnly426) {
         // (v4.9.426) Normal pre-Verify: all data, NO photos,
         // no draft creation. Pending record + continuation
         // upload photos after Verify, then consent evaluates.
@@ -18262,7 +18519,7 @@ function fcChapraPaymentBanks(locationIds) {
       // mount / rows reorder; background pass strips force, so
       // re-run explicit sync + dynamic with fresh nodes, bounded.
       let landingRows424 = finalMemberRows;
-      if (!fcHalForm && !seqOpts.inner && !seqOpts.requestSynthetic && !alreadyFilled) {
+      if (!fcHalForm && !seqOpts.inner && !seqOpts.requestSynthetic && !alreadyFilled && scopeFamily428) {
         try {
           const cashRows424 = () => ((getVueNodes().allVms || []).find((v) => v && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows;
           let pre424 = correctionLanding(correctionsHead, memberSets, headTarget, landingRows424, targetMemberList, cashRows424(), { owner: vmHead, mode: 'normal' });
@@ -18299,7 +18556,7 @@ function fcChapraPaymentBanks(locationIds) {
       // tabs do not touch consent at all.
       const routeFlipped = !seqOpts.inner && fcOnHalnagadForm(allVms);
       // Halnagad consent manual only: never evaluate/tick/untick.
-      const consentEvaluate = !seqOpts.inner && !fcHalForm && !routeFlipped;
+      const consentEvaluate = !seqOpts.inner && !fcHalForm && !routeFlipped && scopeIs428('consent');
       const consentMissing = consentEvaluate
         ? consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras) : [];
       // (v141) Partial normal flow: consent is never
@@ -19925,7 +20182,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return { ok: true, skippedTabs, skippedVerified: false, recovered: true };
   }
-  async function runHalnagadSequential(payload) {
+  async function runHalnagadSequential(payload, seqMode428) {
     if (payload && payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
     {
       const conflicts = fcCanonicalizePayload(payload || {});
@@ -19979,6 +20236,8 @@ candidates.sort((a, b) => a.rank - b.rank);
     let lastDetail = null, stopTab = '', stopReason = '';
     let skippedTabs = [], skippedVerified = true;
     let resumeQueue = null; // planned tab keys, consent last
+    const tabFill428 = !!(seqMode428 && seqMode428.tabFill428);
+    let tabFillKey428 = '';
     const runHalnagadInnerFill = async (info, extra) => {
       // (v136) Stop polling + hard cap around every inner fill.
       // Image cap 60s; other tabs 90s. Timeout/Stop returns an
@@ -19999,6 +20258,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         innerPromise = Promise.resolve(runAutofill(payload, {
           inner: true, finalTab: !!(info && info.isLast),
           armWatchers: !!(info && info.isLast) && !(payload && payload._fcRequestMode), tabKey,
+          tabScope428: tabFill428 ? tabKey : '',
           skippedTabs, skippedVerified, ...(extra || {}),
           stopToken: token,
           stopCheck: () => token.stopped || seqStopExplicit || halnagadSeqStop,
@@ -20241,6 +20501,14 @@ candidates.sort((a, b) => a.rank - b.rank);
             seqStatusPill('Halnagad: resuming at ' + resumeQueue[0]
               + (skippedTabs.length
                 ? ' (saved: ' + skippedTabs.join(', ') + ')' : '') + '…');
+            if (tabFill428) {
+              // (v4.9.428) Current tab only: no resume plan,
+              // no navigation, no save/Next after fill.
+              tabFillKey428 = infoS.key;
+              resumeQueue = [infoS.key];
+              if (infoS.key !== 'nominee') stopReason = '';
+              seqStatusPill('Tab Fill: filling ' + infoS.key + ' only…');
+            }
           }
         }
       }
@@ -20351,6 +20619,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         const missing = perTabMissingFields(detail, info, vm, payload);
         if (missing.length) {
           stopReason = 'incomplete on ' + info.key + ': ' + missing.join('; ');
+          break;
+        }
+        if (tabFill428) {
+          doneTabs.push(info.key);
+          if (lastDetail) lastDetail.tabFill428 = true;
+          stopReason = '';
           break;
         }
         if (info.isLast) {
@@ -20623,7 +20897,10 @@ candidates.sort((a, b) => a.rank - b.rank);
         ? ' Request Test complete: halnagad draft saved and read back — not submitted.'
         : requestFinalDone
           ? ' Request Submit complete: halnagad finalized.'
-          : ' Halnagad sequence complete: ' + doneTabs.join(' → ')
+          : tabFill428
+            ? ' Tab Fill (' + (tabFillKey428 || doneTabs[0] || 'tab')
+              + '): current tab only filled — press Next yourself. Consent and Submit are manual.'
+            : ' Halnagad sequence complete: ' + doneTabs.join(' → ')
             + (skippedTabs.length ? ' (earlier tabs recovered and verified: ' + skippedTabs.join(', ') + ')' : '')
             + '. Consent and Submit are manual.';
     if (payload && payload._fcRequestMode && fcReqResult) {
@@ -20718,7 +20995,64 @@ candidates.sort((a, b) => a.rank - b.rank);
   // the live popup is stale: live dialog wins, announced. A gate
   // id for a DIFFERENT person still blocks. Once per dialog;
   // user No/close wins.
-  let halnagadGate = null; // {id, verdict, program, at}
+  let halnagadGate = null; // {id, verdict, program, at, verdictAt, actionAt, headDob}
+  // (v4.9.430) Panel action binding: stamped at Auto-Fill/Request
+  // press time, separate from the benefit verdict timestamp. An
+  // old verdict with a fresh press still binds auto-Yes; a gate
+  // published by benefit check alone is NOT a panel action.
+  let fcHalActionBinding430 = null; // {id, headDob, actionAt, kind}
+  function fcHalBindAction430(id, headDob, kind, actionAt) {
+    const nid = fcHalNormId(id);
+    const dob = fcNormalizeDobIso(headDob || '');
+    if (!nid || !dob) return null;
+    fcHalActionBinding430 = { id: nid, headDob: dob,
+      actionAt: Number(actionAt) || Date.now(), kind: kind || 'autofill' };
+    return fcHalActionBinding430;
+  }
+  function fcHalPopupDecision430(input) {
+    const now = Number(input && input.now) || Date.now();
+    const formId = fcHalNormId(input && input.formId);
+    const formDob = fcNormalizeDobIso((input && input.formDob) || '');
+    const carriers = [];
+    const add = (kind, c, at) => {
+      if (c && fcHalNormId(c.id)) carriers.push({ kind,
+        id: fcHalNormId(c.id),
+        headDob: fcNormalizeDobIso(c.headDob || c.dob || ''),
+        at: Number(at) || 0 });
+    };
+    add('action', input && input.action, input && input.action && input.action.actionAt);
+    add('token', input && input.token, input && input.token && input.token.at);
+    add('record', input && input.pre, input && input.pre && input.pre.at);
+    if (input && input.gate && Number(input.gate.actionAt)) {
+      add('gate-action', input.gate, input.gate.actionAt);
+    }
+    const identityOk = (c) => !!c.headDob
+      && fcHalIdsCompatible(c.id, formId, c.headDob)
+      && (!formDob || formDob === c.headDob);
+    const fresh = (c) => c.at > 0 && c.at <= now + 60000
+      && now - c.at < 1800000;
+    const bound = carriers.find((c) => fresh(c) && identityOk(c));
+    if (bound) return { bound: true, via: bound.kind, reasonKind: '', reason: '' };
+    if (carriers.some((c) => !identityOk(c))) {
+      return { bound: false, reasonKind: 'identity-mismatch',
+        reason: 'identity mismatch — popup identity does not match the panel action head ID+DOB — tap Yes manually' };
+    }
+    const gate = input && input.gate;
+    const gateAt = gate ? (Number(gate.actionAt) || Number(gate.verdictAt)
+      || Number(gate.at) || 0) : 0;
+    if (carriers.length || (gate && fcHalNormId(gate.id))) {
+      if (gateAt && now - gateAt >= 1800000) {
+        return { bound: false, reasonKind: 'gate-expired',
+          reason: 'gate expired — panel action/benefit gate is older than 30 minutes — press Auto-Fill again or tap Yes manually' };
+      }
+      if (carriers.length && carriers.every((c) => !fresh(c))) {
+        return { bound: false, reasonKind: 'gate-expired',
+          reason: 'gate expired — panel action is older than 30 minutes — press Auto-Fill again or tap Yes manually' };
+      }
+    }
+    return { bound: false, reasonKind: 'token-record-missing',
+      reason: 'token/record missing — no panel Auto-Fill/Request action bound to this popup — tap Yes manually' };
+  }
   const halnagadYesClicked = new Set();
   let halnagadUserSaidNo = '';
   // (v156) Auto-Yes once per dialog OPENING/run, not forever per
@@ -20756,6 +21090,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       const tok = fcAutoStartToken();
       if (tok) return 'tok:' + (tok.fingerprint || '') + ':' + (tok.dialogAt || '');
     } catch (_) {}
+    if (fcHalActionBinding430) {
+      return 'action:' + (fcHalActionBinding430.actionAt || '');
+    }
     return halnagadGate ? 'gate:' + (halnagadGate.at || '') : 'page';
   }
   function fcHalYesBlocked(reason) {
@@ -20789,7 +21126,9 @@ candidates.sort((a, b) => a.rank - b.rank);
   // popup has been visible briefly (~1.5s) so the user can see it.
   const fcTabViewDialogSeenAt = new Map();
   function fcGateExpired() {
-    return !halnagadGate || Date.now() - (halnagadGate.at || 0) >= 1800000;
+    if (!halnagadGate) return true;
+    const at430 = Number(halnagadGate.actionAt) || Number(halnagadGate.at) || 0;
+    return Date.now() - at430 >= 1800000;
   }
 
   let fcArmOnlyGeneration = 0;
@@ -20877,6 +21216,18 @@ candidates.sort((a, b) => a.rank - b.rank);
         || (formDob409 && panelDob && formDob409!==panelDob)));
     const verified = vm.nidVerified === true || Number(vm.status_code) === 200
       || data.nidVerified === true || Number(data.status_code) === 200;
+    // (v4.9.429) Already verified same ID+exact DOB anywhere in
+    // site state: reuse, no captcha, no verification API, no
+    // tuple rewrite. Different person still stops below.
+    if (panelType === 1 && panelId && panelDob
+        && typeof fcAlreadyVerified429 === 'function') {
+      const reuse429 = fcAlreadyVerified429(panelId, panelDob) || {};
+      if (reuse429.verified && !identityMismatch) {
+        return { ok: true, formFound: true, alreadyVerified: true,
+          reused429: true, corrections429: reuse429.corrections || {},
+          missing: [], captchaNeeded: false, changed: [] };
+      }
+    }
     if (verified && identityMismatch) {
       return { ok: false, formFound: true, verifiedMismatch: true,
         missing: [], captchaNeeded: false, changed: [] };
@@ -21114,6 +21465,101 @@ candidates.sort((a, b) => a.rank - b.rank);
       },
     };
   }
+  // (v4.9.429) Already-verified NID reuse: site state proves
+  // verification only when a connected VM carries the site
+  // verified flag (nidVerified / status_code 200 /
+  // isApplicantVerified, app.js verifyCard + draft hydration)
+  // AND that same VM's identity carriers match the expected
+  // head ID (13<->17, 10-digit smart only with exact DOB)
+  // AND exact DOB (admin-locked blank DOB is the site's own
+  // locked state). Different person/DOB or unproven state
+  // returns verified:false and verification runs normally.
+  // Corrections (server-locked name/gender/age) ride along.
+  function fcAlreadyVerified429(expectedId, expectedDob, vms) {
+    const out = { verified: false, corrections: {} };
+    const wantId = String(expectedId || '').replace(/\D+/g, '');
+    const wantDob = fcNormalizeDobIso(expectedDob || '');
+    if (!wantId || !wantDob) return out;
+    let list = Array.isArray(vms) && vms.length ? vms.slice() : [];
+    if (!list.length) {
+      try {
+        const nodes = getVueNodes();
+        list = [nodes.vmHead, nodes.vmMembers,
+          ...(nodes.allVms || [])].filter(Boolean);
+      } catch (_) {}
+    }
+    try {
+      const vvm = (typeof fcVerificationVm === 'function')
+        ? fcVerificationVm() : null;
+      if (vvm && !list.includes(vvm)) list.unshift(vvm);
+    } catch (_) {}
+    const seen = new Set();
+    for (const v of list) {
+      if (!v || seen.has(v)) continue;
+      seen.add(v);
+      if (v.$el && v.$el.isConnected === false) continue;
+      try {
+        if ((window.__FC_SYNTHETIC_VMS__ || []).includes(v)) continue;
+      } catch (_) {}
+      const data = (v.data && typeof v.data === 'object') ? v.data : {};
+      const form = (v.form && typeof v.form === 'object') ? v.form : {};
+      const vt = Number(data.verification_type
+        ?? form.verification_type ?? v.verification_type);
+      if (vt === 2) continue; // BRN state never proves NID reuse
+      const flag = v.nidVerified === true
+        || Number(v.status_code) === 200
+        || data.nidVerified === true
+        || Number(data.status_code) === 200
+        || v.isApplicantVerified === true;
+      if (!flag) continue;
+      const ben = v.beneficiary || data.beneficiary || null;
+      const selfRows = (Array.isArray(v.familyMembers)
+        ? v.familyMembers : [])
+        .filter((r) => typeof fcIsProvenSelfRow === 'function'
+          && fcIsProvenSelfRow(r, ben));
+      const sources = [data, form, ben,
+        ben && ben.self_member_source, ...selfRows, v];
+      const ids = []; const dobs = [];
+      for (const src of sources) {
+        for (const id of fcIdentityIdsFrom(src)) {
+          if (!ids.includes(id)) ids.push(id);
+        }
+        for (const d of fcIdentityDobsFrom(src)) {
+          if (!dobs.includes(d)) dobs.push(d);
+        }
+      }
+      if (!ids.length) continue;
+      if (!ids.every((id) => fcIdsMatch(id, wantId, wantDob, true))) continue;
+      const lockedBlank = !dobs.length
+        && typeof fcAdminDobLockedFrom === 'function'
+        && (fcAdminDobLockedFrom(data, v)
+          || fcAdminDobLockedFrom(form, v));
+      if (!lockedBlank
+          && !(dobs.length && dobs.every((d) => d === wantDob))) continue;
+      const corrections = {};
+      const nameBn = [data.name_bn, form.name_bn]
+        .find((x) => typeof x === 'string' && x.trim());
+      const nameEn = [data.name_en, form.name_en]
+        .find((x) => typeof x === 'string' && x.trim());
+      if (nameBn) corrections.name_bn = nameBn.trim();
+      if (nameEn) corrections.name_en = nameEn.trim();
+      const genderRaw = [data.gender_id, form.gender_id, data.gender]
+        .find((x) => x !== undefined && x !== null
+          && String(x).trim() !== '');
+      if (genderRaw !== undefined
+          && typeof fcGenderIdOrNull === 'function') {
+        const g = fcGenderIdOrNull(genderRaw);
+        if (g) corrections.gender_id = [23, 24, 95].includes(g)
+          ? g : (g === 1 ? 23 : g === 2 ? 24 : 95);
+      }
+      const age = Number(data.age ?? form.age);
+      if (Number.isFinite(age) && age > 0 && age <= 130) {
+        corrections.age = Math.floor(age);
+      }
+      return { verified: true, corrections, vm: v };
+    }
+    return out;
+  }
   function fcVerificationState(expectedId, expectedDob) {
     const vm = fcVerificationVm();
     const dialogVm = (typeof halnagadDialogVm === 'function') ? halnagadDialogVm() : null;
@@ -21161,6 +21607,16 @@ candidates.sort((a, b) => a.rank - b.rank);
         });
       } catch (_) {}
     }
+    // (v4.9.429) Verified flag on another VM (draft hydration /
+    // self row / beneficiary carriers) with exact ID+DOB also
+    // proves reuse; identityMismatch above still stands.
+    let reuse429 = null;
+    if (!verified && expectedId && expectedDob407) {
+      try {
+        reuse429 = fcAlreadyVerified429(expectedId, expectedDob407);
+        if (reuse429.verified) verified = true;
+      } catch (_) {}
+    }
     const gateCode = String((dvm && (dvm.halnagadGateCode || dvm.gateCode
       || dvm.eligibilityErrorCode)) || '');
     const dialogExpected = !!(dvm && (dvm.canOfferMigrate === true
@@ -21169,10 +21625,13 @@ candidates.sort((a, b) => a.rank - b.rank);
     const dialogId = dvm && dvm.data
       ? fcHalNormId(dvm.data.verification_number || dvm.data.nid || dvm.data.brn_id) : '';
     return { vm, data, formId, verified,
+      reused429: !!(reuse429 && reuse429.verified),
+      corrections429: (reuse429 && reuse429.corrections) || {},
       siteVerified: siteVerified424, formDob: formDob407,
-      identityMatch: !!(formId && expectedId && fcHalIdsCompatible(formId, expectedId, expectedDob407)
+      identityMatch: !!((reuse429 && reuse429.verified)
+        || (formId && expectedId && fcHalIdsCompatible(formId, expectedId, expectedDob407)
         && (!expectedDob407 || lockedBlank412 || !formDob407
-          || formDob407 === expectedDob407)),
+          || formDob407 === expectedDob407))),
       identityMismatch: !!(formId && expectedId && (!fcHalIdsCompatible(formId, expectedId, expectedDob407)
         || (expectedDob407 && formDob407 && formDob407 !== expectedDob407))),
       dialogOpen: !!(dialogVm && dialogVm.halnagadDialog),
@@ -21372,6 +21831,20 @@ candidates.sort((a, b) => a.rank - b.rank);
     payload._fcAllowDraftCreate = true;
     await fcWaitContinuationPhotoReadiness(payload, rec.id);
     let detail = null;
+    if (!payload._fcRequestMode
+        && fcAutofillMode428(payload) === 'tab') {
+      // (v4.9.428) Tab Fill stays manual after Verify.
+      detail = { version: FC_INJECT_VERSION, success: true,
+        autofillMode428: 'tab', consent: 'manual', consentMissing: [],
+        message: 'Verified — press Tab Fill on the current tab, then Next yourself. Photos fill on the photos tab.' };
+      fcDispatchAutofill(payload, detail);
+      return true;
+    }
+    if (!payload._fcRequestMode
+        && fcAutofillMode428(payload) === 'tab-auto') {
+      detail = await fcRunNormalTabAuto428(payload);
+      return true;
+    }
     if (rec.dataPushed426 && !payload._fcRequestMode
         && consentContext && consentContext.kind === 'normal'
         && fcIdsMatch(consentContext.headId, rec.id, rec.headDob)) {
@@ -21561,15 +22034,27 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcArmOnlyGeneration++;
       fcArmOnlyInFlightKey = '';
       fcCancelPreVerify('cleared', { dispatch: false });
-      halnagadGate = null; fcClearAutoStart(); fcClearHalnagadCarry();
+      halnagadGate = null; fcHalActionBinding430 = null;
+      fcClearAutoStart(); fcClearHalnagadCarry();
       try { fcClearPendingPhotosForFamily(); } catch (_) {}
       return;
     }
     const verdictAt = Number(d.verdictAt) || 0;
+    const actionAt430 = (d.armOnly || d.requestMode)
+      ? (Number(d.actionAt) || Date.now()) : 0;
+    const gateHeadDob430 = fcNormalizeDobIso(d.headDob
+      || (d.autoStart && (d.autoStart.headDob || d.autoStart.dob))
+      || (d.verification && (d.verification.dob
+        || d.verification.date_of_birth)) || '');
     halnagadGate = { id: String(d.id || '').replace(/\D+/g, ''),
       verdict: fcVerdictFresh(verdictAt) ? String(d.verdict || '') : '',
       program: fcVerdictFresh(verdictAt) ? String(d.program || '') : '',
-      at: verdictAt, verdictAt };
+      at: actionAt430 || verdictAt, verdictAt,
+      actionAt: actionAt430, headDob: gateHeadDob430 };
+    if (actionAt430) {
+      fcHalBindAction430(halnagadGate.id, gateHeadDob430,
+        d.requestMode ? 'request' : 'autofill', actionAt430);
+    }
     {
       const cont = fcPreVerifyRecord();
       if (cont && halnagadGate.id && !fcIdsMatch(cont.id, halnagadGate.id, cont.headDob)) {
@@ -21760,6 +22245,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         }
         if (/^(না|no\b)/i.test(txt)) {
           fcClearAutoStart(); // user No wins for this opening
+          fcHalActionBinding430 = null;
           const vm = halnagadDialogVm();
           if (vm && vm.halnagadDialog) {
             halnagadUserSaidNo = String(vm.halnagadDialogAnimKey || '')
@@ -21786,7 +22272,8 @@ candidates.sort((a, b) => a.rank - b.rank);
       try {
         if (!fcInjectorAlive() || halnagadSeqActive) return;
         try { fcTickPreVerifyContinuation(); } catch (_) {}
-        if (halnagadGate && fcGateExpired()) halnagadGate = null;
+        // (v4.9.430) Expired gate is kept so the blocked message
+        // can name gate-expired; decision below never binds it.
         const tokRoute = fcAutoStartToken();
         if (tokRoute && tokRoute.seenHalnagad && !isHalnagadUpdatePath()
             && !halnagadVmNow()) { fcClearAutoStart(); return; }
@@ -21909,28 +22396,25 @@ candidates.sort((a, b) => a.rank - b.rank);
         const liveDialog = true;
         const boundToken = fcAutoStartToken();
         const boundPre = fcPreVerifyRecord();
-        const boundDob416 = (boundToken && boundToken.headDob)
-          || (boundPre && boundPre.headDob) || '';
-        const boundAction = !!((halnagadGate && halnagadGate.id
-            && gateIdMatches(halnagadGate.id, formIdNorm, boundDob416))
-          || (boundToken && fcHalIdsCompatible(boundToken.id, formIdNorm, boundToken.headDob))
-          || (boundPre && fcHalIdsCompatible(boundPre.id, formIdNorm, boundPre.headDob)));
-        if (!boundAction) {
-          if (opening.reported !== 'unbound-dialog') {
-            opening.reported = 'unbound-dialog';
-            fcHalYesBlocked('migration popup is not bound to a panel Auto-Fill/Request action — tap Yes manually');
+        const boundDob416 = (fcHalActionBinding430 && fcHalActionBinding430.headDob)
+          || (boundToken && boundToken.headDob)
+          || (boundPre && boundPre.headDob)
+          || (halnagadGate && halnagadGate.headDob) || '';
+        const decision430 = fcHalPopupDecision430({
+          formId: formIdNorm,
+          formDob: (vm.data && (vm.data.date_of_birth || vm.data.dob)) || '',
+          gate: halnagadGate, token: boundToken, pre: boundPre,
+          action: fcHalActionBinding430, now: Date.now() });
+        if (!decision430.bound) {
+          if (opening.reported !== decision430.reasonKind) {
+            opening.reported = decision430.reasonKind;
+            fcHalYesBlocked(decision430.reason);
           }
           return;
         }
         let reason = '';
-        if (halnagadGate && halnagadGate.id) {
-          if (!gateIdMatches(halnagadGate.id, formIdNorm, boundDob416)) {
-            if (opening.reported !== 'gate-mismatch') {
-              opening.reported = 'gate-mismatch';
-              fcHalYesBlocked('gate identity does not match live dialog identity');
-            }
-            return;
-          }
+        if (halnagadGate && halnagadGate.id
+            && gateIdMatches(halnagadGate.id, formIdNorm, boundDob416)) {
           if (['benefit', 'not_receiving', 'application'].includes(halnagadGate.verdict)) {
             reason = 'benefit record: ' + (halnagadGate.program || progName || halnagadGate.verdict);
           } else if (halnagadGate.verdict === 'none' || halnagadGate.verdict === 'unverifiable') {
@@ -22096,6 +22580,13 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (!fcInjectorAlive()) return;
     const payload = event.detail;
     if (!payload) return;
+    // (v4.9.430) Panel press binds halnagad popup auto-Yes at
+    // press time, whatever the benefit verdict age is.
+    try {
+      fcHalBindAction430(fcPayloadHeadId(payload),
+        fcPayloadHeadDob(payload),
+        payload._fcRequestMode ? 'request' : 'autofill', Date.now());
+    } catch (_) {}
     if (payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
     {
       const conflicts = fcCanonicalizePayload(payload);
@@ -22133,7 +22624,12 @@ candidates.sort((a, b) => a.rank - b.rank);
           fcEvent('HALNAGAD_AUTO_START_ACCEPTED'), { detail: { ...acc } })); } catch (_) {}
       }
       fcCancelPreVerify('halnagad Auto-Fill', { dispatch: false });
-      fcClearAutoStart(); await runHalnagadSequential(payload);
+      fcClearAutoStart();
+      // (v4.9.428) Halnagad Tab Fill = current tab only, no
+      // save/Next; Full and Tab Auto = existing sequence
+      // (one tab inject -> save -> continue, consent manual).
+      await runHalnagadSequential(payload,
+        fcAutofillMode428(payload) === 'tab' ? { tabFill428: true } : null);
     }
     else {
       const fullNormal = async () => {
@@ -22150,7 +22646,12 @@ candidates.sort((a, b) => a.rank - b.rank);
             if (rec && !rec.normal) photoWatchState.pending.delete(pk);
           }
         } catch (_) {}
-        if (payload._fcRequestMode) await fcRunRequestAnyPage(payload, 'normal'); else await runAutofill(payload);
+        if (payload._fcRequestMode) await fcRunRequestAnyPage(payload, 'normal');
+        else if (fcAutofillMode428(payload) === 'tab') {
+          await fcRunNormalTabFill428(payload);
+        } else if (fcAutofillMode428(payload) === 'tab-auto') {
+          await fcRunNormalTabAuto428(payload);
+        } else await runAutofill(payload);
       };
       // (v138) Partial invariant, every unverified normal entry
       // path: benefit none/known/checker-off/imported JSON/
@@ -22272,6 +22773,42 @@ candidates.sort((a, b) => a.rank - b.rank);
       // stays partial below until Verify/dialog decides.
       const verdict426 = String((payload._fcPreVerify
         && payload._fcPreVerify.verdict) || '').toLowerCase();
+      if (verdict426 === 'none' && !fill.verifiedBlank
+          && fcAutofillMode428(payload) !== 'full') {
+        // (v4.9.428) Benefit-none tab modes pre-Verify: Tab
+        // Fill fills current tab only (photos deferred);
+        // Tab Auto fills Verification only, then after Verify
+        // the tab sequence runs (photos after Verify).
+        fcArmAutoStart(payload);
+        fcWatcherEpoch++;
+        clearActiveWatchTimers();
+        fcClearHalnagadCarry();
+        try { consentContext = null; } catch (_) {}
+        const arm428 = fcArmPreVerifyContinuation(payload, fill);
+        if (fcAutofillMode428(payload) === 'tab'
+            && fcNormalTabInfo428().key !== 'verification') {
+          await fcRunNormalTabFill428(payload, { dataOnly426: true });
+        } else {
+          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+            detail: { version: FC_INJECT_VERSION,
+              success: fill.ok && !(arm428 && arm428.armFailed),
+              verificationOnly: true, requestMode: false,
+              _progressRun: 0, requestRun: 0, preVerify: true,
+              autofillMode428: fcAutofillMode428(payload),
+              verificationChanged: fill.changed || [],
+              verificationMissing: fill.missing || [],
+              captchaNeeded: !!fill.captchaNeeded,
+              message: (arm428 && arm428.armFailed)
+                ? 'Verification filled, but continuation could not be armed: '
+                  + arm428.reason + ' — press Tab Auto again after Verify.'
+                : 'Verification filled — complete the captcha, then press Verify. '
+                  + (fcAutofillMode428(payload) === 'tab-auto'
+                    ? 'Tab Auto will then fill tab by tab, photos after Verify, consent last.'
+                    : 'Then press Tab Fill on the next tab.') }
+          }));
+        }
+        return;
+      }
       if (verdict426 === 'none' && !fill.verifiedBlank) {
         fcArmAutoStart(payload);
         fcWatcherEpoch++;
@@ -38240,6 +38777,43 @@ candidates.sort((a, b) => a.rank - b.rank);
     st.resetCaptchaTimeout();
     const generation = st.generation;
     (async () => {
+      // (v4.9.429) Reuse proof at captcha arm: zero captcha
+      // fetch/render and zero card-verification API call.
+      try {
+        const reuse429 = fcAlreadyVerified429(
+          fcPayloadHeadId(payload), fcPayloadHeadDob(payload)) || {};
+        if (reuse429.verified) {
+          payload._fcVerificationReused429 = true;
+          if (typeof fcReqApplyVerifyCorrections425 === 'function') {
+            fcReqApplyVerifyCorrections425(payload,
+              fcVerificationFromPayload(payload),
+              reuse429.corrections || {});
+          }
+          if (st.elapsedTimer) clearInterval(st.elapsedTimer);
+          if (st.timeoutTimer) clearTimeout(st.timeoutTimer);
+          fcReqStep('captcha-image', 'Captcha image', 'skipped',
+            'already verified same NID+DOB — captcha skipped',
+            { silent: true });
+          fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped',
+            'already verified same NID+DOB — verification API skipped',
+            { silent: true });
+          fcReqResultPatch({ captcha: { method: 'none',
+              stage: 'already-verified', attempt: 0 },
+            verification: 'verified' });
+          fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+            captchaAttempt: 0, captchaStage: 'accepted',
+            captchaStatus: 'Already verified same NID+DOB — captcha and verification API skipped.',
+            progressExpand: true });
+          fcReqStep('verification', 'Verification', 'done',
+            'already verified same NID+DOB — reused, no API call');
+          if (st.onVerified) {
+            st.onVerified({ verified: true, reused429: true,
+              corrections429: reuse429.corrections || {},
+              source: st.source });
+          }
+          return;
+        }
+      } catch (_) {}
       let direct;
       try {
         direct = website ? await fcCaptchaFetchWebsite(payload, st)
@@ -39065,10 +39639,27 @@ candidates.sort((a, b) => a.rank - b.rank);
         && existing.identityMatch;
       let alreadyBeneficiary = inMatchingHalnagad
         || resume.mode === 'halnagad' || !!payload._fcKnownBenefit;
+      // (v4.9.429) Already-verified same head ID+exact DOB in
+      // site state: skip captcha + card-verification API and
+      // reuse server-locked corrections. Unproven/different
+      // identity verifies normally below.
+      const reuse429 = (verification.verification_type !== 2)
+        ? (fcAlreadyVerified429(fcPayloadHeadId(payload),
+            fcPayloadHeadDob(payload), getVueNodes().allVms)
+          || { verified: false, corrections: {} })
+        : { verified: false, corrections: {} };
+      if (reuse429.verified) {
+        payload._fcVerificationReused429 = true;
+        if (typeof fcReqApplyVerifyCorrections425 === 'function') {
+          fcReqApplyVerifyCorrections425(payload, verification,
+            reuse429.corrections || {});
+        }
+      }
       const alreadyVerified = resume.verificationDone
         || inMatchingHalnagad
         || (existing.kind === 'normal' && !!existing.draftId
           && existing.identityMatch)
+        || reuse429.verified
         || (verification.verification_type !== 2
           && fcStrictVerified(fcPayloadHeadId(payload), getVueNodes().allVms, fcPayloadHeadDob(payload)));
       payload._fcProgramCheckPromise = (async () => {
@@ -39159,6 +39750,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           captchaStatus: 'Already verified — no captcha needed.' });
         fcReqStep('verification', 'Verification', 'done',
           resume.verificationDone ? 'resumed — verification already done, captcha skipped'
+            : payload._fcVerificationReused429 ? 'already verified same NID+DOB — captcha and verification API skipped'
             : existing.kind ? 'existing draft — verification already done, captcha skipped'
             : 'already verified');
       } else {
@@ -45024,6 +45616,13 @@ candidates.sort((a, b) => a.rank - b.rank);
   // stay pending (never attempted/failed) and consent is not
   // evaluated/ticked until Verify succeeds.
   function fcStrictVerified(expectedId, vms, expectedDob) {
+    // (v4.9.429) Exact ID+DOB site-verified reuse proof first.
+    try {
+      if (expectedId && expectedDob
+          && fcAlreadyVerified429(expectedId, expectedDob, vms).verified) {
+        return true;
+      }
+    } catch (_) {}
     try {
       const st = fcVerificationState(expectedId || '', expectedDob || '');
       if (st.verified && (!expectedId || st.identityMatch)) return true;
