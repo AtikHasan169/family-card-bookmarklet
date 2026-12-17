@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v271';
+  const FC_INJECT_ACTUAL_VERSION = 'v272';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -7434,7 +7434,7 @@ function fcChapraPaymentBanks(locationIds) {
         const stampedS=payload.full_form_dump._fcOwner
           &&payload.full_form_dump._fcOwner.headKey;
         const ownKeyS=(typeof fcHeadIdentityKey==='function')
-          ?fcHeadIdentityKey(payload):'';
+          ?(()=>{try{return fcHeadIdentityKey(payload);}catch(_){return '';}})():'';
         // (v402 D H1) Dump spouse only on exact NID+DOB or a
         // valid owner stamp equal to current head key. No-ID /
         // blank-DOB / different-DOB dump is rejected.
@@ -7547,23 +7547,31 @@ function fcChapraPaymentBanks(locationIds) {
   function fcMobileDigits(v) {
     const d = String(v ?? '').replace(/[০-৯]/g,
       (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c)).replace(/\D+/g, '');
-    return /^8801\d{9}$/.test(d) ? d.slice(2) : d;
+    const n = /^8801\d{9}$/.test(d) ? d.slice(2) : d;
+    // (v4.9.418) Valid mobile only: 0/short/invalid is blank,
+    // never a head/Self/panel/session/export/Request number.
+    return /^01\d{9}$/.test(n) ? n : '';
   }
   function fcPermanentMobileState(payload) {
     const head = (payload && payload.head) || {};
     const corr = (payload && payload.corrections
       && payload.corrections.head) || {};
-    if (Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')) {
-      return { has: true, value: fcMobileDigits(corr.permanent_mobile) || null };
-    }
-    if (Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
-      return { has: true, value: fcMobileDigits(head.permanent_mobile) || null };
-    }
-    if (Object.prototype.hasOwnProperty.call(head, 'permanent_address_mobile')) {
-      return { has: true,
-        value: fcMobileDigits(head.permanent_address_mobile) || null };
-    }
-    return { has: false, value: null };
+    // (v4.9.418) Explicit null/blank permanent stands; a
+    // non-blank invalid value (0/short) is absent/preserve,
+    // never an explicit null clear, and never erases a valid
+    // lower-priority carrier.
+    const stateOf = (obj, key) => {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) return null;
+      const raw = obj[key];
+      if (raw === null || String(raw).trim() === '')
+        return { has: true, value: null };
+      const v = fcMobileDigits(raw);
+      return v ? { has: true, value: v } : null;
+    };
+    return stateOf(corr, 'permanent_mobile')
+      || stateOf(head, 'permanent_mobile')
+      || stateOf(head, 'permanent_address_mobile')
+      || { has: false, value: null };
   }
   function fcEnforceMobileMapping(payload, opts) {
     if (!payload || !payload.head || typeof payload.head !== 'object') {
@@ -7574,14 +7582,56 @@ function fcChapraPaymentBanks(locationIds) {
       && typeof payload.corrections.head === 'object')
       ? payload.corrections.head : null;
     let changed = false;
+    const isSelfRow418 = (m) => !!m && (m.is_self === true
+      || Number(m.relationship_id || m.relation_id) === 260
+      || m.relation === 'Head/Self' || m.relation === 'Self');
     const corrMobile = corr ? fcMobileDigits(corr.mobile_number) : '';
-    const applicant = corrMobile
-      || fcMobileDigits(head.mobile_number || head.mobile || head.phone);
-    if (corrMobile && corr.mobile_number !== corrMobile) {
-      corr.mobile_number = corrMobile; changed = true;
+    // (v4.9.418) Restore order: valid correction, valid head,
+    // then a valid same-head Self-row carrier. A different
+    // member number is never adopted as applicant mobile.
+    const headKey418 = (typeof fcHeadIdentityKey === 'function')
+      ? (() => { try { return fcHeadIdentityKey(payload); } catch (_) { return ''; } })() : '';
+    const selfIdentityOk418 = (m) => {
+      if (!headKey418
+          || typeof fcHeadIdentityKey !== 'function') return true;
+      let k = ''; try { k = fcHeadIdentityKey({ head: m }); } catch (_) {}
+      return !k || k === headKey418;
+    };
+    let selfMobile418 = '';
+    for (const m of (Array.isArray(payload.family_members)
+        ? payload.family_members : [])) {
+      if (isSelfRow418(m) && selfIdentityOk418(m)) {
+        selfMobile418 = fcMobileDigits(
+          m.mobile_number || m.mobile || m.phone);
+        if (selfMobile418) break;
+      }
     }
-    if (applicant && head.mobile_number !== applicant) {
-      head.mobile_number = applicant; changed = true;
+    if (!selfMobile418 && payload.full_form_dump
+        && Array.isArray(payload.full_form_dump.family_members_raw)) {
+      for (const row of payload.full_form_dump.family_members_raw) {
+        if (isSelfRow418(row) && selfIdentityOk418(row)) {
+          selfMobile418 = fcMobileDigits(
+            row.mobile_number || row.mobile || row.phone);
+          if (selfMobile418) break;
+        }
+      }
+    }
+    const applicant = corrMobile
+      || fcMobileDigits(head.mobile_number || head.mobile || head.phone)
+      || selfMobile418;
+    if (corr && 'mobile_number' in corr) {
+      if (corrMobile && corr.mobile_number !== corrMobile) {
+        corr.mobile_number = corrMobile; changed = true;
+      } else if (!corrMobile) {
+        delete corr.mobile_number; changed = true;
+      }
+    }
+    if (applicant) {
+      if (head.mobile_number !== applicant) {
+        head.mobile_number = applicant; changed = true;
+      }
+    } else if ('mobile_number' in head) {
+      delete head.mobile_number; changed = true;
     }
     for (const k of ['mobile', 'phone', 'address_mobile']) {
       if (k in head) { delete head[k]; changed = true; }
@@ -7595,6 +7645,13 @@ function fcChapraPaymentBanks(locationIds) {
       if (corr && Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')
           && corr.permanent_mobile !== perm.value) {
         corr.permanent_mobile = perm.value; changed = true;
+      }
+    }
+    if (!perm.has) {
+      for (const obj of [head, corr]) {
+        if (obj && 'permanent_mobile' in obj) {
+          delete obj.permanent_mobile; changed = true;
+        }
       }
     }
     if ('permanent_address_mobile' in head) {
@@ -7621,6 +7678,8 @@ function fcChapraPaymentBanks(locationIds) {
       } else if (isSelf(m)) {
         if (applicant && m.mobile_number !== applicant) {
           m.mobile_number = applicant; changed = true;
+        } else if (!applicant && 'mobile_number' in m) {
+          delete m.mobile_number; changed = true;
         }
       } else if (!own || (applicant && own === applicant
           && !m.mobile_explicit && !m._fcMobileExplicit
@@ -7655,10 +7714,23 @@ function fcChapraPaymentBanks(locationIds) {
             'account_number', 'mfs_name']) {
           if (k in dh) { delete dh[k]; changed = true; }
         }
+        if ('mobile_number' in dh) {
+          const mv = fcMobileDigits(dh.mobile_number);
+          if (mv && dh.mobile_number !== mv) {
+            dh.mobile_number = mv; changed = true;
+          } else if (!mv) { delete dh.mobile_number; changed = true; }
+        }
         if (Object.prototype.hasOwnProperty.call(dh, 'permanent_mobile')) {
-          const v = fcMobileDigits(dh.permanent_mobile) || null;
-          if (dh.permanent_mobile !== v) { dh.permanent_mobile = v; changed = true; }
-          if (opts && opts.trustDump && !perm.has
+          const rawPerm418 = dh.permanent_mobile;
+          const v = (rawPerm418 === null
+            || String(rawPerm418).trim() === '')
+            ? null : fcMobileDigits(rawPerm418);
+          if (v === '') {
+            delete dh.permanent_mobile; changed = true;
+          } else if (dh.permanent_mobile !== v) {
+            dh.permanent_mobile = v; changed = true;
+          }
+          if (v !== '' && opts && opts.trustDump && !perm.has
               && !Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
             head.permanent_mobile = v; changed = true;
           }
@@ -7676,8 +7748,9 @@ function fcChapraPaymentBanks(locationIds) {
             if (own && row.mobile_number !== own) {
               row.mobile_number = own; changed = true;
             } else if (!own && 'mobile_number' in row
-                && row.mobile_number !== null) {
-              row.mobile_number = null; changed = true;
+                && row.mobile_number !== null
+                && String(row.mobile_number).trim() !== '') {
+              delete row.mobile_number; changed = true;
             }
           } else if (!own || (applicant && own === applicant)) {
             if ('mobile_number' in row) { delete row.mobile_number; changed = true; }
@@ -7730,6 +7803,7 @@ function fcChapraPaymentBanks(locationIds) {
     if (!fcRecordAliasConflict(head, true)) {
       fcSyncRecordAliases(head, true);
     }
+    fcEnforceMobileMapping(payload);
     const headId = fcRecordCanonicalId(head, true);
     const headDob = fcDobKeyValue(head.dob || head.date_of_birth);
     const byId = new Map(); const members = [];
@@ -8086,7 +8160,42 @@ function fcChapraPaymentBanks(locationIds) {
   function fcPanelMobile(payload){
     const h=(payload&&payload.head)||{};
     const corr=(payload&&payload.corrections&&payload.corrections.head)||{};
-    return toEnDigits(String(corr.mobile_number||h.mobile_number||h.mobile||'')).replace(/\D+/g,'');
+    // (v4.9.418) Valid only; valid correction/head, then a
+    // valid same-head Self carrier. 0/short is blank.
+    const headKey418=(typeof fcHeadIdentityKey==='function')
+      ?(()=>{try{return fcHeadIdentityKey(payload);}catch(_){return '';}})():'';
+    const selfOk418=(m)=>{
+      if(!headKey418||typeof fcHeadIdentityKey!=='function')return true;
+      let k='';try{k=fcHeadIdentityKey({head:m});}catch(_){}
+      return !k||k===headKey418;
+    };
+    let selfMob418='';
+    for(const m of (Array.isArray(payload&&payload.family_members)
+        ?payload.family_members:[])){
+      if(m&&(m.is_self===true
+          ||Number(m.relationship_id||m.relation_id)===260
+          ||m.relation==='Head/Self'||m.relation==='Self')
+          &&selfOk418(m)){
+        selfMob418=fcMobileDigits(m.mobile_number||m.mobile||m.phone);
+        if(selfMob418)break;
+      }
+    }
+    if(!selfMob418&&payload&&payload.full_form_dump
+        &&Array.isArray(payload.full_form_dump.family_members_raw)){
+      for(const row of payload.full_form_dump.family_members_raw){
+        if(row&&(row.is_self===true
+            ||Number(row.relationship_id||row.relation_id)===260
+            ||row.relation==='Head/Self'||row.relation==='Self')
+            &&selfOk418(row)){
+          selfMob418=fcMobileDigits(
+            row.mobile_number||row.mobile||row.phone);
+          if(selfMob418)break;
+        }
+      }
+    }
+    return fcMobileDigits(corr.mobile_number)
+      ||fcMobileDigits(h.mobile_number||h.mobile||h.phone)
+      ||selfMob418;
   }
   function fcIsMarriedSelected(vm, allVms){
     // (v247) ID only; site label substring treats Unmarried
@@ -10830,7 +10939,7 @@ function fcChapraPaymentBanks(locationIds) {
           // account_number (Programme 24 does not require it); a
           // watcher-copied old/new mobile there is cleared, a
           // different explicit account number stands.
-          const mob = toEnDigits(String(v)).replace(/\D+/g, '');
+          const mob = fcMobileDigits(v);
           if (!mob) continue;
           const oldMob = toEnDigits(String(headTarget.mobile || '')).replace(/\D+/g, '');
           if (!background || !oldMob) changed = setReactive(vmHead, headTarget, 'mobile', mob) || changed;
@@ -10858,7 +10967,7 @@ function fcChapraPaymentBanks(locationIds) {
         // (v246) Halnagad never writes Self row mobile_number.
         if(halPersonalMobileOnly)continue;
         if (background && !isEmptyModelVal(headRow[k]) && !isDigitsOnlyName(headRow[k])) continue;
-        changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? toEnDigits(String(v)).replace(/\D+/g, '') : v) || changed;
+        changed = setReactive(vmMembers, headRow, k, k === 'mobile_number' ? fcMobileDigits(v) : v) || changed;
       }
     }
     if (memberNameByIdx && memberNameByIdx.size && vmMembers && Array.isArray(vmMembers.familyMembers)) {
@@ -15453,14 +15562,14 @@ function fcChapraPaymentBanks(locationIds) {
     const mobileTabOnly = ['personal_info','family_card_info']
       .includes(tabInfoNow.key);
     const pairs = personalTabOnly
-      ? [['mobile', h.mobile_number],
+      ? [['mobile', fcPanelMobile(payload)],
          ['marital_status', husbandSig.maritalStatus || ''],
          ['spouse_name_bn', husbandSig.spouseBn],
          ['spouse_name_en', husbandSig.spouseEn],
          ['account_type', 1], ['bank_name', h.bank_name_id],
          ['branch_name', h.branch_name_id]]
       : mobileTabOnly
-        ? [['mobile', h.mobile_number],
+        ? [['mobile', fcPanelMobile(payload)],
            ['account_type', 1], ['bank_name', h.bank_name_id],
            ['branch_name', h.branch_name_id]]
         : [['account_type', 1],
@@ -19405,9 +19514,9 @@ candidates.sort((a, b) => a.rank - b.rank);
     const key = fcNormalizeHalnagadTabKey(info && info.key);
     if (key === 'personal_info') {
       const mob = fcPanelMobile(payload);
-      const liveMob = toEnDigits(String((vm && vm.form && vm.form.mobile) || '')).replace(/\D+/g, '');
-      if (!/^01\d{9}$/.test(mob)) add('Mobile number');
-      else if (liveMob !== mob) add('Mobile number not landed');
+      const liveMob = fcMobileDigits(vm && vm.form && vm.form.mobile);
+      if (!mob && !liveMob) add('Mobile number missing — enter a valid 11-digit mobile number (01…)');
+      else if (mob && liveMob !== mob) add('Mobile number not landed');
       const want=fcHalnagadPersonalWant(payload);
       const form=(vm&&vm.form)||{};
       if(!want.maritalStatus)add('Marital status missing in panel');
@@ -28179,6 +28288,17 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       out[k] = v;
     }
+    // (v4.9.418) Blank/invalid/absent row mobile is omitted
+    // (preserve website), never ''/0. Explicit null stands
+    // (non-Self applicant-copy clear / halnagad Self null).
+    if (!Object.prototype.hasOwnProperty.call(src, 'mobile_number')
+        || src.mobile_number === undefined
+        || (src.mobile_number !== null
+          && !fcMobileDigits(src.mobile_number))) {
+      delete out.mobile_number;
+    } else if (src.mobile_number !== null) {
+      out.mobile_number = fcMobileDigits(src.mobile_number);
+    }
     const dis = fcDisabilityState(src);
     out.is_member_disabled = dis.disabled ? 1 : 0;
     out.disability_type_id = dis.disabled ? (dis.typeId || null) : null;
@@ -28285,9 +28405,16 @@ candidates.sort((a, b) => a.rank - b.rank);
     // other modules send neither.
     {
       const perm = (owner && owner._fcPermanentMobileState)
-        || (Object.prototype.hasOwnProperty.call(d, 'permanent_mobile')
-          ? { has: true, value: fcMobileDigits(d.permanent_mobile) || null }
-          : { has: false, value: null });
+        || (() => {
+          if (!Object.prototype.hasOwnProperty.call(
+              d, 'permanent_mobile')) return { has: false, value: null };
+          const raw = d.permanent_mobile;
+          if (raw === null || String(raw).trim() === '')
+            return { has: true, value: null };
+          const v = fcMobileDigits(raw);
+          return v ? { has: true, value: v }
+            : { has: false, value: null };
+        })();
       const applicant = fcMobileDigits(
         (owner && owner._fcApplicantMobile) || d.mobile);
       try { fd.delete('mobile'); } catch (_) {}
@@ -28495,7 +28622,9 @@ candidates.sort((a, b) => a.rank - b.rank);
           || false;
         const ownMob = fcMobileDigits(row.mobile_number);
         if (isSelfRow) {
-          row.mobile_number = applicantMob || ownMob || null;
+          const selfMob418 = applicantMob || ownMob;
+          if (selfMob418) row.mobile_number = selfMob418;
+          else delete row.mobile_number;
         } else if (!ownMob || ownMob === applicantMob) {
           row.mobile_number = null;
         } else {
@@ -28976,13 +29105,19 @@ candidates.sort((a, b) => a.rank - b.rank);
             row.mobile_number = fcMobileDigits(
               selfSrc.mobile_number);
           } else if (Object.prototype.hasOwnProperty.call(
-              old, 'mobile_number')) {
-            row.mobile_number = fcMobileDigits(old.mobile_number) || null;
+              old, 'mobile_number')
+              && (old.mobile_number === null
+                || fcMobileDigits(old.mobile_number))) {
+            row.mobile_number = old.mobile_number === null
+              ? null : fcMobileDigits(old.mobile_number);
           } else {
             delete row.mobile_number;
           }
         } else if (isHead) {
-          row.mobile_number = applicantMob || panelOwn || null;
+          const headMob418 = applicantMob || panelOwn
+            || fcMobileDigits(old.mobile_number);
+          if (headMob418) row.mobile_number = headMob418;
+          else delete row.mobile_number;
         } else if (panelOwn && (panelOwn !== applicantMob
             || m.mobile_explicit || m._fcMobileExplicit
             || m.mobile_hand
@@ -28990,8 +29125,11 @@ candidates.sort((a, b) => a.rank - b.rank);
               corrObj, 'mobile_number')))) {
           row.mobile_number = panelOwn;
         } else if (halnagadRows
-            && Object.prototype.hasOwnProperty.call(old, 'mobile_number')) {
-          row.mobile_number = fcMobileDigits(old.mobile_number) || null;
+            && Object.prototype.hasOwnProperty.call(old, 'mobile_number')
+            && (old.mobile_number === null
+              || fcMobileDigits(old.mobile_number))) {
+          row.mobile_number = old.mobile_number === null
+            ? null : fcMobileDigits(old.mobile_number);
         } else {
           const oldOwn = fcMobileDigits(old.mobile_number);
           row.mobile_number = (oldOwn && oldOwn !== applicantMob)
@@ -29475,7 +29613,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       if (rule === 'required-11digit') {
         if (!/^01\d{9}$/.test(String(o[field] || '').replace(/\D+/g, ''))) {
-          out.push(field + ' (11-digit mobile)');
+          out.push(field + ' missing — enter a valid 11-digit mobile number (01…)');
         }
         continue;
       }
@@ -32786,9 +32924,18 @@ candidates.sort((a, b) => a.rank - b.rank);
     delete out.mobile;
     {
       const perm = fcPermanentMobileState(payload);
-      out.permanent_mobile = perm.has ? perm.value
-        : (Object.prototype.hasOwnProperty.call(ben, 'permanent_mobile')
-          ? (fcMobileDigits(ben.permanent_mobile) || null) : null);
+      if (perm.has) out.permanent_mobile = perm.value;
+      else if (Object.prototype.hasOwnProperty.call(
+          ben, 'permanent_mobile')
+          && (ben.permanent_mobile === null
+            || String(ben.permanent_mobile).trim() === ''
+            || fcMobileDigits(ben.permanent_mobile))) {
+        out.permanent_mobile = fcMobileDigits(ben.permanent_mobile)
+          || null;
+      } else {
+        // Absent/invalid permanent: omit, preserve website.
+        delete out.permanent_mobile;
+      }
     }
     return out;
   }
@@ -33164,8 +33311,10 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
         }
         // (v246) Permanent mobile exact preserved/explicit.
-        if (fcMobileDigits(ben.permanent_mobile)
-            !== fcMobileDigits(want.permanent_mobile)) return false;
+        if (Object.prototype.hasOwnProperty.call(
+            want, 'permanent_mobile')
+            && fcMobileDigits(ben.permanent_mobile)
+              !== fcMobileDigits(want.permanent_mobile)) return false;
         if (ben.same_as_permanent === undefined
             || ben.same_as_permanent === null
             || Number(ben.same_as_permanent)
@@ -34189,7 +34338,9 @@ candidates.sort((a, b) => a.rank - b.rank);
           father_name_en: String(headCorr.father_name_en ?? ben.father_name_en ?? '').toUpperCase(),
           mother_name_bn: headCorr.mother_name_bn ?? ben.mother_name_bn ?? '',
           mother_name_en: String(headCorr.mother_name_en ?? ben.mother_name_en ?? '').toUpperCase(),
-          mobile: fcPanelMobile(payload) || fcMobileDigits(ben.mobile),
+          ...(fcPanelMobile(payload) || fcMobileDigits(ben.mobile)
+            ? { mobile: fcPanelMobile(payload)
+                || fcMobileDigits(ben.mobile) } : {}),
           marital_status: personalWant.maritalStatus,
           spouse_name_bn: married ? (spouseNames.bn || null) : null,
           spouse_name_en: married ? (spouseNames.en || null) : null,
@@ -34198,7 +34349,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       } else if (tab === 'address') Object.assign(a, addressPayload);
       else if (tab === 'family_card_info') Object.assign(a, {
         name_en: String(fcHeadWithCorrections(payload).name_en ?? ben.name_en ?? '').toUpperCase(), name_bn: fcHeadWithCorrections(payload).name_bn ?? ben.name_bn ?? '',
-        mobile: fcPanelMobile(payload) || fcMobileDigits(ben.mobile),
+        ...(fcPanelMobile(payload) || fcMobileDigits(ben.mobile)
+          ? { mobile: fcPanelMobile(payload)
+              || fcMobileDigits(ben.mobile) } : {}),
         application_allowance_values: allowance });
       else if (tab === 'bank_mfs_info') Object.assign(a, bankBuilt.payload);
       else if (tab === 'nominee') {
@@ -35889,9 +36042,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         (opts && opts.liveBen) || null),
       () => {
         const out = [];
-        const mobile = String(head.mobile_number || head.mobile || '')
-          .replace(/\D+/g, '');
-        if (!/^01\d{9}$/.test(mobile)) out.push('personal: mobile (11-digit)');
+        const mobile = fcPanelMobile(payload)
+          || fcMobileDigits((opts && opts.liveBen
+            && opts.liveBen.mobile))
+          || fcMobileDigits(vm && vm.data && vm.data.mobile)
+          || fcMobileDigits(vm && vm.form && vm.form.mobile);
+        if (!mobile) out.push('personal: mobile missing — enter a valid 11-digit mobile number (01…)');
         for (const [field, label] of [
             ['father_name_bn', 'personal: father name (Bangla)'],
             ['father_name_en', 'personal: father name (English)'],
@@ -39435,7 +39591,11 @@ candidates.sort((a, b) => a.rank - b.rank);
             || Number(row.relationship_id) === 260
             || false;
           const ownMob = fcMobileDigits(row.mobile_number);
-          if (isSelfRow) row.mobile_number = applicant || ownMob || null;
+          if (isSelfRow) {
+            const selfMob418 = applicant || ownMob;
+            if (selfMob418) row.mobile_number = selfMob418;
+            else delete row.mobile_number;
+          }
           else if (!ownMob || ownMob === applicant) {
             row.mobile_number = null;
           } else row.mobile_number = ownMob;
@@ -40105,8 +40265,8 @@ candidates.sort((a, b) => a.rank - b.rank);
     need(d.name_en, 'personal: name (English)');
     need(d.verification_number, 'personal: NID/BRN number');
     if (!fcAdminDobLockedFrom(d, owner)) need(d.date_of_birth, 'personal: date of birth');
-    if (!/^01\d{9}$/.test(String(d.mobile || '').replace(/\D+/g, ''))) {
-      out.push('personal: mobile (11-digit)');
+    if (!(fcPanelMobile(payload) || fcMobileDigits(d.mobile))) {
+      out.push('personal: mobile missing — enter a valid 11-digit mobile number (01…)');
     }
     if (fcMaritalGateApplies(payload, owner)) need(d.marital_status, 'personal: marital status');
     if (fcMaritalGateApplies(payload, owner) && Number(d.marital_status) === 101) {
@@ -46567,7 +46727,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         // Phone (v4.9.50): the head's mobile number, pulled back to the
         // panel card — the form's only mobile field is data.mobile on
         // the head form (the head row's mobile_number is the fallback).
-        mobile_number: toEnDigits(String(d.mobile || (headRowFound ? headRowPull.mobile_number : '') || '')).replace(/\D+/g, ''),
+        mobile_number: fcMobileDigits(d.mobile) || fcMobileDigits(headRowFound ? headRowPull.mobile_number : ''),
         // (v246) Permanent mobile separate optional: own-
         // property null/different pulled exact, never derived
         // from applicant mobile.
@@ -46576,8 +46736,13 @@ candidates.sort((a, b) => a.rank - b.rank);
               af, 'permanent_mobile')) ? af
             : (Object.prototype.hasOwnProperty.call(
               d, 'permanent_mobile') ? d : null);
-          return src ? { permanent_mobile:
-            fcMobileDigits(src.permanent_mobile) || null } : {};
+          if (!src) return {};
+          const rawPerm418 = src.permanent_mobile;
+          if (rawPerm418 === null
+              || String(rawPerm418).trim() === '')
+            return { permanent_mobile: null };
+          const vPerm418 = fcMobileDigits(rawPerm418);
+          return vPerm418 ? { permanent_mobile: vPerm418 } : {};
         })(),
         // General extras (v38): spouse, identification mark,
         // nationality, email, mobile operator, disability, household

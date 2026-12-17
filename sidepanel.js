@@ -537,23 +537,31 @@ function fcMergeDuplicatePerson(dst, src) {
 function fcMobileDigits(v) {
   const d = String(v ?? '').replace(/[০-৯]/g,
     (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c)).replace(/\D+/g, '');
-  return /^8801\d{9}$/.test(d) ? d.slice(2) : d;
+  const n = /^8801\d{9}$/.test(d) ? d.slice(2) : d;
+  // (v4.9.418) Valid mobile only: 0/short/invalid is blank,
+  // never a head/Self/panel/session/export/Request number.
+  return /^01\d{9}$/.test(n) ? n : '';
 }
 function fcPermanentMobileState(record) {
   const head = (record && record.head) || {};
   const corr = (record && record.corrections
     && record.corrections.head) || {};
-  if (Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')) {
-    return { has: true, value: fcMobileDigits(corr.permanent_mobile) || null };
-  }
-  if (Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
-    return { has: true, value: fcMobileDigits(head.permanent_mobile) || null };
-  }
-  if (Object.prototype.hasOwnProperty.call(head, 'permanent_address_mobile')) {
-    return { has: true,
-      value: fcMobileDigits(head.permanent_address_mobile) || null };
-  }
-  return { has: false, value: null };
+  // (v4.9.418) Explicit null/blank permanent stands; a
+  // non-blank invalid value (0/short) is absent/preserve,
+  // never an explicit null clear, and never erases a valid
+  // lower-priority carrier.
+  const stateOf = (obj, key) => {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return null;
+    const raw = obj[key];
+    if (raw === null || String(raw).trim() === '')
+      return { has: true, value: null };
+    const v = fcMobileDigits(raw);
+    return v ? { has: true, value: v } : null;
+  };
+  return stateOf(corr, 'permanent_mobile')
+    || stateOf(head, 'permanent_mobile')
+    || stateOf(head, 'permanent_address_mobile')
+    || { has: false, value: null };
 }
 function fcEnforceMobileMapping(record, opts) {
   if (!record || !record.head || typeof record.head !== 'object') return false;
@@ -562,14 +570,56 @@ function fcEnforceMobileMapping(record, opts) {
     && typeof record.corrections.head === 'object')
     ? record.corrections.head : null;
   let changed = false;
+  const isSelfRow418 = (m) => !!m && (m.is_self === true
+    || Number(m.relationship_id || m.relation_id) === 260
+    || m.relation === 'Head/Self' || m.relation === 'Self');
   const corrMobile = corr ? fcMobileDigits(corr.mobile_number) : '';
-  const applicant = corrMobile
-    || fcMobileDigits(head.mobile_number || head.mobile || head.phone);
-  if (corrMobile && corr.mobile_number !== corrMobile) {
-    corr.mobile_number = corrMobile; changed = true;
+  // (v4.9.418) Restore order: valid correction, valid head,
+  // then a valid same-head Self-row carrier. A different
+  // member number is never adopted as applicant mobile.
+  const headKey418 = (typeof fcHeadIdentityKey === 'function')
+    ? (() => { try { return fcHeadIdentityKey(record); } catch (_) { return ''; } })() : '';
+  const selfIdentityOk418 = (m) => {
+    if (!headKey418
+        || typeof fcHeadIdentityKey !== 'function') return true;
+    let k = ''; try { k = fcHeadIdentityKey({ head: m }); } catch (_) {}
+    return !k || k === headKey418;
+  };
+  let selfMobile418 = '';
+  for (const m of (Array.isArray(record.family_members)
+      ? record.family_members : [])) {
+    if (isSelfRow418(m) && selfIdentityOk418(m)) {
+      selfMobile418 = fcMobileDigits(
+        m.mobile_number || m.mobile || m.phone);
+      if (selfMobile418) break;
+    }
   }
-  if (applicant && head.mobile_number !== applicant) {
-    head.mobile_number = applicant; changed = true;
+  if (!selfMobile418 && record.full_form_dump
+      && Array.isArray(record.full_form_dump.family_members_raw)) {
+    for (const row of record.full_form_dump.family_members_raw) {
+      if (isSelfRow418(row) && selfIdentityOk418(row)) {
+        selfMobile418 = fcMobileDigits(
+          row.mobile_number || row.mobile || row.phone);
+        if (selfMobile418) break;
+      }
+    }
+  }
+  const applicant = corrMobile
+    || fcMobileDigits(head.mobile_number || head.mobile || head.phone)
+    || selfMobile418;
+  if (corr && 'mobile_number' in corr) {
+    if (corrMobile && corr.mobile_number !== corrMobile) {
+      corr.mobile_number = corrMobile; changed = true;
+    } else if (!corrMobile) {
+      delete corr.mobile_number; changed = true;
+    }
+  }
+  if (applicant) {
+    if (head.mobile_number !== applicant) {
+      head.mobile_number = applicant; changed = true;
+    }
+  } else if ('mobile_number' in head) {
+    delete head.mobile_number; changed = true;
   }
   for (const k of ['mobile', 'phone', 'address_mobile']) {
     if (k in head) { delete head[k]; changed = true; }
@@ -583,6 +633,13 @@ function fcEnforceMobileMapping(record, opts) {
     if (corr && Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')
         && corr.permanent_mobile !== perm.value) {
       corr.permanent_mobile = perm.value; changed = true;
+    }
+  }
+  if (!perm.has) {
+    for (const obj of [head, corr]) {
+      if (obj && 'permanent_mobile' in obj) {
+        delete obj.permanent_mobile; changed = true;
+      }
     }
   }
   if ('permanent_address_mobile' in head) {
@@ -603,6 +660,8 @@ function fcEnforceMobileMapping(record, opts) {
     if (isSelf(m)) {
       if (applicant && m.mobile_number !== applicant) {
         m.mobile_number = applicant; changed = true;
+      } else if (!applicant && 'mobile_number' in m) {
+        delete m.mobile_number; changed = true;
       }
     } else if (!own || (applicant && own === applicant
         && !(m.mobile_explicit || m._fcMobileExplicit
@@ -647,13 +706,26 @@ function fcEnforceMobileMapping(record, opts) {
           'permanent_address_mobile']) {
         if (k in dh) { delete dh[k]; changed = true; }
       }
+      if ('mobile_number' in dh) {
+        const mv = fcMobileDigits(dh.mobile_number);
+        if (mv && dh.mobile_number !== mv) {
+          dh.mobile_number = mv; changed = true;
+        } else if (!mv) { delete dh.mobile_number; changed = true; }
+      }
       if (Object.prototype.hasOwnProperty.call(dh, 'permanent_mobile')) {
-        const v = fcMobileDigits(dh.permanent_mobile) || null;
-        if (dh.permanent_mobile !== v) { dh.permanent_mobile = v; changed = true; }
+        const rawPerm418 = dh.permanent_mobile;
+        const v = (rawPerm418 === null
+          || String(rawPerm418).trim() === '')
+          ? null : fcMobileDigits(rawPerm418);
+        if (v === '') {
+          delete dh.permanent_mobile; changed = true;
+        } else if (dh.permanent_mobile !== v) {
+          dh.permanent_mobile = v; changed = true;
+        }
         // Owner-proven dump only (canonicalize passes trustDump
         // after identity validation): adopt preserved permanent
         // state only when the panel head has none of its own.
-        if (opts && opts.trustDump && !perm.has
+        if (v !== '' && opts && opts.trustDump && !perm.has
             && !Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
           head.permanent_mobile = v; changed = true;
         }
@@ -678,8 +750,9 @@ function fcEnforceMobileMapping(record, opts) {
           if (own && row.mobile_number !== own) {
             row.mobile_number = own; changed = true;
           } else if (!own && 'mobile_number' in row
-              && row.mobile_number !== null) {
-            row.mobile_number = null; changed = true;
+              && row.mobile_number !== null
+              && String(row.mobile_number).trim() !== '') {
+            delete row.mobile_number; changed = true;
           }
         } else if (!own || (applicant && own === applicant)) {
           if ('mobile_number' in row) { delete row.mobile_number; changed = true; }
@@ -855,7 +928,7 @@ function fcEnforceHeadSpouseInvariant(record) {
       const stampedS = record.full_form_dump._fcOwner
         && record.full_form_dump._fcOwner.headKey;
       const ownKeyS = (typeof fcHeadIdentityKey === 'function')
-        ? fcHeadIdentityKey(record) : '';
+        ? (() => { try { return fcHeadIdentityKey(record); } catch (_) { return ''; } })() : '';
       const dumpDobS = fcRecordDobKey(dumpHead0);
       const headDobS = fcRecordDobKey(head);
       const dumpExactS = !!(dumpIdS && headIdS
@@ -972,6 +1045,9 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   if (fcRecordAliasConflict(head, true)) {
     conflicts.push('Head identity aliases conflict — NID fields do not agree.');
   }
+  // Valid Self carrier restores head mobile before the
+  // head-as-member row is dropped below.
+  fcEnforceMobileMapping(record);
   const headId = fcCanonicalIdValue(fcRecordRawId(head, true), head.dob, 'NID');
   const headDob = fcRecordDobKey(head);
   const byId = new Map();
@@ -1189,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.417-live';
+const CURRENT_VERSION_TAG = 'v4.9.418-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1198,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.417-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v271';
+const EXPECTED_INJECTOR_VERSION = 'v272';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -4078,9 +4154,11 @@ function fcChapraVillageSuggestions(wardNo, unionId) {
   if (unionId !== undefined && unionId !== null
       && String(unionId).trim() !== ''
       && Number(unionId) !== 4019) return [];
-  const no = String(wardNo || '')
+  const digits = String(wardNo ?? '')
     .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
     .replace(/\D+/g, '');
+  // (v4.9.418) Ward 07 / ০৭ is ward 7.
+  const no = digits ? String(Number(digits)) : '';
   return (FC_CHAPRA_VILLAGES_BY_WARD[no] || []).slice();
 }
 function fcAttachVillageSuggestions(input, listId, wardNo, unionId) {
@@ -4092,13 +4170,44 @@ function fcAttachVillageSuggestions(input, listId, wardNo, unionId) {
     (input.parentNode || document.body).appendChild(list);
   }
   list.innerHTML = '';
-  fcChapraVillageSuggestions(wardNo, unionId).forEach((name) => {
+  const names418 = fcChapraVillageSuggestions(wardNo, unionId);
+  names418.forEach((name) => {
     const o = document.createElement('option');
     o.value = name;
     list.appendChild(o);
   });
   input.setAttribute('list', listId);
   input.setAttribute('autocomplete', 'off');
+  // (v4.9.418) Native datalist filters by current text: a
+  // gram from another ward hides the whole ward list. On
+  // focus/tap, a mismatched gram is temporarily cleared
+  // (full list shows; hand typing/pick still works) and
+  // restored on blur if nothing was picked/typed. A gram
+  // already in this ward's list is left untouched. No
+  // custom dropdown.
+  input._fcVillageSuggestions418 = names418;
+  if (!input._fcVillageFocus418
+      && typeof input.addEventListener === 'function') {
+    input._fcVillageFocus418 = true;
+    const clearMismatch418 = () => {
+      const names = input._fcVillageSuggestions418 || [];
+      const cur = String(input.value || '').trim();
+      if (names.length && cur && !names.includes(cur)) {
+        input._fcVillageRestore418 = input.value;
+        input.value = '';
+        try { if (input.select) input.select(); } catch (_) {}
+      }
+    };
+    input.addEventListener('focus', clearMismatch418);
+    input.addEventListener('pointerdown', clearMismatch418);
+    input.addEventListener('blur', () => {
+      if (String(input.value || '').trim() === ''
+          && input._fcVillageRestore418 !== undefined) {
+        input.value = input._fcVillageRestore418;
+      }
+      delete input._fcVillageRestore418;
+    });
+  }
   return list;
 }
 
@@ -13410,6 +13519,44 @@ function fcMergePresentPreset(src, onlyIfBlank) {
   }
   return changed;
 }
+// (v4.9.418) Saved Present Address is authoritative before
+// account seeding. The parent (bhata-origin) saved preset
+// arrives after panel load; account seeding before that
+// handshake overwrote/contaminated it (only-if-blank merge
+// then blocked the saved union/ward). First parent preset
+// replaces the whole preset; account seeding waits for the
+// handshake (or a short no-parent timeout in load).
+let fcParentPresetHandshake418 = false;
+let fcPresetHandEdited418 = false;
+function fcApplySavedPresentPreset418(src) {
+  const first = !fcParentPresetHandshake418;
+  fcParentPresetHandshake418 = true;
+  if (!src || typeof src !== 'object') return false;
+  const meaningful = ['village', 'ward_no', 'post_code',
+    ...FC_PRESENT_PRESET_KEYS].some((k) =>
+    src[k] !== undefined && src[k] !== null
+    && String(src[k]).trim() !== '');
+  if (!meaningful) return false;
+  if (!first || fcPresetHandEdited418) {
+    return fcMergePresentPreset(src, true);
+  }
+  let changed = false;
+  for (const key of ['village', 'ward_no', 'post_code',
+      ...FC_PRESENT_PRESET_KEYS]) {
+    const val = (src[key] === undefined || src[key] === null)
+      ? '' : String(src[key]);
+    if (String(areaPresets[key] || '') !== val) {
+      areaPresets[key] = val; changed = true;
+    }
+  }
+  if (src.area_type_id !== undefined) {
+    areaPresets.area_type_id = Number(src.area_type_id) || 1;
+  }
+  if (src.is_ethnic !== undefined) {
+    areaPresets.is_ethnic = Number(src.is_ethnic) || 0;
+  }
+  return changed;
+}
 function fcPresentPresetSetRow(kind, row) {
   if (!row || String(areaPresets[kind + '_id'] || '').trim()) return row;
   areaPresets[kind + '_id'] = String(row.id);
@@ -13417,6 +13564,8 @@ function fcPresentPresetSetRow(kind, row) {
   return row;
 }
 function fcEnsurePresentAddressPreset() {
+  if (typeof fcParentPresetHandshake418 !== 'undefined'
+      && !fcParentPresetHandshake418) return false;
   if (typeof fcBdLocById !== 'function') return false;
   const before = JSON.stringify(areaPresets);
   const rowById = (id, type) => {
@@ -13769,6 +13918,16 @@ function loadAreaPresetsFromLocal() {
     if (raw) fcMergePresentPreset(JSON.parse(raw), false);
   } catch (e) {}
   syncAreaPresetInputs();
+  // No parent handshake (dummy/local): account seeding may
+  // proceed after a short wait instead of never.
+  try {
+    setTimeout(() => {
+      if (!fcParentPresetHandshake418) {
+        fcParentPresetHandshake418 = true;
+        syncAreaPresetInputs();
+      }
+    }, 1500);
+  } catch (_) {}
 }
 
 function syncAreaPresetInputs() {
@@ -13789,6 +13948,7 @@ function syncAreaPresetInputs() {
 }
 
 function handleAreaPresetChange(event) {
+  fcPresetHandEdited418 = true;
   areaPresets.village = ($('presetVillageInput')?.value || '').trim();
   areaPresets.post_code = toEnglishDigits($('presetPostCodeInput')?.value || '').replace(/\D+/g, '').trim();
   areaPresets.area_type_id = Number($('presetAreaTypeSelect')?.value || 1);
@@ -13812,6 +13972,7 @@ function handleAreaPresetChange(event) {
   }
 }
 function handlePresentPresetSelectChange(kind, value) {
+  fcPresetHandEdited418 = true;
   const descendants = {
     division: ['district', 'thana', 'union', 'pouro', 'city',
       'city_thana', 'district_pouro', 'ward'],
@@ -14678,6 +14839,7 @@ if (document.readyState === 'loading') {
 }
 
 let sessionRestored = false;
+let fcDroppedRestoreKey418 = '';
 let helperPageLabel = '';
 
 function handleIncomingMessages(e) {
@@ -14740,8 +14902,27 @@ function handleIncomingMessages(e) {
   }
 
   if (e.data.action === 'FC_RESTORE_SESSION' && !sessionRestored) {
-    sessionRestored = true;
     const s = e.data.sessionData;
+    // (v4.9.418) Empty/dropped restore never sets
+    // sessionRestored: a later valid push can still load.
+    const restoreUsable418 = !!(s && typeof s === 'object'
+      && (s.lastExtracted
+        || (Array.isArray(s.head) && s.head.length)
+        || (Array.isArray(s.other) && s.other.length)
+        || (Array.isArray(s.pulledImages) && s.pulledImages.length)
+        || (Array.isArray(s.nidVerdicts) && s.nidVerdicts.length)
+        || (Array.isArray(s.mobileVerdicts) && s.mobileVerdicts.length)
+        || (Array.isArray(s.benefitVerdicts) && s.benefitVerdicts.length)
+        || (Array.isArray(s.brnVerdicts) && s.brnVerdicts.length)
+        || typeof s.extractionAttempted === 'boolean'
+        || typeof s.manualNewForm === 'boolean'));
+    if (!restoreUsable418) {
+      if (fcDroppedRestoreKey418 !== 'empty') {
+        fcDroppedRestoreKey418 = 'empty';
+        setStatus('Saved session was empty — nothing restored.', 'err');
+      }
+      return;
+    }
     if (s) {
       // (v4.9.243) A late restore must never swap verdicts/photos
       // under a family already started in this tab, and byte-less
@@ -14750,10 +14931,130 @@ function handleIncomingMessages(e) {
       // (v4.9.343) Atomic restore: a late/cross-tab session never
       // partially merges into a family already started here.
       if (restoreHadData) {
+        // (v4.9.418) Late saved session: merge only on exact
+        // head NID+DOB match (name never proof). Different
+        // family stays blocked with a visible status, and
+        // sessionRestored stays false so clearing the panel
+        // and re-pushing can still load it.
+        const currentKey418 = (typeof fcHeadIdentityKey === 'function')
+          ? fcHeadIdentityKey(state.lastExtracted) : '';
+        const savedKey418 = (typeof fcHeadIdentityKey === 'function')
+          ? fcHeadIdentityKey(s.lastExtracted) : '';
+        if (!currentKey418 || !savedKey418
+            || currentKey418 !== savedKey418) {
+          const dropKey418 = savedKey418 + '|' + currentKey418;
+          if (fcDroppedRestoreKey418 !== dropKey418) {
+            fcDroppedRestoreKey418 = dropKey418;
+            setStatus('Saved session not loaded — a different family is already in the panel.', 'err');
+          }
+          reconcilePulledPhotoOwners('session-restore');
+          if (typeof reconcileRequestResultWithPanel === 'function') {
+            reconcileRequestResultWithPanel('session-restore', { final: true });
+          }
+          return;
+        }
+        const usablePhoto418 = (im) => !!(im
+          && (im.base64 || im.dataUrl || im.url));
+        if (Array.isArray(s.head) && !state.head.length) {
+          state.head = s.head.filter(usablePhoto418)
+            .filter((item) => fcDocumentPhotoBelongs(item,
+              s.lastExtracted, { allowUnstampedForRecord: true }));
+          state.head.forEach((item) => fcStampDocumentPhoto(
+            item, 'head', s.lastExtracted));
+        }
+        if (Array.isArray(s.other) && !state.other.length) {
+          state.other = s.other.filter(usablePhoto418)
+            .filter((item) => fcDocumentPhotoBelongs(item,
+              s.lastExtracted, { allowUnstampedForRecord: true }));
+          state.other.forEach((item) => fcStampDocumentPhoto(
+            item, 'other', s.lastExtracted));
+        }
+        if (Array.isArray(s.pulledImages) && s.pulledImages.length) {
+          const owner418 = currentPhotoOwner();
+          const haveSlots418 = new Set((state.pulledImages || [])
+            .map((im) => normalizePhotoSlot(im && im.slot)));
+          const add418 = canonicalPulledImages(
+            s.pulledImages.map((im) => (im && (im.captured
+              || im.source === 'camera' || im.source === 'upload')
+              && !im.replace) ? { ...im, replace: true } : im),
+            { dropBlob: true })
+            .filter((im) => owner418
+              && photoOwnerMatches(im, owner418)
+              && !haveSlots418.has(normalizePhotoSlot(im.slot)));
+          if (add418.length) {
+            state.pulledImages = canonicalPulledImages(
+              [...(state.pulledImages || []), ...add418]);
+          }
+          if (stateHasBlobPhotos()) {
+            convertBlobPhotosInState().catch(() => {});
+          }
+        }
+        const mergeMap418 = (entries, map, filterFn) => {
+          if (!Array.isArray(entries) || !map
+              || typeof map.has !== 'function') return;
+          for (const [k, v] of entries) {
+            if (!k || map.has(String(k))) continue;
+            if (filterFn && !filterFn(k, v)) continue;
+            map.set(String(k), v);
+          }
+        };
+        if (typeof nidCheckVerdicts !== 'undefined') {
+          mergeMap418(s.nidVerdicts, nidCheckVerdicts);
+        }
+        if (typeof mobileCheckVerdicts !== 'undefined') {
+          mergeMap418(s.mobileVerdicts, mobileCheckVerdicts);
+        }
+        if (typeof benefitVerdicts !== 'undefined') {
+          mergeMap418(s.benefitVerdicts, benefitVerdicts,
+            (k, v) => /^[12]\|\d+\|\d{4}-\d{2}-\d{2}$/
+              .test(String(k)) && v && typeof v === 'object'
+              && !Array.isArray(v) && isFreshAt(v.at, 1800000));
+        }
+        if (typeof brnCheckVerdicts !== 'undefined') {
+          mergeMap418(s.brnVerdicts, brnCheckVerdicts);
+        }
+        if (typeof brnNameNotes !== 'undefined') {
+          mergeMap418(s.brnNameNotes, brnNameNotes);
+        }
+        if (typeof brnPortalData !== 'undefined') {
+          mergeMap418(s.brnPortalData, brnPortalData);
+        }
+        if (typeof brnNamePicked !== 'undefined') {
+          mergeMap418(s.brnNamePicked, brnNamePicked);
+        }
+        if (typeof brnNameAi !== 'undefined') {
+          mergeMap418(s.brnNameAi, brnNameAi);
+        }
+        if (typeof nidNameNotes !== 'undefined') {
+          mergeMap418(s.nidNameNotes, nidNameNotes);
+        }
+        if (typeof nidPortalData !== 'undefined') {
+          mergeMap418(s.nidPortalData, nidPortalData);
+        }
+        if (typeof nidNamePicked !== 'undefined') {
+          mergeMap418(s.nidNamePicked, nidNamePicked);
+        }
+        if (typeof nidNameAi !== 'undefined') {
+          mergeMap418(s.nidNameAi, nidNameAi);
+        }
+        if (!state.halnagad && s.halnagad
+            && s.halnagad.verdict
+            && s.halnagad.verdict !== 'none') {
+          state.halnagad = s.halnagad;
+        }
+        sessionRestored = true;
+        renderPreviews('head');
+        renderPreviews('other');
         reconcilePulledPhotoOwners('session-restore');
+        renderPulledImages();
+        if (state.lastExtracted
+            && typeof renderExtractedCards === 'function') {
+          renderExtractedCards(state.lastExtracted);
+        }
         if (typeof reconcileRequestResultWithPanel === 'function') {
           reconcileRequestResultWithPanel('session-restore', { final: true });
         }
+        setStatus('Saved session merged for the same family.', 'ok');
         return;
       }
       const usablePhoto = (im) => !!(im && (im.base64 || im.dataUrl || im.url));
@@ -14902,6 +15203,7 @@ function handleIncomingMessages(e) {
       // gate reads it, so a photo-less restored record still opens it.
       reconcilePulledPhotoOwners('session-restore');
       renderPulledImages();
+      sessionRestored = true;
     }
     // (v4.9.275) A restored Request Result is previous only when
     // the restored panel still contains the same head. Legacy
@@ -14922,11 +15224,13 @@ function handleIncomingMessages(e) {
       applyModelToUI(e.data.model);
       try { localStorage.setItem(STORAGE_MODEL, e.data.model); } catch (_) {}
     }
-    if (e.data.areaPresets && typeof e.data.areaPresets === 'object') {
-      const p = e.data.areaPresets;
-      fcMergePresentPreset(p, true);
-      if (p.area_type_id !== undefined) areaPresets.area_type_id = Number(p.area_type_id) || 1;
-      if (p.is_ethnic !== undefined) areaPresets.is_ethnic = Number(p.is_ethnic) || 0;
+    {
+      // (v4.9.418) First saved preset authoritative, then
+      // account seeding fills only remaining blanks. Even a
+      // no-preset reply completes the handshake.
+      fcApplySavedPresentPreset418(
+        (e.data.areaPresets && typeof e.data.areaPresets === 'object')
+          ? e.data.areaPresets : null);
       try { localStorage.setItem(STORAGE_AREA_PRESETS, JSON.stringify(areaPresets)); } catch (_) {}
       syncAreaPresetInputs();
       if (state.lastExtracted) syncJsonOutput();
@@ -19844,6 +20148,7 @@ function saveSessionStateNow() {
       fcRunFamilyGraph(state.lastExtracted);
     }
     if (state.lastExtracted) sanitizeBenefitCardsInData(state.lastExtracted);
+    if (state.lastExtracted) fcEnforceMobileMapping(state.lastExtracted);
     if (state.lastExtracted) if (typeof fcStripNomineeRecursive408 === 'function') fcStripNomineeRecursive408(state.lastExtracted);
     if (Array.isArray(state.pulledImages)) {
       state.pulledImages = canonicalPulledImages(state.pulledImages);
@@ -22588,9 +22893,12 @@ function toggleIdWarning(el, targetObj, key) {
 // are rejected with "Mobile must contain only English digits"). The
 // panel converts Bangla digits on blur, like the NID.
 function checkMobileNumber(raw) {
-  const v = toEnglishDigits(String(raw || '')).replace(/\D+/g, '');
+  let v = toEnglishDigits(String(raw ?? '')).replace(/\D+/g, '');
+  if (/^8801\d{9}$/.test(v)) v = v.slice(2);
   if (!v) return { value: '', warning: '' };
-  if (!/^01[0-9]{9}$/.test(v)) return { value: v, warning: 'সঠিক মোবাইল নম্বর দিন (০১ দিয়ে শুরু, ১১ সংখ্যা)' };
+  // (v4.9.418) Invalid (0/short) warns but carries no value:
+  // it must never land in panel/session/export state.
+  if (!/^01[0-9]{9}$/.test(v)) return { value: '', warning: 'সঠিক মোবাইল নম্বর দিন (০১ দিয়ে শুরু, ১১ সংখ্যা)' };
   return { value: v, warning: '' };
 }
 
@@ -22602,6 +22910,12 @@ function convertCardMobile(inputEl, targetObj) {
   if (chk.value && chk.value !== targetObj.mobile_number) {
     targetObj.mobile_number = chk.value;
     inputEl.value = chk.value;
+    return true;
+  }
+  if (!chk.value && chk.warning
+      && String(targetObj.mobile_number ?? '').trim() !== '') {
+    delete targetObj.mobile_number;
+    inputEl.value = '';
     return true;
   }
   return false;
@@ -28616,11 +28930,21 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder, source) {
         // member never inherits it, and applicant mobile is
         // never copied into it.
         if (!isHead) continue;
-        const ownState = (obj) => obj
-          && Object.prototype.hasOwnProperty.call(obj, 'permanent_mobile')
-          ? { has: true,
-              value: fcMobileDigits(obj.permanent_mobile) || null }
-          : { has: false, value: null };
+        const ownState = (obj) => {
+          if (!obj || !Object.prototype.hasOwnProperty.call(
+              obj, 'permanent_mobile')) {
+            return { has: false, value: null };
+          }
+          const raw = obj.permanent_mobile;
+          if (raw === null || String(raw).trim() === '') {
+            return { has: true, value: null };
+          }
+          const v = fcMobileDigits(raw);
+          // Invalid non-blank permanent is absent/preserve,
+          // never explicit null, never erases valid previous.
+          return v ? { has: true, value: v }
+            : { has: false, value: null };
+        };
         const corrState = ownState(corr);
         const rawState = ownState(rawRec);
         const newState = ownState(person);
@@ -29178,7 +29502,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // A phone must never bleed across families (different non-empty NID).
   const cleanHeadMobile = checkMobileNumber(hHouse.mobile_number).value;
   if (cleanHeadMobile) head.mobile_number = cleanHeadMobile;
-  else if (headHouseholdPrev && headHouseholdPrev.mobile_number) head.mobile_number = checkMobileNumber(headHouseholdPrev.mobile_number).value || headHouseholdPrev.mobile_number;
+  else if (headHouseholdPrev && headHouseholdPrev.mobile_number) { const prevMob418 = checkMobileNumber(headHouseholdPrev.mobile_number).value; if (prevMob418) head.mobile_number = prevMob418; }
   // (v4.9.392) Permanent mobile is separate optional state:
   // Pull/import/session own-property digits/null stand exact;
   // same-household previous state carries when raw has none;
@@ -29189,14 +29513,18 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       ? [h, raw?.household, raw?.form_defaults?.household] : [];
     const permSrc = permSources.find((src) => src
       && Object.prototype.hasOwnProperty.call(src, 'permanent_mobile'));
-    if (permSrc) {
-      head.permanent_mobile = fcMobileDigits(permSrc.permanent_mobile) || null;
-    } else if (headHouseholdPrev
-        && Object.prototype.hasOwnProperty.call(
-          headHouseholdPrev, 'permanent_mobile')) {
-      head.permanent_mobile = fcMobileDigits(
-        headHouseholdPrev.permanent_mobile) || null;
-    }
+    const permState418 = (src) => {
+      if (!src || !Object.prototype.hasOwnProperty.call(
+          src, 'permanent_mobile')) return null;
+      const raw = src.permanent_mobile;
+      if (raw === null || String(raw).trim() === '')
+        return { value: null };
+      const v = fcMobileDigits(raw);
+      return v ? { value: v } : null;
+    };
+    const permNow418 = permState418(permSrc)
+      || permState418(headHouseholdPrev);
+    if (permNow418) head.permanent_mobile = permNow418.value;
   }
   const rawMfsProvider = (hHouse.mfs_provider_id !== undefined && hHouse.mfs_provider_id !== null && String(hHouse.mfs_provider_id).trim() !== '')
     ? hHouse.mfs_provider_id
@@ -30221,8 +30549,15 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         && Object.prototype.hasOwnProperty.call(
           result.corrections.head, 'permanent_mobile')
         && result.head) {
-      result.head.permanent_mobile = fcMobileDigits(
-        result.corrections.head.permanent_mobile) || null;
+      const corrPerm418 = result.corrections.head.permanent_mobile;
+      if (corrPerm418 === null
+          || String(corrPerm418).trim() === '') {
+        result.head.permanent_mobile = null;
+      } else if (fcMobileDigits(corrPerm418)) {
+        result.head.permanent_mobile = fcMobileDigits(corrPerm418);
+      } else {
+        delete result.corrections.head.permanent_mobile;
+      }
     }
     // (v4.9.369) A pending cash correction is hand-modified cash,
     // even in an older export without the source marker.
@@ -37137,6 +37472,7 @@ function exportExtractedJson() {
     fcApplyPresentPresetToRecord(exportRecord);
   }
   sanitizeBenefitCardsInData(exportRecord);
+  fcEnforceMobileMapping(exportRecord);
   const filename = exportJsonFilename(exportRecord, undefined, areaPresets.village);
   // Save the photos inside the JSON so an import brings them back: the NID
   // uploads (head/other) as bare base64, the draft photos as full data URLs.
