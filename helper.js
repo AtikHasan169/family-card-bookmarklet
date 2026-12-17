@@ -3,11 +3,17 @@
  * fail-soft hook in bookmarklet.js: if this file is missing or
  * fails, the main bookmarklet/panel work normally. Delete this
  * file (and the loader hook) to remove the helper completely.
- * Selective Helper audit/PDF/batch/field-form upgrade in helper-v55. */
+ * Selective Helper audit/PDF/batch/field-form upgrade in helper-v55;
+ * helper-v56: identical Tk2500 cash split is not a batch problem,
+ * and 1 room + separate kitchen/dining (outside the main
+ * building) is valid — neither is flagged.
+ * helper-v57: name extra space, son/daughter vs current spouse
+ * age gap <15 (step-parent), and father name present with no
+ * husband member are valid — none is flagged. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v55';
+    var HELPER_VERSION = 'helper-v57';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -2025,9 +2031,10 @@
           var clean = String(nm || '').trim();
           if (/^(test|abc|xxx|asdf|aaa|na|n\/a|none|null)$/i.test(clean) || /^([A-Za-z])\1{2,}$/.test(clean)) {
             addRule('FC-NAME', 'medium', label + ': নামের ঘরে অর্থহীন/পরীক্ষামূলক লেখা আছে');
-          } else if (/\s{2,}/.test(String(nm || ''))) {
-            addRule('FC-NAME', 'low', label + ': নামে বাড়তি স্পেস আছে');
           }
+          // (helper-v57) Extra spaces in a name are harmless
+          // formatting (often copied from the document); name
+          // matching already ignores spacing. Never flagged.
         });
         var memberMobile = normalizeMobileValue(pick(m, ['mobile_number', 'mobile', 'phone', 'phone_number']));
         if (memberMobile && !/^01[3-9]\d{8}$/.test(memberMobile)) {
@@ -2073,7 +2080,9 @@
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
       // (helper-v51) Parent-name graph: Son/Daughter father =
-      // husband, mother = head; no husband => father blank.
+      // husband, mother = head. (helper-v57) No husband does
+      // NOT mean father blank: a dead/absent father's real
+      // name on the child's record is legitimate and kept.
       // Daughter-in-law/Son-in-law parents are their own, not
       // head/husband in-laws.
       (function () {
@@ -2111,9 +2120,6 @@
           if (rel === 160 || rel === 161 || m.relation === 'Son' || m.relation === 'Daughter') {
             if (fatherPerson && father && !auditNameMatchesAny(father, fatherNames)) {
               add('medium', label + ': বাবার নাম স্বামীর নামের সঙ্গে মিলছে না');
-            }
-            if (!fatherPerson && father) {
-              add('medium', label + ': স্বামী নেই, কিন্তু বাবার নাম দেওয়া আছে (ফাঁকা থাকার কথা)');
             }
             if (motherPerson && mother && !auditNameMatchesAny(mother, motherNames)) {
               add('medium', label + ': মায়ের নাম প্রধানের নামের সঙ্গে মিলছে না');
@@ -2197,7 +2203,9 @@
             }
           } else if (rel === 160 || rel === 161) {
             parentGap(-diff, 'প্রধানের তুলনায়');
-            if (spouseAge !== null) parentGap(spouseAge - age, 'স্বামী/স্ত্রীর তুলনায়');
+            // (helper-v57) No spouse-comparison parent gap for
+            // Son/Daughter: the current husband/wife may be a
+            // step-parent, so a <15 gap to the child is valid.
           } else if ([175, 176, 179, 180].indexOf(rel) >= 0) {
             if (Math.abs(diff) > 25) add('low', label
               + ': ভাইবোনের বয়সের পার্থক্য ' + r1(Math.abs(diff)) + ' বছর বেশি');
@@ -2683,7 +2691,7 @@
         var electricity = pmtFirst('567'), fuel = pmtFirst('548'), lpg = pmtFirst('579');
         var diesel = pmtFirst('595'), land = pmtFirst('25'), occupation = pmtFirst('22');
         var wall = pmtFirst('30'), roof = pmtFirst('393'), latrine = pmtFirst('41');
-        var ownership = pmtFirst('571'), kitchen = pmtFirst('36'), dining = pmtFirst('33');
+        var ownership = pmtFirst('571');
         var electricAssets = assetIds.filter(function (id) { return [422, 430, 429, 559, 593, 594].indexOf(id) >= 0; });
         if (electricity === 570 && electricAssets.length) {
           addRule('FC-PMT', 'medium', 'PMT-তে বিদ্যুৎ সুবিধা নেই, কিন্তু বৈদ্যুতিক সম্পদ বেছে নেওয়া হয়েছে');
@@ -2717,9 +2725,9 @@
           && assetIds.some(function (id) { return [437, 561].indexOf(id) >= 0; })) {
           addRule('FC-PMT', 'medium', 'PMT-তে জমি ও কৃষিকাজ নেই, কিন্তু সেচ পাম্প/পাওয়ার টিলার আছে');
         }
-        if (roomCount === 1 && (kitchen === 297 || dining === 291)) {
-          addRule('FC-PMT', 'medium', 'PMT-তে কক্ষ ১টি, কিন্তু পৃথক রান্নাঘর/খাবার ঘর হ্যাঁ দেওয়া আছে');
-        }
+        // (helper-v56) 1 room + পৃথক রান্নাঘর/খাবার ঘর Yes is
+        // valid: পৃথক means separate/outside the main building,
+        // not an extra room inside it. Never flag it.
         if (roof === 398 && (wall === 339 || wall === 340)) {
           addRule('FC-PMT', 'medium', 'PMT-তে ছাদ ইট/সিমেন্ট, কিন্তু দেয়াল খড়/বাঁশ/মাটির');
         }
@@ -2752,9 +2760,6 @@
       var submittedRaw = pick(app, ['submitted_at', 'submission_time', 'created_at'])
         || pick(head, ['submitted_at', 'submission_time', 'created_at']) || meta.submittedAt || '';
       var submittedMs = submittedRaw ? Date.parse(String(submittedRaw).replace(' ', 'T')) : NaN;
-      var cashSplitKey = cash.length ? cash.map(function (c) {
-        return Number(c.lookup_id || c.id || 0) + ':' + Number(digits(c.amount != null ? c.amount : c.value) || 0);
-      }).sort().join('|') : '';
       var dobAges = [], dobMonths = [], jan1Count = 0;
       members.forEach(function (m) {
         var info = auditDobInfo(m);
@@ -2772,7 +2777,6 @@
         entryUserHash: entryUsername ? hashTextValue('entry-user:' + entryUsername.toLowerCase()) : '',
         entryNameHash: entryName ? hashTextValue('entry-name:' + auditNameKey(entryName)) : '',
         entryMobileHash: entryMobile ? hashValue('entry-mobile:' + entryMobile) : '',
-        cashSplitHash: cashSplitKey ? hashTextValue('cash:' + cashSplitKey) : '',
         submittedAt: Number.isFinite(submittedMs) ? submittedMs : null,
         dobAges: dobAges, dobMonths: dobMonths, jan1Count: jan1Count, dobCount: dobAges.length
       };
@@ -2905,15 +2909,9 @@
           }
         }
       });
-      var cashGroups = groupBy(function (a, sig) { return sig.cashSplitHash || ''; });
-      Object.keys(cashGroups).forEach(function (k) {
-        var rows = cashGroups[k];
-        // Only the identical-split group itself is reported. A
-        // minority with a different split is never flagged.
-        if (rows.length >= 5) {
-          addBatch(rows.length + 'টি খানায় হুবহু একই Tk 2500 নগদ ভাগ — খাতগুলো আলাদাভাবে যাচাই করুন', rows);
-        }
-      });
+      // (helper-v56) Identical Tk2500 cash split across a batch
+      // is not a problem/finding/advisory and never affects the
+      // score. No cash-split grouping is computed or reported.
       var ages = [], dobCount = 0, jan1 = 0;
       households.forEach(function (a) {
         var sig = a.batchSignals || {};

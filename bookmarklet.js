@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.389';
-  const FC_HELPER_VERSION = 'helper-v55';
+  const FC_PANEL_VERSION = '4.9.415';
+  const FC_HELPER_VERSION = 'helper-v57';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -30,17 +30,23 @@
   // time (multiplying the 10s DOM scans). Tear the previous
   // instance down first; this instance registers everything it
   // adds so the next rerun can do the same.
+  let fcPrevBookmarklet = null;
   try {
     const prev = window.__FC_BOOKMARKLET_STATE__;
+    fcPrevBookmarklet = prev || null;
     if (prev) {
       if (prev.pageInfoInterval) clearInterval(prev.pageInfoInterval);
+      if (prev.claimInterval) clearInterval(prev.claimInterval);
+      try { if (prev.claimChannel) prev.claimChannel.close(); } catch (e) {}
       (prev.timeouts || []).forEach((t) => clearTimeout(t));
       (prev.listeners || []).forEach(([type, fn]) => {
         try { window.removeEventListener(type, fn); } catch (e) {}
       });
     }
   } catch (e) {}
-  const fcState = { pageInfoInterval: 0, timeouts: [], listeners: [] };
+  const fcState = { pageInfoInterval: 0, claimInterval: 0,
+    claimChannel: null, panelTabId: '', claimInstance: '',
+    timeouts: [], listeners: [] };
   window.__FC_BOOKMARKLET_STATE__ = fcState;
   function fcOnWindow(type, fn) {
     fcState.listeners.push([type, fn]);
@@ -124,7 +130,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v243';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v269';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -404,24 +410,98 @@
   const TAB_ID_KEY = 'fc_pro_tab_id';
   let panelTabId = '';
   try { panelTabId = sessionStorage.getItem(TAB_ID_KEY) || ''; } catch (e) {}
-  {
-    const claimKey = 'fc_pro_tab_claim_' + panelTabId;
-    let duplicate = false;
+  const claimInstance = Math.random().toString(36).slice(2);
+  let tabClaimResolved = false;
+  let queuedSessionSave;
+  const sameTabRerun = !!(panelTabId && fcPrevBookmarklet
+    && fcPrevBookmarklet.panelTabId === panelTabId);
+  const mintTabId = () => 'tab-' + Date.now().toString(36)
+    + '-' + Math.random().toString(36).slice(2, 10);
+  function startTabClaim() {
+    fcState.panelTabId = panelTabId;
+    fcState.claimInstance = claimInstance;
+    const claim = () => {
+      try {
+        localStorage.setItem('fc_pro_tab_claim_' + panelTabId,
+          JSON.stringify({ instance: claimInstance, at: Date.now() }));
+      } catch (e) {}
+    };
+    claim();
+    fcState.claimInterval = setInterval(claim, 5000);
     try {
-      const prior = JSON.parse(localStorage.getItem(claimKey) || 'null');
-      duplicate = !!(panelTabId && prior && prior.instance
+      fcState.claimChannel = new BroadcastChannel('fc_pro_tab_claim');
+      fcState.claimChannel.onmessage = (e) => {
+        const m = (e && e.data) || {};
+        if (m.type === 'probe' && m.tabId === panelTabId
+            && m.from !== claimInstance) {
+          try {
+            fcState.claimChannel.postMessage({ type: 'ack',
+              tabId: panelTabId, nonce: m.nonce, from: claimInstance });
+          } catch (err) {}
+        }
+      };
+    } catch (e) { fcState.claimChannel = null; }
+  }
+  function finishTabClaim(duplicate, repush) {
+    if (tabClaimResolved) return;
+    tabClaimResolved = true;
+    if (duplicate) {
+      panelTabId = mintTabId();
+      try { sessionStorage.setItem(TAB_ID_KEY, panelTabId); } catch (e) {}
+      // A duplicated tab copied the previous family's session
+      // too; it must start isolated.
+      try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
+    } else if (!panelTabId) {
+      panelTabId = mintTabId();
+      try { sessionStorage.setItem(TAB_ID_KEY, panelTabId); } catch (e) {}
+    }
+    startTabClaim();
+    if (queuedSessionSave !== undefined) {
+      const q = queuedSessionSave;
+      queuedSessionSave = undefined;
+      savePanelSession(q);
+    }
+    if (repush) {
+      fcTimeout(() => {
+        try { pushSavedCredentials(); } catch (e) {}
+      }, 0);
+    }
+  }
+  if (!panelTabId || sameTabRerun) {
+    finishTabClaim(false, false);
+  } else {
+    let priorFresh = false;
+    try {
+      const prior = JSON.parse(
+        localStorage.getItem('fc_pro_tab_claim_' + panelTabId) || 'null');
+      priorFresh = !!(prior && prior.instance
         && Date.now() - Number(prior.at || 0) < 15000);
     } catch (e) {}
-    if (!panelTabId || duplicate) {
-      panelTabId = 'tab-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-      try { sessionStorage.setItem(TAB_ID_KEY, panelTabId); } catch (e) {}
-      // A duplicated tab copied the previous family's session too;
-      // it must start isolated rather than inherit that working copy.
-      if (duplicate) { try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {} }
+    let probe = null;
+    if (priorFresh && typeof BroadcastChannel !== 'undefined') {
+      try { probe = new BroadcastChannel('fc_pro_tab_claim'); } catch (e) {}
     }
-    const instance = Math.random().toString(36).slice(2);
-    const claim = () => { try { localStorage.setItem('fc_pro_tab_claim_' + panelTabId, JSON.stringify({ instance, at: Date.now() })); } catch (e) {} };
-    claim(); setInterval(claim, 5000);
+    if (!probe) {
+      // Stale claim (reload) or no BroadcastChannel: preserve
+      // this tab's own session; deleting it is the worse failure.
+      finishTabClaim(false, false);
+    } else {
+      const nonce = Math.random().toString(36).slice(2);
+      probe.onmessage = (e) => {
+        const m = (e && e.data) || {};
+        if (m.type === 'ack' && m.tabId === panelTabId
+            && m.nonce === nonce && m.from !== claimInstance) {
+          try { probe.close(); } catch (err) {}
+          finishTabClaim(true, true);
+        }
+      };
+      probe.postMessage({ type: 'probe', tabId: panelTabId,
+        nonce, from: claimInstance });
+      fcTimeout(() => {
+        try { probe.close(); } catch (e) {}
+        finishTabClaim(false, true);
+      }, 350);
+    }
   }
   let lastOwnFingerprint = null;
   let claimedSharedKey = null;
@@ -459,7 +539,7 @@
     if (Array.isArray(value)) return value.map((v) => stripNestedImages(v, seen));
     const copy = {};
     for (const [k, v] of Object.entries(value)) {
-      if (['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].includes(k)) continue;
+      if (['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview', 'url'].includes(k)) continue;
       if (k === 'page_url' && typeof v === 'string') { copy[k] = v.split('?')[0]; continue; }
       copy[k] = stripNestedImages(v, seen);
     }
@@ -471,7 +551,7 @@
       const stripItem = (it) => {
         if (!it || typeof it !== 'object') return it;
         const copy = { ...it };
-        ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview'].forEach((k) => { delete copy[k]; });
+        ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview', 'url'].forEach((k) => { delete copy[k]; });
         return copy;
       };
       const copy = { ...data, _photosStripped: true };
@@ -494,6 +574,10 @@
     } catch (e) { return null; }
   }
   function savePanelSession(data) {
+    if (!tabClaimResolved) {
+      queuedSessionSave = data || null;
+      return true;
+    }
     if (!data) {
       try { sessionStorage.removeItem(SESSION_DRAFT_KEY); } catch (e) {}
       const shared = readSharedSession();
@@ -550,6 +634,7 @@
     return saved || backedUp;
   }
   function loadPanelSession() {
+    if (!tabClaimResolved) return null;
     const fresh = (data) => { const t = Number(data && data._savedAt); return !!data && Number.isFinite(t) && t > 0 && t <= Date.now() + 60000 && Date.now() - t <= 24 * 3600 * 1000; };
     let own = null; let ownRaw = null; let ownCorrupt = false;
     try {
@@ -1094,9 +1179,11 @@
     if (data.action === 'FC_BENEFIT_CHECK') {
       if (injectorVersionBlocked()) {
         sendStatusReply();
+        const benefitBlockedMsg = injectorBlockedMessage('Benefit check');
         sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: {
           requestId: data.requestId, version: fcInjectorActualVersion(), success: false,
-          message: injectorBlockedMessage('Benefit check'),
+          status: 0, payload: null, errorKind: 'bridge',
+          error: benefitBlockedMsg, message: benefitBlockedMsg,
         } });
       } else {
         window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_REQUEST'), { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
