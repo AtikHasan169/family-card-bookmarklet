@@ -12,19 +12,17 @@ function isTrustedPhotoDataUrl(value) {
     if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
     if ((u.protocol === 'http:' || u.protocol === 'https:')
       && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
-    if ((u.protocol === 'http:' || u.protocol === 'https:')
-      && typeof location !== 'undefined' && u.origin === location.origin) return true;
     return false;
   } catch (_) { return false; }
 }
 // (v4.9.238) Old pull/import/session shapes used slot aliases and
 // bare base64; normalize instead of silently dropping applicant.
 function normalizePhotoSlot(slot) {
-  const s = String(slot || 'image').trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/nominnee/g, 'nominee').replace(/nomineeimage/g, 'nominee_image').replace(/nomineesignature/g, 'nominee_signature');
+  const s = String(slot || 'image').trim().toLowerCase();
   if (['image', 'applicant', 'applicant_photo', 'applicant_image', 'photo', 'image_url'].includes(s)) return 'image';
   if (['signature', 'sign', 'sign_url', 'signature_url'].includes(s)) return 'signature';
   if (['house_image', 'house', 'house_photo', 'house_image_url'].includes(s)) return 'house_image';
-  if (['nominee_image', 'nominee_photo', 'nominee_photo_url', 'nominee_image_url'].includes(s)) return 'nominee_image';
+  if (['nominee_image', 'nominee_photo'].includes(s)) return 'nominee_image';
   if (['nominee_signature', 'nominee_sign'].includes(s)) return 'nominee_signature';
   return '';
 }
@@ -60,9 +58,6 @@ function normalizePhotoDataUrl(value) {
 // survives. Returns {converted, failed}.
 async function convertBlobPhotosInState() {
   let converted = 0, failed = 0;
-  if (typeof state !== 'undefined' && Array.isArray(state.pulledImages)) {
-    state.pulledImages = canonicalPulledImages(state.pulledImages);
-  }
   const list = (typeof state !== 'undefined' && Array.isArray(state.pulledImages))
     ? state.pulledImages : [];
   for (const im of list) {
@@ -83,9 +78,6 @@ async function convertBlobPhotosInState() {
       converted++;
     } catch (_) { failed++; }
   }
-  if (typeof state !== 'undefined' && Array.isArray(state.pulledImages)) {
-    state.pulledImages = canonicalPulledImages(state.pulledImages);
-  }
   if (converted && typeof saveSessionState === 'function') {
     try { saveSessionState(); } catch (_) {}
   }
@@ -96,51 +88,25 @@ function stateHasBlobPhotos() {
     && state.pulledImages.some((im) => im
       && String(im.dataUrl || im.url || '').startsWith('blob:'));
 }
-const FC_FORM_PHOTO_SLOTS = ['image', 'signature', 'house_image'];
-function canonicalPulledPhotoEntry(im, opts) {
-  if (!im || typeof im !== 'object') return null;
-  const slot = normalizePhotoSlot(im.slot);
-  if (!FC_FORM_PHOTO_SLOTS.includes(slot)) return null;
-  const dataUrl = normalizePhotoDataUrl(im.dataUrl || im.base64 || im.url);
-  const blob = dataUrl.startsWith('blob:');
-  if (!dataUrl || isPlaceholderPhotoUrl(dataUrl)
-      || (!blob && !isTrustedPhotoDataUrl(dataUrl))
-      || (blob && !(opts && opts.allowBlob))) return null;
-  // In place: crop/kept-entry identity survives canonicalization.
-  // Owner/hash/sourceProof are never restamped here.
-  im.slot = slot; im.dataUrl = dataUrl;
-  delete im.url; delete im.base64; delete im.preview;
-  if (im.originalDataUrl) {
-    const o = normalizePhotoDataUrl(im.originalDataUrl);
-    if (o && !isPlaceholderPhotoUrl(o) && isTrustedPhotoDataUrl(o)) {
-      im.originalDataUrl = o;
-    } else delete im.originalDataUrl;
-  }
-  return im;
-}
-function canonicalPulledImages(list, opts) {
-  const bySlot = new Map();
-  for (const raw of (Array.isArray(list) ? list : [])) {
-    const entry = canonicalPulledPhotoEntry(raw,
-      { allowBlob: !(opts && opts.dropBlob) });
-    if (!entry) continue;
-    const old = bySlot.get(entry.slot);
-    const curOwner = (typeof currentPhotoOwner === 'function')
-      ? currentPhotoOwner() : null;
-    const score = (x) => (x.replace ? 2 : 0)
-      + (x.captured || x.source === 'camera' || x.source === 'upload' ? 1 : 0)
-      + (curOwner ? (photoOwnerMatches(x, curOwner) ? 4
-          : (x.owner && !x.owner.pending ? -4 : 0)) : 0)
-      + (photoSourceProven(x, curOwner) ? 2 : 0);
-    if (!old || score(entry) >= score(old)) bySlot.set(entry.slot, entry);
-  }
-  return FC_FORM_PHOTO_SLOTS.map((slot) => bySlot.get(slot)).filter(Boolean);
-}
 function validPhotoEntry(im) {
-  return !!canonicalPulledPhotoEntry({ ...(im || {}) });
+  const slot = normalizePhotoSlot(im && im.slot);
+  const dataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
+  return !!(slot && dataUrl && isTrustedPhotoDataUrl(dataUrl));
 }
 function dedupePhotoEntries(list) {
-  return canonicalPulledImages(list);
+  const bySlot = new Map();
+  for (const im of (Array.isArray(list) ? list : [])) {
+    if (!validPhotoEntry(im)) continue;
+    const slot = normalizePhotoSlot(im.slot);
+    const entry = { ...im, slot, dataUrl: normalizePhotoDataUrl(im.dataUrl || im.base64 || im.url) };
+    const old = bySlot.get(slot);
+    const curOwner = (typeof currentPhotoOwner === 'function') ? currentPhotoOwner() : null;
+    const score = (x) => (x.replace ? 2 : 0) + (x.captured || x.source === 'camera' || x.source === 'upload' ? 1 : 0)
+      + (curOwner ? (photoOwnerMatches(x, curOwner) ? 4 : (x.owner && !x.owner.pending ? -4 : 0)) : 0)
+      + (photoSourceProven(x, curOwner) ? 2 : 0);
+    if (!old || score(entry) >= score(old)) bySlot.set(slot, entry);
+  }
+  return [...bySlot.values()];
 }
 
 // (v4.9.343) Photo owner identity. Fault: a form photo was only
@@ -179,20 +145,14 @@ function currentPhotoOwner() {
       ? photoOwnerFromRecord(state.lastExtracted) : null;
   } catch (_) { return null; }
 }
-function photoIdsMatch(a, b, dob) {
+function photoIdsMatch(a, b) {
   const x = String(a || '').replace(/\D+/g, '');
   const y = String(b || '').replace(/\D+/g, '');
   if (!x || !y) return false;
-  const iso414 = (typeof photoDobIso === 'function')
-    ? photoDobIso(dob || '') : '';
-  const year414 = /^\d{4}-/.test(iso414) ? iso414.slice(0, 4) : '';
-  if (year414 && ((x.length === 17 && x.slice(0, 4) !== year414)
-      || (y.length === 17 && y.slice(0, 4) !== year414))) return false;
   if (x === y) return true;
   const pair = x.length < y.length ? [x, y] : [y, x];
   return pair[0].length === 13 && pair[1].length === 17
-    && !!year414 && pair[1].slice(0, 4) === year414
-    && pair[1].slice(-13) === pair[0];
+    && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
 }
 function photoNamesCompatible(owner, current) {
   const titles = new Set(['MST', 'MD', 'MR', 'MRS', 'MISS',
@@ -237,7 +197,7 @@ function isHttpsPhotoEntry(entry) {
 function legacyHttpsPhotoProven(entry, owner) {
   if (!entry || !owner || !owner.id || !isHttpsPhotoEntry(entry)) return false;
   const o = entry.owner;
-  if (!o || o.pending || !o.id || !photoIdsMatch(o.id, owner.id, owner.dob)) return false;
+  if (!o || o.pending || !o.id || !photoIdsMatch(o.id, owner.id)) return false;
   if (String(o.docType || '').toUpperCase() !== 'NID'
       || String(owner.docType || '').toUpperCase() !== 'NID') return false;
   const ownerDob = photoDobIso(o.dob);
@@ -255,7 +215,7 @@ function photoOwnerMatches(entry, owner) {
   if (isHttpsPhotoEntry(entry)) return legacyHttpsPhotoProven(entry, owner);
   const o = entry.owner;
   if (!o || o.pending || !o.id) return false;
-  if (!photoIdsMatch(o.id, owner.id, owner.dob)) return false;
+  if (!photoIdsMatch(o.id, owner.id)) return false;
   if (String(o.docType || '').toUpperCase() !== 'NID'
       || String(owner.docType || '').toUpperCase() !== 'NID') return false;
   const ownerDob = photoDobIso(o.dob);
@@ -352,8 +312,8 @@ function reconcilePulledPhotoOwners(reason, opts) {
       if (!fcBlankIntermediateAllowed(
           { ...(opts || {}), source: reason },
           state.lastExtracted)) {
-        state.pulledImages = canonicalPulledImages(state.pulledImages)
-          .filter((im) => im && im.owner && im.owner.pending
+        state.pulledImages = state.pulledImages.filter(
+          (im) => im && im.owner && im.owner.pending
             && Number(im.owner.generation)
               === Number(typeof familyGeneration !== 'undefined'
                 ? familyGeneration : -1));
@@ -537,31 +497,23 @@ function fcMergeDuplicatePerson(dst, src) {
 function fcMobileDigits(v) {
   const d = String(v ?? '').replace(/[০-৯]/g,
     (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c)).replace(/\D+/g, '');
-  const n = /^8801\d{9}$/.test(d) ? d.slice(2) : d;
-  // (v4.9.418) Valid mobile only: 0/short/invalid is blank,
-  // never a head/Self/panel/session/export/Request number.
-  return /^01\d{9}$/.test(n) ? n : '';
+  return /^8801\d{9}$/.test(d) ? d.slice(2) : d;
 }
 function fcPermanentMobileState(record) {
   const head = (record && record.head) || {};
   const corr = (record && record.corrections
     && record.corrections.head) || {};
-  // (v4.9.418) Explicit null/blank permanent stands; a
-  // non-blank invalid value (0/short) is absent/preserve,
-  // never an explicit null clear, and never erases a valid
-  // lower-priority carrier.
-  const stateOf = (obj, key) => {
-    if (!Object.prototype.hasOwnProperty.call(obj, key)) return null;
-    const raw = obj[key];
-    if (raw === null || String(raw).trim() === '')
-      return { has: true, value: null };
-    const v = fcMobileDigits(raw);
-    return v ? { has: true, value: v } : null;
-  };
-  return stateOf(corr, 'permanent_mobile')
-    || stateOf(head, 'permanent_mobile')
-    || stateOf(head, 'permanent_address_mobile')
-    || { has: false, value: null };
+  if (Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')) {
+    return { has: true, value: fcMobileDigits(corr.permanent_mobile) || null };
+  }
+  if (Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
+    return { has: true, value: fcMobileDigits(head.permanent_mobile) || null };
+  }
+  if (Object.prototype.hasOwnProperty.call(head, 'permanent_address_mobile')) {
+    return { has: true,
+      value: fcMobileDigits(head.permanent_address_mobile) || null };
+  }
+  return { has: false, value: null };
 }
 function fcEnforceMobileMapping(record, opts) {
   if (!record || !record.head || typeof record.head !== 'object') return false;
@@ -570,56 +522,14 @@ function fcEnforceMobileMapping(record, opts) {
     && typeof record.corrections.head === 'object')
     ? record.corrections.head : null;
   let changed = false;
-  const isSelfRow418 = (m) => !!m && (m.is_self === true
-    || Number(m.relationship_id || m.relation_id) === 260
-    || m.relation === 'Head/Self' || m.relation === 'Self');
   const corrMobile = corr ? fcMobileDigits(corr.mobile_number) : '';
-  // (v4.9.418) Restore order: valid correction, valid head,
-  // then a valid same-head Self-row carrier. A different
-  // member number is never adopted as applicant mobile.
-  const headKey418 = (typeof fcHeadIdentityKey === 'function')
-    ? (() => { try { return fcHeadIdentityKey(record); } catch (_) { return ''; } })() : '';
-  const selfIdentityOk418 = (m) => {
-    if (!headKey418
-        || typeof fcHeadIdentityKey !== 'function') return true;
-    let k = ''; try { k = fcHeadIdentityKey({ head: m }); } catch (_) {}
-    return !k || k === headKey418;
-  };
-  let selfMobile418 = '';
-  for (const m of (Array.isArray(record.family_members)
-      ? record.family_members : [])) {
-    if (isSelfRow418(m) && selfIdentityOk418(m)) {
-      selfMobile418 = fcMobileDigits(
-        m.mobile_number || m.mobile || m.phone);
-      if (selfMobile418) break;
-    }
-  }
-  if (!selfMobile418 && record.full_form_dump
-      && Array.isArray(record.full_form_dump.family_members_raw)) {
-    for (const row of record.full_form_dump.family_members_raw) {
-      if (isSelfRow418(row) && selfIdentityOk418(row)) {
-        selfMobile418 = fcMobileDigits(
-          row.mobile_number || row.mobile || row.phone);
-        if (selfMobile418) break;
-      }
-    }
-  }
   const applicant = corrMobile
-    || fcMobileDigits(head.mobile_number || head.mobile || head.phone)
-    || selfMobile418;
-  if (corr && 'mobile_number' in corr) {
-    if (corrMobile && corr.mobile_number !== corrMobile) {
-      corr.mobile_number = corrMobile; changed = true;
-    } else if (!corrMobile) {
-      delete corr.mobile_number; changed = true;
-    }
+    || fcMobileDigits(head.mobile_number || head.mobile || head.phone);
+  if (corrMobile && corr.mobile_number !== corrMobile) {
+    corr.mobile_number = corrMobile; changed = true;
   }
-  if (applicant) {
-    if (head.mobile_number !== applicant) {
-      head.mobile_number = applicant; changed = true;
-    }
-  } else if ('mobile_number' in head) {
-    delete head.mobile_number; changed = true;
+  if (applicant && head.mobile_number !== applicant) {
+    head.mobile_number = applicant; changed = true;
   }
   for (const k of ['mobile', 'phone', 'address_mobile']) {
     if (k in head) { delete head[k]; changed = true; }
@@ -633,13 +543,6 @@ function fcEnforceMobileMapping(record, opts) {
     if (corr && Object.prototype.hasOwnProperty.call(corr, 'permanent_mobile')
         && corr.permanent_mobile !== perm.value) {
       corr.permanent_mobile = perm.value; changed = true;
-    }
-  }
-  if (!perm.has) {
-    for (const obj of [head, corr]) {
-      if (obj && 'permanent_mobile' in obj) {
-        delete obj.permanent_mobile; changed = true;
-      }
     }
   }
   if ('permanent_address_mobile' in head) {
@@ -660,8 +563,6 @@ function fcEnforceMobileMapping(record, opts) {
     if (isSelf(m)) {
       if (applicant && m.mobile_number !== applicant) {
         m.mobile_number = applicant; changed = true;
-      } else if (!applicant && 'mobile_number' in m) {
-        delete m.mobile_number; changed = true;
       }
     } else if (!own || (applicant && own === applicant
         && !(m.mobile_explicit || m._fcMobileExplicit
@@ -706,26 +607,13 @@ function fcEnforceMobileMapping(record, opts) {
           'permanent_address_mobile']) {
         if (k in dh) { delete dh[k]; changed = true; }
       }
-      if ('mobile_number' in dh) {
-        const mv = fcMobileDigits(dh.mobile_number);
-        if (mv && dh.mobile_number !== mv) {
-          dh.mobile_number = mv; changed = true;
-        } else if (!mv) { delete dh.mobile_number; changed = true; }
-      }
       if (Object.prototype.hasOwnProperty.call(dh, 'permanent_mobile')) {
-        const rawPerm418 = dh.permanent_mobile;
-        const v = (rawPerm418 === null
-          || String(rawPerm418).trim() === '')
-          ? null : fcMobileDigits(rawPerm418);
-        if (v === '') {
-          delete dh.permanent_mobile; changed = true;
-        } else if (dh.permanent_mobile !== v) {
-          dh.permanent_mobile = v; changed = true;
-        }
+        const v = fcMobileDigits(dh.permanent_mobile) || null;
+        if (dh.permanent_mobile !== v) { dh.permanent_mobile = v; changed = true; }
         // Owner-proven dump only (canonicalize passes trustDump
         // after identity validation): adopt preserved permanent
         // state only when the panel head has none of its own.
-        if (v !== '' && opts && opts.trustDump && !perm.has
+        if (opts && opts.trustDump && !perm.has
             && !Object.prototype.hasOwnProperty.call(head, 'permanent_mobile')) {
           head.permanent_mobile = v; changed = true;
         }
@@ -750,9 +638,8 @@ function fcEnforceMobileMapping(record, opts) {
           if (own && row.mobile_number !== own) {
             row.mobile_number = own; changed = true;
           } else if (!own && 'mobile_number' in row
-              && row.mobile_number !== null
-              && String(row.mobile_number).trim() !== '') {
-            delete row.mobile_number; changed = true;
+              && row.mobile_number !== null) {
+            row.mobile_number = null; changed = true;
           }
         } else if (!own || (applicant && own === applicant)) {
           if ('mobile_number' in row) { delete row.mobile_number; changed = true; }
@@ -827,27 +714,9 @@ function fcDisabilityState(person) {
   else disabled = false;
   return { explicit, disabled, typeId: disabled ? (typeId || null) : null };
 }
-function fcEitherNoExplicit412(p) {
-  if (!p) return false;
-  const vals = ['is_member_disabled','is_disabled'].map((k) => p[k])
-    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '');
-  const isNo = (v) => Number(v) === 0 || /^(no|false)$/i.test(String(v).trim());
-  const isYes = (v) => Number(v) === 1 || /^(yes|true)$/i.test(String(v).trim());
-  return vals.some(isNo) && (vals.some(isYes)
-    || Number(p.disability_type_id) > 0);
-}
 function fcSyncDisabilityKeys(row, person, opts) {
   if (!row || typeof row !== 'object') return row;
   const dis = fcDisabilityState(person || row);
-  { const src410 = person || row;
-    const vals410 = ['is_member_disabled','is_disabled']
-      .map((k) => src410[k]).filter((v) => v !== undefined
-        && v !== null && String(v).trim() !== '');
-    if (!dis.disabled && vals410.some((v) => Number(v) === 0 || /^(no|false)$/i.test(String(v).trim()))
-        && (vals410.some((v) => Number(v) === 1 || /^(yes|true)$/i.test(String(v).trim()))
-          || Number(src410.disability_type_id) > 0)) {
-      row.disabled_explicit = true;
-    } }
   row.is_member_disabled = dis.disabled ? 1 : 0;
   if (opts && opts.siteOnly) delete row.is_disabled;
   else row.is_disabled = dis.disabled ? 1 : 0;
@@ -907,7 +776,7 @@ function fcEnforceHeadSpouseInvariant(record) {
   {
     const kept408 = (Array.isArray(record.identity_conflicts)
       ? record.identity_conflicts : []).filter((x) =>
-      !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x)));
+      !/spouse members|conflicts with Husband\/Wife member/i.test(String(x)));
     record.identity_conflicts = Array.from(new Set([
       ...kept408, ...spouseConflicts407]));
     if (!record.identity_conflicts.length) delete record.identity_conflicts;
@@ -928,11 +797,15 @@ function fcEnforceHeadSpouseInvariant(record) {
       const stampedS = record.full_form_dump._fcOwner
         && record.full_form_dump._fcOwner.headKey;
       const ownKeyS = (typeof fcHeadIdentityKey === 'function')
-        ? (() => { try { return fcHeadIdentityKey(record); } catch (_) { return ''; } })() : '';
+        ? fcHeadIdentityKey(record) : '';
       const dumpDobS = fcRecordDobKey(dumpHead0);
       const headDobS = fcRecordDobKey(head);
       const dumpExactS = !!(dumpIdS && headIdS
-        && photoIdsMatch(dumpIdS, headIdS, headDobS)
+        && (dumpIdS === headIdS
+          || (dumpIdS.length === 13 && headIdS.length === 17
+            && headIdS.slice(-13) === dumpIdS)
+          || (headIdS.length === 13 && dumpIdS.length === 17
+            && dumpIdS.slice(-13) === headIdS))
         && dumpDobS && headDobS && dumpDobS === headDobS);
       const stampExactS = !!(stampedS && ownKeyS
         && stampedS === ownKeyS);
@@ -1034,20 +907,14 @@ function fcEnforceHeadSpouseInvariant(record) {
 function fcCanonicalizeFamilyRecord(record, opts) {
   const conflicts = [];
   if (!record || typeof record !== 'object') return conflicts;
-  if (typeof fcStripNomineeRecursive408 === 'function') {
-    fcStripNomineeRecursive408(record);
-  }
   const head = record.head || {};
   if (String(head.doc_type || '').toUpperCase() === 'BRN') {
     conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
   }
-  if (head && typeof head === 'object' && String(head.doc_type||'').toUpperCase() !== 'BRN') head.doc_type = 'NID';
+  if (head && typeof head === 'object') head.doc_type = 'NID';
   if (fcRecordAliasConflict(head, true)) {
     conflicts.push('Head identity aliases conflict — NID fields do not agree.');
   }
-  // Valid Self carrier restores head mobile before the
-  // head-as-member row is dropped below.
-  fcEnforceMobileMapping(record);
   const headId = fcCanonicalIdValue(fcRecordRawId(head, true), head.dob, 'NID');
   const headDob = fcRecordDobKey(head);
   const byId = new Map();
@@ -1073,8 +940,6 @@ function fcCanonicalizeFamilyRecord(record, opts) {
       if (dob && firstDob && dob !== firstDob) {
         conflicts.push('Duplicate ID ' + fcMaskIdentityId(id)
           + ': family members have different dates of birth.');
-        members.push(m);
-        continue;
       }
       fcMergeDuplicatePerson(first, m);
       continue;
@@ -1083,18 +948,9 @@ function fcCanonicalizeFamilyRecord(record, opts) {
     members.push(m);
   }
   record.family_members = members;
-  const fixHealth409 = (person) => {
-    if (!person || typeof fcDisabilityState !== 'function') return;
-    const h = Number(person.health_condition_id);
-    if (h === 204 || h === 205) return;
-    const dis = fcDisabilityState(person);
-    if ((dis.disabled && h === 203) || (!dis.disabled && h === 206)) {
-      person.health_condition_id = dis.disabled ? 206 : 203;
-    }
-  };
-  fcSyncDisabilityKeys(head); fixHealth409(head);
+  fcSyncDisabilityKeys(head);
   for (const m of members) {
-    fcSyncDisabilityKeys(m); fixHealth409(m);
+    fcSyncDisabilityKeys(m);
     const age = typeof calculateAgeYears === 'function'
       ? calculateAgeYears(m.dob || m.date_of_birth) : null;
     if (age !== null && age < 18) {
@@ -1188,15 +1044,9 @@ function fcCanonicalizeFamilyRecord(record, opts) {
     if (Object.keys(nextCorr).length) record.corrections.members = nextCorr;
     else delete record.corrections.members;
   }
-  // (v409 B8) Merge post-invariant conflicts (spouse) once.
-  const merged409 = Array.from(new Set([...conflicts,
-    ...(Array.isArray(record.identity_conflicts)
-      ? record.identity_conflicts.filter((x) => !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x))
-          || /spouse members|conflicts with Husband\/Wife member/i.test(String(x)))
-      : [])]));
-  if (merged409.length) record.identity_conflicts = merged409;
+  if (conflicts.length) record.identity_conflicts = Array.from(new Set(conflicts));
   else delete record.identity_conflicts;
-  return merged409;
+  return conflicts;
 }
 function fcIdentityConflictText(record) {
   const list = record && Array.isArray(record.identity_conflicts)
@@ -1265,7 +1115,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.420-live';
+const CURRENT_VERSION_TAG = 'v4.9.408-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1124,7 @@ const CURRENT_VERSION_TAG = 'v4.9.420-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v274';
+const EXPECTED_INJECTOR_VERSION = 'v262';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -1833,12 +1683,6 @@ function isAllowedParentOrigin(origin) {
   if (o === 'null') {
     try { return typeof location !== 'undefined' && location.protocol === 'file:'; } catch (_) { return false; }
   }
-  // Dummy same-origin parent (LAN IP/hostname): exact origin
-  // equality only, never a pattern/wildcard.
-  try {
-    if (typeof location !== 'undefined' && location.protocol !== 'file:'
-        && o === location.origin) return true;
-  } catch (_) {}
   try {
     const u = new URL(o);
     if (u.protocol === 'https:' && (u.hostname === 'bhata.gov.bd' || u.hostname.endsWith('.bhata.gov.bd'))) return true;
@@ -4029,6 +3873,13 @@ const HOUSEHOLD_FIELDS = [
   { key: 'disability_id', label: 'Disability (প্রতিবন্ধিতা)', type: 'info', labelMap: 'DISABILITY_TYPE_OPTIONS', section: 'অতিরিক্ত তথ্য (General)' },
   { key: 'house_size', label: 'Household Size (খানার সদস্য)', type: 'info', section: 'অতিরিক্ত তথ্য (General)' },
   { key: 'no_of_room_name', label: 'No. of Rooms (কক্ষ সংখ্যা)', type: 'info', section: 'অতিরিক্ত তথ্য (General)' },
+  { key: 'nominee_bn', label: 'Nominee (BN)', section: 'নমিনি (Nominee)', hideWhenEmpty: true },
+  { key: 'nominee_en', label: 'Nominee (EN)', section: 'নমিনি (Nominee)', hideWhenEmpty: true },
+  { key: 'nominee_verification_number', label: 'Nominee NID/BRN', section: 'নমিনি (Nominee)', hideWhenEmpty: true },
+  { key: 'nominee_date_of_birth', label: 'Nominee DOB', section: 'নমিনি (Nominee)', hideWhenEmpty: true },
+  { key: 'nominee_address', label: 'Nominee Address', section: 'নমিনি (Nominee)', hideWhenEmpty: true },
+  { key: 'nominee_relation_with_beneficiary', label: 'Nominee Relation', section: 'নমিনি (Nominee)', hideWhenEmpty: true },
+  { key: 'nominee_nationality', label: 'Nominee Nationality', section: 'নমিনি (Nominee)', hideWhenEmpty: true }
 ];
 
 // (v4.9.381) Address direction: Same as Present default ON.
@@ -4070,7 +3921,6 @@ function fcAddressBlank(v) {
 }
 function fcApplySameAsPresentToHead(head) {
   if (!head || typeof head !== 'object') return head;
-  const explicitOn416 = Number(head.same_as_permanent) === 1;
   if (head.same_as_permanent === undefined
       || head.same_as_permanent === null
       || String(head.same_as_permanent).trim() === '') {
@@ -4092,14 +3942,8 @@ function fcApplySameAsPresentToHead(head) {
     || head.permanent_address_defaulted === 1;
   // Explicit differing permanent (NID-back or hand pick) is
   // exact separate: Same turns OFF, neither side overwrites.
-  // (v4.9.416) Edited Household Counts gram: a gram-only
-  // difference (Setting-seeded permanent, marker absent) is
-  // not an explicit differing permanent. Same ON copies the
-  // edited gram to permanent and stays ON. A differing
-  // hierarchy/post/ward still turns Same OFF below.
   const differs = !permDefaulted && FC_ADDRESS_HEAD_PAIRS.some(
-    ([pres, perm]) => (pres !== 'address_text' || !explicitOn416)
-      && !fcAddressBlank(head[pres])
+    ([pres, perm]) => !fcAddressBlank(head[pres])
       && !fcAddressBlank(head[perm])
       && String(head[pres]).trim() !== String(head[perm]).trim());
   if (differs) { head.same_as_permanent = 0; return head; }
@@ -4139,8 +3983,44 @@ function fcAddressBranchOf(head, side) {
   return { lt, sub };
 }
 
-// (v4.9.420) Gram/village is plain hand-written text only:
-// no dropdown suggestions anywhere.
+// (v4.9.389) Chapra village/area suggestions from voter
+// project EC area headers (codes 500892-500904), ward-filtered.
+// Suggestions only: hand typing always allowed, no personal data.
+const FC_CHAPRA_VILLAGES_BY_WARD = {
+  7: ['পাইকপাড়া', 'ইছাখালী', 'কাঞ্চনপুর', 'শানপুকুরিয়া',
+    'শ্যামপুর'],
+  8: ['কবুরাট', 'চাপড়া চরপাড়া ও পূর্বপাড়া', 'চাপড়া',
+    'ঢেকিপাড়া', 'ঢেঁকিপাড়া', 'বহলা গোবিন্দপুর', 'মাদুলিয়া',
+    'সিংদহ'],
+  9: ['ধর্মপাড়া', 'ভাড়রা'],
+};
+function fcChapraVillageSuggestions(wardNo, unionId) {
+  if (unionId !== undefined && unionId !== null
+      && String(unionId).trim() !== ''
+      && Number(unionId) !== 4019) return [];
+  const no = String(wardNo || '')
+    .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+    .replace(/\D+/g, '');
+  return (FC_CHAPRA_VILLAGES_BY_WARD[no] || []).slice();
+}
+function fcAttachVillageSuggestions(input, listId, wardNo, unionId) {
+  if (!input || typeof document === 'undefined') return null;
+  let list = document.getElementById(listId);
+  if (!list) {
+    list = document.createElement('datalist');
+    list.id = listId;
+    (input.parentNode || document.body).appendChild(list);
+  }
+  list.innerHTML = '';
+  fcChapraVillageSuggestions(wardNo, unionId).forEach((name) => {
+    const o = document.createElement('option');
+    o.value = name;
+    list.appendChild(o);
+  });
+  input.setAttribute('list', listId);
+  input.setAttribute('autocomplete', 'off');
+  return list;
+}
 
 function fcCleanAddressBranch(head) {
   if (!head || typeof head !== 'object') return head;
@@ -4728,14 +4608,6 @@ function normalizeFacilityIds(raw) {
       }
       return;
     }
-    if (typeof v === 'string') {
-      const t = v.trim();
-      if (t.startsWith('[')) {
-        try { const p = JSON.parse(t); if (Array.isArray(p)) { p.forEach(push); return; } } catch (_) {}
-      } else if (/^\d+(?:\s*,\s*\d+)+$/.test(t)) {
-        t.split(',').forEach(push); return;
-      }
-    }
     let n = Number(v);
     if (Number.isNaN(n) && typeof v === 'string') {
       n = benefitAutoCardIdFromProgram(v)
@@ -4950,22 +4822,10 @@ function fcCanonicalHalnagadCarrier(hg, record) {
     ? null : Number(hg.statusCode);
   const verdict0 = String(hg.verdict || '').trim().toLowerCase();
   let verdict = '';
-  if (verdict0 === 'none' || source === 'none') {
-    if ((source && source !== 'none') || program || code !== null) return null;
-    verdict = 'none';
-  }
-  else if (source === 'application') verdict = fcIsFamilyProgrammeName(program)
-    ? 'family_card_application' : 'application';
-  else if (source === 'beneficiary') verdict = fcIsFamilyProgrammeName(program)
-    ? 'family_card_beneficiary'
-    : (code === null || code === 1) ? 'benefit' : 'not_receiving';
+  if (verdict0 === 'none' || source === 'none') verdict = 'none';
+  else if (source === 'application') verdict = 'application';
+  else if (source === 'beneficiary') verdict = (code === null || code === 1) ? 'benefit' : 'not_receiving';
   else return null;
-  if (code !== null && !(source === 'application' ? [0,1,2,3,4,5].includes(code) : [1,2,3,4].includes(code))) return null;
-  if (verdict0 && verdict0 !== verdict
-      && !(verdict0 === 'application_only' && verdict === 'application')
-      && !(verdict0 === 'family_card_application' && verdict === 'application')
-      && !(verdict0 === 'benefit' && verdict === 'family_card_beneficiary')
-      && !(verdict0 === 'not_receiving' && verdict === 'family_card_beneficiary')) return null;
   if (verdict === 'none') {
     return { headId, headDob, at, verdict: 'none', source: 'none',
       program: '', statusCode: null, statusLabel: '',
@@ -4973,11 +4833,8 @@ function fcCanonicalHalnagadCarrier(hg, record) {
       isNonReceiving: false, cardId: 0 };
   }
   const receiving = verdict === 'benefit';
-  return { headId, headDob, at, verdict, source,
+  return { ...hg, headId, headDob, at, verdict, source,
     program, statusCode: code,
-    statusLabel: (typeof benefitStatusLabel === 'function')
-      ? benefitStatusLabel(source, code) : '',
-    isDisability: receiving && /প্রতিবন্ধী|disabilit/i.test(program),
     migratable: hg.migratable === true,
     canOffer: hg.canOffer === true,
     isBeneficiary: receiving,
@@ -4998,43 +4855,7 @@ function storedBenefitVerdictFor(person) {
     const dob = chk.ok && chk.value ? parseNidDob(person.dob) : null;
     if (!chk.ok || !chk.value || !dob) return null;
     const type = String(person.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
-    const stored409 = benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob)) || null;
-    if (!stored409) return null;
-    const verdict409 = String(stored409.verdict || '').trim().toLowerCase();
-    const at409 = (typeof fcTimestampMs === 'function')
-      ? fcTimestampMs(stored409.at) : Number(stored409.at) || 0;
-    const code409 = (stored409.statusCode === undefined
-      || stored409.statusCode === null || stored409.statusCode === '')
-      ? null : Number(stored409.statusCode);
-    const source409 = String(stored409.statusSource
-      || stored409.source || '').trim().toLowerCase();
-    const program409 = String(stored409.program || '').trim();
-    const valid409 = ['none','benefit','not_receiving','application',
-        'application_only','family_card_application',
-        'family_card_beneficiary'].includes(verdict409)
-      && at409 > 0 && at409 <= Date.now() + 60000
-      && (code409 === null || (['application','application_only','family_card_application'].includes(verdict409) ? [0,1,2,3,4,5].includes(code409) : [1,2,3,4].includes(code409)))
-      && (verdict409 === 'none'
-        ? (!program409 && code409 === null
-          && ['','none','stored'].includes(source409))
-        : true)
-      && (verdict409 !== 'benefit'
-        || (code409 === null || code409 === 1)
-          && ['','beneficiary','stored'].includes(source409))
-      && (verdict409 !== 'not_receiving'
-        || [2,3,4].includes(code409)
-          && ['','beneficiary','stored'].includes(source409))
-      && (!['application','application_only','family_card_application'].includes(verdict409)
-        || ['','application','stored'].includes(source409))
-      && (verdict409 !== 'family_card_beneficiary'
-        || ['','beneficiary','stored'].includes(source409))
-      && !(stored409.memberEvidenceOnly === true
-        && !['benefit','not_receiving'].includes(verdict409));
-    if (!valid409) return { verdict: 'unverifiable', program: '',
-      source: 'stored-malformed', statusSource: '', statusCode: null,
-      migratable: false, canOffer: false, at: Date.now(),
-      malformedStored: true };
-    return stored409;
+    return benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob)) || null;
   } catch (_) { return null; }
 }
 function fcArbitrateHalnagadCandidates(record, candidates) {
@@ -5044,19 +4865,9 @@ function fcArbitrateHalnagadCandidates(record, candidates) {
   const stored = (record && record.head
       && typeof storedBenefitVerdictFor === 'function')
     ? storedBenefitVerdictFor(record.head) : null;
-  if (stored && stored.verdict === 'unverifiable') {
-    return { chosen: null, conflict: true, unverifiable: true };
-  }
   if (stored && stored.verdict) {
     const at = fcTimestampMs(stored.at);
-    if (at && isFreshAt(at, 1800000)) canon.push({ headId: fcCanonicalCarrierId(
-        (typeof fcRecordRawId === 'function')
-          ? fcRecordRawId(record.head, true)
-          : (record.head.nid || record.head.nid_or_brn || ''),
-        record.head.dob),
-      headDob: (typeof fcRecordDobKey === 'function')
-        ? fcRecordDobKey(record.head) : photoDobIso(record.head.dob || ''),
-      verdict: stored.verdict,
+    if (at) canon.push({ verdict: stored.verdict,
       program: stored.program || '',
       source: stored.statusSource || 'stored',
       statusSource: stored.statusSource || '',
@@ -5107,7 +4918,6 @@ function fcResolveBenefitEvidence(record, opts) {
     source: 'stored', at: stored.at,
     migratable: stored.migratable, canOffer: stored.canOffer,
     statusCode: stored.statusCode,
-    memberEvidenceOnly: stored.memberEvidenceOnly === true,
     statusSource: stored.statusSource });
   const program = String(head.benefit_status_program
     || head.benefit_program || '').trim();
@@ -5118,24 +4928,14 @@ function fcResolveBenefitEvidence(record, opts) {
     || codeRaw === '') ? null : Number(codeRaw);
   const recMig = head.benefit_migratable === true || head.migratable === true;
   const recCan = head.benefit_can_offer === true || head.can_offer_migrate === true || head.canOffer === true;
-  const recordMalformed409 = (source || program || code !== null)
-    && (!['beneficiary','application','none'].includes(source)
-      || (code !== null && !(source === 'application' ? [0,1,2,3,4,5].includes(code) : [1,2,3,4].includes(code)))
-      || (source === 'none' && (program || code !== null)));
-  if (recordMalformed409) {
-    add({ verdict: 'unverifiable', program: '', source: 'record-malformed',
-      at: head.benefit_status_at || now, statusCode: null,
-      statusSource: '' });
-  } else if (source === 'beneficiary' && (program || code !== null)) {
-    add({ verdict: fcIsFamilyProgrammeName(program)
-      ? 'family_card_beneficiary'
-      : (code === null || code === 1) ? 'benefit' : 'not_receiving', program,
+  if (source === 'beneficiary' && (program || code !== null)) {
+    add({ verdict: (code === null || code === 1)
+      ? 'benefit' : 'not_receiving', program,
       source: 'record', at: head.benefit_status_at,
       statusCode: code, statusSource: source,
       migratable: recMig, canOffer: recCan });
   } else if (source === 'application' && (program || code !== null)) {
-    add({ verdict: fcIsFamilyProgrammeName(program)
-      ? 'family_card_application' : 'application', program,
+    add({ verdict: 'application', program,
       source: 'record', at: head.benefit_status_at,
       statusCode: code, statusSource: source,
       migratable: recMig, canOffer: recCan });
@@ -5173,17 +4973,10 @@ function fcResolveBenefitEvidence(record, opts) {
     const hgCode = (hg.statusCode === undefined
       || hg.statusCode === null || hg.statusCode === '')
       ? null : Number(hg.statusCode);
-    if (!['beneficiary','application','none',''].includes(hgSource)
-        || (hgCode !== null && !(hgSource === 'application'
-          ? [0,1,2,3,4,5].includes(hgCode)
-          : [1,2,3,4].includes(hgCode)))) continue;
     // (v406 D H3) Verdict from source+statusCode, never
     // isBeneficiary. Explicit none definitive blank programme.
     add({ verdict: hgVerdict0 === 'none' || hgSource === 'none'
         ? 'none'
-        : fcIsFamilyProgrammeName(hg.program)
-          ? (hgSource === 'application'
-            ? 'family_card_application' : 'family_card_beneficiary')
         : hgSource === 'application' ? 'application'
         : hgSource === 'beneficiary'
           ? ((hgCode === null || hgCode === 1)
@@ -5207,7 +5000,7 @@ function fcResolveBenefitEvidence(record, opts) {
 function knownHalnagadBenefitForHead(record) {
   try {
     const head = record && record.head;
-    if (!head || head.benefit_unverified === true) return null;
+    if (!head) return null;
     const id = (typeof halnagadHeadIdOf === 'function')
       ? halnagadHeadIdOf(record)
       : String(head.nid || head.nid_or_brn || head.brn_id || '').replace(/\D+/g, '');
@@ -5219,7 +5012,6 @@ function knownHalnagadBenefitForHead(record) {
       if (resolved.verdict === 'none'
           || resolved.verdict === 'unverifiable'
           || resolved.conflict) return null;
-      if (resolved.memberEvidenceOnly === true) return null;
       if (!['benefit','not_receiving','application'].includes(resolved.verdict)) return null;
       if (fcIsFamilyProgrammeName(resolved.program)) return null;
       // (v408 D H2) Beneficiary benefit/not_receiving arms
@@ -5242,8 +5034,7 @@ function knownHalnagadBenefitForHead(record) {
       // beneficiary/application (can_offer_migrate true, non-Family
       // programme) arms halnagad; none/application_only/Family Card
       // application never falls through to stale record evidence.
-      if (stored.memberEvidenceOnly !== true
-          && migratable.includes(stored.verdict)
+      if (migratable.includes(stored.verdict)
           && (stored.verdict !== 'application'
             || (stored.migratable === true
               && stored.canOffer === true))
@@ -5301,10 +5092,9 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   const pick = (flag) => {
     const autoNo = flag === 'ssnp_explicit'
       ? 'benefit_ssnp_auto_no' : 'benefit_dss_auto_no';
-    const autoFlag = flag === 'ssnp_explicit' ? 'benefit_ssnp_auto' : 'benefit_dss_auto';
-    if (src && src[flag] === true && (src[autoNo] !== true || src[autoFlag] === false)) return true;
+    if (src && src[flag] === true && src[autoNo] !== true) return true;
     if (blankPull) return false;
-    if (prev && prev[flag] === true && (prev[autoNo] !== true || prev[autoFlag] === false)) return true;
+    if (prev && prev[flag] === true && prev[autoNo] !== true) return true;
     return false;
   };
   // Explicit means a hand/provided pick, never derived from the
@@ -5313,7 +5103,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   person.ssnp_explicit = pick('ssnp_explicit') || Number(person.is_ssnp_covered) === 1;
   person.dss_explicit = pick('dss_explicit')
     || Number(person.is_dss_training_or_financial_benefit) === 1;
-  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','benefit_card_hand_override','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_status_at','benefit_migratable','benefit_can_offer','can_offer_migrate','migratable','canOffer','benefit_ssnp_auto','benefit_dss_auto','benefit_ssnp_auto_no','benefit_dss_auto_no','benefit_disability_auto','benefit_health_auto','benefit_health_prev','benefit_marital_auto','benefit_marital_prev','benefit_auto_card_id','benefit_unverified']) {
+  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','benefit_card_hand_override','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_status_at','benefit_ssnp_auto','benefit_dss_auto','benefit_ssnp_auto_no','benefit_dss_auto_no','benefit_disability_auto','benefit_health_auto','benefit_health_prev','benefit_marital_auto','benefit_marital_prev','benefit_auto_card_id','benefit_unverified']) {
     // Blank Pull same head is authoritative none: no prev merge
     // for benefit carriers (hand explicit flags still carry).
     const benefitKey = k.startsWith('benefit_');
@@ -5384,22 +5174,12 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   const storedFresh = !!(storedRaw && storedRaw.verdict
     && isFreshAt(storedRaw.at, 1800000));
   let stored = storedFresh ? storedRaw : null;
-  if (stored && stored.memberEvidenceOnly === true && o.isHead !== false) {
-    // (v4.9.416) Member-scoped evidence is not head evidence:
-    // ignore it for the head, but do not mark the head
-    // benefit_unverified or stop Auto-Fill dispatch.
-    stored = null;
-  }
   if (stored) {
     const recAt = fcTimestampMs(person.benefit_status_at);
     const recSource = String(person.benefit_status_source || '').toLowerCase();
     const recProg = String(person.benefit_status_program || person.benefit_program || '').trim();
     const recCode = (person.benefit_status_code === undefined || person.benefit_status_code === null || person.benefit_status_code === '') ? null : Number(person.benefit_status_code);
-    const recVerdict = fcIsFamilyProgrammeName(recProg)
-        && recSource === 'application' ? 'family_card_application'
-      : fcIsFamilyProgrammeName(recProg)
-        && recSource === 'beneficiary' ? 'family_card_beneficiary'
-      : recSource === 'application' ? 'application'
+    const recVerdict = recSource === 'application' ? 'application'
       : recSource === 'beneficiary' ? ((recCode === null || recCode === 1) ? 'benefit' : 'not_receiving')
       : recSource === 'none' ? 'none' : '';
     const storedAt = fcTimestampMs(stored.at);
@@ -5420,10 +5200,6 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
       const hgSource = String(hg.source || '').toLowerCase();
       const hgCode = (hg.statusCode === undefined || hg.statusCode === null || hg.statusCode === '') ? null : Number(hg.statusCode);
       const hgVerdict = hgSource === 'none' ? 'none'
-        : fcIsFamilyProgrammeName(hg.program)
-          && hgSource === 'application' ? 'family_card_application'
-        : fcIsFamilyProgrammeName(hg.program)
-          && hgSource === 'beneficiary' ? 'family_card_beneficiary'
         : hgSource === 'application' ? 'application'
         : hgSource === 'beneficiary' ? ((hgCode === null || hgCode === 1) ? 'benefit' : 'not_receiving') : '';
       if (!hgVerdict) continue;
@@ -5441,9 +5217,6 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
         || Number(person.benefit_auto_card_id || 0) > 0)) {
     person.benefit_unverified = true;
   }
-  if (storedRaw && storedRaw.verdict === 'unverifiable') {
-    person.benefit_unverified = true;
-  }
   const storedBenefit = !!(stored && stored.verdict === 'benefit');
   if (stored && stored.verdict === 'none'
       && typeof settleBenefitRecord === 'function') {
@@ -5454,7 +5227,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   if (storedBenefit) {
     delete person.benefit_unverified;
     const handNoStored = person.ssnp_explicit === true
-      && (person.benefit_ssnp_auto_no !== true || person.benefit_ssnp_auto === false)
+      && person.benefit_ssnp_auto_no !== true
       && Number(person.is_ssnp_covered) === 0;
     if (!handNoStored) {
       person.is_ssnp_covered = 1;
@@ -5476,7 +5249,7 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
       person.benefit_card_id = 0;
     }
   }
-  if (stored && (['not_receiving','application','application_only','family_card_application','family_card_beneficiary'].includes(stored.verdict))) {
+  if (stored && (['not_receiving','application','application_only','family_card_application'].includes(stored.verdict))) {
     person.benefit_status_code = stored.statusCode ?? null;
     person.benefit_status_label = stored.statusLabel || '';
     person.benefit_status_source = stored.statusSource || '';
@@ -5555,7 +5328,7 @@ function syncDssFromGovCards(person, force) {
     // A hand-picked DSS No stands against derivation (halnagad /
     // normalize); only re-selecting card 162 by hand forces Yes.
     if (!force && person.dss_explicit === true
-        && (person.benefit_dss_auto_no !== true || person.benefit_dss_auto === false)
+        && person.benefit_dss_auto_no !== true
         && Number(person.is_dss_training_or_financial_benefit) === 0) return false;
     person.is_dss_training_or_financial_benefit = 1;
     person.dss_explicit = true;
@@ -5887,8 +5660,6 @@ let startY = 0;
 // space the drag handler already uses). Null when not pinching.
 let pinchStart = null;
 let activeCropItem = null;
-let fcCropSavePending412 = false;
-let fcCropSaveToken412 = 0;
 // Retake in progress: the state item the next capture/upload replaces
 // (same place in the list, same person binding). Cleared on capture,
 // on save, or when the camera/file picker is cancelled.
@@ -5966,25 +5737,7 @@ function deviceIsLocalBypass() {
     }
     if (hostname === 'bhata.gov.bd' || hostname.endsWith('.bhata.gov.bd')) return false;
     if (protocol === 'file:') return true;
-    if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
-    // LAN dummy: private/link-local/.local host AND the
-    // loader-declared parent is exactly this origin. A crafted
-    // public panel URL with parent=self cannot bypass.
-    const privateHost = /^10\./.test(hostname)
-      || /^192\.168\./.test(hostname)
-      || /^172\.(1[6-9]|2\d|3[01])\./.test(hostname)
-      || /^169\.254\./.test(hostname)
-      || hostname === '::1' || hostname.endsWith('.local');
-    if (!privateHost) return false;
-    const ownOrigin = loc.origin
-      || (protocol && hostname
-        ? protocol + '//' + hostname + (loc.port ? ':' + loc.port : '') : '');
-    let parentQ = '';
-    try {
-      parentQ = new URLSearchParams(loc.search
-        || String(loc.href || '').split('?')[1] || '').get('parent') || '';
-    } catch (_) {}
-    return !!ownOrigin && parentQ === ownOrigin;
+    return hostname === 'localhost' || hostname === '127.0.0.1';
   } catch (_) { return false; }
 }
 function deviceBase() {
@@ -13450,44 +13203,6 @@ function fcMergePresentPreset(src, onlyIfBlank) {
   }
   return changed;
 }
-// (v4.9.418) Saved Present Address is authoritative before
-// account seeding. The parent (bhata-origin) saved preset
-// arrives after panel load; account seeding before that
-// handshake overwrote/contaminated it (only-if-blank merge
-// then blocked the saved union/ward). First parent preset
-// replaces the whole preset; account seeding waits for the
-// handshake (or a short no-parent timeout in load).
-let fcParentPresetHandshake418 = false;
-let fcPresetHandEdited418 = false;
-function fcApplySavedPresentPreset418(src) {
-  const first = !fcParentPresetHandshake418;
-  fcParentPresetHandshake418 = true;
-  if (!src || typeof src !== 'object') return false;
-  const meaningful = ['village', 'ward_no', 'post_code',
-    ...FC_PRESENT_PRESET_KEYS].some((k) =>
-    src[k] !== undefined && src[k] !== null
-    && String(src[k]).trim() !== '');
-  if (!meaningful) return false;
-  if (!first || fcPresetHandEdited418) {
-    return fcMergePresentPreset(src, true);
-  }
-  let changed = false;
-  for (const key of ['village', 'ward_no', 'post_code',
-      ...FC_PRESENT_PRESET_KEYS]) {
-    const val = (src[key] === undefined || src[key] === null)
-      ? '' : String(src[key]);
-    if (String(areaPresets[key] || '') !== val) {
-      areaPresets[key] = val; changed = true;
-    }
-  }
-  if (src.area_type_id !== undefined) {
-    areaPresets.area_type_id = Number(src.area_type_id) || 1;
-  }
-  if (src.is_ethnic !== undefined) {
-    areaPresets.is_ethnic = Number(src.is_ethnic) || 0;
-  }
-  return changed;
-}
 function fcPresentPresetSetRow(kind, row) {
   if (!row || String(areaPresets[kind + '_id'] || '').trim()) return row;
   areaPresets[kind + '_id'] = String(row.id);
@@ -13495,8 +13210,6 @@ function fcPresentPresetSetRow(kind, row) {
   return row;
 }
 function fcEnsurePresentAddressPreset() {
-  if (typeof fcParentPresetHandshake418 !== 'undefined'
-      && !fcParentPresetHandshake418) return false;
   if (typeof fcBdLocById !== 'function') return false;
   const before = JSON.stringify(areaPresets);
   const rowById = (id, type) => {
@@ -13849,16 +13562,6 @@ function loadAreaPresetsFromLocal() {
     if (raw) fcMergePresentPreset(JSON.parse(raw), false);
   } catch (e) {}
   syncAreaPresetInputs();
-  // No parent handshake (dummy/local): account seeding may
-  // proceed after a short wait instead of never.
-  try {
-    setTimeout(() => {
-      if (!fcParentPresetHandshake418) {
-        fcParentPresetHandshake418 = true;
-        syncAreaPresetInputs();
-      }
-    }, 1500);
-  } catch (_) {}
 }
 
 function syncAreaPresetInputs() {
@@ -13868,13 +13571,17 @@ function syncAreaPresetInputs() {
   if ($('presetAreaTypeSelect')) $('presetAreaTypeSelect').value = String(areaPresets.area_type_id ?? 1);
   if ($('presetEthnicSelect')) $('presetEthnicSelect').value = String(areaPresets.is_ethnic ?? 0);
   fcRenderPresentAddressPresetSelects();
+  if ($('presetVillageInput')) {
+    fcAttachVillageSuggestions($('presetVillageInput'),
+      'presetVillageSuggestions', areaPresets.ward_no,
+      areaPresets.union_id);
+  }
   if (seeded) {
     saveCredentialsEverywhere(undefined, undefined, areaPresets);
   }
 }
 
 function handleAreaPresetChange(event) {
-  fcPresetHandEdited418 = true;
   areaPresets.village = ($('presetVillageInput')?.value || '').trim();
   areaPresets.post_code = toEnglishDigits($('presetPostCodeInput')?.value || '').replace(/\D+/g, '').trim();
   areaPresets.area_type_id = Number($('presetAreaTypeSelect')?.value || 1);
@@ -13898,7 +13605,6 @@ function handleAreaPresetChange(event) {
   }
 }
 function handlePresentPresetSelectChange(kind, value) {
-  fcPresetHandEdited418 = true;
   const descendants = {
     division: ['district', 'thana', 'union', 'pouro', 'city',
       'city_thana', 'district_pouro', 'ward'],
@@ -14470,7 +14176,7 @@ function initApp() {
     if (!payload.form_defaults.ward_no && areaPresets.ward_no) payload.form_defaults.ward_no = areaPresets.ward_no;
     if (!payload.form_defaults.post_code && areaPresets.post_code) payload.form_defaults.post_code = areaPresets.post_code;
     const slots = {};
-    canonicalPulledImages(state.pulledImages || []).forEach((im) => { slots[im.slot] = true; });
+    (state.pulledImages || []).forEach((im) => { if (im && im.slot) slots[im.slot] = true; });
     return {
       payload,
       photoPresence: {
@@ -14765,7 +14471,6 @@ if (document.readyState === 'loading') {
 }
 
 let sessionRestored = false;
-let fcDroppedRestoreKey418 = '';
 let helperPageLabel = '';
 
 function handleIncomingMessages(e) {
@@ -14828,29 +14533,8 @@ function handleIncomingMessages(e) {
   }
 
   if (e.data.action === 'FC_RESTORE_SESSION' && !sessionRestored) {
+    sessionRestored = true;
     const s = e.data.sessionData;
-    // (v4.9.418) Empty/dropped restore never sets
-    // sessionRestored: a later valid push can still load.
-    const restoreUsable418 = !!(s && typeof s === 'object'
-      && (s.lastExtracted
-        || (Array.isArray(s.head) && s.head.length)
-        || (Array.isArray(s.other) && s.other.length)
-        || (Array.isArray(s.pulledImages) && s.pulledImages.length)
-        || (Array.isArray(s.nidVerdicts) && s.nidVerdicts.length)
-        || (Array.isArray(s.mobileVerdicts) && s.mobileVerdicts.length)
-        || (Array.isArray(s.benefitVerdicts) && s.benefitVerdicts.length)
-        || (Array.isArray(s.brnVerdicts) && s.brnVerdicts.length)
-        || typeof s.extractionAttempted === 'boolean'
-        || typeof s.manualNewForm === 'boolean'
-        || (s.heldPeople420 && s.heldPeople420.entries
-          && Object.keys(s.heldPeople420.entries).length)));
-    if (!restoreUsable418) {
-      if (fcDroppedRestoreKey418 !== 'empty') {
-        fcDroppedRestoreKey418 = 'empty';
-        setStatus('Saved session was empty — nothing restored.', 'err');
-      }
-      return;
-    }
     if (s) {
       // (v4.9.243) A late restore must never swap verdicts/photos
       // under a family already started in this tab, and byte-less
@@ -14859,133 +14543,10 @@ function handleIncomingMessages(e) {
       // (v4.9.343) Atomic restore: a late/cross-tab session never
       // partially merges into a family already started here.
       if (restoreHadData) {
-        // (v4.9.418) Late saved session: merge only on exact
-        // head NID+DOB match (name never proof). Different
-        // family stays blocked with a visible status, and
-        // sessionRestored stays false so clearing the panel
-        // and re-pushing can still load it.
-        const currentKey418 = (typeof fcHeadIdentityKey === 'function')
-          ? fcHeadIdentityKey(state.lastExtracted) : '';
-        const savedKey418 = (typeof fcHeadIdentityKey === 'function')
-          ? fcHeadIdentityKey(s.lastExtracted) : '';
-        if (!currentKey418 || !savedKey418
-            || currentKey418 !== savedKey418) {
-          const dropKey418 = savedKey418 + '|' + currentKey418;
-          if (fcDroppedRestoreKey418 !== dropKey418) {
-            fcDroppedRestoreKey418 = dropKey418;
-            setStatus('Saved session not loaded — a different family is already in the panel.', 'err');
-          }
-          reconcilePulledPhotoOwners('session-restore');
-          if (typeof reconcileRequestResultWithPanel === 'function') {
-            reconcileRequestResultWithPanel('session-restore', { final: true });
-          }
-          return;
-        }
-        const usablePhoto418 = (im) => !!(im
-          && (im.base64 || im.dataUrl || im.url));
-        if (Array.isArray(s.head) && !state.head.length) {
-          state.head = s.head.filter(usablePhoto418)
-            .filter((item) => fcDocumentPhotoBelongs(item,
-              s.lastExtracted, { allowUnstampedForRecord: true }));
-          state.head.forEach((item) => fcStampDocumentPhoto(
-            item, 'head', s.lastExtracted));
-        }
-        if (Array.isArray(s.other) && !state.other.length) {
-          state.other = s.other.filter(usablePhoto418)
-            .filter((item) => fcDocumentPhotoBelongs(item,
-              s.lastExtracted, { allowUnstampedForRecord: true }));
-          state.other.forEach((item) => fcStampDocumentPhoto(
-            item, 'other', s.lastExtracted));
-        }
-        if (Array.isArray(s.pulledImages) && s.pulledImages.length) {
-          const owner418 = currentPhotoOwner();
-          const haveSlots418 = new Set((state.pulledImages || [])
-            .map((im) => normalizePhotoSlot(im && im.slot)));
-          const add418 = canonicalPulledImages(
-            s.pulledImages.map((im) => (im && (im.captured
-              || im.source === 'camera' || im.source === 'upload')
-              && !im.replace) ? { ...im, replace: true } : im),
-            { dropBlob: true })
-            .filter((im) => owner418
-              && photoOwnerMatches(im, owner418)
-              && !haveSlots418.has(normalizePhotoSlot(im.slot)));
-          if (add418.length) {
-            state.pulledImages = canonicalPulledImages(
-              [...(state.pulledImages || []), ...add418]);
-          }
-          if (stateHasBlobPhotos()) {
-            convertBlobPhotosInState().catch(() => {});
-          }
-        }
-        const mergeMap418 = (entries, map, filterFn) => {
-          if (!Array.isArray(entries) || !map
-              || typeof map.has !== 'function') return;
-          for (const [k, v] of entries) {
-            if (!k || map.has(String(k))) continue;
-            if (filterFn && !filterFn(k, v)) continue;
-            map.set(String(k), v);
-          }
-        };
-        if (typeof nidCheckVerdicts !== 'undefined') {
-          mergeMap418(s.nidVerdicts, nidCheckVerdicts);
-        }
-        if (typeof mobileCheckVerdicts !== 'undefined') {
-          mergeMap418(s.mobileVerdicts, mobileCheckVerdicts);
-        }
-        if (typeof benefitVerdicts !== 'undefined') {
-          mergeMap418(s.benefitVerdicts, benefitVerdicts,
-            (k, v) => /^[12]\|\d+\|\d{4}-\d{2}-\d{2}$/
-              .test(String(k)) && v && typeof v === 'object'
-              && !Array.isArray(v) && isFreshAt(v.at, 1800000));
-        }
-        if (typeof brnCheckVerdicts !== 'undefined') {
-          mergeMap418(s.brnVerdicts, brnCheckVerdicts);
-        }
-        if (typeof brnNameNotes !== 'undefined') {
-          mergeMap418(s.brnNameNotes, brnNameNotes);
-        }
-        if (typeof brnPortalData !== 'undefined') {
-          mergeMap418(s.brnPortalData, brnPortalData);
-        }
-        if (typeof brnNamePicked !== 'undefined') {
-          mergeMap418(s.brnNamePicked, brnNamePicked);
-        }
-        if (typeof brnNameAi !== 'undefined') {
-          mergeMap418(s.brnNameAi, brnNameAi);
-        }
-        if (typeof nidNameNotes !== 'undefined') {
-          mergeMap418(s.nidNameNotes, nidNameNotes);
-        }
-        if (typeof nidPortalData !== 'undefined') {
-          mergeMap418(s.nidPortalData, nidPortalData);
-        }
-        if (typeof nidNamePicked !== 'undefined') {
-          mergeMap418(s.nidNamePicked, nidNamePicked);
-        }
-        if (typeof nidNameAi !== 'undefined') {
-          mergeMap418(s.nidNameAi, nidNameAi);
-        }
-        if (!state.halnagad && s.halnagad
-            && s.halnagad.verdict
-            && s.halnagad.verdict !== 'none') {
-          state.halnagad = s.halnagad;
-        }
-        if (typeof fcHeldAdopt420 === 'function') {
-          fcHeldAdopt420(s.heldPeople420, state.lastExtracted);
-        }
-        sessionRestored = true;
-        renderPreviews('head');
-        renderPreviews('other');
         reconcilePulledPhotoOwners('session-restore');
-        renderPulledImages();
-        if (state.lastExtracted
-            && typeof renderExtractedCards === 'function') {
-          renderExtractedCards(state.lastExtracted);
-        }
         if (typeof reconcileRequestResultWithPanel === 'function') {
           reconcileRequestResultWithPanel('session-restore', { final: true });
         }
-        setStatus('Saved session merged for the same family.', 'ok');
         return;
       }
       const usablePhoto = (im) => !!(im && (im.base64 || im.dataUrl || im.url));
@@ -15003,8 +14564,7 @@ function handleIncomingMessages(e) {
       }
       if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
         const strippedSlots = s.pulledImages.filter(isStrippedPhotoEntry)
-          .map((im) => normalizePhotoSlot(im.slot))
-          .filter((slot) => FC_FORM_PHOTO_SLOTS.includes(slot));
+          .map((im) => normalizePhotoSlot(im.slot) || im.slot);
         if (strippedSlots.length) state._strippedPhotoSlots = [...new Set(strippedSlots)];
         // (v4.9.343) Session photos restore only for the session's
         // own head (ID+DOB+name+hash proof). A cross-tab/previous
@@ -15013,10 +14573,8 @@ function handleIncomingMessages(e) {
         const sessionOwner = photoOwnerFromRecord(s.lastExtracted);
         const liveOwner = currentPhotoOwner();
         const restoreOwner = liveOwner || sessionOwner;
-        state.pulledImages = canonicalPulledImages(
-          s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
-            ? { ...im, replace: true } : im),
-          { dropBlob: true })
+        state.pulledImages = dedupePhotoEntries(s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
+          ? { ...im, replace: true } : im))
           .filter((im) => restoreOwner && photoOwnerMatches(im, restoreOwner));
         // Panel blob photos restored from session: convert bytes now.
         if (stateHasBlobPhotos()) convertBlobPhotosInState().catch(() => {});
@@ -15043,7 +14601,7 @@ function handleIncomingMessages(e) {
         try { mobileCheckVerdicts.clear(); for (const [k, v] of s.mobileVerdicts) if (k) mobileCheckVerdicts.set(String(k), v); } catch (_) {}
       }
       if (!restoreHadData && Array.isArray(s.benefitVerdicts) && typeof benefitVerdicts !== 'undefined') {
-        try { benefitVerdicts.clear(); for (const [k, v] of s.benefitVerdicts) if (/^[12]\|\d+\|\d{4}-\d{2}-\d{2}$/.test(String(k)) && v && typeof v === 'object' && !Array.isArray(v) && isFreshAt(v.at, 1800000)) benefitVerdicts.set(String(k), v); } catch (_) {}
+        try { benefitVerdicts.clear(); for (const [k, v] of s.benefitVerdicts) if (k && v && isFreshAt(v.at, 1800000)) benefitVerdicts.set(String(k), v); } catch (_) {}
       }
       if (!restoreHadData && Array.isArray(s.brnVerdicts) && typeof brnCheckVerdicts !== 'undefined') {
         try { brnCheckVerdicts.clear(); for (const [k, v] of s.brnVerdicts) if (k) brnCheckVerdicts.set(String(k), v); } catch (_) {}
@@ -15090,10 +14648,6 @@ function handleIncomingMessages(e) {
       // (v4.9.143) Restore never auto-pushes; Auto-Fill is manual.
       if (s.lastExtracted && !state.lastExtracted) {
         state.lastExtracted = normalizeOutput(s.lastExtracted, true, null, { source: 'session' });
-        if (typeof fcHeldAdopt420 === 'function') {
-          fcHeldAdopt420(s.heldPeople420, state.lastExtracted);
-          fcHeldCapture420(state.lastExtracted);
-        }
         {
           const arb408 = fcArbitrateHalnagadCandidates(
             state.lastExtracted,
@@ -15104,9 +14658,6 @@ function handleIncomingMessages(e) {
             state.lastExtracted.halnagad = arb408.chosen;
           } else {
             state.halnagad = null; delete state.lastExtracted.halnagad;
-            if (arb408.conflict && state.lastExtracted.head) {
-              state.lastExtracted.head.benefit_unverified = true;
-            }
             if (arb408.chosen && arb408.chosen.verdict === 'none'
                 && state.lastExtracted.head) {
               settleBenefitRecord(state.lastExtracted.head,
@@ -15138,7 +14689,6 @@ function handleIncomingMessages(e) {
       // gate reads it, so a photo-less restored record still opens it.
       reconcilePulledPhotoOwners('session-restore');
       renderPulledImages();
-      sessionRestored = true;
     }
     // (v4.9.275) A restored Request Result is previous only when
     // the restored panel still contains the same head. Legacy
@@ -15159,13 +14709,11 @@ function handleIncomingMessages(e) {
       applyModelToUI(e.data.model);
       try { localStorage.setItem(STORAGE_MODEL, e.data.model); } catch (_) {}
     }
-    {
-      // (v4.9.418) First saved preset authoritative, then
-      // account seeding fills only remaining blanks. Even a
-      // no-preset reply completes the handshake.
-      fcApplySavedPresentPreset418(
-        (e.data.areaPresets && typeof e.data.areaPresets === 'object')
-          ? e.data.areaPresets : null);
+    if (e.data.areaPresets && typeof e.data.areaPresets === 'object') {
+      const p = e.data.areaPresets;
+      fcMergePresentPreset(p, true);
+      if (p.area_type_id !== undefined) areaPresets.area_type_id = Number(p.area_type_id) || 1;
+      if (p.is_ethnic !== undefined) areaPresets.is_ethnic = Number(p.is_ethnic) || 0;
       try { localStorage.setItem(STORAGE_AREA_PRESETS, JSON.stringify(areaPresets)); } catch (_) {}
       syncAreaPresetInputs();
       if (state.lastExtracted) syncJsonOutput();
@@ -15215,7 +14763,7 @@ function handleIncomingMessages(e) {
       if (detail.ackNonce && tok.ackNonce && detail.ackNonce === tok.ackNonce
           && detail.dialogKey && tok.dialogKey && detail.dialogKey === tok.dialogKey
           && detail.fingerprint && detail.fingerprint === tok.fingerprint
-          && halnagadIdsMatch(tok.id, detail.id, tok.headDob)) {
+          && halnagadIdsMatch(tok.id, detail.id)) {
         ack(true, 'already dispatched', false);
       } else ack(false, 'stale auto-start ask', false);
       return;
@@ -15229,7 +14777,7 @@ function handleIncomingMessages(e) {
     if (tok.pendingClaim) { ack(false, 'auto-start dispatch pending', true); return; }
     // Fail-closed: nonce/dialog/fingerprint/id all required exact.
     if (!detail.ackNonce || !detail.dialogKey || !detail.fingerprint
-        || !detail.id || !halnagadIdsMatch(tok.id, detail.id, tok.headDob)
+        || !detail.id || !halnagadIdsMatch(tok.id, detail.id)
         || (tok.ackNonce && detail.ackNonce !== tok.ackNonce)
         || (tok.dialogKey && detail.dialogKey !== tok.dialogKey)
         || detail.fingerprint !== tok.fingerprint) {
@@ -15244,8 +14792,8 @@ function handleIncomingMessages(e) {
       return;
     }
     const fpNow0 = halnagadPayloadFingerprint(state.lastExtracted);
-    if (!halnagadIdsMatch(tok.id, detail.id, tok.headDob)
-        || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)
+    if (!halnagadIdsMatch(tok.id, detail.id)
+        || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
         || tok.fingerprint !== fpNow0
         || detail.fingerprint !== fpNow0) {
       tok.terminalAck = { ok: false,
@@ -15276,8 +14824,8 @@ function handleIncomingMessages(e) {
           return;
         }
         const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
-        if (!halnagadIdsMatch(tok.id, detail.id, tok.headDob)
-            || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)
+        if (!halnagadIdsMatch(tok.id, detail.id)
+            || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))
             || tok.fingerprint !== fpNow
             || detail.fingerprint !== fpNow) {
           tok.terminalAck = { ok: false,
@@ -15330,7 +14878,7 @@ function handleIncomingMessages(e) {
         && d.ackNonce === tokA.awaitingAcceptance.ackNonce
         && d.dialogKey === tokA.awaitingAcceptance.dialogKey
         && d.fingerprint === tokA.awaitingAcceptance.fingerprint
-        && halnagadIdsMatch(tokA.id, d.id, tokA.headDob)) {
+        && halnagadIdsMatch(tokA.id, d.id)) {
       const acc = tokA.awaitingAcceptance;
       tokA.awaitingAcceptance = null; tokA.pendingClaim = false;
       if (e.data.action === 'FC_HALNAGAD_AUTO_START_ACCEPTED') {
@@ -15354,11 +14902,11 @@ function handleIncomingMessages(e) {
     const d = e.data.detail || {};
     const tokF = halnagadAutoStartToken;
     if (tokF && tokF.knownBenefit && !tokF.used && !tokF.pendingClaim
-        && halnagadIdsMatch(tokF.id, d.id, tokF.headDob)
+        && halnagadIdsMatch(tokF.id, d.id)
         && d.fingerprint === tokF.fingerprint
         && (!tokF.at || Date.now() - Number(tokF.at) <= 1800000)
         && state.lastExtracted
-        && halnagadIdsMatch(tokF.id, halnagadHeadIdOf(state.lastExtracted), tokF.headDob)
+        && halnagadIdsMatch(tokF.id, halnagadHeadIdOf(state.lastExtracted))
         && halnagadPayloadFingerprint(state.lastExtracted) === tokF.fingerprint) {
       halnagadAutoStartToken = null;
       postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
@@ -15611,9 +15159,9 @@ function handleIncomingMessages(e) {
       // bytes were fetched, or the site's own https preview URL
       // (gateway) when the byte fetch failed — both display in a
       // plain <img>, so keep both; anything else is dropped.
-      const pulled = canonicalPulledImages(
-        Array.isArray(res.payload.images) ? res.payload.images : [],
-        { dropBlob: true });
+      const pulled = Array.isArray(res.payload.images)
+        ? res.payload.images.filter((im) => im && typeof im.dataUrl === 'string' && (isTrustedPhotoDataUrl(im.dataUrl)))
+        : [];
       const payloadForNorm = { ...res.payload };
       delete payloadForNorm.images;
       delete payloadForNorm.imagesMissing;
@@ -15640,7 +15188,7 @@ function handleIncomingMessages(e) {
         reconcileRequestResultWithPanel('pull', { final: true });
       }
       if (!prevPullOwner || !pulledOwner
-          || !photoIdsMatch(prevPullOwner.id, pulledOwner.id, pulledOwner.dob)
+          || !photoIdsMatch(prevPullOwner.id, pulledOwner.id)
           || (prevPullOwner.dob && pulledOwner.dob && prevPullOwner.dob !== pulledOwner.dob)) {
         pruneIdentityStateToFamily(state.lastExtracted);
       }
@@ -15665,8 +15213,7 @@ function handleIncomingMessages(e) {
           stampPhotoEntry(im, pulledOwner);
         });
         const keptSlots = new Set(kept.map((im) => im.slot));
-        state.pulledImages = canonicalPulledImages(
-          pulled.filter((im) => !keptSlots.has(im.slot)).concat(kept));
+        state.pulledImages = dedupePhotoEntries(pulled.filter((im) => !keptSlots.has(normalizePhotoSlot(im.slot))).concat(kept));
         reconcilePulledPhotoOwners('pull');
       }
       renderPulledImages();
@@ -15780,7 +15327,7 @@ function applyHalnagadBenefit(hg) {
         settleBenefitRecord(current, { verdict: 'none',
           at: fcTimestampMs(hg.at) });
       }
-      if (!current._fcBenefitConflict) delete current.benefit_unverified;
+      delete current.benefit_unverified;
       renderHalnagadNote(); return;
     }
   }
@@ -17610,8 +17157,7 @@ function benefitFailureReason(input) {
   if (err) return err;
   return 'server returned no verdict';
 }
-function classifyBenefitResult(input, opts) {
-  const isHead414 = !opts || opts.isHead !== false;
+function classifyBenefitResult(input) {
   const inp = input || {};
   const payload = (inp.payload && typeof inp.payload === 'object' && !Array.isArray(inp.payload)) ? inp.payload : null;
   if (!payload) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false, status: Number(inp.status || 0), errorKind: inp.errorKind || '', reason: benefitFailureReason(inp) };
@@ -17624,188 +17170,60 @@ function classifyBenefitResult(input, opts) {
   const mainId = Number(root.main_program_id || payload.main_program_id
     || (cp && typeof cp === 'object' ? cp.id : 0) || 0);
   const rawStatus = cp && typeof cp === 'object' ? cp.status : null;
-  const statusValid412 = rawStatus === null || rawStatus === undefined
-    || rawStatus === ''
-    || (typeof rawStatus === 'number' && Number.isInteger(rawStatus))
-    || (typeof rawStatus === 'string' && /^\d+$/.test(rawStatus.trim()));
   const statusCode = (rawStatus === null || rawStatus === undefined || rawStatus === '')
-    ? null : (statusValid412 ? Number(rawStatus) : NaN);
-  const errEntries412 = [
-    ...(Array.isArray(root.errors) ? root.errors : []),
-    ...(root !== payload && Array.isArray(payload.errors) ? payload.errors : []),
-  ];
-  const errCodes = errEntries412
+    ? null : Number(rawStatus);
+  const errCodes = (Array.isArray(root.errors) ? root.errors
+    : Array.isArray(payload.errors) ? payload.errors : [])
     .map(e => String((e && e.code) || '').toLowerCase()).filter(Boolean);
-  for (const src414 of [root, payload]) {
-    for (const k414 of ['code', 'gate_code', 'error_code']) {
-      const c414 = String((src414 && src414[k414]) || '').trim().toLowerCase();
-      if (['already_family_card','application_already_family_card',
-          'application_missing','gender_not_female',
-          'pmt_already_edited','age_below_18'].includes(c414)
-          && !errCodes.includes(c414)) errCodes.push(c414);
-    }
-  }
-  const sourceRaw414 = String(root.migrate_source || payload.migrate_source || '').trim().toLowerCase();
-  const source = ['beneficiary', 'application'].includes(sourceRaw414) ? sourceRaw414 : '';
-  const truthy412 = (v) => v === true || v === 1
-    || (typeof v === 'string' && /^(1|true|yes)$/i.test(v.trim()));
-  const canOffer = truthy412(root.can_offer_migrate)
-    || truthy412(payload.can_offer_migrate);
-  const validId414 = (v) => {
-    if (typeof v === 'boolean' || v === null || v === undefined) return null;
-    if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null;
-    const t = String(v).trim();
-    return t && !/^(?:false|null|undefined|0+)$/i.test(t) ? t : null;
-  };
-  const beneficiaryId = [root.beneficiary_id, payload.beneficiary_id,
-    root.beneficiary && root.beneficiary.id,
-    payload.beneficiary && payload.beneficiary.id].map(validId414).find(Boolean) || null;
-  const applicationId = [root.application_id, payload.application_id,
-    root.application && root.application.id,
-    payload.application && payload.application.id].map(validId414).find(Boolean) || null;
-  // migrate_source is authoritative over an opposite ID.
-  const effSource414 = source
-    || (beneficiaryId ? 'beneficiary' : applicationId ? 'application' : '');
-  const familyCardProgram = mainId > 0 ? mainId === 24
-    : /family\s*card|ফ্যামিলি\s*কার্ড/i.test(programBn + ' ' + programEn);
+  const source = String(root.migrate_source || payload.migrate_source || '').toLowerCase();
+  const canOffer = root.can_offer_migrate === true || payload.can_offer_migrate === true;
+  const beneficiaryId = root.beneficiary_id || payload.beneficiary_id || null;
+  const applicationId = root.application_id || payload.application_id || null;
+  const familyCardProgram = mainId === 24
+    || /family\s*card|ফ্যামিলি\s*কার্ড/i.test(programBn + ' ' + programEn);
   const raw = { code: errCodes.join(',') || '', source,
     programme: program, programmeId: mainId || null, canOffer };
   const isDisabilityProgram = mainId === 3 || /প্রতিবন্ধী|প্রতিবন্ধিতা|অক্ষম|disabilit|disabled/i.test(programBn + ' ' + programEn);
   const cardId = benefitCardId(programBn + ' ' + programEn) || (isDisabilityProgram ? 162 : 0);
-  if (![200, 422].includes(Number(inp.status || 0))
-      && !(canOffer && (beneficiaryId || applicationId)
-        && Number(inp.status || 0) < 500
-        && ![401,403].includes(Number(inp.status || 0)))) {
-    return { verdict: 'unverifiable', program, programEn, cardId: 0,
-      isDisability: false, mainProgramId: mainId, canOffer: false,
-      migratable: false, raw, status: Number(inp.status || 0),
-      errorKind: inp.errorKind || '',
-      reason: String(root.message || payload.message || '')
-        || benefitFailureReason(inp) };
-  }
   // Already applied under Family Card itself is never halnagad.
-  if (!statusValid412 && (beneficiaryId || applicationId || cp)) {
-    return { verdict: 'unverifiable', program, programEn, cardId: 0,
-      isDisability: false, mainProgramId: mainId, canOffer: false,
-      migratable: false, raw, reason: 'invalid programme status' };
-  }
-  const alreadyCode414 = errCodes.includes('already_family_card') ? 'beneficiary'
-    : errCodes.includes('application_already_family_card') ? 'application' : '';
-  if (alreadyCode414 || (familyCardProgram && effSource414)) {
-    const famSource414 = effSource414 || alreadyCode414;
-    if (statusCode !== null && !(famSource414 === 'application'
-        ? [0,1,2,3,4,5] : [1,2,3,4]).includes(statusCode)) {
-      return { verdict: 'unverifiable', program, programEn, cardId: 0,
-        isDisability: false, mainProgramId: mainId, statusCode,
-        statusSource: famSource414, canOffer: false, migratable: false,
-        raw, reason: 'invalid programme status ' + statusCode };
-    }
-    return { verdict: famSource414 === 'beneficiary'
-        ? 'family_card_beneficiary' : 'family_card_application',
-      program, programEn, cardId: 0, isDisability: false,
-      mainProgramId: mainId, statusCode,
-      statusLabel: benefitStatusLabel(famSource414, statusCode),
-      statusSource: famSource414, canOffer: false, migratable: false,
-      receiving: false, raw };
+  if (errCodes.includes('already_family_card')
+      || errCodes.includes('application_already_family_card')
+      || (familyCardProgram && (source === 'application' || applicationId))) {
+    return { verdict: 'family_card_application', program, programEn,
+      cardId: 0, isDisability: false, mainProgramId: mainId,
+      statusCode, statusLabel: benefitStatusLabel('application', statusCode),
+      statusSource: 'application', canOffer: false, migratable: false, raw };
   }
   // application_missing with null beneficiary/application/programme
   // is normal/no benefit, even if a stale source says application.
-  if (errCodes.length === 1 && errCodes[0] === 'application_missing'
-      && errEntries412.length === 1
-      && !beneficiaryId && !applicationId && !cp && !canOffer) {
+  if (errCodes.includes('application_missing')
+      && !beneficiaryId && !applicationId && !cp) {
     return { verdict: 'none', program: '', programEn: '', cardId: 0,
       isDisability: false, mainProgramId: mainId, canOffer: false,
       migratable: false, raw: { ...raw, programme: '', source } };
   }
-  const errText410 = [
-    ...(Array.isArray(root.errors) ? root.errors : []),
-    ...(Array.isArray(payload.errors) ? payload.errors : []),
-  ].map((e) => String((e && (e.message || e.code)) || e || '')).join('; ');
-  const errObjs412 = [root.errors, payload.errors]
-    .filter((e) => e && typeof e === 'object' && !Array.isArray(e));
-  const errObjText410 = errObjs412.flatMap((o) => Object.values(o).flat())
-    .map((x) => String((x && x.message) || x || '')).join('; ');
-  const gateMsg410 = String(root.message || payload.message
-    || root.error || payload.error || '').trim();
-  const gateCode410 = String(root.code || payload.code
-    || root.gate_code || payload.gate_code
-    || root.error_code || payload.error_code || '').trim().toLowerCase();
-  const explicitNone410 = /^not eligible\.?$/i.test(gateMsg410)
-    || gateCode410 === 'application_missing';
-  const gateCodes414 = errCodes.filter((c) =>
-    ['gender_not_female','pmt_already_edited','age_below_18'].includes(c));
-  const gateOnly414 = errCodes.length > 0
-    && gateCodes414.length === errCodes.length;
-  // Head gate + can_offer false = exact blocked (site parity).
-  // Member gate still proves beneficiary record for SSNP, but
-  // is flagged member-evidence-only and can never arm halnagad.
-  const memberGateEvidence414 = !isHead414 && gateOnly414
-    && effSource414 === 'beneficiary' && !!beneficiaryId && !canOffer;
-  const gateExempt412 = ((beneficiaryId || applicationId) && canOffer)
-    || memberGateEvidence414;
-  if ((errCodes.length || errText410 || errObjText410 || gateCode410
-        || (gateMsg410 && !explicitNone410))
-      && !gateExempt412
-      && !(errCodes.length === 1 && errCodes[0] === 'application_missing' && !beneficiaryId && !applicationId)
-      && !errCodes.includes('already_family_card')
-      && !errCodes.includes('application_already_family_card')) {
-    return { verdict: 'unverifiable', program, programEn, cardId: 0,
-      isDisability: false, mainProgramId: mainId, canOffer: false,
-      migratable: false, raw, status: Number(inp.status || 0),
-      errorKind: inp.errorKind || '',
-      reason: gateMsg410 || errText410 || errObjText410 || gateCode410
-        || 'eligibility check blocked' };
-  }
-  if (effSource414 === 'beneficiary') {
-    if (statusCode !== null && ![1,2,3,4].includes(statusCode)) {
-      return { verdict: 'unverifiable', program, programEn, cardId: 0,
-        isDisability: false, mainProgramId: mainId, statusCode,
-        statusSource: 'beneficiary', canOffer: false, migratable: false,
-        raw, reason: 'invalid beneficiary status ' + statusCode };
-    }
-    const migratable = canOffer && !familyCardProgram && !errCodes.length;
+  if (beneficiaryId || source === 'beneficiary') {
+    const migratable = canOffer && !familyCardProgram;
     if (statusCode !== null && statusCode !== 1) {
       return { verdict: 'not_receiving', program, programEn, cardId: 0,
         isDisability: false, mainProgramId: mainId,
         statusCode, statusLabel: benefitStatusLabel('beneficiary', statusCode),
-        statusSource: 'beneficiary', canOffer, migratable,
-        receiving: false, raw,
-        ...(memberGateEvidence414
-          ? { memberEvidenceOnly: true, gateCode: gateCodes414[0] } : {}) };
+        statusSource: 'beneficiary', canOffer, migratable, raw };
     }
     return { verdict: 'benefit', program, programEn, cardId,
       isDisability: isDisabilityProgram, mainProgramId: mainId,
       statusCode, statusLabel: benefitStatusLabel('beneficiary', statusCode),
-      statusSource: 'beneficiary', canOffer, migratable,
-      receiving: true, raw,
-      ...(memberGateEvidence414
-        ? { memberEvidenceOnly: true, gateCode: gateCodes414[0] } : {}) };
+      statusSource: 'beneficiary', canOffer, migratable, raw };
   }
-  if (effSource414 === 'application') {
-    if (statusCode !== null && ![0,1,2,3,4,5].includes(statusCode)) {
-      return { verdict: 'unverifiable', program, programEn, cardId: 0,
-        isDisability: false, mainProgramId: mainId, statusCode,
-        statusSource: 'application', canOffer: false, migratable: false,
-        raw, reason: 'invalid application status ' + statusCode };
-    }
-    const migratable = canOffer && !familyCardProgram && !errCodes.length;
+  if (applicationId || source === 'application') {
+    const migratable = canOffer && !familyCardProgram;
     return { verdict: migratable ? 'application' : 'application_only',
       program, programEn, cardId: 0, isDisability: false,
       mainProgramId: mainId, statusCode,
       statusLabel: benefitStatusLabel('application', statusCode),
-      statusSource: 'application', canOffer, migratable,
-      receiving: false, raw };
-  }
-  if (canOffer) {
-    return { verdict: 'unverifiable', program, programEn, cardId: 0,
-      isDisability: false, mainProgramId: mainId, canOffer: true,
-      migratable: false, raw, reason: 'migration offered without record' };
+      statusSource: 'application', canOffer, migratable, raw };
   }
   if (Number(inp.status || 0) === 200 || Number(inp.status || 0) === 422) {
-    if (cp || mainId) return { verdict: 'unverifiable', program, programEn,
-      cardId: 0, isDisability: false, mainProgramId: mainId, canOffer: false,
-      migratable: false, raw,
-      reason: 'programme without beneficiary/application record' };
     return { verdict: 'none', program, programEn, cardId: 0,
       isDisability: false, mainProgramId: mainId, canOffer: false,
       migratable: false, raw };
@@ -17846,7 +17264,7 @@ function applyBenefitToRecord(rec, result) {
     || (result.isDisability ? 162 : 0);
   rec.benefit_is_disability = !!result.isDisability;
   const handSsnpNo = rec.ssnp_explicit === true
-    && (rec.benefit_ssnp_auto_no !== true || rec.benefit_ssnp_auto === false)
+    && rec.benefit_ssnp_auto_no !== true
     && Number(rec.is_ssnp_covered) === 0;
   delete rec.benefit_unverified;
   if (!handSsnpNo) {
@@ -17946,15 +17364,7 @@ function settleBenefitRecord(record, out) {
           || record.benefit_status_code === null
           || record.benefit_status_code === '')
         ? null : Number(record.benefit_status_code);
-      const curProg0 = String(record.benefit_status_program
-        || record.benefit_program || '').trim();
-      const curVerdict = fcIsFamilyProgrammeName(curProg0)
-          && record.benefit_status_source === 'application'
-        ? 'family_card_application'
-        : fcIsFamilyProgrammeName(curProg0)
-          && record.benefit_status_source === 'beneficiary'
-        ? 'family_card_beneficiary'
-        : record.benefit_status_source === 'application'
+      const curVerdict = record.benefit_status_source === 'application'
         ? 'application'
         : (record.benefit_status_source === 'beneficiary'
           ? ((curCode0 === null || curCode0 === 1)
@@ -17983,7 +17393,7 @@ function settleBenefitRecord(record, out) {
     // Internal stale settle callers re-set it explicitly.
     delete record.benefit_unverified;
   }
-  if (['none','application','application_only','family_card_application','family_card_beneficiary'].includes(out.verdict)
+  if (['none','application','application_only','family_card_application'].includes(out.verdict)
       || out.verdict === 'not_receiving') {
     const wasDisabilityBenefit = record.benefit_is_disability === true
       || record.benefit_disability_auto === true;
@@ -18127,48 +17537,17 @@ function paintBenefitNote(cardEl, rec, result, opts) {
   const verdict = result && result.verdict;
   const statusProgram = (result && result.program)
     || (rec && rec.benefit_status_program) || '';
-  const statusCode411 = (result && result.statusCode !== undefined
-      && result.statusCode !== null) ? result.statusCode
-    : (rec && rec.benefit_status_code);
-  const statusLabel = (statusCode411 !== undefined
-      && statusCode411 !== null && statusCode411 !== ''
-      && typeof benefitStatusLabel === 'function')
-    ? benefitStatusLabel((result && result.statusSource)
-        || (rec && rec.benefit_status_source) || '', statusCode411)
-    : ((result && result.statusLabel)
-      || (rec && rec.benefit_status_label) || '');
+  const statusLabel = (result && result.statusLabel)
+    || (rec && rec.benefit_status_label) || '';
   const statusSource = (result && result.statusSource)
     || (rec && rec.benefit_status_source) || '';
-  const malformedStatus412 = !result && statusSource
-    && statusCode411 !== undefined && statusCode411 !== null
-    && statusCode411 !== ''
-    && !(statusSource === 'application'
-      ? [0,1,2,3,4,5].includes(Number(statusCode411))
-      : statusSource === 'beneficiary'
-        ? [1,2,3,4].includes(Number(statusCode411)) : false);
-  if (malformedStatus412 && rec) rec.benefit_unverified = true;
   const statusVerdict = verdict
-    || (fcIsFamilyProgrammeName(statusProgram)
-      && statusSource === 'beneficiary' ? 'family_card_beneficiary'
-      : fcIsFamilyProgrammeName(statusProgram)
-        && statusSource === 'application' ? 'family_card_application'
-      : statusSource === 'beneficiary'
+    || (statusSource === 'beneficiary'
       && [2, 3, 4].includes(Number(rec && rec.benefit_status_code))
       ? 'not_receiving'
       : (statusSource === 'application' ? 'application' : ''));
   const program = (result && result.program) || (rec && rec.benefit_program) || '';
-  if (rec && rec.benefit_unverified === true && !result) {
-    if (!el) { el = document.createElement('div');
-      el.dataset.benefitNote = '1';
-      el.style.cssText = 'font-size:11px; font-weight:600; color:var(--accent); padding:4px 8px;';
-      cardEl.appendChild(el); }
-    el.textContent = "Benefit: couldn't verify";
-    el.style.display = ''; syncBenefitCardDom(cardEl, rec); return;
-  }
-  if (statusVerdict === 'not_receiving' || statusVerdict === 'application'
-      || statusVerdict === 'application_only'
-      || statusVerdict === 'family_card_application'
-      || statusVerdict === 'family_card_beneficiary') {
+  if (statusVerdict === 'not_receiving' || statusVerdict === 'application') {
     if (!el) {
       el = document.createElement('div');
       el.dataset.benefitNote = '1';
@@ -18176,11 +17555,7 @@ function paintBenefitNote(cardEl, rec, result, opts) {
       cardEl.appendChild(el);
     }
     const labelPart = statusLabel ? ' — ' + statusLabel : '';
-    el.textContent = statusVerdict === 'family_card_beneficiary'
-      ? 'ইতিমধ্যে ফ্যামিলি কার্ডে আছেন' + labelPart + ' — SSNP No, DSS No'
-      : statusVerdict === 'family_card_application'
-      ? 'ইতিমধ্যে ফ্যামিলি কার্ডে আবেদন করেছেন' + labelPart + ' — SSNP No, DSS No'
-      : ['application','application_only'].includes(statusVerdict)
+    el.textContent = statusVerdict === 'application'
       ? 'অন্য প্রোগ্রাম: ' + (statusProgram || program) + labelPart
         + ' (শুধু আবেদন, পাচ্ছেন না) — SSNP No, DSS No'
       : 'অন্য প্রোগ্রাম: ' + (statusProgram || program) + labelPart
@@ -18231,7 +17606,7 @@ function handleBenefitBridgeResponse(detail) {
   benefitBridgePending.delete(detail.requestId);
   pending(detail);
 }
-async function benefitCheckFetch(nid, dob, verificationType, isHead) {
+async function benefitCheckFetch(nid, dob, verificationType) {
   const body = { verification_number: nid, verification_type: verificationType, date_of_birth: formatNidDobForEpassport(dob), preview: true };
   // Bridge first (bhata page origin passes CORS; injector tries
   // without auth, then with bhata auth on HTTP 401).
@@ -18244,15 +17619,7 @@ async function benefitCheckFetch(nid, dob, verificationType, isHead) {
       bridgeSent = postToParent({ action: 'FC_BENEFIT_CHECK', requestId, nid, verification_type: verificationType, dob: body.date_of_birth });
       if (!bridgeSent) { clearTimeout(timer); benefitBridgePending.delete(requestId); resolve(null); }
     });
-    if (bridged && (bridged.payload !== undefined
-        || bridged.success === false)) {
-      return classifyBenefitResult({
-        ...bridged,
-        payload: bridged.payload !== undefined ? bridged.payload : null,
-        errorKind: bridged.errorKind || 'bridge',
-        error: bridged.error || bridged.message || 'bridge error',
-      }, { isHead: isHead === true });
-    }
+    if (bridged && bridged.payload !== undefined) return classifyBenefitResult(bridged);
     // (v4.9.340) A sent bridge request may still be running in the
     // injector after the wait: never fire the same eligibility
     // preview again directly. Unverifiable is not cached, so a
@@ -18296,7 +17663,7 @@ async function benefitCheckFetch(nid, dob, verificationType, isHead) {
     } finally { if (timer) clearTimeout(timer); }
     await new Promise((resolve) => setTimeout(resolve, 600));
   }
-  return classifyBenefitResult(last || { status: 0, payload: null, errorKind: 'network', error: 'network error' }, { isHead: isHead === true });
+  return classifyBenefitResult(last || { status: 0, payload: null, errorKind: 'network', error: 'network error' });
 }
 async function checkSingleBenefit(record, cardEl, opts) {
   opts = opts || {};
@@ -18325,12 +17692,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
         ? [{ rec: record, isHead: !!opts.isHead, idx: -1 }] : []);
     if (!targets.length) return { ...out, superseded: true };
     for (const target of targets) {
-      settleBenefitRecord(target.rec,
-        out.memberEvidenceOnly && target.isHead
-          ? { ...out, verdict: 'unverifiable',
-              reason: 'gate ' + (out.gateCode || '')
-                + ' — member evidence only, head blocked' }
-          : out);
+      settleBenefitRecord(target.rec, out);
       if (target.rec !== record
           && typeof findNidCardForRecord === 'function') {
         paintBenefitNote(
@@ -18352,20 +17714,15 @@ async function checkSingleBenefit(record, cardEl, opts) {
     // live server dialog in the injector, with announcement.
     if (opts.isHead && typeof postToParent === 'function') {
       try { postToParent({ action: 'FC_HALNAGAD_GATE', id: chk.value,
-        verdict: out && out.memberEvidenceOnly ? 'unverifiable' : out && out.verdict, program: (out && (out.program || out.statusSource)) || '',
+        verdict: out && out.verdict, program: (out && (out.program || out.statusSource)) || '',
         verdictAt: Number(out && out.at) || Date.now() }); } catch (_) {}
     }
     paintBenefitNote(cardEl, record, out, { manual: showManual });
     return out;
   };
-  const stored = (typeof storedBenefitVerdictFor === 'function')
-    ? storedBenefitVerdictFor(record) : benefitVerdicts.get(key);
-  if (stored && stored.verdict === 'unverifiable' && record) {
-    record.benefit_unverified = true;
-  }
+  const stored = benefitVerdicts.get(key);
   if (!manual && !opts.forceFresh && stored && stored.verdict
       && stored.verdict !== 'unverifiable'
-      && !(stored.memberEvidenceOnly && opts.isHead)
       && isFreshAt(stored.at, 1800000)) {
     settle(stored, false);
     if (typeof saveSessionState === 'function') saveSessionState();
@@ -18373,21 +17730,20 @@ async function checkSingleBenefit(record, cardEl, opts) {
     return stored;
   }
   if (manual) paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts);
-  const flightKey414 = key + (opts.isHead ? '|head' : '|member');
-  if (benefitCheckInFlight.has(flightKey414)) {
-    const entry = benefitCheckInFlight.get(flightKey414);
+  if (benefitCheckInFlight.has(key)) {
+    const entry = benefitCheckInFlight.get(key);
     if (manual) entry.manual = true;
     const joined = await entry.promise;
     return settle(joined, manual || entry.manual);
   }
   const task = (async () => {
-    const out = await benefitCheckFetch(chk.value, dob, verificationType, !!opts.isHead);
+    const out = await benefitCheckFetch(chk.value, dob, verificationType);
     out.at = Date.now();
     if (out.verdict !== 'unverifiable') benefitVerdicts.set(key, out);
     return out;
   })();
   const entry = { promise: task, manual };
-  benefitCheckInFlight.set(flightKey414, entry);
+  benefitCheckInFlight.set(key, entry);
   try {
     const out = await task;
     settle(out, manual || entry.manual);
@@ -18395,7 +17751,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
     if (typeof syncJsonOutput === 'function') syncJsonOutput();
     return out;
   } finally {
-    if (benefitCheckInFlight.get(flightKey414) === entry) benefitCheckInFlight.delete(flightKey414);
+    if (benefitCheckInFlight.get(key) === entry) benefitCheckInFlight.delete(key);
   }
 }
 async function runBenefitBatchCheck(data, findCard) {
@@ -18444,15 +17800,10 @@ function publishHalnagadGateIdentity(data) {
     const dob = chk && chk.ok ? parseNidDob(head.dob) : null;
     if (dob && typeof benefitVerdicts !== 'undefined' && benefitVerdicts) {
       const type = String(head.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
-      stored = (typeof storedBenefitVerdictFor === 'function')
-        ? storedBenefitVerdictFor(head)
-        : benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob));
-      if (stored && stored.verdict === 'unverifiable') {
-        head.benefit_unverified = true;
-      } else if (stored && stored.verdict && stored.memberEvidenceOnly !== true) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
+      stored = benefitVerdicts.get(type + '|' + chk.value + '|' + normalizeVerdictDob(dob));
+      if (stored && stored.verdict) { verdict = stored.verdict; program = stored.program || stored.statusSource || ''; }
     }
-    if (head.benefit_unverified === true) { verdict = ''; stored = null; }
-    if (!verdict && head.benefit_unverified !== true && typeof knownHalnagadBenefitForHead === 'function') {
+    if (!verdict && typeof knownHalnagadBenefitForHead === 'function') {
       known = knownHalnagadBenefitForHead(data);
       if (known) { verdict = known.verdict; program = known.program || program; }
     }
@@ -18831,69 +18182,22 @@ function brnCheckAvailable() {
 }
 function classifyBrnCheckResult(input) {
   const inp = input || {};
-  const result = (inp.result && typeof inp.result === 'object')
-    ? inp.result : null;
-  const statusText = String((result && result.status) || '')
-    .trim().toUpperCase();
-  const errText = String(inp.error
-    || (result && (result.error || result.message)) || '').trim();
-  const code = String(inp.code || '').trim().toLowerCase();
-  const http = Number(inp.status || 0);
-  const noRecord = /^no record found\.?$/i.test(errText);
-  const captcha = /captcha/i.test(errText) || /captcha/i.test(code);
-  const unv = (reason) => ({ verdict: 'unverifiable', reason });
-  // Contradictions never decide identity. Correct only on
-  // transport ok + no error/code + explicit SUCCESS.
-  // "Record not found or wrong Captcha answer." is a captcha
-  // outcome, never not-found. Generic gateway/auth/rate/
-  // upstream errors are unverifiable with the exact reason,
-  // never a sticky mismatch.
-  if (statusText === 'SUCCESS'
-      && (inp.httpOk === false || inp.ok === false || errText || code)) {
-    return unv('contradictory BRN check response (SUCCESS with '
-      + (errText || code || ('HTTP ' + (http || 'error')))
-      + ') — try again');
-  }
-  if (noRecord && statusText && statusText !== 'FAILED') {
-    return unv('contradictory BRN check response (' + statusText
-      + ' with No Record Found) — try again');
-  }
-  if (captcha) return unv('captcha misread — try again');
-  if (code === 'brn_unreachable' || code === 'upstream_error'
-      || http === 502 || http === 503 || http === 504) {
-    return unv('BDRIS site unreachable'
-      + (errText && !/unreachable|down/i.test(errText)
-        ? ' — ' + errText : '') + ' — try again');
-  }
-  if (code === 'bad_session') {
-    return unv('BRN check session expired (bad_session) — try again');
-  }
-  if (http === 401 || http === 403 || code === 'unauthorized'
-      || code === 'not_configured') {
-    return unv('BRN check unauthorized'
-      + (http ? ' (HTTP ' + http + ')' : '')
-      + (errText ? ' — ' + errText : ''));
-  }
-  if (http === 429 || code === 'rate_limited'
-      || code === 'too_many_requests') {
-    return unv('BRN check rate limited'
-      + (http ? ' (HTTP ' + http + ')' : '') + ' — try again');
-  }
-  if (inp.httpOk === false) {
-    return unv(errText || ('BRN check failed'
-      + (http ? ' (HTTP ' + http + ')' : ' — network error')));
-  }
-  if (statusText === 'SUCCESS' && inp.ok !== false
-      && !errText && !code) {
-    return { verdict: 'correct', reason: '' };
-  }
-  if (noRecord && inp.ok !== false
-      && (statusText === 'FAILED' || !statusText)) {
-    return { verdict: 'not_found', reason: '' };
-  }
-  if (errText) return unv(errText);
-  if (statusText) return unv('BRN check failed: ' + statusText + ' — try again');
-  return unv('no result from BDRIS site');
+  const result = inp.result || null;
+  const errText = String(inp.error || (result && (result.error || result.message)) || '');
+  // (v4.9.104) A wrong BRN + DOB comes back as "No Record Found" —
+  // say so plainly instead of the generic mismatch. (The "Record not
+  // found or wrong Captcha answer." message is different: it also
+  // fires on a misread captcha, so it stays on the captcha branch
+  // below and is never called not-found.)
+  if (/no record found/i.test(errText)) return { verdict: 'not_found', reason: '' };
+  if (result && result.status === 'SUCCESS') return { verdict: 'correct', reason: '' };
+  if (/captcha/i.test(errText)) return { verdict: 'unverifiable', reason: 'captcha misread — try again' };
+  if (inp.httpOk === false) return { verdict: 'unverifiable', reason: 'network error' };
+  const code = String(inp.error || '').toLowerCase();
+  if (code === 'bad_session' || code === 'brn_unreachable' || code.indexOf('brn_unreachable') !== -1) return { verdict: 'unverifiable', reason: 'BDRIS site unreachable' };
+  if (result && (result.status || result.error || result.message)) return { verdict: 'mismatch', reason: 'BRN/DOB do not match' };
+  if (errText) return { verdict: 'mismatch', reason: errText };
+  return { verdict: 'unverifiable', reason: 'no result from BDRIS site' };
 }
 async function startBrnCheck(brn, dob) {
   const r = await nidCheckPost(checkProxyUrl('brn', 'start'));
@@ -18909,11 +18213,9 @@ async function validateBrnCheck(sessionId, brn, dob, captcha) {
   const r = await nidCheckPost(checkProxyUrl('brn', 'validate'), { session_id: sessionId, brn, day: dob.day, month: dob.month, year: dob.year, captcha });
   if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
   const out = classifyBrnCheckResult({
-    httpOk: r.httpOk, status: r.status,
-    ok: r.payload && r.payload.ok,
-    code: r.payload && r.payload.code,
+    httpOk: r.httpOk,
     result: r.payload && r.payload.result,
-    error: r.payload && r.payload.error,
+    error: (r.payload && (r.payload.error || r.payload.code)) || (!r.httpOk ? 'HTTP ' + (r.status || '') : ''),
   });
   // (v4.9.104) The BRN-only name check needs the BDRIS record: the
   // portal's Bangla names, compared exactly with the AI-extracted
@@ -19240,21 +18542,7 @@ function fillIdentityBlankNames(kind, record, cardEl, portal, opts, phase) {
   return filled;
 }
 function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
-  if (!out || out.verdict !== 'correct') {
-    // (v4.9.420) Typed ID+DOB exact held restore + derive
-    // still settles; verdict flow itself is unchanged.
-    if (record && !(opts && opts.storeOnly)
-        && typeof fcHeldRestore420 === 'function') {
-      const isHead420 = !!(opts && opts.isHead)
-        || (typeof state !== 'undefined' && state.lastExtracted
-          && state.lastExtracted.head === record);
-      if (fcHeldRestore420(record, isHead420, cardEl)
-          && typeof saveSessionState === 'function') {
-        saveSessionState();
-      }
-    }
-    return;
-  }
+  if (!out || out.verdict !== 'correct') return;
   const cfg = identityNameConfig(kind);
   const key = String(id || '').replace(/\s+/g, '');
   let portal = null;
@@ -19339,18 +18627,6 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
   // (v4.9.366) Store-only with no portal data: never clear/repaint a
   // name note or pickers from a synthetic/duplicate record.
   if (opts && opts.storeOnly) return;
-  // (v4.9.420) Check settle: restore previous held values
-  // blank-only, derive remaining blanks, refill income,
-  // repaint selects (portal names above already win).
-  if (typeof fcHeldRestore420 === 'function') {
-    const isHead420 = !!(opts && opts.isHead)
-      || (typeof state !== 'undefined' && state.lastExtracted
-        && state.lastExtracted.head === record);
-    if (fcHeldRestore420(record, isHead420, cardEl)
-        && typeof saveSessionState === 'function') {
-      saveSessionState();
-    }
-  }
   setIdentityNameNote(kind, cardEl, id, identityNameNoteText(compareIdentityNames(kind, record, portal, opts, cardEl)));
   renderIdentityNamePickers(kind, cardEl, id, record, opts);
 }
@@ -20108,16 +19384,7 @@ function saveSessionStateNow() {
         && typeof fcRunFamilyGraph === 'function') {
       fcRunFamilyGraph(state.lastExtracted);
     }
-    if (state.lastExtracted
-        && typeof fcHeldCapture420 === 'function') {
-      fcHeldCapture420(state.lastExtracted);
-    }
     if (state.lastExtracted) sanitizeBenefitCardsInData(state.lastExtracted);
-    if (state.lastExtracted) fcEnforceMobileMapping(state.lastExtracted);
-    if (state.lastExtracted) if (typeof fcStripNomineeRecursive408 === 'function') fcStripNomineeRecursive408(state.lastExtracted);
-    if (Array.isArray(state.pulledImages)) {
-      state.pulledImages = canonicalPulledImages(state.pulledImages);
-    }
     const payload = {
       head: state.head,
       other: state.other,
@@ -20168,9 +19435,6 @@ function saveSessionStateNow() {
       nidPortalData: (typeof nidPortalData !== 'undefined') ? [...nidPortalData.entries()] : [],
       nidNamePicked: (typeof nidNamePicked !== 'undefined') ? [...nidNamePicked.entries()] : [],
       nidNameAi: (typeof nidNameAi !== 'undefined') ? [...nidNameAi.entries()] : [],
-      // (v4.9.420) Held person values by NID/BRN + DOB.
-      heldPeople420: (typeof fcHeldPeople420 !== 'undefined')
-        ? fcHeldPeople420 : null,
     };
     postToParent({ action: 'FC_SAVE_SESSION', sessionData: payload });
   } catch (e) {}
@@ -22861,12 +22125,9 @@ function toggleIdWarning(el, targetObj, key) {
 // are rejected with "Mobile must contain only English digits"). The
 // panel converts Bangla digits on blur, like the NID.
 function checkMobileNumber(raw) {
-  let v = toEnglishDigits(String(raw ?? '')).replace(/\D+/g, '');
-  if (/^8801\d{9}$/.test(v)) v = v.slice(2);
+  const v = toEnglishDigits(String(raw || '')).replace(/\D+/g, '');
   if (!v) return { value: '', warning: '' };
-  // (v4.9.418) Invalid (0/short) warns but carries no value:
-  // it must never land in panel/session/export state.
-  if (!/^01[0-9]{9}$/.test(v)) return { value: '', warning: 'সঠিক মোবাইল নম্বর দিন (০১ দিয়ে শুরু, ১১ সংখ্যা)' };
+  if (!/^01[0-9]{9}$/.test(v)) return { value: v, warning: 'সঠিক মোবাইল নম্বর দিন (০১ দিয়ে শুরু, ১১ সংখ্যা)' };
   return { value: v, warning: '' };
 }
 
@@ -22878,12 +22139,6 @@ function convertCardMobile(inputEl, targetObj) {
   if (chk.value && chk.value !== targetObj.mobile_number) {
     targetObj.mobile_number = chk.value;
     inputEl.value = chk.value;
-    return true;
-  }
-  if (!chk.value && chk.warning
-      && String(targetObj.mobile_number ?? '').trim() !== '') {
-    delete targetObj.mobile_number;
-    inputEl.value = '';
     return true;
   }
   return false;
@@ -23504,8 +22759,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       if (v === '') { delete targetObj[f.key]; }
       else { targetObj[f.key] = Number(v); }
       // Hand pick provenance (v4.9.177): blank = unknown again.
-      if (f.key === 'is_ssnp_covered') { targetObj.ssnp_explicit = v !== ''; targetObj.benefit_ssnp_auto = false; if (v !== '') delete targetObj.benefit_ssnp_auto_no; }
-      if (f.key === 'is_dss_training_or_financial_benefit') { targetObj.dss_explicit = v !== ''; targetObj.benefit_dss_auto = false; if (v !== '') delete targetObj.benefit_dss_auto_no; }
+      if (f.key === 'is_ssnp_covered') { targetObj.ssnp_explicit = v !== ''; targetObj.benefit_ssnp_auto = false; }
+      if (f.key === 'is_dss_training_or_financial_benefit') { targetObj.dss_explicit = v !== ''; targetObj.benefit_dss_auto = false; }
       if (f.key === 'is_disabled') {
         targetObj.disabled_explicit = v !== '';
         if (v === '') {
@@ -23599,11 +22854,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         if (hSel) {
           if (v === '1') {
             targetObj.health_condition_id = 206;
-            targetObj.health_explicit = false;
             hSel.value = '206';
           } else if (v === '0') {
             targetObj.health_condition_id = 203;
-            targetObj.health_explicit = false;
             hSel.value = '203';
           }
         }
@@ -23863,7 +23116,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.textContent = opt.label;
       inputEl.appendChild(o);
     });
-    const defHealth = fcDisabilityState(targetObj).disabled ? '206' : '203';
+    const defHealth = (targetObj.is_disabled === 1 || targetObj.is_disabled === '1') ? '206' : '203';
     inputEl.value = targetObj.health_condition_id !== undefined && targetObj.health_condition_id !== null && String(targetObj.health_condition_id).trim() !== '' ? String(targetObj.health_condition_id) : defHealth;
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
@@ -24515,6 +23768,18 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.placeholder = f.key === 'dob' ? 'e.g. 15011990' : (f.key === 'estimate_annual_income' ? '75000 / 75k / 2000*' : '—');
     inputEl.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     if (f.key.endsWith('_en')) inputEl.style.textTransform = 'uppercase';
+    if (f.key === 'permanent_address_text') {
+      const wardId = Number(targetObj.permanent_address_ward_id);
+      const wardNo = ({ 42765: 7, 42766: 8, 42767: 9 })[wardId]
+        || String(targetObj.permanent_address_ward_name || '')
+          .replace(/[০-৯]/g,
+            (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+          .replace(/\D+/g, '');
+      fcAttachVillageSuggestions(inputEl,
+        'fcPermanentVillageSuggestions', wardNo,
+        targetObj.permanent_address_union_id);
+    }
+
     if (f.key === 'nid' || f.key === 'nid_or_brn') {
       inputEl.addEventListener('focus', () => {
         inputEl.dataset.fcPrevId = String(targetObj[f.key] || '');
@@ -24542,10 +23807,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const fixedAge = calculateAgeYears(targetObj.dob);
         if (fixedAge !== null && fixedAge >= 0) dobDerivedAge.set(targetObj, { age: fixedAge, ageFrac: calculateAgeFractional(targetObj.dob) });
         syncJsonOutput();
-        if (typeof fcHeldRestore420 === 'function'
-            && fcHeldRestore420(targetObj, !!isHead, cardContainer)) {
-          syncJsonOutput();
-        }
         if (cardContainer) refreshDerivedSelects(cardContainer, targetObj, !!isHead);
         // A DOB typed after the NID can make a 13-digit NID
         // convertible — convert the card's NID input now.
@@ -24582,16 +23843,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           syncJsonOutput();
         }
         inputEl.dataset.fcPrevId = String(targetObj[f.key] || '');
-        if (typeof fcHeldRestore420 === 'function') {
-          const isHead420 = !!(state.lastExtracted
-            && state.lastExtracted.head === targetObj);
-          if (fcHeldRestore420(targetObj, isHead420, cardContainer)) {
-            syncJsonOutput();
-            if (cardContainer) {
-              refreshDerivedSelects(cardContainer, targetObj, isHead420);
-            }
-          }
-        }
         toggleIdWarning(inputEl, targetObj, f.key);
       }
       // Mobile (v4.9.49): Bangla digits convert to English on blur;
@@ -24742,21 +23993,6 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         notifyChange(f.key, targetObj[f.key]);
       }
       syncJsonOutput();
-      // (v4.9.420) ID+DOB complete on Add New: previous held
-      // education/profession/income restore blank-only, then
-      // derive/guess/repaint. Hand-explicit values win.
-      if ((f.key === 'nid' || f.key === 'nid_or_brn'
-            || f.key === 'dob')
-          && typeof fcHeldRestore420 === 'function') {
-        const isHead420 = !!(state.lastExtracted
-          && state.lastExtracted.head === targetObj);
-        if (fcHeldRestore420(targetObj, isHead420, cardContainer)) {
-          syncJsonOutput();
-          if (cardContainer) {
-            refreshDerivedSelects(cardContainer, targetObj, isHead420);
-          }
-        }
-      }
       // Typing a DOB fills blank derived fields live (the fill runs in
       // syncJsonOutput above); show them in the selects right away.
       if (f.key === 'dob' && cardContainer) {
@@ -25167,7 +24403,7 @@ function formCardsGateOpen(data) {
   // (Photo, Members, Household, 2500) — the user types everything by
   // hand there, so the gate never hides them for it.
   if (state.manualNewForm) return true;
-  const anyPhoto = (state.head || []).length + (state.other || []).length + canonicalPulledImages(state.pulledImages || []).length > 0;
+  const anyPhoto = (state.head || []).length + (state.other || []).length + (state.pulledImages || []).length > 0;
   if (anyPhoto) return true;
   return recordHasFamilyContent(data);
 }
@@ -25209,8 +24445,7 @@ function renderPulledImages() {
   // the member and household cards: people visible AND household
   // gate open. It defaults expanded/open; the user can minimize it
   // manually with the control (or header tap).
-  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
-  const list = state.pulledImages;
+  const list = (state.pulledImages || []).filter((im) => im && ['image', 'signature', 'house_image'].includes(im.slot));
   const data = state.lastExtracted;
   card.style.display = formPhotosVisible(data) ? '' : 'none';
   const collapsed = state.pulledCardExpanded === false;
@@ -25342,11 +24577,9 @@ function fcPhotoReplaceCarriers(existing) {
   return out;
 }
 function setPulledPhoto(slot, b64, source) {
-  slot = normalizePhotoSlot(slot);
   const def = photoSlotDef(slot);
   if (!def || !b64) return null;
-  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
-  const list = state.pulledImages;
+  const list = state.pulledImages || (state.pulledImages = []);
   const existing = list.find((im) => im && im.slot === slot);
   const entry = stampPhotoEntry({
     slot,
@@ -25361,7 +24594,6 @@ function setPulledPhoto(slot, b64, source) {
   }, currentPhotoOwner());
   if (existing) list[list.indexOf(existing)] = entry;
   else list.push(entry);
-  state.pulledImages = canonicalPulledImages(list);
   renderPulledImages();
   saveSessionState();
   return entry;
@@ -25370,10 +24602,8 @@ function setPulledPhoto(slot, b64, source) {
 // itself — with no panel entry for the slot, Auto-Fill leaves the
 // form's photo alone).
 function removePulledPhoto(slot) {
-  slot = normalizePhotoSlot(slot);
   if (!slot) return;
-  state.pulledImages = canonicalPulledImages(state.pulledImages || [])
-    .filter((im) => im.slot !== slot);
+  state.pulledImages = (state.pulledImages || []).filter((im) => im && im.slot !== slot);
   renderPulledImages();
   saveSessionState();
 }
@@ -25385,7 +24615,6 @@ function removePulledPhoto(slot) {
 function renderFormPhotoSlots() {
   const wrap = $('formPhotoSlots');
   if (!wrap) return;
-  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
   wrap.replaceChildren();
   PHOTO_SLOTS.forEach((def) => {
     const entry = (state.pulledImages || []).find((im) => im && im.slot === def.slot);
@@ -25674,7 +24903,6 @@ function clearCurrentFamilyCheckResult() {
 }
 function clearAll() {
   invalidateFamilyAsync();
-  if (typeof fcHeldClear420 === 'function') fcHeldClear420();
   fcClearFamilyCarriers('reset');
   if (typeof clearServerScore === 'function') clearServerScore();
   if (typeof clearRequestResult === 'function') clearRequestResult('reset');
@@ -28264,7 +27492,6 @@ function setupNativeCropper() {
   }
 
   $('cancelCropBtn').addEventListener('click', () => {
-    if (fcCropSavePending412) return;
     $('cropModal').classList.remove('open');
     // Real Retake: discard this shot and take a fresh one in its place.
     // Camera photo → the camera opens; Capture replaces THIS photo.
@@ -28304,33 +27531,14 @@ function setupNativeCropper() {
   });
 
   $('saveCropBtn').addEventListener('click', async () => {
-    if (fcCropSavePending412) return;
     const canvas = $('cropCanvas');
     if (!canvas) return;
-    const cropToken414 = ++fcCropSaveToken412;
-    const cropOwner414 = currentPhotoOwner();
-    const cropOwnerKey414 = (o) => o
-      ? String(o.id || '').replace(/\D+/g, '') + '|' + photoDobIso(o.dob) : '';
-    const cropOwnerKey = cropOwnerKey414(cropOwner414);
     // (v4.9.94) Disable Auto-Fill while a crop save is pending: the
     // modal closes below before the async compress finishes, and an
     // Auto-Fill clicked in that window sends a payload without the
     // new photo. Re-enabled in the finally at the end of this
     // handler, always — including on error.
-    const setCropButtons414 = (disabled) => {
-      $('autofillBtn').disabled = disabled;
-      const rb = $('requestBtn'); if (rb) rb.disabled = disabled;
-      const sb = $('saveCropBtn'); if (sb) sb.disabled = disabled;
-      const cb = $('cancelCropBtn'); if (cb) cb.disabled = disabled;
-    };
-    setCropButtons414(true);
-    fcCropSavePending412 = true;
-    const cropGen413 = familyGeneration;
-    const stillCurrent414 = () => cropToken414 === fcCropSaveToken412
-      && Number(cropGen413) === Number(familyGeneration)
-      && cropOwnerKey414(currentPhotoOwner()) === cropOwnerKey;
-    const staleCrop414 = () => setStatus(
-      'Photo belongs to previous family — crop not applied.', 'err');
+    $('autofillBtn').disabled = true; { const rb=$('requestBtn'); if(rb) rb.disabled=true; }
     try {
     // (v4.9.86) A slot crop renders once from the original at the
     // site's output size — no re-encode of the display canvas, no
@@ -28344,7 +27552,6 @@ function setupNativeCropper() {
 
     if (activeCropItem) {
       const croppedItem = activeCropItem;
-      const cropCategory414 = itemCategory(croppedItem);
       activeCropItem = null; // claim it before the async downscale, so a tap during the wait can't steal it
       activePhotoSlot = null;
       activePhotoSource = null;
@@ -28353,25 +27560,13 @@ function setupNativeCropper() {
       // originalDataUrl, so a re-crop starts from the original. The
       // cropped photo is compressed to the site's size limit for the
       // slot before it is stored.
-      if (!stillCurrent414()
-          || Number(croppedItem.cropGeneration) !== Number(cropGen413)
-          || (croppedItem.slot
-            ? !canonicalPulledImages(state.pulledImages || []).includes(croppedItem)
-            : !cropCategory414)) {
-        staleCrop414();
-        return;
+      if (Number(croppedItem.cropGeneration) !== Number(familyGeneration)) {
+        setStatus('Photo belongs to previous family — crop not applied.', 'err');
       } else if (croppedItem.slot) {
-        const fitted414 = await compressBase64ToLimit(
-          b64, photoSlotMaxBytes(croppedItem.slot));
-        if (!stillCurrent414()
-            || !state.pulledImages.includes(croppedItem)) {
-          staleCrop414();
-          return;
-        }
         Object.assign(croppedItem,
           fcPhotoReplaceCarriers(croppedItem));
         if (!croppedItem.originalDataUrl) croppedItem.originalDataUrl = croppedItem.dataUrl;
-        croppedItem.dataUrl = 'data:image/jpeg;base64,' + fitted414;
+        croppedItem.dataUrl = 'data:image/jpeg;base64,' + await compressBase64ToLimit(b64, photoSlotMaxBytes(croppedItem.slot));
         // (v4.9.94) A re-crop is a deliberate edit of a camera/upload
         // photo — mark it to replace the form's photo on Auto-Fill,
         // even when the entry was restored from an old export/session
@@ -28380,23 +27575,17 @@ function setupNativeCropper() {
         if (croppedItem.captured || croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
         if (croppedItem.source === 'website-pull') { croppedItem.source = 'upload'; croppedItem.replace = true; delete croppedItem.sourceProof; delete croppedItem.sourceRecord; }
         // (v4.9.343) Re-crop restamps owner/hash for the new bytes.
-        stampPhotoEntry(croppedItem, cropOwner414);
-        state.pulledImages = canonicalPulledImages(state.pulledImages);
+        stampPhotoEntry(croppedItem, currentPhotoOwner());
         renderPulledImages();
       } else {
         // Keep the original (first crop only) so a crop you didn't like can
         // be re-done from the original or undone — the true original is
         // never lost. Later crops never overwrite it.
-        const orig414 = croppedItem.originalBase64
-          || await downscaleBase64(croppedItem.base64);
-        if (!stillCurrent414()
-            || itemCategory(croppedItem) !== cropCategory414) {
-          staleCrop414();
-          return;
+        if (!croppedItem.originalBase64) {
+          croppedItem.originalBase64 = await downscaleBase64(croppedItem.base64);
         }
-        croppedItem.originalBase64 = orig414;
         croppedItem.base64 = b64;
-        fcStampDocumentPhoto(croppedItem, cropCategory414);
+        fcStampDocumentPhoto(croppedItem, itemCategory(croppedItem));
         renderPreviews('head');
         renderPreviews('other');
       }
@@ -28421,9 +27610,8 @@ function setupNativeCropper() {
       activePhotoSlot = null;
       activePhotoSource = null;
       const fitted = await compressBase64ToLimit(b64, photoSlotMaxBytes(slot));
-      if (!stillCurrent414()
-          || Number(slotGeneration) !== Number(familyGeneration)) {
-        staleCrop414();
+      if (Number(slotGeneration) !== Number(familyGeneration)) {
+        setStatus('Photo belongs to previous family — crop not applied.', 'err');
         return;
       }
       setPulledPhoto(slot, fitted, source);
@@ -28442,10 +27630,6 @@ function setupNativeCropper() {
       retakeItem = null;
       activeCategory = null;
       if (replacing) {
-        if (!stillCurrent414() || !state[cat].includes(replacing)) {
-          staleCrop414();
-          return;
-        }
         replacing.base64 = b64;
         replacing.name = activeCropName || replacing.name;
         replacing.originalBase64 = null; // the old original belongs to the old shot
@@ -28466,10 +27650,6 @@ function setupNativeCropper() {
         const origB64 = rawImage && rawImage.src ? rawImage.src.split(',')[1] : '';
         const item = { id: nextId++, base64: b64, name: activeCropName || 'Cropped_Photo.jpg', relation: 'Auto', boundRef: null, boundRefs: [], source: 'upload' };
         if (origB64 && origB64 !== b64) item.originalBase64 = await downscaleBase64(origB64);
-        if (!stillCurrent414()) {
-          staleCrop414();
-          return;
-        }
         state[cat].push(fcStampDocumentPhoto(item, cat));
         renderPreviews(cat);
         saveSessionState();
@@ -28477,10 +27657,7 @@ function setupNativeCropper() {
       }
     }
     } finally {
-      if (cropToken414 === fcCropSaveToken412) {
-        fcCropSavePending412 = false;
-        setCropButtons414(false);
-      }
+      $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     }
   });
 }
@@ -28916,21 +28093,11 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder, source) {
         // member never inherits it, and applicant mobile is
         // never copied into it.
         if (!isHead) continue;
-        const ownState = (obj) => {
-          if (!obj || !Object.prototype.hasOwnProperty.call(
-              obj, 'permanent_mobile')) {
-            return { has: false, value: null };
-          }
-          const raw = obj.permanent_mobile;
-          if (raw === null || String(raw).trim() === '') {
-            return { has: true, value: null };
-          }
-          const v = fcMobileDigits(raw);
-          // Invalid non-blank permanent is absent/preserve,
-          // never explicit null, never erases valid previous.
-          return v ? { has: true, value: v }
-            : { has: false, value: null };
-        };
+        const ownState = (obj) => obj
+          && Object.prototype.hasOwnProperty.call(obj, 'permanent_mobile')
+          ? { has: true,
+              value: fcMobileDigits(obj.permanent_mobile) || null }
+          : { has: false, value: null };
         const corrState = ownState(corr);
         const rawState = ownState(rawRec);
         const newState = ownState(person);
@@ -29034,227 +28201,6 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder, source) {
   }
   return rekeys;
 }
-
-// (v4.9.420) Held person store: previous person values stay
-// by canonical NID/BRN + exact DOB across removal, absence
-// from a re-extract, and Add New + check. Bound to the
-// current head identity; a different head, New Form, or
-// Reset clears it (different family inherits nothing).
-// Session-persisted with the panel session.
-let fcHeldPeople420 = { headKey: '', generation: 0, entries: {} };
-let fcHeldRestoring420 = false;
-const FC_HELD_EXTRA_KEYS420 = [
-  'name_bn', 'name_en', 'relation', 'relationship_id',
-  'relation_hand_pick', 'marital_status', 'maritial_status_id',
-  'marital_hand_pick', 'marital_inference',
-  'estimate_annual_income', 'income_explicit'
-];
-function fcHeldBlank420(v) {
-  return v === undefined || v === null
-    || (typeof v === 'string' && v.trim() === '')
-    || (Array.isArray(v) && v.length === 0);
-}
-function fcHeldKey420(person) {
-  if (!person) return '';
-  const idKey = fcPersonIdKey(person);
-  const dobKey = (typeof fcRecordDobKey === 'function')
-    ? fcRecordDobKey(person) : '';
-  return idKey && dobKey ? idKey + '|' + dobKey : '';
-}
-function fcHeldHeadKey420(record) {
-  return (record && typeof fcHeadIdentityKey === 'function')
-    ? fcHeadIdentityKey(record) : '';
-}
-function fcHeldClear420() {
-  fcHeldPeople420 = { headKey: '',
-    generation: (typeof familyGeneration !== 'undefined')
-      ? familyGeneration : 0, entries: {} };
-}
-function fcHeldCapture420(record) {
-  if (!record || typeof record !== 'object') return;
-  const headKey = fcHeldHeadKey420(record);
-  if (headKey && fcHeldPeople420.headKey
-      && fcHeldPeople420.headKey !== headKey) {
-    fcHeldClear420(); // different family inherits nothing
-  }
-  if (headKey) fcHeldPeople420.headKey = headKey;
-  fcHeldPeople420.generation =
-    (typeof familyGeneration !== 'undefined') ? familyGeneration : 0;
-  const people = [];
-  if (record.head) people.push(record.head);
-  if (Array.isArray(record.family_members)) {
-    people.push(...record.family_members.filter(Boolean));
-  }
-  const counts = {};
-  people.forEach((person) => {
-    const k = fcHeldKey420(person);
-    if (k) counts[k] = (counts[k] || 0) + 1;
-  });
-  for (const person of people) {
-    const key = fcHeldKey420(person);
-    if (!key || counts[key] !== 1) continue; // duplicate: ambiguous
-    const entry = fcHeldPeople420.entries[key] || {};
-    for (const k of [...FC_PRESERVE_KEYS, ...FC_HELD_EXTRA_KEYS420]) {
-      const v = person[k];
-      if (fcHeldBlank420(v)) continue;
-      // Template defaults are not previous data.
-      if (k === 'relation' && v === 'Auto') continue;
-      entry[k] = Array.isArray(v) ? v.slice()
-        : (v && typeof v === 'object' ? { ...v } : v);
-    }
-    // Explicit income 0 is previous data and stands.
-    if (person.income_explicit === true
-        && !fcHeldBlank420(person.estimate_annual_income)) {
-      entry.estimate_annual_income =
-        Number(person.estimate_annual_income);
-      entry.income_explicit = true;
-    }
-    if (Object.keys(entry).length) {
-      fcHeldPeople420.entries[key] = entry;
-    }
-  }
-}
-function fcHeldAdopt420(saved, record) {
-  if (!saved || typeof saved !== 'object'
-      || !saved.entries || typeof saved.entries !== 'object') return;
-  const headKey = fcHeldHeadKey420(record);
-  if (saved.headKey && headKey && saved.headKey !== headKey) return;
-  if (fcHeldPeople420.headKey && saved.headKey
-      && fcHeldPeople420.headKey !== saved.headKey) return;
-  for (const [k, v] of Object.entries(saved.entries)) {
-    if (!k || !v || typeof v !== 'object' || Array.isArray(v)) continue;
-    fcHeldPeople420.entries[k] = {
-      ...(fcHeldPeople420.entries[k] || {}), ...v };
-  }
-  if (saved.headKey) fcHeldPeople420.headKey = saved.headKey;
-  else if (headKey) fcHeldPeople420.headKey = headKey;
-}
-// Restore held values into blank fields only (hand-explicit
-// current values win), then derive remaining blanks and
-// refill the income guess. Returns true when anything moved.
-function fcHeldRestore420(person, isHead, cardEl) {
-  if (!person || fcHeldRestoring420) return false;
-  const data = (typeof state !== 'undefined') ? state.lastExtracted : null;
-  const headKey = fcHeldHeadKey420(data);
-  if (headKey && fcHeldPeople420.headKey
-      && fcHeldPeople420.headKey !== headKey) {
-    fcHeldClear420();
-    return false;
-  }
-  const key = fcHeldKey420(person);
-  let changed = false;
-  fcHeldRestoring420 = true;
-  try {
-    if (key && data) {
-      const people = [data.head,
-        ...(Array.isArray(data.family_members)
-          ? data.family_members : [])].filter(Boolean);
-      const sameKey = people.filter(
-        (p) => fcHeldKey420(p) === key);
-      const entry = sameKey.length === 1
-        ? fcHeldPeople420.entries[key] : null;
-      if (entry) {
-        // Add-member template defaults count as blank.
-        const templateBlank = (k, v) => {
-          if (fcHeldBlank420(v)) return true;
-          if (isHead) return false;
-          if (k === 'relation') return v === 'Auto';
-          if (k === 'is_disabled') {
-            return Number(v) === 0 && person.disabled_explicit !== true;
-          }
-          if (k === 'health_condition_id') return Number(v) === 203;
-          if (k === 'is_ssnp_covered') {
-            return Number(v) === 0 && person.ssnp_explicit !== true;
-          }
-          if (k === 'is_dss_training_or_financial_benefit') {
-            return Number(v) === 0 && person.dss_explicit !== true;
-          }
-          if (k === 'is_abroad') return Number(v) === 0;
-          return false;
-        };
-        for (const k of [...FC_PRESERVE_KEYS,
-            ...FC_HELD_EXTRA_KEYS420]) {
-          if (k === 'estimate_annual_income'
-              || k === 'income_explicit') continue;
-          if (fcHeldBlank420(entry[k])) continue;
-          if (!templateBlank(k, person[k])) continue;
-          person[k] = Array.isArray(entry[k]) ? entry[k].slice()
-            : (entry[k] && typeof entry[k] === 'object'
-              ? { ...entry[k] } : entry[k]);
-          changed = true;
-        }
-        // Income: explicit current (incl. 0) and non-zero
-        // current win; held income restores over blank/0.
-        const curInc = person.estimate_annual_income;
-        if (person.income_explicit !== true
-            && (fcHeldBlank420(curInc) || Number(curInc) === 0)
-            && !fcHeldBlank420(entry.estimate_annual_income)
-            && (Number(entry.estimate_annual_income) !== 0
-              || entry.income_explicit === true)) {
-          person.estimate_annual_income =
-            Number(entry.estimate_annual_income);
-          if (entry.income_explicit === true) {
-            person.income_explicit = true;
-          }
-          changed = true;
-        }
-      }
-    }
-    // Remaining blanks derive from DOB; income guesses from
-    // the (restored or derived) profession. Explicit 0 stands.
-    const hasSpouse = !!(data && Array.isArray(data.family_members)
-      && data.family_members.some((m) => m
-        && (m.relation === 'Husband' || m.relation === 'Wife')));
-    const flags = (typeof spousePresenceFlags === 'function')
-      ? spousePresenceFlags(data && data.family_members) : undefined;
-    if (typeof deriveFromDob === 'function'
-        && deriveFromDob(person, !!isHead, hasSpouse, flags).length) {
-      changed = true;
-    }
-    if (person.income_explicit !== true
-        && (fcHeldBlank420(person.estimate_annual_income)
-          || Number(person.estimate_annual_income) === 0)
-        && typeof incomeGuessForMember === 'function') {
-      const profId = isHead
-        ? person.livelihood_profession_id
-        : person.livelihood_profession_id;
-      if (!fcHeldBlank420(profId)) {
-        const guess = incomeGuessForMember(person, profId);
-        if (Number(person.estimate_annual_income || 0) !== guess) {
-          person.estimate_annual_income = guess;
-          changed = true;
-        }
-      }
-    }
-  } finally {
-    fcHeldRestoring420 = false;
-  }
-  if (changed && cardEl) {
-    if (typeof refreshDerivedSelects === 'function') {
-      refreshDerivedSelects(cardEl, person, !!isHead);
-    }
-    const setInput = (field, val) => {
-      const el = cardEl.querySelector(
-        `[data-field="${field}"]`);
-      if (el && 'value' in el) {
-        el.value = (val === undefined || val === null) ? '' : String(val);
-        if (typeof toggleWarning === 'function') toggleWarning(el);
-      }
-    };
-    setInput('estimate_annual_income', person.estimate_annual_income);
-    setInput('name_bn', person.name_bn);
-    setInput('name_en', person.name_en);
-    setInput('gender', person.gender);
-    setInput('religion', person.religion);
-    const relSel = cardEl.querySelector('select[data-field="relation"]')
-      || cardEl.querySelector('[data-field="relation"]');
-    if (relSel && person.relation && person.relation !== 'Auto') {
-      relSel.value = person.relation;
-    }
-  }
-  return changed;
-}
-
 // ID edited on the card: move ID-keyed state to the new
 // number. If another person already carries the new ID,
 // nothing moves (no cross-copy between duplicate rows).
@@ -29343,7 +28289,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // key, but a record saved / imported before the fix may not) — read
   // either key, never let a wrong-key record destroy the NID on
   // rebuild. The canonical output key stays `nid`.
-  const headIdRaw = s(h.nid) || s(h.verification_number) || (s(h.nid_or_brn) && s(h.nid_or_brn) !== s(h.brn_id) ? s(h.nid_or_brn) : '');
+  const headIdRaw = s(h.nid) || s(h.nid_or_brn) || s(h.verification_number);
   const cleanHeadId = checkIdNumber(headIdRaw, headDob, h.doc_type).value;
   // Remember a converted 13-digit NID (v4.9.49): this 17-digit value
   // is an NID, so the manual 17-digit rule must not flip it to BRN.
@@ -29354,7 +28300,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const head = {
     // A 13-digit number is always an old NID (a BRN is 17 digits), so
     // a converted 13-digit ID stays NID even though it is 17 digits now.
-    doc_type: String(h.doc_type || '').toUpperCase() === 'BRN' ? 'BRN' : 'NID',
+    doc_type: 'NID',
     doc_type_hand_picked: h.doc_type_hand_picked === true,
     doc_type_hand_value: h.doc_type_hand_value || '',
     gender: headGender,
@@ -29709,7 +28655,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // A phone must never bleed across families (different non-empty NID).
   const cleanHeadMobile = checkMobileNumber(hHouse.mobile_number).value;
   if (cleanHeadMobile) head.mobile_number = cleanHeadMobile;
-  else if (headHouseholdPrev && headHouseholdPrev.mobile_number) { const prevMob418 = checkMobileNumber(headHouseholdPrev.mobile_number).value; if (prevMob418) head.mobile_number = prevMob418; }
+  else if (headHouseholdPrev && headHouseholdPrev.mobile_number) head.mobile_number = checkMobileNumber(headHouseholdPrev.mobile_number).value || headHouseholdPrev.mobile_number;
   // (v4.9.392) Permanent mobile is separate optional state:
   // Pull/import/session own-property digits/null stand exact;
   // same-household previous state carries when raw has none;
@@ -29720,18 +28666,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       ? [h, raw?.household, raw?.form_defaults?.household] : [];
     const permSrc = permSources.find((src) => src
       && Object.prototype.hasOwnProperty.call(src, 'permanent_mobile'));
-    const permState418 = (src) => {
-      if (!src || !Object.prototype.hasOwnProperty.call(
-          src, 'permanent_mobile')) return null;
-      const raw = src.permanent_mobile;
-      if (raw === null || String(raw).trim() === '')
-        return { value: null };
-      const v = fcMobileDigits(raw);
-      return v ? { value: v } : null;
-    };
-    const permNow418 = permState418(permSrc)
-      || permState418(headHouseholdPrev);
-    if (permNow418) head.permanent_mobile = permNow418.value;
+    if (permSrc) {
+      head.permanent_mobile = fcMobileDigits(permSrc.permanent_mobile) || null;
+    } else if (headHouseholdPrev
+        && Object.prototype.hasOwnProperty.call(
+          headHouseholdPrev, 'permanent_mobile')) {
+      head.permanent_mobile = fcMobileDigits(
+        headHouseholdPrev.permanent_mobile) || null;
+    }
   }
   const rawMfsProvider = (hHouse.mfs_provider_id !== undefined && hHouse.mfs_provider_id !== null && String(hHouse.mfs_provider_id).trim() !== '')
     ? hHouse.mfs_provider_id
@@ -29757,7 +28699,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const disState = fcDisabilityState(hHasDis ? h : (headPrev || h));
     head.is_disabled = disState.disabled ? 1 : 0;
     head.is_member_disabled = head.is_disabled;
-    head.disabled_explicit = h.disabled_explicit === true || (typeof fcEitherNoExplicit412 === 'function' && fcEitherNoExplicit412(h))
+    head.disabled_explicit = h.disabled_explicit === true
       || (!hHasDis && !!(headPrev
         && headPrev.disabled_explicit === true))
       // (v402) Pulled Disabled Yes + type is explicit unless
@@ -29791,7 +28733,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // record's values carry over for the same person — or from a blank
   // in-progress form with no NID yet (headHouseholdPrev) — so nothing
   // bleeds across families.
-  const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'permanent_address_defaulted', 'permanent_address_raw_text', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
+  const headTextKeys = ['spouse_name_bn', 'spouse_name_en', 'identification_mark', 'nationality', 'email', 'address_text', 'address_post_code', 'permanent_address_text', 'permanent_address_post_code', 'permanent_address_source', 'permanent_address_defaulted', 'permanent_address_raw_text', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'permanent_address_division_name', 'permanent_address_district_name', 'permanent_address_thana_name', 'permanent_address_union_name', 'permanent_address_pouro_name', 'permanent_address_city_name', 'permanent_address_city_thana_name', 'permanent_address_district_pouro_name', 'permanent_address_ward_name', 'permanent_address_location_type_name', 'permanent_address_ward_key', 'house_size', 'no_of_room_name'];
   const headIdKeys = ['mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'permanent_address_division_id', 'permanent_address_district_id', 'permanent_address_thana_id', 'permanent_address_union_id', 'permanent_address_pouro_id', 'permanent_address_city_id', 'permanent_address_city_thana_id', 'permanent_address_district_pouro_id', 'permanent_address_ward_id', 'permanent_address_location_type_id', 'permanent_address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'];
   for (const k of headTextKeys) {
     // (v4.9.388) Extract: permanent_* from AI is ignored;
@@ -29945,10 +28887,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // that came from the head role may still carry `nid` — read either
     // key, never let a wrong-key record destroy the NID on rebuild.
     // The canonical output key stays `nid_or_brn`.
-    const rawMemId = toEnglishDigits(
-      (String(m?.doc_type || '').toUpperCase() === 'BRN' || Number(m?.verification_type) === 2)
-        ? (s(m?.brn_id) || s(m?.brn) || (s(m?.nid_or_brn) && s(m?.nid_or_brn) !== s(m?.nid) ? s(m?.nid_or_brn) : ''))
-        : (s(m?.nid) || s(m?.verification_number) || (s(m?.nid_or_brn) && s(m?.nid_or_brn) !== s(m?.brn_id) ? s(m?.nid_or_brn) : ''))).replace(/\s+/g, '');
+    const rawMemId = toEnglishDigits(s(m?.nid_or_brn) || s(m?.nid) || s(m?.verification_number) || s(m?.brn_id) || s(m?.brn)).replace(/\s+/g, '');
     const memDobEarly = normalizeDob(m?.dob || m?.date_of_birth);
     // 13-digit old NID -> 17 digits with the birth year (v4.9.47).
     const cleanMemId = checkIdNumber(rawMemId, memDobEarly, m?.doc_type).value;
@@ -30034,14 +28973,13 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         m && Object.prototype.hasOwnProperty.call(m, 'spouse_name_en')
           ? m.spouse_name_en : m?.husband_name_en)),
       nid_or_brn: cleanMemId,
-      brn_id: s(m?.brn_id) || s(m?.brn) || '',
       dob: memDob,
       date_of_birth: memDob,
       age: memAge,
       is_child_under_18: memAge !== null && memAge >= 0 && memAge < 18,
       is_disabled: fcDisabilityState(m || {}).disabled ? 1 : 0,
       is_member_disabled: fcDisabilityState(m || {}).disabled ? 1 : 0,
-      disabled_explicit: m?.disabled_explicit === true || (typeof fcEitherNoExplicit412 === 'function' && fcEitherNoExplicit412(m)),
+      disabled_explicit: m?.disabled_explicit === true,
       source_images: Array.isArray(m?.source_images) ? m.source_images : []
     };
     // Same: keep a member's explicit education through rebuilds.
@@ -30422,14 +29360,12 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       const dup = entry.nid_or_brn
         ? deduped.find((x) => x.nid_or_brn && samePersonId(x.nid_or_brn, entry.nid_or_brn))
         : null;
-      if (dup && fcRecordDobKey(dup) && fcRecordDobKey(entry)
-          && fcRecordDobKey(dup) !== fcRecordDobKey(entry)) {
-        entry._identityConflict = 'Duplicate ID ' + fcMaskIdentityId(entry.nid_or_brn)
-          + ': family members have different dates of birth.';
-        deduped.push(entry);
-        continue;
-      }
       if (dup) {
+        if (fcRecordDobKey(dup) && fcRecordDobKey(entry)
+            && fcRecordDobKey(dup) !== fcRecordDobKey(entry)) {
+          dup._identityConflict = 'Duplicate ID ' + fcMaskIdentityId(entry.nid_or_brn)
+            + ': family members have different dates of birth.';
+        }
         fcMergeDuplicatePerson(dup, entry);
         dup.facilities_card_proof = {
           ...strongBenefitCardProof(entry), ...strongBenefitCardProof(dup),
@@ -30529,9 +29465,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // else the pulled head address text, else the carried village.
   // Never seeds the default preset.
   const familyVillage = (Number(head.same_as_permanent) === 1
-      && s(head.permanent_address_text)
-      && !(raw?.form_defaults?.village_custom === true
-        && s(raw?.form_defaults?.village)))
+      && s(head.permanent_address_text))
     ? s(head.permanent_address_text)
     : (s(raw?.form_defaults?.village)
       || s(head.address_text) || s(head.permanent_address_text)
@@ -30654,18 +29588,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // fcPreservePersonValues): runs after relation/marital
   // inference so hand picks restore over derived values,
   // before recalculateHouseholdSummary derives blank-only.
-  // (v4.9.420) Held store: capture previous people before
-  // replacement, then the landed record (extract/pull/
-  // import/session). Different-head landing clears first.
-  if (typeof fcHeldCapture420 === 'function') {
-    if (prev) fcHeldCapture420(prev);
-  }
   const fcRekeys315 = fcPreservePersonValues(
     result, raw, prev, preserveOrder,
     normOpts && normOpts.source);
-  if (typeof fcHeldCapture420 === 'function') {
-    fcHeldCapture420(result);
-  }
   // (v4.9.316) Preserve overlay can restore hand values
   // that unlock/block graph steps; run graph again so
   // spouse -> in-law -> widow order settles after it.
@@ -30765,15 +29690,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         && Object.prototype.hasOwnProperty.call(
           result.corrections.head, 'permanent_mobile')
         && result.head) {
-      const corrPerm418 = result.corrections.head.permanent_mobile;
-      if (corrPerm418 === null
-          || String(corrPerm418).trim() === '') {
-        result.head.permanent_mobile = null;
-      } else if (fcMobileDigits(corrPerm418)) {
-        result.head.permanent_mobile = fcMobileDigits(corrPerm418);
-      } else {
-        delete result.corrections.head.permanent_mobile;
-      }
+      result.head.permanent_mobile = fcMobileDigits(
+        result.corrections.head.permanent_mobile) || null;
     }
     // (v4.9.369) A pending cash correction is hand-modified cash,
     // even in an older export without the source marker.
@@ -30832,16 +29750,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         === fcCanonicalIdValue(fcRecordRawId(result.head, true),
           result.head.dob, 'NID')
       && photoDobIso(hgRaw.headDob) === fcRecordDobKey(result.head));
-    if (!hgRaw.source && hgRaw.statusCode !== undefined
-        && hgRaw.statusCode !== null && hgRaw.program) {
-      hgRaw = { ...hgRaw, source: 'beneficiary' };
-    }
-    const hgCanon411 = (typeof fcCanonicalHalnagadCarrier === 'function')
-      ? fcCanonicalHalnagadCarrier(hgRaw, result) : hgRaw;
-    if (hgOk0 && hgCanon411) { hgRaw = { ...hgRaw, ...hgCanon411 };
-      result.halnagad = hgRaw; if (typeof state !== 'undefined' && state && state.lastExtracted === result) state.halnagad = hgRaw; }
-    else { delete result.halnagad; hgRaw = null;
-      if (result.head) result.head.benefit_unverified = true; }
+    if (hgOk0) { result.halnagad = hgRaw; if (typeof state !== 'undefined' && state && state.lastExtracted === result) state.halnagad = hgRaw; }
+    else { delete result.halnagad; hgRaw = null; }
   }
   const hgIdentityOk = !!(hgRaw && result.head
     && hgRaw.headId && hgRaw.headDob
@@ -30863,19 +29773,6 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       result.head.benefit_unverified = true;
     } else {
       delete result.head.benefit_unverified;
-    }
-  }
-  if (hgRaw && hgFresh && result.head
-      && (hgRaw.verdict === 'none' || hgRaw.source === 'none')) {
-    const resolvedNone412 = (typeof fcResolveBenefitEvidence === 'function')
-      ? fcResolveBenefitEvidence({ ...result, halnagad: null }, { recordOnly: true }) : null;
-    if (resolvedNone412 && resolvedNone412.at > fcTimestampMs(hgRaw.at)) {
-      // newer evidence stands
-    } else if (resolvedNone412 && resolvedNone412.at === fcTimestampMs(hgRaw.at)
-        && resolvedNone412.verdict !== 'none') {
-      result.head.benefit_unverified = true;
-    } else if (typeof settleBenefitRecord === 'function') {
-      settleBenefitRecord(result.head, { verdict: 'none', at: hgRaw.at });
     }
   }
   if (hgRaw && hgRaw.program && result.head && hgFresh) {
@@ -30909,7 +29806,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       const hgCard = Number(hgRaw.cardId || 0)
         || benefitAutoCardIdFromProgram(hgRaw.program);
       const handNo = result.head.ssnp_explicit === true
-        && (result.head.benefit_ssnp_auto_no !== true || result.head.benefit_ssnp_auto === false)
+        && result.head.benefit_ssnp_auto_no !== true
         && Number(result.head.is_ssnp_covered) === 0;
       result.head.benefit_program = hgRaw.program;
       result.head.benefit_card_id = hgCard;
@@ -30946,13 +29843,11 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       ? result.head.marital_status : 0
   });
   {
-    const priorConflicts = (Array.isArray(result.identity_conflicts)
-      ? result.identity_conflicts.slice() : []).filter((x) =>
-      !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x)));
+    const priorConflicts = Array.isArray(result.identity_conflicts)
+      ? result.identity_conflicts.slice() : [];
     const found = (typeof fcCanonicalizeFamilyRecord === 'function') ? fcCanonicalizeFamilyRecord(result, normOpts || {}) : [];
     const all = Array.from(new Set([...priorConflicts, ...found]));
     if (all.length) result.identity_conflicts = all;
-    else delete result.identity_conflicts;
     result._fcIdentity = {
       headKey: fcHeadKey(result)
         || (householdBlankIntermediate ? fcHeadKey(prev) : ''),
@@ -31242,7 +30137,7 @@ function renderHouseholdSummaryCard(data) {
   rows.appendChild(buildCopyRow('মহিলা সংখ্যা (Female)', femaleInp, () => defs.female_count));
   rows.appendChild(buildCopyRow('শিশু সংখ্যা (<18)', makeNumberInput('fcSummaryChildrenCount', 'children_under_18', 'fcPillChildrenCount'), () => defs.children_under_18));
 
-  // (v4.9.417) ধর্ম / ওয়ার্ড নং / গ্রাম / পোস্ট কোড live HERE,
+  // (v4.9.383) ধর্ম / গ্রাম / ওয়ার্ড নং / পোস্ট কোড live HERE,
   // inside Household Counts, Gender & Religion — with Copy,
   // exactly once in the panel (not on the Head card).
   {
@@ -31298,6 +30193,11 @@ function renderHouseholdSummaryCard(data) {
     villageInp.setAttribute('data-field', 'address_text');
     villageInp.value = head.address_text || defs.village || '';
     villageInp.placeholder = '—';
+    fcAttachVillageSuggestions(villageInp,
+      'fcSummaryVillageSuggestions',
+      defs.ward_no || (typeof areaPresets !== 'undefined'
+        && areaPresets && areaPresets.ward_no),
+      head.address_union_id);
     villageInp.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:550; border:1px solid transparent; background:transparent; border-radius:5px; width:100%;';
     villageInp.addEventListener('input', () => {
       head.address_text = villageInp.value;
@@ -31308,6 +30208,9 @@ function renderHouseholdSummaryCard(data) {
       }
       syncSummary();
     });
+    rows.appendChild(buildCopyRow('গ্রাম (Village)', villageInp,
+      () => villageInp.value));
+
     // ওয়ার্ড নং (Ward No): from Setting, hand-pick here.
     // Options are the present parent's offline wards; picking
     // sets present ward id/name/key + form_defaults.ward_no,
@@ -31368,6 +30271,8 @@ function renderHouseholdSummaryCard(data) {
         head.address_ward_id = undefined;
         head.address_ward_name = undefined;
       }
+      fcAttachVillageSuggestions(villageInp,
+        'fcSummaryVillageSuggestions', no, head.address_union_id);
       if (typeof fcApplySameAsPresentToHead === 'function') {
         fcApplySameAsPresentToHead(head);
       }
@@ -31375,8 +30280,6 @@ function renderHouseholdSummaryCard(data) {
     });
     rows.appendChild(buildCopyRow('ওয়ার্ড নং (Ward No)', wardSel,
       () => wardSel.value));
-    rows.appendChild(buildCopyRow('গ্রাম (Village)', villageInp,
-      () => villageInp.value));
 
     // পোস্ট কোড (Post Code): present post, per-family sync;
     // Same as Present ON copies exact to permanent.
@@ -31436,7 +30339,7 @@ function livelihoodForHeadProfession(professionId) {
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id',
   'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_occupation_defaulted_no_labour', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
-  'identification_mark', 'nationality', 'email', 'address_text', 'address_post_code', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'house_size', 'no_of_room_name',
+  'identification_mark', 'nationality', 'email', 'address_text', 'address_post_code', 'nominee_en', 'nominee_bn', 'nominee_verification_number', 'nominee_date_of_birth', 'nominee_address', 'nominee_relation_with_beneficiary', 'nominee_nationality', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'bank_defaulted', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
 
@@ -31669,7 +30572,8 @@ function fcStripNomineeRecursive408(obj, seen) {
     return;
   }
   for (const k of Object.keys(obj)) {
-    if (/nominee|nominnee/i.test(k)) {
+    if (/^nominee(_|$)/.test(k) || k === 'nominee'
+        || k === 'is_nominnee_optional') {
       delete obj[k];
     } else fcStripNomineeRecursive408(obj[k], seen);
   }
@@ -31810,13 +30714,16 @@ function makeMemberHead(memberIdx) {
   // household's, so it stays; nominee slots (if any) stay too. The
   // new head has no photo yet — pull or upload hers.
   if (Array.isArray(state.pulledImages)) {
-    state.pulledImages = canonicalPulledImages(state.pulledImages)
-      .filter((im) => im.slot === 'house_image');
+    state.pulledImages = state.pulledImages.map((im) => im
+      ? { ...im, slot: (typeof normalizePhotoSlot === 'function'
+          ? (normalizePhotoSlot(im.slot) || im.slot) : im.slot) } : im)
+      .filter((im) => im && im.slot !== 'image' && im.slot !== 'signature'
+        && im.slot !== 'nominee_image' && im.slot !== 'nominee_signature');
     // (v4.9.343) House photo stays only as this household's photo:
     // rebind it to the new head; an unproven house entry drops.
     const houseOwner = currentPhotoOwner();
     state.pulledImages = state.pulledImages.filter((im) => {
-      if (!im || im.slot !== 'house_image') return false;
+      if (!im || im.slot !== 'house_image') return !!im;
       if (!houseOwner || !im.hash || im.hash !== photoDataHash(im.dataUrl)) return false;
       if (isHttpsPhotoEntry(im)) {
         // Https house photo cannot be rebound to a new head.
@@ -32027,7 +30934,6 @@ function blankFormData() {
 }
 function newBlankForm() {
   familyGeneration++;
-  if (typeof fcHeldClear420 === 'function') fcHeldClear420();
   fcClearFamilyCarriers('new-form');
   if (typeof clearRequestResult === 'function') clearRequestResult('new-form');
   if (typeof clearCurrentFamilyCheckResult === 'function') clearCurrentFamilyCheckResult();
@@ -32059,7 +30965,6 @@ function newBlankForm() {
 function addManualMember() {
   const data = state.lastExtracted;
   if (!data) return;
-  if (typeof fcHeldCapture420 === 'function') fcHeldCapture420(data);
   if (!Array.isArray(data.family_members)) data.family_members = [];
   data.family_members.push({
     relation: 'Auto', relationship_id: null,
@@ -32123,7 +31028,6 @@ function removeMember(memberIdx) {
   const data = state.lastExtracted;
   if (!data || !Array.isArray(data.family_members) || !data.family_members[memberIdx]) return;
   const m = data.family_members[memberIdx];
-  if (typeof fcHeldCapture420 === 'function') fcHeldCapture420(data);
   data.family_members.splice(memberIdx, 1);
   renderExtractedCards(data);
   setStatus(`Removed ${m.name_bn || m.name_en || 'member'} from the panel.`, 'ok');
@@ -32148,9 +31052,8 @@ function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?lis
 //   151/149, PMT assets 437/561/566/592, PMT occupation 402.
 // - Housing (269) only when rented (ownership 573/574).
 // - Other (274) never generated (needs a written detail).
-// Food/Medical/Savings are always eligible; Clothing (270)
-// is always 0 in generated cash (v4.9.419; hand-typed clothing
-// remains allowed). Loan repayment is never generated.
+// Food/Medical/Clothing/Savings are always eligible;
+// Loan repayment is never generated (no debt evidence field).
 // Medical rises with disabled/elderly/health evidence, Food
 // with family size. Total is exactly cap (2500) always.
 function cashRuleEvidence(data) {
@@ -32254,7 +31157,6 @@ function cashRowsRuleSafe(data, rows) {
   if (amt(268) > 0 && !ev.student) return false;
   if (amt(271) > 0 && !ev.incomeActivity) return false;
   if (amt(269) > 0 && !ev.rented) return false;
-  if (amt(270) > 0) return false; // generated Clothing always 0
   if (amt(273) > 0) return false;
   if (amt(274) > 0) return false;
   return true;
@@ -32265,7 +31167,7 @@ function weightedCashUsages(data) {
   let food = ev.student ? 500 : 600;
   let medical = ev.healthNeed ? 700 : 500;
   let education = ev.students >= 3 ? 400 : ev.student ? 300 : 0;
-  let clothing = 0; // (v4.9.419) generated Clothing always 0
+  let clothing = ev.students >= 3 ? 250 : 200;
   let housing = ev.rented ? 400 : 0;
   let savings = 0, loan = 0, income = 0;
   if (ev.people >= 8) food += 200;
@@ -32289,11 +31191,12 @@ function weightedCashUsages(data) {
     if (income < 0) income = 0;
   } else {
     // No income activity: remainder goes to always-eligible
-    // Food/Medical/Savings, never to 270, 271 or Loan.
+    // Food/Medical/Clothing/Savings, never to 271 or Loan.
     savings = 300; loan = 0;
     let extra = rest();
     const grow = [['food', 900, () => food, (v) => { food = v; }],
       ['medical', 800, () => medical, (v) => { medical = v; }],
+      ['clothing', 400, () => clothing, (v) => { clothing = v; }],
       ['savings', 600, () => savings, (v) => { savings = v; }]];
     for (const [, max, get, set] of grow) {
       if (extra <= 0) break;
@@ -32341,7 +31244,7 @@ function randomCashUsages(data, rng) {
     [267, base.get(267) || 500, 200, 900, 1],
     [268, base.get(268) || 0, 200, 500, ev.student ? 1 : 0],
     [269, base.get(269) || 0, 200, 600, ev.rented ? 1 : 0],
-    [270, 0, 100, 500, 0], // generated Clothing always 0
+    [270, base.get(270) || 200, 100, 500, 1],
     [271, base.get(271) || 0, 200, 1400, ev.incomeActivity ? 1 : 0],
     [272, base.get(272) || 0, 100, 500, base.get(272) ? 1 : 0.35],
     [273, 0, 100, 500, 0]
@@ -32359,7 +31262,7 @@ function randomCashUsages(data, rng) {
   // Balance to exactly cap in 50 steps across eligible rows
   // only (excluded evidence categories stay 0), respecting
   // each category min/max.
-  const order = [271, 266, 267, 268, 269, 272, 273];
+  const order = [271, 266, 267, 270, 268, 269, 272, 273];
   const bounds = new Map(specs.map(([id, , min, max]) => [id, [min, max]]));
   let guard = 0;
   while (totalOf() !== cap && guard++ < 500) {
@@ -32528,18 +31431,11 @@ function buildCashUsageCard(data) {
     const cur = Array.isArray(data.cash_usages) ? data.cash_usages.find((u) => Number(u.lookup_id) === opt.id) : null;
     amt.value = cur && Number(cur.amount || 0) > 0 ? String(cur.amount) : '';
     amt.addEventListener('input', () => {
-      const typed = Math.max(0, Math.floor(Number(amt.value || 0) || 0));
-      // (v4.9.419) Hand-typed amount clamps to the room left:
-      // cap - other categories. Typing 7000 with others 1900
-      // becomes 600; with others 0 it becomes 2500. Other
-      // categories are never auto-balanced/changed.
-      const others = (data.cash_usages || []).reduce((sum, u) =>
-        sum + (Number(u.lookup_id) === opt.id ? 0
-          : Math.max(0, Number(u.amount) || 0)), 0);
-      const v = Math.min(typed, Math.max(0, cap - others));
-      if (amt.value !== '' && Number(amt.value) !== v) {
-        amt.value = String(v);
-      }
+      const v = Math.max(0, Math.floor(Number(amt.value || 0) || 0));
+      // (v4.9.369) No cap-others clamp: increasing one category
+      // while the total is already 2500 must stick; the live total
+      // warning shows the temporary imbalance and final gates
+      // still require exactly 2500. No silent auto-balance.
       setUsage(opt.id, v);
       data.cash_usage_source = 'explicit-modified';
       refreshTotal();
@@ -34332,7 +33228,7 @@ async function runExtraction() {
     {
       const newOwner = currentPhotoOwner();
       if (prevExtractOwner && (!newOwner
-          || !photoIdsMatch(prevExtractOwner.id, newOwner.id, newOwner.dob)
+          || !photoIdsMatch(prevExtractOwner.id, newOwner.id)
           || (prevExtractOwner.dob && newOwner.dob && prevExtractOwner.dob !== newOwner.dob))) {
         pruneIdentityStateToFamily(state.lastExtracted);
       }
@@ -34421,14 +33317,11 @@ const EDUCATION_OPTIONS = [
 let halnagadAutoStartToken = null; // {id, at, used, fingerprint, pendingClaim, ackNonce, dialogKey}
 function halnagadHeadIdOf(record) {
   const h = (record && record.head) || {};
-  const corr414 = (record && record.corrections
-    && record.corrections.head) || {};
   const raw = (typeof identityRecordId === 'function')
     ? identityRecordId(h, true)
     : (h.nid || h.nid_or_brn || h.brn_id || '');
   if (typeof checkIdNumber === 'function') {
-    const chk = checkIdNumber(raw,
-      corr414.dob || corr414.date_of_birth || h.dob, h.doc_type);
+    const chk = checkIdNumber(raw, h.dob, h.doc_type);
     if (chk && chk.ok && chk.value) return String(chk.value).replace(/\D+/g, '');
     if (chk && (chk.code === 'id-year-mismatch' || chk.code === 'id-year-dob-missing')) return '';
   }
@@ -34460,12 +33353,6 @@ function verificationIdentityForHead(record) {
     verification_number: id,
     name_bn: String(pick(corr.name_bn, head.name_bn) || '').trim(),
     name_en: String(pick(corr.name_en, head.name_en) || '').trim(),
-    // (v409 B1) Effective gender rides verification subset;
-    // correction hasOwn wins incl. explicit blank.
-    gender_id: (Object.prototype.hasOwnProperty.call(corr,'gender_id')
-      || Object.prototype.hasOwnProperty.call(corr,'gender'))
-      ? (corr.gender_id ?? corr.gender ?? '')
-      : (head.gender_id ?? head.gender ?? ''),
     dob: isoDob,
     dob_raw_present: !!String(rawDob || '').trim(),
     dob_valid: !!isoDob,
@@ -34490,20 +33377,14 @@ function benefitCheckKeyForHead(record) {
     return type + '|' + chk.value + '|' + normalizeVerdictDob(dob);
   } catch (_) { return ''; }
 }
-function halnagadIdsMatch(a, b, dob) {
+function halnagadIdsMatch(a, b) {
   const x = String(a || '').replace(/\D+/g, '');
   const y = String(b || '').replace(/\D+/g, '');
   if (!x || !y) return false;
-  const iso414 = (typeof photoDobIso === 'function')
-    ? photoDobIso(dob || '') : '';
-  const year414 = /^\d{4}-/.test(iso414) ? iso414.slice(0, 4) : '';
-  if (year414 && ((x.length === 17 && x.slice(0, 4) !== year414)
-      || (y.length === 17 && y.slice(0, 4) !== year414))) return false;
   if (x === y) return true;
   const pair = x.length < y.length ? [x, y] : [y, x];
   return pair[0].length === 13 && pair[1].length === 17
-    && !!year414 && pair[1].slice(0, 4) === year414
-    && pair[1].slice(-13) === pair[0];
+    && /^(19|20)/.test(pair[1]) && pair[1].slice(-13) === pair[0];
 }
 function halnagadAutoStartDeadline(tok, detail) {
   const at = Number(tok && tok.at) || 0;
@@ -34621,11 +33502,7 @@ function halnagadPayloadFingerprint(record) {
     // Effective photos: state.pulledImages is what send attaches;
     // record.images only rides through when pulledImages is empty.
     const pulled = (typeof state !== 'undefined' && state
-      && Array.isArray(state.pulledImages))
-      ? canonicalPulledImages(state.pulledImages) : [];
-    if (typeof state !== 'undefined' && state) {
-      state.pulledImages = pulled;
-    }
+      && Array.isArray(state.pulledImages)) ? state.pulledImages : [];
     const pulledNorm = normalizeFingerprintValue(pulled, 'images');
     if (pulledNorm) clone.images = pulled;
     const normalized = normalizeFingerprintValue(clone, '') || {};
@@ -34643,7 +33520,7 @@ function refreshHalnagadAutoStartFingerprint(beforeFp) {
     const tok = halnagadAutoStartToken;
     if (!tok || tok.used || tok.pendingClaim || tok.terminalAck) return false;
     if (!beforeFp || tok.fingerprint !== beforeFp) return false;
-    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)) return false;
+    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted))) return false;
     tok.fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     return true;
   } catch (_) { return false; }
@@ -36663,8 +35540,8 @@ function startRequestProgressPopup(resumeSeed) {
   const softMissing = [];
   {
     const photoOwner = currentPhotoOwner();
-    const bySlot = new Map(canonicalPulledImages(state.pulledImages || [])
-      .map((im) => [im.slot, im]));
+    const bySlot = new Map((state.pulledImages || [])
+      .filter((im) => im && im.slot).map((im) => [im.slot, im]));
     for (const slot of ['image', 'signature', 'house_image']) {
       const im = bySlot.get(slot);
       if (!im) softMissing.push('photos: ' + slot + ' missing in panel');
@@ -37302,10 +36179,6 @@ function sendAutofillPayload(opts) {
     const contU = () => {
       if (familyGeneration !== boundGenerationU
           || fcHeadIdentityKey(state.lastExtracted) !== boundHeadKeyU) return;
-      const stillU = [state.lastExtracted.head,
-        ...(state.lastExtracted.family_members || [])]
-        .filter((r) => r && r.benefit_unverified === true);
-      if (stillU.length) { setStatus('Benefit still unverifiable — blocked exact. Not filled, saved or submitted.', 'err'); return; }
       try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
     };
     checkSingleBenefit(state.lastExtracted.head, null,
@@ -37324,10 +36197,6 @@ function sendAutofillPayload(opts) {
       const cont = () => {
         if (familyGeneration !== boundGeneration
             || fcHeadIdentityKey(state.lastExtracted) !== boundHeadKey) return;
-        const stillC = [state.lastExtracted.head,
-          ...(state.lastExtracted.family_members || [])]
-          .filter((r) => r && r.benefit_unverified === true);
-        if (stillC.length) { setStatus('Benefit still unverifiable — blocked exact. Not filled, saved or submitted.', 'err'); return; }
         try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
       };
       entry.promise.then(cont).catch(cont);
@@ -37344,10 +36213,6 @@ function sendAutofillPayload(opts) {
       const cont2 = () => {
         if (familyGeneration !== boundGeneration2
             || fcHeadIdentityKey(state.lastExtracted) !== boundHeadKey2) return;
-        const still2 = [state.lastExtracted.head,
-          ...(state.lastExtracted.family_members || [])]
-          .filter((r) => r && r.benefit_unverified === true);
-        if (still2.length) { setStatus('Benefit still unverifiable — blocked exact. Not filled, saved or submitted.', 'err'); return; }
         try { sendAutofillPayload({ ...opts, _benefitSettled: true }); } catch (_) {}
       };
       checkSingleBenefit(state.lastExtracted.head, null,
@@ -37429,14 +36294,14 @@ function sendAutofillPayload(opts) {
   }
   if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
   reconcilePulledPhotoOwners('send');
-  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
-  if (state.pulledImages.length) {
+  if (Array.isArray(state.pulledImages) && state.pulledImages.length) {
     const sendOwner = currentPhotoOwner();
     const bySlot = new Map();
     for (const im of state.pulledImages) {
-      const slot = im.slot;
-      const dataUrl = im.dataUrl;
-      if (!isTrustedPhotoDataUrl(dataUrl)) continue;
+      const slot = normalizePhotoSlot(im && im.slot);
+      const dataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
+      if (!slot || !dataUrl) continue;
+      if (typeof isTrustedPhotoDataUrl === 'function' && !isTrustedPhotoDataUrl(dataUrl)) continue;
       if (!sendOwner || !photoOwnerMatches(im, sendOwner)
           || !photoSourceProven(im, sendOwner) || !im.hash) continue;
       const entry = { slot, name: im.name, dataUrl,
@@ -37637,15 +36502,6 @@ function exportExtractedJson() {
     return;
   }
   const exportRecord = JSON.parse(JSON.stringify(state.lastExtracted));
-  if (typeof fcStripNomineeRecursive408 === 'function') fcStripNomineeRecursive408(exportRecord);
-  {
-    const stored410 = (typeof storedBenefitVerdictFor === 'function'
-      && exportRecord.head) ? storedBenefitVerdictFor(exportRecord.head) : null;
-    if (stored410 && stored410.verdict === 'unverifiable') {
-      exportRecord.head.benefit_unverified = true;
-      delete exportRecord.halnagad;
-    }
-  }
   {
     const arb408 = fcArbitrateHalnagadCandidates(exportRecord,
       [state.halnagad, exportRecord.halnagad]);
@@ -37654,9 +36510,6 @@ function exportExtractedJson() {
       exportRecord.halnagad = JSON.parse(JSON.stringify(chosenHg));
     } else {
       delete exportRecord.halnagad;
-      if (arb408.conflict && exportRecord.head) {
-        exportRecord.head.benefit_unverified = true;
-      }
       if (chosenHg && chosenHg.verdict === 'none'
           && exportRecord.head) {
         settleBenefitRecord(exportRecord.head,
@@ -37664,35 +36517,10 @@ function exportExtractedJson() {
       }
     }
   }
-  {
-    const h409 = exportRecord.head || {};
-    const src409 = String(h409.benefit_status_source || '').trim().toLowerCase();
-    const code409 = (h409.benefit_status_code === undefined
-      || h409.benefit_status_code === null || h409.benefit_status_code === '')
-      ? null : Number(h409.benefit_status_code);
-    const prog409 = String(h409.benefit_status_program
-      || h409.benefit_program || '').trim();
-    const at409 = (typeof fcTimestampMs === 'function')
-      ? fcTimestampMs(h409.benefit_status_at) : Number(h409.benefit_status_at) || 0;
-    const malformed409 = (src409 || prog409 || code409 !== null)
-      && (!['beneficiary','application','none'].includes(src409)
-        || (code409 !== null && !(src409 === 'application' ? [0,1,2,3,4,5].includes(code409) : [1,2,3,4].includes(code409)))
-        || (src409 === 'none' && (prog409 || code409 !== null))
-        || at409 > Date.now() + 60000
-        || (at409 && !isFreshAt(at409, 1800000)));
-    if (malformed409) {
-      h409.benefit_unverified = true;
-      for (const k of ['benefit_status_source','benefit_status_program',
-        'benefit_status_code','benefit_status_label','benefit_status_at',
-        'benefit_program','benefit_card_id','benefit_ssnp_auto',
-        'benefit_dss_auto','benefit_auto_card_id']) delete h409[k];
-    }
-  }
   if (typeof fcApplyPresentPresetToRecord === 'function') {
     fcApplyPresentPresetToRecord(exportRecord);
   }
   sanitizeBenefitCardsInData(exportRecord);
-  fcEnforceMobileMapping(exportRecord);
   const filename = exportJsonFilename(exportRecord, undefined, areaPresets.village);
   // Save the photos inside the JSON so an import brings them back: the NID
   // uploads (head/other) as bare base64, the draft photos as full data URLs.
@@ -37703,13 +36531,9 @@ function exportExtractedJson() {
     fcDocumentPhotoBelongs(it, exportRecord, { source: 'export' }));
   const exportOther = (state.other || []).filter((it) =>
     fcDocumentPhotoBelongs(it, exportRecord, { source: 'export' }));
-  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
-  const exportOwner414 = currentPhotoOwner();
-  const exportPulled = state.pulledImages
-    .filter((it) => exportOwner414
-      && isTrustedPhotoDataUrl(it.dataUrl)
-      && photoOwnerMatches(it, exportOwner414)
-      && photoSourceProven(it, exportOwner414));
+  const exportPulled = (state.pulledImages || [])
+    .filter((it) => { const o = currentPhotoOwner();
+      return o && photoOwnerMatches(it, o) && photoSourceProven(it, o); });
   const photoCount = exportHead.length + exportOther.length
     + exportPulled.length;
   const exportObj = {
@@ -37725,10 +36549,7 @@ function exportExtractedJson() {
   };
   const jsonString = JSON.stringify(exportObj, null, 2);
 
-  if (postToParent({ action: 'FC_DOWNLOAD_JSON', filename, jsonString }) !== true) {
-    setStatus(`Export failed — panel could not reach the form page to download ${filename}. Tap the bookmarklet again, then export.`, 'err');
-    return;
-  }
+  postToParent({ action: 'FC_DOWNLOAD_JSON', filename, jsonString });
   setStatus(`Exported ${filename}${photoCount ? ` (${photoCount} photo${photoCount > 1 ? 's' : ''} included)` : ''}!`, 'ok');
 }
 
@@ -37736,7 +36557,6 @@ function exportExtractedJson() {
 // few MB; anything bigger, or a shape that is not a Family Card
 // record, is refused before it can bloat/crash the panel.
 const IMPORT_MAX_BYTES = 16 * 1024 * 1024;
-let fcImportSeq414 = 0;
 function validateImportShape(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'JSON is not an object.';
   const badKey = (obj) => obj && typeof obj === 'object'
@@ -37768,7 +36588,6 @@ function validateImportShape(parsed) {
 function fcStructuredClone408(v, seen) {
   // (v408 D M4) Blob/File/undefined/Map/Set/Date preserved.
   if (v === undefined || v === null || typeof v !== 'object') return v;
-  if (typeof Promise !== 'undefined' && v instanceof Promise) return v;
   if (typeof Blob !== 'undefined' && v instanceof Blob) return v;
   if (typeof File !== 'undefined' && v instanceof File) return v;
   if (v instanceof Date) return new Date(v.getTime());
@@ -37801,51 +36620,26 @@ function fcStructuredClone408(v, seen) {
 function importExtractedJson(e) {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  if (typeof fcCropSavePending412 !== 'undefined' && fcCropSavePending412) {
-    setStatus('Import blocked — crop save in progress. Try again in a moment.', 'err');
-    e.target.value = '';
-    return;
-  }
   if (file.size && file.size > IMPORT_MAX_BYTES) {
     setStatus('Import error: file is too large (max 16 MB).', 'err');
     e.target.value = '';
     return;
   }
 
-  const importToken414 = ++fcImportSeq414;
-  const importStartGeneration414 = familyGeneration;
-  const importGen = importStartGeneration414 + 1;
+  const importGen = familyGeneration + 1;
   const reader = new FileReader();
-  const importStale414 = () => importToken414 !== fcImportSeq414
-    || familyGeneration !== importStartGeneration414;
-  const importCancelled414 = () => setStatus(
-    `Import cancelled — family changed while reading ${file.name}. Nothing imported; choose the file again.`, 'err');
-  reader.onerror = () => {
-    if (importStale414()) importCancelled414();
-    else setStatus('Could not read JSON file.', 'err');
-  };
+  reader.onerror = () => setStatus('Could not read JSON file.', 'err');
   reader.onload = () => {
-    if (importStale414()) { importCancelled414(); return; }
-    if (typeof fcCropSavePending412 !== 'undefined' && fcCropSavePending412) {
-      setStatus('Import blocked — crop save in progress. Try again in a moment.', 'err');
-      return;
-    }
     const deep407 = (v) => fcStructuredClone408(v);
     const mapSnap407 = (m) => {
       try { return (m && m.entries) ? deep407([...m.entries()]) : null; }
       catch (_) { return null; }
     };
-    const shared410 = deep407({
-      head: state.head || [], other: state.other || [],
-      pulledImages: state.pulledImages || [],
-      cropQueue: (typeof cropQueue !== 'undefined' ? cropQueue : []),
-      activeCropItem: (typeof activeCropItem !== 'undefined' ? activeCropItem : null),
-      retakeItem: (typeof retakeItem !== 'undefined' ? retakeItem : null) });
     const importSnapshot = {
       lastExtracted: deep407(state.lastExtracted),
       halnagad: deep407(state.halnagad || (state.lastExtracted && state.lastExtracted.halnagad) || null),
-      head: shared410.head, other: shared410.other,
-      pulledImages: shared410.pulledImages,
+      head: deep407(state.head || []), other: deep407(state.other || []),
+      pulledImages: deep407(state.pulledImages || []),
       stripped: deep407(state._strippedPhotoSlots || []),
       extractionAttempted: state.extractionAttempted,
       manualNewForm: state.manualNewForm,
@@ -37863,33 +36657,20 @@ function importExtractedJson(e) {
       brnPortalData: mapSnap407(typeof brnPortalData !== 'undefined' ? brnPortalData : null),
       brnNamePicked: mapSnap407(typeof brnNamePicked !== 'undefined' ? brnNamePicked : null),
       brnNameAi: mapSnap407(typeof brnNameAi !== 'undefined' ? brnNameAi : null),
-      benefitInFlight: (typeof benefitCheckInFlight !== 'undefined' && benefitCheckInFlight
-        ? [...benefitCheckInFlight.entries()] : null),
+      benefitInFlight: mapSnap407(typeof benefitCheckInFlight !== 'undefined' ? benefitCheckInFlight : null),
       token: deep407(typeof halnagadAutoStartToken !== 'undefined' ? halnagadAutoStartToken : null),
       nextId: (typeof nextId !== 'undefined' ? nextId : null),
-      cropQueue: shared410.cropQueue,
-      activeCropItem: shared410.activeCropItem,
-      activePhotoSlot: (typeof activePhotoSlot !== 'undefined' ? activePhotoSlot : null),
-      activePhotoSource: (typeof activePhotoSource !== 'undefined' ? activePhotoSource : null),
-      activePhotoGeneration: (typeof activePhotoGeneration !== 'undefined' ? activePhotoGeneration : null),
-      activeCategory: (typeof activeCategory !== 'undefined' ? activeCategory : null),
-      activeCategoryGeneration: (typeof activeCategoryGeneration !== 'undefined' ? activeCategoryGeneration : null),
-      activeCropName: (typeof activeCropName !== 'undefined' ? activeCropName : null),
-      retakeItem: shared410.retakeItem,
+      cropQueue: deep407(typeof cropQueue !== 'undefined' ? cropQueue : []),
       cropQueueTotal: (typeof cropQueueTotal !== 'undefined' ? cropQueueTotal : 0),
     };
     try {
+      if (importGen !== familyGeneration + 1) return;
       const parsed = JSON.parse(reader.result);
       const shapeError = validateImportShape(parsed);
       if (shapeError) throw new Error(shapeError);
       // Photos ride separately: keep base64 out of lastExtracted (and the
       // Raw JSON view) and restore them into the photo lists below.
-      if (typeof fcStripNomineeRecursive408 === 'function') fcStripNomineeRecursive408(parsed);
       const incomingImages = parsed.images && typeof parsed.images === 'object' ? parsed.images : null;
-      if (incomingImages && Array.isArray(incomingImages.pulled)) {
-        incomingImages.pulled = incomingImages.pulled.filter((it) =>
-          FC_FORM_PHOTO_SLOTS.includes(normalizePhotoSlot(it && it.slot)));
-      }
       if (parsed.images) delete parsed.images;
       let normalized;
 
@@ -37923,7 +36704,7 @@ function importExtractedJson(e) {
       state.lastExtracted = normalized;
       const importOwner = currentPhotoOwner();
       const sameImportHead = !!(prevImportOwner && importOwner
-        && photoIdsMatch(prevImportOwner.id, importOwner.id, importOwner.dob)
+        && photoIdsMatch(prevImportOwner.id, importOwner.id)
         && photoDobIso(prevImportOwner.dob)
         && photoDobIso(prevImportOwner.dob) === photoDobIso(importOwner.dob));
       if (!sameImportHead) {
@@ -38024,15 +36805,7 @@ function importExtractedJson(e) {
       restoreMap407(typeof benefitCheckInFlight !== 'undefined' ? benefitCheckInFlight : null, importSnapshot.benefitInFlight);
       try { halnagadAutoStartToken = importSnapshot.token; } catch (_) {}
       try { if (importSnapshot.nextId !== null) nextId = importSnapshot.nextId; } catch (_) {}
-      try { cropQueue = importSnapshot.cropQueue || []; cropQueueTotal = importSnapshot.cropQueueTotal || 0;
-        activeCropItem = importSnapshot.activeCropItem || null;
-        activeCategory = importSnapshot.activeCategory || null;
-        activeCategoryGeneration = importSnapshot.activeCategoryGeneration;
-        activeCropName = importSnapshot.activeCropName || null;
-        retakeItem = importSnapshot.retakeItem || null;
-        try { activePhotoSlot = importSnapshot.activePhotoSlot; } catch (_) {}
-        try { activePhotoSource = importSnapshot.activePhotoSource; } catch (_) {}
-        try { activePhotoGeneration = importSnapshot.activePhotoGeneration; } catch (_) {} } catch (_) {}
+      try { cropQueue = importSnapshot.cropQueue || []; cropQueueTotal = importSnapshot.cropQueueTotal || 0; } catch (_) {}
       try {
         if (state.halnagad) publishHalnagadGateIdentity(state.lastExtracted);
         else postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
@@ -38077,18 +36850,15 @@ function restoreImportedImages(images) {
       // photo exported as a gateway URL vanished on import ("we dont
       // get the photo") even though the export had it.
       const importedSlot = normalizePhotoSlot(im && im.slot);
-      if (!FC_FORM_PHOTO_SLOTS.includes(importedSlot)) return;
-      const canonIm414 = canonicalPulledPhotoEntry(
-        { ...im }, { allowBlob: false });
-      if (!canonIm414) {
+      const importedDataUrl = normalizePhotoDataUrl(im && (im.dataUrl || im.base64 || im.url));
+      if (!importedSlot || !importedDataUrl || !isTrustedPhotoDataUrl(importedDataUrl)) {
         if (isStrippedPhotoEntry(im)) {
-          state._strippedPhotoSlots = [...new Set([
-            ...(state._strippedPhotoSlots || []), importedSlot])];
+          state._strippedPhotoSlots = [...new Set([...(state._strippedPhotoSlots || []), importedSlot || im.slot])];
         }
         return;
       }
-      if (canonIm414.dataUrl.length > 8 * 1024 * 1024) return;
-      im = canonIm414;
+      if (importedDataUrl.length > 8 * 1024 * 1024) return;
+      im = { ...im, slot: importedSlot, dataUrl: importedDataUrl };
       // (v4.9.343) An exported owner stamp must match the imported
       // head; a photo exported from another family never restores.
       // Legacy files without a stamp bind to the imported head
@@ -38105,8 +36875,7 @@ function restoreImportedImages(images) {
       if (im.owner && !im.owner.pending
           && !photoOwnerMatches(im, importHeadOwner)) return;
       if (im.hash && im.hash !== photoDataHash(im.dataUrl)) return;
-      state.pulledImages = canonicalPulledImages(state.pulledImages || []);
-      const sameBytes = state.pulledImages.find((it) => it.slot === im.slot && it.dataUrl === im.dataUrl);
+      const sameBytes = (state.pulledImages || []).find((it) => normalizePhotoSlot(it.slot) === im.slot && it.dataUrl === im.dataUrl);
       if (sameBytes) {
         if (isHttpsPhotoEntry(im)) {
           // Both copies already passed strict original-stamp gate;
@@ -38149,7 +36918,7 @@ function restoreImportedImages(images) {
       } else {
         stampPhotoEntry(entry, importHeadOwner);
       }
-      state.pulledImages = canonicalPulledImages((state.pulledImages || []).filter((it) => it.slot !== entry.slot).concat(entry));
+      state.pulledImages = dedupePhotoEntries((state.pulledImages || []).filter((it) => normalizePhotoSlot(it.slot) !== entry.slot).concat(entry));
       restored++;
     });
   }
