@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v318';
+  const FC_INJECT_ACTUAL_VERSION = 'v319';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -16662,6 +16662,7 @@
     const gathered458 = [];
     const visited458 = new Set();
     let lastDetail = null;
+    let earlyDraft465 = null;
     for (let guard = 0; guard < 16; guard++) {
       const info = fcNormalTabInfo428();
       if (!info.vm || !info.keys.length) {
@@ -16690,7 +16691,10 @@
       // (v4.9.433) Bounded per-tab fill: never sit on
       // 'filling personal…' forever; exact timeout status.
       let detail = await Promise.race([
-        runAutofill(payload, { inner: true, tabScope428: info.key }),
+        // (v4.9.465) Personal tab first-page auto-save creates
+        // the draft/Family ID early in Tab Auto too.
+        runAutofill(payload, { inner: true, tabScope428: info.key,
+          earlySave465: info.key === 'personal' }),
         new Promise((resolve) => {
           const t433 = setTimeout(() => resolve({
             version: FC_INJECT_VERSION, success: false,
@@ -16732,6 +16736,9 @@
           detail = retry464; lastDetail = retry464;
           missing = missingRetry464;
         }
+      }
+      if (detail && detail.earlyDraft465) {
+        earlyDraft465 = detail.earlyDraft465;
       }
       visited458.add(info.key);
       if (missing.length) {
@@ -16796,7 +16803,11 @@
       if (!advanced) {
         const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
           success: false, autofillMode428: 'tab-auto',
-          tabKey428: info.key, gathered458,
+          tabKey428: info.key, gathered458, earlyDraft465,
+          draftId: String((earlyDraft465 && earlyDraft465.draftId)
+            || (lastDetail && lastDetail.draftId) || ''),
+          familyId: String((earlyDraft465
+            && earlyDraft465.familyId) || ''),
           message: 'Tab Auto gathered ' + done.join(', ')
             + ' but could not leave ' + info.key
             + ': Next did not advance after Next button, goNextTab and goToTab (website validation).'
@@ -16814,15 +16825,127 @@
       'filled', 'complete: ' + done.join(' → '));
     const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
       success: !gathered458.length, autofillMode428: 'tab-auto',
-      gathered458, draftId: (lastDetail && lastDetail.draftId) || '',
-      message: gathered458.length
+      gathered458, earlyDraft465,
+      draftId: String((earlyDraft465 && earlyDraft465.draftId)
+        || (lastDetail && lastDetail.draftId) || ''),
+      familyId: String((earlyDraft465
+        && earlyDraft465.familyId) || ''),
+      message: (gathered458.length
         ? 'Tab Auto gathered all tabs. Done: ' + (done.join(', ') || 'none')
           + '. Incomplete: ' + gathered458.join(' | ')
           + '. Fix and press Tab Auto to continue.'
         : 'Tab Auto complete: ' + done.join(' → ')
-          + '. Consent checked last only when complete.' };
+          + '. Consent checked last only when complete.')
+        + (earlyDraft465 ? ' ' + earlyDraft465.message : '') };
     fcDispatchAutofill(payload, out);
     return out;
+  }
+  // (v4.9.465) First-page auto-save: saving one page (Personal)
+  // to draft gives the Family ID early, so the rest of the fill,
+  // photos and MongoDB overwrite are bound to that ID from the
+  // start instead of only at consent/submit. Identity proven
+  // first: site-verified exact head ID+DOB AND live form
+  // identity matched; pre-Verify partial fill never saves (the
+  // after-Verify continuation runs this same path). The save
+  // itself is the existing identity-proven draft-module save:
+  // proven own draft is reused/overwritten, unproven carriers
+  // are cleared before create, cross-family stops exact inside
+  // it. Failure gathers: exact reason in the result, fill
+  // continues, consent/submit paths unchanged.
+  async function fcEarlyFirstPageSave465(payload, vmHead, allVms) {
+    const headId = fcPayloadHeadId(payload);
+    const headDob = fcNormalizeDobIso((payload.head || {}).dob
+      || (payload.head || {}).date_of_birth || '');
+    if (!headId || !headDob) {
+      return { ok: false, draftId: '', familyId: '',
+        message: 'First-page auto-save skipped: head ID/DOB '
+          + 'missing in panel data.' };
+    }
+    if (!fcStrictVerified(headId, allVms, headDob)) {
+      return { ok: false, skipped: 'pending-verification',
+        draftId: '', familyId: '',
+        message: 'First-page auto-save pending Verify: draft/'
+          + 'Family ID will be created automatically after '
+          + 'Verify, on the first filled page.' };
+    }
+    const live465 = fcLiveIdentityState(allVms, headId, headDob);
+    if (!live465.matched) {
+      return { ok: false, draftId: '', familyId: '',
+        message: 'First-page auto-save stopped: live form '
+          + 'identity is not this head exact — nothing saved '
+          + 'into any draft ID.' };
+    }
+    const owner465 = [vmHead, ...(allVms || [])].find((v) => v
+      && typeof v.saveDraftModule === 'function');
+    if (!owner465) {
+      return { ok: false, draftId: '', familyId: '',
+        message: 'First-page auto-save failed: website draft '
+          + 'save method not found on this page.' };
+    }
+    let res465 = null;
+    try {
+      res465 = await Promise.race([
+        fcDirectSaveDraftModule(owner465, 'personal', {
+          payload, headId, dob: headDob,
+          verificationType: (payload.head || {}).verification_type
+            || payload.verification_type,
+          programId: payload.program_id
+            || (payload.head || {}).program_id,
+          accountId: payload._fcAccountId,
+          saveOpts: { silent: true, showSuccessToast: false },
+        }),
+        new Promise((_, reject) => {
+          const t465 = setTimeout(() => reject(new Error(
+            'first-page draft save timed out after 60s')), 60000);
+          if (t465 && t465.unref) t465.unref();
+        }),
+      ]);
+    } catch (e465) {
+      return { ok: false, draftId: '', familyId: '',
+        message: 'First-page auto-save failed: '
+          + String((e465 && e465.message) || e465)
+          + ' — fill continues, press Auto-Fill again to retry '
+          + 'the draft save.' };
+    }
+    const draftId465 = String((res465 && (res465.draft_id
+      ?? res465.draftId
+      ?? (res465.data && (res465.data.draft_id
+        ?? res465.data.draftId ?? res465.data.id)))) || ''
+      || owner465.editingDraftId
+      || (owner465.data && owner465.data.draft_id) || '').trim();
+    if (!res465 || res465.success === false || res465.skipped
+        || !draftId465) {
+      return { ok: false, draftId: '', familyId: '',
+        message: 'First-page auto-save failed: '
+          + String((res465 && (res465.skippedLabel
+            || res465.message)) || 'website returned no draft ID')
+          + ' — fill continues, press Auto-Fill again to retry '
+          + 'the draft save.' };
+    }
+    // Proven owned by this head exact (direct save stamped it);
+    // propagate the ID to every carrier + route so later tabs,
+    // photos and MongoDB overwrite use this same Family ID.
+    fcStampProvenDraft454(draftId465, payload, headId, headDob);
+    try {
+      const fresh465 = getVueNodes();
+      for (const v465 of [owner465, vmHead,
+          ...(fresh465.allVms || []), ...(allVms || [])]) {
+        if (!v465) continue;
+        try { v465.editingDraftId = draftId465; } catch (_) {}
+        if (v465.data && typeof v465.data === 'object') {
+          v465.data.draft_id = draftId465;
+        }
+        try {
+          if (v465.$route && v465.$route.query) {
+            v465.$route.query.draft_id = draftId465;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return { ok: true, draftId: draftId465,
+      familyId: draftId465,
+      message: 'First page auto-saved to draft — Family ID '
+        + draftId465 + ' created early for this head.' };
   }
   function fcReplaceExcessMemberRows(vmMembers, targetMemberList, payload) {
     const rows = vmMembers && Array.isArray(vmMembers.familyMembers)
@@ -18337,6 +18460,7 @@
       } catch (_) {}
       const alreadyFilled = isRefill && allRowsMatched && isFormFullyFilled(vmHead, vmMembers, allVms, headTarget, targetMemberList, counts, defs) && correctionSets.count === 0 && !benefitDiffers && !mfsDiffers && !payloadDiffers;
       let optionUnfilled = [];
+      let earlyDraft465 = null;
       const gridCheckNotes = [];
       const routeAbort1 = fcRouteAbort();
       if (routeAbort1) {
@@ -18362,6 +18486,20 @@
           : [];
         { const ra = fcRouteAbort(); if (ra) { fcDispatchAutofill(payload, ra); return ra; } }
         optionUnfilled = [...new Set([...optionUnfilled, ...lateUnfilled])];
+        // (v4.9.465) First page (Personal) is filled incl.
+        // selects: auto-save it to draft now so the Family ID
+        // exists early. Full outer fill, or Tab Auto personal
+        // tab (explicit flag); Tab Fill stays no-save manual
+        // Next, halnagad keeps its tab-save sequence, Request
+        // keeps its module saves. Pre-Verify: helper reports
+        // pending and saves nothing.
+        if (!fcHalForm && !seqOpts.requestMode
+            && !seqOpts.requestSynthetic && scopePersonal428
+            && (!seqOpts.inner || seqOpts.earlySave465)) {
+          earlyDraft465 = await fcEarlyFirstPageSave465(
+            payload, vmHead, getVueNodes().allVms || allVms);
+          if (fcSeqStopped(seqOpts)) return seqStoppedDetail();
+        }
         // (v4.9.433) Cascade re-land: division/district site
         // watchers clear descendants after our pass (permanent
         // Dhaka division only, district/upazila/union/ward
@@ -18863,12 +19001,17 @@
           photos: photoResults,
           consent: (fcHalForm||seqOpts.inner)?'manual':(preVerifyConsent?'pending-verification':(consentWant?'ticked':'blocked')),
           consentMissing,
-          draftId: String((photoResults && photoResults.draftId)
+          earlyDraft465,
+          draftId: String((earlyDraft465 && earlyDraft465.draftId)
+            || (photoResults && photoResults.draftId)
             || (vmHead && (vmHead.editingDraftId
               || (vmHead.data && vmHead.data.draft_id))) || ''),
-          message: alreadyFilled
+          familyId: String((earlyDraft465
+            && earlyDraft465.familyId) || ''),
+          message: (alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
-            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`
+            : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`)
+            + (earlyDraft465 ? ' ' + earlyDraft465.message : '')
       };
       if ((photoResults && photoResults.draftId)
           || (vmHead && (vmHead.editingDraftId
@@ -21523,12 +21666,23 @@ candidates.sort((a, b) => a.rank - b.rank);
         requestResult: (payload && payload._fcRequestMode) ? fcReqResultClone() : undefined,
         imageProof: halImageProof444,
         gathered458,
-        draftId: (() => { try {
+        // (v4.9.465) Halnagad first tab save already creates/
+        // binds the draft early in its sequence; report that
+        // same ID as Family ID so MongoDB overwrite carries it.
+        ...(() => { try {
           const vmD = halnagadVmNow() || {};
           const benD = vmD.beneficiary || {};
-          return String(vmD.draftId || vmD.editingDraftId
+          const id465 = String(vmD.draftId || vmD.editingDraftId
             || benD.draft_id || benD.id || '');
-        } catch (_) { return ''; } })(),
+          return { draftId: id465, familyId: id465,
+            earlyDraft465: id465 ? { ok: true, draftId: id465,
+              familyId: id465,
+              message: 'Halnagad draft/Family ID ' + id465
+                + ' bound from the first saved tab.' } : null };
+        } catch (_) {
+          return { draftId: '', familyId: '',
+            earlyDraft465: null };
+        } })(),
         photos: (() => {
           const ph = { ...((base && base.photos) || {}) };
           delete ph.pendingVerification; delete ph.deferred;

@@ -655,7 +655,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.464-live';
+const CURRENT_VERSION_TAG = 'v4.9.465-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -664,7 +664,7 @@ const CURRENT_VERSION_TAG = 'v4.9.464-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v318';
+const EXPECTED_INJECTOR_VERSION = 'v319';
 
 
 let injectorVersionKnown = '';
@@ -14264,6 +14264,17 @@ function handleIncomingMessages(e) {
     const cashBad = !!cashWarning;
     if (cashWarning) statusMessage += ' ' + cashWarning;
     setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err');
+    // (v4.9.465) Early first-page draft/Family ID binds to this
+    // panel family record (binding already checked above), so
+    // the MongoDB checker known-ID check and later overwrites
+    // carry the same ID.
+    if (e.data.detail.earlyDraft465
+        && e.data.detail.earlyDraft465.ok
+        && e.data.detail.earlyDraft465.draftId
+        && state.lastExtracted) {
+      state.lastExtracted.draft_id =
+        String(e.data.detail.earlyDraft465.draftId);
+    }
     // (v4.9.136) One autofill work event per fill run that actually
     // ran: only the injector's final 'Auto-filled ...' success —
     // never 'Filling...', 'already running' or the 'Already filled'
@@ -36423,7 +36434,11 @@ async function fcRegistrySave455Inner(result) {
     if (!result || !['autofill', 'consent', 'draft-ready',
       'submitted', 'stopped'].includes(result.status)) return false;
     const draftId = String(result.draftId || '');
-    const familyId = (result.status === 'submitted' && !result.test)
+    // (v4.9.465) First-page auto-save Family ID attaches to the
+    // MongoDB overwrite already at autofill/consent stage, not
+    // only after submit.
+    const familyId = (!result.test
+      && (result.status === 'submitted' || result.earlyDraft465))
       ? String(result.familyId || '') : '';
     // (v4.9.459) No Draft ID yet still saves: head NID+DOB exact
     // is the record key, IDs attach on a later overwrite.
@@ -36565,6 +36580,7 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
     return await fcRegistrySave455({
       status: status459,
       draftId, familyId,
+      earlyDraft465: !!(d.earlyDraft465 && d.earlyDraft465.ok),
       applicationId: d.applicationId || '',
       mode: d.halnagad ? 'halnagad' : 'normal',
       updatedAt: new Date().toISOString(),
