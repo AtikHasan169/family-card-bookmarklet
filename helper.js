@@ -9,11 +9,15 @@
  * building) is valid — neither is flagged.
  * helper-v57: name extra space, son/daughter vs current spouse
  * age gap <15 (step-parent), and father name present with no
- * husband member are valid — none is flagged. */
+ * husband member are valid — none is flagged.
+ * helper-v58: current-family panel member list is the authority;
+ * dump/corrections carrier rows fill matched members only and
+ * never add people; blank rows (no name/identity/relation)
+ * are dropped before counting. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v57';
+    var HELPER_VERSION = 'helper-v58';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -63,7 +67,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 16;
+    var AUDIT_SCHEMA_VERSION = 17;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1493,14 +1497,24 @@
         else if (corr.members && typeof corr.members === 'object') {
           lists.push(Object.keys(corr.members).map(function (k) {
             var v = corr.members[k];
-            return v && typeof v === 'object' ? Object.assign({ id: k }, v) : v;
+            if (!v || typeof v !== 'object') return v;
+            // (helper-v58) Panel correction keys are
+            // "identity|dob", not row ids. Treating the whole
+            // key as id made every partial correction row an
+            // extra person in the count.
+            var parts = String(k).split('|');
+            if (parts.length === 2 && /^\d{10,17}$/.test(parts[0])) {
+              return Object.assign({ nid_or_brn: parts[0],
+                date_of_birth: parts[1] }, v);
+            }
+            return Object.assign({ id: k }, v);
           }));
         }
         if (Array.isArray(corr.family_members)) lists.push(corr.family_members);
       });
       return lists;
     }
-    function mergeAuditMembers(lists) {
+    function mergeAuditMembers(lists, authorityList) {
       var merged = [];
       function rowId(m) {
         var v = pick(m, ['id', 'member_id', 'family_member_id',
@@ -1520,11 +1534,32 @@
         return String(pick(m, ['relation_id', 'relationship_id'])
           || (rel && typeof rel === 'object' ? (rel.id || rel.name_en || rel.name_bn) : rel) || '');
       }
+      function isBlankRow(m) {
+        // (helper-v58) No name, no identity, no relation: not a
+        // person. Site-default-only excess rows must not count.
+        return !nameKey(m) && !identity(m) && !relationKey(m);
+      }
+      // (helper-v58) Panel record: the panel's own member list
+      // is the authority for WHO exists. Dump/corrections and
+      // duplicate carrier lists below may only fill fields on
+      // a matched member; an unmatched carrier row is partial
+      // data for somebody already counted (or stale), never a
+      // new person. Applied/draft shapes keep the old union
+      // merge, where slim + rich lists describe the same rows.
+      var authority = Array.isArray(authorityList) ? authorityList : null;
+      if (authority) {
+        authority.forEach(function (raw) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+          var row = flattenAuditPerson(raw);
+          if (!isBlankRow(row)) merged.push(row);
+        });
+      }
       (lists || []).forEach(function (list) {
-        if (!Array.isArray(list)) return;
+        if (!Array.isArray(list) || list === authority) return;
         list.forEach(function (raw, idx) {
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
           var incoming = flattenAuditPerson(raw);
+          if (isBlankRow(incoming)) return;
           var at = -1;
           var inId = rowId(incoming), inIdentity = identity(incoming);
           if (inId) at = merged.findIndex(function (m) { return rowId(m) === inId; });
@@ -1558,7 +1593,10 @@
               && (list.length === merged.length || !inId && !inIdentity
                 || !rowId(existing) && !identity(existing))) at = idx;
           }
-          if (at < 0) { merged.push(incoming); return; }
+          if (at < 0) {
+            if (!authority) merged.push(incoming);
+            return;
+          }
           var out = Object.assign({}, merged[at]);
           Object.keys(incoming).forEach(function (k) {
             if (incoming[k] !== undefined && incoming[k] !== null && incoming[k] !== '') {
@@ -1609,7 +1647,12 @@
         });
       });
       if (!Object.keys(head).length) head = Object.assign({}, app);
-      var rawMembers = mergeAuditMembers(auditMemberLists(payload, app, dump, head));
+      var authorityMembers = panelRecord
+        ? (Array.isArray(app.family_members) ? app.family_members
+          : (Array.isArray(app.members) ? app.members : null))
+        : null;
+      var rawMembers = mergeAuditMembers(
+        auditMemberLists(payload, app, dump, head), authorityMembers);
       var selfRow = rawMembers.find(function (m) {
         if (!m) return false;
         var rel = m.relationship || m.relation;
