@@ -20,7 +20,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v60';
+    var HELPER_VERSION = 'helper-v61';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -70,7 +70,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 19;
+    var AUDIT_SCHEMA_VERSION = 20;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1610,7 +1610,20 @@
             return;
           }
           var out = Object.assign({}, merged[at]);
+          // (helper-v61) Panel authority explicit disabled No
+          // (0) must not be overwritten by a stale carrier Yes:
+          // that produced false Low disability-type-none for a
+          // member who is not disabled. Carrier fills only when
+          // authority has no disabled value at all.
+          var authorityDisabled = authority && ['is_disabled',
+            'is_member_disabled', 'disabled'].some(function (k) {
+            return Object.prototype.hasOwnProperty.call(merged[at], k)
+              && merged[at][k] !== undefined && merged[at][k] !== null
+              && merged[at][k] !== '';
+          });
           Object.keys(incoming).forEach(function (k) {
+            if (authorityDisabled && (k === 'is_disabled'
+              || k === 'is_member_disabled' || k === 'disabled')) return;
             if (incoming[k] !== undefined && incoming[k] !== null && incoming[k] !== '') {
               out[k] = incoming[k];
             }
@@ -2027,7 +2040,14 @@
         if (!unavailable.ssnp && cardList.length && cardList.indexOf(185) < 0 && !ssnp) add('medium', label + ': সরকারি কার্ড বেছে নেওয়া হয়েছে, কিন্তু SSNP ‘না’ দেওয়া আছে');
         if (!unavailable.dss && ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP ও সমাজসেবা ভাতা আছে, কিন্তু DSS ‘না’ দেওয়া আছে');
         if (!unavailable.ssnp && dss && !ssnp) add('medium', label + ': DSS ‘হ্যাঁ’, কিন্তু SSNP ‘না’');
-        var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id', 'health_condition_id']) || 0);
+        // (helper-v61) Disabled Yes is exactly 1/true/yes;
+        // 0, 2, No, false are not disabled. Type-none Low
+        // fires only for disabled Yes missing type.
+        var disabledRaw = pick(m, ['is_disabled', 'is_member_disabled', 'disabled']);
+        var disabled = (disabledRaw === 1 || disabledRaw === '1'
+          || disabledRaw === true
+          || /^(yes|হ্যাঁ|হাঁ)$/i.test(String(disabledRaw || '').trim())) ? 1 : 0;
+        var health = Number(pick(m, ['health_status_id', 'health_condition_id']) || 0);
         if (!unavailable.health && disabled && health && [204, 205, 206].indexOf(health) < 0) add('medium', label + ': প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়');
         if (!unavailable.health && !unavailable.disabled && health === 206 && !disabled) add('medium', label + ': স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা ‘না’ দেওয়া আছে');
         if (!unavailable.disabilityType && disabled && !pick(m, ['disability_type_id'])) add('low', label + ': প্রতিবন্ধিতার ধরন নেই');

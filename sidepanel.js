@@ -810,9 +810,9 @@ function fcDisabilityState(person) {
     if (v === true || Number(v) === 1
         || (typeof v === 'string'
           && ['1','true','yes'].includes(v.trim().toLowerCase()))) return 1;
-    if (v === false || Number(v) === 0
+    if (v === false || Number(v) === 0 || Number(v) === 2
         || (typeof v === 'string'
-          && ['0','false','no'].includes(v.trim().toLowerCase()))) return 0;
+          && ['0','2','false','no'].includes(v.trim().toLowerCase()))) return 0;
     return null;
   };
   const aliasVals = ['is_member_disabled','is_disabled']
@@ -831,7 +831,7 @@ function fcEitherNoExplicit412(p) {
   if (!p) return false;
   const vals = ['is_member_disabled','is_disabled'].map((k) => p[k])
     .filter((v) => v !== undefined && v !== null && String(v).trim() !== '');
-  const isNo = (v) => Number(v) === 0 || /^(no|false)$/i.test(String(v).trim());
+  const isNo = (v) => Number(v) === 0 || Number(v) === 2 || /^(no|false)$/i.test(String(v).trim());
   const isYes = (v) => Number(v) === 1 || /^(yes|true)$/i.test(String(v).trim());
   return vals.some(isNo) && (vals.some(isYes)
     || Number(p.disability_type_id) > 0);
@@ -843,7 +843,7 @@ function fcSyncDisabilityKeys(row, person, opts) {
     const vals410 = ['is_member_disabled','is_disabled']
       .map((k) => src410[k]).filter((v) => v !== undefined
         && v !== null && String(v).trim() !== '');
-    if (!dis.disabled && vals410.some((v) => Number(v) === 0 || /^(no|false)$/i.test(String(v).trim()))
+    if (!dis.disabled && vals410.some((v) => Number(v) === 0 || Number(v) === 2 || /^(no|false)$/i.test(String(v).trim()))
         && (vals410.some((v) => Number(v) === 1 || /^(yes|true)$/i.test(String(v).trim()))
           || Number(src410.disability_type_id) > 0)) {
       row.disabled_explicit = true;
@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.447-live';
+const CURRENT_VERSION_TAG = 'v4.9.448-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.447-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v301';
+const EXPECTED_INJECTOR_VERSION = 'v302';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -1767,18 +1767,36 @@ function noteInjectorVersion(version, loadFailed) {
 }
 async function ensureInjectorVersionOk() {
   if (injectorVersionKnown && !injectorVersionBlocked()) return true;
-  // (v4.9.248) The bookmarklet replaces the injector in place;
-  // a known old version may become v123 within a second. Ask
-  // the parent for status and wait for the new version before
-  // blocking. A still-unknown version (standalone/dummy) does
-  // not wedge the panel.
-  try {
-    if (typeof postToParent === 'function') postToParent({ action: 'FC_CHECK_STATUS' });
-  } catch (_) {}
-  await new Promise((resolve) => {
-    const timer = setTimeout(resolve, injectorVersionKnown ? 4000 : 500);
-    injectorVersionWaiters.push(() => { clearTimeout(timer); resolve(); });
-  });
+  // (v4.9.448) Injector updating: wait/retry automatically,
+  // bounded 15s, polling parent status every 1s. The same
+  // AutoFill/Request press continues when the new injector
+  // lands — no manual second press. Only after the bound
+  // does the caller stop exact.
+  const deadline448 = Date.now() + (injectorVersionKnown ? 15000 : 5000);
+  let attempt448 = 0;
+  while (Date.now() < deadline448) {
+    attempt448++;
+    try {
+      if (typeof postToParent === 'function') {
+        postToParent({ action: 'FC_CHECK_STATUS' });
+      }
+    } catch (_) {}
+    if (injectorVersionKnown && !injectorVersionBlocked()) return true;
+    try {
+      if (typeof setStatus === 'function' && injectorVersionBlocked()) {
+        setStatus('Injector (' + injectorVersionKnown
+          + ') updating — waiting automatically '
+          + attempt448 + '/15, Auto-Fill will continue…', 'loading');
+      }
+    } catch (_) {}
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      injectorVersionWaiters.push(() => {
+        clearTimeout(timer); resolve();
+      });
+    });
+    if (!injectorVersionBlocked()) return true;
+  }
   return !injectorVersionBlocked();
 }
 
@@ -5918,7 +5936,7 @@ function paintAutofillMode432() {
       ? 'Tab Fill: press once, each tab fills on arrival; press Next yourself'
       : autofillMode432 === 'tab-auto'
         ? 'Tab Auto: fill tab, auto Next, continue tab by tab'
-        : 'Full Auto-Fill: all data except photos before Verify, photos after Verify';
+        : 'Full Auto-Fill: Verification only before Verify, full fill after Verify';
   }
 }
 let tabVisualEnabled = fillMode === 'tabview';
@@ -14443,7 +14461,7 @@ function initApp() {
         ? 'Tab Fill — press Auto-Fill once; each tab fills on arrival as you press Next yourself.'
         : autofillMode432 === 'tab-auto'
           ? 'Tab Auto — Auto-Fill fills each tab, auto Next, and continues.'
-          : 'Full — Auto-Fill fills all data except photos before Verify.', 'ok');
+          : 'Full — Verification only before Verify, full fill after Verify.', 'ok');
     });
   });
   { const rb = $('requestBtn'); if (rb) rb.addEventListener('click', async () => {
@@ -37599,7 +37617,7 @@ function sendAutofillPayload(opts) {
     return true;
   }
   if (injectorVersionBlocked()) {
-    setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
+    setStatus('Injector (' + injectorVersionKnown + ') still updating after 15s automatic wait — tap the bookmarklet again.', 'err');
     return false;
   }
   const fpBeforeAutoSettle = (typeof halnagadAutoStartToken !== 'undefined'
@@ -37868,11 +37886,10 @@ function sendAutofillPayload(opts) {
     const storedPre = (typeof storedBenefitVerdictFor === 'function'
       && state.lastExtracted.head)
       ? storedBenefitVerdictFor(state.lastExtracted.head) : null;
-    // (v4.9.437) Benefit-none evidence may live only in the
-    // record/session carriers (stored map empty or stale after
-    // reopen). Resolve it so Full Auto-Fill still pushes all
-    // data except photos pre-Verify instead of falling into
-    // unknown partial. Known benefit still arm-only above.
+    // (v4.9.448) Normal also partial: verdict is carried for
+    // routing only; unverified normal fills Verification only
+    // before Verify whatever the verdict. Known benefit
+    // still arm-only above.
     let verdictPre436 = String((storedPre && storedPre.verdict) || '');
     let atPre436 = Number((storedPre && storedPre.at) || 0);
     if (!verdictPre436 && typeof fcResolveBenefitEvidence === 'function') {
@@ -37972,7 +37989,7 @@ async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   if (!(await ensureInjectorVersionOk())) {
     if (requestMode && !stopped()) failRequestProgressPopup('preparing',
       'Injector is updating — tap the bookmarklet again. Not submitted.');
-    setStatus('Injector (' + injectorVersionKnown + ') is updating — Auto-Fill blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
+    setStatus('Injector (' + injectorVersionKnown + ') still updating after 15s automatic wait — tap the bookmarklet again.', 'err');
     return;
   }
   if (stopped()) return;

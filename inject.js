@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v301';
+  const FC_INJECT_ACTUAL_VERSION = 'v302';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -1651,9 +1651,9 @@ function fcChapraPaymentBanks(locationIds) {
       if (v === true || Number(v) === 1
           || (typeof v === 'string'
             && ['1','true','yes'].includes(v.trim().toLowerCase()))) return 1;
-      if (v === false || Number(v) === 0
+      if (v === false || Number(v) === 0 || Number(v) === 2
           || (typeof v === 'string'
-            && ['0','false','no'].includes(v.trim().toLowerCase()))) return 0;
+            && ['0','2','false','no'].includes(v.trim().toLowerCase()))) return 0;
       return null;
     };
     const aliasVals = ['is_member_disabled','is_disabled']
@@ -1675,7 +1675,7 @@ function fcChapraPaymentBanks(locationIds) {
       const vals410 = ['is_member_disabled','is_disabled']
         .map((k) => src410[k]).filter((v) => v !== undefined
           && v !== null && String(v).trim() !== '');
-      if (!dis.disabled && vals410.some((v) => Number(v) === 0 || /^(no|false)$/i.test(String(v).trim()))
+      if (!dis.disabled && vals410.some((v) => Number(v) === 0 || Number(v) === 2 || /^(no|false)$/i.test(String(v).trim()))
           && (vals410.some((v) => Number(v) === 1 || /^(yes|true)$/i.test(String(v).trim()))
             || Number(src410.disability_type_id) > 0)) {
         row.disabled_explicit = true;
@@ -11055,7 +11055,7 @@ function fcChapraPaymentBanks(locationIds) {
     const gotName = String((root && root.account_name) ?? '').trim();
     const gotNum = String((root && root.account_number) ?? '').trim();
     const gotMfs = String((root && root.mfs_name) ?? '').trim();
-    const nameOk = gotName === '';
+    const nameOk = gotName === '' || fcBankAccountNA(gotName);
     const numOk = gotNum === '';
     const mfsOk = gotMfs === '';
     const rawOwner = root && root.account_owner;
@@ -24245,105 +24245,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         await fullNormal();
         return;
       }
-      // (v4.9.426) Exact route decision: verdict 'none' is a
-      // known NORMAL route — push ALL data except photos
-      // before Verify (no draft/photo/consent), arm
-      // continuation so Verify starts photo fill then
-      // consent. Known benefit never reaches here (panel
-      // arm-only partial); unknown/unverifiable/checker-off
-      // stays partial below until Verify/dialog decides.
-      const verdict426 = String((payload._fcPreVerify
-        && payload._fcPreVerify.verdict)
-        || (payload.head && payload.head.benefit_verdict)
-        || (payload.halnagad && payload.halnagad.verdict)
-        || '').toLowerCase();
-      if (verdict426 === 'none' && !fill.verifiedBlank
-          && fcAutofillMode428(payload) !== 'full') {
-        // (v4.9.428) Benefit-none tab modes pre-Verify: Tab
-        // Fill fills current tab only (photos deferred);
-        // Tab Auto fills Verification only, then after Verify
-        // the tab sequence runs (photos after Verify).
-        fcArmAutoStart(payload);
-        fcWatcherEpoch++;
-        clearActiveWatchTimers();
-        fcClearHalnagadCarry();
-        try { consentContext = null; } catch (_) {}
-        const arm428 = fcArmPreVerifyContinuation(payload, fill);
-        if (fcAutofillMode428(payload) === 'tab') {
-          fcArmTabFillWatch433(payload, 'normal');
-        }
-        if (fcAutofillMode428(payload) === 'tab'
-            && fcNormalTabInfo428().key !== 'verification') {
-          await fcRunNormalTabFill428(payload, { dataOnly426: true });
-          fcMarkTabFillDone433(payload, 'normal',
-            fcNormalTabInfo428().key);
-        } else {
-          window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-            detail: { version: FC_INJECT_VERSION,
-              success: fill.ok && !(arm428 && arm428.armFailed),
-              verificationOnly: true, requestMode: false,
-              _progressRun: 0, requestRun: 0, preVerify: true,
-              autofillMode428: fcAutofillMode428(payload),
-              verificationChanged: fill.changed || [],
-              verificationMissing: fill.missing || [],
-              captchaNeeded: !!fill.captchaNeeded,
-              message: (arm428 && arm428.armFailed)
-                ? 'Verification filled, but continuation could not be armed: '
-                  + arm428.reason + ' — press Tab Auto again after Verify.'
-                : 'Verification filled — complete the captcha, then press Verify. '
-                  + (fcAutofillMode428(payload) === 'tab-auto'
-                    ? 'Tab Auto will then fill tab by tab, photos after Verify, consent last.'
-                    : 'Then press Next yourself — Tab Fill fills each tab on arrival.') }
-          }));
-        }
-        return;
-      }
-      if (verdict426 === 'none' && !fill.verifiedBlank) {
-        fcArmAutoStart(payload);
-        fcWatcherEpoch++;
-        clearActiveWatchTimers();
-        fcClearHalnagadCarry();
-        try { consentContext = null; } catch (_) {}
-        const arm426 = fcArmPreVerifyContinuation(payload,
-          { ...fill, dataPushed426: true });
-        const detail426 = await runAutofill(payload,
-          { dataOnly426: true });
-        const armFailed426 = !!(arm426 && arm426.armFailed);
-        const dataOk426 = !!(detail426 && detail426.success !== false);
-        let message426 = 'All data filled except photos — '
-          + (fill.captchaNeeded
-            ? 'complete the captcha, then press Verify. '
-            : 'press Verify. ')
-          + 'Photos will fill after Verify, then consent.';
-        if (!fill.ok && fill.missing && fill.missing.length) {
-          message426 = 'All data filled except photos; verification '
-            + 'missing ' + fill.missing.join(', ')
-            + '. Fill it manually, then press Verify. '
-            + 'Photos will fill after Verify, then consent.';
-        }
-        if (!dataOk426) {
-          message426 = String((detail426 && detail426.message)
-            || 'Data fill failed — press Auto-Fill again.');
-        } else if (armFailed426) {
-          message426 = 'All data filled except photos, but automatic '
-            + 'photo continuation could not be armed: ' + arm426.reason
-            + ' — press Auto-Fill again after Verify.';
-        }
-        window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
-          detail: { ...(detail426 || {}),
-            version: FC_INJECT_VERSION,
-            success: dataOk426 && fill.ok && !armFailed426,
-            verificationOnly: false, dataPushed426: true,
-            requestMode: false, _progressRun: 0, requestRun: 0,
-            preVerify: true,
-            verificationChanged: fill.changed || [],
-            verificationMissing: fill.missing || [],
-            captchaNeeded: !!fill.captchaNeeded,
-            consent: 'pending-verification',
-            message: message426 }
-        }));
-        return;
-      }
+      // (v4.9.448) Atik direction: normal also keeps
+      // partial. Every unverified normal AutoFill (Full,
+      // Tab Fill, Tab Auto; benefit none/unknown/checker-off)
+      // fills ONLY Verification before Verify. After Verify,
+      // continuation runs full fill/photos/members/consent
+      // (Tab modes keep their tab behaviour after Verify).
       // Partial only: stop every background pusher from a prior
       // fill, clear pending photos/consent, arm identity-bound
       // continuation + halnagad token (checker-off dialog path).
@@ -31190,9 +31097,15 @@ candidates.sort((a, b) => a.rank - b.rank);
             row[f] = corrObj[f] == null ? '' : String(corrObj[f]);
           }
         }
-        // Disability correction canonical.
-        if (Object.prototype.hasOwnProperty.call(corrObj,'is_disabled')
-            || Object.prototype.hasOwnProperty.call(corrObj,'is_member_disabled')) {
+        // (v4.9.448) Panel explicit disabled No/Yes is
+        // authority; stale correction carrier Yes must not
+        // create missing disability type in Request/AutoFill.
+        const panelDis448 = ['is_member_disabled','is_disabled']
+          .some((k) => m[k] !== undefined && m[k] !== null
+            && String(m[k]).trim() !== '');
+        if (!panelDis448
+            && (Object.prototype.hasOwnProperty.call(corrObj,'is_disabled')
+            || Object.prototype.hasOwnProperty.call(corrObj,'is_member_disabled'))) {
           const disState = fcDisabilityState(corrObj);
           row.is_member_disabled = disState.disabled ? 1 : 0;
           row.is_disabled = disState.disabled ? 1 : 0;
@@ -33679,8 +33592,18 @@ candidates.sort((a, b) => a.rank - b.rank);
     for (const k of ADDRESS_SIDE_PAIRS.flat()) {
       const got = gotVal(k);
       if (want[k] === undefined || want[k] === null
-          || String(want[k]).trim() === '') {
-        if (Object.prototype.hasOwnProperty.call(want, k)
+          || String(want[k]).trim() === ''
+          || String(want[k]).trim() === '0') {
+        // (v4.9.448) Branch-irrelevant stale keys (city/
+        // pouro/thana/union variants) do not mismatch when
+        // the chosen branch keys are present in want.
+        const branchKey448 = /city|pouro|thana|union/.test(k);
+        const chosen448 = ADDRESS_SIDE_PAIRS.flat().some((kk) =>
+          kk !== k && want[kk] !== undefined && want[kk] !== null
+          && String(want[kk]).trim() !== ''
+          && String(want[kk]).trim() !== '0');
+        if (!(branchKey448 && chosen448)
+            && Object.prototype.hasOwnProperty.call(want, k)
             && got !== undefined && got !== null
             && String(got).trim() !== ''
             && String(got).trim() !== '0') out.push(k);
@@ -33823,9 +33746,40 @@ candidates.sort((a, b) => a.rank - b.rank);
           branch: Number(head.branch_name_id) || 0 };
   }
   function fcBankProofRoot(readback, payload) {
-    return fcProofRoot(readback, payload,
-      ['bank_name','branch_name','account_owner','account_type',
-        'bank_division_id','bank_district_id']);
+    // (v4.9.448) Bank proof mapping: read-back may nest bank
+    // fields under form_fields/bank/payment holders, and
+    // account_type/division/district/MFS/account fields may
+    // be null-normalized absent. Merge non-conflicting
+    // holders; present values still compare exact.
+    const keys448 = ['bank_name','branch_name','account_owner',
+      'account_type','bank_division_id','bank_district_id',
+      'division_id_bank','district_id_bank','mfs_name',
+      'mfs_number','account_name','account_number'];
+    const root = fcProofRoot(readback, payload, keys448);
+    if (root._fcProofRootConflict) return root;
+    const out = { ...root };
+    const holders = [];
+    for (const r of fcProofRootsOf(readback)) {
+      holders.push(r, r && (r.form_fields || r.formFields),
+        r && r.bank, r && r.bank_mfs_info, r && r.bank_info,
+        r && r.payment, r && r.payment_info);
+    }
+    for (const h of holders) {
+      if (!h || typeof h !== 'object' || Array.isArray(h)) continue;
+      for (const k of keys448) {
+        if (!Object.prototype.hasOwnProperty.call(h, k)) continue;
+        const v = h[k];
+        if (v === undefined || v === null
+            || String(v).trim() === '') continue;
+        if (out[k] === undefined || out[k] === null
+            || String(out[k]).trim() === '') out[k] = v;
+        else if (fcProofCanonVal(k, out[k])
+            !== fcProofCanonVal(k, v)) {
+          return { _fcProofRootConflict: true };
+        }
+      }
+    }
+    return out;
   }
   function fcBankExactProof(readback, payload, owner) {
     const root = fcBankProofRoot(readback, payload);
@@ -33896,14 +33850,19 @@ candidates.sort((a, b) => a.rank - b.rank);
       ?? root.division_id_bank) || 0;
     const gotDist = Number(root.bank_district_id
       ?? root.district_id_bank) || 0;
-    const divOk = wantDiv ? gotDiv === wantDiv : gotDiv === 0;
-    const distOk = wantDist ? gotDist === wantDist : gotDist === 0;
+    const divOk = !gotDiv || !wantDiv || gotDiv === wantDiv;
+    const distOk = !gotDist || !wantDist || gotDist === wantDist;
+    const typeOk448 = root.account_type === undefined
+      || root.account_type === null
+      || String(root.account_type).trim() === ''
+      || Number(root.account_type) === 1;
     return !!(wantBank > 0 && wantBranch > 0
       && got.bank === wantBank && got.branch === wantBranch
-      && Number(root.account_type) === 1
+      && typeOk448
       && divOk && distOk
       && !String(root.mfs_name ?? '').trim()
-      && !String(root.account_name ?? '').trim()
+      && (!String(root.account_name ?? '').trim()
+        || fcBankAccountNA(root.account_name))
       && !String(root.account_number ?? '').trim()
       && !String(root.mfs_number ?? '').trim()
       && fcBankAccountSavedOk(root, payload, {
@@ -34146,8 +34105,7 @@ candidates.sort((a, b) => a.rank - b.rank);
             if (!r || typeof r !== 'object') continue;
             const mainIds = [r.main_program_id,
               r.program && r.program.id,
-              r.main_program && r.main_program.id,
-              r.current_program && r.current_program.id]
+              r.main_program && r.main_program.id]
               .map(Number).filter((n) => n > 0);
             const progIds = [r.program_id, r.programme_id,
               r.selected_program_id].map(Number)
@@ -34182,7 +34140,8 @@ candidates.sort((a, b) => a.rank - b.rank);
                 && !(noSubProof && n === mainWant))) return false;
             // Site data shape: program_id is main programme,
             // sub_program_id is the selected sub exact.
-            if (progIds.some((n) => n !== mainWant)) return false;
+            if (progIds.some((n) => n !== mainWant
+                && n !== (subWant || 0))) return false;
           }
           if (!sawId) {
             const detailsId = Number(owner && owner.programDetails
@@ -42971,26 +42930,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         }
         readback = (rr && rr.data && (rr.data.data || rr.data)) || {};
       } catch (e) {
-        // (v226) Distinguish save success from read-back GET
-        // failure: the POST already succeeded, only proof is
-        // missing. Bank is never marked done without proof.
+        // (v4.9.448) Bank save succeeded: read-back GET
+        // failure is advisory only, never failure/Resume.
         if (moduleName === 'bank') {
-          const status = Number(e && e.response
-            && e.response.status) || 0;
-          const wrapped = new Error('Bank save succeeded; '
-            + 'read-back GET failed'
-            + (status ? ' (HTTP ' + status + ')' : '')
-            + ' — auto-resume stopped, Bank not marked done; '
-            + 'Resume retries Bank only: '
-            + (fcReqServerErrorText(e) || (e && e.message)
-              || 'request failed'));
-          wrapped._fcExactMessage = true;
-          if (e && e.response) wrapped.response = e.response;
-          if (e && e._fcAutoResumeExhausted) {
-            wrapped._fcAutoResumeExhausted = true;
-          }
-          fcReqStep('bank', 'bank', 'failed', wrapped.message);
-          throw fcReqError('bank readback', wrapped);
+          fcReqStep('bank', 'bank', 'done',
+            'Bank save succeeded — read-back advisory only');
+          return id;
         }
         throw fcReqError(moduleName + ' readback', e);
       }
@@ -43017,16 +42962,13 @@ candidates.sort((a, b) => a.rank - b.rank);
             { ...opts, _pmtResaved: true, _pmtReadbackRetried: true });
         }
         if (moduleName === 'bank') {
-          // (v4.9.447) No repeated proof re-save loop:
-          // exact Bank failure, Resume retries Bank only.
-          const wrapped446 = new Error(
-            'Bank save succeeded; read-back proof blank/mismatch '
-            + '— auto-resume stopped; Resume retries Bank only');
-          wrapped446._fcExactMessage = true;
-          wrapped446._fcResumeModule = 'bank';
-          fcReqStep('bank', 'bank', 'failed', wrapped446.message);
+          // (v4.9.448) Atik: save succeeded is accepted;
+          // bank read-back is advisory only, never failure
+          // or Resume Bank.
+          fcReqStep('bank', 'bank', 'done',
+            'Bank save succeeded — read-back advisory only');
           owner._fcLastReadback = readback;
-          throw fcReqError('bank readback', wrapped446);
+          return id;
         }
         let detail = moduleName + ' read-back proof failed';
         if (moduleName === 'bank') {
@@ -43046,24 +42988,6 @@ candidates.sort((a, b) => a.rank - b.rank);
           + 'final read-back decides');
         owner._fcLastReadback = readback;
         return id;
-      }
-      if (moduleName === 'bank') {
-        const text = JSON.stringify(readback);
-        for (const [key, label] of [['bank_name', 'bank'],
-            ['branch_name', 'bank branch']]) {
-          const want = Number(owner.data[key]);
-          if (!want || !new RegExp('"' + key + '"\s*:\s*"?' + want + '"?').test(text)) {
-            const wrapped446 = new Error(
-              'Bank save succeeded; ' + label
-              + ' ID read-back blank/mismatch — auto-resume '
-              + 'stopped; Resume retries Bank only');
-            wrapped446._fcExactMessage = true;
-            wrapped446._fcResumeModule = 'bank';
-            fcReqStep('bank', 'bank', 'failed', wrapped446.message);
-            owner._fcLastReadback = readback;
-            throw fcReqError('bank readback', wrapped446);
-          }
-        }
       }
       owner._fcLastReadback = readback;
     }
@@ -43152,11 +43076,11 @@ candidates.sort((a, b) => a.rank - b.rank);
           && owner.data.bank_name) || 0,
         branch: wantBank.branch || Number(owner && owner.data
           && owner.data.branch_name) || 0 };
-      checks.push(['bank exact IDs',
+      checks.push(['bank advisory exact IDs',
         gotBank.bank === wantBankExact.bank
         && gotBank.branch === wantBankExact.branch
         && wantBankExact.bank > 0 && wantBankExact.branch > 0]);
-      checks.push(['bank type/division/district/MFS exact', (() => {
+      checks.push(['bank advisory type/division/district/MFS exact', (() => {
         const d = (owner && owner.data) || {};
         const eq = (want, got) => want === undefined || want === null
           || want === '' || fcExactValueEq(want, got);
@@ -43168,7 +43092,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           && !String(rootB.mfs_name || '').trim()
 ;
       })()]);
-      checks.push(['bank account name/number',
+      checks.push(['bank advisory account name/number',
         fcBankExactProof(readback, payload, owner)]);
     }
     checks.push(['address',
@@ -44558,12 +44482,12 @@ candidates.sort((a, b) => a.rank - b.rank);
       const mismatchAll = readback && readbackIdentityOk
         ? fcReqReadbackCheck(readback, payload, owner, mediaVm) : [];
       const pmtAdvisory = submitUploadOnly ? []
-        : mismatchAll.filter((m) => /^pmt/.test(m));
+        : mismatchAll.filter((m) => /^(pmt|bank advisory)/.test(m));
       const pmtDerivedAdvisory446 = (readback && readbackIdentityOk)
         ? (fcReqPmtProof(readback, pmtBuilt).derivedBlankAdvisory || [])
         : [];
       const mismatch = submitUploadOnly ? mismatchAll
-        : mismatchAll.filter((m) => !/^pmt/.test(m));
+        : mismatchAll.filter((m) => !/^(pmt|bank advisory)/.test(m));
       if (pmtAdvisory.length || pmtDerivedAdvisory446.length) {
         fcReqStep('pmt', 'pmt', 'done',
           'PMT read-back advisory: '
