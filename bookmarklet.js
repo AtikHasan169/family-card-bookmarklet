@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.455';
+  const FC_PANEL_VERSION = '4.9.456';
   const FC_HELPER_VERSION = 'helper-v61';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -130,7 +130,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v309';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v310';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -168,40 +168,138 @@
   const fcEvent = (name) => FC_PROTOCOL + '_' + name;
   let injectorReady = reuseInjector;
   let injectorLoadFailed = false;
+  // (v4.9.456) Benefit check used to block instantly when the
+  // injector load had failed ("couldn't verify — Injector
+  // update failed to load — tap the bookmarklet again"): the
+  // benefit path never waited/retried like Auto-Fill/Request,
+  // and a failed load was never re-attempted. Now a blocked
+  // benefit press queues here, the injector load retries
+  // automatically (bounded attempts, same protocol), and the
+  // queued check dispatches on the same press once ready.
+  // Only after the bound does it fail, exact, with attempts.
+  const FC_INJECTOR_MAX_ATTEMPTS456 = 3;
+  let injectorLoadAttempt456 = 0;
+  let injectorLoading456 = false;
+  let fcBenefitQueue456 = [];
+  let fcBenefitQueueTimer456 = 0;
+  function fcInjectorIsReady456() {
+    return fcInjectorNum(fcInjectorActualVersion())
+        >= fcInjectorNum(FC_EXPECTED_INJECTOR_VERSION)
+      && !!window.__FC_INJECTOR_STATE__
+      && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL;
+  }
+  function fcFlushBenefitQueue456() {
+    if (!injectorReady || !fcBenefitQueue456.length) return;
+    if (fcBenefitQueueTimer456) {
+      clearTimeout(fcBenefitQueueTimer456);
+      fcBenefitQueueTimer456 = 0;
+    }
+    const queued = fcBenefitQueue456;
+    fcBenefitQueue456 = [];
+    queued.forEach((data) => {
+      window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_REQUEST'),
+        { detail: { requestId: data.requestId, nid: data.nid,
+          verification_type: data.verification_type, dob: data.dob } }));
+    });
+  }
+  function fcFailBenefitQueue456() {
+    if (fcBenefitQueueTimer456) {
+      clearTimeout(fcBenefitQueueTimer456);
+      fcBenefitQueueTimer456 = 0;
+    }
+    const queued = fcBenefitQueue456;
+    fcBenefitQueue456 = [];
+    const msg = 'Injector update failed to load after '
+      + injectorLoadAttempt456 + ' attempts — Benefit check '
+      + 'blocked. Tap the bookmarklet again.';
+    queued.forEach((data) => {
+      sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: {
+        requestId: data.requestId, version: fcInjectorActualVersion(),
+        success: false, status: 0, payload: null, errorKind: 'bridge',
+        error: msg, message: msg,
+      } });
+    });
+  }
+  function fcRetryInjectorOrFail456() {
+    if (!fcBenefitQueue456.length || injectorReady) return;
+    if (injectorLoadAttempt456 < FC_INJECTOR_MAX_ATTEMPTS456) {
+      fcTimeout(() => { fcLoadInjector456(); },
+        800 * injectorLoadAttempt456);
+    } else {
+      fcFailBenefitQueue456();
+    }
+  }
   // Predecessor is destroyed by the new injector itself on
   // execution — never before load, so a failed load cannot
   // leave the page with no injector at all.
-  if (!reuseInjector) {
+  function fcLoadInjector456() {
+    if (injectorReady || injectorLoading456
+        || injectorLoadAttempt456 >= FC_INJECTOR_MAX_ATTEMPTS456) return;
+    injectorLoadAttempt456++;
+    const attempt456 = injectorLoadAttempt456;
+    injectorLoading456 = true;
+    injectorLoadFailed = false;
     const injectScript = document.createElement('script');
-    // Cache-bust per run so a stale cached inject.js can never be
-    // the copy that executes after an update.
-    injectScript.src = injectUrl + '&cb=' + encodeURIComponent(FC_PROTOCOL);
+    // Cache-bust per attempt so a stale cached inject.js can
+    // never be the copy that executes after an update.
+    injectScript.src = injectUrl + '&cb='
+      + encodeURIComponent(FC_PROTOCOL + '-' + attempt456
+        + '-' + Date.now().toString(36));
     injectScript.setAttribute('data-fc-inject', FC_EXPECTED_INJECTOR_VERSION);
     // Load watchdog: a CSP/network hang must surface as a failed
     // load (honest message + status), not an eternal "updating".
     const injectLoadTimer = fcTimeout(() => {
-      if (!injectorReady && !injectorLoadFailed) {
-        injectorLoadFailed = true;
-        try { sendStatusReply(); } catch (e) {}
-      }
-    }, 10000);
+      if (attempt456 !== injectorLoadAttempt456 || injectorReady) return;
+      injectorLoading456 = false;
+      injectorLoadFailed = true;
+      try { sendStatusReply(); } catch (e) {}
+      fcRetryInjectorOrFail456();
+    }, 8000);
     injectScript.onload = () => {
       clearTimeout(injectLoadTimer);
-      injectorReady = fcInjectorNum(fcInjectorActualVersion())
-          >= fcInjectorNum(FC_EXPECTED_INJECTOR_VERSION)
-        && !!window.__FC_INJECTOR_STATE__
-        && window.__FC_INJECTOR_STATE__.protocol === FC_PROTOCOL;
-      injectorLoadFailed = !injectorReady;
+      if (fcInjectorIsReady456()) {
+        injectorReady = true;
+        injectorLoading456 = false;
+        injectorLoadFailed = false;
+        try { sendStatusReply(); } catch (e) {}
+        fcFlushBenefitQueue456();
+        return;
+      }
+      if (attempt456 !== injectorLoadAttempt456) return;
+      injectorLoading456 = false;
+      injectorLoadFailed = true;
       try { sendStatusReply(); } catch (e) {}
+      fcRetryInjectorOrFail456();
     };
     injectScript.onerror = () => {
       clearTimeout(injectLoadTimer);
-      injectorReady = false;
+      if (attempt456 !== injectorLoadAttempt456 || injectorReady) return;
+      injectorLoading456 = false;
       injectorLoadFailed = true;
       try { sendStatusReply(); } catch (e) {}
+      fcRetryInjectorOrFail456();
     };
     (document.head || document.documentElement).appendChild(injectScript);
   }
+  function fcQueueBenefit456(data) {
+    fcBenefitQueue456.push(data);
+    try { sendStatusReply(); } catch (e) {}
+    if (!fcBenefitQueueTimer456) {
+      // Bounded same-press wait; exact failure after the bound.
+      fcBenefitQueueTimer456 = fcTimeout(() => {
+        fcBenefitQueueTimer456 = 0;
+        if (!injectorReady) fcFailBenefitQueue456();
+      }, 25000);
+    }
+    if (!injectorLoading456 && !injectorReady) {
+      if (injectorLoadAttempt456 >= FC_INJECTOR_MAX_ATTEMPTS456) {
+        fcFailBenefitQueue456();
+      } else {
+        fcLoadInjector456();
+      }
+    }
+  }
+  if (!reuseInjector) fcLoadInjector456();
   function injectorVersionBlocked() {
     return !injectorReady;
   }
@@ -1186,13 +1284,9 @@
     }
     if (data.action === 'FC_BENEFIT_CHECK') {
       if (injectorVersionBlocked()) {
-        sendStatusReply();
-        const benefitBlockedMsg = injectorBlockedMessage('Benefit check');
-        sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: {
-          requestId: data.requestId, version: fcInjectorActualVersion(), success: false,
-          status: 0, payload: null, errorKind: 'bridge',
-          error: benefitBlockedMsg, message: benefitBlockedMsg,
-        } });
+        // (v4.9.456) Same press queues + injector load retries
+        // bounded; exact failure only after the bound.
+        fcQueueBenefit456(data);
       } else {
         window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_REQUEST'), { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
       }

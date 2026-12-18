@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.455-live';
+const CURRENT_VERSION_TAG = 'v4.9.456-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.455-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v309';
+const EXPECTED_INJECTOR_VERSION = 'v310';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -18533,7 +18533,13 @@ async function benefitCheckFetch(nid, dob, verificationType, isHead) {
     const requestId = 'ben' + (++benefitBridgeSeq) + '-' + Date.now();
     let bridgeSent = false;
     const bridged = await new Promise((resolve) => {
-      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve({ status: 0, payload: null, errorKind: 'bridge', error: 'bridge timeout — injector did not reply' }); }, 22000);
+      // (v4.9.456) While the injector is updating/load-failed,
+      // the bookmarklet queues this check and retries the load
+      // bounded on the same press — wait for that bound instead
+      // of timing out at 22s mid-retry.
+      const bridgeWait456 = (typeof injectorVersionBlocked === 'function'
+        && injectorVersionBlocked()) ? 45000 : 22000;
+      const timer = setTimeout(() => { benefitBridgePending.delete(requestId); resolve({ status: 0, payload: null, errorKind: 'bridge', error: 'bridge timeout — injector did not reply' }); }, bridgeWait456);
       benefitBridgePending.set(requestId, (detail) => { clearTimeout(timer); resolve(detail); });
       bridgeSent = postToParent({ action: 'FC_BENEFIT_CHECK', requestId, nid, verification_type: verificationType, dob: body.date_of_birth });
       if (!bridgeSent) { clearTimeout(timer); benefitBridgePending.delete(requestId); resolve(null); }
