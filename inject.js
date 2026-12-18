@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v316';
+  const FC_INJECT_ACTUAL_VERSION = 'v318';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -290,9 +290,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v2', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v2';
-      coreScript.setAttribute('data-fc-core', 'core-v2');
+        ? new URL('fc-core.js?v=core-v3', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v3';
+      coreScript.setAttribute('data-fc-core', 'core-v3');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -1385,6 +1385,14 @@
 
   function sameModelValue(a, b, seen) {
     if (Object.is(a, b)) return true;
+    // (v4.9.464) Field compare: same semantic value ("5" = 5,
+    // " Atik " = "Atik", 8801.. = 01.., date formats) is same,
+    // so setReactive skips the rewrite; blank/changed writes.
+    if ((a === null || typeof a !== 'object')
+        && (b === null || typeof b !== 'object')
+        && typeof fcFieldSame464 === 'function') {
+      return fcFieldSame464(a, b);
+    }
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
     if (Array.isArray(a) !== Array.isArray(b)) return false;
     const protoA = Object.getPrototypeOf(a), protoB = Object.getPrototypeOf(b);
@@ -10772,7 +10780,17 @@
         const memberForcedKeys = (forceSets.memberByIdx && forceSets.memberByIdx.get(idx)) || null;
         const isForcedRowField = (forceSets.rowKeys.has(field.key) && idx === headRowIdx)
           || (memberForcedKeys !== null && memberForcedKeys.has(field.key));
-        if (onlyEmpty && !isForcedRowField && !isEmptyModelVal(row[field.key]) && !(!background && field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
+        // (v4.9.464) Explicit panel value differs from website:
+        // overwrite only that field. Same value skips; derived
+        // guesses stay only-empty (hand website pick stands).
+        const explicit464 = memberOverrides[field.key]
+          ?? m[field.key] ?? m[field.key.replace(/_id$/, '')];
+        const changed464 = !background
+          && explicit464 !== undefined && explicit464 !== null
+          && String(explicit464).trim() !== ''
+          && typeof fcFieldSame464 === 'function'
+          && !fcFieldSame464(row[field.key], explicit464);
+        if (onlyEmpty && !isForcedRowField && !changed464 && !isEmptyModelVal(row[field.key]) && !(!background && field.key === 'livelihood_profession_id' && !validLivelihoodId(row[field.key]))) continue;
         const age = calculateAgeYears(m.dob);
         const genderId = resolveGenderId(m);
         const pats = memberOptionPatterns(m, age, genderId, hasSpouseInHousehold, spousePresence);
@@ -11019,7 +11037,15 @@
               // A head correction (v25) overwrites the head form's
               // value even when it is already filled — but only the
               // corrected fields. Everything else stays empty-only.
-              if (onlyEmpty && !forceSets.headKeys.has(key) && !isEmptyModelVal(currentVal) && !(!background && key === 'profession' && !validHeadProfessionId(currentVal))) continue;
+              // (v4.9.464) Explicit panel head value changed:
+              // overwrite; same skips; derived stays only-empty.
+              const explicitHead464 = !background
+                && overrideVal !== undefined && overrideVal !== null
+                && String(overrideVal).trim() !== ''
+                && (headOverrides[key] !== undefined
+                  || (headMember && (headMember[key] !== undefined
+                    || headMember.education_status_id !== undefined)));
+              if (onlyEmpty && !forceSets.headKeys.has(key) && !isEmptyModelVal(currentVal) && !(explicitHead464 && typeof fcFieldSame464 === 'function' && !fcFieldSame464(currentVal, overrideVal)) && !(!background && key === 'profession' && !validHeadProfessionId(currentVal))) continue;
               const choice = resolveOptionChoice(c.vInst, overrideVal, field.patternsOf(headPats), field.excludesOf(headPats), field.idsOf(headPats));
               if (choice && choice.id !== undefined) {
                 const want = String(choice.id);
@@ -11040,7 +11066,12 @@
             // still has to land — write it straight into the head model;
             // the select renders from the model when its tab opens. A
             // filled head field without a correction is never touched.
-            if (forceSets.headKeys.has(key) || isEmptyModelVal(headTarget[key]) || (!background && key === 'profession' && !validHeadProfessionId(headTarget[key]))) {
+            if (forceSets.headKeys.has(key) || isEmptyModelVal(headTarget[key]) || (!background && key === 'profession' && !validHeadProfessionId(headTarget[key]))
+                || (!background && overrideVal !== undefined
+                  && overrideVal !== null
+                  && String(overrideVal).trim() !== ''
+                  && typeof fcFieldSame464 === 'function'
+                  && !fcFieldSame464(headTarget[key], overrideVal))) {
               const num = Number(overrideVal);
               if (overrideVal !== undefined && overrideVal !== null && String(overrideVal).trim() !== '' && !Number.isNaN(num)
                   && String(headTarget[key] ?? '') !== String(num)) {
@@ -11100,16 +11131,19 @@
         if (!Number.isFinite(want) || want <= 0) continue;
         const modelObj = f.scope === 'addressForm' ? afS : headTarget;
         const modelVm = f.scope === 'addressForm' ? afOwnerS : vmHead;
-        if (f.scope==='addressForm' && headTarget && f.key in headTarget && (isEmptyModelVal(headTarget[f.key]) || !onlyEmpty)) setReactive(vmHead,headTarget,f.key,want);
+        // (v4.9.464) Explicit address/bank id: same skip,
+        // blank/changed overwrite (ward 7 -> 8 correction lands
+        // on refill). Background watcher stays only-empty.
+        if (f.scope==='addressForm' && headTarget && f.key in headTarget && (isEmptyModelVal(headTarget[f.key]) || !onlyEmpty || !background)) setReactive(vmHead,headTarget,f.key,want);
         if (!modelObj || !(f.key in modelObj)) continue;
-        if (onlyEmpty && !isEmptyModelVal(modelObj[f.key])) continue;
-        if (isEmptyModelVal(modelObj[f.key]) || !onlyEmpty) setReactive(modelVm, modelObj, f.key, want);
+        if (onlyEmpty && background && !isEmptyModelVal(modelObj[f.key])) continue;
+        if (isEmptyModelVal(modelObj[f.key]) || !onlyEmpty || !background) setReactive(modelVm, modelObj, f.key, want);
         const list = byField.get(f.scope + '.' + f.key) || [];
         for (const c of list) {
           if (!c.isSelect || c.vInst.disabled || c.vInst.readonly) continue;
           if (!Array.isArray(c.vInst.items) || !c.vInst.items.length) continue;
           const currentVal = c.vInst.internalValue ?? c.vInst.lazyValue;
-          if (onlyEmpty && !isEmptyModelVal(currentVal)) continue;
+          if (onlyEmpty && background && !isEmptyModelVal(currentVal)) continue;
           const shownId = (currentVal && typeof currentVal === 'object')
             ? optionItemId(c.vInst, currentVal) : currentVal;
           if (Number(shownId) === want) continue; // already showing it
@@ -12766,7 +12800,13 @@
         const assetsPick = !background && ident.id === 47
           && (pmtOverrides[47] ?? pmtOverrides['47']) !== undefined
           && (pmtOverrides[47] ?? pmtOverrides['47']) !== null;
-        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick && !assetsPick) continue;
+        // (v4.9.464) Explicit PMT panel pick changed: overwrite.
+        const explicitPmt464 = !background
+          && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)])
+            !== undefined
+          && (pmtOverrides[ident.id] ?? pmtOverrides[String(ident.id)])
+            !== null;
+        if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick && !assetsPick && !explicitPmt464) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, ident.id === 1 ? undefined : (pulledPmt ? pulledPmt.get(ident.id) : undefined));
         if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
         if (assetsPick && pmtIdSetEqual(currentVal, choice.ids)) continue;
@@ -12813,9 +12853,16 @@
           ? (progEntry.allowance_program_additional_field_values_id ?? progEntry.allow_addi_field_values_id)
           : undefined;
         const currentVal = progEntry ? progModel : (c.vInst.internalValue ?? c.vInst.lazyValue);
+        // (v4.9.464) Explicit programme panel pick changed:
+        // overwrite; derived/count fields keep existing rules.
+        const explicitProg464 = !background
+          && (progOverrides[ident.id] ?? progOverrides[String(ident.id)])
+            !== undefined
+          && (progOverrides[ident.id] ?? progOverrides[String(ident.id)])
+            !== null;
         if (onlyEmpty && !isEmptyModelVal(currentVal)
             && !PROGRAM_COUNT_IDS.includes(Number(ident.id))
-            && !progScope453
+            && !progScope453 && !explicitProg464
             && !(forcePmt && forcePmt.qids && forcePmt.qids.has(Number(ident.id)))) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedProg.get(ident.id), progOverrides);
         if (!choice) { unfilled.push(`Program field ${ident.id} (${shortLabel})`); continue; }
@@ -15998,7 +16045,9 @@
       return false;
     }
     if (opts.respectNonEmpty && curVal) return curVal === strVal;
-    if (curVal === strVal) return true;
+    if (curVal === strVal
+        || (typeof fcFieldSame464 === 'function'
+          && fcFieldSame464(curVal, strVal))) return true;
     try {
       const proto = input.tagName === 'TEXTAREA'
         ? window.HTMLTextAreaElement.prototype
@@ -16640,7 +16689,7 @@
       fcTabProgress436('tab-auto', info.key, 'filling');
       // (v4.9.433) Bounded per-tab fill: never sit on
       // 'filling personal…' forever; exact timeout status.
-      const detail = await Promise.race([
+      let detail = await Promise.race([
         runAutofill(payload, { inner: true, tabScope428: info.key }),
         new Promise((resolve) => {
           const t433 = setTimeout(() => resolve({
@@ -16654,7 +16703,36 @@
         }),
       ]);
       lastDetail = detail;
-      const missing = fcTabMissing428(detail, info.key);
+      let missing = fcTabMissing428(detail, info.key);
+      // (v4.9.464) Bounded retry: incomplete tab (timeout /
+      // network / late render) re-fills once in this press
+      // before gathering. Hard stops never retry: timeout
+      // (fill may still run), identity, user stop.
+      if (missing.length && detail && !detail.timedOut
+          && !detail.tabStop435 && !detail.identityConflict
+          && !detail.idYearMismatch && !detail.englishNameInvalid
+          && !detail.stopped) {
+        fcTabProgress436('tab-auto', info.key, 'filling',
+          'retry 2/2: ' + missing.join('; '));
+        await new Promise((r) => setTimeout(r, 600));
+        const retry464 = await Promise.race([
+          runAutofill(payload, { inner: true, tabScope428: info.key }),
+          new Promise((resolve) => {
+            const t464 = setTimeout(() => resolve({
+              version: FC_INJECT_VERSION, success: false,
+              tabStop435: true, timedOut: true,
+              message: 'Tab Auto retry timed out at ' + info.key
+                + ' after 60s.' }), 60000);
+            if (t464 && t464.unref) t464.unref();
+          }),
+        ]);
+        const missingRetry464 = fcTabMissing428(retry464, info.key);
+        if (!missingRetry464.length
+            || missingRetry464.length < missing.length) {
+          detail = retry464; lastDetail = retry464;
+          missing = missingRetry464;
+        }
+      }
       visited458.add(info.key);
       if (missing.length) {
         // (v4.9.458) Gather: record exact, advance to next tab.
@@ -20999,7 +21077,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         seqStatusPill('Halnagad: filling ' + info.key + '…');
         const oldPhotoState = info.key === 'image'
           ? fcHalPhotoState(vm0, payload) : null;
-        const detail = await runHalnagadInnerFill(info);
+        let detail = await runHalnagadInnerFill(info);
         lastDetail = detail;
         fcMirrorPmtSubVariableIds(halnagadVmNow());
         if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
@@ -21026,7 +21104,26 @@ candidates.sort((a, b) => a.rank - b.rank);
         const vm = halnagadVmNow() || vm0;
         const stagedPhotoState = info.key === 'image'
           ? fcHalPhotoState(vm, payload) : null;
-        const missing = perTabMissingFields(detail, info, vm, payload);
+        let missing = perTabMissingFields(detail, info, vm, payload);
+        // (v4.9.464) Bounded retry: missing fields re-fill once
+        // on the same tab before gather/Resume. Image excluded
+        // (photo proof has its own bounded retry; no re-upload).
+        if (missing.length && !tabFill428 && info.key !== 'image'
+            && !(seqStopExplicit || halnagadSeqStop)) {
+          seqStatusPill('Halnagad: ' + info.key
+            + ' retry 2/2: ' + missing.join('; '));
+          await new Promise((r) => setTimeout(r, 600));
+          const retryDetail464 = await runHalnagadInnerFill(info);
+          if (retryDetail464 && !fcBodyFailed(retryDetail464)) {
+            const vmRetry464 = halnagadVmNow() || vm;
+            const missingRetry464 = perTabMissingFields(
+              retryDetail464, info, vmRetry464, payload);
+            if (missingRetry464.length < missing.length) {
+              detail = retryDetail464; lastDetail = retryDetail464;
+              missing = missingRetry464;
+            }
+          }
+        }
         if (missing.length && !tabFill428) {
           if (await halGatherNext458(info,
             'incomplete: ' + missing.join('; '))) continue;
@@ -22296,8 +22393,15 @@ candidates.sort((a, b) => a.rank - b.rank);
     let changed = false;
     const put = (k, v) => {
       if (v === undefined || v === null || String(v).trim() === '') return;
-      if (!isEmptyModelVal(row[k])) return;
-      try { setReactive(vmM, row, k, v); changed = true; } catch (_) {}
+      // (v4.9.464) Identity-mapped row only: same value skip,
+      // blank/changed explicit panel value overwrites (name /
+      // phone correction lands). A different-ID row is never
+      // mapped here, so identity protection stands.
+      if (typeof fcFieldSame464 === 'function'
+          ? fcFieldSame464(row[k], v)
+          : !isEmptyModelVal(row[k])) return;
+      try { if (setReactive(vmM, row, k, v)) changed = true; }
+      catch (_) {}
     };
     put('name_bn', m.name_bn); put('name_en', m.name_en);
     put('father_name_bn', m.father_name_bn);

@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.462, core-v2)
+/* Family Card Pro — shared core (v4.9.464, core-v3)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v2';
+const FC_CORE_VERSION = 'core-v3';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // ---- constants (single copy; fc-tables-v1.json can update) ----
 const FC_BANK_DEFAULT = {"bank_id": 1, "branch_id": 7815, "district_id": 48};
@@ -3210,4 +3210,57 @@ function fcChapraPaymentBanks(locationIds) {
   })) : null;
 }
 // FC_CHAPRA_PAYMENT_PROCESSORS_END
+
+// (v4.9.464) Field-by-field compare (Atik: same website/panel
+// value skip, blank/changed fill overwrite only changed, all
+// fields not only name). Normalization is semantic only: trim +
+// collapse spaces, Bangla digits, numeric string = number
+// (short ids/amounts; 16+ digit NID/BRN stays exact string so
+// precision can never merge two ids), true=1 / false=0, date
+// formats YYYY-MM-DD = DD/MM/YYYY = DD-MM-YYYY = ISO date part,
+// mobile 8801... = 01... . Empty = null/undefined/blank string;
+// 0 is a real value, never empty. Name case is NOT folded: a
+// corrected name case still overwrites.
+function fcFieldEmpty464(v) {
+  return v === undefined || v === null
+    || (typeof v === 'string' && v.trim() === '');
+}
+function fcNormField464(v) {
+  if (fcFieldEmpty464(v)) return '';
+  if (typeof v === 'boolean') return v ? 'num:1' : 'num:0';
+  if (Array.isArray(v)) return v.map(fcNormField464).join(',');
+  if (typeof v === 'object') {
+    return '{' + Object.keys(v).sort()
+      .map((k) => k + ':' + fcNormField464(v[k])).join(',') + '}';
+  }
+  let s = String(v).trim().replace(/\s+/g, ' ')
+    .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d));
+  const dm = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/)
+    || (() => { const m = s.match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})$/);
+      return m ? [m[0], m[3], m[2], m[1]] : null; })();
+  if (dm) return 'date:' + dm[1] + '-' + dm[2] + '-' + dm[3];
+  const digits = s.replace(/[\s-]/g, '');
+  if (/^\+?8801\d{9}$/.test(digits)) return 'mobile:0' + digits.slice(-10);
+  if (/^01\d{9}$/.test(digits)) return 'mobile:' + digits;
+  if (/^-?\d{1,15}(\.\d+)?$/.test(s)) return 'num:' + Number(s);
+  return s;
+}
+function fcFieldSame464(a, b) {
+  if (fcFieldEmpty464(a) && fcFieldEmpty464(b)) return true;
+  if (fcFieldEmpty464(a) || fcFieldEmpty464(b)) return false;
+  return fcNormField464(a) === fcNormField464(b);
+}
+// Compare every wanted field against the website object.
+// same = skip, missing = website blank (fill), changed = both
+// present but different (overwrite only that field).
+function fcCompareFields464(want, got) {
+  const out = { same: [], missing: [], changed: [] };
+  for (const k of Object.keys(want || {})) {
+    if (fcFieldEmpty464(want[k])) continue;
+    if (!got || fcFieldEmpty464(got[k])) out.missing.push(k);
+    else if (fcFieldSame464(want[k], got[k])) out.same.push(k);
+    else out.changed.push(k);
+  }
+  return out;
+}
 void fcLoadOffline459();

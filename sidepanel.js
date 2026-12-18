@@ -655,7 +655,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.462-live';
+const CURRENT_VERSION_TAG = 'v4.9.464-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -664,7 +664,7 @@ const CURRENT_VERSION_TAG = 'v4.9.462-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v316';
+const EXPECTED_INJECTOR_VERSION = 'v318';
 
 
 let injectorVersionKnown = '';
@@ -36108,24 +36108,108 @@ function fcRegistryKnownIds455() {
   } catch (_) {}
   return out;
 }
-async function fcRegistryFetch455(path, body) {
-  const ctrl = (typeof AbortController !== 'undefined')
-    ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
-  try {
-    const res = await fetch(deviceBase() + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json',
-        ...deviceAuthHeaders() },
-      body: JSON.stringify(body),
-      signal: ctrl ? ctrl.signal : undefined,
-      cache: 'no-store',
-    });
-    const payload = await res.json().catch(() => null);
-    return { status: res.status, payload };
-  } finally {
-    if (timer) clearTimeout(timer);
+// (v4.9.463) Mongo save still showed generic "unreachable":
+// the 12s panel abort fired on slow mobile photo upload and
+// the catch swallowed the real reason. Save now gets 60s per
+// attempt, 3 automatic attempts (same-head upsert, cannot
+// duplicate), and every failure names its exact HTTP/network
+// reason. Check gets 20s x 2. No generic unreachable.
+function fcRegistryReason463(err, timeoutMs, attempt, attempts) {
+  const secs = Math.round(timeoutMs / 1000);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'device offline (attempt ' + attempt + '/' + attempts + ')';
   }
+  const name = (err && err.name) || '';
+  const msg = String((err && err.message) || err || '').slice(0, 160);
+  if (name === 'AbortError' || /abort/i.test(msg)) {
+    return 'timed out after ' + secs + 's (attempt '
+      + attempt + '/' + attempts + ')';
+  }
+  return 'network error ' + (name ? name + ': ' : '') + msg
+    + ' (attempt ' + attempt + '/' + attempts + ')';
+}
+async function fcRegistryFetch455(path, body, opts463) {
+  const o = opts463 || {};
+  const timeoutMs = o.timeoutMs || 20000;
+  const attempts = o.attempts || 2;
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const ctrl = (typeof AbortController !== 'undefined')
+      ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(deviceBase() + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json',
+          ...deviceAuthHeaders() },
+        body: text,
+        signal: ctrl ? ctrl.signal : undefined,
+        cache: 'no-store',
+      });
+      const raw = await res.text().catch(() => '');
+      let payload = null;
+      try { payload = raw ? JSON.parse(raw) : null; } catch (_) {}
+      const out = { status: res.status, payload, attempt,
+        statusText: res.statusText || '',
+        rawSnippet: payload ? '' : String(raw || '').slice(0, 120) };
+      const retryable = res.status === 429 || res.status >= 500;
+      if (retryable && attempt < attempts
+          && !(payload && payload.code === 'id_conflict')) {
+        await new Promise((r) => setTimeout(r, attempt * 1500));
+        continue;
+      }
+      return out;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < attempts) {
+        await new Promise((r) => setTimeout(r, attempt * 1500));
+        continue;
+      }
+      const e = new Error(fcRegistryReason463(
+        err, timeoutMs, attempt, attempts));
+      e.fcReason463 = e.message;
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('family checker fetch failed');
+}
+// (v4.9.463) Photo payload handling: backend caps are 4MB
+// chars per photo, 30 per category, 12MB whole payload. One
+// oversized photo used to fail the whole save. Trim exact:
+// drop oversized/extra photos, then largest until under
+// 11MB; dropped count is named in the saved status.
+function fcRegistryTrimPhotos463(photos, bodyBytes) {
+  let dropped = 0;
+  const sizeOf = (it) => String(
+    (it && (it.base64 || it.dataUrl)) || '').length;
+  for (const cat of ['head', 'other', 'pulled']) {
+    let list = Array.isArray(photos[cat]) ? photos[cat] : [];
+    const kept = [];
+    for (const it of list) {
+      if (sizeOf(it) > 4 * 1024 * 1024 || kept.length >= 30) dropped++;
+      else kept.push(it);
+    }
+    photos[cat] = kept;
+  }
+  let total = bodyBytes;
+  while (total > 11 * 1024 * 1024) {
+    let bigCat = '', bigIdx = -1, bigSize = 0;
+    for (const cat of ['head', 'other', 'pulled']) {
+      photos[cat].forEach((it, i) => {
+        if (sizeOf(it) > bigSize) {
+          bigSize = sizeOf(it); bigCat = cat; bigIdx = i;
+        }
+      });
+    }
+    if (bigIdx < 0) break;
+    photos[bigCat].splice(bigIdx, 1);
+    total -= bigSize;
+    dropped++;
+  }
+  return dropped;
 }
 function fcRegistryLoadSaved455(saved) {
   const family = saved && saved.family;
@@ -36157,9 +36241,11 @@ async function fcRegistryCheck455(opts) {
     try {
       out = await fcRegistryFetch455('/api/family-card/check',
         { head_nid: head.head_nid, head_dob: head.head_dob, ...ids });
-    } catch (_) {
+    } catch (err463) {
       setStatus('Family checker unavailable — MongoDB check could '
-        + 'not run (network). Continuing with local identity proof '
+        + 'not run: ' + ((err463 && err463.fcReason463)
+          || (err463 && err463.message) || 'network error')
+        + '. Continuing with local identity proof '
         + 'only; saved-family alert did not run.', 'err');
       return true;
     }
@@ -36298,6 +36384,30 @@ function fcRegistryPhotos455() {
   };
 }
 let fcRegistrySaveSeq459 = 0;
+// (v4.9.464) Same data skip save, changed data overwrite:
+// fingerprint of family + photos + status/ids/result (volatile
+// updatedAt/panel version excluded). Stage change
+// autofill -> consent -> submitted still saves.
+const fcRegistrySavedPrint464 = new Map();
+function fcRegistryPrint464(body) {
+  try {
+    const stable = JSON.stringify({
+      status: body.status, draft_id: body.draft_id,
+      family_id: body.family_id, source: body.source,
+      family: body.family, photos: body.photos,
+      result: { ...(body.result || {}), updatedAt: '' },
+      bhata_user: body.bhata_user || null,
+    });
+    let h1 = 5381; let h2 = 52711;
+    for (let i = 0; i < stable.length; i++) {
+      const c = stable.charCodeAt(i);
+      h1 = ((h1 << 5) + h1 + c) >>> 0;
+      h2 = ((h2 << 5) - h2 + c) >>> 0;
+    }
+    return stable.length + ':' + h1.toString(36)
+      + ':' + h2.toString(36);
+  } catch (_) { return ''; }
+}
 let fcRegistrySaveQueue459 = Promise.resolve();
 // (v4.9.459) Saves are serialized in call order (click ->
 // refill -> consent -> submit) so an older snapshot can never
@@ -36360,10 +36470,37 @@ async function fcRegistrySave455Inner(result) {
       bhata_user: (typeof deviceBhataUser !== 'undefined'
         ? deviceBhataUser : null),
     };
-    const out = await fcRegistryFetch455('/api/family-card/save', body);
+    const print464 = fcRegistryPrint464(body);
+    if (print464
+        && fcRegistrySavedPrint464.get(head.key) === print464) {
+      setStatus('MongoDB already latest — same data, '
+        + 'save skipped. Change any field and Auto-Fill '
+        + 'again to overwrite.', 'ok');
+      return true;
+    }
+    const droppedPhotos463 = fcRegistryTrimPhotos463(
+      photos, JSON.stringify(body).length);
+    let out = await fcRegistryFetch455('/api/family-card/save', body,
+      { timeoutMs: 60000, attempts: 3 });
+    // (v4.9.463) Payload still rejected for size: retry once
+    // without photos so the family itself is never lost.
+    if (!(out.payload && out.payload.ok)
+        && (out.status === 413
+          || (out.payload && out.payload.code === 'validation_error'
+            && /photo|oversized|payload|too large/i.test(
+              String(out.payload.error || ''))))) {
+      out = await fcRegistryFetch455('/api/family-card/save',
+        { ...body, photos: { head: [], other: [], pulled: [] } },
+        { timeoutMs: 60000, attempts: 3 });
+      if (out.payload && out.payload.ok) out.photosDropped463 = true;
+    }
     const payload = out.payload || {};
     if (payload.ok) {
       fcRegistrySavedKey455 = saveKey;
+      if (print464 && !out.photosDropped463
+          && !droppedPhotos463) {
+        fcRegistrySavedPrint464.set(head.key, print464);
+      }
       const stageLabel459 = result.status === 'autofill'
         ? 'Auto-Fill snapshot overwritten (latest)'
         : result.status === 'consent'
@@ -36375,7 +36512,12 @@ async function fcRegistrySave455Inner(result) {
         + stageLabel459
         + (draftId ? ', Draft ' + draftId : '')
         + (familyId ? ', Family ' + familyId : '')
-        + ', photos ' + photoCount
+        + ', photos ' + (out.photosDropped463 ? '0 (dropped: '
+            + 'payload too large)' : photoCount
+            - droppedPhotos463
+            + (droppedPhotos463 ? ' (' + droppedPhotos463
+              + ' oversized dropped)' : ''))
+        + (out.attempt > 1 ? ', attempt ' + out.attempt : '')
         + '. Next time this head alerts + loads saved.', 'ok');
       return true;
     }
@@ -36387,12 +36529,19 @@ async function fcRegistrySave455Inner(result) {
       return false;
     }
     setStatus('Family checker save failed — '
-      + (payload.error || ('HTTP ' + out.status))
-      + ' Family was not saved to MongoDB.', 'err');
+      + (payload.error || ('HTTP ' + out.status
+        + (out.statusText ? ' ' + out.statusText : '')
+        + (out.rawSnippet ? ': ' + out.rawSnippet : '')))
+      + ' (attempt ' + (out.attempt || 1) + '/3)'
+      + ' Family was not saved to MongoDB. '
+      + 'Press Auto-Fill again to retry.', 'err');
     return false;
-  } catch (_) {
-    setStatus('Family checker save failed — MongoDB unreachable. '
-      + 'Family was not saved to MongoDB.', 'err');
+  } catch (err463) {
+    setStatus('Family checker save failed — '
+      + ((err463 && err463.fcReason463)
+        || (err463 && err463.message) || 'network error')
+      + '. Family was not saved to MongoDB. '
+      + 'Press Auto-Fill again to retry.', 'err');
     return false;
   }
 }
