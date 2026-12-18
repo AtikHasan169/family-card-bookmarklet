@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v306';
+  const FC_INJECT_ACTUAL_VERSION = 'v307';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -13100,6 +13100,7 @@ function fcChapraPaymentBanks(locationIds) {
     // mutates entries that already exist, so returning the populated
     // array is safe for it too).
     let values = null, fields = null, firstValues = null;
+    let displayFields453 = null;
     const valuesArrays = [];
     const consider = (v) => {
       if (!v) return;
@@ -13123,16 +13124,28 @@ function fcChapraPaymentBanks(locationIds) {
           || v.programDetails.additional_fields);
       if (Array.isArray(selectedFields) && selectedFields.length) {
         fields = selectedFields;
-      } else if (!fields && Array.isArray(v.displayAdditionalFields)
-          && v.displayAdditionalFields.length) {
-        fields = v.displayAdditionalFields;
+      }
+      // (v4.9.453) Halnagad renders DynamicAdditionalFields from
+      // displayAdditionalFields (main+programme merged, display
+      // order) and binds values BY INDEX. A programDetails subset
+      // must never shadow it: aligning/truncating the rendered
+      // values array to a subset left male/female landed and
+      // hijra/training/MFS/abroad blank, with no missing proof.
+      if (Array.isArray(v.displayAdditionalFields)
+          && v.displayAdditionalFields.length
+          && (!displayFields453
+            || v.displayAdditionalFields.length
+              > displayFields453.length)) {
+        displayFields453 = v.displayAdditionalFields;
       }
       if (v.data && v.data !== v) consider(v.data);
     };
     consider(vmHead);
     if (headTarget) consider(headTarget);
     (allVms || []).forEach(consider);
-    return { values: values || firstValues, valuesArrays, fields };
+    return { values: values || firstValues, valuesArrays,
+      fields: displayFields453 || fields,
+      displayFields: displayFields453 };
   }
 
   // (v118) Deterministic programme option ids when the field
@@ -13829,9 +13842,23 @@ function fcChapraPaymentBanks(locationIds) {
     derivedProg.set(139, { number: Math.min(6,abroadByGender.male) });
     derivedProg.set(140, { number: Math.min(6,abroadByGender.female) });
     derivedProg.set(141, { number: Math.min(6,abroadByGender.hijra) });
-    // 138 (MFS provider): override-only, never guessed.
+    // 138 (MFS provider): exact panel pick only, never guessed.
+    // (v4.9.453) Head pick fallback when program_fields carrier
+    // was dropped; blank pick is exact missing below, not silent.
+    const mfsPick453 = Number(progOverrides[138]
+      ?? progOverrides['138']
+      ?? (headMember && headMember.mfs_provider_id) ?? 0);
+    if (mfsPick453 > 0) derivedProg.set(138, mfsPick453);
 
-    const controls = programmeOnly ? []
+    // (v4.9.453) Scoped Family Card Info / programme Tab Fill:
+    // programmeOnly used to empty controls, so rendered selects
+    // were never driven and zero/No values stayed visually blank
+    // even when a shadow model array verified. Collect controls
+    // for this scope only and drive programme selects exact;
+    // PMT controls are skipped in the loop below.
+    const progScope453 = programmeOnly && syncOpts
+      && ['family_card_info', 'program'].includes(syncOpts.scope428);
+    const controls = (programmeOnly && !progScope453) ? []
       : ((syncOpts && syncOpts.controls)
       || ((syncOpts && syncOpts.sharedControls) ? getSharedOptionControls() : collectOptionControls()));
     await waitForOptionItems(controls,
@@ -13937,6 +13964,7 @@ function fcChapraPaymentBanks(locationIds) {
       if (!c.isSelect) continue;
       const ident = identifyDynamicControl(c);
       if (!ident) continue;
+      if (programmeOnly && ident.kind === 'pmt') continue;
       if (ident.kind === 'pmt' && onlyPmtIds && !onlyPmtIds.has(Number(ident.id))) continue;
       if (ident.kind !== 'pmt' && onlyProgIds && !onlyProgIds.has(Number(ident.id))) continue;
       if (ident.kind === 'pmt') seenPmt.add(ident.id);
@@ -14016,6 +14044,7 @@ function fcChapraPaymentBanks(locationIds) {
         const currentVal = progEntry ? progModel : (c.vInst.internalValue ?? c.vInst.lazyValue);
         if (onlyEmpty && !isEmptyModelVal(currentVal)
             && !PROGRAM_COUNT_IDS.includes(Number(ident.id))
+            && !progScope453
             && !(forcePmt && forcePmt.qids && forcePmt.qids.has(Number(ident.id)))) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedProg.get(ident.id), progOverrides);
         if (!choice) { unfilled.push(`Program field ${ident.id} (${shortLabel})`); continue; }
@@ -14162,6 +14191,16 @@ function fcChapraPaymentBanks(locationIds) {
       && progFields.length > 0;
     const progWanted = pmtOnly428 ? new Set() : new Set([...derivedProg.keys(),
       ...(typeof eligibilityWantedIds === 'function' ? eligibilityWantedIds(defs, counts).prog : [])]);
+    // (v4.9.453) Every canonical field actually rendered on this
+    // tab is wanted/proven, incl. 138 with no panel pick.
+    const canonical453 = [75, 77, 142, 96, 138, 139, 140, 141];
+    if (!pmtOnly428 && Array.isArray(progFields)) {
+      for (const f of progFields) {
+        if (canonical453.includes(Number(f && f.id))) {
+          progWanted.add(Number(f.id));
+        }
+      }
+    }
     const progChoiceByFid = new Map();
     for (const fid of progWanted) {
       const ov = progOverrides[fid] ?? progOverrides[String(fid)];
@@ -14180,15 +14219,27 @@ function fcChapraPaymentBanks(locationIds) {
         const fallbackId = programFallbackId(fid, derivedProg.get(fid), progOverrides);
         if (fallbackId) choice = { ids: [fallbackId] };
       }
+      if (!choice && Number(fid) === 138) {
+        // Existing website MFS pick stands; blank stays missing.
+        for (const arr453 of progState.valuesArrays) {
+          const e453 = arr453.find((x) => x
+            && allowanceFieldId(x) === 138);
+          const cur453 = e453
+            ? Number(e453.allowance_program_additional_field_values_id
+              ?? e453.allow_addi_field_values_id) : 0;
+          if (cur453 > 0) { choice = { ids: [cur453] }; break; }
+        }
+      }
       if (choice) progChoiceByFid.set(Number(fid), Number(choice.ids[0]));
     }
     { const canonical=[75,77,142,96,138,139,140,141]; const defIds=Array.isArray(progFields)&&progFields.length?progFields.map(f=>Number(f.id)).filter(Number.isFinite):canonical;
-      if (Array.isArray(progFields) && progFields.length) {
-        for (const fid of [...progChoiceByFid.keys()]) {
-          if (!defIds.includes(Number(fid))) progChoiceByFid.delete(fid);
-        }
-      }
-      if (!pmtOnly428) for(const arr of progState.valuesArrays) alignIndexedEntries(arr,defIds,e=>allowanceFieldId(e),id=>({allowance_program_additional_field_id:id,allowance_program_additional_fields_id:id,allowance_program_additional_field_values_id:null,value:null}),background); }
+      // (v4.9.453) Never silently delete a wanted canonical
+      // choice or truncate rendered entries because definitions
+      // are a subset: keep/write/prove every wanted field, and
+      // preserve unknown entries when defs do not cover them.
+      const subset453 = [...progChoiceByFid.keys()]
+        .some((fid) => !defIds.includes(Number(fid)));
+      if (!pmtOnly428) for(const arr of progState.valuesArrays) alignIndexedEntries(arr,defIds,e=>allowanceFieldId(e),id=>({allowance_program_additional_field_id:id,allowance_program_additional_fields_id:id,allowance_program_additional_field_values_id:null,value:null}),background || subset453); }
     for (const [fid, wantId] of progChoiceByFid) {
       if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
       for (const progValues of progState.valuesArrays) {
@@ -14233,6 +14284,43 @@ function fcChapraPaymentBanks(locationIds) {
           : undefined;
         const ok = (background && !PROGRAM_COUNT_IDS.includes(Number(fid))) ? !isEmptyModelVal(cur) : Number(cur) === Number(wantId);
         if (!ok) { progMissing.push(Number(fid)); break; }
+      }
+    }
+    // (v4.9.453) Scoped proof: wanted canonical with no exact
+    // choice (138 blank pick) and index-shifted rendered entries
+    // are missing exact, never partial-done.
+    if (!pmtOnly428 && !background) {
+      for (const fid of progWanted) {
+        if (onlyProgIds && !onlyProgIds.has(Number(fid))) continue;
+        if (Number(fid) === 77 && Number(counts.femaleCount) === 0) continue;
+        if (!progChoiceByFid.has(Number(fid))
+            && !progMissing.includes(Number(fid))) {
+          progMissing.push(Number(fid));
+        }
+      }
+      if (Array.isArray(progFields) && progFields.length) {
+        progFields.forEach((f, idx453) => {
+          const fid = Number(f && f.id);
+          if (!progChoiceByFid.has(fid)) return;
+          if (onlyProgIds && !onlyProgIds.has(fid)) return;
+          for (const arr453 of progState.valuesArrays) {
+            const e453 = arr453[idx453];
+            if (!e453 || allowanceFieldId(e453) !== fid
+                || Number(e453.allowance_program_additional_field_values_id
+                  ?? e453.allow_addi_field_values_id)
+                  !== Number(progChoiceByFid.get(fid))) {
+              if (!progMissing.includes(fid)) progMissing.push(fid);
+              break;
+            }
+          }
+        });
+      }
+      for (const v453 of [vmHead, ...(allVms || [])]) {
+        if (v453 && (Array.isArray(v453.displayAdditionalFields)
+            || Array.isArray(v453.applicationAllowanceValues))
+            && typeof v453.$forceUpdate === 'function') {
+          try { v453.$forceUpdate(); } catch (_) {}
+        }
       }
     }
 
