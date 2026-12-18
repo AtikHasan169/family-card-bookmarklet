@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v298';
+  const FC_INJECT_ACTUAL_VERSION = 'v299';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -7828,6 +7828,34 @@ function fcChapraPaymentBanks(locationIds) {
     }
     return changed;
   }
+  // (v4.9.445) Same member order as panel: head Self first
+  // (target list), spouse second, remaining age descending;
+  // no husband: head, then age descending. Unknown DOB last.
+  function fcOrderMembers445(record) {
+    if (!record || !Array.isArray(record.family_members)) return;
+    const isSpouse445 = (m) => {
+      const rel = String((m && (m.relation || m.relationship
+        || m.relation_name || m.relationship_name)) || '')
+        .trim().toLowerCase();
+      return rel === 'husband' || rel === 'wife'
+        || rel === 'স্বামী' || rel === 'স্ত্রী'
+        || [159, 186].includes(Number(m
+          && (m.relationship_id || m.relation_id)));
+    };
+    const dob445 = (m) => fcDobKeyValue(m
+      && (m.dob || m.date_of_birth)) || '9999-12-31';
+    record.family_members = record.family_members
+      .map((m, i) => ({ m, i }))
+      .sort((a, b) => {
+        const sa = isSpouse445(a.m) ? 0 : 1;
+        const sb = isSpouse445(b.m) ? 0 : 1;
+        if (sa !== sb) return sa - sb;
+        if (sa === 0) return a.i - b.i;
+        const da = dob445(a.m), db = dob445(b.m);
+        if (da !== db) return da < db ? -1 : 1;
+        return a.i - b.i;
+      }).map((x) => x.m);
+  }
   function fcCanonicalizePayload(payload) {
     const conflicts = [];
     if (!payload || typeof payload !== 'object') return conflicts;
@@ -7932,6 +7960,7 @@ function fcChapraPaymentBanks(locationIds) {
     // Dump ownership validated above before spouse invariant:
     // a stale other-family dump never supplies spouse names.
     fcEnforceHeadSpouseInvariant(payload);
+    fcOrderMembers445(payload);
     if (payload.corrections && payload.corrections.members
         && typeof payload.corrections.members === 'object') {
       const nextCorr = {};
@@ -20572,6 +20601,24 @@ candidates.sort((a, b) => a.rank - b.rank);
       (nodes || getCachedVueNodes()).allVms, expectedId, expectedDob);
     return fcHalnagadCoreSignature(vm, info || halnagadTabInfo(vm), liveState);
   }
+  // (v4.9.445) Exact failed image slots from live previews:
+  // applicant/house placeholder, signature stable is named.
+  function fcHalImageFailedSlots445(vm) {
+    const slot445 = (keys) => keys.some((k) => vm && vm[k]
+      && !isPlaceholderPhotoValue(vm[k]));
+    const failed445 = [];
+    if (!slot445(['imageUrl','imageDataUrl',
+      'draftStoredImagePath','storedImagePath'])) failed445.push('image');
+    if (!slot445(['signUrl','signatureDataUrl',
+      'draftStoredSignaturePath','storedSignaturePath'])) {
+      failed445.push('signature');
+    }
+    if (!slot445(['houseImageUrl','houseDataUrl',
+      'draftStoredHouseImagePath','storedHouseImagePath'])) {
+      failed445.push('house_image');
+    }
+    return failed445;
+  }
   async function waitHalnagadSettle(beforeKey, timeoutMs, opts) {
     const o = opts || {};
     const t0 = Date.now();
@@ -20644,6 +20691,25 @@ candidates.sort((a, b) => a.rank - b.rank);
               hydrationProof: proof.ok ? proof.label : 'long-stable' };
           }
         }
+        // (v4.9.445) Image proof pending, busy none, identity
+        // match, signature stable: bounded exact failed slots,
+        // never hang reloading image.
+        if (info.key === 'image' && !proof.ok && !busy.length
+            && identityOk && fcHalRefreshFailedSaved445()
+            && fcHalVisiblePhotoCount445() >= 3) {
+          return { ok: true, vm, info, refreshFailedVisible: true,
+            hydrationProof: 'saved+visible' };
+        }
+        if (info.key === 'image' && !proof.ok && !busy.length
+            && identityOk && coreStable >= 2 && proofStable >= 2
+            && Date.now() - t0 > 8000) {
+          return { ok: false, vm, info, timedOut: true,
+            failedSlots: fcHalImageFailedSlots445(vm),
+            reason: 'image photo proof failed: '
+              + fcHalImageFailedSlots445(vm).join(', ')
+              + ' — placeholder/missing after reload; '
+              + 'press Auto-Fill to resume Image only' };
+        }
         if (busy.length) { sawBusy = true; stable = 0; quietSince = 0; lastSig = ''; }
         else {
           const tabOk = o.allowSameTab ? true : info.key !== beforeKey;
@@ -20695,7 +20761,7 @@ candidates.sort((a, b) => a.rank - b.rank);
   // later and wipe the next tab (photos included). If busy
   // clears but the promise never resolves, proceed. Stop is
   // honoured during the pending promise; hard cap 60s.
-  async function halnagadSaveAndSettle(opts) {
+  async function halnagadSaveAndSettleOnce445(opts) {
     const o = opts || {};
     const before = o.info || { key: o.beforeKey || '', keys: o.beforeKeys || [], idx: -1 };
     const beforeKey = before.key;
@@ -20878,6 +20944,25 @@ candidates.sort((a, b) => a.rank - b.rank);
               graceTab: info.key, hydrationProof: 'long-stable' });
           }
         }
+        if (info.key === 'image' && !proof.ok
+            && !state.busyFlags.length && identityOk
+            && fcHalRefreshFailedSaved445()
+            && fcHalVisiblePhotoCount445() >= 3) {
+          state.savedProven = true;
+          return finish(true, null, { refreshFailedVisible: true,
+            hydrationProof: 'saved+visible' });
+        }
+        if (info.key === 'image' && !proof.ok
+            && !state.busyFlags.length && identityOk
+            && coreStable >= 2 && proofStable >= 2
+            && Date.now() - t0 > 8000) {
+          return finish(false, 'image photo proof failed: '
+            + fcHalImageFailedSlots445(vm).join(', ')
+            + ' — placeholder/missing after reload; '
+            + 'press Auto-Fill to resume Image only',
+            { timedOut: true,
+              failedSlots: fcHalImageFailedSlots445(vm) });
+        }
         if (state.busyFlags.length) {
           sawBusy = true; stable = 0; quietSince = 0; lastSig = '';
           churnSince = 0;
@@ -20937,6 +21022,38 @@ candidates.sort((a, b) => a.rank - b.rank);
       + '; proof:' + (state.proofLabel || 'unknown')
       + (state.pending ? '; website save promise still pending' : '')
       + ') — press Auto-Fill to resume', { timedOut: true });
+  }
+  // (v4.9.445) Too Many Attempts on halnagad tab save:
+  // bounded short retry x/10, same tab/data preserved (no
+  // refill, no restart), exact stop Resume after cap.
+  async function halnagadSaveAndSettle(opts) {
+    const o445 = opts || {};
+    let result445 = await halnagadSaveAndSettleOnce445(o445);
+    for (let attempt445 = 1; attempt445 <= 10; attempt445++) {
+      if (result445.ok || result445.tabAdvanced
+          || result445.savedProven || o445.navigationOnly) break;
+      if (seqStopExplicit || halnagadSeqStop) break;
+      const err445 = window.__FC_LAST_WEBSITE_ERROR__;
+      const text445 = String(result445.reason || '') + ' '
+        + String((err445 && err445.text) || '');
+      if (!/too many attempts|\b429\b/i.test(text445)) break;
+      if (attempt445 === 10) {
+        result445 = { ...result445, timedOut: true,
+          reason: 'Too Many Attempts on '
+            + ((o445.info && o445.info.key) || o445.beforeKey || 'tab')
+            + ' save after 10/10 short retries — tab/data preserved; '
+            + 'press Auto-Fill to resume this tab' };
+        break;
+      }
+      const wait445 = [2000,4000,6000,8000,10000][(attempt445-1)%5];
+      seqStatusPill('Halnagad: Too Many Attempts — retry '
+        + attempt445 + '/10 in ' + Math.round(wait445/1000)
+        + 's, same tab/data preserved…');
+      await new Promise((r) => setTimeout(r, wait445));
+      if (seqStopExplicit || halnagadSeqStop) break;
+      result445 = await halnagadSaveAndSettleOnce445(o445);
+    }
+    return result445;
   }
   // (v4.9.431) User Stop must not leave the pill on
   // 'stopping now…' forever. That text was written
@@ -21137,6 +21254,36 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return out;
   }
+  // (v4.9.445) Saved + visible files proof: website toast
+  // 'saved but form refresh failed' means POST landed, only
+  // load()/show refresh failed. Visible non-placeholder
+  // photos on the identity-matched image tab are proof;
+  // refresh failure must not hang or fail landed photos.
+  function fcHalVisiblePhotoCount445() {
+    try {
+      if (typeof document === 'undefined') return 0;
+      let n445 = 0;
+      for (const img445 of document.querySelectorAll('img')) {
+        if (img445.closest && img445.closest(
+          '#fc-floating-root,#fc-helper-root,#fc-seq-status')) continue;
+        const src445 = img445.currentSrc || img445.src || '';
+        if (!src445 || isPlaceholderPhotoValue(src445)) continue;
+        if (/^(data:image|blob:)/i.test(src445)
+            || /\.(jpe?g|png|webp)(\?|$)/i.test(src445)
+            || /storage|upload|photo|image|signature|house/i.test(src445)) {
+          n445++;
+        }
+      }
+      return n445;
+    } catch (_) { return 0; }
+  }
+  function fcHalRefreshFailedSaved445() {
+    try {
+      const e445 = window.__FC_LAST_WEBSITE_ERROR__;
+      return !!(e445 && /saved/i.test(e445.text || '')
+        && /refresh/i.test(e445.text || ''));
+    } catch (_) { return false; }
+  }
   function fcHalPhotoProof(vm, payload, oldState, stagedState, detail) {
     const cur = fcHalPhotoState(vm, payload);
     const expected = (detail && detail.photos && detail.photos.expected) || {};
@@ -21193,6 +21340,11 @@ candidates.sort((a, b) => a.rank - b.rank);
       // replace that read back as the old photo is not saved.
       if (!entries[slot] || !entries[slot].replace) continue;
       failed.push(slot);
+    }
+    if (failed.length && fcHalRefreshFailedSaved445()
+        && fcHalVisiblePhotoCount445() >= 3) {
+      return { ok: true, failed: [], current: cur,
+        refreshFailedVisible: true };
     }
     return { ok: failed.length === 0, failed, current: cur };
   }
@@ -27788,6 +27940,33 @@ candidates.sort((a, b) => a.rank - b.rank);
       .filter((s) => s.status === 'failed').map((s) => s.key);
     fcReqResult.completedSteps = steps
       .filter((s) => s.status === 'done').map((s) => s.key);
+    // (v4.9.445) Reconcile photo count with step proof:
+    // Image tab done / photo slots done prove Photos 3/3
+    // even when a stale photos.done=0 carrier survived.
+    {
+      const imgStep445 = steps.find((x) => x.key === 'image');
+      const slotSteps445 = ['photo-image','photo-signature',
+        'photo-house_image'].map((k) =>
+          steps.find((x) => x.key === k));
+      const slotDone445 = slotSteps445
+        .filter((x) => x && x.status === 'done').length;
+      if ((imgStep445 && imgStep445.status === 'done')
+          || slotDone445 === 3) {
+        fcReqResult.photos = { done: 3, total: 3,
+          slots: { image: true, signature: true,
+            house_image: true } };
+      } else if (slotDone445 > Number(
+          (fcReqResult.photos || {}).done || 0)) {
+        const slots445 = { ...((fcReqResult.photos || {}).slots || {}) };
+        ['image','signature','house_image'].forEach((f, i) => {
+          if (slotSteps445[i] && slotSteps445[i].status === 'done') {
+            slots445[f] = true;
+          }
+        });
+        fcReqResult.photos = { done: slotDone445, total: 3,
+          slots: slots445 };
+      }
+    }
     // (v223) Summary verdict derives from final step outcomes:
     // match only when no required step/tab failed or is
     // incomplete; a failed Image tab can never read match.
@@ -27798,6 +27977,18 @@ candidates.sort((a, b) => a.rank - b.rank);
       && Number(fcReqResult.photos.done || 0)
         < Number(fcReqResult.photos.total || 3)
       && ['stopped','draft-ready','submitted'].includes(fcReqResult.status);
+    // (v4.9.445) Safety net: halnagad submitted/draft-ready
+    // with photos incomplete is exact incomplete, never
+    // submitted; Resume retries Image only.
+    if (photosIncomplete && fcReqResult.mode === 'halnagad'
+        && ['draft-ready','submitted'].includes(fcReqResult.status)) {
+      fcReqResult.status = 'stopped';
+      fcReqResult.stopStage = 'image';
+      fcReqResult.error = 'Incomplete — photos '
+        + Number(fcReqResult.photos.done || 0) + '/3 proven; '
+        + 'not submitted. Resume Image only.';
+      fcReqResult.finalizeResponse = null;
+    }
     if (((rb.status === 'match' || rb.status === 'incomplete')
         || (rb.status === 'pending' && fcReqResult.status === 'stopped'))
         && (failedReq.length || photosIncomplete)) {
@@ -36228,6 +36419,56 @@ candidates.sort((a, b) => a.rank - b.rank);
       no_of_people_score: house.no_of_people_score ?? null,
       no_of_room: house.no_of_room ?? null };
   }
+  // (v4.9.445) Halnagad photo proof from identity-proven
+  // /show beneficiary: all 3 slots non-placeholder stored
+  // values. A submitted token alone never proves photos.
+  function fcHalPhotoSlotsProven445(shown) {
+    const ben445 = (shown && shown.beneficiary) || {};
+    const slots = {};
+    for (const f of ['image','signature','house_image']) {
+      const v = ben445[f];
+      slots[f] = !!(v && !String(v).startsWith('data:')
+        && String(v).length > 3
+        && !isPlaceholderPhotoValue(v));
+    }
+    return { slots,
+      done: Object.values(slots).filter(Boolean).length };
+  }
+  // (v4.9.445) Actual /show data per enabled tab. Draft
+  // list 0/10 + submitted token is not completion: every
+  // enabled tab must carry real saved data, else tabs run.
+  function fcHalActualData445(shown, tabs) {
+    const ben445 = (shown && shown.beneficiary) || {};
+    const has = (v) => v !== undefined && v !== null
+      && String(v).trim() !== '' && String(v).trim() !== '0';
+    const checks445 = {
+      personal_info: () => has(ben445.father_name_bn)
+        && has(ben445.mother_name_bn) && has(ben445.mobile)
+        && has(ben445.marital_status),
+      address: () => has(ben445.permanent_division_id
+          || ben445.division_id)
+        && has(ben445.post_code || ben445.permanent_post_code),
+      image: () => fcHalPhotoSlotsProven445(shown).done === 3,
+      family_card_info: () => has(ben445.name_bn)
+        && (ben445.additional_fields || []).some((f) => f
+          && f.pivot && (has(f.pivot.allow_addi_field_values_id)
+            || has(f.pivot.value))),
+      bank_mfs_info: () => has(ben445.bank_name)
+        && has(ben445.branch_name),
+      eligibility: () => !shown.pmt_first_edit_allowed
+        || (Array.isArray(ben445.pmt_values)
+          && ben445.pmt_values.length > 0)
+        || has(ben445.house_size),
+      family_members: () => Array.isArray(ben445.family_members)
+        && ben445.family_members.length > 0
+        && ben445.family_members.every((r) => r
+          && has(r.name_bn || r.name_en)),
+      cash_usage: () => Array.isArray(ben445.cash_usages)
+        && ben445.cash_usages.some((r) => Number(r && r.amount) > 0),
+    };
+    return (tabs || []).filter((t) => checks445[t]
+      && !checks445[t]());
+  }
   async function fcReqHalnagadDirect(ctx, payload, eligibility) {
     fcReqThrowIfCancelled('halnagad eligibility');
     const vm = ctx.vm;
@@ -36373,15 +36614,24 @@ candidates.sort((a, b) => a.rank - b.rank);
     const resume = payload._fcResumeMeta || fcReqResumeMeta(payload);
     const existing = payload._fcExistingDraft || { kind: '' };
     const corrKeys = fcReqCorrectionKeys(payload);
-    if (fcSubmittedIdentityProof(shown, payload)
+    // (v4.9.445) Submitted token with Photos 0/3 is not a
+    // completed Request: fall through to tabs so Image
+    // uploads/proves, or exact incomplete + Resume Image.
+    const halPhotoProof445 = fcHalPhotoSlotsProven445(shown);
+    if ((fcSubmittedIdentityProof(shown, payload)
         || (existing.submitted && existing.identityMatch
-          && fcSubmittedNested(shown, payload))) {
+          && fcSubmittedNested(shown, payload)))
+        && halPhotoProof445.done === 3
+        && !fcHalActualData445(shown, halTabs.tabs).length) {
       const famSub = fcReqFamilyFrom(shown);
+      fcReqResultPatch({ photos: { done: 3, total: 3,
+        slots: halPhotoProof445.slots } });
       fcReqStep('readback', 'Read-back', 'done',
         'already submitted — /show verified, no repeat');
       fcReqStep('consent', 'Consent / final', 'skipped',
         'already submitted — finalize not repeated');
-      fcReqResultPatch({ status: 'submitted', openKind: 'applied',
+      fcReqResultPatch({ status: payload._fcRequestTest
+          ? 'draft-ready' : 'submitted', openKind: 'applied',
         familyId: famSub.familyId || (existing.identityMatch ? existing.familyId : '') || '',
         headName: famSub.headName || fcReqResult.headName || '',
         readback: { status: 'match',
@@ -37023,6 +37273,28 @@ candidates.sort((a, b) => a.rank - b.rank);
       // never restarts the fill. Uncertain save (timeout/no
       // response/5xx: server may have saved) checks /show proof
       // before any resend; proof present = saved, no duplicate.
+      // (v4.9.445) Empty save_tab payload never POSTs as
+      // success: tab must carry actual data keys (locked
+      // eligibility advisory is the only empty exception).
+      {
+        const dataKeys445 = Object.keys(payloadObj).filter((k) =>
+          !['token','save_tab','finalize','shifting_cause']
+            .includes(k)
+          && payloadObj[k] !== undefined && payloadObj[k] !== null
+          && payloadObj[k] !== ''
+          && !(Array.isArray(payloadObj[k])
+            && !payloadObj[k].length));
+        if (!dataKeys445.length
+            && !(tab === 'eligibility'
+              && !shown.pmt_first_edit_allowed)) {
+          fcReqStep(tab, tab, 'failed',
+            'empty save_tab payload — no actual data sent; '
+            + 'Resume this tab only');
+          throw fcReqError('halnagad ' + tab, new Error(
+            'empty save_tab payload for ' + tab
+            + ' — nothing saved, Resume this tab only'));
+        }
+      }
       let body = null;
       const saveAttempts = FC_REQ_AUTO_RESUME_MAX;
       for (let attempt = 1; attempt <= saveAttempts; attempt++) {
@@ -37101,6 +37373,17 @@ candidates.sort((a, b) => a.rank - b.rank);
           || !dobNow || dobNow !== dobWant) {
         fcReqStep(tab, tab, 'failed', 'identity mismatch on read-back');
         throw fcReqError('halnagad readback ' + tab, new Error('identity mismatch'));
+      }
+      // (v4.9.445) Wrong-draft guard: after-save /show draft
+      // must be the same draft as initial /show when both
+      // carry an id; a different draft proves nothing here.
+      if (shown && shown.draft && shown.draft.id
+          && shownTab && shownTab.draft && shownTab.draft.id
+          && String(shown.draft.id) !== String(shownTab.draft.id)) {
+        fcReqStep(tab, tab, 'failed',
+          'draft identity mismatch on read-back — Resume this tab only');
+        throw fcReqError('halnagad readback ' + tab, new Error(
+          'draft identity mismatch on /show read-back'));
       }
       if (tab === 'image') {
         // (v242) Bounded identity-proven /show re-reads when a
@@ -37460,6 +37743,19 @@ candidates.sort((a, b) => a.rank - b.rank);
         ? 'server halnagad /show read-back'
         : (famResolved.scoreSource || fcReqResult.scoreSource || ''),
       openKind: payload._fcRequestTest ? 'draft' : 'applied' });
+    // (v4.9.445) Final photo gate: draft-ready/submitted
+    // requires Photos 3/3 proven, whatever tab steps claim.
+    if (Number((fcReqResult.photos || {}).done || 0) < 3
+        && !tabFailures.some((f) => f.key === 'image')) {
+      const done445 = Number((fcReqResult.photos || {}).done || 0);
+      tabFailures.push({ key: 'image',
+        message: 'photos ' + done445 + '/3 proven — Resume Image only' });
+      fcReqStep('image', 'image', 'failed',
+        'photos ' + done445 + '/3 proven — Resume Image only');
+      fcReqResultPatch({ readback: { status: 'incomplete',
+        detail: 'incomplete — failed/incomplete: photos; '
+          + 'halnagad /show after every tab' } });
+    }
     if (tabFailures.length) {
       fcReqStep('consent', 'Consent / final', 'skipped',
         'not finalized — incomplete tabs: '
@@ -37521,6 +37817,9 @@ candidates.sort((a, b) => a.rank - b.rank);
           }).map(fcReqPmtLabel) : [];
       const cashTotal = cashRows.reduce((n, r) => n + (Number(r.amount) || 0), 0);
       const submitMissing = [...new Set([
+          ...(Number((fcReqResult.photos || {}).done || 0) < 3
+            ? ['photos ' + Number((fcReqResult.photos || {}).done || 0)
+              + '/3 proven — Resume Image only'] : []),
           ...(tabs.includes('eligibility') && shown.pmt_first_edit_allowed
             ? pmtBuilt.missing : []),
           // (v406 C M8) Locked PMT sends none; differing
@@ -37545,15 +37844,19 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (resume.failedStep === 'consent' || resume.failedStep === 'finalize'
         || resume.completed.has('consent')) {
       try { shown = await show(); } catch (_) {}
-      const alreadySub = fcSubmittedIdentityProof(shown, payload);
+      const alreadySub = fcSubmittedIdentityProof(shown, payload)
+        && fcHalPhotoSlotsProven445(shown).done === 3;
       if (alreadySub) {
+        fcReqResultPatch({ photos: { done: 3, total: 3,
+          slots: fcHalPhotoSlotsProven445(shown).slots } });
         fcReqCaptureIds(shown, 'halnagad /show',
           { scoreSource: 'server halnagad /show read-back' });
         await fcReqResolvePreviewFromList(vm, payload, 'applied');
         const famA = fcReqFamilyFrom(shown, { submitted: true });
         fcReqStep('consent', 'Consent / final', 'done',
           'already submitted — /show verified, finalize not repeated');
-        fcReqResultPatch({ status: 'submitted', openKind: 'applied',
+        fcReqResultPatch({ status: payload._fcRequestTest
+            ? 'draft-ready' : 'submitted', openKind: 'applied',
           familyId: famA.familyId || '', headName: famA.headName
             || fcReqResult.headName || '' });
         const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,

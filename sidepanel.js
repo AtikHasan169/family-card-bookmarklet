@@ -1031,6 +1031,35 @@ function fcEnforceHeadSpouseInvariant(record) {
   }
   return changed;
 }
+// (v4.9.445) Atik member order: head first (separate card/
+// Self row), spouse second, remaining members age descending
+// (oldest first, DOB ascending); no husband: head, then age
+// descending. Unknown DOB last, stable. Panel/payload/
+// AutoFill/Request/identity proof all use this order.
+function fcOrderMembers445(record) {
+  if (!record || !Array.isArray(record.family_members)) return;
+  const isSpouse445 = (m) => {
+    const rel = String((m && (m.relation || m.relationship
+      || m.relation_name || m.relationship_name)) || '')
+      .trim().toLowerCase();
+    return rel === 'husband' || rel === 'wife'
+      || rel === 'স্বামী' || rel === 'স্ত্রী'
+      || [159, 186].includes(Number(m
+        && (m.relationship_id || m.relation_id)));
+  };
+  const dob445 = (m) => fcRecordDobKey(m) || '9999-12-31';
+  record.family_members = record.family_members
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => {
+      const sa = isSpouse445(a.m) ? 0 : 1;
+      const sb = isSpouse445(b.m) ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      if (sa === 0) return a.i - b.i;
+      const da = dob445(a.m), db = dob445(b.m);
+      if (da !== db) return da < db ? -1 : 1;
+      return a.i - b.i;
+    }).map((x) => x.m);
+}
 function fcCanonicalizeFamilyRecord(record, opts) {
   const conflicts = [];
   if (!record || typeof record !== 'object') return conflicts;
@@ -1169,6 +1198,7 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   }
   // Dump ownership validated above before spouse invariant.
   fcEnforceHeadSpouseInvariant(record);
+  fcOrderMembers445(record);
   if (record.corrections && record.corrections.members
       && typeof record.corrections.members === 'object') {
     const nextCorr = {};
@@ -1265,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.444-live';
+const CURRENT_VERSION_TAG = 'v4.9.445-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.444-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v298';
+const EXPECTED_INJECTOR_VERSION = 'v299';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -28797,7 +28827,7 @@ STRICT NAME EXTRACTION & CROSS-VERIFICATION RULES:
 1. NEVER READ FROM SIGNATURE: Extract 'name_bn' and 'name_en' ONLY from the printed "নাম:" and "Name:" text fields.
 2. EXACT NAME COPY: Copy every name character-for-character exactly as printed on the card, including every space, dot and punctuation mark. This applies to 'name_bn', 'name_en', 'father_name_bn', 'father_name_en', 'mother_name_bn' and 'mother_name_en' for the head and every family member. Do not add or remove a space after MD./MST./Mst. or between name parts: if the card prints "MD.APTAB" with no space, return "MD.APTAB", never "MD. APTAB"; if the card prints a space, keep that space. Do not normalize, correct or respell any name, even if the printed spelling looks wrong.
 3. PARENTS' ENGLISH NAMES (HEAD ONLY): For 'head' ONLY, phonetically transliterate Bengali father and mother names into uppercase English letters ("মোঃ" -> "MD.", "মোছাঃ" -> "MST.").
-4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. Keep 'family_members' in the exact order the documents appear in the images (document order) — never move the Husband or anyone else first, never sort by age.
+4. PRIMARY APPLICANT (WIFE = 'head'): The female cardholder in Section 1 MUST be assigned as 'head'. Order 'family_members': spouse (Husband/Wife) first, then remaining members age descending (oldest first); no spouse means age descending only. Head stays separate in Section 1.
 5. All numbers (NID, BRN, DOB) must use English digits (0-9). All dates ('dob') MUST be formatted strictly as DD-MM-YYYY.
 6. PROFESSION ALIAS: Only when a document explicitly proves it, set "profession_alias" to "mpo_teacher" for এমপিওভুক্ত/MPO Teacher, "government_teacher" for সরকারি/Government Teacher, or "private_non_mpo_teacher" for বেসরকারি (নন-এমপিও)/Private (Non-MPO) Teacher. Ambiguous "Teacher" or "শিক্ষক" alone MUST stay blank; never guess MPO/Government/Private.
 
@@ -30750,10 +30780,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     }
   }
 
-  // (v4.9.385) Members stay in input/document order on every
-  // path (extract, pull, import, session, payload): no husband-
-  // first, no age/DOB sorting — Member 2 stays second so the
-  // panel matches the documents being checked.
+  // (v4.9.445) Member order head/spouse/age descending is
+  // applied in fcCanonicalizeFamilyRecord on every path.
 
   if (raw?.form_defaults) {
     if (!areaPresets.ward_no && raw.form_defaults.ward_no) areaPresets.ward_no = s(raw.form_defaults.ward_no);
@@ -32922,6 +32950,7 @@ function renderExtractedCards(data) {
   if (data && typeof fcRunFamilyGraph === 'function') {
     fcRunFamilyGraph(data);
   }
+  if (data) fcOrderMembers445(data);
   // (v4.9.239) Invariant before DOM build, every render/open.
   if (data) sanitizeBenefitCardsInData(data);
   const container = $('visualCards');
@@ -36063,6 +36092,46 @@ function saveRequestResult(r) {
     clean.draftId = ''; clean.draftIdMasked = '';
     clean.recordId = ''; clean.recordIdMasked = '';
   }
+  // (v4.9.445) Reconcile: Image/photo steps done prove
+  // Photos 3/3 over a stale done=0 carrier; draft-only
+  // (test, no finalize response) is draft-ready, never
+  // Submitted.
+  {
+    const img445 = (clean.steps || []).find((x) => x.key === 'image');
+    const slotKeys445 = ['photo-image','photo-signature',
+      'photo-house_image'];
+    const slotDone445 = slotKeys445.filter((k) =>
+      (clean.steps || []).some((x) => x.key === k
+        && x.status === 'done')).length;
+    if ((img445 && img445.status === 'done') || slotDone445 === 3) {
+      clean.photos = { done: 3, total: 3,
+        slots: { image: true, signature: true, house_image: true } };
+    } else if (slotDone445 > Number((clean.photos || {}).done || 0)) {
+      clean.photos = { ...(clean.photos || {}),
+        done: slotDone445, total: 3 };
+    }
+    if (clean.test && clean.status === 'submitted'
+        && !clean.finalizeResponse) clean.status = 'draft-ready';
+  }
+  // (v4.9.445) Halnagad submitted/draft-ready with photos
+  // incomplete (incl. restored old result) is exact
+  // incomplete, never submitted; Resume Image only.
+  if (clean.mode === 'halnagad'
+      && ['submitted','draft-ready'].includes(clean.status)
+      && Number((clean.photos || {}).done || 0) < 3) {
+    clean.status = 'stopped'; clean.stopStage = 'image';
+    clean.error = 'Incomplete — photos '
+      + Number((clean.photos || {}).done || 0)
+      + '/3 proven; not submitted. Resume Image only.';
+    clean.finalizeResponse = null;
+    const img445 = (clean.steps || []).find((x) => x.key === 'image');
+    if (img445 && img445.status !== 'done') {
+      img445.status = 'failed';
+      img445.detail = 'photos '
+        + Number((clean.photos || {}).done || 0)
+        + '/3 proven — Resume Image only';
+    }
+  }
   clean.steps = normalizeRequestProgressSteps(clean);
   clean.readback = requestReadbackSummary(clean);
   clean.advisoryMissing = requestMissingReconciled(
@@ -36695,7 +36764,16 @@ function normalizeRequestProgressSteps(r) {
   else if (verification === 'failed') set('verification', 'failed', stage || 'failed');
   if (final && r.status !== 'stopped') {
     for (const step of steps) {
-      if (step.status === 'pending' || step.status === 'running') {
+      // (v4.9.445) Pending tab never ran: skipped/not
+      // attempted, never a done tick (screenshot Image tab
+      // ticked while Photos 0/3, Request did nothing).
+      if (step.status === 'pending') {
+        step.status = 'skipped';
+        step.detail = step.key === 'consent' && r.status === 'draft-ready'
+          ? 'skipped — ' + requestResultModeLabel(r) + ' only, not submitted'
+          : ((step.detail ? step.detail + ' — ' : '')
+            + 'not attempted');
+      } else if (step.status === 'running') {
         step.status = step.key === 'consent' && r.status === 'draft-ready'
           ? 'skipped' : 'done';
         if (step.key === 'consent' && r.status === 'draft-ready') {

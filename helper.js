@@ -20,7 +20,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v59';
+    var HELPER_VERSION = 'helper-v60';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -70,7 +70,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 18;
+    var AUDIT_SCHEMA_VERSION = 19;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1388,6 +1388,15 @@
       out.health_condition_id = out.health_status_id;
       var disType = auditOptionId(out.disability_type_id, 'disability');
       if (!Number.isNaN(disType)) out.disability_type_id = disType;
+      // (v4.9.445/helper-v60) Disabled Yes + disability type
+      // (e.g. 256 Multiple) is Person with Disability (206):
+      // a stale correction health 203 must not create a false
+      // medium finding over panel health 206.
+      if (Number(out.is_disabled) === 1 && out.disability_type_id
+          && Number(out.health_condition_id) === 203) {
+        out.health_condition_id = 206;
+        out.health_status_id = 206;
+      }
       return out;
     }
     function photoPresence(payload, meta) {
@@ -2019,7 +2028,7 @@
         if (!unavailable.dss && ssnp && cardList.indexOf(162) >= 0 && !dss) add('medium', label + ': SSNP ও সমাজসেবা ভাতা আছে, কিন্তু DSS ‘না’ দেওয়া আছে');
         if (!unavailable.ssnp && dss && !ssnp) add('medium', label + ': DSS ‘হ্যাঁ’, কিন্তু SSNP ‘না’');
         var disabled = Number(pick(m, ['is_disabled', 'disabled']) || 0), health = Number(pick(m, ['health_status_id', 'health_condition_id']) || 0);
-        if (!unavailable.health && disabled && health && health !== 206) add('medium', label + ': প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়');
+        if (!unavailable.health && disabled && health && [204, 205, 206].indexOf(health) < 0) add('medium', label + ': প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়');
         if (!unavailable.health && !unavailable.disabled && health === 206 && !disabled) add('medium', label + ': স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা ‘না’ দেওয়া আছে');
         if (!unavailable.disabilityType && disabled && !pick(m, ['disability_type_id'])) add('low', label + ': প্রতিবন্ধিতার ধরন নেই');
         // Broader conservative checks (helper-v25). Each fires only
