@@ -1,0 +1,1739 @@
+{
+  "version": 1,
+  "constants": {
+    "bank_default": {
+      "bank_id": 1,
+      "branch_id": 7815,
+      "district_id": 48
+    },
+    "chapra_wards": {
+      "7": 42765,
+      "8": 42766,
+      "9": 42767
+    },
+    "chapra_post_code": "7010",
+    "cash_usage_cap": 2500,
+    "cash_usage_other_id": 274,
+    "income_range_pct": 0.07,
+    "head_domestic_income": 55000,
+    "urls": {
+      "pages": "https://atikhasan169.github.io/family-card-bookmarklet/",
+      "gateway": "https://gateway.bhata.gov.bd",
+      "api": "https://familycard-api.bhata.gov.bd",
+      "geminiweb": "https://geminiweb.up.railway.app"
+    }
+  },
+  "tables": {
+    "RELATION_OPTIONS": [
+      {
+        "value": "Auto",
+        "label": "Auto (Son / Daughter)",
+        "id": null,
+        "gender": null
+      },
+      {
+        "value": "Son",
+        "label": "Son (পুত্র)",
+        "id": 160,
+        "gender": "Male"
+      },
+      {
+        "value": "Daughter",
+        "label": "Daughter (কন্যা)",
+        "id": 161,
+        "gender": "Female"
+      },
+      {
+        "value": "Husband",
+        "label": "Husband (স্বামী)",
+        "id": 159,
+        "gender": "Male"
+      },
+      {
+        "value": "Wife",
+        "label": "Wife (স্ত্রী)",
+        "id": 186,
+        "gender": "Female"
+      },
+      {
+        "value": "Father",
+        "label": "Father (পিতা)",
+        "id": 157,
+        "gender": "Male"
+      },
+      {
+        "value": "Mother",
+        "label": "Mother (মাতা)",
+        "id": 158,
+        "gender": "Female"
+      },
+      {
+        "value": "Grandfather",
+        "label": "Grandfather (দাদা)",
+        "id": 173,
+        "gender": "Male"
+      },
+      {
+        "value": "Grandmother",
+        "label": "Grandmother (দাদী)",
+        "id": 174,
+        "gender": "Female"
+      },
+      {
+        "value": "Brother",
+        "label": "Brother (ভাই)",
+        "id": 175,
+        "gender": "Male"
+      },
+      {
+        "value": "Sister",
+        "label": "Sister (বোন)",
+        "id": 176,
+        "gender": "Female"
+      },
+      {
+        "value": "Father-in-law",
+        "label": "Father-in-law (শ্বশুর)",
+        "id": 177,
+        "gender": "Male"
+      },
+      {
+        "value": "Mother-in-law",
+        "label": "Mother-in-law (শ্বাশুড়ি)",
+        "id": 178,
+        "gender": "Female"
+      },
+      {
+        "value": "Brother-in-law",
+        "label": "Brother-in-law (দেবর)",
+        "id": 179,
+        "gender": "Male"
+      },
+      {
+        "value": "Sister-in-law",
+        "label": "Sister-in-law (ননদ)",
+        "id": 180,
+        "gender": "Female"
+      },
+      {
+        "value": "Son-in-law",
+        "label": "Son-in-law (জামাতা)",
+        "id": 187,
+        "gender": "Male"
+      },
+      {
+        "value": "Daughter-in-law",
+        "label": "Daughter-in-law (ছেলের বউ)",
+        "id": 182,
+        "gender": "Female"
+      },
+      {
+        "value": "Grandson",
+        "label": "Grandson (নাতি)",
+        "id": 183,
+        "gender": "Male"
+      },
+      {
+        "value": "Granddaughter",
+        "label": "Granddaughter (নাতিন)",
+        "id": 184,
+        "gender": "Female"
+      },
+      {
+        "value": "Paid Domestic Worker",
+        "label": "Paid Domestic Worker (বেতনভুক্ত গৃহকর্মী)",
+        "id": 262,
+        "gender": null
+      },
+      {
+        "value": "Other Relative",
+        "label": "Other Relative (অন্যান্য আত্মীয়)",
+        "id": 263,
+        "gender": null
+      },
+      {
+        "value": "Non-Relative",
+        "label": "Non-Relative (অনাত্মীয়)",
+        "id": 264,
+        "gender": null
+      },
+      {
+        "value": "Brother/Sister-in-law",
+        "label": "Brother/Sister-in-law (শ্যালক/শ্যালিকা)",
+        "id": 265,
+        "gender": null
+      }
+    ],
+    "DOC_TYPE_OPTIONS": [
+      {
+        "value": "NID",
+        "label": "NID (National ID)"
+      },
+      {
+        "value": "BRN",
+        "label": "BRN (Birth Certificate)"
+      }
+    ],
+    "GENDER_OPTIONS": [
+      {
+        "value": "Male",
+        "label": "Male (পুরুষ)",
+        "id": 1
+      },
+      {
+        "value": "Female",
+        "label": "Female (নারী)",
+        "id": 2
+      },
+      {
+        "value": "Other",
+        "label": "Other (হিজড়া)",
+        "id": 3
+      }
+    ],
+    "RELIGION_OPTIONS": [
+      {
+        "value": "Islam",
+        "label": "ইসলাম (Islam)",
+        "id": 96
+      },
+      {
+        "value": "Hinduism",
+        "label": "হিন্দু (Hinduism)",
+        "id": 97
+      },
+      {
+        "value": "Buddhism",
+        "label": "বৌদ্ধ (Buddhism)",
+        "id": 98
+      },
+      {
+        "value": "Christianity",
+        "label": "খ্রিস্টান (Christianity)",
+        "id": 99
+      },
+      {
+        "value": "Other",
+        "label": "অন্যান্য (Other)",
+        "id": 100
+      }
+    ],
+    "AREA_TYPE_OPTIONS": [
+      {
+        "value": 1,
+        "label": "পল্লী / ইউনিয়ন (Polli / Union)"
+      },
+      {
+        "value": 2,
+        "label": "পৌরসভা (Pourashava)"
+      },
+      {
+        "value": 3,
+        "label": "সিটি কর্পোরেশন (City Corporation)"
+      }
+    ],
+    "ETHNIC_OPTIONS": [
+      {
+        "value": 0,
+        "label": "না (No)"
+      },
+      {
+        "value": 1,
+        "label": "হ্যাঁ (Yes)"
+      }
+    ],
+    "PROFESSION_OPTIONS": [
+      {
+        "id": 109,
+        "label": "শ্রমজীবী / Laborer"
+      },
+      {
+        "id": 181,
+        "label": "গৃহীনি / House Wife"
+      },
+      {
+        "id": 150,
+        "label": "দিনমজুর / Day Laborer"
+      },
+      {
+        "id": 151,
+        "label": "কৃষিকাজ / Farmer"
+      },
+      {
+        "id": 149,
+        "label": "ব্যবসা / Business"
+      },
+      {
+        "id": 107,
+        "label": "চাকুরি / Service"
+      },
+      {
+        "id": 106,
+        "label": "শিক্ষার্থী / Student"
+      },
+      {
+        "id": 108,
+        "label": "কর্মহীন / Unemployed"
+      },
+      {
+        "id": 110,
+        "label": "অন্যান্য / Others"
+      }
+    ],
+    "LIVELIHOOD_OPTIONS": [
+      {
+        "id": 210,
+        "label": "কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন) / Agriculture"
+      },
+      {
+        "id": 211,
+        "label": "ব্যবসা / Business"
+      },
+      {
+        "id": 212,
+        "label": "বেসরকারি চাকরি / Private Job"
+      },
+      {
+        "id": 213,
+        "label": "সরকারি চাকরি / Govt Job"
+      },
+      {
+        "id": 214,
+        "label": "কৃষি/অকৃষি দিনমজুর / Agricultural/Non-Agricultural Day Laborer"
+      },
+      {
+        "id": 215,
+        "label": "গার্মেন্টস কর্মী / Garment Worker"
+      },
+      {
+        "id": 216,
+        "label": "রিকশা/ভ্যানচালক / Rickshaw/Van Driver"
+      },
+      {
+        "id": 217,
+        "label": "পরিবহন শ্রমিক / Transport Worker"
+      },
+      {
+        "id": 218,
+        "label": "হোটেল/রেস্টুরেন্ট কর্মী / Hotel/Restaurant Worker"
+      },
+      {
+        "id": 219,
+        "label": "গৃহকর্মী / Domestic Worker"
+      },
+      {
+        "id": 220,
+        "label": "ছাত্র/ছাত্রী / Student"
+      },
+      {
+        "id": 221,
+        "label": "শিক্ষানবিশ / Apprentice"
+      },
+      {
+        "id": 222,
+        "label": "বেকার / Unemployed"
+      },
+      {
+        "id": 223,
+        "label": "অবসরপ্রাপ্ত/পেনশনভোগী / Retired/Pensioner"
+      },
+      {
+        "id": 224,
+        "label": "বয়স্ক/অক্ষম/অসুস্থ / Elderly/Disabled/Sick"
+      },
+      {
+        "id": 225,
+        "label": "গৃহিণী / Homemaker"
+      },
+      {
+        "id": 275,
+        "label": "প্রযোজ্য নয়(শিশুদের ক্ষেত্রে) / Not Applicable (child)"
+      },
+      {
+        "id": 226,
+        "label": "অন্যান্য / Others"
+      }
+    ],
+    "ABROAD_COUNTRY_OPTIONS": [
+      {
+        "value": "saudi",
+        "label": "সৌদি আরব / Saudi Arabia",
+        "income": 420000
+      },
+      {
+        "value": "uae",
+        "label": "সংযুক্ত আরব আমিরাত / UAE",
+        "income": 420000
+      },
+      {
+        "value": "qatar",
+        "label": "কাতার / Qatar",
+        "income": 360000
+      },
+      {
+        "value": "kuwait",
+        "label": "কুয়েত / Kuwait",
+        "income": 480000
+      },
+      {
+        "value": "oman",
+        "label": "ওমান / Oman",
+        "income": 360000
+      },
+      {
+        "value": "malaysia",
+        "label": "মালয়েশিয়া / Malaysia",
+        "income": 480000
+      },
+      {
+        "value": "singapore",
+        "label": "সিঙ্গাপুর / Singapore",
+        "income": 600000
+      },
+      {
+        "value": "south_korea",
+        "label": "দক্ষিণ কোরিয়া / South Korea",
+        "income": 2160000
+      },
+      {
+        "value": "japan",
+        "label": "জাপান / Japan",
+        "income": 1800000
+      },
+      {
+        "value": "italy_europe",
+        "label": "ইতালি / ইউরোপ / Italy/Europe",
+        "income": 1440000
+      },
+      {
+        "value": "china",
+        "label": "চীন / China",
+        "income": 600000
+      },
+      {
+        "value": "other",
+        "label": "অন্য দেশ / Other country",
+        "income": 360000
+      }
+    ],
+    "MARITAL_OPTIONS": [
+      {
+        "id": 101,
+        "label": "বিবাহিত / Married"
+      },
+      {
+        "id": 102,
+        "label": "অবিবাহিত / Unmarried"
+      },
+      {
+        "id": 103,
+        "label": "বিধবা / Widow"
+      },
+      {
+        "id": 104,
+        "label": "স্বামী নিগৃহীতা / Separated"
+      },
+      {
+        "id": 244,
+        "label": "তালাকপ্রাপ্ত / Divorced"
+      },
+      {
+        "id": 245,
+        "label": "দাম্পত্য বিচ্ছিন্ন / Maritally Separated"
+      },
+      {
+        "id": 276,
+        "label": "বিপত্নীক / Widower"
+      }
+    ],
+    "HOME_COMBOS": [
+      {
+        "floor": 539,
+        "wall": 340,
+        "roof": 396,
+        "label": "মেঝে মাটি + দেয়াল মাটি + ছাদ টিন"
+      },
+      {
+        "floor": 539,
+        "wall": 338,
+        "roof": 396,
+        "label": "মেঝে মাটি + দেয়াল টিন + ছাদ টিন"
+      },
+      {
+        "floor": 539,
+        "wall": 341,
+        "roof": 396,
+        "label": "মেঝে মাটি + দেয়াল সিমেন্ট + ছাদ টিন"
+      },
+      {
+        "floor": 537,
+        "wall": 338,
+        "roof": 396,
+        "label": "মেঝে ঢালাই + দেয়াল টিন + ছাদ টিন"
+      },
+      {
+        "floor": 537,
+        "wall": 341,
+        "roof": 396,
+        "label": "মেঝে ঢালাই + দেয়াল সিমেন্ট + ছাদ টিন"
+      },
+      {
+        "floor": 537,
+        "wall": 341,
+        "roof": 398,
+        "label": "মেঝে ঢালাই + দেয়াল সিমেন্ট + ছাদ সিমেন্ট"
+      },
+      {
+        "floor": 538,
+        "wall": 341,
+        "roof": 398,
+        "label": "মেঝে টাইলস + দেয়াল সিমেন্ট + ছাদ সিমেন্ট"
+      }
+    ],
+    "WALL_ROOF_COMBOS": [
+      {
+        "wall": 340,
+        "roof": 396,
+        "label": "মাটির দেয়াল + টিন ছাদ"
+      },
+      {
+        "wall": 338,
+        "roof": 396,
+        "label": "টিন/কাঠের দেয়াল + টিন ছাদ"
+      },
+      {
+        "wall": 341,
+        "roof": 396,
+        "label": "ইট/সিমেন্ট দেয়াল + টিন ছাদ"
+      },
+      {
+        "wall": 341,
+        "roof": 398,
+        "label": "ইট/সিমেন্ট দেয়াল + ইট/সিমেন্ট ছাদ"
+      }
+    ],
+    "PMT_KITCHEN_OPTIONS": [
+      {
+        "id": 297,
+        "label": "হ্যা"
+      },
+      {
+        "id": 298,
+        "label": "না"
+      }
+    ],
+    "PMT_DINING_OPTIONS": [
+      {
+        "id": 291,
+        "label": "হ্যা"
+      },
+      {
+        "id": 292,
+        "label": "না"
+      }
+    ],
+    "PMT_LAND_OPTIONS": [
+      {
+        "id": 405,
+        "label": "০.৫০ একর বা তার কম"
+      },
+      {
+        "id": 406,
+        "label": "০.৫১-১.৫ একর পর্যন্ত"
+      },
+      {
+        "id": 407,
+        "label": "১.৫ একর বা তার বেশি"
+      },
+      {
+        "id": 408,
+        "label": "কোন জমি নেই"
+      }
+    ],
+    "PMT_OWNERSHIP_OPTIONS": [
+      {
+        "id": 572,
+        "label": "নিজস্ব"
+      },
+      {
+        "id": 573,
+        "label": "ভাড়া (একক)"
+      },
+      {
+        "id": 574,
+        "label": "ভাড়া (সাবলেট)"
+      },
+      {
+        "id": 575,
+        "label": "বিনা ভাড়া"
+      },
+      {
+        "id": 605,
+        "label": "সরকারী খাস জমি/ আশ্রয়ন"
+      }
+    ],
+    "PMT_WATER_OPTIONS": [
+      {
+        "id": 399,
+        "label": "টিউবওয়েল"
+      },
+      {
+        "id": 400,
+        "label": "সাপ্লাই"
+      },
+      {
+        "id": 401,
+        "label": "ঝরনা/ছড়া/ঝিরি"
+      },
+      {
+        "id": 543,
+        "label": "বোতলজাত পানি"
+      },
+      {
+        "id": 544,
+        "label": "কূপ/কুয়া"
+      },
+      {
+        "id": 545,
+        "label": "পুকুর/নদী/খাল/লেক"
+      },
+      {
+        "id": 546,
+        "label": "বৃষ্টির পানি"
+      },
+      {
+        "id": 547,
+        "label": "ওয়াটার এটিএম বুথ (ড্রিংকওয়েল)"
+      }
+    ],
+    "PMT_LATRINE_OPTIONS": [
+      {
+        "id": 386,
+        "label": "স্যানিটারি/ উন্নত ল্যাট্রিন"
+      },
+      {
+        "id": 387,
+        "label": "পিট/গর্ত"
+      },
+      {
+        "id": 388,
+        "label": "কাঁচা/ঝুলন্ত"
+      }
+    ],
+    "PMT_ELECTRICITY_OPTIONS": [
+      {
+        "id": 568,
+        "label": "জাতীয় গ্রিড"
+      },
+      {
+        "id": 569,
+        "label": "সৌরবিদ্যুৎ(সোলার)"
+      },
+      {
+        "id": 570,
+        "label": "বিদ্যুৎ সুবিধা নেই"
+      }
+    ],
+    "PMT_FUEL_OPTIONS": [
+      {
+        "id": 549,
+        "label": "খড়/পাতা/তুষ/ভূষি"
+      },
+      {
+        "id": 550,
+        "label": "কাঠ/খড়ি/লাকড়ি"
+      },
+      {
+        "id": 551,
+        "label": "কয়লা/চারকোল/শুকনো গোবর"
+      },
+      {
+        "id": 552,
+        "label": "কেরোসিন/প্যারাফিন"
+      },
+      {
+        "id": 553,
+        "label": "পেট্রোল/ডিজেল"
+      },
+      {
+        "id": 554,
+        "label": "বিদ্যুৎ"
+      },
+      {
+        "id": 555,
+        "label": "সাপ্লাই গ্যাস"
+      },
+      {
+        "id": 556,
+        "label": "এলপিজি গ্যাস"
+      },
+      {
+        "id": 557,
+        "label": "বায়োগ্যাস"
+      },
+      {
+        "id": 558,
+        "label": "অন্যান্য"
+      }
+    ],
+    "PMT_OCCUPATION_OPTIONS": [
+      {
+        "id": 402,
+        "label": "কৃষি খাতে শ্রম"
+      },
+      {
+        "id": 403,
+        "label": "অকৃষি খাতে শ্রম"
+      },
+      {
+        "id": 404,
+        "label": "শ্রমিক/দিনমজুর নেই"
+      }
+    ],
+    "PMT_LPG_OPTIONS": [
+      {
+        "id": 590,
+        "label": "০ কেজি"
+      },
+      {
+        "id": 580,
+        "label": "০৫ কেজি"
+      },
+      {
+        "id": 581,
+        "label": "১০ কেজি"
+      },
+      {
+        "id": 582,
+        "label": "১২ কেজি"
+      },
+      {
+        "id": 583,
+        "label": "১৫ কেজি"
+      },
+      {
+        "id": 584,
+        "label": "২০ কেজি"
+      },
+      {
+        "id": 585,
+        "label": "২৫ কেজি"
+      },
+      {
+        "id": 586,
+        "label": "৩০ কেজি"
+      },
+      {
+        "id": 587,
+        "label": "৩৫ কেজি"
+      },
+      {
+        "id": 588,
+        "label": "৪০ কেজি"
+      },
+      {
+        "id": 589,
+        "label": "৫০ কেজি"
+      }
+    ],
+    "PMT_DIESEL_OPTIONS": [
+      {
+        "id": 596,
+        "label": "০ কেজি"
+      },
+      {
+        "id": 597,
+        "label": "১-৫ কেজি"
+      },
+      {
+        "id": 598,
+        "label": "৬-১০ কেজি"
+      },
+      {
+        "id": 599,
+        "label": "১১-১৫ কেজি"
+      },
+      {
+        "id": 600,
+        "label": "১৬-২০ কেজি"
+      },
+      {
+        "id": 601,
+        "label": "২১-২৫ কেজি"
+      },
+      {
+        "id": 602,
+        "label": "২৬-৩০ কেজি"
+      }
+    ],
+    "PMT_REMITTANCE_OPTIONS": [
+      {
+        "id": 275,
+        "label": "হ্যা"
+      },
+      {
+        "id": 276,
+        "label": "না"
+      }
+    ],
+    "PMT_ABROAD_COUNT_OPTIONS": [
+      {
+        "id": 0,
+        "label": "০"
+      },
+      {
+        "id": 1,
+        "label": "১"
+      },
+      {
+        "id": 2,
+        "label": "২"
+      },
+      {
+        "id": 3,
+        "label": "৩"
+      },
+      {
+        "id": 4,
+        "label": "৪"
+      },
+      {
+        "id": 5,
+        "label": "৫"
+      },
+      {
+        "id": 6,
+        "label": "৬"
+      }
+    ],
+    "PMT_FLOOR_OPTIONS": [
+      {
+        "id": 537,
+        "label": "ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)"
+      },
+      {
+        "id": 538,
+        "label": "টাইলস/মোজাইক"
+      },
+      {
+        "id": 539,
+        "label": "মাটি"
+      },
+      {
+        "id": 540,
+        "label": "কাঠ"
+      },
+      {
+        "id": 541,
+        "label": "বাঁশ/চাটাই/তালগাছ/সুপারি গাছের গুড়ি"
+      }
+    ],
+    "PMT_WALL_OPTIONS": [
+      {
+        "id": 338,
+        "label": "টিন/কাঠের"
+      },
+      {
+        "id": 339,
+        "label": "খড়/বাঁশ"
+      },
+      {
+        "id": 340,
+        "label": "মাটির"
+      },
+      {
+        "id": 341,
+        "label": "ইট/সিমেন্ট"
+      },
+      {
+        "id": 603,
+        "label": "মিশ্র ইট/টিন/বাঁশ/কাঠ/মাটি"
+      }
+    ],
+    "PMT_ROOF_OPTIONS": [
+      {
+        "id": 396,
+        "label": "টিন/কাঠ"
+      },
+      {
+        "id": 397,
+        "label": "বাঁশ/খড়"
+      },
+      {
+        "id": 398,
+        "label": "ইট/সিমেন্ট"
+      },
+      {
+        "id": 542,
+        "label": "ট্যালী"
+      }
+    ],
+    "PMT_ASSET_OPTIONS": [
+      {
+        "id": 422,
+        "label": "কম্পিউটার/ল্যাপটপ"
+      },
+      {
+        "id": 424,
+        "label": "গাড়ী"
+      },
+      {
+        "id": 425,
+        "label": "মোটর সাইকেল"
+      },
+      {
+        "id": 430,
+        "label": "টেলিভিশন"
+      },
+      {
+        "id": 435,
+        "label": "মোবাইল ফোন"
+      },
+      {
+        "id": 436,
+        "label": "ক্যামেরা"
+      },
+      {
+        "id": 429,
+        "label": "রেফ্রিজারেটর/ওভেন/ওয়াশিং মেশিন"
+      },
+      {
+        "id": 529,
+        "label": "কার্পেট"
+      },
+      {
+        "id": 437,
+        "label": "কৃষি সেচের পাওয়ার পাম্প"
+      },
+      {
+        "id": 560,
+        "label": "সোলার প্যানেল"
+      },
+      {
+        "id": 559,
+        "label": "বৈদ্যুতিক পাখা"
+      },
+      {
+        "id": 562,
+        "label": "সোফা সেট"
+      },
+      {
+        "id": 563,
+        "label": "খাট"
+      },
+      {
+        "id": 564,
+        "label": "ডাইনিং টেবিল"
+      },
+      {
+        "id": 565,
+        "label": "আলমারি/ওয়ারড্রব /শোকেস/ ড্রেসিং টেবিল"
+      },
+      {
+        "id": 561,
+        "label": "পাওয়ার টিলার"
+      },
+      {
+        "id": 591,
+        "label": "টিউবওয়েল"
+      },
+      {
+        "id": 566,
+        "label": "নৌকা"
+      },
+      {
+        "id": 592,
+        "label": "সাইকেল/রিকশা"
+      },
+      {
+        "id": 593,
+        "label": "হিটার/ইনডাকশন চুলা"
+      },
+      {
+        "id": 594,
+        "label": "ভিসিআর/ভিসিপি/ডিশ সংযোগ"
+      }
+    ],
+    "PMT_ROOMS_OPTIONS": [
+      {
+        "id": 501,
+        "label": "১"
+      },
+      {
+        "id": 502,
+        "label": "২"
+      },
+      {
+        "id": 503,
+        "label": "৩"
+      },
+      {
+        "id": 504,
+        "label": "৪"
+      },
+      {
+        "id": 505,
+        "label": "৫"
+      },
+      {
+        "id": 506,
+        "label": "৬"
+      },
+      {
+        "id": 507,
+        "label": "৭"
+      },
+      {
+        "id": 508,
+        "label": "৮"
+      },
+      {
+        "id": 509,
+        "label": "৯"
+      },
+      {
+        "id": 510,
+        "label": "১০"
+      },
+      {
+        "id": 511,
+        "label": "১১"
+      },
+      {
+        "id": 512,
+        "label": "১২"
+      },
+      {
+        "id": 513,
+        "label": "১৩"
+      },
+      {
+        "id": 514,
+        "label": "১৪"
+      },
+      {
+        "id": 515,
+        "label": "১৫"
+      },
+      {
+        "id": 516,
+        "label": "১৬"
+      },
+      {
+        "id": 517,
+        "label": "১৭"
+      },
+      {
+        "id": 518,
+        "label": "১৮"
+      },
+      {
+        "id": 519,
+        "label": "১৯"
+      },
+      {
+        "id": 520,
+        "label": "২০"
+      }
+    ],
+    "PMT_ASSET_DEFAULT_IDS": [
+      559,
+      563,
+      435,
+      591
+    ],
+    "PMT_PICK_DEFAULTS": {
+      "kitchen": 297,
+      "dining": 292,
+      "land": 405,
+      "diesel": 596,
+      "lpg": 590,
+      "ownership": 572,
+      "remittance": 276,
+      "water": 399,
+      "latrine": 386,
+      "electricity": 568,
+      "fuel": 550
+    },
+    "PMT_SCORE_BY_OPTION": {
+      "1": {
+        "443": -20,
+        "444": -40,
+        "445": -40,
+        "446": -50,
+        "521": -60,
+        "522": -60,
+        "523": -60,
+        "524": -60,
+        "525": -60
+      },
+      "7": {
+        "330": -7,
+        "331": -14,
+        "332": -16,
+        "333": -21,
+        "526": -21,
+        "527": -21,
+        "528": -21
+      },
+      "12": {
+        "440": 4
+      },
+      "14": {
+        "383": 5,
+        "384": 14
+      },
+      "18": {
+        "411": 18
+      },
+      "22": {
+        "402": -9,
+        "403": -4
+      },
+      "25": {
+        "405": 5,
+        "406": 10,
+        "407": 17
+      },
+      "29": {
+        "275": 9
+      },
+      "33": {
+        "291": 6
+      },
+      "36": {
+        "297": -5
+      },
+      "41": {
+        "386": 7
+      },
+      "47": {
+        "422": 21,
+        "424": 9,
+        "425": 11,
+        "429": 14,
+        "430": 7,
+        "435": 14,
+        "436": 21,
+        "437": 8,
+        "529": 30
+      },
+      "393": {
+        "398": 15
+      },
+      "530": {
+        "531": 12,
+        "532": 12,
+        "533": 12,
+        "535": 12
+      }
+    },
+    "PMT_COUNT_OPTION": {
+      "1": {
+        "1": 442,
+        "2": 443,
+        "3": 444,
+        "4": 445,
+        "5": 446,
+        "6": 521,
+        "7": 522,
+        "8": 523,
+        "9": 524,
+        "10": 525
+      },
+      "7": {
+        "0": 329,
+        "1": 330,
+        "2": 331,
+        "3": 332,
+        "4": 333,
+        "5": 526,
+        "6": 527,
+        "7": 528
+      }
+    },
+    "PMT_FIELD_QID": {
+      "pmt_ownership": 571,
+      "pmt_floor": 536,
+      "pmt_wall": 30,
+      "pmt_roof": 393,
+      "pmt_kitchen": 36,
+      "pmt_dining": 33,
+      "pmt_water": 40,
+      "pmt_latrine": 41,
+      "pmt_electricity": 567,
+      "pmt_fuel": 548,
+      "pmt_lpg": 579,
+      "pmt_land": 25,
+      "pmt_occupation": 22,
+      "pmt_diesel": 595,
+      "pmt_remittance": 29,
+      "pmt_assets": 47
+    },
+    "PMT_EDU_SCORE": {
+      "88": [
+        0,
+        0
+      ],
+      "89": [
+        5,
+        0
+      ],
+      "90": [
+        5,
+        0
+      ],
+      "91": [
+        5,
+        0
+      ],
+      "92": [
+        14,
+        18
+      ],
+      "93": [
+        14,
+        18
+      ],
+      "94": [
+        0,
+        0
+      ],
+      "188": [
+        0,
+        0
+      ],
+      "189": [
+        0,
+        0
+      ],
+      "190": [
+        0,
+        0
+      ],
+      "191": [
+        0,
+        0
+      ],
+      "192": [
+        5,
+        0
+      ],
+      "193": [
+        5,
+        0
+      ],
+      "194": [
+        14,
+        18
+      ],
+      "195": [
+        14,
+        18
+      ],
+      "196": [
+        14,
+        18
+      ],
+      "197": [
+        14,
+        18
+      ],
+      "198": [
+        14,
+        18
+      ],
+      "199": [
+        0,
+        0
+      ]
+    },
+    "PMT_OCCUPATION_AGRICULTURE_IDS": [
+      151,
+      210
+    ],
+    "PMT_OCCUPATION_LABOUR_IDS": [
+      109,
+      150,
+      214,
+      215,
+      216,
+      217,
+      218,
+      219,
+      221
+    ],
+    "PMT_CALC_LABELS": {
+      "1": "household size",
+      "7": "children count",
+      "12": "head age",
+      "14": "head education",
+      "18": "spouse education",
+      "22": "occupation (agriculture/labour)",
+      "25": "land amount",
+      "29": "remittance/abroad",
+      "30": "wall material",
+      "33": "separate dining",
+      "36": "separate kitchen",
+      "40": "drinking water",
+      "41": "latrine type",
+      "47": "durable assets",
+      "393": "roof material",
+      "500": "rooms",
+      "530": "household location/area",
+      "536": "floor material",
+      "548": "cooking fuel",
+      "567": "electricity source",
+      "571": "land/house ownership",
+      "576": "ethnic minority",
+      "579": "LPG amount",
+      "595": "diesel amount"
+    },
+    "PMT_CALC_REQUIRED": [
+      576,
+      530,
+      571,
+      1,
+      7,
+      12,
+      14,
+      18,
+      500,
+      36,
+      33,
+      536,
+      393,
+      30,
+      40,
+      548,
+      579,
+      41,
+      567,
+      25,
+      29,
+      22,
+      595,
+      47
+    ],
+    "GOV_CARD_OPTIONS": [
+      {
+        "id": 162,
+        "label": "সমাজসেবা ভাতা কার্ড  (বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার) / Social Welfare Allowance Card"
+      },
+      {
+        "id": 163,
+        "label": "ভিজিএফ/ভিজিডি / VGF / VGD"
+      },
+      {
+        "id": 164,
+        "label": "রেশন কার্ড (যে কোন প্রকার) / Ration Card"
+      },
+      {
+        "id": 165,
+        "label": "সার প্রদান কার্ড / Fertilizer Card"
+      },
+      {
+        "id": 166,
+        "label": "টিসিবি কার্ড / TCB Card"
+      },
+      {
+        "id": 167,
+        "label": "মুক্তিযোদ্ধা কার্ড (ভাতা) / Muktijoddha Card"
+      },
+      {
+        "id": 168,
+        "label": "উপবৃত্তি কার্ড (শিক্ষা) / Scholarship Card"
+      },
+      {
+        "id": 169,
+        "label": "প্রবাসী কল্যান কার্ড / Migrant Workers Welfare Card"
+      },
+      {
+        "id": 170,
+        "label": "পেনশন কার্ড / Pension Card"
+      },
+      {
+        "id": 171,
+        "label": "কৃষি কার্ড / Agriculture Card"
+      },
+      {
+        "id": 172,
+        "label": "মৎস্যজীবী কার্ড / Fishermen Card"
+      }
+    ],
+    "DISABILITY_TYPE_OPTIONS": [
+      {
+        "id": 247,
+        "label": "শারীরিক প্রতিবন্ধিতা (Physical)"
+      },
+      {
+        "id": 248,
+        "label": "দৃষ্টি প্রতিবন্ধিতা (Visual)"
+      },
+      {
+        "id": 249,
+        "label": "শ্রবণ প্রতিবন্ধিতা (Hearing)"
+      },
+      {
+        "id": 250,
+        "label": "বাক প্রতিবন্ধিতা (Speech)"
+      },
+      {
+        "id": 251,
+        "label": "বুদ্ধি প্রতিবন্ধিতা (Intellectual)"
+      },
+      {
+        "id": 252,
+        "label": "মানসিক প্রতিবন্ধিতা (Mental)"
+      },
+      {
+        "id": 253,
+        "label": "অটিজম (Autism)"
+      },
+      {
+        "id": 254,
+        "label": "শ্রবণ-দৃষ্টিপ্রতিবন্ধিতা (Deaf-blind)"
+      },
+      {
+        "id": 255,
+        "label": "মস্তিষ্কের ক্ষতিজনিত (Cerebral palsy)"
+      },
+      {
+        "id": 256,
+        "label": "বহুমাত্রিক (Multiple)"
+      },
+      {
+        "id": 257,
+        "label": "ডাউন সিনড্রোম (Down Syndrome)"
+      },
+      {
+        "id": 258,
+        "label": "অন্যান্য (Others)"
+      }
+    ],
+    "MFS_PROVIDER_OPTIONS": [
+      {
+        "id": 679,
+        "label": "বিকাশ (Bkash)"
+      },
+      {
+        "id": 680,
+        "label": "নগদ (Nagad)"
+      },
+      {
+        "id": 681,
+        "label": "রকেট (Rocket)"
+      },
+      {
+        "id": 682,
+        "label": "উপায় (Upay)"
+      },
+      {
+        "id": 683,
+        "label": "এমক্যাশ (MCash)"
+      },
+      {
+        "id": 684,
+        "label": "কোন হিসাব খোলা নাই (No Account)"
+      }
+    ],
+    "HEALTH_OPTIONS": [
+      {
+        "id": 203,
+        "label": "কর্মক্ষম (Able-bodied)"
+      },
+      {
+        "id": 204,
+        "label": "সম্পূর্ণ অক্ষম (Completely Disabled)"
+      },
+      {
+        "id": 205,
+        "label": "আংশিক কর্মক্ষম (Partially Able-bodied)"
+      },
+      {
+        "id": 206,
+        "label": "প্রতিবন্ধী (Person with Disability)"
+      }
+    ],
+    "ACCOUNT_TYPE_OPTIONS": [
+      {
+        "id": 1,
+        "label": "ব্যাংক অ্যাকাউন্ট (Bank Account)"
+      },
+      {
+        "id": 2,
+        "label": "মোবাইল ব্যাংকিং (MFS)"
+      }
+    ],
+    "LOCATION_TYPE_OPTIONS": [
+      {
+        "id": 1,
+        "label": "জেলা পৌরসভা (District Pouroshava)"
+      },
+      {
+        "id": 2,
+        "label": "উপজেলা (Upazila)"
+      },
+      {
+        "id": 3,
+        "label": "সিটি কর্পোরেশন (City Corporation)"
+      }
+    ],
+    "SUB_LOCATION_TYPE_OPTIONS": [
+      {
+        "id": 1,
+        "label": "পৌরসভা (Pouroshava)"
+      },
+      {
+        "id": 2,
+        "label": "ইউনিয়ন (Union)"
+      }
+    ],
+    "LITERACY_LABELS": {
+      "241": "পড়তে ও লিখতে পারেন (Read & write)",
+      "242": "শুধু পড়তে পারেন (Read only)",
+      "243": "কোনোটিই পারেন না (Cannot read or write)"
+    },
+    "CASH_USAGE_OPTIONS": [
+      {
+        "id": 266,
+        "label": "খাদ্য ও পরিবারের ভরণপোষণ (Food and family subsistence)"
+      },
+      {
+        "id": 267,
+        "label": "চিকিৎসা (নিজের বা পরিবারের সদস্যদের) (Medical — self or family)"
+      },
+      {
+        "id": 268,
+        "label": "সন্তানের শিক্ষা (Children education)"
+      },
+      {
+        "id": 269,
+        "label": "বাসস্থান নির্মান/মেরামত (Housing construction/repair)"
+      },
+      {
+        "id": 270,
+        "label": "পোশাক/বস্ত্র/কাপড় ক্রয় (Clothing purchase)"
+      },
+      {
+        "id": 271,
+        "label": "আয়বর্ধক কর্মসূচি (ক্ষুদ্র ব্যবসা+ হাঁস-মুরগি/গবাদি পশু পালন + সবজি বাগান + কৃষি উপকরণ ক্রয় ইত্যাদি) (Income generating activities)"
+      },
+      {
+        "id": 272,
+        "label": "সঞ্চয় (Savings)"
+      },
+      {
+        "id": 273,
+        "label": "ঋণ পরিশোধ (Loan repayment)"
+      },
+      {
+        "id": 274,
+        "label": "অন্যান্য (উল্লেখ করুন) (Other — please specify)",
+        "other": true
+      }
+    ],
+    "EDUCATION_OPTIONS": [
+      {
+        "id": 88,
+        "label": "নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি / Illiterate"
+      },
+      {
+        "id": 188,
+        "label": "প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক / Pre-Primary"
+      },
+      {
+        "id": 189,
+        "label": "১ম শ্রেণির শিক্ষার্থী / Class 1"
+      },
+      {
+        "id": 190,
+        "label": "১ম–৪র্থ শ্রেণি পাশ / Class 1-4"
+      },
+      {
+        "id": 191,
+        "label": "৫ম/পিইসি/ইবতেদায়ী / Class 5/PSC/Ebtedayi"
+      },
+      {
+        "id": 192,
+        "label": "৬ষ্ঠ–৭ম / Class 6-7"
+      },
+      {
+        "id": 89,
+        "label": "অষ্টম শ্রেণি / জেএসসি / জেডিসি / JSC"
+      },
+      {
+        "id": 193,
+        "label": "৯ম / Class 9"
+      },
+      {
+        "id": 90,
+        "label": "এসএসসি / দাখিল / ও-লেভেল / SSC"
+      },
+      {
+        "id": 91,
+        "label": "এইচএসসি / আলিম / এ-লেভেল / HSC"
+      },
+      {
+        "id": 92,
+        "label": "স্নাতক (সম্মান) / Graduate"
+      },
+      {
+        "id": 93,
+        "label": "স্নাতকোত্তর / কামিল / Post Graduate"
+      },
+      {
+        "id": 194,
+        "label": "পিএইচডি / PHD"
+      },
+      {
+        "id": 195,
+        "label": "এমবিবিএস/বিডিএস / MBBS/BDS"
+      },
+      {
+        "id": 196,
+        "label": "নার্সিং/মিডওয়াইফারি / Nursing/Midwife"
+      },
+      {
+        "id": 197,
+        "label": "ইঞ্জিনিয়ারিং (বিএসসি+) / Engineering (BSc+)"
+      },
+      {
+        "id": 198,
+        "label": "ডিপ্লোমা / Diploma"
+      },
+      {
+        "id": 199,
+        "label": "উপানুষ্ঠানিক / Non-Formal"
+      },
+      {
+        "id": 94,
+        "label": "অন্যান্য / Others"
+      }
+    ],
+    "PROFESSION_ALIASES": {
+      "mpo_teacher": {
+        "value": "mpo_teacher",
+        "label": "এমপিওভুক্ত শিক্ষক / MPO Teacher",
+        "memberProfessionId": 212,
+        "headProfessionId": 107,
+        "govJobHolder": 1,
+        "income": 260000
+      },
+      "government_teacher": {
+        "value": "government_teacher",
+        "label": "সরকারি শিক্ষক / Government Teacher",
+        "memberProfessionId": 213,
+        "headProfessionId": 107,
+        "govJobHolder": 1,
+        "income": 320000
+      },
+      "private_non_mpo_teacher": {
+        "value": "private_non_mpo_teacher",
+        "label": "বেসরকারি (নন-এমপিও) শিক্ষক / Private (Non-MPO) Teacher",
+        "memberProfessionId": 212,
+        "headProfessionId": 107,
+        "govJobHolder": 0,
+        "income": 180000
+      }
+    },
+    "PROFESSION_INCOME": {
+      "210": 75000,
+      "211": 90000,
+      "212": 130000,
+      "213": 200000,
+      "214": 80000,
+      "215": 160000,
+      "216": 80000,
+      "217": 105000,
+      "218": 80000,
+      "219": 65000,
+      "220": 0,
+      "221": 30000,
+      "222": 0,
+      "223": 0,
+      "224": 0,
+      "225": 0,
+      "226": 0,
+      "275": 0
+    },
+    "HEAD_PROFESSION_INCOME": {
+      "106": 0,
+      "107": 80000,
+      "108": 0,
+      "109": 55000,
+      "110": 0,
+      "149": 65000,
+      "150": 55000,
+      "151": 50000,
+      "181": 0
+    },
+    "RELIGION_ID_MAP": {
+      "Islam": 96,
+      "Hinduism": 97,
+      "Buddhism": 98,
+      "Christianity": 99,
+      "Other": 100
+    },
+    "LIVELIHOOD_TO_HEAD_PROFESSION": {
+      "210": 151,
+      "211": 149,
+      "212": 107,
+      "213": 107,
+      "214": 150,
+      "215": 109,
+      "216": 109,
+      "217": 109,
+      "218": 109,
+      "219": 109,
+      "220": 106,
+      "221": 109,
+      "222": 108,
+      "223": 110,
+      "224": 110,
+      "225": 181,
+      "226": 110,
+      "275": 110
+    },
+    "HEAD_TO_LIVELIHOOD_PROFESSION": {
+      "106": 220,
+      "107": 212,
+      "108": 222,
+      "109": 214,
+      "110": 226,
+      "149": 211,
+      "150": 214,
+      "151": 210,
+      "181": 225
+    },
+    "BENEFICIARY_STATUS_LABELS": {
+      "1": "Active",
+      "2": "Inactive",
+      "3": "Waiting",
+      "4": "Deleted"
+    },
+    "APPLICATION_STATUS_LABELS": {
+      "0": "Not Selected",
+      "1": "Forwarded",
+      "2": "Approved",
+      "3": "Waiting",
+      "4": "Rejected",
+      "5": "Recommendation"
+    },
+    "MARRIED_RELATIONS": [
+      "Husband",
+      "Wife",
+      "Father",
+      "Mother",
+      "Father-in-law",
+      "Mother-in-law",
+      "Son-in-law",
+      "Daughter-in-law"
+    ],
+    "GENDER_ID_MAP": {
+      "Male": 1,
+      "Female": 2,
+      "Other": 3
+    }
+  }
+}

@@ -2870,10 +2870,24 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.457';
-      var sc = document.createElement('script');
-      sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
-      document.body.appendChild(sc);
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.461';
+      var loadPanel461 = function () {
+        var sc = document.createElement('script');
+        sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
+        document.body.appendChild(sc);
+      };
+      if (window.FC_CORE_VERSION === 'core-v1') { loadPanel461(); return; }
+      var core = document.createElement('script');
+      core.src = 'fc-core.js?v=core-v1';
+      core.setAttribute('data-fc-core', 'core-v1');
+      core.onload = loadPanel461;
+      core.onerror = function () {
+        var d = document.createElement('div');
+        d.textContent = 'Family Card Pro core (fc-core.js) failed to load — connect once and reopen.';
+        d.style.cssText = 'padding:16px;font:14px sans-serif;color:#b91c1c';
+        document.body.appendChild(d);
+      };
+      document.body.appendChild(core);
     })();
   </script>
   <script>

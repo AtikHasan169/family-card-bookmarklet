@@ -1,0 +1,4802 @@
+{
+  "version": 2,
+  "counts": {
+    "programmes": 16,
+    "programmes_for_applications": 3,
+    "application_programmes": 3,
+    "divisions": 8,
+    "pmt_questions": 24,
+    "pmt_options": 152,
+    "lookups": 243,
+    "lookup_types": 35,
+    "mobile_operators": 2,
+    "banks": 23,
+    "mfs": 13,
+    "lookup_1": 3,
+    "lookup_2": 3,
+    "lookup_3": 9,
+    "lookup_4": 9,
+    "lookup_5": 3,
+    "lookup_8": 19,
+    "lookup_9": 5,
+    "lookup_11": 12,
+    "lookup_17": 8,
+    "lookup_18": 4,
+    "lookup_20": 4,
+    "lookup_21": 7,
+    "lookup_22": 4,
+    "lookup_23": 10,
+    "lookup_24": 2,
+    "lookup_25": 6,
+    "lookup_26": 2,
+    "lookup_27": 2,
+    "lookup_28": 4,
+    "lookup_29": 10,
+    "lookup_30": 4,
+    "lookup_31": 4,
+    "lookup_32": 7,
+    "lookup_33": 1,
+    "lookup_34": 9,
+    "lookup_37": 4,
+    "lookup_38": 4,
+    "lookup_39": 12,
+    "lookup_40": 3,
+    "lookup_41": 23,
+    "lookup_42": 12,
+    "lookup_43": 4,
+    "lookup_44": 18,
+    "lookup_45": 3,
+    "lookup_46": 9
+  },
+  "data": {
+    "programmes": [
+      [
+        2,
+        "Allowances for Widows",
+        "বিধবা ও স্বামী নিগৃহীতা ভাতা",
+        "Quarterly",
+        1,
+        [
+          24
+        ],
+        [
+          0,
+          103,
+          104
+        ],
+        3965,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        3,
+        "Allowances Program for Insolvent Persons With Disabilities",
+        "প্রতিবন্ধী ভাতা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        1802,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        21,
+        "Backward Combined Allowance",
+        "অনগ্রসর সমন্বিত বিশেষ ভাতা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [],
+        5802,
+        1,
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      [
+        20,
+        "Beggar's rehabilitation and alternative employment",
+        "ভিক্ষাবৃত্তিতে নিয়োজিত জনগোষ্ঠীর পুনর্বাসন ও বিকল্প কর্মসংস্থান",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        22,
+        "Combined allowance for education Stipend",
+        "অনগ্রসর সমন্বিত শিক্ষা উপবৃত্তি",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [],
+        5817,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        8,
+        "Education stipend for Backward Community",
+        "অনগ্রসর শিক্ষা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        9,
+        "Education stipend for Bohemian Community",
+        "বেদে শিক্ষা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        7,
+        "Education stipend for Hijra Community",
+        "হিজড়া শিক্ষা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        10,
+        "Education stipend for Insolvent persons with disabilities",
+        "প্রতিবন্ধী শিক্ষার্থীদের জন্য শিক্ষা উপবৃত্তি",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        1817,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        24,
+        "Family Card",
+        "ফ্যামিলি কার্ড",
+        "Monthly",
+        1,
+        [
+          24
+        ],
+        [
+          101,
+          102,
+          103,
+          104,
+          244,
+          245,
+          276
+        ],
+        2110,
+        0,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        "Old Age Allowance",
+        "বয়স্ক ভাতা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        3960,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        5,
+        "Special allowance for the Backward Community",
+        "অনগ্রসর",
+        "Quarterly",
+        1,
+        [
+          24,
+          95,
+          23
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        6,
+        "Special allowance for the Bohemian Community",
+        "বেদে",
+        "Quarterly",
+        1,
+        [
+          24,
+          95,
+          23
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        4,
+        "Special allowance for the Hijra Community",
+        "হিজড়া",
+        "Quarterly",
+        1,
+        [
+          95,
+          24,
+          23
+        ],
+        [
+          0,
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        23,
+        "Tea Worker Stipend",
+        "চা শ্রমিক শিক্ষা",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      [
+        19,
+        "Tea Workers Livelihood Development Program",
+        "চা-শ্রমিক",
+        "Quarterly",
+        1,
+        [
+          23,
+          24,
+          95
+        ],
+        [
+          101,
+          102,
+          103,
+          104
+        ],
+        null,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1
+      ]
+    ],
+    "applicationProgrammeIds": [
+      3,
+      10,
+      24
+    ],
+    "programmeFields": {
+      "3": [
+        [
+          81,
+          "DIS No.",
+          "ডিআইএস নং",
+          "text",
+          0,
+          [
+            [
+              474,
+              null,
+              null,
+              "undefined"
+            ]
+          ]
+        ],
+        [
+          92,
+          "House Status",
+          "বাসস্থান",
+          "dropdown",
+          1,
+          [
+            [
+              497,
+              "Own",
+              "নিজস্ব",
+              null
+            ],
+            [
+              498,
+              "Rented",
+              "ভাড়া",
+              null
+            ],
+            [
+              499,
+              "Others",
+              "অন্যান্য",
+              null
+            ]
+          ]
+        ],
+        [
+          85,
+          "Land amount",
+          "ভুমির পরিমাণ",
+          "dropdown",
+          2,
+          [
+            [
+              658,
+              "Homeless",
+              "বাস্তুভিটহীন",
+              null
+            ],
+            [
+              659,
+              "0.5 acore less",
+              "০.৫ একরের নিচে",
+              null
+            ],
+            [
+              660,
+              "Up to 1.00 acores",
+              "০১ একর পর্যন্ত",
+              null
+            ],
+            [
+              661,
+              "Above 1.00 acores",
+              "০১ একরের ঊর্ধ্বে",
+              null
+            ]
+          ]
+        ],
+        [
+          93,
+          "Yealy Income",
+          "বার্ষিক আয়",
+          "dropdown",
+          3,
+          [
+            [
+              641,
+              "Up to TK 36000",
+              "৩৬০০০ টাকা পর্যন্ত",
+              null
+            ],
+            [
+              642,
+              "36001 to 48000",
+              "৩৬০০১-৪৮০০০ টাকা পর্যন্ত",
+              null
+            ],
+            [
+              643,
+              "48001 to 60000",
+              "৪৮০০১-৬০০০০ টাকা পর্যন্ত",
+              null
+            ],
+            [
+              644,
+              "60001 to 72000",
+              "৬০০০১-৭২০০০ টাকা পর্যন্ত",
+              null
+            ],
+            [
+              645,
+              "above 72000",
+              "৭২০০০ টাকার ঊর্ধ্বে",
+              null
+            ]
+          ]
+        ],
+        [
+          111,
+          "Level of disability",
+          "প্রতিবন্ধিতার মাত্রা",
+          "dropdown",
+          4,
+          [
+            [
+              554,
+              "High",
+              "তীব্র",
+              null
+            ],
+            [
+              555,
+              "Medium",
+              "মাঝারি",
+              null
+            ],
+            [
+              556,
+              "Low",
+              "মৃদু",
+              null
+            ],
+            [
+              557,
+              "Not Applicable",
+              "প্রযোজ্য নয়",
+              null
+            ]
+          ]
+        ],
+        [
+          112,
+          "Type of disability",
+          "প্রতিবন্ধিতার ধরন",
+          "dropdown",
+          5,
+          [
+            [
+              558,
+              "Autism",
+              "অটিজম",
+              null
+            ],
+            [
+              559,
+              "Physical disability",
+              "শারীরিক প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              560,
+              "Mental illness-related disabilities",
+              "মানসিক অসুস্থতাজনিত প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              561,
+              "Blind",
+              "দৃষ্টি প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              562,
+              "Dumb",
+              "বাক প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              563,
+              "Intellectual disability",
+              "বুদ্ধি প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              564,
+              "Deaf",
+              "শ্রবণ প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              565,
+              "Deaf and Blind",
+              "শ্রবণ - দৃষ্টিপ্রতিবন্ধিতা",
+              null
+            ],
+            [
+              566,
+              "Cerebral palsy",
+              "সেরিব্রাল পালসি",
+              null
+            ],
+            [
+              567,
+              "Multiple disabilities",
+              "বহুমাত্রিক প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              568,
+              "Down syndrome",
+              "ডাউন সিনড্রোম",
+              null
+            ],
+            [
+              569,
+              "Other disabilities",
+              "অন্যান্য প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              570,
+              "Not Applicable",
+              "প্রযোজ্য নয়",
+              null
+            ]
+          ]
+        ],
+        [
+          87,
+          "Has any member of this household received any assistance under the social safety net program in the last one year?",
+          "গত এক বছরে এ খানার কোন সদস্য সামাজিক নিরাপত্তা বেষ্টনী কর্মসূচীর আওতায় কোন সহায়তা পেয়েছেন কি না?",
+          "dropdown",
+          6,
+          [
+            [
+              547,
+              "Yes",
+              "হ্যা",
+              null
+            ],
+            [
+              548,
+              "No",
+              "না",
+              null
+            ]
+          ]
+        ]
+      ],
+      "10": [
+        [
+          81,
+          "DIS No.",
+          "ডিআইএস নং",
+          "text",
+          0,
+          [
+            [
+              474,
+              null,
+              null,
+              "undefined"
+            ]
+          ]
+        ],
+        [
+          111,
+          "Level of disability",
+          "প্রতিবন্ধিতার মাত্রা",
+          "dropdown",
+          1,
+          [
+            [
+              554,
+              "High",
+              "তীব্র",
+              null
+            ],
+            [
+              555,
+              "Medium",
+              "মাঝারি",
+              null
+            ],
+            [
+              556,
+              "Low",
+              "মৃদু",
+              null
+            ],
+            [
+              557,
+              "Not Applicable",
+              "প্রযোজ্য নয়",
+              null
+            ]
+          ]
+        ],
+        [
+          85,
+          "Land amount",
+          "ভুমির পরিমাণ",
+          "dropdown",
+          2,
+          [
+            [
+              658,
+              "Homeless",
+              "বাস্তুভিটহীন",
+              null
+            ],
+            [
+              659,
+              "0.5 acore less",
+              "০.৫ একরের নিচে",
+              null
+            ],
+            [
+              660,
+              "Up to 1.00 acores",
+              "০১ একর পর্যন্ত",
+              null
+            ],
+            [
+              661,
+              "Above 1.00 acores",
+              "০১ একরের ঊর্ধ্বে",
+              null
+            ]
+          ]
+        ],
+        [
+          87,
+          "Has any member of this household received any assistance under the social safety net program in the last one year?",
+          "গত এক বছরে এ খানার কোন সদস্য সামাজিক নিরাপত্তা বেষ্টনী কর্মসূচীর আওতায় কোন সহায়তা পেয়েছেন কি না?",
+          "dropdown",
+          3,
+          [
+            [
+              547,
+              "Yes",
+              "হ্যা",
+              null
+            ],
+            [
+              548,
+              "No",
+              "না",
+              null
+            ]
+          ]
+        ],
+        [
+          112,
+          "Type of disability",
+          "প্রতিবন্ধিতার ধরন",
+          "dropdown",
+          4,
+          [
+            [
+              558,
+              "Autism",
+              "অটিজম",
+              null
+            ],
+            [
+              559,
+              "Physical disability",
+              "শারীরিক প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              560,
+              "Mental illness-related disabilities",
+              "মানসিক অসুস্থতাজনিত প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              561,
+              "Blind",
+              "দৃষ্টি প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              562,
+              "Dumb",
+              "বাক প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              563,
+              "Intellectual disability",
+              "বুদ্ধি প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              564,
+              "Deaf",
+              "শ্রবণ প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              565,
+              "Deaf and Blind",
+              "শ্রবণ - দৃষ্টিপ্রতিবন্ধিতা",
+              null
+            ],
+            [
+              566,
+              "Cerebral palsy",
+              "সেরিব্রাল পালসি",
+              null
+            ],
+            [
+              567,
+              "Multiple disabilities",
+              "বহুমাত্রিক প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              568,
+              "Down syndrome",
+              "ডাউন সিনড্রোম",
+              null
+            ],
+            [
+              569,
+              "Other disabilities",
+              "অন্যান্য প্রতিবন্ধিতা",
+              null
+            ],
+            [
+              570,
+              "Not Applicable",
+              "প্রযোজ্য নয়",
+              null
+            ]
+          ]
+        ],
+        [
+          100,
+          "Present Education Institute Name",
+          "অধ্যয়নরত শিক্ষা প্রতিষ্ঠানের নাম",
+          "text",
+          5,
+          [
+            [
+              502,
+              null,
+              null,
+              "undefined"
+            ]
+          ]
+        ],
+        [
+          101,
+          "Address of Educational Institute",
+          "শিক্ষা প্রতিষ্ঠানের ঠিকানা",
+          "text",
+          6,
+          [
+            [
+              503,
+              null,
+              null,
+              "undefined"
+            ]
+          ]
+        ],
+        [
+          103,
+          "Section/Department",
+          "শাখা/বিভাগ",
+          "text",
+          7,
+          [
+            [
+              505,
+              null,
+              null,
+              "undefined"
+            ]
+          ]
+        ],
+        [
+          104,
+          "Please Select Class",
+          "শ্রেণী/ক্লাস",
+          "dropdown",
+          8,
+          [
+            [
+              512,
+              "Class 07",
+              "৭ম শ্রেণী",
+              null
+            ],
+            [
+              513,
+              "Class 08",
+              "৮ম শ্রেণী",
+              null
+            ],
+            [
+              514,
+              "Class 09",
+              "৯ম শ্রেণী",
+              null
+            ],
+            [
+              515,
+              "Class 10",
+              "১০ম শ্রেণী",
+              null
+            ],
+            [
+              516,
+              "Class 11",
+              "একাদশ শ্রেণী",
+              null
+            ],
+            [
+              517,
+              "Class 12",
+              "দ্বাদশ শ্রেণী",
+              null
+            ],
+            [
+              518,
+              "Honors Degree-1st Year",
+              "স্নাতক- ১ম বর্ষ",
+              null
+            ],
+            [
+              519,
+              "Honors Degree- 2nd Year",
+              "স্নাতক- ২য় বর্ষ",
+              null
+            ],
+            [
+              520,
+              "Honors Degree- 3rd year",
+              "স্নাতক-৩য় বর্ষ",
+              null
+            ],
+            [
+              521,
+              "Honors Degree- 4th Year",
+              "স্নাতক- ৪র্থ বর্ষ",
+              null
+            ],
+            [
+              522,
+              "Master's Degree- 1st Year",
+              "স্নাতকোত্তর- ১ম বর্ষ",
+              null
+            ],
+            [
+              523,
+              "Master's Degree- 2nd Year",
+              "স্নাতকোত্তর- ২য় বর্ষ",
+              null
+            ],
+            [
+              506,
+              "Class 01",
+              "১ম শ্রেণী",
+              null
+            ],
+            [
+              507,
+              "Class 02",
+              "২য় শ্রেণী",
+              null
+            ],
+            [
+              508,
+              "Class 03",
+              "৩য় শ্রেণী",
+              null
+            ],
+            [
+              509,
+              "Class 04",
+              "৪র্থ শ্রেণী",
+              null
+            ],
+            [
+              510,
+              "Class 05",
+              "৫ম শ্রেণী",
+              null
+            ],
+            [
+              511,
+              "Class 06",
+              "৬ষ্ঠ শ্রেণী",
+              null
+            ]
+          ]
+        ],
+        [
+          102,
+          "Roll/ID Number",
+          "রোল/আইডি নম্বর",
+          "number",
+          9,
+          [
+            [
+              504,
+              null,
+              null,
+              "undefined"
+            ]
+          ]
+        ]
+      ],
+      "24": [
+        [
+          75,
+          "No. of Male",
+          "পরিবারে পুরুষ সদস্য সংখ্যা",
+          "dropdown",
+          0,
+          [
+            [
+              716,
+              "0",
+              "০",
+              null
+            ],
+            [
+              717,
+              "1",
+              "১",
+              null
+            ],
+            [
+              718,
+              "2",
+              "২",
+              null
+            ],
+            [
+              719,
+              "3",
+              "৩",
+              null
+            ],
+            [
+              720,
+              "4",
+              "৪",
+              null
+            ],
+            [
+              721,
+              "5",
+              "৫",
+              null
+            ],
+            [
+              722,
+              "6",
+              "৬",
+              null
+            ],
+            [
+              723,
+              "7",
+              "৭",
+              null
+            ],
+            [
+              724,
+              "8",
+              "৮",
+              null
+            ],
+            [
+              725,
+              "9",
+              "৯",
+              null
+            ],
+            [
+              726,
+              "10",
+              "১০",
+              null
+            ]
+          ]
+        ],
+        [
+          77,
+          "No. of. Female",
+          "পরিবারে  নারী সদস্য সংখ্যা",
+          "dropdown",
+          1,
+          [
+            [
+              727,
+              "1",
+              "১",
+              null
+            ],
+            [
+              728,
+              "2",
+              "২",
+              null
+            ],
+            [
+              729,
+              "3",
+              "৩",
+              null
+            ],
+            [
+              730,
+              "4",
+              "৪",
+              null
+            ],
+            [
+              731,
+              "5",
+              "৫",
+              null
+            ],
+            [
+              732,
+              "6",
+              "৬",
+              null
+            ],
+            [
+              733,
+              "7",
+              "৭",
+              null
+            ],
+            [
+              734,
+              "8",
+              "৮",
+              null
+            ],
+            [
+              735,
+              "9",
+              "৯",
+              null
+            ],
+            [
+              736,
+              "10",
+              "১০",
+              null
+            ]
+          ]
+        ],
+        [
+          142,
+          "Hijra member",
+          "পরিবারে হিজড়া সদস্য সংখ্যা",
+          "dropdown",
+          2,
+          [
+            [
+              709,
+              "0",
+              "০",
+              null
+            ],
+            [
+              710,
+              "1",
+              "১",
+              null
+            ],
+            [
+              711,
+              "2",
+              "২",
+              null
+            ],
+            [
+              712,
+              "3",
+              "৩",
+              null
+            ],
+            [
+              713,
+              "4",
+              "৪",
+              null
+            ],
+            [
+              714,
+              "5",
+              "৫",
+              null
+            ],
+            [
+              715,
+              "6",
+              "৬",
+              null
+            ]
+          ]
+        ],
+        [
+          96,
+          "Training information from DSS",
+          "সমাজসেবা অধিদপ্তর থেকে কোন প্রশিক্ষণ বা আর্থিক সুবিধা গ্রহণ করেছেন",
+          "dropdown",
+          3,
+          [
+            [
+              650,
+              "Yes",
+              "হ্যা",
+              null
+            ],
+            [
+              651,
+              "No",
+              "না",
+              null
+            ]
+          ]
+        ],
+        [
+          138,
+          "MFS Account Number",
+          "খানা প্রধানের প্রদত্ত মোবাইল নাম্বারটি  নিম্নবর্ণিত মোবাইল ব্যাংকিং-এ কোন হিসাব নম্বর আছে কি?",
+          "dropdown",
+          4,
+          [
+            [
+              679,
+              "Bkash",
+              "বিকাশ",
+              null
+            ],
+            [
+              680,
+              "Nagad",
+              "নগদ",
+              null
+            ],
+            [
+              681,
+              "Rocket",
+              "রকেট",
+              null
+            ],
+            [
+              682,
+              "Upay",
+              "উপায়",
+              null
+            ],
+            [
+              683,
+              "MCash",
+              "এমক্যাশ",
+              null
+            ],
+            [
+              684,
+              "No Account",
+              "কোন হিসাব খোলা নাই",
+              null
+            ]
+          ]
+        ],
+        [
+          139,
+          "Male member in abroad",
+          "বিদেশে বসবাসরত পরিবারের পুরুষ সদস্য সংখ্যা",
+          "dropdown",
+          5,
+          [
+            [
+              688,
+              "0",
+              "০",
+              null
+            ],
+            [
+              689,
+              "1",
+              "১",
+              null
+            ],
+            [
+              690,
+              "2",
+              "২",
+              null
+            ],
+            [
+              691,
+              "3",
+              "৩",
+              null
+            ],
+            [
+              692,
+              "4",
+              "৪",
+              null
+            ],
+            [
+              693,
+              "5",
+              "৫",
+              null
+            ],
+            [
+              694,
+              "6",
+              "৬",
+              null
+            ]
+          ]
+        ],
+        [
+          140,
+          "Female member in abroad",
+          "বিদেশে বসবাসরত পরিবারের মহিলা সদস্য সংখ্যা",
+          "dropdown",
+          6,
+          [
+            [
+              695,
+              "0",
+              "০",
+              null
+            ],
+            [
+              696,
+              "1",
+              "১",
+              null
+            ],
+            [
+              697,
+              "2",
+              "২",
+              null
+            ],
+            [
+              698,
+              "3",
+              "৩",
+              null
+            ],
+            [
+              699,
+              "4",
+              "৪",
+              null
+            ],
+            [
+              700,
+              "5",
+              "৫",
+              null
+            ],
+            [
+              701,
+              "6",
+              "৬",
+              null
+            ]
+          ]
+        ],
+        [
+          141,
+          "Hijra member in abroad",
+          "বিদেশে বসবাসরত পরিবারের হিজড়া সদস্য সংখ্যা",
+          "dropdown",
+          7,
+          [
+            [
+              702,
+              "0",
+              "০",
+              null
+            ],
+            [
+              703,
+              "1",
+              "১",
+              null
+            ],
+            [
+              704,
+              "2",
+              "২",
+              null
+            ],
+            [
+              705,
+              "3",
+              "৩",
+              null
+            ],
+            [
+              706,
+              "4",
+              "৪",
+              null
+            ],
+            [
+              707,
+              "5",
+              "৫",
+              null
+            ],
+            [
+              708,
+              "6",
+              "৬",
+              null
+            ]
+          ]
+        ]
+      ]
+    },
+    "divisions": [
+      [
+        1,
+        "Barishal",
+        "বরিশাল",
+        "10",
+        6
+      ],
+      [
+        2,
+        "Chittagong",
+        "চট্টগ্রাম",
+        "20",
+        11
+      ],
+      [
+        3,
+        "Dhaka",
+        "ঢাকা",
+        "30",
+        13
+      ],
+      [
+        4,
+        "Khulna",
+        "খুলনা",
+        "40",
+        10
+      ],
+      [
+        8,
+        "Mymensingh",
+        "ময়মনসিংহ",
+        "45",
+        4
+      ],
+      [
+        5,
+        "Rajshahi",
+        "রাজশাহী",
+        "50",
+        8
+      ],
+      [
+        6,
+        "Rangpur",
+        "রংপুর",
+        "55",
+        8
+      ],
+      [
+        7,
+        "Sylhet",
+        "সিলেট",
+        "60",
+        4
+      ]
+    ],
+    "lookups": {
+      "1": [
+        [
+          2,
+          "Upazila",
+          "উপজেলা",
+          null,
+          1
+        ],
+        [
+          1,
+          "District Pouroshava",
+          "জেলা পৌরসভা",
+          null,
+          1
+        ],
+        [
+          3,
+          "City Corporation",
+          "সিটি কর্পোরেশন",
+          null,
+          1
+        ]
+      ],
+      "2": [
+        [
+          23,
+          "Male",
+          "পুরুষ",
+          null,
+          1
+        ],
+        [
+          24,
+          "Female",
+          "নারী",
+          null,
+          1
+        ],
+        [
+          95,
+          "Transgender",
+          "হিজড়া",
+          null,
+          1
+        ]
+      ],
+      "3": [
+        [
+          4,
+          "Ministry",
+          "মন্ত্রণালয়",
+          null,
+          1
+        ],
+        [
+          5,
+          "Head Office",
+          "হেড অফিস",
+          null,
+          1
+        ],
+        [
+          6,
+          "Division",
+          "বিভাগ",
+          null,
+          1
+        ],
+        [
+          7,
+          "District",
+          "জেলা",
+          null,
+          1
+        ],
+        [
+          8,
+          "Upazila",
+          "উপজেলা",
+          null,
+          1
+        ],
+        [
+          9,
+          "UCD (City Corporation)",
+          "ইউসিডি (সিটি কর্পোরেশন)",
+          null,
+          1
+        ],
+        [
+          10,
+          "UCD (Upazila)",
+          "ইউসিডি (উপজেলা)",
+          null,
+          1
+        ],
+        [
+          11,
+          "Circle Social Service",
+          "সার্কেল সমাজসেবা",
+          null,
+          1
+        ],
+        [
+          35,
+          "UCD (Dist Paurashava)",
+          "ইউসিডি (জেলা পৌরসভা)",
+          null,
+          1
+        ]
+      ],
+      "4": [
+        [
+          126,
+          "Crippled",
+          "পঙ্গু",
+          null,
+          1
+        ],
+        [
+          127,
+          "Permanent loss of eye sight",
+          "স্থায়ীভাবে চোখের দৃষ্টি ক্ষতি/লোপ",
+          null,
+          1
+        ],
+        [
+          128,
+          "Permanent hearing loss/loss of ear",
+          "স্থায়ীভাবে কানের শ্রবন শক্তি ক্ষতি/লোপ",
+          null,
+          1
+        ],
+        [
+          129,
+          "Damage to any organ or gland",
+          "যে কোন অঙ্গ বা গ্রন্থির ক্ষতি",
+          null,
+          1
+        ],
+        [
+          130,
+          "Decreased function of any organ or gland",
+          "যে কোন অঙ্গ বা গ্রন্থির কর্মশক্তি হ্রাস",
+          null,
+          1
+        ],
+        [
+          131,
+          "Permanent damage to the head or face",
+          "মাথা বা মুখমন্ডলের স্থায়ী ক্ষতি",
+          null,
+          1
+        ],
+        [
+          132,
+          "Bone or tooth fracture",
+          "হাড় বা দন্ত ভঙ্গ",
+          null,
+          1
+        ],
+        [
+          133,
+          "Traumatized",
+          "মানসিক ট্রমায় আক্রান্ত",
+          null,
+          1
+        ],
+        [
+          134,
+          "Any impairment that causes physical disability",
+          "যেকোনো অঙ্গহানি  যা শারীরিক অক্ষমতার কারণ",
+          null,
+          1
+        ]
+      ],
+      "5": [
+        [
+          135,
+          "Poor",
+          "দরিদ্র",
+          null,
+          1
+        ],
+        [
+          136,
+          "Refugee",
+          "উদ্বাস্তু",
+          null,
+          1
+        ],
+        [
+          137,
+          "Landless",
+          "ভূমিহীন",
+          null,
+          1
+        ]
+      ],
+      "8": [
+        [
+          88,
+          "Illiterate/Did not attend any educational institution",
+          "নিরক্ষর/কোনো শিক্ষা প্রতিষ্ঠানে যায়নি",
+          null,
+          1
+        ],
+        [
+          188,
+          "Play / Nursery / KG / Pre-Primary",
+          "প্লে / নার্সারি / কেজি / প্রাক-প্রাথমিক",
+          null,
+          1
+        ],
+        [
+          189,
+          "Class 1",
+          "১ম শ্রেণির শিক্ষার্থী ",
+          null,
+          1
+        ],
+        [
+          190,
+          "Class 1-4",
+          "১ম–৪র্থ শ্রেণি পাশ",
+          null,
+          1
+        ],
+        [
+          191,
+          "class 5/PSC/Ebtedayi",
+          "৫ম/পিইসি/ইবতেদায়ী ",
+          null,
+          1
+        ],
+        [
+          192,
+          "class 6-7",
+          "৬ষ্ঠ–৭ম",
+          null,
+          1
+        ],
+        [
+          89,
+          "8th Class/JSC/JDC",
+          "অষ্টম শ্রেণি / জেএসসি / জেডিসি",
+          null,
+          1
+        ],
+        [
+          193,
+          "class 9",
+          "৯ম",
+          null,
+          1
+        ],
+        [
+          90,
+          "SSC/Dakhil/O-Level",
+          "এসএসসি / দাখিল / ও-লেভেল",
+          null,
+          1
+        ],
+        [
+          91,
+          "HSC/Alim/A-Level",
+          "এইচএসসি / আলিম / এ-লেভেল",
+          null,
+          1
+        ],
+        [
+          92,
+          "Graduate",
+          "স্নাতক (সম্মান)",
+          null,
+          1
+        ],
+        [
+          93,
+          "Post Graduate",
+          "স্নাতকোত্তর / কামিল",
+          null,
+          1
+        ],
+        [
+          194,
+          "PHD",
+          "পিএইচডি",
+          null,
+          1
+        ],
+        [
+          195,
+          "MBBS/BDS",
+          "এমবিবিএস/বিডিএস",
+          null,
+          1
+        ],
+        [
+          196,
+          "Nursing/Midwife",
+          "নার্সিং/মিডওয়াইফারি",
+          null,
+          1
+        ],
+        [
+          197,
+          "Engineering (BSc+)",
+          "ইঞ্জিনিয়ারিং (বিএসসি+) ",
+          null,
+          1
+        ],
+        [
+          198,
+          "Diploma",
+          "ডিপ্লোমা",
+          null,
+          1
+        ],
+        [
+          199,
+          "Non-Formal",
+          "উপানুষ্ঠানিক ",
+          null,
+          1
+        ],
+        [
+          94,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ]
+      ],
+      "9": [
+        [
+          96,
+          "Islam",
+          "ইসলাম",
+          null,
+          1
+        ],
+        [
+          97,
+          "Hindu",
+          "হিন্দু",
+          null,
+          1
+        ],
+        [
+          98,
+          "Buddhist",
+          "বৌদ্ধ",
+          null,
+          1
+        ],
+        [
+          99,
+          "Christian",
+          "খ্রিষ্টান",
+          null,
+          1
+        ],
+        [
+          100,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ]
+      ],
+      "11": [
+        [
+          247,
+          "Physical Disability",
+          "শারীরিক প্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          248,
+          "Visual Disability",
+          "দৃষ্টি প্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          249,
+          "Hearing Disability",
+          "শ্রবণ প্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          250,
+          "Speech Disability",
+          "বাক প্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          251,
+          "Intellectual Disability",
+          "বুদ্ধি প্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          252,
+          "Mental Illness Disability",
+          "মানসিক প্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          253,
+          "Autism",
+          "অটিজম",
+          null,
+          1
+        ],
+        [
+          254,
+          "Deaf-blindness",
+          "শ্রবণ-দৃষ্টিপ্রতিবন্ধিতা",
+          null,
+          1
+        ],
+        [
+          255,
+          "Cerebral palsy",
+          "মস্তিষ্কের ক্ষতিজনিত",
+          null,
+          1
+        ],
+        [
+          256,
+          "Multidimensional",
+          "বহুমাত্রিক",
+          null,
+          1
+        ],
+        [
+          257,
+          "Down Syndrom",
+          "ডাউন সিনড্রোম",
+          null,
+          1
+        ],
+        [
+          258,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ]
+      ],
+      "17": [
+        [
+          12,
+          "Union Committee",
+          "ইউনিয়ন কমিটি",
+          null,
+          1
+        ],
+        [
+          13,
+          "Ward Committee",
+          "ওয়ার্ড কমিটি",
+          null,
+          1
+        ],
+        [
+          14,
+          "Upazila Committee",
+          "উপজেলা কমিটি",
+          null,
+          1
+        ],
+        [
+          15,
+          "City Corporation Committee",
+          "সিটি কর্পোরেশন কমিটি",
+          null,
+          1
+        ],
+        [
+          16,
+          "District Paurashava Committee",
+          "জেলা পৌরসভা কমিটি",
+          null,
+          1
+        ],
+        [
+          17,
+          "District Committee",
+          "জেলা কমিটি",
+          null,
+          1
+        ],
+        [
+          18,
+          "Coordination and Monitoring Committee",
+          "সমন্বয় ও মনিটরিং কমিটি",
+          null,
+          1
+        ],
+        [
+          19,
+          "National Steering Committee",
+          "জাতীয় স্টিয়ারিং কমিটি",
+          null,
+          1
+        ]
+      ],
+      "18": [
+        [
+          20,
+          "President",
+          "সভাপতি",
+          null,
+          1
+        ],
+        [
+          21,
+          "Vice President",
+          "সহ-সভাপতি",
+          null,
+          1
+        ],
+        [
+          22,
+          "Member",
+          "সদস্য",
+          null,
+          1
+        ],
+        [
+          43,
+          "Secretary",
+          "সচিব",
+          null,
+          1
+        ]
+      ],
+      "20": [
+        [
+          25,
+          "Primary level (Class One,Class Two,Class Three,Class Four ,Class Five)",
+          "প্রাথমিক স্তর (প্রথম শ্রেণী,দ্বিতীয় শ্রেণী,তৃতীয় শ্রেণী,চতুর্থ শ্রেণী,পঞ্চম শ্রেণী)",
+          null,
+          1
+        ],
+        [
+          26,
+          "Secondary level (Class Six,Class Seven,Class Eight,Class Nine ,Class Ten)",
+          "মাধ্যমিক স্তর (ষষ্ঠ শ্রেণী,সপ্তম শ্রেণী,অষ্টম শ্রেণী,নবম শ্রেণী,দশম শ্রেণী)",
+          null,
+          1
+        ],
+        [
+          27,
+          "Heigher Secondary level (Class XI,Class XII)",
+          "উচ্চ মাধ্যমিক স্তর (একাদশ শ্রেণী ,দ্বাদশ শ্রেণী)",
+          null,
+          1
+        ],
+        [
+          42,
+          "Higher level (Graduate and Post Graduate/Equivalent Degree)",
+          "উচ্চতর স্তর (স্নাতক ও স্নাতকোত্তর/সমমান শ্রেণি)",
+          null,
+          1
+        ]
+      ],
+      "21": [
+        [
+          36,
+          "Death",
+          "মৃত্যু",
+          null,
+          1
+        ],
+        [
+          37,
+          "Program Switch",
+          "প্রোগ্রাম পরিবর্তন",
+          null,
+          1
+        ],
+        [
+          38,
+          "Missing",
+          "অনুপস্থিত",
+          null,
+          1
+        ],
+        [
+          152,
+          "Incomplete",
+          "অসম্পূর্ণ",
+          "",
+          0
+        ],
+        [
+          153,
+          "Postpone",
+          "স্থগিত",
+          "",
+          0
+        ],
+        [
+          154,
+          "Terminate",
+          "বাতিল",
+          "",
+          0
+        ],
+        [
+          155,
+          "Remarriage",
+          "পুনর্বিবাহ",
+          "",
+          0
+        ]
+      ],
+      "22": [
+        [
+          39,
+          "Death",
+          "মৃত্যু",
+          null,
+          1
+        ],
+        [
+          40,
+          "Financially Independent",
+          "আর্থিকভাবে স্বচ্ছল",
+          null,
+          1
+        ],
+        [
+          41,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ],
+        [
+          156,
+          "Remarriage",
+          "পুনর্বিবাহ",
+          "",
+          0
+        ]
+      ],
+      "23": [
+        [
+          44,
+          "Percentage of Amount",
+          "শতকরা পরিমাণ অনুসারে",
+          "PERCENTAGE_OF_AMOUNT",
+          1
+        ],
+        [
+          45,
+          "Fixed Amount",
+          "নির্দিষ্ট পরিমাণ অনুসারে",
+          "FIXED_AMOUNT",
+          1
+        ],
+        [
+          46,
+          "Percentage of Beneficiary",
+          "উপকারভোগীর শতাংশ অনুসারে",
+          "PERCENTAGE_OF_BENEFICIARY",
+          1
+        ],
+        [
+          47,
+          "Fixed Beneficiary",
+          "স্থায়ী উপকারভোগী অনুসারে",
+          "FIXED_BENEFICIARY",
+          1
+        ],
+        [
+          48,
+          "By Application",
+          "আবেদন অনুসারে",
+          "BY_APPLICATION",
+          1
+        ],
+        [
+          49,
+          "By Poverty Score",
+          "দারিদ্র্য সূচক অনুসারে",
+          "BY_POVERTY_SCORE",
+          1
+        ],
+        [
+          50,
+          "By Population",
+          "জনসংখ্যা অনুসারে",
+          "BY_POPULATION",
+          1
+        ],
+        [
+          85,
+          "By Application Percentage",
+          "আবেদন শতাংশ অনুসারে",
+          "BY_APPLICATION_PERCENTAGE",
+          1
+        ],
+        [
+          86,
+          "By Population Percentage",
+          "জনসংখ্যা শতাংশ অনুসারে",
+          "BY_POPULATION_PERCENTAGE",
+          1
+        ],
+        [
+          87,
+          "By Poverty Score Percentage",
+          "দারিদ্র্য সূচক শতাংশ অনুসারে",
+          "BY_POVERTY_SCORE_PERCENTAGE",
+          1
+        ]
+      ],
+      "24": [
+        [
+          51,
+          "Senior trainer",
+          "ঊর্ধ্বতন প্রশিক্ষক",
+          null,
+          1
+        ],
+        [
+          52,
+          "Trainer",
+          "প্রশিক্ষক",
+          null,
+          1
+        ]
+      ],
+      "25": [
+        [
+          53,
+          "Allegation have no prove or Truth",
+          "অভিযোগের কোনো প্রমাণ বা সত্যতা নেই",
+          null,
+          1
+        ],
+        [
+          54,
+          "Dispatch to relative office",
+          "আত্মীয় অফিসে প্রেরণ",
+          null,
+          1
+        ],
+        [
+          55,
+          "Solution Type -3",
+          "সমাধানের ধরন-৩",
+          null,
+          1
+        ],
+        [
+          56,
+          "Solution Type -4",
+          "সমাধানের ধরন-৪",
+          null,
+          1
+        ],
+        [
+          57,
+          "Solution Type -5",
+          "সমাধানের ধরন-৫",
+          null,
+          1
+        ],
+        [
+          58,
+          "Solution Type -6",
+          "সমাধানের ধরন-6",
+          null,
+          1
+        ]
+      ],
+      "26": [
+        [
+          59,
+          "Open",
+          "উন্মুক্ত",
+          null,
+          1
+        ],
+        [
+          60,
+          "Selected",
+          "বাছাইকৃত",
+          null,
+          1
+        ]
+      ],
+      "27": [
+        [
+          61,
+          "Online",
+          "অনলাইন",
+          null,
+          1
+        ],
+        [
+          62,
+          "Physical",
+          "ফিজিক্যাল",
+          null,
+          1
+        ]
+      ],
+      "28": [
+        [
+          63,
+          "Active",
+          "সক্রিয়",
+          null,
+          1
+        ],
+        [
+          64,
+          "Inactive",
+          "নিষ্ক্রিয়",
+          null,
+          1
+        ],
+        [
+          65,
+          "In-Progress",
+          "চলমান",
+          null,
+          1
+        ],
+        [
+          66,
+          "Completed",
+          "সম্পন্ন",
+          null,
+          1
+        ]
+      ],
+      "29": [
+        [
+          67,
+          "System Configuration",
+          "সিস্টেম কনফিগারেশন",
+          null,
+          1
+        ],
+        [
+          68,
+          "Budget & Allotment",
+          "বাজেট ও বরাদ্দ",
+          null,
+          1
+        ],
+        [
+          69,
+          "Application & Selection",
+          "আবেদন ও নির্বাচন ব্যবস্থাপনা",
+          null,
+          1
+        ],
+        [
+          70,
+          "Beneficiary Management",
+          "উপকারভোগী ব্যবস্থাপনা",
+          null,
+          1
+        ],
+        [
+          71,
+          "Payroll Management",
+          "বেতন ব্যবস্থাপনা",
+          null,
+          1
+        ],
+        [
+          72,
+          "Emergency Payment",
+          "জরুরী পেমেন্ট",
+          null,
+          1
+        ],
+        [
+          73,
+          "Grievance Management",
+          "অভিযোগ ব্যবস্থাপনা",
+          null,
+          1
+        ],
+        [
+          74,
+          "M&E Reporting",
+          "এমএন্ডই এবং রিপোর্টিং",
+          null,
+          1
+        ],
+        [
+          75,
+          "API Manager",
+          "এপিআই ম্যানেজার",
+          null,
+          1
+        ],
+        [
+          76,
+          "System Audit",
+          "সিস্টেম অডিট",
+          null,
+          1
+        ]
+      ],
+      "30": [
+        [
+          77,
+          "Ministry user",
+          "মিনিস্ট্রি ইউজার",
+          null,
+          1
+        ],
+        [
+          78,
+          "CTM",
+          "সিটিমএম",
+          null,
+          1
+        ],
+        [
+          79,
+          "USSO",
+          "ইউএসএসও",
+          null,
+          1
+        ],
+        [
+          80,
+          "UCD",
+          "ইউসিডি",
+          null,
+          1
+        ]
+      ],
+      "31": [
+        [
+          81,
+          "Pending",
+          "বিচারাধীন",
+          null,
+          1
+        ],
+        [
+          82,
+          "In Progress",
+          "চলমান",
+          null,
+          1
+        ],
+        [
+          83,
+          "Completed",
+          "সম্পন্ন",
+          null,
+          1
+        ],
+        [
+          84,
+          "Postponed",
+          "স্থগিত",
+          null,
+          1
+        ]
+      ],
+      "32": [
+        [
+          101,
+          "Married",
+          "বিবাহিত",
+          null,
+          1
+        ],
+        [
+          102,
+          "Unmarried",
+          "অবিবাহিত",
+          null,
+          1
+        ],
+        [
+          103,
+          "Widower",
+          "বিধবা",
+          null,
+          1
+        ],
+        [
+          104,
+          "Seperated",
+          "স্বামী নিগৃহীতা",
+          null,
+          1
+        ],
+        [
+          244,
+          "Divorced",
+          "তালাকপ্রাপ্ত",
+          null,
+          1
+        ],
+        [
+          245,
+          "Maritally Separated",
+          "দাম্পত্য বিচ্ছিন্ন",
+          null,
+          1
+        ],
+        [
+          276,
+          "Widower",
+          "বিপত্নীক",
+          null,
+          1
+        ]
+      ],
+      "33": [
+        [
+          105,
+          "Bangladeshi",
+          "বাংলাদেশী",
+          null,
+          1
+        ]
+      ],
+      "34": [
+        [
+          109,
+          "Laborer",
+          "শ্রমজীবী",
+          null,
+          1
+        ],
+        [
+          181,
+          "House Wife",
+          "গৃহীনি",
+          "House Wife",
+          0
+        ],
+        [
+          150,
+          "Day Laborer",
+          "দিনমজুর",
+          "Day Laborer",
+          0
+        ],
+        [
+          151,
+          "Farmar",
+          "কৃষিকাজ",
+          "Farmar",
+          0
+        ],
+        [
+          149,
+          "Business",
+          "ব্যবসা",
+          "Business",
+          0
+        ],
+        [
+          107,
+          "Service",
+          "চাকুরি",
+          null,
+          1
+        ],
+        [
+          106,
+          "Student",
+          "শিক্ষার্থী",
+          null,
+          1
+        ],
+        [
+          108,
+          "Unemployed",
+          "কর্মহীন",
+          null,
+          1
+        ],
+        [
+          110,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ]
+      ],
+      "37": [
+        [
+          142,
+          "Myself",
+          "নিজ",
+          null,
+          1
+        ],
+        [
+          143,
+          "Family Member",
+          "পরিবারের সদস্য",
+          null,
+          1
+        ],
+        [
+          144,
+          "Close Relative",
+          "নিকট আত্মীয়",
+          null,
+          1
+        ],
+        [
+          148,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ]
+      ],
+      "38": [
+        [
+          138,
+          "Spouse",
+          "স্বামী/স্ত্রী",
+          null,
+          1
+        ],
+        [
+          139,
+          "Family member",
+          "পরিবারের সদস্য",
+          null,
+          1
+        ],
+        [
+          140,
+          "Close relative",
+          "নিকট আত্মীয়",
+          null,
+          1
+        ],
+        [
+          141,
+          "Parent",
+          "পিতা/মাতা",
+          null,
+          1
+        ]
+      ],
+      "39": [
+        [
+          114,
+          "January",
+          "জানুয়ারি",
+          null,
+          1
+        ],
+        [
+          115,
+          "February",
+          "ফেব্রুয়ারি",
+          null,
+          1
+        ],
+        [
+          116,
+          "March",
+          "মার্চ",
+          null,
+          1
+        ],
+        [
+          117,
+          "April",
+          "এপ্রিল",
+          null,
+          1
+        ],
+        [
+          118,
+          "May",
+          "মে",
+          null,
+          1
+        ],
+        [
+          119,
+          "June",
+          "জুন",
+          null,
+          1
+        ],
+        [
+          120,
+          "July",
+          "জুলাই",
+          null,
+          1
+        ],
+        [
+          121,
+          "August",
+          "আগস্ট",
+          null,
+          1
+        ],
+        [
+          122,
+          "September",
+          "সেপ্টেম্বর",
+          null,
+          1
+        ],
+        [
+          123,
+          "October",
+          "অক্টোবর",
+          null,
+          1
+        ],
+        [
+          124,
+          "November",
+          "নভেম্বর",
+          null,
+          1
+        ],
+        [
+          125,
+          "December",
+          "ডিসেম্বর",
+          null,
+          1
+        ]
+      ],
+      "40": [
+        [
+          145,
+          "Temporary",
+          "সাময়িক",
+          null,
+          1
+        ],
+        [
+          146,
+          "Medium term",
+          "মধ্যমেয়াদি",
+          null,
+          1
+        ],
+        [
+          147,
+          "Forever",
+          "আজীবন",
+          null,
+          1
+        ]
+      ],
+      "41": [
+        [
+          260,
+          "Self",
+          "নিজ",
+          null,
+          0
+        ],
+        [
+          157,
+          "Father",
+          "পিতা",
+          "",
+          0
+        ],
+        [
+          158,
+          "Mother",
+          "মাতা",
+          "",
+          0
+        ],
+        [
+          159,
+          "Husband",
+          "স্বামী",
+          "",
+          0
+        ],
+        [
+          160,
+          "Son",
+          "পুত্র",
+          "",
+          0
+        ],
+        [
+          161,
+          "Daughter",
+          "কন্যা",
+          "",
+          0
+        ],
+        [
+          173,
+          "Grandfather",
+          "দাদা",
+          "",
+          0
+        ],
+        [
+          174,
+          "Grandmother",
+          "দাদী",
+          "",
+          0
+        ],
+        [
+          175,
+          "Brother",
+          "ভাই",
+          "",
+          0
+        ],
+        [
+          176,
+          "Sister",
+          "বোন",
+          "",
+          0
+        ],
+        [
+          177,
+          "Father-in-law",
+          "শ্বশুর",
+          "",
+          0
+        ],
+        [
+          178,
+          "Mother-in-law",
+          "শ্বাশুড়ি",
+          "",
+          0
+        ],
+        [
+          179,
+          "Brother-in-law",
+          "দেবর",
+          "",
+          0
+        ],
+        [
+          180,
+          "Sister-in-law",
+          "ননদ",
+          "",
+          0
+        ],
+        [
+          182,
+          "Son’s Spouse",
+          "ছেলের বউ",
+          "",
+          0
+        ],
+        [
+          183,
+          "Grandson",
+          "নাতি",
+          "",
+          0
+        ],
+        [
+          184,
+          "Granddaughter",
+          "নাতিন",
+          "",
+          0
+        ],
+        [
+          186,
+          "Wife",
+          "স্ত্রী",
+          "",
+          0
+        ],
+        [
+          187,
+          "Son-in-law",
+          "জামাতা",
+          "",
+          0
+        ],
+        [
+          262,
+          "Paid Domestic Worker",
+          "বেতনভুক্ত গৃহকর্মী",
+          null,
+          0
+        ],
+        [
+          263,
+          "Other Relative",
+          "অন্যান্য আত্মীয়",
+          null,
+          0
+        ],
+        [
+          264,
+          "Non-Relative",
+          "অনাত্মীয়",
+          null,
+          0
+        ],
+        [
+          265,
+          "Brother-in-law/Sister-in-law",
+          "শ্যালক/শ্যালিকা",
+          null,
+          0
+        ]
+      ],
+      "42": [
+        [
+          162,
+          "Social Welfare Allowance Card\r\n(Old Age, Widow, Disability, Maternity, etc. – any type)",
+          "সমাজসেবা ভাতা কার্ড \r\n(বয়স্ক, বিধবা, প্রতিবন্ধী, গর্ভবতী, ইত্যাদি যে কোন প্রকার)",
+          "",
+          0
+        ],
+        [
+          163,
+          "VGF / VGD",
+          "ভিজিএফ/ভিজিডি",
+          "",
+          0
+        ],
+        [
+          164,
+          "Ration Card (Any Type)",
+          "রেশন কার্ড (যে কোন প্রকার)",
+          "",
+          0
+        ],
+        [
+          165,
+          "Fertilizer Distribution Card",
+          "সার প্রদান কার্ড",
+          "",
+          0
+        ],
+        [
+          166,
+          "TCB Card",
+          "টিসিবি কার্ড",
+          "",
+          0
+        ],
+        [
+          167,
+          "Muktijoddha Card (Allowance)",
+          "মুক্তিযোদ্ধা কার্ড (ভাতা)",
+          "",
+          0
+        ],
+        [
+          168,
+          "Scholarship Card (Education)",
+          "উপবৃত্তি কার্ড (শিক্ষা)",
+          "",
+          0
+        ],
+        [
+          169,
+          "Migrant Workers Welfare Card",
+          "প্রবাসী কল্যান কার্ড",
+          "",
+          0
+        ],
+        [
+          170,
+          "Pension Card",
+          "পেনশন কার্ড",
+          "",
+          0
+        ],
+        [
+          171,
+          "Agriculture Card",
+          "কৃষি কার্ড",
+          "",
+          0
+        ],
+        [
+          172,
+          "Fishermen Card",
+          "মৎস্যজীবী কার্ড",
+          "",
+          0
+        ],
+        [
+          185,
+          "NO Card",
+          "কোন কার্ড নাই",
+          "",
+          0
+        ]
+      ],
+      "43": [
+        [
+          203,
+          "Able-bodied",
+          "কর্মক্ষম",
+          null,
+          1
+        ],
+        [
+          204,
+          "Completely Disabled",
+          "সম্পূর্ণ অক্ষম",
+          null,
+          1
+        ],
+        [
+          205,
+          "Partially Able-bodied",
+          "আংশিক কর্মক্ষম",
+          null,
+          1
+        ],
+        [
+          206,
+          "Person with Disability",
+          "প্রতিবন্ধী",
+          null,
+          1
+        ]
+      ],
+      "44": [
+        [
+          210,
+          "Agriculture (Crop/Fisheries/Livestock/Forestry)",
+          "কৃষিকাজ (শস্য/মৎস্য/প্রাণি/বন)",
+          null,
+          1
+        ],
+        [
+          211,
+          "Business",
+          "ব্যবসা",
+          null,
+          1
+        ],
+        [
+          212,
+          "Private Job",
+          "বেসরকারি চাকরি",
+          null,
+          1
+        ],
+        [
+          213,
+          "Government Job",
+          "সরকারি চাকরি ",
+          null,
+          1
+        ],
+        [
+          214,
+          "Agricultural/Non-Agricultural Day Laborer",
+          "কৃষি/অকৃষি দিনমজুর",
+          null,
+          1
+        ],
+        [
+          215,
+          "Garment Worker",
+          "গার্মেন্টস কর্মী ",
+          null,
+          1
+        ],
+        [
+          216,
+          "Rickshaw/Van Driver",
+          "রিকশা/ভ্যানচালক ",
+          null,
+          1
+        ],
+        [
+          217,
+          "Transport Worker",
+          "পরিবহন শ্রমিক  ",
+          null,
+          1
+        ],
+        [
+          218,
+          "Hotel/Restaurant Worker",
+          "হোটেল/রেস্টুরেন্ট কর্মী",
+          null,
+          1
+        ],
+        [
+          219,
+          "Domestic Worker",
+          "গৃহকর্মী",
+          null,
+          1
+        ],
+        [
+          220,
+          "Student",
+          "ছাত্র/ছাত্রী",
+          null,
+          1
+        ],
+        [
+          221,
+          "Apprentice",
+          "শিক্ষানবিশ",
+          null,
+          1
+        ],
+        [
+          222,
+          "Unemployed",
+          "বেকার",
+          null,
+          1
+        ],
+        [
+          223,
+          "Retired/Pensioner",
+          "অবসরপ্রাপ্ত/পেনশনভোগী",
+          null,
+          1
+        ],
+        [
+          224,
+          "Elderly/Disabled/Sick",
+          "বয়স্ক/অক্ষম/অসুস্থ ",
+          null,
+          1
+        ],
+        [
+          225,
+          "Homemaker",
+          "গৃহিণী",
+          null,
+          1
+        ],
+        [
+          275,
+          "Not Applicable(child)",
+          "প্রযোজ্য নয়(শিশুদের ক্ষেত্রে)",
+          null,
+          1
+        ],
+        [
+          226,
+          "Others",
+          "অন্যান্য",
+          null,
+          1
+        ]
+      ],
+      "45": [
+        [
+          241,
+          "Able to read and write",
+          "পড়তে ও লিখতে পারেন",
+          null,
+          1
+        ],
+        [
+          242,
+          "Can read only",
+          "শুধু পড়তে পারেন",
+          null,
+          1
+        ],
+        [
+          243,
+          "Cannot read or write",
+          "কোনোটিই পারেন না",
+          null,
+          1
+        ]
+      ],
+      "46": [
+        [
+          266,
+          "Food and family subsistence",
+          "খাদ্য ও পরিবারের ভরণপোষণ",
+          "FC_CASH_USAGE_FOOD",
+          0
+        ],
+        [
+          267,
+          "Medical (self or family)",
+          "চিকিৎসা (নিজের বা পরিবারের সদস্যদের)",
+          "FC_CASH_USAGE_MEDICAL",
+          0
+        ],
+        [
+          268,
+          "Children education",
+          "সন্তানের শিক্ষা",
+          "FC_CASH_USAGE_EDUCATION",
+          0
+        ],
+        [
+          269,
+          "Housing construction/repair",
+          "বাসস্থান নির্মান/মেরামত",
+          "FC_CASH_USAGE_HOUSING",
+          0
+        ],
+        [
+          270,
+          "Clothing purchase",
+          "পোশাক/বস্ত্র/কাপড় ক্রয়",
+          "FC_CASH_USAGE_CLOTHING",
+          0
+        ],
+        [
+          271,
+          "Income generating activities",
+          "আয়বর্ধক কর্মসূচি (ক্ষুদ্র ব্যবসা+ হাঁস-মুরগি/গবাদি পশু পালন + সবজি বাগান + কৃষি উপকরণ ক্রয় ইত্যাদি)",
+          "FC_CASH_USAGE_IGA",
+          0
+        ],
+        [
+          272,
+          "Savings",
+          "সঞ্চয়",
+          "FC_CASH_USAGE_SAVINGS",
+          0
+        ],
+        [
+          273,
+          "Loan repayment",
+          "ঋণ পরিশোধ",
+          "FC_CASH_USAGE_LOAN",
+          0
+        ],
+        [
+          274,
+          "Other (please specify)",
+          "অন্যান্য (উল্লেখ করুন)",
+          "FC_CASH_USAGE_OTHER",
+          0
+        ]
+      ]
+    },
+    "pmt": [
+      [
+        576,
+        "Does the household belong to an ethnic minority gr",
+        "খানাটি ক্ষুদ্র নৃগোষ্ঠী কি না",
+        1,
+        1,
+        [
+          [
+            577,
+            "Yes",
+            "হ্যা",
+            0,
+            1
+          ],
+          [
+            578,
+            "No",
+            "না",
+            0,
+            2
+          ]
+        ]
+      ],
+      [
+        530,
+        "Household Location",
+        "খানাটি বা বাসস্থানটি কোথায় অবস্থিত",
+        1,
+        2,
+        [
+          [
+            531,
+            "City Corporation",
+            "সিটি কর্পোরেশন",
+            12,
+            1
+          ],
+          [
+            532,
+            "District Pourashova/Upazila Pourashova",
+            "জেলা পৌরসভা/উপজেলার পৌরসভা/যে কোন পৌরসভায়",
+            12,
+            2
+          ],
+          [
+            533,
+            "Upazila Headquarter",
+            "কেন্দ্রীয উপজেলায়/উপজেলা শহরে",
+            12,
+            3
+          ],
+          [
+            534,
+            "Union/Rural",
+            "ইউনিয়ন/পল্লী এলাকায়",
+            0,
+            4
+          ],
+          [
+            535,
+            "Cantonment",
+            "ক্যান্টনমেন্ট বা সেনানিবাস",
+            12,
+            5
+          ]
+        ]
+      ],
+      [
+        571,
+        "Land Ownership",
+        "ভূমির বা বসতঘরের মালিকানা ধরণ",
+        1,
+        3,
+        [
+          [
+            572,
+            "Owner",
+            "নিজস্ব",
+            0,
+            1
+          ],
+          [
+            573,
+            "Rent (Full House)",
+            "ভাড়া (একক)",
+            0,
+            2
+          ],
+          [
+            574,
+            "Rent (Sublet)",
+            "ভাড়া (সাবলেট)",
+            0,
+            3
+          ],
+          [
+            575,
+            "Free/Without rent",
+            "বিনা ভাড়া",
+            0,
+            4
+          ],
+          [
+            605,
+            "Gov Land",
+            "সরকারী খাস জমি/ আশ্রয়ন",
+            0,
+            5
+          ]
+        ]
+      ],
+      [
+        1,
+        "Households size",
+        "খানার সদস্য সংখ্যা",
+        1,
+        4,
+        [
+          [
+            442,
+            "1",
+            "১",
+            0,
+            0
+          ],
+          [
+            443,
+            "2",
+            "২",
+            -20,
+            0
+          ],
+          [
+            444,
+            "3",
+            "৩",
+            -40,
+            0
+          ],
+          [
+            445,
+            "4",
+            "৪",
+            -40,
+            0
+          ],
+          [
+            446,
+            "5",
+            "৫",
+            -50,
+            0
+          ],
+          [
+            521,
+            "6",
+            "৬",
+            -60,
+            0
+          ],
+          [
+            522,
+            "7",
+            "৭",
+            -60,
+            0
+          ],
+          [
+            523,
+            "8",
+            "৮",
+            -60,
+            0
+          ],
+          [
+            524,
+            "9",
+            "৯",
+            -60,
+            0
+          ],
+          [
+            525,
+            "10",
+            "১০",
+            -60,
+            0
+          ]
+        ]
+      ],
+      [
+        7,
+        "Number of children in Households",
+        "খানার শিশু সংখ্যা",
+        1,
+        5,
+        [
+          [
+            329,
+            "0",
+            "০",
+            0,
+            0
+          ],
+          [
+            330,
+            "1",
+            "১",
+            -7,
+            0
+          ],
+          [
+            331,
+            "2",
+            "২",
+            -14,
+            0
+          ],
+          [
+            332,
+            "3",
+            "৩",
+            -16,
+            0
+          ],
+          [
+            333,
+            "4",
+            "৪",
+            -21,
+            0
+          ],
+          [
+            526,
+            "5",
+            "৫",
+            -21,
+            0
+          ],
+          [
+            527,
+            "6",
+            "৬",
+            -21,
+            0
+          ],
+          [
+            528,
+            "7",
+            "৭",
+            -21,
+            0
+          ]
+        ]
+      ],
+      [
+        12,
+        "Households head is aged",
+        "খানার প্রধানের বয়স",
+        1,
+        6,
+        [
+          [
+            439,
+            "18-40",
+            "১৮-৪০ বছর",
+            0,
+            0
+          ],
+          [
+            440,
+            "41-59 yrs old",
+            "৪১-৫৯ বছর",
+            4,
+            0
+          ],
+          [
+            441,
+            "60 years above",
+            "৬০ বছরের বেশী",
+            0,
+            0
+          ]
+        ]
+      ],
+      [
+        14,
+        "Houehold Head's Education",
+        "খানা প্রধানের শিক্ষা (সর্বোচ্চ ডিগ্রি সম্পন্ন)",
+        1,
+        7,
+        [
+          [
+            382,
+            "between Class 1-5",
+            "ক্লাস ১-৫ এর মধ্যে",
+            0,
+            0
+          ],
+          [
+            383,
+            "between Class 6-12",
+            "ক্লাস ৬-১২ এর মধ্যে",
+            5,
+            0
+          ],
+          [
+            384,
+            "above Class 13",
+            "ক্লাস ১৩ এর উপরে",
+            14,
+            0
+          ],
+          [
+            385,
+            "Uneducated",
+            "নিরক্ষর",
+            0,
+            0
+          ]
+        ]
+      ],
+      [
+        18,
+        "Education level of spouse",
+        "স্বামীর শিক্ষা (সর্বোচ্চ ডিগ্রি সম্পন্ন)",
+        1,
+        8,
+        [
+          [
+            409,
+            "between Class 1-5",
+            "ক্লাস ১-৫ শ্রেণি পর্যন্ত",
+            0,
+            1
+          ],
+          [
+            410,
+            "between Class 6-12",
+            "ক্লাস ৬-১২ শ্রেণি পর্যন্ত",
+            0,
+            2
+          ],
+          [
+            411,
+            "above Class 13",
+            "ক্লাস ১৩ শ্রেণির বেশী",
+            18,
+            3
+          ],
+          [
+            412,
+            "Uneducated",
+            "নিরক্ষর",
+            0,
+            4
+          ],
+          [
+            604,
+            "Not Applicable",
+            "স্বামী নেই/ প্রযোজ্য নয়",
+            0,
+            5
+          ]
+        ]
+      ],
+      [
+        500,
+        "Number of Rooms",
+        "খানায় মোট রুম/কক্ষ সংখ্যা",
+        1,
+        9,
+        [
+          [
+            501,
+            "1",
+            "১",
+            0,
+            1
+          ],
+          [
+            502,
+            "2",
+            "২",
+            0,
+            2
+          ],
+          [
+            503,
+            "3",
+            "৩",
+            0,
+            3
+          ],
+          [
+            504,
+            "4",
+            "৪",
+            0,
+            4
+          ],
+          [
+            505,
+            "5",
+            "৫",
+            0,
+            5
+          ],
+          [
+            506,
+            "6",
+            "৬",
+            0,
+            6
+          ],
+          [
+            507,
+            "7",
+            "৭",
+            0,
+            7
+          ],
+          [
+            508,
+            "8",
+            "৮",
+            0,
+            8
+          ],
+          [
+            509,
+            "9",
+            "৯",
+            0,
+            9
+          ],
+          [
+            510,
+            "10",
+            "১০",
+            0,
+            10
+          ],
+          [
+            511,
+            "11",
+            "১১",
+            0,
+            11
+          ],
+          [
+            512,
+            "12",
+            "১২",
+            0,
+            12
+          ],
+          [
+            513,
+            "13",
+            "১৩",
+            0,
+            13
+          ],
+          [
+            514,
+            "14",
+            "১৪",
+            0,
+            14
+          ],
+          [
+            515,
+            "15",
+            "১৫",
+            0,
+            15
+          ],
+          [
+            516,
+            "16",
+            "১৬",
+            0,
+            16
+          ],
+          [
+            517,
+            "17",
+            "১৭",
+            0,
+            17
+          ],
+          [
+            518,
+            "18",
+            "১৮",
+            0,
+            18
+          ],
+          [
+            519,
+            "19",
+            "১৯",
+            0,
+            19
+          ],
+          [
+            520,
+            "20",
+            "২০",
+            0,
+            20
+          ]
+        ]
+      ],
+      [
+        36,
+        "House has a separate kitchen",
+        "খানায় কি পৃথক রান্নাঘর আছে?",
+        1,
+        10,
+        [
+          [
+            297,
+            "Yes",
+            "হ্যা",
+            -5,
+            1
+          ],
+          [
+            298,
+            "No",
+            "না",
+            0,
+            2
+          ]
+        ]
+      ],
+      [
+        33,
+        "House has separate dining room",
+        "খানায় কি পৃথক খাবার ঘর/কক্ষ আছে?",
+        1,
+        11,
+        [
+          [
+            291,
+            "Yes",
+            "হ্যা",
+            6,
+            1
+          ],
+          [
+            292,
+            "No",
+            "না",
+            0,
+            2
+          ]
+        ]
+      ],
+      [
+        536,
+        "What is the floor of your main room made of",
+        "খানার প্রধান বসতঘরের মেঝে বা ফ্লোর কি দিয়ে তৈরী",
+        2,
+        12,
+        [
+          [
+            537,
+            "Casting (cement/concrete/brick/terracotta)",
+            "ঢালাই (সিমেন্ট/কংক্রিট/ইট /পোড়ামাটি)",
+            0,
+            1
+          ],
+          [
+            538,
+            "Tiles/Mosaic",
+            "টাইলস/মোজাইক",
+            0,
+            2
+          ],
+          [
+            539,
+            "Mud",
+            "মাটি",
+            0,
+            3
+          ],
+          [
+            540,
+            "Wood",
+            "কাঠ",
+            0,
+            4
+          ],
+          [
+            541,
+            "Bamboo / Bamboo mat / Palm tree / Areca nut tree t",
+            "বাঁশ/চাটাই/তালগাছ/সুপারি গাছের গুড়ি",
+            0,
+            5
+          ]
+        ]
+      ],
+      [
+        393,
+        "Main Room Roof",
+        "খানার প্রধান ঘরের ছাদ কি দিয়ে তৈরী",
+        1,
+        13,
+        [
+          [
+            396,
+            "Tin/Wood",
+            "টিন/কাঠ",
+            0,
+            1
+          ],
+          [
+            397,
+            "Bamboo/Straw",
+            "বাঁশ/খড়",
+            0,
+            2
+          ],
+          [
+            398,
+            "Brick/Cement",
+            "ইট/সিমেন্ট",
+            15,
+            3
+          ],
+          [
+            542,
+            "Tally",
+            "ট্যালী",
+            0,
+            4
+          ]
+        ]
+      ],
+      [
+        30,
+        "Main Room Wall",
+        "খানার প্রধান ঘরের দেয়াল কি দিয়ে তৈরী?",
+        1,
+        14,
+        [
+          [
+            338,
+            "Tin/Wood",
+            "টিন/কাঠের",
+            0,
+            1
+          ],
+          [
+            339,
+            "Straw/Bamboo",
+            "খড়/বাঁশ",
+            0,
+            2
+          ],
+          [
+            340,
+            "Mud",
+            "মাটির",
+            0,
+            3
+          ],
+          [
+            341,
+            "Bricks/Cement",
+            "ইট/সিমেন্ট",
+            0,
+            4
+          ],
+          [
+            603,
+            "Mixed Brick, Tin, Wood",
+            "মিশ্র ইট/টিন/বাঁশ/কাঠ/মাটি",
+            0,
+            5
+          ]
+        ]
+      ],
+      [
+        40,
+        "Source of Drinking Water",
+        "খানায় খাবার পানির উৎস কি?",
+        1,
+        15,
+        [
+          [
+            399,
+            "Tubewell",
+            "টিউবওয়েল",
+            0,
+            1
+          ],
+          [
+            400,
+            "Supply water",
+            "সাপ্লাই",
+            0,
+            2
+          ],
+          [
+            401,
+            "Fountain",
+            "ঝরনা/ছড়া/ঝিরি",
+            0,
+            3
+          ],
+          [
+            543,
+            "Bottled water",
+            "বোতলজাত পানি",
+            0,
+            4
+          ],
+          [
+            544,
+            "Well",
+            "কূপ/কুয়া",
+            0,
+            5
+          ],
+          [
+            545,
+            "Pond/River?Lake",
+            "পুকুর/নদী/খাল/লেক",
+            0,
+            6
+          ],
+          [
+            546,
+            "Rain Water",
+            "বৃষ্টির পানি",
+            0,
+            7
+          ],
+          [
+            547,
+            "Drinkwel ATM Booth",
+            "ওয়াটার এটিএম বুথ (ড্রিংকওয়েল)",
+            0,
+            8
+          ]
+        ]
+      ],
+      [
+        548,
+        "What is the primary fuel source for cooking",
+        "রান্নার জ্বালানির প্রধান উপকরণ কি",
+        1,
+        16,
+        [
+          [
+            549,
+            "Straw/leaves/husk/bran",
+            "খড়/পাতা/তুষ/ভূষি",
+            0,
+            0
+          ],
+          [
+            550,
+            "Wood/Firewood/Logs",
+            "কাঠ/খড়ি/লাকড়ি",
+            0,
+            0
+          ],
+          [
+            551,
+            "Coal/Charcoal/Dried Cow Dung",
+            "কয়লা/চারকোল/শুকনো গোবর",
+            0,
+            0
+          ],
+          [
+            552,
+            "Kerosene/Paraffin",
+            "কেরোসিন/প্যারাফিন",
+            0,
+            0
+          ],
+          [
+            553,
+            "Petrol/Diesel",
+            "পেট্রোল/ডিজেল",
+            0,
+            0
+          ],
+          [
+            554,
+            "Electric",
+            "বিদ্যুৎ",
+            0,
+            0
+          ],
+          [
+            555,
+            "Supply Gas",
+            "সাপ্লাই গ্যাস",
+            0,
+            0
+          ],
+          [
+            556,
+            "LPG Gas",
+            "এলপিজি গ্যাস",
+            0,
+            0
+          ],
+          [
+            557,
+            "Biogas",
+            "বায়োগ্যাস",
+            0,
+            0
+          ],
+          [
+            558,
+            "Others",
+            "অন্যান্য",
+            0,
+            0
+          ]
+        ]
+      ],
+      [
+        579,
+        "If LPG gas is the main cooking fuel in the house t",
+        "খানায় রান্নার জ্বালানির প্রধান উপকরণ এলপিজি গ্যাস হলে প্রতিমাসে এলপিজি গ্যাস ব্যবহারের পরিমান",
+        1,
+        17,
+        [
+          [
+            590,
+            "0 KG",
+            "০ কেজি",
+            0,
+            1
+          ],
+          [
+            580,
+            "5 KG",
+            "০৫ কেজি",
+            0,
+            2
+          ],
+          [
+            581,
+            "10 KG",
+            "১০ কেজি",
+            0,
+            3
+          ],
+          [
+            582,
+            "12 KG",
+            "১২ কেজি",
+            0,
+            4
+          ],
+          [
+            583,
+            "15 KG",
+            "১৫ কেজি",
+            0,
+            5
+          ],
+          [
+            584,
+            "20 KG",
+            "২০ কেজি",
+            0,
+            6
+          ],
+          [
+            585,
+            "25 KG",
+            "২৫ কেজি",
+            0,
+            7
+          ],
+          [
+            586,
+            "30 KG",
+            "৩০ কেজি",
+            0,
+            8
+          ],
+          [
+            587,
+            "35 KG",
+            "৩৫ কেজি",
+            0,
+            9
+          ],
+          [
+            588,
+            "40 KG",
+            "৪০ কেজি",
+            0,
+            10
+          ],
+          [
+            589,
+            "50 KG",
+            "৫০ কেজি",
+            0,
+            11
+          ]
+        ]
+      ],
+      [
+        41,
+        "Latrine Type",
+        "খানার সদস্যগণ কি ধরণের পায়খানা/টয়লেট ব্যবহার করে?",
+        1,
+        18,
+        [
+          [
+            386,
+            "sanitary latrine",
+            "স্যানিটারি/ উন্নত ল্যাট্রিন",
+            7,
+            0
+          ],
+          [
+            387,
+            "pit latrine",
+            "পিট/গর্ত",
+            0,
+            0
+          ],
+          [
+            388,
+            "kacha latrine",
+            "কাঁচা/ঝুলন্ত",
+            0,
+            0
+          ]
+        ]
+      ],
+      [
+        567,
+        "Main source of electricity for households",
+        "খানায় বিদ্যুৎ লাইনের উৎস",
+        1,
+        19,
+        [
+          [
+            568,
+            "National Grid",
+            "জাতীয় গ্রিড",
+            0,
+            1
+          ],
+          [
+            569,
+            "Solar",
+            "সৌরবিদ্যুৎ(সোলার)",
+            0,
+            2
+          ],
+          [
+            570,
+            "No Electricity",
+            "বিদ্যুৎ সুবিধা নেই",
+            0,
+            3
+          ]
+        ]
+      ],
+      [
+        25,
+        "Household Land Ownership",
+        "খানার সকল সদস্যের মালিকানাধীন মোট জমির পরিমাণ কত?",
+        1,
+        20,
+        [
+          [
+            405,
+            "0.50 acres of land",
+            "০.৫০ একর বা তার কম",
+            5,
+            1
+          ],
+          [
+            406,
+            "0.51-1.5 acres of land",
+            "০.৫১-১.৫ একর পর্যন্ত",
+            10,
+            2
+          ],
+          [
+            407,
+            "more than 1.5 acres of land",
+            "১.৫ একর বা তার বেশি",
+            17,
+            3
+          ],
+          [
+            408,
+            "No Land",
+            "কোন জমি নেই",
+            0,
+            4
+          ]
+        ]
+      ],
+      [
+        29,
+        "HH receives remittance from abroad",
+        "গত ২ বছরে আপনার খানা বিদেশে অবস্থানরত কারো নিকট হতে কোন অর্থ গ্রহণ করেছে কি?",
+        1,
+        21,
+        [
+          [
+            275,
+            "Yes",
+            "হ্যা",
+            9,
+            1
+          ],
+          [
+            276,
+            "No",
+            "না",
+            0,
+            2
+          ]
+        ]
+      ],
+      [
+        22,
+        "Other members' occupation",
+        "খানার কোন সদস্য কি কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন?",
+        1,
+        22,
+        [
+          [
+            402,
+            "one agri-day laborer",
+            "কৃষি খাতে শ্রম",
+            -9,
+            1
+          ],
+          [
+            403,
+            "one non agri day laborer",
+            "অকৃষি খাতে শ্রম",
+            -4,
+            2
+          ],
+          [
+            404,
+            "None",
+            "শ্রমিক/দিনমজুর নেই",
+            0,
+            3
+          ]
+        ]
+      ],
+      [
+        595,
+        "Diesel Use in Agriculture",
+        "কৃষি কাজে ডিজেল ব্যবহার হলে তার মাসিক আনুমানিক পরিমাণ",
+        1,
+        23,
+        [
+          [
+            596,
+            "0 Kg",
+            "০ কেজি",
+            0,
+            1
+          ],
+          [
+            597,
+            "1-5 kg",
+            "১-৫ কেজি",
+            0,
+            2
+          ],
+          [
+            598,
+            "6-10 kg",
+            "৬-১০ কেজি",
+            0,
+            3
+          ],
+          [
+            599,
+            "11-15 kg",
+            "১১-১৫ কেজি",
+            0,
+            4
+          ],
+          [
+            600,
+            "16-20 kg",
+            "১৬-২০ কেজি",
+            0,
+            5
+          ],
+          [
+            601,
+            "21-25 kg",
+            "২১-২৫ কেজি",
+            0,
+            6
+          ],
+          [
+            602,
+            "26-30 kg",
+            "২৬-৩০ কেজি",
+            0,
+            7
+          ]
+        ]
+      ],
+      [
+        47,
+        "Ownership of durable assets",
+        "খানার মালিকানাধীন নিম্নের পরিসম্পদ গুলোর কোনটি আছে ? (একাধিক উত্তর হতে পারে)",
+        2,
+        24,
+        [
+          [
+            422,
+            "computer",
+            "কম্পিউটার/ল্যাপটপ",
+            21,
+            1
+          ],
+          [
+            424,
+            "car",
+            "গাড়ী",
+            9,
+            2
+          ],
+          [
+            425,
+            "motor cycle",
+            "মোটর সাইকেল",
+            11,
+            3
+          ],
+          [
+            430,
+            "TV",
+            "টেলিভিশন",
+            7,
+            4
+          ],
+          [
+            435,
+            "Mobile",
+            "মোবাইল ফোন",
+            14,
+            5
+          ],
+          [
+            436,
+            "Camera",
+            "ক্যামেরা",
+            21,
+            6
+          ],
+          [
+            429,
+            "refrigerator, microwave or washing machine",
+            "রেফ্রিজারেটর/ওভেন/ওয়াশিং মেশিন",
+            14,
+            7
+          ],
+          [
+            529,
+            "Carpet",
+            "কার্পেট",
+            30,
+            8
+          ],
+          [
+            437,
+            "Power pump or hand pump for water",
+            "কৃষি সেচের পাওয়ার পাম্প",
+            8,
+            9
+          ],
+          [
+            560,
+            "Solar Panel",
+            "সোলার প্যানেল",
+            0,
+            10
+          ],
+          [
+            559,
+            "Fan",
+            "বৈদ্যুতিক পাখা",
+            0,
+            11
+          ],
+          [
+            562,
+            "Sofa",
+            "সোফা সেট",
+            0,
+            12
+          ],
+          [
+            563,
+            "Bed",
+            "খাট",
+            0,
+            13
+          ],
+          [
+            564,
+            "Dining table",
+            "ডাইনিং টেবিল",
+            0,
+            14
+          ],
+          [
+            565,
+            "Almirah/Wardrobe/Showcase/Dressing Table",
+            "আলমারি/ওয়ারড্রব /শোকেস/ ড্রেসিং টেবিল",
+            0,
+            15
+          ],
+          [
+            561,
+            "Power Tillar",
+            "পাওয়ার টিলার",
+            0,
+            16
+          ],
+          [
+            591,
+            "Tubewell",
+            "টিউবওয়েল",
+            0,
+            17
+          ],
+          [
+            566,
+            "Boat",
+            "নৌকা",
+            0,
+            18
+          ],
+          [
+            592,
+            "Cycle",
+            "সাইকেল/রিকশা",
+            0,
+            19
+          ],
+          [
+            593,
+            "Electric Cooker",
+            "হিটার/ইনডাকশন চুলা",
+            0,
+            20
+          ],
+          [
+            594,
+            "VCR/VICP/Dish",
+            "ভিসিআর/ভিসিপি/ডিশ সংযোগ",
+            0,
+            21
+          ]
+        ]
+      ]
+    ],
+    "mobileOperators": [
+      [
+        1,
+        "019"
+      ],
+      [
+        2,
+        "016"
+      ]
+    ],
+    "banks": [
+      [
+        44,
+        "AB Bank",
+        "এবি ব্যাংক"
+      ],
+      [
+        13,
+        "Agrani Bank Limited",
+        "আগ্রণী ব্যাংক লিমিটেড"
+      ],
+      [
+        33,
+        "Al-Arafah Islami Bank Limited",
+        "আল-আরাফাহ ইসলামী ব্যাংক লিমিটেড"
+      ],
+      [
+        4,
+        "Bangladesh Krisi bank",
+        "বাংলাদেশ কৃষি ব্যাংক"
+      ],
+      [
+        37,
+        "Bank Asia Limited",
+        "ব্যাংক এশিয়া লিমিটেড"
+      ],
+      [
+        15,
+        "BRAC Bank Limited",
+        "ব্র্যাক ব্যাংক লিমিটেড"
+      ],
+      [
+        20,
+        "Dhaka Bank Limited",
+        "ঢাকা ব্যাংক লিমিটেড"
+      ],
+      [
+        16,
+        "Dutch Bangla Bank Limited",
+        "ডাচ বাংলা ব্যাংক লিমিটেড"
+      ],
+      [
+        17,
+        "Eastern Bank Limited",
+        "ইস্টার্ন ব্যাংক লিমিটেড"
+      ],
+      [
+        21,
+        "Islami Bank Bangladesh Ltd",
+        "ইসলামী ব্যাংক বাংলাদেশ লিমিটেড"
+      ],
+      [
+        11,
+        "Janata Bank Limited",
+        "জনতা ব্যাংক লিমিটেড"
+      ],
+      [
+        65,
+        "MODHUMOTI BANK LTD",
+        "মধুমতি ব্যাংক লিমিটেড"
+      ],
+      [
+        64,
+        "NRB Commercial Bank Ltd",
+        "এনআরবি কমার্শিয়াল ব্যাংক লিমিটেড"
+      ],
+      [
+        66,
+        "NRBC Bank",
+        "এনআরবিসি ব্যাংক"
+      ],
+      [
+        30,
+        "Prime Bank Limited",
+        "প্রাইম ব্যাংক লিমিটেড"
+      ],
+      [
+        23,
+        "Pubali Bank Limited",
+        "পুবালী ব্যাংক লিমিটেড"
+      ],
+      [
+        5,
+        "Rajshahi Krisi Development Bank",
+        "রাজশাহী কৃষি উন্নয়ন ব্যাংক"
+      ],
+      [
+        14,
+        "Rupali Bank",
+        "রূপালী ব্যাংক"
+      ],
+      [
+        31,
+        "Social Islami Bank Limited",
+        "সোশ্যাল ইসলামী ব্যাংক লিমিটেড"
+      ],
+      [
+        1,
+        "Sonali Bank Limited",
+        "সোনালী ব্যাংক"
+      ],
+      [
+        26,
+        "The City Bank PLC",
+        "দ্য সিটি ব্যাংক পিএলসি"
+      ],
+      [
+        18,
+        "United Commercial Bank Limited",
+        "ইউনাইটেড কমার্শিয়াল ব্যাংক লিমিটেড"
+      ],
+      [
+        22,
+        "Uttara Bank Limited",
+        "উত্তরা ব্যাংক লিমিটেড"
+      ]
+    ],
+    "mfs": [
+      [
+        1,
+        "Bkash",
+        "বিকাশ"
+      ],
+      [
+        10,
+        "FSIBL FirstPay SureCash",
+        "শিউর ক্যাশ"
+      ],
+      [
+        8,
+        "Islami Bank mCash",
+        "ইসলামী ব্যাংক এমক্যাশ"
+      ],
+      [
+        7,
+        "MCash",
+        "এমক্যাশ"
+      ],
+      [
+        6,
+        "Meghna Pay",
+        "মেঘনা পে"
+      ],
+      [
+        2,
+        "NAGAD SETTLEMENT ACCOUNT",
+        "নগদ সেটেলমেন্ট একাউন্ট"
+      ],
+      [
+        11,
+        "OK Wallet",
+        "ওকে ওয়ালেট"
+      ],
+      [
+        3,
+        "Rocket",
+        "রকেট"
+      ],
+      [
+        12,
+        "Rupali Bank SureCash",
+        "রূপালী ব্যাংক শিওরক্যাশ"
+      ],
+      [
+        5,
+        "TeleCash",
+        "টেলিক্যাশ"
+      ],
+      [
+        13,
+        "TeleCash",
+        "টেলিক্যাশ"
+      ],
+      [
+        9,
+        "Trust Axiata pay tap",
+        "ট্রাস্ট আজিয়াটা পে ট্যাপ"
+      ],
+      [
+        4,
+        "Upay",
+        "উপায়"
+      ]
+    ]
+  }
+}

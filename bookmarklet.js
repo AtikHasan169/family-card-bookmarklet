@@ -18,12 +18,14 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.457';
+  const FC_PANEL_VERSION = '4.9.461';
   const FC_HELPER_VERSION = 'helper-v61';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
   const injectUrl = new URL('inject.js?v=' + FC_PANEL_VERSION, baseUrl).href;
+  const FC_CORE_VERSION = 'core-v1';
+  const coreUrl = new URL('fc-core.js?v=' + FC_CORE_VERSION, baseUrl).href;
 
   // (v4.9.222) Singleton/teardown: rerunning the bookmarklet used
   // to stack another page-info interval + window listeners each
@@ -130,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v311';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v315';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -240,6 +242,19 @@
     injectorLoading456 = true;
     injectorLoadFailed = false;
     const injectScript = document.createElement('script');
+    // Core-load failure uses the same bounded retry path; the
+    // injector handler below replaces this once inject.js loads.
+    injectScript.onerror = () => {
+      if (attempt456 !== injectorLoadAttempt456 || injectorReady) return;
+      injectorLoading456 = false;
+      injectorLoadFailed = true;
+      try { sendStatusReply(); } catch (e) {}
+      fcRetryInjectorOrFail456();
+    };
+    // (v4.9.461) Shared cached fc-core.js loads first (versioned
+    // URL, browser cache, no repeat download); inject.js then
+    // uses its global functions/tables/constants.
+    const loadInject461 = () => {
     // Cache-bust per attempt so a stale cached inject.js can
     // never be the copy that executes after an update.
     injectScript.src = injectUrl + '&cb='
@@ -280,6 +295,32 @@
       fcRetryInjectorOrFail456();
     };
     (document.head || document.documentElement).appendChild(injectScript);
+    };
+    if (window.FC_CORE_VERSION === FC_CORE_VERSION
+        && typeof fcLoadOffline459 === 'function') {
+      loadInject461();
+    } else {
+      const coreScript = document.createElement('script');
+      coreScript.src = coreUrl;
+      coreScript.setAttribute('data-fc-core', FC_CORE_VERSION);
+      const coreLoadTimer = fcTimeout(() => {
+        if (attempt456 === injectorLoadAttempt456 && !injectorReady
+            && window.FC_CORE_VERSION !== FC_CORE_VERSION) {
+          injectScript.onerror();
+        }
+      }, 8000);
+      coreScript.onload = () => {
+        clearTimeout(coreLoadTimer);
+        if (attempt456 !== injectorLoadAttempt456) return;
+        if (window.FC_CORE_VERSION === FC_CORE_VERSION) loadInject461();
+        else injectScript.onerror();
+      };
+      coreScript.onerror = () => {
+        clearTimeout(coreLoadTimer);
+        injectScript.onerror();
+      };
+      (document.head || document.documentElement).appendChild(coreScript);
+    }
   }
   function fcQueueBenefit456(data) {
     fcBenefitQueue456.push(data);

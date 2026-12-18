@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "area": "Chapra",
+  "wards": {
+    "7": 42765,
+    "8": 42766,
+    "9": 42767
+  },
+  "bank": [
+    {
+      "id": 1,
+      "status": 1,
+      "name_en": "Sonali Bank Limited",
+      "name_bn": "সোনালী ব্যাংক",
+      "category": null,
+      "charge": "0.00",
+      "created_at": "2024-10-11T00:39:46.000000Z",
+      "updated_at": "2025-03-16T12:45:06.000000Z",
+      "deleted_at": null
+    },
+    {
+      "id": 16,
+      "status": 1,
+      "name_en": "Dutch Bangla Bank Limited",
+      "name_bn": "ডাচ বাংলা ব্যাংক লিমিটেড",
+      "category": "Private Commercial",
+      "charge": "0.00",
+      "created_at": null,
+      "updated_at": "2026-02-16T06:33:01.000000Z",
+      "deleted_at": null
+    },
+    {
+      "id": 26,
+      "status": 1,
+      "name_en": "The City Bank PLC",
+      "name_bn": "দ্য সিটি ব্যাংক পিএলসি",
+      "category": "Private Commercial",
+      "charge": "0.60",
+      "created_at": null,
+      "updated_at": "2026-06-15T05:20:39.000000Z",
+      "deleted_at": null
+    },
+    {
+      "id": 33,
+      "status": 1,
+      "name_en": "Al-Arafah Islami Bank Limited",
+      "name_bn": "আল-আরাফাহ ইসলামী ব্যাংক লিমিটেড",
+      "category": "Private Commercial",
+      "charge": "0.00",
+      "created_at": null,
+      "updated_at": "2026-02-16T06:33:24.000000Z",
+      "deleted_at": null
+    },
+    {
+      "id": 37,
+      "status": 1,
+      "name_en": "Bank Asia Limited",
+      "name_bn": "ব্যাংক এশিয়া লিমিটেড",
+      "category": "Private Commercial",
+      "charge": "0.60",
+      "created_at": null,
+      "updated_at": "2025-08-21T10:28:29.000000Z",
+      "deleted_at": null
+    },
+    {
+      "id": 64,
+      "status": 1,
+      "name_en": "NRB Commercial Bank Ltd",
+      "name_bn": "এনআরবি কমার্শিয়াল ব্যাংক লিমিটেড",
+      "category": null,
+      "charge": "0.60",
+      "created_at": "2024-12-02T12:29:51.000000Z",
+      "updated_at": "2026-03-04T05:35:51.000000Z",
+      "deleted_at": null
+    },
+    {
+      "id": 65,
+      "status": 1,
+      "name_en": "MODHUMOTI BANK LTD",
+      "name_bn": "মধুমতি ব্যাংক লিমিটেড",
+      "category": null,
+      "charge": "0.60",
+      "created_at": "2024-12-02T12:31:38.000000Z",
+      "updated_at": "2026-03-04T05:38:26.000000Z",
+      "deleted_at": null
+    }
+  ],
+  "mfs": [
+    {
+      "id": 2,
+      "name_en": "NAGAD SETTLEMENT ACCOUNT",
+      "name_bn": "নগদ সেটেলমেন্ট একাউন্ট",
+      "routing_number": "200275556",
+      "account_number_length": 11,
+      "status": 1,
+      "charge": "0.60",
+      "created_at": "2024-10-22T21:27:01.000000Z",
+      "updated_at": "2025-08-21T10:28:45.000000Z"
+    },
+    {
+      "id": 1,
+      "name_en": "Bkash",
+      "name_bn": "বিকাশ",
+      "routing_number": "060275554",
+      "account_number_length": 11,
+      "status": 1,
+      "charge": "0.60",
+      "created_at": "2024-10-22T21:26:38.000000Z",
+      "updated_at": "2025-08-21T10:29:00.000000Z"
+    },
+    {
+      "id": 3,
+      "name_en": "Rocket",
+      "name_bn": "রকেট",
+      "routing_number": "090275553",
+      "account_number_length": 12,
+      "status": 1,
+      "charge": "0.60",
+      "created_at": "2024-10-22T21:26:38.000000Z",
+      "updated_at": "2025-09-23T06:06:55.000000Z"
+    },
+    {
+      "id": 4,
+      "name_en": "Upay",
+      "name_bn": "উপায়",
+      "routing_number": "245275553",
+      "account_number_length": 11,
+      "status": 1,
+      "charge": "0.60",
+      "created_at": "2024-10-22T21:27:01.000000Z",
+      "updated_at": "2025-10-14T11:24:59.000000Z"
+    },
+    {
+      "id": 7,
+      "name_en": "MCash",
+      "name_bn": "এমক্যাশ",
+      "routing_number": "125275552",
+      "account_number_length": 12,
+      "status": 1,
+      "charge": "0.60",
+      "created_at": "2024-10-22T21:26:38.000000Z",
+      "updated_at": "2026-03-24T11:46:12.000000Z"
+    }
+  ]
+}
