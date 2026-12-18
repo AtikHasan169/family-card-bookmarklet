@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v310';
+  const FC_INJECT_ACTUAL_VERSION = 'v311';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -18171,41 +18171,31 @@ function fcChapraPaymentBanks(locationIds) {
                 headDob: (payload.head || {}).dob
                   || (payload.head || {}).date_of_birth || '' });
             } else if (!proven454) {
-              // Live identity exact but draft ownership unproven:
-              // own opened draft and another family's draft with
-              // this identity filled/typed in look identical here.
-              // Server read-back of the draft itself decides;
-              // unproven stops exact, never fills into it.
-              const ids454 = [...new Set(
+              // (v4.9.457) Live identity exact, ownership not yet
+              // stamped: server read-back of every carrier ID
+              // decides (fcProveOpenDraft457). Same person own
+              // draft proves exact and fill continues; different
+              // person / unproven stops exact with the reason.
+              const ids457 = [...new Set(
                 [...carriers454, route454].filter(Boolean))];
-              const api454 = (allVms || []).find((v) => v
-                && v.$axios && typeof v.$axios.get === 'function');
-              let ok454 = false;
-              if (api454 && ids454.length === 1) {
-                try {
-                  const res454 = await api454.$axios.get(
-                    fcReqApiUrl(api454,
-                      'family-card/applications/draft/'
-                      + encodeURIComponent(ids454[0])),
-                    { params: { lang: 'bn' }, timeout: 15000 });
-                  const body454 = (res454 && res454.data) || {};
-                  ok454 = !fcBodyFailed(body454)
-                    && fcReqIdentityVerdict(payload,
-                      fcReqHeadDetailFrom(body454, payload)).ok;
-                } catch (_) { ok454 = false; }
+              let proof457;
+              try {
+                proof457 = await fcProveOpenDraft457(
+                  payload, allVms, ids457, route454);
+              } catch (e457) {
+                proof457 = { ok: false, reason:
+                  'draft ownership read-back failed: '
+                  + String((e457 && e457.message) || e457) };
               }
-              if (ok454) {
-                fcStampProvenDraft454(ids454[0], payload,
-                  fcPayloadHeadId(payload),
-                  (payload.head || {}).dob
-                    || (payload.head || {}).date_of_birth || '');
-              } else {
+              if (!proof457.ok) {
                 const detail454 = { version: FC_INJECT_VERSION,
                   success: false, consent: 'manual',
                   consentMissing: [],
                   message: 'Auto-Fill stopped — the open draft '
                     + 'ownership is not proven exact for this '
-                    + 'head, so this family was not filled into '
+                    + 'head (' + (proof457.reason
+                      || 'server read-back did not prove this head')
+                    + '), so this family was not filled into '
                     + 'that draft ID. Open a fresh form for this '
                     + 'family, or open this family own draft, '
                     + 'then Auto-Fill.' };
@@ -27668,6 +27658,112 @@ candidates.sort((a, b) => a.rank - b.rank);
       const reg = window.__FC_PROVEN_DRAFT_OWNER454__ || {};
       return reg[id] === key;
     } catch (_) { return false; }
+  }
+  // (v4.9.457) Same person, open draft stopped: the AutoFill
+  // guard only read back when exactly ONE carrier ID existed,
+  // used the first $axios VM it found, never retried, and
+  // swallowed the failure reason. Own draft carriers commonly
+  // disagree (route draft_id vs VM editing/data/application
+  // IDs), so proof never even ran. Now every candidate ID is
+  // read back (draft, then applied) through the proper API VM
+  // first, bounded retry on transient errors; one candidate
+  // proven head NID+DOB exact wins, is stamped, propagated to
+  // every carrier + route, and fill continues. No candidate
+  // proven (different person / not found / read-back failed)
+  // stops exact with the reason — never fills into it.
+  async function fcProveOpenDraft457(payload, allVms, ids, routeId) {
+    const headId = (typeof fcPayloadHeadId === 'function')
+      ? fcPayloadHeadId(payload) : '';
+    const headDob = (payload && payload.head
+      && (payload.head.dob || payload.head.date_of_birth)) || '';
+    const cand = [...new Set((ids || [])
+      .map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 4);
+    if (!cand.length) return { ok: true, draftId: '', reason: '' };
+    const proven = cand.filter((id) =>
+      fcDraftOwnerProven454(id, payload, headId, headDob));
+    let reason = '';
+    if (proven.length < cand.length) {
+      const apiVms = [];
+      const addVm = (v) => {
+        if (v && v.$axios && typeof v.$axios.get === 'function'
+            && !apiVms.includes(v)) apiVms.push(v);
+      };
+      try {
+        if (typeof fcApiContext === 'function') addVm(fcApiContext().vm);
+      } catch (_) {}
+      (allVms || []).forEach(addVm);
+      if (!apiVms.length) {
+        reason = 'no website API context to read back the open draft';
+      }
+      for (const id of cand) {
+        if (proven.includes(id)) continue;
+        let lastErr = '';
+        for (let attempt = 1; attempt <= 3 && apiVms.length; attempt++) {
+          let transient = false;
+          for (const apiVm of apiVms) {
+            for (const kind of ['draft', 'applied']) {
+              try {
+                const res = await apiVm.$axios.get(
+                  fcReqApiUrl(apiVm,
+                    'family-card/applications/' + kind + '/'
+                    + encodeURIComponent(id)),
+                  { params: { lang: 'bn' }, timeout: 15000 });
+                const body = (res && res.data) || {};
+                if (fcBodyFailed(body)) {
+                  lastErr = 'server read-back returned failure';
+                  continue;
+                }
+                const verdict = fcReqIdentityVerdict(payload,
+                  fcReqHeadDetailFrom(body, payload));
+                if (verdict && verdict.ok) {
+                  proven.push(id);
+                  fcStampProvenDraft454(id, payload, headId, headDob);
+                  break;
+                } else if (verdict && verdict.reason) {
+                  lastErr = verdict.reason;
+                }
+              } catch (e) {
+                const status = Number(e && e.response
+                  && e.response.status) || 0;
+                lastErr = status ? 'read-back HTTP ' + status
+                  : String((e && e.message) || e || 'read-back failed');
+                if (!status || status === 429 || status >= 500) {
+                  transient = true;
+                }
+              }
+            }
+            if (proven.includes(id)) break;
+          }
+          if (proven.includes(id) || !transient) break;
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 800 * attempt));
+          }
+        }
+        if (!proven.includes(id) && lastErr && !reason) reason = lastErr;
+      }
+    }
+    if (!proven.length) {
+      return { ok: false, draftId: '',
+        reason: reason || 'server read-back did not prove this head' };
+    }
+    const route = String(routeId || '').trim();
+    const chosen = proven.includes(route) ? route : proven[0];
+    fcStampProvenDraft454(chosen, payload, headId, headDob);
+    try {
+      if (typeof fcReqPropagateDraftId === 'function') {
+        fcReqPropagateDraftId(chosen, allVms || []);
+      }
+    } catch (_) {}
+    try {
+      const url = new URL(location.href);
+      if (url.searchParams.get('draft_id')
+          && url.searchParams.get('draft_id') !== chosen) {
+        url.searchParams.set('draft_id', chosen);
+        history.replaceState(history.state, '',
+          url.pathname + url.search + url.hash);
+      }
+    } catch (_) {}
+    return { ok: true, draftId: chosen, reason: '' };
   }
   // (v199) Clear every stale draft pointer a previous family can
   // ride in on: VM editing/draft ids, data/application draft_id,
