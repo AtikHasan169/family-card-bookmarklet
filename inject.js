@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v308';
+  const FC_INJECT_ACTUAL_VERSION = 'v309';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -4316,7 +4316,7 @@ function fcChapraPaymentBanks(locationIds) {
         throw new Error('direct save identity blank: form not proven refilled for this head — stopped before save');
       }
     }
-    // (v4.9.454) Live identity + a single carrier is not draft
+    // (v4.9.455) Live identity + a single carrier is not draft
     // ownership proof (family B filled into family A draft form).
     // Reuse only a draft whose owner was proven by read-back or
     // created for this head in this page session.
@@ -4521,7 +4521,7 @@ function fcChapraPaymentBanks(locationIds) {
         + ' — marker kept, success not claimed');
     }
     const foundId = expectedId || responseId;
-    // (v4.9.454) Save succeeded for this head exact (fresh create
+    // (v4.9.455) Save succeeded for this head exact (fresh create
     // or proven reuse): this draft is now proven owned by head.
     if (foundId) fcStampProvenDraft454(foundId, payload, headId, headDob);
     if (markerKey && foundId && res && fcBodySuccess(res)
@@ -18137,7 +18137,7 @@ function fcChapraPaymentBanks(locationIds) {
         if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       }
       const fcHalForm = fcOnHalnagadForm(allVms);
-      // (v4.9.454) Filling a different family into a form that
+      // (v4.9.455) Filling a different family into a form that
       // still carries a previous family's draft ID would give
       // that ID to this family on the next website/Tab save.
       // Outer normal fill only: when draft carriers exist and
@@ -27623,7 +27623,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         + 'nothing was saved or submitted'
       : '';
   }
-  // (v4.9.454) Draft ownership proof invariant: a pre-existing
+  // (v4.9.455) Draft ownership proof invariant: a pre-existing
   // draft ID belongs to a head only when server read-back proved
   // head NID+DOB exact for that draft, or the draft was created
   // by a save for that head in this page session. Live form
@@ -28008,7 +28008,7 @@ candidates.sort((a, b) => a.rank - b.rank);
             const idMatch = [ids.draftId, ids.applicationId,
               ids.recordId, ids.previewId].filter(Boolean)
               .some((id) => known.includes(String(id)));
-            // (v4.9.454) A known-ID match alone never captures a
+            // (v4.9.455) A known-ID match alone never captures a
             // row's IDs: identity verdict exact is required, so a
             // stale known ID cannot pull another family's row in.
             if (!identityMatch) continue;
@@ -37042,7 +37042,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       'existing draft found by exact identity — opening that '
       + 'draft before save/proof');
     fcReqStatus('Request: opening existing draft…');
-    // (v4.9.454) Route + live identity never proves this draft
+    // (v4.9.455) Route + live identity never proves this draft
     // belongs to this head (family B filled into family A draft
     // form passes both). Server read-back of the draft itself
     // must prove head NID+DOB exact before it opens/reuses; a
@@ -43330,7 +43330,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcUncertainIdentityForPayload(opts.payload || {}, owner));
     } catch (_) {}
     fcReqVisualState.draftId = String(id);
-    // (v4.9.454) Module save for this head exact (fresh create,
+    // (v4.9.455) Module save for this head exact (fresh create,
     // read-back-proven reuse, or identity-proven switch above).
     fcStampProvenDraft454(id, opts.payload || {}, opts.expectedId,
       (opts.payload && opts.payload.head
@@ -44115,7 +44115,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
           fcReqResultPatch({ draftId: String(draftId),
             draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
-          // (v4.9.454) Read-back verdict proved this draft owner.
+          // (v4.9.455) Read-back verdict proved this draft owner.
           fcStampProvenDraft454(draftId, payload, headId,
             (payload.head || {}).dob
               || (payload.head || {}).date_of_birth || '');
@@ -48275,7 +48275,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       return { mediaVm, error: 'Photos blocked — more than one '
         + 'exact draft for this head, upload not attempted' };
     }
-    // (v4.9.454) No read-back exact: an opened route/VM draft is
+    // (v4.9.455) No read-back exact: an opened route/VM draft is
     // chosen only when its owner was already proven for this
     // head. Live identity alone never proves the route draft is
     // this family's — that fallback gave another family's ID.
@@ -48376,7 +48376,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         return { mediaVm,
           error: 'Photos pending head identity — stale draft not accepted' };
       }
-      // (v4.9.454) A confirmed VM draft or route draft is accepted
+      // (v4.9.455) A confirmed VM draft or route draft is accepted
       // only with proven ownership for this head (read-back exact
       // or created-for-this-head stamp). Live form identity alone
       // is fillable state and never proves the draft is this

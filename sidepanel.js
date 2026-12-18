@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.454-live';
+const CURRENT_VERSION_TAG = 'v4.9.455-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.454-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v308';
+const EXPECTED_INJECTOR_VERSION = 'v309';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -25713,7 +25713,7 @@ function removePulledPhoto(slot) {
 // Form button sends only this slot through the existing
 // owner-proven payload + injector upload/proof path, with
 // exact uploading / pending-Verify / finished / failed status.
-function uploadPanelPhotoToForm451(slot) {
+async function uploadPanelPhotoToForm451(slot) {
   slot = normalizePhotoSlot(slot);
   const def = photoSlotDef(slot);
   if (!def) return false;
@@ -25721,6 +25721,8 @@ function uploadPanelPhotoToForm451(slot) {
     setStatus(def.name + ' not uploaded — head NID + date of birth needed first.', 'err');
     return false;
   }
+  // (v4.9.455) Checker before photo upload: ID conflict stops.
+  if (!(await fcRegistryCheck455({ photoOnly: true }))) return false;
   setStatus(def.name + ' uploading to form…', 'idle');
   const ok = sendAutofillPayload({ photoOnlySlot451: slot,
     _benefitSettled: true });
@@ -35919,7 +35921,7 @@ function reconcileRequestResultWithPanel(reason, opts) {
       renderRequestResultCard();
       return true;
     }
-    // (v4.9.454) Restored previous result may render only at
+    // (v4.9.455) Restored previous result may render only at
     // panel-init before session restore proves the head. On
     // panel-edit a blank/changed head clears it — another
     // family's Family/Draft ID never stays on screen.
@@ -36114,7 +36116,7 @@ function saveRequestResult(r) {
       && (!incomingRun || incomingRun === requestProgressActiveRun)) {
     clean._restoredPrevious = false;
   }
-  // (v4.9.454) Previous result merges only under the identical
+  // (v4.9.455) Previous result merges only under the identical
   // head binding: its Family/Draft/Application IDs can never
   // ride into a different family's result in the same run slot.
   if (requestProgressActiveRun && prev
@@ -36259,6 +36261,12 @@ function saveRequestResult(r) {
   if (typeof renderRequestProgressPopup === 'function') renderRequestProgressPopup();
   if (typeof maybeRequestAutoResumeCycle === 'function') {
     maybeRequestAutoResumeCycle(clean);
+  }
+  // (v4.9.455) Finished Request: save all info to MongoDB
+  // checker (full family + photos + Draft/Family ID + status).
+  if (['draft-ready', 'submitted', 'stopped'].includes(clean.status)
+      && (clean.draftId || clean.familyId)) {
+    void fcRegistrySave455(clean);
   }
 }
 function mergeRequestResultCaptcha(captcha) {
@@ -37645,6 +37653,304 @@ function wireRequestProgressPopup() {
   });
 }
 
+// (v4.9.455) MongoDB family checker / save-all-info (Atik
+// approved 2026-12-18): every finished Request saves the full
+// family + photos + Draft/Family ID + status to geminiweb
+// MongoDB (encrypted server-side, head NID+DOB exact key).
+// Before Auto-Fill/Request/photo upload the panel checks:
+// same Draft/Family ID under a different head = alert + stop;
+// same head already saved = alert, load saved family (no
+// repeat entry) or explicitly continue to update; MongoDB
+// unavailable = exact warning, never silent (v454 local
+// draft-ownership proof still guards the save itself).
+// Auth is the existing panel device token only.
+let fcRegistryBypass455 = '';
+let fcRegistrySavedKey455 = '';
+function fcRegistryHead455(record) {
+  try {
+    const key = fcHeadIdentityKey(record || state.lastExtracted);
+    const parts = String(key || '').split('|');
+    if (parts.length === 3 && parts[1] && parts[2]) {
+      return { head_nid: parts[1], head_dob: parts[2], key };
+    }
+  } catch (_) {}
+  return null;
+}
+function fcRegistryKnownIds455() {
+  const out = { draft_id: '', family_id: '' };
+  try {
+    const r = requestResultState;
+    if (r && r._headBinding
+        && r._headBinding === requestResultHeadBinding()) {
+      out.draft_id = String(r.draftId || '');
+      if (r.status === 'submitted' && !r.test) {
+        out.family_id = String(r.familyId || '');
+      }
+    }
+    const rec = state.lastExtracted || {};
+    if (!out.draft_id) {
+      out.draft_id = String(rec.draft_id || rec.draftId || '');
+    }
+  } catch (_) {}
+  return out;
+}
+async function fcRegistryFetch455(path, body) {
+  const ctrl = (typeof AbortController !== 'undefined')
+    ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+  try {
+    const res = await fetch(deviceBase() + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json',
+        ...deviceAuthHeaders() },
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined,
+      cache: 'no-store',
+    });
+    const payload = await res.json().catch(() => null);
+    return { status: res.status, payload };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function fcRegistryLoadSaved455(saved) {
+  const family = saved && saved.family;
+  if (!family || typeof family !== 'object') return false;
+  const record = { ...family, images: saved.photos || {} };
+  const text = JSON.stringify(record);
+  let file = null;
+  try {
+    file = new File([text], 'saved-family.json',
+      { type: 'application/json' });
+  } catch (_) {
+    file = new Blob([text], { type: 'application/json' });
+    try { file.name = 'saved-family.json'; } catch (_) {}
+  }
+  importExtractedJson({ target: { files: [file], value: '' } });
+  return true;
+}
+// Returns true to continue the press, false to stop it.
+async function fcRegistryCheck455(opts) {
+  opts = opts || {};
+  try {
+    if (typeof deviceIsLocalBypass === 'function'
+        && deviceIsLocalBypass()) return true;
+    const head = fcRegistryHead455();
+    if (!head) return true; // identity gates elsewhere name it
+    if (fcRegistryBypass455 === head.key) return true;
+    const ids = fcRegistryKnownIds455();
+    let out;
+    try {
+      out = await fcRegistryFetch455('/api/family-card/check',
+        { head_nid: head.head_nid, head_dob: head.head_dob, ...ids });
+    } catch (_) {
+      setStatus('Family checker unavailable — MongoDB check could '
+        + 'not run (network). Continuing with local identity proof '
+        + 'only; saved-family alert did not run.', 'err');
+      return true;
+    }
+    const payload = out.payload || {};
+    if (out.status === 503 || payload.code === 'store_unavailable'
+        || payload.code === 'encryption_not_configured') {
+      setStatus('Family checker unavailable — '
+        + (payload.error || 'MongoDB is not configured or unreachable.')
+        + ' Continuing with local identity proof only.', 'err');
+      return true;
+    }
+    if (out.status === 401 || out.status === 403) {
+      setStatus('Family checker blocked — '
+        + (payload.error || 'active panel device required.')
+        + ' Continuing with local identity proof only.', 'err');
+      return true;
+    }
+    if (!payload.ok) {
+      setStatus('Family checker warning — '
+        + (payload.error || ('check failed HTTP ' + out.status))
+        + ' Continuing with local identity proof only.', 'err');
+      return true;
+    }
+    if (payload.conflict) {
+      const msg = payload.error
+        || 'This ID is already saved for a different family. Stop.';
+      if (opts.requestMode
+          && typeof failRequestProgressPopup === 'function') {
+        failRequestProgressPopup('preparing', msg);
+      }
+      setStatus('⚠ ' + msg, 'err');
+      try { alert('⚠ Family checker\n\n' + msg); } catch (_) {}
+      return false;
+    }
+    if (payload.found && payload.saved) {
+      const saved = payload.saved;
+      if (opts.photoOnly) {
+        setStatus('Family checker: this head is already saved ('
+          + (saved.status || 'saved')
+          + (saved.draft_id ? ', Draft ' + saved.draft_id : '')
+          + (saved.family_id ? ', Family ' + saved.family_id : '')
+          + '). Photo upload continues for the same head.', 'ok');
+        return true;
+      }
+      if (opts.resumeDraftId && saved.draft_id
+          && String(saved.draft_id) === String(opts.resumeDraftId)) {
+        setStatus('Family checker: resuming saved Draft '
+          + saved.draft_id + ' for this head.', 'ok');
+        return true;
+      }
+      const when = saved.updated_at
+        ? new Date(saved.updated_at).toLocaleString() : '';
+      const msg = 'This family is already saved in MongoDB.\n\n'
+        + 'Status: ' + (saved.status || 'saved') + '\n'
+        + (saved.draft_id ? 'Draft ID: ' + saved.draft_id + '\n' : '')
+        + (saved.family_id ? 'Family ID: ' + saved.family_id + '\n' : '')
+        + (when ? 'Saved: ' + when + '\n' : '')
+        + '\nOK = load saved family + photos, do not enter again.\n'
+        + 'Cancel = continue with current panel data (update).';
+      let load = false;
+      try { load = confirm('⚠ Family checker\n\n' + msg); }
+      catch (_) { load = false; }
+      if (load) {
+        if (fcRegistryLoadSaved455(saved)) {
+          setStatus('Saved family loaded from MongoDB checker ('
+            + (saved.status || 'saved')
+            + (saved.draft_id ? ', Draft ' + saved.draft_id : '')
+            + (saved.family_id ? ', Family ' + saved.family_id : '')
+            + ') — no repeat entry.', 'ok');
+        } else {
+          setStatus('Saved family found but could not load — '
+            + 'press stopped, nothing saved or uploaded.', 'err');
+        }
+        if (opts.requestMode
+            && typeof failRequestProgressPopup === 'function') {
+          failRequestProgressPopup('preparing',
+            'Already saved family loaded from MongoDB checker — '
+            + 'Request not repeated.');
+        }
+        return false;
+      }
+      fcRegistryBypass455 = head.key;
+      setStatus('Family checker: saved family exists ('
+        + (saved.status || 'saved')
+        + ') — continuing with current panel data by your choice.', 'ok');
+      return true;
+    }
+    return true;
+  } catch (_) {
+    setStatus('Family checker warning — check could not run. '
+      + 'Continuing with local identity proof only.', 'err');
+    return true;
+  }
+}
+function fcRegistryPhotos455() {
+  const record = state.lastExtracted;
+  const head = (state.head || []).filter((it) =>
+    typeof fcDocumentPhotoBelongs !== 'function'
+      || fcDocumentPhotoBelongs(it, record, { source: 'export' }));
+  const other = (state.other || []).filter((it) =>
+    typeof fcDocumentPhotoBelongs !== 'function'
+      || fcDocumentPhotoBelongs(it, record, { source: 'export' }));
+  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
+  const owner = currentPhotoOwner();
+  const pulled = state.pulledImages.filter((it) => owner
+    && isTrustedPhotoDataUrl(it.dataUrl)
+    && photoOwnerMatches(it, owner)
+    && photoSourceProven(it, owner));
+  return {
+    head: head.map((it) => ({ name: it.name, base64: it.base64,
+      documentOwner: it.documentOwner,
+      person_ids: it.person_ids || [] })),
+    other: other.map((it) => ({ name: it.name, base64: it.base64,
+      documentOwner: it.documentOwner,
+      person_ids: it.person_ids || [] })),
+    pulled: pulled.map((it) => ({ slot: it.slot, name: it.name,
+      dataUrl: it.dataUrl, replace: it.replace || undefined,
+      captured: it.captured || undefined,
+      source: it.source || undefined,
+      sourceProof: it.sourceProof || undefined,
+      sourceRecord: it.sourceRecord || undefined,
+      owner: it.owner, hash: it.hash,
+      oldPath: it.oldPath || undefined,
+      sourcePath: it.sourcePath || undefined,
+      oldHash: it.oldHash || undefined })),
+  };
+}
+async function fcRegistrySave455(result) {
+  try {
+    if (!result || !['draft-ready', 'submitted', 'stopped']
+      .includes(result.status)) return false;
+    const draftId = String(result.draftId || '');
+    const familyId = (result.status === 'submitted' && !result.test)
+      ? String(result.familyId || '') : '';
+    if (!draftId && !familyId) return false;
+    const head = fcRegistryHead455();
+    if (!head || !state.lastExtracted) return false;
+    const saveKey = [head.key, result.status, draftId, familyId,
+      result.updatedAt || '', result._progressRun || ''].join('|');
+    if (fcRegistrySavedKey455 === saveKey) return true;
+    if (typeof deviceIsLocalBypass === 'function'
+        && deviceIsLocalBypass()) return false;
+    if (stateHasBlobPhotos()) {
+      await convertBlobPhotosInState().catch(() => null);
+    }
+    const family = JSON.parse(JSON.stringify(state.lastExtracted));
+    delete family.images;
+    if (typeof fcStripNomineeRecursive408 === 'function') {
+      fcStripNomineeRecursive408(family);
+    }
+    const photos = fcRegistryPhotos455();
+    const photoCount = photos.head.length + photos.other.length
+      + photos.pulled.length;
+    const body = {
+      head_nid: head.head_nid, head_dob: head.head_dob,
+      draft_id: draftId, family_id: familyId,
+      status: result.status,
+      source: result.mode === 'halnagad' ? 'halnagad' : 'normal',
+      panel_version: (typeof CURRENT_VERSION_TAG !== 'undefined'
+        ? CURRENT_VERSION_TAG : ''),
+      family, photos,
+      result: {
+        status: result.status, mode: result.mode || 'normal',
+        draftId, familyId,
+        applicationId: result.applicationId || '',
+        score: result.score === undefined ? null : result.score,
+        photos: result.photos || null,
+        missing: result.missing || [],
+        completed: result.completed || [],
+        failed: result.failed || [],
+        updatedAt: result.updatedAt || new Date().toISOString(),
+      },
+      bhata_user: (typeof deviceBhataUser !== 'undefined'
+        ? deviceBhataUser : null),
+    };
+    const out = await fcRegistryFetch455('/api/family-card/save', body);
+    const payload = out.payload || {};
+    if (payload.ok) {
+      fcRegistrySavedKey455 = saveKey;
+      setStatus('Saved to MongoDB family checker — '
+        + result.status
+        + (draftId ? ', Draft ' + draftId : '')
+        + (familyId ? ', Family ' + familyId : '')
+        + ', photos ' + photoCount
+        + '. Next time this head alerts + loads saved.', 'ok');
+      return true;
+    }
+    if (payload.code === 'id_conflict') {
+      const msg = payload.error
+        || 'This ID is already saved for a different family.';
+      setStatus('⚠ ' + msg, 'err');
+      try { alert('⚠ Family checker\n\n' + msg); } catch (_) {}
+      return false;
+    }
+    setStatus('Family checker save failed — '
+      + (payload.error || ('HTTP ' + out.status))
+      + ' Family was not saved to MongoDB.', 'err');
+    return false;
+  } catch (_) {
+    setStatus('Family checker save failed — MongoDB unreachable. '
+      + 'Family was not saved to MongoDB.', 'err');
+    return false;
+  }
+}
+
 function sendAutofillPayload(opts) {
   // Request payloads dispatch only for the explicit Request run.
   if (opts && opts.requestMode
@@ -38064,6 +38370,14 @@ async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
       'Device activation did not allow this request — not submitted.');
     return;
   }
+  if (stopped()) return;
+  // (v4.9.455) MongoDB checker before save/upload: conflict
+  // stops exact, same head alerts/loads saved, unavailable
+  // warns exact. Resume of the same saved draft continues.
+  if (!(await fcRegistryCheck455({ requestMode: !!requestMode,
+      resumeDraftId: (resumeMeta && resumeMeta.draftId)
+        || (pendingRequestResumeMeta
+          && pendingRequestResumeMeta.draftId) || '' }))) return;
   if (stopped()) return;
   handleAreaPresetChange();
   // NID/BRN check (v4.9.47): warn about a wrong-length ID before
