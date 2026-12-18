@@ -655,7 +655,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.465-live';
+const CURRENT_VERSION_TAG = 'v4.9.467-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -664,7 +664,7 @@ const CURRENT_VERSION_TAG = 'v4.9.465-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v319';
+const EXPECTED_INJECTOR_VERSION = 'v321';
 
 
 let injectorVersionKnown = '';
@@ -5201,8 +5201,9 @@ function deviceSanitizeBhataUser(raw) {
   if (raw.id !== undefined && raw.id !== null && String(raw.id).trim() !== '') {
     out.id = (typeof raw.id === 'number' && Number.isFinite(raw.id)) ? raw.id : deviceCleanText(raw.id, 40);
   }
-  const name = deviceCleanText(raw.name || raw.full_name || raw.fullName || raw.username);
-  if (name) out.name = name;
+  // (v4.9.466) Server full name separate from username.
+  const name = deviceCleanText(raw.fullName || raw.full_name || raw.name);
+  if (name) { out.name = name; out.fullName = name; }
   const username = deviceCleanText(raw.username, 80);
   if (username) out.username = username;
   let role = deviceCleanText(raw.role, 60);
@@ -12824,6 +12825,10 @@ function initApp() {
   $('otherUpload').addEventListener('change', (e) => handleUpload(e, 'other'));
   const pulledResetBtn = $('pulledResetBtn');
   if (pulledResetBtn) pulledResetBtn.addEventListener('click', resetPulledImages);
+  const pulledUploadAllBtn = $('pulledUploadAllBtn');
+  if (pulledUploadAllBtn) pulledUploadAllBtn.addEventListener('click', () => {
+    void uploadAllPanelPhotosToForm467();
+  });
   // (v4.9.83) Tap the Form Photos header to expand/collapse the empty
   // card — but a tap on the Reset button must not toggle it.
   const pulledHead = document.querySelector('#pulledCard .card-head');
@@ -23994,6 +23999,20 @@ function renderPulledImages() {
     }
   }
   if (badge) badge.textContent = `${list.length} photo(s)`;
+  // (v4.9.467) Upload All beside the count: shown only when at
+  // least one present slot photo can upload.
+  const uploadAllBtn467 = $('pulledUploadAllBtn');
+  if (uploadAllBtn467) {
+    const present467 = PHOTO_SLOTS.filter((def) =>
+      list.some((im) => im && im.slot === def.slot && im.dataUrl));
+    uploadAllBtn467.style.display = present467.length ? '' : 'none';
+    uploadAllBtn467.disabled = !present467.length;
+    uploadAllBtn467.textContent = '⬆ Form All';
+    uploadAllBtn467.title = present467.length
+      ? 'Upload all ' + present467.length + ' present photo(s) to the website form now: '
+        + present467.map((d) => d.name).join(', ')
+      : 'No present panel photo to upload';
+  }
   // (v4.9.93) The duplicate thumbnail grid below the rows is gone:
   // every photo showed twice in this card — once in its slot row and
   // once in the grid — both from the same list. The slot rows are now
@@ -24169,6 +24188,36 @@ async function uploadPanelPhotoToForm451(slot) {
   const ok = sendAutofillPayload({ photoOnlySlot451: slot,
     _benefitSettled: true });
   if (!ok) setStatus(def.name + ' upload not started — see exact reason above.', 'err');
+  return ok;
+}
+
+// (v4.9.467) ⬆ Form All in the Photos header: every
+// present slot photo in one press through the same owner-proven
+// payload + injector bytes upload/proof path as the per-slot
+// button, with exact uploading / pending-Verify / finished X/N
+// / failed-slot status. Missing slots are never attempted.
+async function uploadAllPanelPhotosToForm467() {
+  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
+  const present = PHOTO_SLOTS.filter((def) =>
+    (state.pulledImages || []).some((im) => im && im.slot === def.slot
+      && im.dataUrl));
+  if (!present.length) {
+    setStatus('⬆ Form All: no present panel photo to upload.', 'err');
+    return false;
+  }
+  if (!state.lastExtracted || !currentPhotoOwner()) {
+    setStatus('⬆ Form All not uploaded — head NID + date of birth needed first.', 'err');
+    return false;
+  }
+  if (!(await fcRegistryCheck455({ photoOnly: true }))) return false;
+  setStatus('Uploading all ' + present.length + ' photo(s) to form: '
+    + present.map((d) => d.name).join(', ') + '…', 'idle');
+  const ok = sendAutofillPayload({
+    photoOnlySlots467: present.map((d) => d.slot),
+    _benefitSettled: true });
+  if (!ok) {
+    setStatus('⬆ Form All not started — see exact reason above.', 'err');
+  }
   return ok;
 }
 
@@ -36419,6 +36468,29 @@ function fcRegistryPrint464(body) {
       + ':' + h2.toString(36);
   } catch (_) { return ''; }
 }
+// (v4.9.466) Submitted-by capture: if bhata account info is
+// missing/incomplete (username/full name/user ID), ask the page
+// once and wait bounded before the MongoDB save, so Admin shows
+// which device + which bhata account submitted the family.
+async function fcRegistryRefreshBhata466() {
+  try {
+    const u = (typeof deviceBhataUser !== 'undefined')
+      ? deviceBhataUser : null;
+    if (u && u.username && (u.fullName || u.name) && u.id) return u;
+    if (typeof deviceRequestBhataPageInfo === 'function') {
+      deviceRequestBhataPageInfo();
+    }
+    const until = Date.now() + 1500;
+    while (Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 150));
+      const fresh = (typeof deviceBhataUser !== 'undefined')
+        ? deviceBhataUser : null;
+      if (fresh && fresh.username && (fresh.fullName || fresh.name)
+          && fresh.id) return fresh;
+    }
+  } catch (_) {}
+  return (typeof deviceBhataUser !== 'undefined') ? deviceBhataUser : null;
+}
 let fcRegistrySaveQueue459 = Promise.resolve();
 // (v4.9.459) Saves are serialized in call order (click ->
 // refill -> consent -> submit) so an older snapshot can never
@@ -36463,6 +36535,7 @@ async function fcRegistrySave455Inner(result) {
     const photos = fcRegistryPhotos455();
     const photoCount = photos.head.length + photos.other.length
       + photos.pulled.length;
+    await fcRegistryRefreshBhata466();
     const body = {
       head_nid: head.head_nid, head_dob: head.head_dob,
       draft_id: draftId, family_id: familyId,
@@ -36865,6 +36938,26 @@ function sendAutofillPayload(opts) {
       bySlot.set(slot, entry);
     }
     if (bySlot.size) payload.images = [...bySlot.values()];
+  }
+  if (opts && Array.isArray(opts.photoOnlySlots467)
+      && opts.photoOnlySlots467.length) {
+    const slots467 = [...new Set(opts.photoOnlySlots467
+      .map((s) => normalizePhotoSlot(s)).filter(Boolean))];
+    payload.images = (payload.images || [])
+      .filter((im) => im && slots467.includes(im.slot));
+    payload._fcPhotoOnlySlots467 = slots467;
+    if (!payload.images.length) {
+      setStatus('⬆ Form All not uploaded — panel photo owner does not match current head NID + date of birth. Re-add the photo(s) for this family.', 'err');
+      return false;
+    }
+    const missing467 = slots467.filter((s) =>
+      !payload.images.some((im) => im.slot === s));
+    if (missing467.length) {
+      setStatus('⬆ Form All: ' + missing467.map((s) => {
+        const d = photoSlotDef(s); return d ? d.name : s;
+      }).join(', ') + ' owner does not match current head — uploading the remaining '
+        + payload.images.length + ' photo(s) only.', 'err');
+    }
   }
   if (opts && opts.photoOnlySlot451) {
     const slot451 = normalizePhotoSlot(opts.photoOnlySlot451);

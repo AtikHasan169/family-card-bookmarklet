@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v319';
+  const FC_INJECT_ACTUAL_VERSION = 'v321';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -17188,41 +17188,70 @@
           }
         } catch (_) {}
       }
-      if (!seqOpts.inner && payload && payload._fcPhotoOnly451) {
-        // (v4.9.451) Direct panel-photo click upload: only the
-        // clicked slot, existing bytes upload + landed proof.
-        const slot451 = String(payload._fcPhotoOnly451);
-        const label451 = slot451 === 'image' ? 'Applicant photo'
-          : slot451 === 'signature' ? 'Signature' : 'House photo';
+      if (!seqOpts.inner && payload
+          && (payload._fcPhotoOnly451
+            || (Array.isArray(payload._fcPhotoOnlySlots467)
+              && payload._fcPhotoOnlySlots467.length))) {
+        // (v4.9.451) Direct panel-photo click upload: clicked
+        // slot only. (v4.9.467) ⬆ Form All: every present slot
+        // in one press. Same existing bytes upload + landed
+        // proof, exact finished X/N / pending / failed status.
+        const slots467 = Array.isArray(payload._fcPhotoOnlySlots467)
+            && payload._fcPhotoOnlySlots467.length
+          ? [...new Set(payload._fcPhotoOnlySlots467.map(String))]
+          : [String(payload._fcPhotoOnly451)];
+        const labelOf467 = (slot) => slot === 'image'
+          ? 'Applicant photo' : slot === 'signature'
+            ? 'Signature' : 'House photo';
+        const labels467 = slots467.map(labelOf467);
+        const allLabel467 = slots467.length > 1
+          ? '⬆ Form All (' + labels467.join(', ') + ')'
+          : labels467[0];
         payload.images = (Array.isArray(payload.images) ? payload.images : [])
-          .filter((im) => im && im.slot === slot451);
+          .filter((im) => im && slots467.includes(im.slot));
+        const presentSlots467 = [...new Set(
+          payload.images.map((im) => im.slot))];
         let detail451;
         if (!payload.images.length) {
           detail451 = { version: FC_INJECT_VERSION, success: false,
-            message: label451 + ' not uploaded — no owner-proven panel photo bytes for this slot.' };
+            message: allLabel467 + ' not uploaded — no owner-proven panel photo bytes for '
+              + (slots467.length > 1 ? 'these slots.' : 'this slot.') };
         } else if (fcHalForm
             && fcNormalizeHalnagadTabKey(
               (typeof halnagadTabInfo === 'function'
                 ? halnagadTabInfo((allVms || []).find(isHalnagadUpdateVm) || vmHead).key : '')) !== 'image') {
           detail451 = { version: FC_INJECT_VERSION, success: false,
-            message: label451 + ' not uploaded — open the halnagad Image tab first, then click Form again.' };
+            message: allLabel467 + ' not uploaded — open the halnagad Image tab first, then click '
+              + (slots467.length > 1 ? '⬆ Form All' : 'Form') + ' again.' };
         } else {
           const summary451 = await uploadPulledPhotos(payload, vmHead, allVms);
           const failed451 = (summary451 && summary451.failed) || [];
+          const doneCount467 = Math.max(0,
+            presentSlots467.length - failed451.length);
           if (summary451 && summary451.pendingVerification) {
             detail451 = { version: FC_INJECT_VERSION, success: true,
               photos: summary451,
-              message: label451 + ' pending Verify — it will upload automatically after verification.' };
+              message: allLabel467 + ' pending Verify — '
+                + presentSlots467.length + '/' + slots467.length
+                + ' photo(s) will upload automatically after verification.' };
           } else if (!failed451.length
               && summary451 && (summary451.uploaded || summary451.staged
                 || summary451.skipped || summary451.linked)) {
             detail451 = { version: FC_INJECT_VERSION, success: true,
               photos: summary451,
-              message: label451 + ' upload finished — proven on the form.' };
+              message: (slots467.length > 1
+                ? '⬆ Form All finished ' + doneCount467 + '/'
+                  + slots467.length + ' — '
+                  + presentSlots467.map(labelOf467).join(', ')
+                  + ' proven on the form.'
+                : labels467[0] + ' upload finished — proven on the form.') };
           } else {
             detail451 = { version: FC_INJECT_VERSION, success: false,
               photos: summary451,
-              message: label451 + ' upload failed — '
+              message: (slots467.length > 1
+                ? '⬆ Form All finished ' + doneCount467 + '/'
+                  + slots467.length + ' — failed: '
+                : labels467[0] + ' upload failed — ')
                 + (failed451.map((f) => f.message).filter(Boolean).join('; ')
                   || 'upload did not land') + '.' };
           }

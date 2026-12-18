@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.465';
+  const FC_PANEL_VERSION = '4.9.467';
   const FC_HELPER_VERSION = 'helper-v61';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -132,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v319';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v321';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -854,8 +854,10 @@
       if (raw.id !== undefined && raw.id !== null && String(raw.id).trim() !== '') {
         out.id = (typeof raw.id === 'number' && isFinite(raw.id)) ? raw.id : cleanText(raw.id, 40);
       }
-      var name = cleanText(raw.full_name || raw.name || raw.username);
-      if (name) out.name = name;
+      // (v4.9.466) Keep server full name separate from username:
+      // Admin shows both assigned device name and server name.
+      var name = cleanText(raw.full_name || raw.fullName || raw.name);
+      if (name) { out.name = name; out.fullName = name; }
       var username = cleanText(raw.username, 80);
       if (username) out.username = username;
       var role = cleanText(raw.role, 60);

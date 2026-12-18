@@ -2756,6 +2756,7 @@
           <h2 class="card-title">Form Photos — Applicant, Signature &amp; House</h2>
         </div>
         <span class="badge" id="pulledCount">0 photos</span>
+        <button type="button" class="btn btn-xs" id="pulledUploadAllBtn" title="Upload all present panel photos to the website form now" style="background:#2563eb; color:#fff; border-color:#2563eb; display:none;">⬆ Form All</button>
         <button type="button" class="btn btn-xs" id="pulledResetBtn" title="Clear the form photos">Reset</button>
         <button type="button" class="pulled-chevron" id="pulledChevron" aria-expanded="true" aria-controls="formPhotoSlots" title="Minimize Form Photos">▾</button>
       </div>
@@ -2870,7 +2871,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.465';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.467';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
