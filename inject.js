@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v305';
+  const FC_INJECT_ACTUAL_VERSION = 'v306';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -19660,6 +19660,119 @@ function fcChapraPaymentBanks(locationIds) {
           landingRows424 = vmMembers.familyMembers;
         }
       } catch (_) {}
+      // (v4.9.452) Member tab one click: tab-scoped (inner)
+      // family fill skipped the v424 final landing pass, and
+      // blank basic fields produced no missing entries, so the
+      // tab was marked done with member 3 blank + blank excess
+      // rows (member 8). Bounded re-land inside this click:
+      // trim blank excess, identity-claim rows, write identity/
+      // basic fields, option sync, income/health, exact count.
+      // Remaining missing is reported, never silent-done.
+      if (scopeFamily428 && targetMemberList.length
+          && !seqOpts.requestSynthetic) {
+        const memberMissing452 = () => {
+          const nodes452 = getVueNodes();
+          const out452 = fcExactMemberPmtProgrammeMissing424(
+            nodes452.vmHead, nodes452.vmMembers, nodes452.allVms,
+            getHeadTargetObj(nodes452.vmHead), targetMemberList,
+            counts, defs).filter((x) => /^Member /.test(x));
+          const rows452 = fcIdentityMemberRows440(
+            nodes452.vmMembers, targetMemberList);
+          targetMemberList.forEach((m452, idx452) => {
+            const row452 = rows452[idx452];
+            if (!row452) return;
+            const blank452 = !(row452.name_bn || row452.name_en)
+              || !(row452.verification_number || row452.nid
+                || row452.brn_id)
+              || !(row452.dob || row452.date_of_birth)
+              || !(row452.relationship_id || row452.relation_id);
+            if (blank452) {
+              const label452 = 'Member ' + (idx452 + 1) + ' identity';
+              if (!out452.includes(label452)) out452.push(label452);
+            }
+          });
+          return out452;
+        };
+        try {
+          let missing452 = memberMissing452();
+          for (let pass452 = 0; pass452 < 3 && missing452.length;
+              pass452++) {
+            const nodes452 = getVueNodes();
+            const vmM452 = nodes452.vmMembers || vmMembers;
+            if (!vmM452 || !Array.isArray(vmM452.familyMembers)) break;
+            trimExcessMemberRows(vmM452, targetMemberList.length);
+            const map452 = fcReorderRowsToTargets(vmM452,
+              targetMemberList,
+              { beneficiary: vmM452.beneficiary, allowEmpty: true,
+                createEmpty: () => halnagadEmptyMemberRow(vmM452) });
+            if (map452 && Array.isArray(map452.mapped)) {
+              targetMemberList.forEach((m452, idx452) => {
+                if (map452.mapped[idx452]) {
+                  fcWriteMemberIdentity444(vmM452,
+                    map452.mapped[idx452], m452);
+                }
+              });
+            }
+            await syncOptionSelects(nodes452.vmHead || vmHead,
+              vmM452, vmM452.familyMembers, targetMemberList,
+              getHeadTargetObj(nodes452.vmHead || vmHead),
+              payload.head || null, defs, true, correctionSets,
+              null, { scope428: tabScope428 || 'family' });
+            const mapped452 = fcIdentityMemberRows440(vmM452,
+              targetMemberList);
+            targetMemberList.forEach((m452, idx452) => {
+              const row452 = mapped452[idx452];
+              if (!row452 || !m452) return;
+              if (panelIncomeExplicitZero(m452)) {
+                if (Number(row452.estimate_annual_income) !== 0) {
+                  setReactive(vmM452, row452,
+                    'estimate_annual_income', 0);
+                }
+              } else if (isEmptyModelVal(row452.estimate_annual_income)
+                  || (Number(row452.estimate_annual_income) === 0
+                    && Number(panelIncomeValue(m452)) > 0)) {
+                const panelInc452 = panelIncomeValue(m452);
+                const want452 = (panelInc452 !== null
+                    && panelInc452 > 0)
+                  ? panelInc452
+                  : incomeGuessForMember(m452,
+                      canonicalRelationName(m452.relation
+                        || m452.relationship || ''));
+                if (want452 !== null && want452 !== undefined
+                    && String(want452).trim() !== '') {
+                  setReactive(vmM452, row452,
+                    'estimate_annual_income', Number(want452) || 0);
+                }
+              }
+            });
+            try { fcApplyHealthCorrection437(vmM452,
+              vmM452.familyMembers, targetMemberList, memberSets);
+            } catch (_) {}
+            try { if (vmM452.$forceUpdate) vmM452.$forceUpdate(); }
+            catch (_) {}
+            try {
+              if (typeof vmM452.$nextTick === 'function') {
+                await vmM452.$nextTick();
+              }
+            } catch (_) {}
+            await new Promise((r) => setTimeout(r, 300));
+            const nodes2452 = getVueNodes();
+            if (nodes2452.vmMembers
+                && Array.isArray(nodes2452.vmMembers.familyMembers)) {
+              fcExactMemberRows444(nodes2452.vmMembers,
+                targetMemberList);
+              landingRows424 = nodes2452.vmMembers.familyMembers;
+            }
+            missing452 = memberMissing452();
+            if (fcSeqStopped(seqOpts)) break;
+          }
+          for (const x452 of missing452) {
+            if (!optionUnfilled.includes(x452)) {
+              optionUnfilled.push(x452);
+            }
+          }
+        } catch (_) {}
+      }
       const landing0=correctionLanding(correctionsHead, memberSets, headTarget, landingRows424, targetMemberList,
         ((getVueNodes().allVms || []).find((v) => v
           && Array.isArray(v.cashUsageRows)) || {}).cashUsageRows,
@@ -37751,8 +37864,15 @@ candidates.sort((a, b) => a.rank - b.rank);
                 + (photoRetries && payloadObj[f]
                   ? ' after ' + photoRetries + ' re-read(s)' : '')
               : slotReasons.find((x) => x.startsWith(f + ' '))
-                || 'missing on read-back', { silent: true });
+                || 'missing on read-back');
         }
+        // (v4.9.452) Photo upload finished visible in popup
+        // like v447: per-slot steps above are not silent, and
+        // the summary step shows finished X/3.
+        fcReqStep('photos-upload', 'Photos upload',
+          done === 3 ? 'done' : 'failed',
+          'finished ' + done + '/3 — halnagad image tab');
+        fcReqStatus('Request: photo upload finished ' + done + '/3');
         if (done < 3) {
           fcReqStep('image', 'image', 'failed',
             slotReasons.join('; ') + ' — Resume Image only');

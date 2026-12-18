@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.451-live';
+const CURRENT_VERSION_TAG = 'v4.9.452-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.451-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v305';
+const EXPECTED_INJECTOR_VERSION = 'v306';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -36754,6 +36754,19 @@ function normalizeRequestProgressSteps(r) {
     if (detail !== undefined) step.detail = detail;
     step.label = captchaLabels[key] || requestProgressLabel(key, step.label);
   };
+  // (v4.9.452) Photo upload finished always visible in the
+  // popup like v447, even when only per-slot steps arrived.
+  if (!byKey.has('photos-upload')
+      && r && r.photos && Number(r.photos.done) > 0) {
+    const done452 = Number(r.photos.done);
+    const step452 = { key: 'photos-upload', label: 'Photos upload',
+      status: done452 === 3 ? 'done' : 'failed',
+      detail: 'finished ' + done452 + '/3' };
+    const slotIdx452 = steps.reduce((acc, st, i) =>
+      /^photo-/.test(st.key) ? i : acc, -1);
+    steps.splice(slotIdx452 + 1, 0, step452);
+    byKey.set('photos-upload', step452);
+  }
   const final = requestProgressIsFinal(r);
   if (stage === 'brn-no-captcha') {
     set('captcha-image', 'skipped', 'BRN — no captcha');
