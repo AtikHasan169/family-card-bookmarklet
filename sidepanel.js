@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.445-live';
+const CURRENT_VERSION_TAG = 'v4.9.447-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.445-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v299';
+const EXPECTED_INJECTOR_VERSION = 'v301';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -2685,8 +2685,11 @@ function enforceRelationGenderAndProfession(rec, isHead) {
   }
   const age = (rec.age !== null && rec.age !== undefined) ? rec.age : calculateAgeYears(rec.dob);
   if (age !== null && age !== undefined && age >= 6) {
-    if (!isHead && Number(rec.livelihood_profession_id) === 275) {
-      rec.livelihood_profession_id = professionIdForAgeGender(age, rec.gender, false);
+    if (Number(rec.livelihood_profession_id) === 275) {
+      // (v447) Head adult NA also derives from panel profession.
+      const headLiv447 = {151:210,149:211,107:212,150:214,109:214,106:220,108:222,110:226,181:225};
+      rec.livelihood_profession_id = headLiv447[Number(rec.profession)]
+        || professionIdForAgeGender(age, rec.gender, false);
     }
     if (Number(rec.profession) === 275) {
       const livMap = {210:151,211:149,212:107,213:107,214:150,215:109,216:109,217:109,218:109,219:109,220:106,221:109,222:108,223:110,224:110,225:181,226:110};

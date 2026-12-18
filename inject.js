@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v299';
+  const FC_INJECT_ACTUAL_VERSION = 'v301';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -6506,8 +6506,14 @@ function fcChapraPaymentBanks(locationIds) {
       ['district_pouro_id', h.address_district_pouro_id ?? h.permanent_address_district_pouro_id],
       ['location_type', h.address_location_type_id ?? h.permanent_address_location_type_id],
       ['sub_location_type', h.address_sub_location_type_id ?? h.permanent_address_sub_location_type_id],
-      ['post_code', h.address_post_code ?? defs.post_code],
-      ['address', h.address_text ?? defs.village],
+      // (v447) Exact sides: site post_code = panel permanent,
+      // permanent_post_code = panel present/collection.
+      ['post_code', h.permanent_address_post_code
+        ?? h.address_post_code ?? defs.post_code],
+      ['permanent_post_code', h.address_post_code ?? defs.post_code],
+      ['address', h.permanent_address_text ?? h.address_text
+        ?? defs.village],
+      ['permanent_address', h.address_text ?? defs.village],
       // (v246) No address mobile sync: site address keys have
       // permanent_mobile only, no present-address mobile.
     ];
@@ -6519,8 +6525,10 @@ function fcChapraPaymentBanks(locationIds) {
     let changed = false;
     for (const [k, v] of map) {
       if (v === undefined || v === null || String(v).trim() === '') continue;
-      for (const key of [k, 'permanent_' + k]) {
-        if (key in af && String(af[key] ?? '') !== String(v)) {
+      const sided447 = /^(permanent_)?(post_code|address)$/.test(k);
+      for (const key of (sided447 ? [k] : [k, 'permanent_' + k])) {
+        if ((key in af || sided447)
+            && String(af[key] ?? '') !== String(v)) {
           setReactive(owner, af, key, v); changed = true;
         }
       }
@@ -6529,9 +6537,19 @@ function fcChapraPaymentBanks(locationIds) {
     // (digits or null); absent preserves existing af value.
     // Applicant mobile never writes af.mobile/permanent_mobile.
     const permState = fcPermanentMobileState(payload);
-    if (permState.has && 'permanent_mobile' in af
-        && af.permanent_mobile !== permState.value) {
-      setReactive(owner, af, 'permanent_mobile', permState.value);
+    const applicant447 = fcMobileDigits(h.mobile_number || h.mobile);
+    const corrPerm447 = payload && payload.corrections
+      && payload.corrections.head
+      && Object.prototype.hasOwnProperty.call(
+        payload.corrections.head, 'permanent_mobile');
+    const permVal447 = (permState.has && permState.value
+        && permState.value === applicant447 && !corrPerm447)
+      ? null : permState.value;
+    if ((permState.has || (applicant447
+          && fcMobileDigits(af.permanent_mobile) === applicant447
+          && !corrPerm447))
+        && af.permanent_mobile !== permVal447) {
+      setReactive(owner, af, 'permanent_mobile', permVal447);
       changed = true;
     }
     return changed;
@@ -9653,6 +9671,13 @@ function fcChapraPaymentBanks(locationIds) {
     // (v183) Explicit Housewife 181 / Student 106 / Unemployed
     // 108 is non-earning and wins over a stale earning livelihood
     // (গৃহকর্মী 219 beside গৃহিণী 181); domestic stays 109 + 219.
+    // (v447) Adult Not Applicable (275) never sticks beside
+    // panel profession/income: derive livelihood from panel
+    // head profession (Housewife/Others/etc.), child 275 only.
+    if (liv === 275 && ((age !== null && age !== undefined && age >= 6)
+        || Number(h.estimate_annual_income || h.income || 0) > 0)) {
+      liv = HEAD_TO_LIVELIHOOD_PROFESSION[prof] || 225;
+    }
     if (prof === 181 || prof === 106 || prof === 108) {
       liv = HEAD_TO_LIVELIHOOD_PROFESSION[prof];
     } else if (liv === undefined) {
@@ -15616,9 +15641,21 @@ function fcChapraPaymentBanks(locationIds) {
     // the existing server value. Applicant mobile never syncs.
     {
       const permState = fcPermanentMobileState(payload);
-      if (permState.has && 'permanent_mobile' in af
-          && af.permanent_mobile !== permState.value) {
-        setReactive(owner, af, 'permanent_mobile', permState.value);
+      const head447 = (payload && payload.head) || {};
+      const applicant447 = fcMobileDigits(
+        head447.mobile_number || head447.mobile);
+      const corrPerm447 = payload && payload.corrections
+        && payload.corrections.head
+        && Object.prototype.hasOwnProperty.call(
+          payload.corrections.head, 'permanent_mobile');
+      const permVal447 = (permState.has && permState.value
+          && permState.value === applicant447 && !corrPerm447)
+        ? null : permState.value;
+      if ((permState.has || (applicant447
+            && fcMobileDigits(af.permanent_mobile) === applicant447
+            && !corrPerm447))
+          && af.permanent_mobile !== permVal447) {
+        setReactive(owner, af, 'permanent_mobile', permVal447);
         done = true;
       }
     }
@@ -18497,8 +18534,9 @@ function fcChapraPaymentBanks(locationIds) {
               && (key === 'permanent_address'
                 || (key === 'address' && addrSame && !addrExact));
             // (v53) Refill correction, as the head text fields above.
-            if (key in headTarget && String(headTarget[key] ?? '') !== v) setReactive(vmHead, headTarget, key, v);
-            if (afW && key in afW && String(afW[key] ?? '') !== v) setReactive(afOwnerW, afW, key, v);
+            const forcePost447 = /post_code$/.test(key);
+            if ((key in headTarget || forcePost447) && String(headTarget[key] ?? '') !== v) setReactive(vmHead, headTarget, key, v);
+            if (afW && (key in afW || forcePost447) && String(afW[key] ?? '') !== v) setReactive(afOwnerW, afW, key, v);
           }
           // (v246) Permanent mobile explicit state only;
           // absent preserves owner/addressForm server value.
@@ -30803,7 +30841,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         (owner && owner._fcApplicantMobile) || d.mobile);
       try { fd.delete('mobile'); } catch (_) {}
       try { fd.delete('permanent_mobile'); } catch (_) {}
-      if (['personal','address','all'].includes(moduleName) && applicant) {
+      if (['personal','all'].includes(moduleName) && applicant) { // v447 applicant mobile never address module
         fd.set('mobile', applicant);
       }
       if (['address','all'].includes(moduleName) && perm.has) {
@@ -34851,6 +34889,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     // Draft/Tab and gates Submit only. Saved-value proof covers
     // every available/derived/panel answer exactly.
     const missing = []; const savedMissing = []; const mismatch = [];
+    const derivedBlankAdvisory = [];
     const clearIds = new Set((built && built.clearIds) || []);
     for (const qid of clearIds) {
       const gotClear = saved.get(qid);
@@ -34894,7 +34933,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         const want=built.house[k];
         if (want===undefined) continue;
         const got=find(k);
-        if (!fcExactValueEq(want,got)) mismatch.push('PMT '+k+' want '+want+' got '+(got??'blank'));
+        // (v4.9.446) Server omits derived PMT fields in
+        // read-back: blank derived is advisory only, never
+        // a mismatch/failure. Present wrong/conflict fails.
+        if (got===undefined) derivedBlankAdvisory.push(
+          'PMT derived '+k+' want '+want+' got blank — advisory');
+        else if (!fcExactValueEq(want,got)) mismatch.push('PMT '+k+' want '+want+' got '+got);
       }
     }
     const requiredCount = ((built && built.requiredIds) || []).length;
@@ -34907,6 +34951,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     const savedOk = !savedMissing.length && !mismatch.length;
     return { ok: savedOk, complete: savedOk && !missing.length,
+      derivedBlankAdvisory,
       missing, savedMissing, mismatch, missingIds: idsOf(missing),
       savedMissingIds: idsOf(savedMissing),
       mismatchIds: idsOf(mismatch), requiredCount,
@@ -35347,14 +35392,24 @@ candidates.sort((a, b) => a.rank - b.rank);
     delete out.mobile;
     {
       const perm = fcPermanentMobileState(payload);
-      if (perm.has) out.permanent_mobile = perm.value;
+      const applicant447 = fcMobileDigits(
+        head.mobile_number || head.mobile);
+      const corrPerm447 = payload && payload.corrections
+        && payload.corrections.head
+        && Object.prototype.hasOwnProperty.call(
+          payload.corrections.head, 'permanent_mobile');
+      if (perm.has) out.permanent_mobile = (perm.value
+          && perm.value === applicant447 && !corrPerm447)
+        ? null : perm.value;
       else if (Object.prototype.hasOwnProperty.call(
           ben, 'permanent_mobile')
           && (ben.permanent_mobile === null
             || String(ben.permanent_mobile).trim() === ''
             || fcMobileDigits(ben.permanent_mobile))) {
-        out.permanent_mobile = fcMobileDigits(ben.permanent_mobile)
-          || null;
+        const benPerm447 = fcMobileDigits(ben.permanent_mobile);
+        out.permanent_mobile = (benPerm447
+            && benPerm447 === applicant447 && !corrPerm447)
+          ? null : (benPerm447 || null);
       } else {
         // Absent/invalid permanent: omit, preserve website.
         delete out.permanent_mobile;
@@ -36469,6 +36524,184 @@ candidates.sort((a, b) => a.rank - b.rank);
     return (tabs || []).filter((t) => checks445[t]
       && !checks445[t]());
   }
+
+  // (v4.9.446) Request found existing draft: open that draft
+  // before any save/proof. Halnagad migration draft list is
+  // searched by head ID; only exact head NID+DOB verdict rows
+  // open, via site resume endpoint + update route. Same ID
+  // different DOB, multiple exact drafts, unreadable/search
+  // failure stop exact — never false submitted, never new.
+  async function fcReqOpenExistingHalnagadDraft446(ctx, payload,
+      verification) {
+    const vm = ctx.vm;
+    const headId = fcPayloadHeadId(payload)
+      || String((verification && verification.verification_number) || '')
+        .replace(/\D+/g, '');
+    const headDob = fcNormalizeDobIso((verification && verification.dob)
+      || fcPayloadHeadDob(payload) || '');
+    const exact = []; let duplicate = null; let unknown = '';
+    for (let page = 1; page <= 5; page++) {
+      let parsed;
+      try {
+        const res = await fcReqNetRetry(() => vm.$axios.get(
+          fcReqApiUrl(vm, 'family-card/halnagad/drafts'),
+          { params: { search: headId, page, per_page: 50 },
+            timeout: 30000 }),
+          'existing halnagad draft search', 'halnagad-eligibility');
+        parsed = fcReqListRows((res && res.data) || {});
+      } catch (e) {
+        return { blocked: true, reason:
+          'existing halnagad draft search failed — stopped, '
+          + 'no new draft created and nothing submitted: '
+          + (fcReqServerErrorText(e) || 'request failed') };
+      }
+      if (parsed.unknown) {
+        return { blocked: true, reason:
+          'existing halnagad draft search unknown — stopped, '
+          + 'no new draft created and nothing submitted: '
+          + (parsed.reason || 'malformed list response') };
+      }
+      for (const row of parsed.rows) {
+        const rowId = fcReqRowIdentity(row);
+        if (!rowId || !fcIdsMatch(headId, rowId, headDob)) continue;
+        const detail = fcReqHeadDetailFrom(row, payload);
+        if (!detail.id) detail.id = rowId;
+        const verdict = fcReqIdentityVerdict(payload, detail);
+        if (verdict.ok && row && row.id !== undefined
+            && String(row.id).trim() !== '') {
+          if (!exact.some((x) => String(x.id) === String(row.id))) {
+            exact.push(row);
+          }
+        } else if (verdict.duplicatePerson) duplicate = verdict;
+        else if (!unknown) unknown = verdict.reason
+          || 'identity proof incomplete';
+      }
+      if (!parsed.rows.length) break;
+      if (parsed.hasTotal && page * 50 >= parsed.total) break;
+      if (!parsed.hasTotal && parsed.rows.length < 50) break;
+      if (page === 5 && parsed.hasTotal && parsed.total > 250) {
+        return { blocked: true, reason:
+          'existing halnagad draft search incomplete — stopped, '
+          + 'no new draft created and nothing submitted' };
+      }
+    }
+    if (duplicate) return { blocked: true, reason: duplicate.reason
+      + ' — existing halnagad draft not opened, nothing saved '
+      + 'or submitted, no new draft created' };
+    if (exact.length > 1) return { blocked: true, reason:
+      'more than one exact existing halnagad draft found — '
+      + 'stopped, none opened, nothing saved or submitted' };
+    if (!exact.length) {
+      if (unknown) return { blocked: true, reason:
+        'existing halnagad draft identity unknown (' + unknown
+        + ') — stopped, no new draft created and nothing submitted' };
+      return { found: false };
+    }
+    const draftId = String(exact[0].id);
+    let token = '';
+    try {
+      const res = await fcReqNetRetry(() => vm.$axios.post(
+        fcReqApiUrl(vm, 'family-card/halnagad/drafts/'
+          + encodeURIComponent(draftId) + '/resume'),
+        {}, { timeout: 30000 }),
+        'existing halnagad draft resume', 'halnagad-eligibility');
+      const body = (res && res.data) || {};
+      if (fcBodyFailed(body)) throw new Error(
+        fcBodyFailureReason(body, 'resume explicitly failed'));
+      token = String((body.data && body.data.access_token)
+        || body.access_token || '');
+    } catch (e) {
+      return { blocked: true, reason:
+        'existing halnagad draft could not be opened — stopped, '
+        + 'no new draft created and nothing submitted: '
+        + (fcReqServerErrorText(e) || 'resume failed') };
+    }
+    if (!token) return { blocked: true, reason:
+      'existing halnagad draft resume returned no access token — '
+      + 'stopped, no new draft created and nothing submitted' };
+    try { sessionStorage.setItem('fc_halnagad_access_token', token); }
+    catch (_) {}
+    fcReqVisualState.token = token;
+    fcReqResultPatch({ mode: 'halnagad', openKind: 'draft',
+      draftId, draftIdMasked: fcReqMaskId(draftId),
+      existingState: 'draft' });
+    fcReqStep('halnagad-eligibility', 'Halnagad eligibility', 'running',
+      'existing halnagad draft found by exact identity — opening '
+      + 'that draft before save/proof');
+    fcReqStatus('Request: opening existing halnagad draft…');
+    const alreadyOpen = isHalnagadUpdatePath()
+      && fcHalnagadIdentityState(getVueNodes().allVms,
+        headId, headDob).matched;
+    if (!alreadyOpen) {
+      const router = vm.$router
+        || (fcApiContext().vm && fcApiContext().vm.$router);
+      try {
+        if (router && typeof router.push === 'function') {
+          await router.push({ path: '/online-application-family-card/update' });
+        } else location.assign('/online-application-family-card/update');
+      } catch (_) { /* poll below decides */ }
+    }
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      fcReqThrowIfCancelled('existing halnagad draft open');
+      if (isHalnagadUpdatePath()
+          && fcHalnagadIdentityState(getVueNodes().allVms,
+            headId, headDob).matched) {
+        return { found: true, opened: true, draftId, token };
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return { blocked: true, reason:
+      'existing halnagad draft did not open with exact identity '
+      + 'within 30s — stopped before save/proof, no new draft '
+      + 'created and nothing submitted' };
+  }
+  // (v4.9.446) Normal existing draft opens by draft_id route
+  // before save/proof; route + live identity must match exact.
+  async function fcReqOpenExistingNormalDraft446(ctx, payload, draftId) {
+    const id = String(draftId || '').trim();
+    if (!id) return { found: false };
+    const headId = fcPayloadHeadId(payload);
+    const headDob = fcNormalizeDobIso(fcPayloadHeadDob(payload) || '');
+    fcReqResultPatch({ mode: 'normal', openKind: 'draft',
+      draftId: id, draftIdMasked: fcReqMaskId(id),
+      existingState: 'draft' });
+    fcReqStep('benefit-decision', 'Benefit / halnagad decision', 'running',
+      'existing draft found by exact identity — opening that '
+      + 'draft before save/proof');
+    fcReqStatus('Request: opening existing draft…');
+    const routeId = () => {
+      try {
+        return new URL(location.href).searchParams.get('draft_id') || '';
+      } catch (_) { return ''; }
+    };
+    const openExact = () => routeId() === id
+      && fcLiveIdentityState(getVueNodes().allVms,
+        headId, headDob).matched;
+    if (!openExact()) {
+      const vm = (ctx && ctx.vm) || fcApiContext().vm;
+      const router = vm && vm.$router;
+      try {
+        if (router && typeof router.push === 'function') {
+          await router.push({ path: '/online-application-family-card',
+            query: { draft_id: id } });
+        } else {
+          location.assign('/online-application-family-card?draft_id='
+            + encodeURIComponent(id));
+        }
+      } catch (_) { /* poll below decides */ }
+    }
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      fcReqThrowIfCancelled('existing draft open');
+      if (openExact()) return { found: true, opened: true, draftId: id };
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return { blocked: true, reason:
+      'existing draft did not open with exact identity within '
+      + '30s — stopped before save/proof, no new draft created '
+      + 'and nothing submitted' };
+  }
   async function fcReqHalnagadDirect(ctx, payload, eligibility) {
     fcReqThrowIfCancelled('halnagad eligibility');
     const vm = ctx.vm;
@@ -36493,8 +36726,21 @@ candidates.sort((a, b) => a.rank - b.rank);
       'direct finalize=true', { silent: true });
     fcReqStatus('Request: halnagad eligibility…');
     const verification = fcVerificationFromPayload(payload);
-    let confirm;
-    try {
+    // (v4.9.446) Existing halnagad draft opens first, before
+    // eligibility confirm/save/proof; resumed token is used.
+    const opened446 = await fcReqOpenExistingHalnagadDraft446(
+      ctx, payload, verification);
+    if (opened446 && opened446.blocked) {
+      return fcReqBlockedReturn('halnagad-eligibility',
+        new Error(opened446.reason),
+        'blocked — existing halnagad draft not opened exact; '
+        + 'tabs not attempted, no new draft, nothing submitted');
+    }
+    let confirm = opened446 && opened446.found
+      ? { eligible: true, access_token: opened446.token,
+          migrate_source: (eligibility && eligibility.migrate_source) || '' }
+      : null;
+    if (!confirm) try {
       const res = await fcReqNetRetry(() => vm.$axios.post(fcReqApiUrl(vm,
         '/global/online-application/family-card-halnagad/eligibility'),
         { verification_number: verification.verification_number,
@@ -36516,7 +36762,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       else return fcReqBlockedReturn('halnagad-eligibility', e,
         'blocked — halnagad eligibility is a prerequisite; tabs not attempted, nothing saved as Normal');
     }
-    const decision = fcReqMergeBenefitDecisions(
+    let decision = fcReqMergeBenefitDecisions(
       fcReqBenefitDecision(eligibility || {}),
       fcReqBenefitDecision(confirm));
     if (decision.kind === 'family-card-application'
@@ -36538,7 +36784,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           ? 'blocked — halnagad gate refused; tabs not attempted'
           : 'blocked — already Family Card; halnagad tabs not attempted');
     }
-    const access = confirm.access_token; // internal only, never emitted/stored
+    const access = (opened446 && opened446.found)
+      ? opened446.token : confirm.access_token; // internal only
     if (access) fcReqVisualState.token = access;
     if (!confirm.eligible || !access) {
       return fcReqBlockedReturn('halnagad-eligibility', new Error(
@@ -36548,7 +36795,9 @@ candidates.sort((a, b) => a.rank - b.rank);
         'blocked — halnagad eligibility is a prerequisite; tabs not attempted, nothing saved as Normal');
     }
     fcReqStep('halnagad-eligibility', 'Halnagad eligibility', 'done',
-      confirm.migrate_source || 'eligible');
+      opened446 && opened446.found
+        ? 'existing halnagad draft opened exact before save/proof'
+        : (confirm.migrate_source || 'eligible'));
     const show = async () => fcReqNetRetry(async () => {
       const res = await vm.$axios.get(fcReqApiUrl(vm,
         '/global/online-application/family-card-halnagad/show'),
@@ -36567,6 +36816,28 @@ candidates.sort((a, b) => a.rank - b.rank);
         'blocked — halnagad /show identity prerequisite failed; tabs not attempted');
     }
     const ben = shown.beneficiary || {};
+    if (opened446 && opened446.found
+        && !['beneficiary','beneficiary-only','application',
+          'application-only'].includes(decision.kind)) {
+      const src446 = String(shown.migrate_source
+        || ben.migrate_source || ben.migrateSource || '').toLowerCase();
+      const prog446 = shown.main_program || shown.mainProgram || null;
+      decision = fcReqMergeBenefitDecisions(decision,
+        fcReqBenefitDecision({
+          migrate_source: src446,
+          current_program: prog446,
+          beneficiary_id: src446 === 'beneficiary' ? ben.id : undefined,
+          application_id: src446 === 'application' ? ben.id : undefined }));
+      if (decision.kind === 'family-card-application'
+          || decision.kind === 'family-card-beneficiary'
+          || decision.kind === 'blocked') {
+        return fcReqBlockedReturn('benefit-decision', new Error(
+          'Existing halnagad draft opened exact, but benefit '
+          + 'decision is ' + decision.kind
+          + ' — tabs not attempted, nothing submitted'),
+          'blocked — existing draft benefit decision; tabs not attempted');
+      }
+    }
     const shownVerdict = fcReqIdentityVerdict(payload,
       fcReqHeadDetailFrom(shown));
     if (!shownVerdict.ok) {
@@ -41627,6 +41898,25 @@ candidates.sort((a, b) => a.rank - b.rank);
               ? item.score : fcReqResult.score,
             scoreSource: item.scoreSource || fcReqResult.scoreSource,
             existingState: 'draft' });
+          // (v4.9.447) Found draft opens before save/proof.
+          const openedNormal446 = await fcReqOpenExistingNormalDraft446(
+            ctx, payload, resume.draftId);
+          if (openedNormal446 && openedNormal446.blocked) {
+            fcReqStep('benefit-decision', 'Benefit / halnagad decision',
+              'failed', openedNormal446.reason);
+            fcReqResultPatch({ status: 'stopped',
+              stopStage: 'existing-draft-open',
+              error: openedNormal446.reason });
+            const detail = fcReqFinalDetail({ version: FC_INJECT_VERSION,
+              success: false, requestMode: true, finalized: false,
+              consent: 'manual', consentMissing: [],
+              message: openedNormal446.reason });
+            window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'),
+              { detail }));
+            try { seqStatusPill(''); } catch (_) {}
+            return detail;
+          }
+          payload._fcOpenedDraft446 = resume.draftId;
           // Fall through to normal v271 core with resume.draftId.
         } else {
           const notListed = !!lookup.notListed;
@@ -41690,6 +41980,26 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       }
       fcReqThrowIfCancelled('benefit-decision');
+      {
+        const draftToOpen446 = (existing.kind === 'normal'
+            && existing.draftId && existing.identityMatch)
+          ? existing.draftId
+          : (resume.draftId && resumeVerdict.ok
+              && resume.mode !== 'halnagad' ? resume.draftId : '');
+        if (draftToOpen446
+            && payload._fcOpenedDraft446 !== String(draftToOpen446)) {
+          const opened446 = await fcReqOpenExistingNormalDraft446(
+            ctx, payload, draftToOpen446);
+          if (opened446 && opened446.blocked) {
+            return fcReqBlockedReturn('existing-draft-open',
+              new Error(opened446.reason),
+              'blocked — existing draft not opened exact; '
+              + 'save/proof not attempted, no new draft');
+          }
+          payload._fcOpenedDraft446 = String(draftToOpen446);
+          if (!resume.draftId) resume.draftId = String(draftToOpen446);
+        }
+      }
       const pageDataResult = await pageDataPromise;
       fcReqThrowIfCancelled('page-data');
       if (!pageDataResult.ok) {
@@ -42219,11 +42529,17 @@ candidates.sort((a, b) => a.rank - b.rank);
         || fcMobileDigits(owner.data && owner.data.mobile);
       try { fd.delete('mobile'); } catch (_) {}
       try { fd.delete('permanent_mobile'); } catch (_) {}
-      if (['personal','address','all'].includes(moduleName) && applicant) {
+      if (['personal','all'].includes(moduleName) && applicant) { // v447
         fd.set('mobile', applicant);
       }
       if (['address','all'].includes(moduleName) && perm.has) {
-        fd.set('permanent_mobile', perm.value || '');
+        const corrPerm447 = payload.corrections
+          && payload.corrections.head
+          && Object.prototype.hasOwnProperty.call(
+            payload.corrections.head, 'permanent_mobile');
+        fd.set('permanent_mobile', (perm.value
+            && perm.value === applicant && !corrPerm447)
+          ? '' : (perm.value || ''));
       }
       if (['family','all'].includes(moduleName)) {
         let rows = null;
@@ -42420,7 +42736,30 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     let res;
     try {
-      if (draftId) {
+      if (draftId && moduleName === 'bank') {
+        // (v4.9.447) Bank Too Many Attempts: no auto-resume
+        // attempt loop. Proven Resume path retries Bank only.
+        try {
+          res = await owner.$axios.post(
+            fcReqApiUrl(owner, 'family-card/applications/save-draft'), fd,
+            { timeout: 120000 });
+        } catch (e) {
+          const status446 = Number(e && e.response
+            && e.response.status) || 0;
+          if (status446 === 429
+              || /too many attempts/i.test(
+                fcReqServerErrorText(e) || (e && e.message) || '')) {
+            const wrapped446 = new Error(
+              'Bank save Too Many Attempts — auto-resume stopped; '
+              + 'Resume retries Bank only');
+            wrapped446._fcExactMessage = true;
+            wrapped446._fcResumeModule = 'bank';
+            fcReqStep('bank', 'bank', 'failed', wrapped446.message);
+            throw wrapped446;
+          }
+          throw e;
+        }
+      } else if (draftId) {
         res = await fcReqNetRetry(() => owner.$axios.post(
           fcReqApiUrl(owner, 'family-card/applications/save-draft'), fd,
           { timeout: 120000 }), moduleName + ' save', moduleName);
@@ -42616,11 +42955,16 @@ candidates.sort((a, b) => a.rank - b.rank);
         || moduleName === 'pmt') { // v271: read-back proof layer only
       let readback;
       try {
-        const rr = await fcReqNetRetry(() => owner.$axios.get(
-          fcReqApiUrl(owner,
-            'family-card/applications/draft/' + encodeURIComponent(String(id))),
-          { params: { lang: 'bn' }, timeout: 60000 }),
-          moduleName + ' read-back', moduleName);
+        const rr = moduleName === 'bank'
+          ? await owner.$axios.get(fcReqApiUrl(owner,
+              'family-card/applications/draft/'
+              + encodeURIComponent(String(id))),
+              { params: { lang: 'bn' }, timeout: 60000 })
+          : await fcReqNetRetry(() => owner.$axios.get(
+            fcReqApiUrl(owner,
+              'family-card/applications/draft/' + encodeURIComponent(String(id))),
+            { params: { lang: 'bn' }, timeout: 60000 }),
+            moduleName + ' read-back', moduleName);
         if (fcBodyFailed(rr && rr.data)) {
           throw new Error(fcBodyFailureReason(rr.data,
             'draft read-back explicitly failed'));
@@ -42636,8 +42980,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           const wrapped = new Error('Bank save succeeded; '
             + 'read-back GET failed'
             + (status ? ' (HTTP ' + status + ')' : '')
-            + ' after auto-resume — Bank not marked done; '
-            + 'Resume retries Bank read-back only: '
+            + ' — auto-resume stopped, Bank not marked done; '
+            + 'Resume retries Bank only: '
             + (fcReqServerErrorText(e) || (e && e.message)
               || 'request failed'));
           wrapped._fcExactMessage = true;
@@ -42673,28 +43017,22 @@ candidates.sort((a, b) => a.rank - b.rank);
             { ...opts, _pmtResaved: true, _pmtReadbackRetried: true });
         }
         if (moduleName === 'bank') {
-          // (v226) GET succeeded but proof is blank/mismatch:
-          // re-save Bank then read back again, within the same
-          // bounded 5 rounds. Completed modules never restart.
-          const round = Number(opts._bankProofRound || 1);
-          if (round < FC_REQ_AUTO_RESUME_MAX) {
-            fcReqStep('bank', 'bank', 'running',
-              'Bank save succeeded; read-back proof blank/mismatch'
-              + ' — re-saving Bank, attempt ' + (round + 1) + '/'
-              + FC_REQ_AUTO_RESUME_MAX);
-            await fcReqAutoResumeWait(round,
-              'bank proof re-save', 'bank', null);
-            fcReqClearBankAccount(owner, opts.payload || {});
-            return fcReqSaveModule(owner, 'bank', id,
-              { ...opts, _bankResaved: true,
-                _bankProofRound: round + 1 });
-          }
+          // (v4.9.447) No repeated proof re-save loop:
+          // exact Bank failure, Resume retries Bank only.
+          const wrapped446 = new Error(
+            'Bank save succeeded; read-back proof blank/mismatch '
+            + '— auto-resume stopped; Resume retries Bank only');
+          wrapped446._fcExactMessage = true;
+          wrapped446._fcResumeModule = 'bank';
+          fcReqStep('bank', 'bank', 'failed', wrapped446.message);
+          owner._fcLastReadback = readback;
+          throw fcReqError('bank readback', wrapped446);
         }
         let detail = moduleName + ' read-back proof failed';
         if (moduleName === 'bank') {
           detail = 'Bank save succeeded; read-back proof '
-            + 'bank name/branch blank/mismatch after '
-            + FC_REQ_AUTO_RESUME_MAX + ' rounds — Bank not done';
+            + 'bank name/branch blank/mismatch — Bank not done; '
+            + 'Resume retries Bank only';
         } else if (moduleName === 'pmt') {
           const pp = fcReqPmtProof(readback,
             opts.pmtBuilt || owner._fcPmtBuilt);
@@ -42714,28 +43052,16 @@ candidates.sort((a, b) => a.rank - b.rank);
         for (const [key, label] of [['bank_name', 'bank'],
             ['branch_name', 'bank branch']]) {
           const want = Number(owner.data[key]);
-          if (!want || !new RegExp('"' + key + '"\\s*:\\s*"?' + want + '"?').test(text)) {
-            const round = Number(opts._bankProofRound || 1);
-            if (round < FC_REQ_AUTO_RESUME_MAX) {
-              fcReqStep('bank', 'bank', 'running',
-                'Bank save succeeded; ' + label
-                + ' ID read-back blank/mismatch — re-saving Bank, '
-                + 'attempt ' + (round + 1) + '/'
-                + FC_REQ_AUTO_RESUME_MAX);
-              await fcReqAutoResumeWait(round,
-                'bank proof re-save', 'bank', null);
-              fcReqClearBankAccount(owner, opts.payload || {});
-              return fcReqSaveModule(owner, 'bank', id,
-                { ...opts, _bankResaved: true,
-                  _bankProofRound: round + 1 });
-            }
-            fcReqStep(moduleName, moduleName, 'failed',
+          if (!want || !new RegExp('"' + key + '"\s*:\s*"?' + want + '"?').test(text)) {
+            const wrapped446 = new Error(
               'Bank save succeeded; ' + label
-              + ' ID read-back blank/mismatch after '
-              + FC_REQ_AUTO_RESUME_MAX
-              + ' rounds — Bank not done (final read-back decides)');
+              + ' ID read-back blank/mismatch — auto-resume '
+              + 'stopped; Resume retries Bank only');
+            wrapped446._fcExactMessage = true;
+            wrapped446._fcResumeModule = 'bank';
+            fcReqStep('bank', 'bank', 'failed', wrapped446.message);
             owner._fcLastReadback = readback;
-            return id;
+            throw fcReqError('bank readback', wrapped446);
           }
         }
       }
@@ -44186,6 +44512,16 @@ candidates.sort((a, b) => a.rank - b.rank);
         // over legacy panel copies: count done, clear Missing and
         // the photos gather failure. Absent slot stays missing.
         const finalProof = fcReqNormalModuleProof(readback, payload, pmtBuilt, owner);
+        if (finalProof.bank) {
+          for (let i = gatherFailures.length - 1; i >= 0; i--) {
+            if (gatherFailures[i].key === 'bank') {
+              gatherFailures.splice(i, 1);
+            }
+          }
+          fcReqStep('bank', 'bank', 'done',
+            'bank exact IDs — final read-back verified',
+            { silent: true });
+        }
         const doneSlots = ['image','signature','house_image']
           .filter((f) => finalProof['photo-' + f]);
         if (doneSlots.length) {
@@ -44223,11 +44559,15 @@ candidates.sort((a, b) => a.rank - b.rank);
         ? fcReqReadbackCheck(readback, payload, owner, mediaVm) : [];
       const pmtAdvisory = submitUploadOnly ? []
         : mismatchAll.filter((m) => /^pmt/.test(m));
+      const pmtDerivedAdvisory446 = (readback && readbackIdentityOk)
+        ? (fcReqPmtProof(readback, pmtBuilt).derivedBlankAdvisory || [])
+        : [];
       const mismatch = submitUploadOnly ? mismatchAll
         : mismatchAll.filter((m) => !/^pmt/.test(m));
-      if (pmtAdvisory.length) {
+      if (pmtAdvisory.length || pmtDerivedAdvisory446.length) {
         fcReqStep('pmt', 'pmt', 'done',
-          'PMT read-back advisory: ' + pmtAdvisory.join(', ')
+          'PMT read-back advisory: '
+          + [...pmtAdvisory, ...pmtDerivedAdvisory446].join(', ')
           + ' — v271 draft stands; check PMT tab in opened draft',
           { silent: true });
       } else if (pmtMissingAdvisory) {
