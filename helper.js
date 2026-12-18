@@ -13,11 +13,14 @@
  * helper-v58: current-family panel member list is the authority;
  * dump/corrections carrier rows fill matched members only and
  * never add people; blank rows (no name/identity/relation)
- * are dropped before counting. */
+ * are dropped before counting.
+ * helper-v59: age 4-5 with Student profession (220) is valid
+ * (hand student / site student gate); under-age student
+ * finding kept only for age 0-3. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v58';
+    var HELPER_VERSION = 'helper-v59';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -67,7 +70,7 @@
     }
     window.__FC_HELPER_LOADED__ = true;
     window.__FC_HELPER_VERSION__ = HELPER_VERSION;
-    var AUDIT_SCHEMA_VERSION = 17;
+    var AUDIT_SCHEMA_VERSION = 18;
     var lastPageJson = '';
     var windowListeners = [];
     function onWindow(type, fn) {
@@ -1999,7 +2002,7 @@
         }
         if (!unavailable.marital && age !== null && age < 18 && [103, 104, 244, 245, 276].indexOf(marital) >= 0) add('high', label + ': বয়স ১৮ বছরের কম, কিন্তু বৈবাহিক অবস্থা অবিবাহিত নয়');
         if (!unavailable.profession && !unavailable.student && age !== null && age >= 6 && age <= 24 && profession === 220 && Number(pick(m, ['is_currently_student']) || 0) !== 1) add('medium', label + ': পেশা শিক্ষার্থী, কিন্তু শিক্ষার্থী কিনা ‘না’ দেওয়া আছে');
-        if (!unavailable.profession && age !== null && age < 6 && profession === 220) add('medium', label + ': বয়স ৬ বছরের কম, কিন্তু পেশা শিক্ষার্থী');
+        if (!unavailable.profession && age !== null && age < 4 && profession === 220) add('medium', label + ': বয়স ৪ বছরের কম, কিন্তু পেশা শিক্ষার্থী');
         var edu = Number(pick(m, ['education_id', 'education_status_id']) || 0), lit = Number(pick(m, ['literacy_id']) || 0);
         // Literacy ids: 241 read+write, 242 read only, 243 neither.
         // Education 88 (নিরক্ষর) pairs with 243; any real education
