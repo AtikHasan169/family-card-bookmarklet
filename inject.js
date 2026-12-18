@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v302';
+  const FC_INJECT_ACTUAL_VERSION = 'v305';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -10586,7 +10586,16 @@ function fcChapraPaymentBanks(locationIds) {
         }
         let ok = true;
         for (const hk of map.head) { if (!numEq(headTarget ? headTarget[hk] : undefined, val)) ok = false; }
-        for (const rk of map.row) {
+        // (v4.9.450) Scoped Personal tab proof for head
+        // education is headTarget.education_status only;
+        // Self-row education/literacy proof is deferred to
+        // Family/Consent/Full (row fills on Family tab).
+        // Tab Fill stopped at Personal incomplete
+        // head:education_status_id although personal field
+        // landed, because Family-tab row was required.
+        const personalEdu450 = !!(opts && opts.personalTab439)
+          && key === 'education_status_id';
+        for (const rk of personalEdu450 ? [] : map.row) {
           if (!headRow) { ok = false; continue; }
           if (rk === 'literacy_id' && key === 'education_status_id') {
             if (!numEq(headRow.literacy_id, litForEdu(val))) ok = false;
@@ -12220,7 +12229,12 @@ function fcChapraPaymentBanks(locationIds) {
             // still protects a filled one); a derived default can never
             // overwrite a verified value through this fallback.
             let overrideVal = key === 'education_status'
-              ? (headOverrides[key] ?? headRowEducationId(memberRows, targetMemberList))
+              ? (headOverrides[key] ?? headRowEducationId(memberRows, targetMemberList)
+                // (v4.9.450) Personal tab before Family: row
+                // still blank, panel head education exact
+                // fallback (never age derivation over panel).
+                ?? (headMember ? (headMember.education_status_id
+                  ?? headMember.education_status) : undefined))
               : (headOverrides[key] ?? (headMember ? headMember[key] : undefined));
             if (key === 'marital_status' && overrideVal !== undefined && overrideVal !== null && /^\d+$/.test(String(overrideVal).trim())) {
               overrideVal = maritalIdForGender(Number(overrideVal), headGenderId);
@@ -17479,12 +17493,19 @@ function fcChapraPaymentBanks(locationIds) {
       inner: true, tabScope428: info.key,
       dataOnly426: !!(opts && opts.dataOnly426) });
     const missing = fcTabMissing428(detail, info.key);
+    // (v4.9.449) Consent is the final tab: filled consent
+    // stops here — watcher cleared, pill complete then
+    // cleared, never 'press Next yourself'.
+    const finalConsent449 = info.key === 'consent'
+      && !missing.length && (!detail || detail.success !== false);
     const out = { ...(detail || {}), version: FC_INJECT_VERSION,
       autofillMode428: 'tab', tabKey428: info.key,
       success: !missing.length && (!detail || detail.success !== false),
       consentMissing: info.key === 'consent'
         ? ((detail && detail.consentMissing) || []) : [],
-      message: 'Tab Fill (' + info.key + '): current tab only filled'
+      message: finalConsent449
+        ? 'Tab Fill (consent): filled — complete, final tab.'
+        : 'Tab Fill (' + info.key + '): current tab only filled'
         + (missing.length
           ? ' — incomplete: ' + missing.join('; ')
             + '. Fix, then press Tab Fill again or Next manually — next tabs fill on arrival.'
@@ -17492,7 +17513,12 @@ function fcChapraPaymentBanks(locationIds) {
     fcTabProgress436('tab', info.key,
       missing.length ? 'stopped' : 'filled',
       missing.length ? 'incomplete: ' + missing.join('; ')
+        : finalConsent449 ? 'complete — final tab'
         : 'press Next yourself', detail);
+    if (finalConsent449) {
+      try { fcResidentStop434('consent complete'); } catch (_) {}
+      setTimeout(() => { try { seqStatusPill(''); } catch (_) {} }, 2500);
+    }
     fcDispatchAutofill(payload, out);
     return out;
   }
@@ -17623,12 +17649,19 @@ function fcChapraPaymentBanks(locationIds) {
       fcTabProgress436('tab', key, 'filling');
       const detail435 = await fcResidentSectionHandler435(
         w.kind)(w.payload);
+      const finalConsent449r = key === 'consent'
+        && !(detail435 && detail435.success === false);
       fcTabProgress436('tab', key,
         detail435 && detail435.success === false
           ? 'stopped' : 'filled',
         detail435 && detail435.success === false
           ? String(detail435.message || 'incomplete')
+          : finalConsent449r ? 'complete — final tab'
           : 'press Next yourself', detail435);
+      if (finalConsent449r) {
+        fcResidentStop434('consent complete');
+        setTimeout(() => { try { seqStatusPill(''); } catch (_) {} }, 2500);
+      }
       // (v4.9.435) Incomplete tab is not done: revisiting it
       // (arrival) retries the scoped fill like the ZIP watcher,
       // instead of leaving blanks forever.
@@ -18007,6 +18040,48 @@ function fcChapraPaymentBanks(locationIds) {
         if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       }
       const fcHalForm = fcOnHalnagadForm(allVms);
+      if (!seqOpts.inner && payload && payload._fcPhotoOnly451) {
+        // (v4.9.451) Direct panel-photo click upload: only the
+        // clicked slot, existing bytes upload + landed proof.
+        const slot451 = String(payload._fcPhotoOnly451);
+        const label451 = slot451 === 'image' ? 'Applicant photo'
+          : slot451 === 'signature' ? 'Signature' : 'House photo';
+        payload.images = (Array.isArray(payload.images) ? payload.images : [])
+          .filter((im) => im && im.slot === slot451);
+        let detail451;
+        if (!payload.images.length) {
+          detail451 = { version: FC_INJECT_VERSION, success: false,
+            message: label451 + ' not uploaded — no owner-proven panel photo bytes for this slot.' };
+        } else if (fcHalForm
+            && fcNormalizeHalnagadTabKey(
+              (typeof halnagadTabInfo === 'function'
+                ? halnagadTabInfo((allVms || []).find(isHalnagadUpdateVm) || vmHead).key : '')) !== 'image') {
+          detail451 = { version: FC_INJECT_VERSION, success: false,
+            message: label451 + ' not uploaded — open the halnagad Image tab first, then click Form again.' };
+        } else {
+          const summary451 = await uploadPulledPhotos(payload, vmHead, allVms);
+          const failed451 = (summary451 && summary451.failed) || [];
+          if (summary451 && summary451.pendingVerification) {
+            detail451 = { version: FC_INJECT_VERSION, success: true,
+              photos: summary451,
+              message: label451 + ' pending Verify — it will upload automatically after verification.' };
+          } else if (!failed451.length
+              && summary451 && (summary451.uploaded || summary451.staged
+                || summary451.skipped || summary451.linked)) {
+            detail451 = { version: FC_INJECT_VERSION, success: true,
+              photos: summary451,
+              message: label451 + ' upload finished — proven on the form.' };
+          } else {
+            detail451 = { version: FC_INJECT_VERSION, success: false,
+              photos: summary451,
+              message: label451 + ' upload failed — '
+                + (failed451.map((f) => f.message).filter(Boolean).join('; ')
+                  || 'upload did not land') + '.' };
+          }
+        }
+        fcDispatchAutofill(payload, detail451);
+        return detail451;
+      }
       if (!seqOpts.inner && fcHalForm) {
         const detail = { version: FC_INJECT_VERSION, success: false,
           routeAborted: true, consent: 'manual', consentMissing: [],
@@ -37287,7 +37362,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcReqStep('photo-' + f, f, 'done',
           'resumed — read-back verified, skipped', { silent: true });
       } else {
-        fcReqStep('photo-' + f, f, 'pending', 'halnagad image tab', { silent: true });
+        fcReqStep('photo-' + f, f, 'pending', 'halnagad image tab');
       }
     }
     for (const d of halTabs.disabled) {
@@ -37487,7 +37562,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         : (fcReqVisualEnabled() ? 'Tab View live fill → direct save_tab' : 'direct save_tab'));
       if (tab === 'image') {
         for (const f of ['image','signature','house_image']) {
-          fcReqStep('photo-' + f, f, 'running', 'saving in image tab', { silent: true });
+          fcReqStep('photo-' + f, f, 'running', 'saving in image tab');
         }
       }
       if (fcReqVisualEnabled()) {
@@ -43008,6 +43083,76 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return id;
   }
+  // (v4.9.449) Programme/address save succeeded but final
+  // read-back proof mapping is stale (absent carrier, site
+  // sub-programme ID in program_id, blank/stale address keys):
+  // advisory in Draft like bank. A present wrong programme ID
+  // or present wrong core address ID/post code still fails exact.
+  function fcReqProgAddrStale449(readback, payload, owner) {
+    const headP = (payload && payload.head) || {};
+    const dataP = (owner && owner.data) || {};
+    const explicitMain = Number(headP.program_id
+      || headP.main_program_id
+      || (payload.form_defaults
+        && (payload.form_defaults.program_id
+          || payload.form_defaults.main_program_id)) || 0);
+    const mainWant = explicitMain || Number(dataP.program_id || 24);
+    const explicitSub = (typeof fcExplicitSubProgramId === 'function'
+      ? fcExplicitSubProgramId(payload, null) : 0);
+    const subWant = explicitSub ? Number(explicitSub)
+      : (explicitMain ? null
+        : (Number(dataP.sub_program_id || 0) || null));
+    const progs = Array.isArray(owner && owner.programs)
+      ? owner.programs : [];
+    const mainProg = progs.find((x) => Number(x && x.id) === mainWant);
+    const subIdsOfMain = new Set(((mainProg
+      && mainProg.sub_programs) || [])
+      .map((x) => Number(x && x.id)).filter((n) => n > 0));
+    const otherMains = new Set(progs.map((x) => Number(x && x.id))
+      .filter((n) => n > 0 && n !== mainWant
+        && !subIdsOfMain.has(n)));
+    let programStale = true;
+    for (const r of fcProofRootsOf(readback)) {
+      if (!r || typeof r !== 'object') continue;
+      const mainIds = [r.main_program_id, r.program && r.program.id,
+        r.main_program && r.main_program.id]
+        .map(Number).filter((n) => n > 0);
+      const progIds = [r.program_id, r.programme_id,
+        r.selected_program_id].map(Number).filter((n) => n > 0);
+      const subIds = [r.sub_program_id,
+        r.sub_program && r.sub_program.id]
+        .map(Number).filter((n) => n > 0);
+      // Present wrong: another main programme, or a selected
+      // sub different from the explicit sub want.
+      if (mainIds.some((n) => n !== mainWant
+          && !subIdsOfMain.has(n))) programStale = false;
+      if (progIds.some((n) => otherMains.has(n)
+          || (subWant && subIdsOfMain.has(n) && n !== subWant)))
+        programStale = false;
+      if (subIds.some((n) => otherMains.has(n)
+          || (subWant && n !== subWant && n !== mainWant)))
+        programStale = false;
+    }
+    const addrKeys = typeof fcAddressReadbackMismatch === 'function'
+      ? fcAddressReadbackMismatch(readback, payload,
+          { requireSameAs: true, owner }) : [];
+    const root = fcProofRoot(readback, payload, addrKeys);
+    const ff = (root && (root.form_fields || root.formFields)) || {};
+    const gotOf = (k) => {
+      const v = root && root[k] !== undefined ? root[k] : ff[k];
+      return v === undefined || v === null
+        || String(v).trim() === '' || String(v).trim() === '0'
+        ? null : v;
+    };
+    const addressStale = addrKeys.every((k) => {
+      // Core hierarchy IDs / post code present in read-back
+      // but mismatched = present wrong, still exact.
+      if (/(division|district|upazila|union|ward)_id|post_code/
+          .test(k) && gotOf(k) !== null) return false;
+      return true;
+    });
+    return { programStale, addressStale, addrKeys };
+  }
   function fcReqReadbackCheck(readback, payload, owner, mediaVm) {
     const text = JSON.stringify(readback || {});
     const digits = text.replace(/\D+/g, ' ');
@@ -43060,7 +43205,10 @@ candidates.sort((a, b) => a.rank - b.rank);
     {
       const modProof = fcReqNormalModuleProof(readback, payload,
         owner && owner._fcPmtBuilt, owner);
-      checks.push(['programme exact', modProof.program === true]);
+      const stale449 = fcReqProgAddrStale449(readback, payload, owner);
+      checks.push([modProof.program === true || !stale449.programStale
+        ? 'programme exact' : 'programme advisory exact',
+        modProof.program === true]);
       checks.push(['external exact', modProof.external === true]);
       checks.push(['personal exact', modProof.personal === true]);
       checks.push(['family exact', modProof.family === true]);
@@ -43095,11 +43243,14 @@ candidates.sort((a, b) => a.rank - b.rank);
       checks.push(['bank advisory account name/number',
         fcBankExactProof(readback, payload, owner)]);
     }
-    checks.push(['address',
-      typeof fcAddressReadbackMismatch === 'function'
-        ? !fcAddressReadbackMismatch(readback, payload,
-            { requireSameAs: true, owner }).length
-        : /division|district|upazila|union|ward/.test(text)]);
+    {
+      const stale449a = fcReqProgAddrStale449(readback, payload, owner);
+      const addrOk449 = typeof fcAddressReadbackMismatch === 'function'
+        ? !stale449a.addrKeys.length
+        : /division|district|upazila|union|ward/.test(text);
+      checks.push([addrOk449 || !stale449a.addressStale
+        ? 'address' : 'address advisory', addrOk449]);
+    }
     {
       const root = (readback && (readback.data || readback.application
         || readback)) || {};
@@ -44257,7 +44408,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       fcReqStep('photos-upload', 'Photos upload',
         ((photoResults && photoResults.failed) || []).length ? 'failed' : 'done',
-        ((fcReqResult && fcReqResult.photos.done) || 0) + '/3');
+        'finished ' + ((fcReqResult && fcReqResult.photos.done) || 0) + '/3');
+      fcReqStatus('Request: photo upload finished '
+        + ((fcReqResult && fcReqResult.photos.done) || 0) + '/3');
       const photoFailed = ((photoResults && photoResults.failed) || [])
         .filter((f) => f && f.slot
           && !missingPhotoSlots.includes(f.slot))
@@ -44455,8 +44608,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           for (const f of doneSlots) {
             slots[f] = true;
             fcReqStep('photo-' + f, f, 'done',
-              'already stored — read-back verified, no duplicate upload',
-              { silent: true });
+              'finished — read-back verified, no duplicate upload');
           }
           const doneCount = ['image','signature','house_image']
             .filter((f) => slots[f]).length;
@@ -44473,21 +44625,23 @@ candidates.sort((a, b) => a.rank - b.rank);
                 gatherFailures.splice(i, 1);
               }
             }
-            fcReqStep('photos-upload', 'Photos upload', 'done', '3/3');
+            fcReqStep('photos-upload', 'Photos upload', 'done',
+              'finished 3/3 — read-back verified');
             fcReqStep('photos', 'photos', 'done',
               'already stored — read-back verified');
+            fcReqStatus('Request: photo upload finished 3/3');
           }
         }
       }
       const mismatchAll = readback && readbackIdentityOk
         ? fcReqReadbackCheck(readback, payload, owner, mediaVm) : [];
       const pmtAdvisory = submitUploadOnly ? []
-        : mismatchAll.filter((m) => /^(pmt|bank advisory)/.test(m));
+        : mismatchAll.filter((m) => /^(pmt|bank advisory|programme advisory|address advisory)/.test(m));
       const pmtDerivedAdvisory446 = (readback && readbackIdentityOk)
         ? (fcReqPmtProof(readback, pmtBuilt).derivedBlankAdvisory || [])
         : [];
       const mismatch = submitUploadOnly ? mismatchAll
-        : mismatchAll.filter((m) => !/^(pmt|bank advisory)/.test(m));
+        : mismatchAll.filter((m) => !/^(pmt|bank advisory|programme advisory|address advisory)/.test(m));
       if (pmtAdvisory.length || pmtDerivedAdvisory446.length) {
         fcReqStep('pmt', 'pmt', 'done',
           'PMT read-back advisory: '
@@ -47673,6 +47827,88 @@ candidates.sort((a, b) => a.rank - b.rank);
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
+  // (v4.9.450) Tab Auto photos route/VM draft conflict:
+  // resolve exact draft instead of upload-not-attempted for
+  // image/signature/house. Each candidate draft is read back
+  // and identity-proven by head NID+DOB; unique exact wins.
+  // No read-back exact: opened route draft (location, then
+  // VM $route) wins over stale VM ids only when live identity
+  // matches exact. Multiple exact / no exact / identity
+  // mismatch stops exact — never guess another person's
+  // draft. Chosen id propagates to every VM + route query
+  // (replaceState, no remount, Tab Auto continues), then
+  // existing upload/prove path runs per slot.
+  async function fcResolvePhotoDraftConflict450(mediaVm, vmHead,
+      allVms, opts, candidates, locId, routeId) {
+    const vms450 = [mediaVm, vmHead, ...(allVms || [])]
+      .filter(Boolean);
+    const headId450 = String((opts && opts.headId) || '')
+      .replace(/\D+/g, '');
+    const headDob450 = fcNormalizeDobIso((opts
+      && (opts.dob || opts.headDob
+        || (opts.payload && opts.payload.head
+          && (opts.payload.head.dob
+            || opts.payload.head.date_of_birth)))) || '');
+    if (!headId450 || !headDob450
+        || !fcLiveIdentityState(vms450, headId450,
+          headDob450).matched) {
+      return { mediaVm, error: 'Photos blocked — draft conflict '
+        + 'identity not proven exact, upload not attempted' };
+    }
+    const cand450 = [...new Set((candidates || [])
+      .map((x) => String(x || '').trim()).filter(Boolean))]
+      .slice(0, 4);
+    const payload450 = (opts && opts.payload)
+      || { head: { nid: headId450, dob: headDob450 } };
+    const apiVm450 = vms450.find((v) => v && v.$axios
+      && typeof v.$axios.get === 'function') || null;
+    const exact450 = [];
+    if (apiVm450) {
+      for (const id450 of cand450) {
+        try {
+          const res450 = await apiVm450.$axios.get(
+            fcReqApiUrl(apiVm450,
+              'family-card/applications/draft/'
+              + encodeURIComponent(id450)),
+            { params: { lang: 'bn' }, timeout: 10000 });
+          const body450 = (res450 && res450.data) || {};
+          if (fcBodyFailed(body450)) continue;
+          const detail450 = fcReqHeadDetailFrom(body450,
+            payload450);
+          if (detail450 && detail450.id
+              && fcReqIdentityVerdict(payload450,
+                detail450).ok) exact450.push(id450);
+        } catch (_) {}
+      }
+    }
+    if (exact450.length > 1) {
+      return { mediaVm, error: 'Photos blocked — more than one '
+        + 'exact draft for this head, upload not attempted' };
+    }
+    const chosen450 = exact450[0]
+      || String(locId || '').trim()
+      || String(routeId || '').trim() || '';
+    if (!chosen450) {
+      return { mediaVm, error: 'Photos blocked — route/VM draft '
+        + 'conflict unresolved exact, upload not attempted' };
+    }
+    try { fcReqPropagateDraftId(chosen450, vms450); } catch (_) {}
+    try { mediaVm.editingDraftId = chosen450; } catch (_) {}
+    try {
+      const url450 = new URL(location.href);
+      if (url450.searchParams.get('draft_id') !== chosen450) {
+        url450.searchParams.set('draft_id', chosen450);
+        history.replaceState(history.state, '',
+          url450.pathname + url450.search + url450.hash);
+      }
+    } catch (_) {}
+    const after450 = fcMediaDraftIds410(vms450);
+    if (after450.length !== 1 || after450[0] !== chosen450) {
+      return { mediaVm, error: 'Photos blocked — exact draft '
+        + 'did not open on the form, upload not attempted' };
+    }
+    return { mediaVm, error: '', draftId: chosen450 };
+  }
   // (v196) Parallel slots: coalesce concurrent draft-ensure
   // calls into ONE in-flight promise (registered synchronously,
   // before any await) so 3 parallel uploads can never create
@@ -47723,8 +47959,10 @@ candidates.sort((a, b) => a.rank - b.rank);
           || draftIds410.length > 1
           || (routeId && draftIds410.length === 1
             && routeId !== draftIds410[0])) {
-        return { mediaVm,
-          error: 'Photos pending — route/VM draft conflict, upload not attempted' };
+        return fcResolvePhotoDraftConflict450(mediaVm, vmHead,
+          allVms, opts,
+          [locId411, routeId, ...draftIds410],
+          locId411, routeId);
       }
       let confirmed = draftIds410[0] || '';
       if ((confirmed || routeId || mediaDraftIdValue(mediaVm))
@@ -47767,8 +48005,17 @@ candidates.sort((a, b) => a.rank - b.rank);
             if (pollIds410.length > 1
                 || (routeId && pollIds410.length === 1
                   && routeId !== pollIds410[0])) {
-              return { mediaVm,
-                error: 'Photos pending — route/VM draft conflict, upload not attempted' };
+              const locPoll450 = (() => { try {
+                return String(new URLSearchParams(
+                  String(location.search || ''))
+                  .get('draft_id') || '').trim();
+              } catch (_) { return ''; } })();
+              return fcResolvePhotoDraftConflict450(
+                (cand0 && mediaVmKind(cand0) === 'draft')
+                  ? cand0 : mediaVm,
+                fresh0.vmHead, fresh0.allVms, opts,
+                [locPoll450, routeId, ...pollIds410],
+                locPoll450, routeId);
             }
             confirmed = pollIds410[0] || '';
             if (confirmed) {

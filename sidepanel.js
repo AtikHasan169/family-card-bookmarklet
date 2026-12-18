@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.448-live';
+const CURRENT_VERSION_TAG = 'v4.9.451-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.448-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v302';
+const EXPECTED_INJECTOR_VERSION = 'v305';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -25706,6 +25706,28 @@ function removePulledPhoto(slot) {
   saveSessionState();
 }
 
+// (v4.9.451) Photo clicked in panel did not upload: thumbnail
+// click was preview-only and no direct slot upload existed;
+// captured photo waited for a later Auto-Fill, and a pending-
+// owner capture could be dropped silently at send. Direct
+// Form button sends only this slot through the existing
+// owner-proven payload + injector upload/proof path, with
+// exact uploading / pending-Verify / finished / failed status.
+function uploadPanelPhotoToForm451(slot) {
+  slot = normalizePhotoSlot(slot);
+  const def = photoSlotDef(slot);
+  if (!def) return false;
+  if (!state.lastExtracted || !currentPhotoOwner()) {
+    setStatus(def.name + ' not uploaded — head NID + date of birth needed first.', 'err');
+    return false;
+  }
+  setStatus(def.name + ' uploading to form…', 'idle');
+  const ok = sendAutofillPayload({ photoOnlySlot451: slot,
+    _benefitSettled: true });
+  if (!ok) setStatus(def.name + ' upload not started — see exact reason above.', 'err');
+  return ok;
+}
+
 // The three capture rows in the Form Photos card: a thumbnail of the
 // photo in the slot (or "No photo yet"), Camera + Upload buttons, and
 // Remove when a photo is there. A row that replaces a pulled photo
@@ -25763,6 +25785,16 @@ function renderFormPhotoSlots() {
     upBtn.textContent = '📁 Upload';
     upBtn.addEventListener('click', () => openPhotoSlotUpload(def.slot));
     row.appendChild(upBtn);
+    if (entry) {
+      const formBtn = document.createElement('button');
+      formBtn.type = 'button';
+      formBtn.className = 'btn btn-xs form-photo-to-form';
+      formBtn.style.cssText = 'background:#2563eb; color:#fff; border-color:#2563eb;';
+      formBtn.textContent = '⬆ Form';
+      formBtn.title = 'Upload this panel photo to the website form now';
+      formBtn.addEventListener('click', () => uploadPanelPhotoToForm451(def.slot));
+      row.appendChild(formBtn);
+    }
     if (entry) {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
@@ -37845,7 +37877,7 @@ function sendAutofillPayload(opts) {
     } catch (_) { delete payload.full_form_dump; }
   }
   if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
-  reconcilePulledPhotoOwners('send');
+  reconcilePulledPhotoOwners('send', { adoptPending: true });
   state.pulledImages = canonicalPulledImages(state.pulledImages || []);
   if (state.pulledImages.length) {
     const sendOwner = currentPhotoOwner();
@@ -37866,6 +37898,18 @@ function sendAutofillPayload(opts) {
       bySlot.set(slot, entry);
     }
     if (bySlot.size) payload.images = [...bySlot.values()];
+  }
+  if (opts && opts.photoOnlySlot451) {
+    const slot451 = normalizePhotoSlot(opts.photoOnlySlot451);
+    payload.images = (payload.images || [])
+      .filter((im) => im && im.slot === slot451);
+    payload._fcPhotoOnly451 = slot451;
+    if (!payload.images.length) {
+      const def451 = photoSlotDef(slot451);
+      setStatus((def451 ? def451.name : 'Photo')
+        + ' not uploaded — panel photo owner does not match current head NID + date of birth. Re-add it for this family.', 'err');
+      return false;
+    }
   }
   if (opts && opts.armAutoStart) {
     const id = halnagadHeadIdOf(state.lastExtracted);
