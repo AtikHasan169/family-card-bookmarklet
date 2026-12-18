@@ -1265,7 +1265,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.442-live';
+const CURRENT_VERSION_TAG = 'v4.9.443-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1274,7 +1274,7 @@ const CURRENT_VERSION_TAG = 'v4.9.442-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v296';
+const EXPECTED_INJECTOR_VERSION = 'v297';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -14474,6 +14474,9 @@ function initApp() {
   let helperCheckQueued = false;
   let helperCheckPendingId = '';
   let helperCheckTimer = 0;
+  let helperAutoCheckTimer443 = 0;
+  let helperAutoCheckFingerprint443 = '';
+  let helperCheckAuto443 = false;
   let helperMissingTimer = 0;
   function setHelperSwitch(mode) {
     const helperActive = mode === 'helper';
@@ -14508,6 +14511,9 @@ function initApp() {
     if (helperOpenQueued) {
       helperOpenQueued = false;
       if (helperOpenBtn) helperOpenBtn.click();
+    }
+    if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443();
     }
   };
   function armHelperMissingTimer() {
@@ -14650,6 +14656,8 @@ function initApp() {
   window.__fcRenderHelperCheckResult = renderHelperCheckResult;
   window.__fcClearHelperCheckResult = () => {
     helperCheckQueued = false;
+    helperAutoCheckFingerprint443 = '';
+    if (helperAutoCheckTimer443) { clearTimeout(helperAutoCheckTimer443); helperAutoCheckTimer443 = 0; }
     helperCheckPendingId = '';
     if (helperCheckTimer) { clearTimeout(helperCheckTimer); helperCheckTimer = 0; }
     if (helperCheckCurrentBtn) {
@@ -14660,53 +14668,168 @@ function initApp() {
     if (box) { box.textContent = ''; box.hidden = true; }
     postToParent({ action: 'FC_HELPER_CLEAR_CURRENT_CHECK' });
   };
-  if (helperCheckCurrentBtn) helperCheckCurrentBtn.addEventListener('click', () => {
-    if (!helperReady) {
-      helperCheckQueued = true;
-      armHelperMissingTimer();
-      setStatus('Helper loading…', 'loading');
-      return;
+  // (v4.9.443) Auto current-family Helper check: when the panel
+  // data is full, run the existing manual check once per exact
+  // snapshot. Incomplete data stays quiet; manual Check always works.
+  function fcHelperAutoValue443(v) {
+    return v !== undefined && v !== null && String(v).trim() !== '';
+  }
+  function fcHelperAutoPersonComplete443(p, isHead) {
+    if (!p || typeof p !== 'object') return false;
+    const identity = p.nid || p.brn || p.nid_or_brn || p.brn_id
+      || p.verification_number;
+    const required = [
+      p.name_bn, p.name_en, identity, p.dob || p.date_of_birth,
+      p.gender_id || p.gender, p.maritial_status_id || p.marital_status,
+      p.education_status_id,
+      p.livelihood_profession_id || p.profession_id || p.profession,
+      p.religion_id || p.religion, p.father_name_bn, p.mother_name_bn,
+      p.estimate_annual_income, p.is_currently_student,
+      p.is_gov_job_holder, p.is_ssnp_covered,
+      p.is_dss_training_or_financial_benefit,
+    ];
+    if (!isHead) required.push(p.relation || p.relationship_id || p.relation_id);
+    return required.every(fcHelperAutoValue443);
+  }
+  function fcHelperAutoCheckComplete443(data) {
+    if (!data || !data.head || !Array.isArray(data.family_members)) return false;
+    const head = data.head;
+    const defaults = data.form_defaults || {};
+    const mobile = String(head.mobile_number || head.mobile || '')
+      .replace(/[\s-]/g, '').replace(/^\+?880/, '0');
+    if (!/^01\d{9}$/.test(mobile)) return false;
+    if (!fcHelperAutoPersonComplete443(head, true)) return false;
+    if (!data.family_members.every((m) => fcHelperAutoPersonComplete443(m, false))) {
+      return false;
     }
+    const ward = head.address_ward_id || defaults.ward_no;
+    const village = head.address_text || defaults.village;
+    const post = head.address_post_code || defaults.post_code;
+    if (![ward, village, post].every(fcHelperAutoValue443)) return false;
+    const pmt = defaults.pmt || {};
+    const pmtManual = [
+      head.pmt_floor || pmt['536'], head.pmt_wall || pmt['30'],
+      head.pmt_roof || pmt['393'], head.pmt_occupation || pmt['22'],
+    ];
+    if (!pmtManual.every(fcHelperAutoValue443)) return false;
+    if (Array.isArray(data.cash_usages) && data.cash_usages.length) {
+      const total = data.cash_usages.reduce(
+        (sum, row) => sum + (Number(row && row.amount) || 0), 0);
+      if (total !== 2500) return false;
+    }
+    return true;
+  }
+  function fcHelperAutoFingerprint443(snapshot) {
+    try { return JSON.stringify(snapshot); } catch (_) { return ''; }
+  }
+  function runHelperCurrentCheck443(auto) {
+    if (!helperReady) {
+      if (!auto) {
+        helperCheckQueued = true;
+        armHelperMissingTimer();
+        setStatus('Helper loading…', 'loading');
+      }
+      return false;
+    }
+    if (helperCheckPendingId) return false;
     const snapshot = helperCurrentSnapshot();
     if (!snapshot) {
-      setStatus('Nothing to check yet — Extract, Pull Draft, Import or New Form first.', 'err');
-      return;
+      if (!auto) {
+        setStatus('Nothing to check yet — Extract, Pull Draft, Import or New Form first.', 'err');
+      }
+      return false;
+    }
+    const fingerprint = fcHelperAutoFingerprint443(snapshot);
+    if (auto && (!fcHelperAutoCheckComplete443(snapshot.payload)
+        || !fingerprint || fingerprint === helperAutoCheckFingerprint443)) {
+      return false;
     }
     const requestId = 'current-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     helperCheckPendingId = requestId;
-    helperCheckCurrentBtn.disabled = true;
-    helperCheckCurrentBtn.textContent = 'Checking…';
-    setStatus('Checking current family…', 'loading');
+    helperCheckAuto443 = !!auto;
+    helperAutoCheckFingerprint443 = fingerprint;
+    if (helperCheckCurrentBtn) {
+      helperCheckCurrentBtn.disabled = true;
+      helperCheckCurrentBtn.textContent = 'Checking…';
+    }
+    if (!auto) setStatus('Checking current family…', 'loading');
     if (helperCheckTimer) clearTimeout(helperCheckTimer);
     helperCheckTimer = setTimeout(() => {
       if (helperCheckPendingId !== requestId) return;
+      const wasAuto = helperCheckAuto443;
       helperCheckPendingId = '';
-      helperCheckCurrentBtn.disabled = false;
-      helperCheckCurrentBtn.textContent = '✓ Check';
+      helperCheckAuto443 = false;
+      if (helperCheckCurrentBtn) {
+        helperCheckCurrentBtn.disabled = false;
+        helperCheckCurrentBtn.textContent = '✓ Check';
+      }
+      if (wasAuto) {
+        helperAutoCheckFingerprint443 = '';
+        return;
+      }
       renderHelperCheckResult({ success: false, message: 'Helper did not answer. Current family unchanged.' });
       setStatus('Current check unavailable — family unchanged.', 'err');
     }, 10000);
     if (!postToParent({ action: 'FC_HELPER_CHECK_CURRENT', detail: { requestId, ...snapshot } })) {
       clearTimeout(helperCheckTimer);
       helperCheckPendingId = '';
-      helperCheckCurrentBtn.disabled = false;
-      helperCheckCurrentBtn.textContent = '✓ Check';
-      setStatus('Helper check not available on this page.', 'err');
+      helperCheckAuto443 = false;
+      helperAutoCheckFingerprint443 = '';
+      if (helperCheckCurrentBtn) {
+        helperCheckCurrentBtn.disabled = false;
+        helperCheckCurrentBtn.textContent = '✓ Check';
+      }
+      if (!auto) setStatus('Helper check not available on this page.', 'err');
+      return false;
     }
+    return true;
+  }
+  function scheduleHelperAutoCheck443() {
+    if (helperAutoCheckTimer443) clearTimeout(helperAutoCheckTimer443);
+    helperAutoCheckTimer443 = setTimeout(() => {
+      helperAutoCheckTimer443 = 0;
+      const snapshot = helperCurrentSnapshot();
+      if (!snapshot || !fcHelperAutoCheckComplete443(snapshot.payload)) {
+        helperAutoCheckFingerprint443 = '';
+        return;
+      }
+      if (!helperReady) return;
+      if (helperCheckPendingId) {
+        scheduleHelperAutoCheck443();
+        return;
+      }
+      runHelperCurrentCheck443(true);
+    }, 900);
+    try {
+      if (helperAutoCheckTimer443 && typeof helperAutoCheckTimer443.unref === 'function') {
+        helperAutoCheckTimer443.unref();
+      }
+    } catch (_) {}
+  }
+  window.__fcScheduleHelperAutoCheck443 = scheduleHelperAutoCheck443;
+  window.__fcHelperAutoCheckComplete443 = fcHelperAutoCheckComplete443;
+  if (helperCheckCurrentBtn) helperCheckCurrentBtn.addEventListener('click', () => {
+    runHelperCurrentCheck443(false);
   });
   window.__fcFinishHelperCheck = (detail) => {
     if (detail && detail.requestId && detail.requestId !== helperCheckPendingId) return;
+    const wasAuto = helperCheckAuto443;
     helperCheckPendingId = '';
+    helperCheckAuto443 = false;
     if (helperCheckTimer) { clearTimeout(helperCheckTimer); helperCheckTimer = 0; }
     if (helperCheckCurrentBtn) {
       helperCheckCurrentBtn.disabled = false;
       helperCheckCurrentBtn.textContent = '✓ Check';
     }
+    if (!detail || !detail.success || !detail.audit) {
+      helperAutoCheckFingerprint443 = '';
+      if (wasAuto) return;
+    }
     renderHelperCheckResult(detail || {});
     if (detail && detail.success && detail.audit) setStatus('Current family check score ' + detail.audit.score + ' — family unchanged.', 'ok');
     else setStatus((detail && detail.message) || 'Current check failed — family unchanged.', 'err');
+    scheduleHelperAutoCheck443();
   };
-
   // New Form (v4.9.48): a blank form to type every name by hand —
   // replaces the Pull All button (the user asked for New Form, not a
   // second pull). Purely panel-side: no message to the injector.
@@ -20303,6 +20426,9 @@ function saveSessionStateNow() {
         ? fcHeldPeople420 : null,
     };
     postToParent({ action: 'FC_SAVE_SESSION', sessionData: payload });
+    if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443();
+    }
   } catch (e) {}
 }
 
