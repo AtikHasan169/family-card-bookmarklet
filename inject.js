@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v297';
+  const FC_INJECT_ACTUAL_VERSION = 'v298';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -19513,8 +19513,7 @@ function fcChapraPaymentBanks(locationIds) {
       // trim blank excess + identity reorder before proof so
       // members 2-5 land/prove on their own rows.
       try {
-        trimExcessMemberRows(vmMembers, targetMemberList.length);
-        reorderMemberRowsToTarget(vmMembers, targetMemberList);
+        fcExactMemberRows444(vmMembers, targetMemberList);
         if (vmMembers && Array.isArray(vmMembers.familyMembers)) {
           landingRows424 = vmMembers.familyMembers;
         }
@@ -20584,7 +20583,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     const graceMs = fcTimeoutMs('__FC_HALNAGAD_SETTLE_GRACE_MS__', 2500, 300);
     const longStableMs = fcTimeoutMs(
       '__FC_HALNAGAD_SETTLE_LONG_STABLE_MS__', 5000, 300);
-    while (Date.now() - t0 < (timeoutMs || 60000)) {
+    while (Date.now() - t0 < Math.min(timeoutMs || 25000, 25000)) {
       if (seqStopExplicit || halnagadSeqStop) return { ok: false, reason: 'stopped by user' };
       if (!fcInjectorAlive()) return { ok: false, reason: 'injector replaced' };
       const nodes = getCachedVueNodes();
@@ -20681,7 +20680,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       await new Promise((r) => setTimeout(r, 300));
     }
-    return { ok: false, reason: 'timed out waiting for save + reload' };
+    return { ok: false, timedOut: true, reason: 'timed out waiting for save + reload — press Auto-Fill to resume' };
   }
   // (v135) Save/settle race. The website goNextTab() is:
   // postTabSave(current) -> advance tab -> await load()/show ->
@@ -20882,6 +20881,17 @@ candidates.sort((a, b) => a.rank - b.rank);
         if (state.busyFlags.length) {
           sawBusy = true; stable = 0; quietSince = 0; lastSig = '';
           churnSince = 0;
+          // (v4.9.444) Busy proof wait is bounded: website
+          // busy overlay locks the page, so continuous busy
+          // past 20s stops exact for Resume, never hangs.
+          if (Date.now() - t0 > 20000) {
+            return finish(false, 'timed out after 20s waiting for '
+              + beforeKey + ' save proof (busy:'
+              + state.busyFlags.join(',')
+              + '; identity:' + state.identity
+              + '; proof:' + state.proofLabel
+              + ') — press Auto-Fill to resume', { timedOut: true });
+          }
         } else {
           if (!quietSince) quietSince = Date.now();
           const sig = core;
@@ -20989,13 +20999,13 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (!el) {
         el = document.createElement('div');
         el.id = 'fc-seq-status';
-        el.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;background:#0f2a43;color:#fff;'
+        el.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;pointer-events:auto;touch-action:manipulation;background:#0f2a43;color:#fff;'
           + 'font:600 13px system-ui;padding:8px 10px;border-radius:10px;display:flex;gap:10px;align-items:center;'
           + 'box-shadow:0 4px 18px rgba(0,0,0,.35);max-width:80vw';
         const span = document.createElement('span'); span.id = 'fc-seq-status-text';
         const btn = document.createElement('button');
         btn.textContent = 'Stop';
-        btn.style.cssText = 'background:#dc2626;color:#fff;border:0;border-radius:8px;padding:4px 10px;font-weight:700';
+        btn.style.cssText = 'background:#dc2626;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-weight:700;pointer-events:auto;touch-action:manipulation;position:relative;z-index:2147483647';
         btn.addEventListener('click', () => {
           if (typeof fcReqResult !== 'undefined' && fcReqResult
               && fcReqResult.status === 'running'
@@ -21016,6 +21026,8 @@ candidates.sort((a, b) => a.rank - b.rank);
         el.appendChild(span); el.appendChild(btn);
         document.body.appendChild(el);
       }
+      el.style.pointerEvents = 'auto';
+      el.style.zIndex = '2147483647';
       const span = el.querySelector('#fc-seq-status-text');
       if (span) span.textContent = text;
     } catch (_) {}
@@ -21261,6 +21273,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     let lastDetail = null, stopTab = '', stopReason = '';
     let skippedTabs = [], skippedVerified = true;
     let resumeQueue = null; // planned tab keys, consent last
+    let halImageProof444 = { status: 'pending', failed: [] };
     const tabFill428 = !!(seqMode428 && seqMode428.tabFill428);
     let tabFillKey428 = '';
     const runHalnagadInnerFill = async (info, extra) => {
@@ -21757,8 +21770,12 @@ candidates.sort((a, b) => a.rank - b.rank);
           if (info.key === 'image') {
             const proofF = fcHalPhotoProof(halnagadVmNow() || vm, payload,
               oldPhotoState, stagedPhotoState, detail);
+            halImageProof444 = proofF.ok
+              ? { status: 'done', failed: [] }
+              : { status: 'failed', failed: proofF.failed.slice() };
             if (!proofF.ok) {
               const retryF = await halImageProofRetry(info, oldPhotoState);
+              if (retryF.ok) halImageProof444 = { status: 'done', failed: [] };
               if (!retryF.ok) {
                 suppressFallbackRefill = true;
                 if (retryF.savedProven && !doneTabs.includes(info.key)) {
@@ -21874,8 +21891,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         if (info.key === 'image') {
           const proof = fcHalPhotoProof(halnagadVmNow() || vm, payload,
             oldPhotoState, stagedPhotoState, detail);
+          halImageProof444 = proof.ok
+            ? { status: 'done', failed: [] }
+            : { status: 'failed', failed: proof.failed.slice() };
           if (!proof.ok) {
             const retry = await halImageProofRetry(info, oldPhotoState);
+            if (retry.ok) halImageProof444 = { status: 'done', failed: [] };
             if (!retry.ok) {
               suppressFallbackRefill = true;
               if (retry.savedProven && !doneTabs.includes(info.key)) {
@@ -21901,6 +21922,20 @@ candidates.sort((a, b) => a.rank - b.rank);
       halnagadSeqActive = false;
       seqStatusPill('');
       autofillInFlight = false;
+      // (v4.9.444) Timeout/stop releases website busy overlay
+      // so the page is tappable again; Resume re-saves exact tab.
+      try {
+        if (stopReason) {
+          const vmBusy444 = halnagadVmNow();
+          if (vmBusy444) {
+            for (const k of ['saving', 'isSaving', 'loading',
+                'isLoading', 'photoProcessing']) {
+              if (vmBusy444[k]) vmBusy444[k] = false;
+            }
+            if (vmBusy444.$forceUpdate) vmBusy444.$forceUpdate();
+          }
+        }
+      } catch (_) {}
     }
     // (v4.9.426) No post-stop refill-all: exact stopped tab +
     // Resume on next Auto-Fill (verified-saved tabs skipped).
@@ -22004,6 +22039,19 @@ candidates.sort((a, b) => a.rank - b.rank);
         requestTest: !!requestTestDone, finalized: !!requestFinalDone,
         draftReady: !!requestTestDone,
         requestResult: (payload && payload._fcRequestMode) ? fcReqResultClone() : undefined,
+        imageProof: halImageProof444,
+        photos: (() => {
+          const ph = { ...((base && base.photos) || {}) };
+          delete ph.pendingVerification; delete ph.deferred;
+          ph.proof = halImageProof444.status;
+          if (halImageProof444.status === 'failed') {
+            ph.failed = halImageProof444.failed.map((slot) => ({
+              slot, message: 'image photo proof failed: ' + slot }));
+          } else if (halImageProof444.status === 'done') {
+            ph.failed = [];
+          }
+          return ph;
+        })(),
         halnagadSequence: { doneTabs, skippedTabs, skippedVerified,
           verifiedSavedTabs: [...halnagadVerifiedSavedTabs],
           stoppedAt: stopReason ? stopTab : null, reason: stopReason || null },
@@ -22840,6 +22888,73 @@ candidates.sort((a, b) => a.rank - b.rank);
   // Bounded explicit re-land (existing sync only, only-empty +
   // corrections) on identity rows, before consent proof.
   // Hand-filled values stand; exact missing decides stop.
+
+  // (v4.9.444) First Verify continuation must complete like a
+  // second Auto-Fill press. Checked cause of rows 9/6 with
+  // members 3-5 blank: their identity rows were blanked by the
+  // Verify/photo rebuild, reorder created identity-less rows,
+  // sync wrote only option fields into them, identity proof
+  // could not map them, and trim/reorder cycled (trim removed
+  // the created rows, reorder re-created them). Re-land now
+  // writes full identity/basic fields into the claimed/created
+  // row (only-empty, hand values stand), then exact-count
+  // trim + identity order without re-creating rows.
+  function fcWriteMemberIdentity444(vmM, row, m) {
+    if (!row || !m) return false;
+    let changed = false;
+    const put = (k, v) => {
+      if (v === undefined || v === null || String(v).trim() === '') return;
+      if (!isEmptyModelVal(row[k])) return;
+      try { setReactive(vmM, row, k, v); changed = true; } catch (_) {}
+    };
+    put('name_bn', m.name_bn); put('name_en', m.name_en);
+    put('father_name_bn', m.father_name_bn);
+    put('father_name_en', m.father_name_en);
+    put('mother_name_bn', m.mother_name_bn);
+    put('mother_name_en', m.mother_name_en);
+    put('spouse_name_bn', m.spouse_name_bn);
+    put('spouse_name_en', m.spouse_name_en);
+    const relId444 = Number(m.relationship_id || m.relation_id || 0);
+    if (relId444) put('relationship_id', relId444);
+    const dob444 = m.dob || m.date_of_birth || '';
+    if (dob444) { put('dob', dob444); put('date_of_birth', dob444); }
+    const id444 = String(m.nid_or_brn || m.nid || m.brn_id
+      || m.verification_number || '').replace(/\s+/g, '');
+    if (id444) {
+      put('verification_number', id444);
+      const isBrn444 = /brn|birth/i.test(String(m.doc_type || ''))
+        || Number(m.verification_type) === 2;
+      put('verification_type', isBrn444 ? 2 : 1);
+      if (isBrn444) put('brn_id', id444); else put('nid', id444);
+    }
+    if (m.gender_id) put('gender_id', Number(m.gender_id));
+    if (m.religion_id) put('religion_id', Number(m.religion_id));
+    if (relId444 === 260 && row.is_self !== true
+        && isEmptyModelVal(row.is_self)) {
+      try { setReactive(vmM, row, 'is_self', true); changed = true; } catch (_) {}
+    }
+    return changed;
+  }
+  // Exact row count + identity order, never creates rows.
+  // Blank excess removed anywhere; populated excess is an
+  // exact stop (returned blocked), never silently removed.
+  function fcExactMemberRows444(vmM, targets) {
+    const rows = (vmM && Array.isArray(vmM.familyMembers))
+      ? vmM.familyMembers : null;
+    const target = (targets || []).length;
+    if (!rows || !target) return { exact: false, blocked: false };
+    trimExcessMemberRows(vmM, target);
+    if (rows.length === target) {
+      const map = fcMapTargetRows(targets, rows,
+        { beneficiary: vmM.beneficiary, allowEmpty: true });
+      if (map.mapped.every(Boolean)) {
+        rows.splice(0, rows.length, ...map.mapped);
+        return { exact: true, blocked: false };
+      }
+      return { exact: false, blocked: false };
+    }
+    return { exact: false, blocked: rows.length > target };
+  }
   async function fcRelandMembersAfterVerify440(payload) {
     try {
       const ctx = consentContext;
@@ -22870,7 +22985,16 @@ candidates.sort((a, b) => a.rank - b.rank);
         const vmM = nodes.vmMembers;
         if (!vmM || !Array.isArray(vmM.familyMembers)) break;
         trimExcessMemberRows(vmM, targets.length);
-        reorderMemberRowsToTarget(vmM, targets);
+        const map444 = fcReorderRowsToTargets(vmM, targets,
+          { beneficiary: vmM.beneficiary, allowEmpty: true,
+            createEmpty: () => halnagadEmptyMemberRow(vmM) });
+        if (map444 && Array.isArray(map444.mapped)) {
+          targets.forEach((m, idx) => {
+            if (map444.mapped[idx]) {
+              fcWriteMemberIdentity444(vmM, map444.mapped[idx], m);
+            }
+          });
+        }
         await syncOptionSelects(nodes.vmHead, vmM,
           vmM.familyMembers, targets,
           getHeadTargetObj(nodes.vmHead),
@@ -22884,7 +23008,9 @@ candidates.sort((a, b) => a.rank - b.rank);
             if (Number(row.estimate_annual_income) !== 0) {
               setReactive(vmM, row, 'estimate_annual_income', 0);
             }
-          } else if (isEmptyModelVal(row.estimate_annual_income)) {
+          } else if (isEmptyModelVal(row.estimate_annual_income)
+              || (Number(row.estimate_annual_income) === 0
+                && Number(panelIncomeValue(m)) > 0)) {
             const panelInc440 = panelIncomeValue(m);
             const want440 = (panelInc440 !== null && panelInc440 > 0)
               ? panelInc440
@@ -22905,12 +23031,22 @@ candidates.sort((a, b) => a.rank - b.rank);
           await vmM.$nextTick(); } } catch (_) {}
         await new Promise((r) => setTimeout(r, 350));
         const nodes2 = getVueNodes();
+        let exact444 = { exact: false, blocked: false };
         if (nodes2.vmMembers
             && Array.isArray(nodes2.vmMembers.familyMembers)) {
-          trimExcessMemberRows(nodes2.vmMembers, targets.length);
-          reorderMemberRowsToTarget(nodes2.vmMembers, targets);
+          exact444 = fcExactMemberRows444(nodes2.vmMembers, targets);
         }
         missing = missingNow440();
+        if (exact444.blocked) {
+          // Populated excess: exact stop, no more passes.
+          if (!missing.some((x) => /^Member rows /.test(x))) {
+            missing.unshift('Member rows '
+              + nodes2.vmMembers.familyMembers.length + '/'
+              + targets.length
+              + ' (populated excess — remove extra row)');
+          }
+          break;
+        }
       }
       return missing;
     } catch (_) { return []; }
@@ -22989,61 +23125,14 @@ candidates.sort((a, b) => a.rank - b.rank);
       detail = await fcRunNormalTabAuto428(payload);
       return true;
     }
-    if (rec.dataPushed426 && !payload._fcRequestMode) {
-      // (v4.9.437) Data already pushed: photo-only continuation,
-      // once. Never a second full run / result overwrite.
-      // (v4.9.426) Data already pushed pre-Verify: after
-      // Verify start PHOTO fill, then consent evaluation.
-      const nodes426 = getVueNodes();
-      let photoResults426 = { attempted: 0, uploaded: 0, skipped: 0,
-        failed: [], slots: [] };
-      if (Array.isArray(payload.images) && payload.images.length) {
-        try { seqStatusPill('Verify done — filling photos…'); } catch (_) {}
-        try {
-          photoResults426 = await uploadPulledPhotos(payload,
-            nodes426.vmHead, nodes426.allVms) || photoResults426;
-        } catch (e) {
-          photoResults426 = { attempted: 0, uploaded: 0, skipped: 0,
-            failed: payload.images.map((im) => ({ slot: im && im.slot,
-              message: String((e && e.message) || e) })), slots: [] };
-        }
-      }
-      // (v4.9.440) Re-land member fields the Verify/photo
-      // rebuild blanked, before consent proof. Photo-only
-      // otherwise: no second full run, no result overwrite.
-      await fcRelandMembersAfterVerify440(payload);
-      const hasConsent426 = !!(consentContext
-        && consentContext.kind === 'normal'
-        && fcIdsMatch(consentContext.headId, rec.id, rec.headDob));
-      const ticked426 = hasConsent426
-        ? fcConsentReevaluateAfterHeal(
-          'verify-photo-426', photoResults426) : false;
-      let missing426 = hasConsent426 ? [] : ['consent context missing'];
-      if (hasConsent426 && !ticked426) {
-        try {
-          const nodes2_426 = getVueNodes();
-          missing426 = consentMissingFields(nodes2_426.vmHead,
-            nodes2_426.vmMembers, nodes2_426.allVms,
-            getHeadTargetObj(nodes2_426.vmHead),
-            consentContext.targetMemberList, consentContext.counts,
-            consentContext.defs,
-            fcConsentFreshExtras(nodes2_426, photoResults426));
-        } catch (_) {}
-      }
-      const failed426 = (photoResults426.failed || []).length;
-      detail = { version: FC_INJECT_VERSION,
-        success: !failed426 && !missing426.length,
-        photos: photoResults426,
-        consent: ticked426 ? 'ticked' : 'blocked',
-        consentMissing: missing426,
-        message: 'Verify done — photos filled after Verify.'
-          + (ticked426 ? ' Consent tick: auto-ticked (form complete).'
-            : ' Consent tick removed — missing: '
-              + (missing426.join('; ') || 'photo proof') + '.') };
-      fcDispatchAutofill(payload, detail);
-    } else {
-      detail = payload._fcRequestMode ? await fcRunRequestAnyPage(payload, 'normal') : await runAutofill(payload);
-    }
+    // (v4.9.444) Atik direction: after Verify, continuation
+    // runs the SAME full AutoFill path as a second click,
+    // once (rec.claimed above), photos/members/consent
+    // complete inside that path. No photo-only branch, no
+    // duplicate result: runAutofill dispatches its own.
+    detail = payload._fcRequestMode
+      ? await fcRunRequestAnyPage(payload, 'normal')
+      : await runAutofill(payload);
     try {
       const photos = detail && detail.photos;
       if (photos && fcPhotoCommonFailure(photos, payload.images)
@@ -23817,8 +23906,14 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (fcAutofillMode428(payload) === 'tab') {
         fcArmTabFillWatch433(payload, 'halnagad');
       }
+      // (v4.9.444) Halnagad Full and Tab Auto are the same
+      // sequence: one tab inject -> save -> continue, image
+      // proof exact, consent manual. Tab Fill stays manual Next.
       await runHalnagadSequential(payload,
-        fcAutofillMode428(payload) === 'tab' ? { tabFill428: true } : null);
+        fcAutofillMode428(payload) === 'tab'
+          ? { tabFill428: true }
+          : { unified444: true,
+              mode444: fcAutofillMode428(payload) });
       if (fcAutofillMode428(payload) === 'tab') {
         fcMarkTabFillDone433(payload, 'halnagad',
           fcTabFillCurrentKey433('halnagad'));
