@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v307';
+  const FC_INJECT_ACTUAL_VERSION = 'v308';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -4316,9 +4316,15 @@ function fcChapraPaymentBanks(locationIds) {
         throw new Error('direct save identity blank: form not proven refilled for this head — stopped before save');
       }
     }
+    // (v4.9.454) Live identity + a single carrier is not draft
+    // ownership proof (family B filled into family A draft form).
+    // Reuse only a draft whose owner was proven by read-back or
+    // created for this head in this page session.
     const liveProven = !!(liveState.matched
       && liveDob && liveDob === headDob
-      && candidateDraftId && !draftConflict);
+      && candidateDraftId && !draftConflict
+      && fcDraftOwnerProven454(candidateDraftId, payload,
+        headId, headDob));
     if (!liveProven && (candidateDraftId || draftCarriers.length)) {
       // Unproven candidate/carriers (incl. blank live DOB):
       // clear every carrier before any create, or stop.
@@ -4515,6 +4521,9 @@ function fcChapraPaymentBanks(locationIds) {
         + ' — marker kept, success not claimed');
     }
     const foundId = expectedId || responseId;
+    // (v4.9.454) Save succeeded for this head exact (fresh create
+    // or proven reuse): this draft is now proven owned by head.
+    if (foundId) fcStampProvenDraft454(foundId, payload, headId, headDob);
     if (markerKey && foundId && res && fcBodySuccess(res)
         && (!expectedId || !responseId || responseId === expectedId)) {
       fcUncertainMarkerClear(markerKey,
@@ -18128,6 +18137,85 @@ function fcChapraPaymentBanks(locationIds) {
         if (vmMembers && 'panel' in vmMembers && !sameModelValue(vmMembers.panel, [0, 1, 2, 3, 4, 5, 6, 7])) vmMembers.panel = [0, 1, 2, 3, 4, 5, 6, 7];
       }
       const fcHalForm = fcOnHalnagadForm(allVms);
+      // (v4.9.454) Filling a different family into a form that
+      // still carries a previous family's draft ID would give
+      // that ID to this family on the next website/Tab save.
+      // Outer normal fill only: when draft carriers exist and
+      // live identity is not this head exact (other family or
+      // blank), clear every stale carrier before writing. Own
+      // opened draft (live identity exact) keeps its carriers;
+      // Request inner model prep keeps its read-back proof path.
+      if (!seqOpts.inner && !fcHalForm
+          && typeof fcReqClearStaleDraftState === 'function') {
+        try {
+          const carriers454 = (typeof fcMediaDraftIds410 === 'function')
+            ? fcMediaDraftIds410(allVms) : [];
+          const route454 = (() => { try {
+            return String(new URLSearchParams(
+              String(location.search || '')).get('draft_id') || '')
+              .trim(); } catch (_) { return ''; } })();
+          if (carriers454.length || route454) {
+            const live454 = fcLiveIdentityState(allVms,
+              fcPayloadHeadId(payload),
+              (payload.head || {}).dob
+                || (payload.head || {}).date_of_birth || '');
+            const proven454 = [...carriers454, route454]
+              .filter(Boolean).every((x) =>
+                fcDraftOwnerProven454(x, payload,
+                  fcPayloadHeadId(payload),
+                  (payload.head || {}).dob
+                    || (payload.head || {}).date_of_birth || ''));
+            if (!live454.matched) {
+              fcReqClearStaleDraftState(allVms, {
+                headId: fcPayloadHeadId(payload),
+                headDob: (payload.head || {}).dob
+                  || (payload.head || {}).date_of_birth || '' });
+            } else if (!proven454) {
+              // Live identity exact but draft ownership unproven:
+              // own opened draft and another family's draft with
+              // this identity filled/typed in look identical here.
+              // Server read-back of the draft itself decides;
+              // unproven stops exact, never fills into it.
+              const ids454 = [...new Set(
+                [...carriers454, route454].filter(Boolean))];
+              const api454 = (allVms || []).find((v) => v
+                && v.$axios && typeof v.$axios.get === 'function');
+              let ok454 = false;
+              if (api454 && ids454.length === 1) {
+                try {
+                  const res454 = await api454.$axios.get(
+                    fcReqApiUrl(api454,
+                      'family-card/applications/draft/'
+                      + encodeURIComponent(ids454[0])),
+                    { params: { lang: 'bn' }, timeout: 15000 });
+                  const body454 = (res454 && res454.data) || {};
+                  ok454 = !fcBodyFailed(body454)
+                    && fcReqIdentityVerdict(payload,
+                      fcReqHeadDetailFrom(body454, payload)).ok;
+                } catch (_) { ok454 = false; }
+              }
+              if (ok454) {
+                fcStampProvenDraft454(ids454[0], payload,
+                  fcPayloadHeadId(payload),
+                  (payload.head || {}).dob
+                    || (payload.head || {}).date_of_birth || '');
+              } else {
+                const detail454 = { version: FC_INJECT_VERSION,
+                  success: false, consent: 'manual',
+                  consentMissing: [],
+                  message: 'Auto-Fill stopped — the open draft '
+                    + 'ownership is not proven exact for this '
+                    + 'head, so this family was not filled into '
+                    + 'that draft ID. Open a fresh form for this '
+                    + 'family, or open this family own draft, '
+                    + 'then Auto-Fill.' };
+                fcDispatchAutofill(payload, detail454);
+                return detail454;
+              }
+            }
+          }
+        } catch (_) {}
+      }
       if (!seqOpts.inner && payload && payload._fcPhotoOnly451) {
         // (v4.9.451) Direct panel-photo click upload: only the
         // clicked slot, existing bytes upload + landed proof.
@@ -27535,6 +27623,52 @@ candidates.sort((a, b) => a.rank - b.rank);
         + 'nothing was saved or submitted'
       : '';
   }
+  // (v4.9.454) Draft ownership proof invariant: a pre-existing
+  // draft ID belongs to a head only when server read-back proved
+  // head NID+DOB exact for that draft, or the draft was created
+  // by a save for that head in this page session. Live form
+  // identity alone never proves draft ownership: AutoFill can put
+  // family B identity into a form still carrying family A
+  // route/VM draft_id, and every path that trusted live identity
+  // then gave A's ID to B (photo conflict route fallback, photo
+  // ensure confirmed/route acceptance, direct-save liveProven,
+  // existing-draft open route+live). Registry lives on window so
+  // injector replacement in the same page keeps the proof.
+  function fcDraftOwnerHeadKey454(payload, headId, headDob) {
+    try {
+      if (payload && typeof fcHeadIdentityKey === 'function') {
+        const k = fcHeadIdentityKey(payload);
+        if (k) return k;
+      }
+    } catch (_) {}
+    const id = String(headId || '').replace(/\D+/g, '');
+    const dob = (typeof fcNormalizeDobIso === 'function')
+      ? fcNormalizeDobIso(headDob || '') : String(headDob || '');
+    if (!id || !dob) return '';
+    try {
+      return fcHeadIdentityKey({ head: { nid: id, dob } }) || '';
+    } catch (_) { return ''; }
+  }
+  function fcStampProvenDraft454(draftId, payload, headId, headDob) {
+    const id = String(draftId || '').trim();
+    const key = fcDraftOwnerHeadKey454(payload, headId, headDob);
+    if (!id || !key) return false;
+    try {
+      const reg = window.__FC_PROVEN_DRAFT_OWNER454__
+        || (window.__FC_PROVEN_DRAFT_OWNER454__ = {});
+      reg[id] = key;
+      return true;
+    } catch (_) { return false; }
+  }
+  function fcDraftOwnerProven454(draftId, payload, headId, headDob) {
+    const id = String(draftId || '').trim();
+    const key = fcDraftOwnerHeadKey454(payload, headId, headDob);
+    if (!id || !key) return false;
+    try {
+      const reg = window.__FC_PROVEN_DRAFT_OWNER454__ || {};
+      return reg[id] === key;
+    } catch (_) { return false; }
+  }
   // (v199) Clear every stale draft pointer a previous family can
   // ride in on: VM editing/draft ids, data/application draft_id,
   // visual state, and the route query (app.js buildDraftFormData
@@ -27874,8 +28008,11 @@ candidates.sort((a, b) => a.rank - b.rank);
             const idMatch = [ids.draftId, ids.applicationId,
               ids.recordId, ids.previewId].filter(Boolean)
               .some((id) => known.includes(String(id)));
-            if (rowDetail.id && !verdict.ok) continue;
-            if (!identityMatch && !idMatch) continue;
+            // (v4.9.454) A known-ID match alone never captures a
+            // row's IDs: identity verdict exact is required, so a
+            // stale known ID cannot pull another family's row in.
+            if (!identityMatch) continue;
+            void idMatch;
             fcReqCaptureIds(row, list + ' list row');
             if (fcReqResult.previewId) {
               if (list === 'migrated') {
@@ -36905,6 +37042,37 @@ candidates.sort((a, b) => a.rank - b.rank);
       'existing draft found by exact identity — opening that '
       + 'draft before save/proof');
     fcReqStatus('Request: opening existing draft…');
+    // (v4.9.454) Route + live identity never proves this draft
+    // belongs to this head (family B filled into family A draft
+    // form passes both). Server read-back of the draft itself
+    // must prove head NID+DOB exact before it opens/reuses; a
+    // proven draft is stamped for later photo/save paths.
+    if (!fcDraftOwnerProven454(id, payload, headId, headDob)) {
+      const vm446 = (ctx && ctx.vm) || fcApiContext().vm;
+      let verdict446 = null;
+      try {
+        const res446 = await fcReqNetRetry(() => vm446.$axios.get(
+          fcReqApiUrl(vm446, 'family-card/applications/draft/'
+            + encodeURIComponent(id)),
+          { params: { lang: 'bn' }, timeout: 60000 }),
+          'existing draft ownership read-back', 'readback');
+        const body446 = (res446 && res446.data) || {};
+        if (!fcBodyFailed(body446)) {
+          verdict446 = fcReqIdentityVerdict(payload,
+            fcReqHeadDetailFrom(body446, payload));
+        }
+      } catch (_) { verdict446 = null; }
+      if (!verdict446 || !verdict446.ok) {
+        return { blocked: true, reason:
+          'existing draft ownership not proven exact for this head'
+          + (verdict446 && verdict446.reason
+            ? ' (' + verdict446.reason + ')' : '')
+          + ' — stopped before save/proof, that draft was not '
+          + 'opened or reused and no new draft was created. '
+          + 'Close that record or load its panel data first.' };
+      }
+      fcStampProvenDraft454(id, payload, headId, headDob);
+    }
     const routeId = () => {
       try {
         return new URL(location.href).searchParams.get('draft_id') || '';
@@ -37075,6 +37243,10 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     const shownVerdict = fcReqIdentityVerdict(payload,
       fcReqHeadDetailFrom(shown));
+    if (shownVerdict.ok && opened446 && opened446.draftId) {
+      fcStampProvenDraft454(opened446.draftId, payload,
+        verification.verification_number, verification.dob);
+    }
     if (!shownVerdict.ok) {
       return fcReqBlockedReturn('readback', new Error(
         shownVerdict.reason + ' — halnagad record not reused, '
@@ -43158,6 +43330,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcUncertainIdentityForPayload(opts.payload || {}, owner));
     } catch (_) {}
     fcReqVisualState.draftId = String(id);
+    // (v4.9.454) Module save for this head exact (fresh create,
+    // read-back-proven reuse, or identity-proven switch above).
+    fcStampProvenDraft454(id, opts.payload || {}, opts.expectedId,
+      (opts.payload && opts.payload.head
+        && (opts.payload.head.dob
+          || opts.payload.head.date_of_birth)) || '');
     fcScheduleWebsiteCountRefresh('normal-save-' + moduleName);
     if (fcReqResult) {
       fcReqCaptureIds(body, 'save-draft response',
@@ -43937,6 +44115,10 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
           fcReqResultPatch({ draftId: String(draftId),
             draftIdMasked: fcReqMaskId(draftId), openKind: 'draft' });
+          // (v4.9.454) Read-back verdict proved this draft owner.
+          fcStampProvenDraft454(draftId, payload, headId,
+            (payload.head || {}).dob
+              || (payload.head || {}).date_of_birth || '');
           try { owner.editingDraftId = draftId; } catch (_) {}
           }
         }
@@ -48093,13 +48275,21 @@ candidates.sort((a, b) => a.rank - b.rank);
       return { mediaVm, error: 'Photos blocked — more than one '
         + 'exact draft for this head, upload not attempted' };
     }
-    const chosen450 = exact450[0]
-      || String(locId || '').trim()
-      || String(routeId || '').trim() || '';
+    // (v4.9.454) No read-back exact: an opened route/VM draft is
+    // chosen only when its owner was already proven for this
+    // head. Live identity alone never proves the route draft is
+    // this family's — that fallback gave another family's ID.
+    const stamped450 = [locId, routeId, ...cand450]
+      .map((x) => String(x || '').trim()).filter(Boolean)
+      .find((x) => fcDraftOwnerProven454(x, payload450,
+        headId450, headDob450)) || '';
+    const chosen450 = exact450[0] || stamped450 || '';
     if (!chosen450) {
       return { mediaVm, error: 'Photos blocked — route/VM draft '
-        + 'conflict unresolved exact, upload not attempted' };
+        + 'ownership not proven exact for this head, upload not '
+        + 'attempted' };
     }
+    fcStampProvenDraft454(chosen450, payload450, headId450, headDob450);
     try { fcReqPropagateDraftId(chosen450, vms450); } catch (_) {}
     try { mediaVm.editingDraftId = chosen450; } catch (_) {}
     try {
@@ -48173,97 +48363,45 @@ candidates.sort((a, b) => a.rank - b.rank);
           locId411, routeId);
       }
       let confirmed = draftIds410[0] || '';
+      const headId454 = String((opts && opts.headId) || '')
+        .replace(/\D+/g, '');
+      const headDob454 = (opts && (opts.dob || opts.headDob
+        || (opts.payload && opts.payload.head
+          && (opts.payload.head.dob
+            || opts.payload.head.date_of_birth)))) || '';
       if ((confirmed || routeId || mediaDraftIdValue(mediaVm))
-          && !(opts && String(opts.headId || '').replace(/\D+/g, ''))) {
+          && !headId454) {
         // Blank identity never accepts a stale draft.
         try { fcReqClearStaleDraftState(vms0, {}); } catch (_) {}
         return { mediaVm,
           error: 'Photos pending head identity — stale draft not accepted' };
       }
-      if (confirmed) {
-        let idOk = false;
-        try {
-          if (opts && opts.headId) {
-            idOk = fcLiveIdentityState(getVueNodes().allVms, opts.headId, opts.dob || opts.headDob || (opts.payload && opts.payload.head && (opts.payload.head.dob || opts.payload.head.date_of_birth))).matched;
-          }
-        } catch (_) { idOk = false; }
-        if (idOk) {
-          try { mediaVm.editingDraftId = confirmed; } catch (_) {}
+      // (v4.9.454) A confirmed VM draft or route draft is accepted
+      // only with proven ownership for this head (read-back exact
+      // or created-for-this-head stamp). Live form identity alone
+      // is fillable state and never proves the draft is this
+      // family's. Unproven carriers clear and fall through to
+      // verified direct upload / fresh creation below.
+      const candidate454 = confirmed || routeId
+        || mediaDraftIdValue(mediaVm) || '';
+      if (candidate454 && headId454) {
+        if (fcDraftOwnerProven454(candidate454,
+            opts && opts.payload, headId454, headDob454)
+            && fcLiveIdentityState(vms0, headId454,
+              headDob454).matched) {
+          try { mediaVm.editingDraftId = candidate454; } catch (_) {}
           return { mediaVm, error: '' };
         }
-        // Confirmed draft belongs to another identity: clear and
-        // fall through to fresh creation for this head.
-        try { fcReqClearStaleDraftState(vms0, { headId: opts && opts.headId,
-          headDob: (opts && (opts.dob || opts.headDob
-            || (opts.payload && opts.payload.head
-              && (opts.payload.head.dob
-                || opts.payload.head.date_of_birth)))) || '' }); } catch (_) {}
+        const proved454 = await fcResolvePhotoDraftConflict450(
+          mediaVm, vmHead, allVms, opts,
+          [locId411, routeId, ...draftIds410, candidate454],
+          locId411, routeId);
+        if (!proved454.error && proved454.draftId) {
+          return { mediaVm: proved454.mediaVm || mediaVm, error: '' };
+        }
+        try { fcReqClearStaleDraftState(vms0,
+          { headId: headId454, headDob: headDob454 }); } catch (_) {}
         confirmed = '';
-      }
-      if (routeId) {
-        const deadline0 = Date.now() + 3000;
-        while (Date.now() < deadline0) {
-          await new Promise((r) => setTimeout(r, 250));
-          try {
-            const fresh0 = getVueNodes();
-            const cand0 = findUploadMediaVm(fresh0.vmHead, fresh0.allVms);
-            const pool0 = [cand0, mediaVm, fresh0.vmHead,
-              ...(fresh0.allVms || [])].filter(Boolean);
-            const pollIds410 = fcMediaDraftIds410(pool0);
-            if (pollIds410.length > 1
-                || (routeId && pollIds410.length === 1
-                  && routeId !== pollIds410[0])) {
-              const locPoll450 = (() => { try {
-                return String(new URLSearchParams(
-                  String(location.search || ''))
-                  .get('draft_id') || '').trim();
-              } catch (_) { return ''; } })();
-              return fcResolvePhotoDraftConflict450(
-                (cand0 && mediaVmKind(cand0) === 'draft')
-                  ? cand0 : mediaVm,
-                fresh0.vmHead, fresh0.allVms, opts,
-                [locPoll450, routeId, ...pollIds410],
-                locPoll450, routeId);
-            }
-            confirmed = pollIds410[0] || '';
-            if (confirmed) {
-              let idOk0 = false;
-              try {
-                idOk0 = !!(opts && opts.headId
-                  && fcLiveIdentityState(fresh0.allVms,
-                    opts.headId, opts.dob || opts.headDob
-                      || (opts.payload && opts.payload.head
-                        && (opts.payload.head.dob
-                          || opts.payload.head.date_of_birth))).matched);
-              } catch (_) {}
-              if (idOk0) {
-                const mv0 = (cand0 && mediaVmKind(cand0) === 'draft')
-                  ? cand0 : mediaVm;
-                try { mv0.editingDraftId = confirmed; } catch (_) {}
-                return { mediaVm: mv0, error: '' };
-              }
-              confirmed = '';
-            }
-          } catch (_) {}
-          if (opts && opts.stopToken && opts.stopToken.stopped) break;
-        }
-        let identityOk = false;
-        try {
-          if (opts && opts.headId) {
-            const live0 = fcLiveIdentityState(
-              getVueNodes().allVms, opts.headId, opts.dob || opts.headDob
-                || (opts.payload && opts.payload.head
-                  && (opts.payload.head.dob
-                    || opts.payload.head.date_of_birth)));
-            identityOk = live0.matched;
-          }
-        } catch (_) {}
-        if (identityOk) {
-          try { mediaVm.editingDraftId = routeId; } catch (_) {}
-          return { mediaVm, error: '' };
-        }
-      } else if (mediaDraftIdValue(mediaVm)) {
-        return { mediaVm, error: '' };
       }
     }
     const draftBounded = (promise, label) => {

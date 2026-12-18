@@ -1295,7 +1295,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.453-live';
+const CURRENT_VERSION_TAG = 'v4.9.454-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1304,7 +1304,7 @@ const CURRENT_VERSION_TAG = 'v4.9.453-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v307';
+const EXPECTED_INJECTOR_VERSION = 'v308';
 
 // FC_BD_LOCATIONS_BEGIN
 // (v4.9.376) Whole-Bangladesh bhata locations, offline coded
@@ -35919,9 +35919,13 @@ function reconcileRequestResultWithPanel(reason, opts) {
       renderRequestResultCard();
       return true;
     }
+    // (v4.9.454) Restored previous result may render only at
+    // panel-init before session restore proves the head. On
+    // panel-edit a blank/changed head clears it — another
+    // family's Family/Draft ID never stays on screen.
     if (!currentBinding && result._restoredPrevious
         && typeof sessionRestored !== 'undefined' && !sessionRestored
-        && ['panel-init', 'panel-edit'].includes(reason)) {
+        && reason === 'panel-init') {
       renderRequestResultCard();
       return false;
     }
@@ -36110,7 +36114,11 @@ function saveRequestResult(r) {
       && (!incomingRun || incomingRun === requestProgressActiveRun)) {
     clean._restoredPrevious = false;
   }
+  // (v4.9.454) Previous result merges only under the identical
+  // head binding: its Family/Draft/Application IDs can never
+  // ride into a different family's result in the same run slot.
   if (requestProgressActiveRun && prev
+      && prev._headBinding && prev._headBinding === cleanBinding
       && prev._progressRun === requestProgressActiveRun
       && (clean._progressRun === undefined
         || clean._progressRun === requestProgressActiveRun)) {
