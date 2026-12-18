@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v315';
+  const FC_INJECT_ACTUAL_VERSION = 'v316';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -281,7 +281,7 @@
     return FC_INJECT_ACTUAL_VERSION;
   })();
   window.FC_INJECT_VERSION = FC_INJECT_VERSION;
-  // (v4.9.461) Shared core normally loads before inject.js
+  // (v4.9.462) Shared core normally loads before inject.js
   // (bookmarklet). Direct/old-loader loads fetch it once here;
   // core functions are globals used by later calls.
   if (typeof fcLoadOffline459 !== 'function') {
@@ -290,9 +290,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v1', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v1';
-      coreScript.setAttribute('data-fc-core', 'core-v1');
+        ? new URL('fc-core.js?v=core-v2', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v2';
+      coreScript.setAttribute('data-fc-core', 'core-v2');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }

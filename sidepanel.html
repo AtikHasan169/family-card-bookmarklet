@@ -2870,16 +2870,16 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.461';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.462';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
         document.body.appendChild(sc);
       };
-      if (window.FC_CORE_VERSION === 'core-v1') { loadPanel461(); return; }
+      if (window.FC_CORE_VERSION === 'core-v2') { loadPanel461(); return; }
       var core = document.createElement('script');
-      core.src = 'fc-core.js?v=core-v1';
-      core.setAttribute('data-fc-core', 'core-v1');
+      core.src = 'fc-core.js?v=core-v2';
+      core.setAttribute('data-fc-core', 'core-v2');
       core.onload = loadPanel461;
       core.onerror = function () {
         var d = document.createElement('div');
