@@ -660,7 +660,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.473-live';
+const CURRENT_VERSION_TAG = 'v4.9.474-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -669,7 +669,7 @@ const CURRENT_VERSION_TAG = 'v4.9.473-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v328';
+const EXPECTED_INJECTOR_VERSION = 'v329';
 
 
 let injectorVersionKnown = '';
@@ -4325,6 +4325,62 @@ let familyGeneration = 0;
 let pendingPullGeneration = null;
 let pendingAutofillBinding = null;
 let autofillRunSeq = 0;
+// (v4.9.474) Request segment captured at the Auto-Fill press
+// decides the final action: Draft/Tab View stop at consent;
+// Submit continues into the existing Request Submit/finalize
+// path once consent is proven complete (normal + halnagad).
+// Claimed press keys prevent double submit from duplicate
+// result events; a fresh press is a fresh claim.
+let fcAutofillFinal474 = null;
+const fcAutofillSubmitted474 = new Set();
+function fcAutofillFinalDecision474(detail, captured, ctx) {
+  const d = detail || {};
+  const mode = captured && captured.mode;
+  if (mode === 'draft') {
+    return { action: 'stop', reason: 'request-draft-selected',
+      text: 'Request Draft selected — stopped at consent, not submitted.' };
+  }
+  if (mode === 'tabview') {
+    return { action: 'stop', reason: 'request-tab-view-selected',
+      text: 'Tab View selected — stopped at consent, not submitted.' };
+  }
+  if (mode !== 'submit') {
+    return { action: 'stop', reason: 'no-request-submit-selection',
+      text: 'Request Submit not selected — stopped at consent, not submitted.' };
+  }
+  const missing = []
+    .concat(Array.isArray(d.consentMissing) ? d.consentMissing : [])
+    .concat(Array.isArray(d.gathered458) ? d.gathered458 : []);
+  if (ctx && ctx.photoBad) {
+    const failed = d.photos && Array.isArray(d.photos.failed)
+      ? d.photos.failed : [];
+    missing.push(failed.length
+      ? 'Photo failed: ' + failed.map((f) => (f && f.slot) || f).join(', ')
+      : 'Photo pending: ' + ((d.photos && d.photos.deferredSlots
+          && d.photos.deferredSlots.join(', ')) || 'photo'));
+  }
+  if (ctx && ctx.cashBad) {
+    missing.push(ctx.cashWarning || 'Cash usage incomplete');
+  }
+  if (d.consent !== 'ticked') {
+    missing.push(d.consent === 'blocked'
+      ? 'Consent gate not proven complete'
+      : 'Consent not ticked');
+  }
+  if (!d.success || missing.length) {
+    const exact = [...new Set(missing.filter(Boolean))];
+    return { action: 'stop', reason: 'incomplete',
+      text: 'Request Submit selected, but Auto-Fill is incomplete — not submitted: '
+        + exact.join('; ') + '.' };
+  }
+  const key = String((ctx && ctx.claimKey) || '');
+  if (key && ctx && ctx.claimed && ctx.claimed.has(key)) {
+    return { action: 'stop', reason: 'already-submitted-or-submitting',
+      text: 'Request Submit already started for this Auto-Fill press — not submitted again.' };
+  }
+  return { action: 'submit', reason: 'request-submit-selected-complete',
+    text: 'Request Submit selected and consent complete — submitting now…' };
+}
 function invalidateFamilyAsync() { familyGeneration++; pendingPullGeneration = null; pendingRequestAfterPull = false; if (extractionController) { try { extractionController.abort(); } catch (_) {} } }
 function isFreshAt(at, maxAge) {
   // (v402 D M2/M3) Normalize numeric/ISO timestamps; future
@@ -14344,6 +14400,45 @@ function handleIncomingMessages(e) {
         void fcRegistrySaveAutofill458(e.data.detail, false, 'consent');
       } else if (/Auto-filled |Tab Auto complete|Halnagad sequence complete/.test(msg459)) {
         void fcRegistrySaveAutofill458(e.data.detail, false, 'autofill');
+      }
+    }
+    // (v4.9.474) Auto-Fill final action from the Request
+    // segment captured at press: Draft/Tab View stop at
+    // consent; Submit + consent ticked/complete continues
+    // into existing Request Submit/finalize once.
+    if (fcAutofillFinal474 && e.data.detail
+        && !e.data.detail.requestMode
+        && !e.data.detail.verificationOnly
+        && (e.data.detail.consent === 'ticked'
+          || e.data.detail.consent === 'blocked')) {
+      const captured474 = fcAutofillFinal474;
+      const headNow474 = (typeof fcHeadIdentityKey === 'function')
+        ? fcHeadIdentityKey(state.lastExtracted) : '';
+      if (!captured474.headKey || captured474.headKey === headNow474) {
+        const decision474 = fcAutofillFinalDecision474(
+          e.data.detail, captured474,
+          { photoBad, cashBad, cashWarning,
+            claimKey: captured474.id + ':' + headNow474,
+            claimed: fcAutofillSubmitted474 });
+        fcAutofillFinal474 = null;
+        if (decision474.action === 'submit') {
+          fcAutofillSubmitted474.add(
+            captured474.id + ':' + headNow474);
+          setStatus(decision474.text, 'idle');
+          fillMode = 'submit';
+          try { localStorage.setItem('fc_pro_fill_mode', fillMode); } catch (_) {}
+          if (typeof paintRequestMode === 'function') paintRequestMode();
+          startRequestProgressPopup();
+          if (!(requestResultState
+              && requestResultState.stopStage === 'preflight')) {
+            void triggerFormAutofill(true);
+          }
+        } else {
+          setStatus(statusMessage + ' ' + decision474.text,
+            decision474.reason === 'incomplete' ? 'err' : 'ok');
+        }
+      } else {
+        fcAutofillFinal474 = null;
       }
     }
     // Halnagad (v4.9.36): the injector reports the other programme it
@@ -37964,6 +38059,13 @@ function sendAutofillPayload(opts) {
 
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   let progressRun = 0;
+  if (!requestMode) {
+    fcAutofillFinal474 = { mode: fillMode,
+      id: 'press-' + Date.now() + '-' + (++autofillRunSeq),
+      headKey: (typeof fcHeadIdentityKey === 'function')
+        ? fcHeadIdentityKey(state.lastExtracted) : '',
+      at: Date.now() };
+  }
   if (requestMode) {
     // Only the Request button starts the explicit run/popup.
     // triggerFormAutofill(true) without it dispatches nothing;

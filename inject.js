@@ -169,8 +169,10 @@
   // v133: audit blockers — sequential resume/Stop/settle/validate,
   // route-fill abort, ACK nonce/claim, fingerprint photos, token
   // expiry, watcher/photo identity, address both-fill/tick heal.
-  // Halnagad consent is manual only: never auto-tick/untick/evaluate.
-  // Normal consent remains, incl. pending-photo boolean blocking.
+  // (v4.9.474) Halnagad consent auto-ticks when complete
+  // (Atik direction, reversing manual-only): expand section,
+  // tick actual checkbox, prove Submit enabled; incomplete
+  // exact missing, no tick. Final Submit stays manual.
   // v132: route/form-kind watcher gate — normal-form watchers,
   // pending photos and consent context self-disarm on SPA
   // navigation to halnagad; halnagad watcher arms only after an
@@ -186,7 +188,7 @@
   // unverifiable overridden with announcement; ID mismatch blocks.
   // v128: halnagad popup Yes auto-click (guarded, once) +
   // sequential halnagad tab machine fill->Next/save->wait
-  // save+show->verify->next; consent manual only on halnagad;
+  // save+show->verify->next; consent auto-tick when complete;
   // never auto-submit. Normal form unchanged otherwise.
   // v125: benefit status differentiation — only Active beneficiary
   // counts; Inactive/Waiting/Deleted/application clear auto SSNP/DSS.
@@ -254,7 +256,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v328';
+  const FC_INJECT_ACTUAL_VERSION = 'v329';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11763,9 +11765,8 @@
     return missing;
   }
   function applyConsentValue(vmHead,allVms,headTarget,want){
-    // Normal form only. Halnagad consent is manual only and this
-    // helper must never be called for it.
-    if(fcOnHalnagadForm(allVms))return false;
+    // (v4.9.474) Normal + halnagad: consent value/checkbox
+    // component update. Callers gate on completeness proof.
     const val=want?1:0; let touched=false; const seen=new Set();
     for(const v of [vmHead,...(allVms||[])]){
       if(!v||seen.has(v))continue; seen.add(v);
@@ -11844,11 +11845,7 @@
       submitDisabled };
   }
   async function fcVerifyConsentGate471(vmHead, allVms, headTarget) {
-    // Normal form only; halnagad consent stays manual.
-    if (fcOnHalnagadForm(allVms)) {
-      return { ok: false, manual: true,
-        reason: 'halnagad consent is manual only' };
-    }
+    // (v4.9.474) Normal + halnagad consent gate proof.
     let state = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       fcExpandConsentSection471(allVms);
@@ -11910,6 +11907,127 @@
         ? 'consent checkbox still unchecked after tick attempt'
         : 'Submit button still disabled after consent tick';
     return { ok: false, ...state, reason };
+  }
+  // (v4.9.474) Halnagad consent auto-tick when complete
+  // (Atik direction, reversing manual-only). Same completeness
+  // proof as normal consent: head/member/PMT/programme fields,
+  // exact photo slots from stored/preview proof, cash total.
+  // Complete: expand section, tick actual checkbox, prove
+  // Submit enabled. Incomplete: exact missing, no tick.
+  // Final Submit is never auto-clicked.
+  async function fcHalnagadConsentEvaluate474(payload, vmHead,
+      vmMembers, allVms, seqOpts) {
+    const headId = fcPayloadHeadId(payload);
+    const headDob = fcPayloadHeadDob(payload);
+    const live = headId
+      ? fcLiveIdentityState(allVms, headId, headDob) : null;
+    if (!headId || !live || !live.matched) {
+      return { version: FC_INJECT_VERSION, success: false,
+        consent: 'blocked',
+        consentMissing: ['Halnagad live identity does not match the panel head'],
+        message: 'Halnagad consent not ticked — live identity '
+          + 'does not match the panel head. Fix and press '
+          + 'Auto-Fill to resume. Submit is manual.' };
+    }
+    const headTarget = getHeadTargetObj(vmHead) || {};
+    const targetMemberList = [
+      ...(payload.head ? [{ ...payload.head, relation: 'Head/Self',
+        relationship_id: 260, is_self: true }] : []),
+      ...(Array.isArray(payload.family_members)
+        ? payload.family_members : [])];
+    const people474 = targetMemberList.map((m) => ({
+      ...m, gender_id: resolveGenderId(m) }));
+    const pc474 = fcProgramCountsFromPeople(people474);
+    const defs474 = payload.form_defaults || {};
+    const counts474 = {
+      totalMembers: pc474.total, maleCount: pc474.male,
+      femaleCount: pc474.female, otherGenderCount: pc474.hijra,
+      bideshCount: pc474.abroadTotal,
+      abroadMale: pc474.abroadMale, abroadFemale: pc474.abroadFemale,
+      abroadHijra: pc474.abroadHijra,
+      childrenUnder18: defs474.children_under_18 !== undefined
+        ? Number(defs474.children_under_18)
+        : people474.filter((m) => {
+            const age = calculateAgeYears(m.dob);
+            return age !== null && age >= 0 && age < 18;
+          }).length,
+      religionId: defs474.religion_id !== undefined
+        ? normalizeReligionId(defs474.religion_id) : 96,
+      isEthnic: defs474.is_ethnic !== undefined
+        ? Number(defs474.is_ethnic) : 0,
+      areaTypeId: defs474.area_type_id !== undefined
+        ? Number(defs474.area_type_id) : 1 };
+    const cash474 = (() => {
+      try {
+        const eff = effectiveCashUsage(vmHead, allVms, payload);
+        const warnings = (eff && eff.rows && eff.rows.length
+            && eff.effectiveTotal !== eff.cap)
+          ? ['Cash usage Tk ' + eff.cap + ' total (now '
+            + eff.effectiveTotal + ')'] : [];
+        return { warnings, effectiveTotal: eff.effectiveTotal,
+          cashVerified: eff.cashVerified };
+      } catch (_) { return { warnings: [] }; }
+    })();
+    const extras474 = { optionUnfilled: [], landingPending: [],
+      photoResults: null, cashUsage: cash474 };
+    const missing474 = consentMissingFields(vmHead, vmMembers,
+      allVms, headTarget, targetMemberList, counts474, defs474,
+      extras474);
+    (cash474.warnings || []).forEach((w) => {
+      if (!missing474.includes(w)) missing474.push(w);
+    });
+    // Gathered incomplete earlier tabs block the tick exact.
+    ((seqOpts && seqOpts.gathered458) || []).forEach((g) => {
+      const t = 'Incomplete tab: ' + g;
+      if (!missing474.includes(t)) missing474.push(t);
+    });
+    if (seqOpts && seqOpts.skippedVerified === false
+        && Array.isArray(seqOpts.skippedTabs)
+        && seqOpts.skippedTabs.length) {
+      missing474.push('Earlier tabs not verified saved: '
+        + seqOpts.skippedTabs.join(', '));
+    }
+    consentContext = { targetMemberList, counts: counts474,
+      defs: defs474, extras: extras474, at: Date.now(),
+      expiresAt: Date.now() + 600000, headId, headDob,
+      binding: fcFormBinding(payload, 'halnagad', allVms),
+      skippedTabs: [], kind: 'halnagad' };
+    fcActiveWatcherBinding = consentContext.binding;
+    if (missing474.length) {
+      applyConsentValue(vmHead, allVms, headTarget, false);
+      consentManualUntick = false;
+      fcExpandConsentSection471(allVms);
+      return { version: FC_INJECT_VERSION, success: false,
+        consent: 'blocked', consentMissing: missing474,
+        message: 'Halnagad consent not ticked — missing: '
+          + missing474.join('; ')
+          + '. Fix and press Auto-Fill to resume. '
+          + 'Submit is manual.' };
+    }
+    applyConsentValue(vmHead, allVms, headTarget, true);
+    consentManualUntick = false;
+    fcExpandConsentSection471(allVms);
+    const gate474 = await fcVerifyConsentGate471(
+      vmHead, allVms, headTarget);
+    if (!gate474.ok) {
+      return { version: FC_INJECT_VERSION, success: false,
+        consent: 'blocked',
+        consentMissing: ['Consent gate: ' + gate474.reason],
+        consentGate471: gate474,
+        message: 'Halnagad consent gate: ' + gate474.reason
+          + '. Fix and press Auto-Fill to resume. '
+          + 'Submit is manual.' };
+    }
+    return { version: FC_INJECT_VERSION, success: true,
+      consent: 'ticked', consentMissing: [],
+      consentGate471: gate474,
+      message: 'Halnagad consent auto-ticked (form complete, '
+        + 'Submit enabled). '
+        + ((payload && payload._fcRequestMode)
+          ? (payload._fcRequestTest
+            ? 'Request Draft: not submitted.'
+            : 'Request Submit: finalizing now.')
+          : 'Press Submit yourself.') };
   }
   function fcConsentFreshExtras(nodes, photoResults){
     const freshExtras={optionUnfilled:[],landingPending:[],
@@ -11987,8 +12105,8 @@
     return freshExtras;
   }
   function fcConsentReevaluateAfterHeal(reason, photoResults){
-    // Normal-form watcher heal re-evaluation only. Halnagad:
-    // never auto-tick, auto-untick or evaluate consent.
+    // (v4.9.474) Watcher heal re-evaluation for the armed
+    // form kind (normal or halnagad consent context).
     try{
       if(!fcInjectorAlive())return false;
       const ctx=consentContext;
@@ -11996,9 +12114,9 @@
       // consent expiry checked first
       const expiresAt=ctx.expiresAt||((ctx.at||0)+600000);
       if(Date.now()>expiresAt){consentContext=null;return false;}
-      if(ctx.kind!=='normal')return false;
+      if(ctx.kind!=='normal'&&ctx.kind!=='halnagad')return false;
       const nodes=getVueNodes();
-      if(fcOnHalnagadForm(nodes.allVms))return false;
+      if(fcOnHalnagadForm(nodes.allVms)!==(ctx.kind==='halnagad'))return false;
       if(ctx.binding&&!fcBindingStillValid(ctx.binding,nodes.allVms))return false;
       if(!ctx.headId)return false; // blank identity fail closed
       {
@@ -12007,7 +12125,9 @@
       }
       if(ctx.skippedTabs&&ctx.skippedTabs.length)return false;
       // (v141) No consent tick/removal/toast before Verify.
-      if(!fcStrictVerified(ctx.headId,nodes.allVms,ctx.headDob))return false;
+      // Halnagad identity is already proven by the sequence.
+      if(ctx.kind==='normal'
+        &&!fcStrictVerified(ctx.headId,nodes.allVms,ctx.headDob))return false;
       const ht=getHeadTargetObj(nodes.vmHead);
       const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,
         nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,
@@ -12047,10 +12167,10 @@
       setTimeout(()=>{
         if(!fcInjectorAlive())return;
         let nodes; try{nodes=getVueNodes();}catch(_){return;}
-        // Halnagad consent manual only: never evaluate/remove/tick.
-        if(fcOnHalnagadForm(nodes.allVms))return;
         const ctx=consentContext;
-        if(!ctx||ctx.kind!=='normal')return;
+        if(!ctx||(ctx.kind!=='normal'&&ctx.kind!=='halnagad'))return;
+        // (v4.9.474) Guard only the armed form kind.
+        if(fcOnHalnagadForm(nodes.allVms)!==(ctx.kind==='halnagad'))return;
         // consent expiry checked first, before identity/skipped/tick work
         const expiresAt=ctx.expiresAt||((ctx.at||0)+600000);
         if(Date.now()>expiresAt){consentContext=null;return;}
@@ -13767,8 +13887,8 @@
           }
           const after = missingSignals(vh, fresh.allVms || allVms, ht, (fresh.vmMembers && Array.isArray(fresh.vmMembers.familyMembers)) ? fresh.vmMembers.familyMembers : liveRows0);
           signalBudgetAfter(budget, fp, after.length === 0, Date.now());
-          // Halnagad consent manual only: watcher never evaluates,
-          // auto-ticks or auto-unticks consent.
+          // Consent evaluation is owned by the consent tab run
+          // + heal/guard context, not this dynamic watcher.
           dynamicCharged = true;
           nextCheckAt = Date.now() + 250;
         } finally {
@@ -17803,8 +17923,12 @@
           try { fcArmHalnagadUnmarriedManualSubmit(fcHalVm, payload); }
           catch (_) {}
         }
-        return { version: FC_INJECT_VERSION, success: true, consent: 'manual',
-          consentMissing: [], message: 'Halnagad consent is manual.' };
+        // (v4.9.474) Halnagad consent auto-ticks when complete:
+        // Full/Tab Auto sequence, Tab Fill consent tab, and
+        // Request Draft/Submit (Draft never finalizes; Submit
+        // finalizes only after this completeness proof).
+        return fcHalnagadConsentEvaluate474(payload, vmHead,
+          vmMembers, allVms, seqOpts);
       }
       if (fcHalForm && seqOpts.inner && halTabKey === 'image') {
         // (v136) Image tab: identity + photos ONLY. Member/PMT/
@@ -19423,11 +19547,11 @@
             .includes(tabScope428),
           mode: fcHalForm ? 'halnagad' : 'normal' });
       const consentExtras={optionUnfilled,landingPending:landing0.pending,photoResults,cashUsage};
-      // (v132) No consent evaluation/removal/status on halnagad
-      // until the explicit sequence's final tab; inner non-final
-      // tabs do not touch consent at all.
+      // (v132) No consent evaluation on halnagad inner
+      // non-final tabs; the consent tab run evaluates it.
       const routeFlipped = !seqOpts.inner && fcOnHalnagadForm(allVms);
-      // Halnagad consent manual only: never evaluate/tick/untick.
+      // Halnagad consent evaluates on its consent tab run
+      // (fcHalnagadConsentEvaluate474), not on other tabs.
       // (v4.9.471) Inner Tab Auto/Tab Fill consent tab MUST
       // evaluate too: the old !inner gate meant the consent
       // tab reported filled/complete without ever ticking the
@@ -19475,7 +19599,7 @@
           }
         }
       }
-      const consentNote=fcHalForm?' Consent: manual only on halnagad.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (form complete, Submit enabled).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const consentNote=fcHalForm?' Consent: auto-ticks on the halnagad consent tab when complete.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (form complete, Submit enabled).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
@@ -21118,6 +21242,12 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     const all = [...((detail && detail.optionUnfilled) || []),
       ...((detail && detail.correctionsPending) || [])];
+    // (v4.9.474) Consent tab: exact consent missing blocks
+    // sequence completion (no tick, no submit).
+    if (key === 'consent') {
+      ((detail && detail.consentMissing) || []).forEach(add);
+      return out;
+    }
     const tabPatterns = {
       address: /address|division|district|upazila|union|ward|village|post/i,
       bank_mfs_info: /bank|branch|account|mfs|mobile banking/i,
@@ -21401,7 +21531,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           inner: true, finalTab: !!(info && info.isLast),
           armWatchers: !!(info && info.isLast) && !(payload && payload._fcRequestMode), tabKey,
           tabScope428: tabFill428 ? tabKey : '',
-          skippedTabs, skippedVerified, ...(extra || {}),
+          skippedTabs, skippedVerified, gathered458: [...gathered458],
+          ...(extra || {}),
           stopToken: token,
           stopCheck: () => token.stopped || seqStopExplicit || halnagadSeqStop,
           deadline, onPhase
@@ -21804,15 +21935,17 @@ candidates.sort((a, b) => a.rank - b.rank);
           break;
         }
         if (info.isLast) {
-          // Final tab: verify settle/reload state without consent
-          // handling. Consent tab is never saved/ticked by us;
+          // Final tab: verify settle/reload state. Consent tab
+          // auto-ticks when complete (inner run) and is never
+          // saved/submitted by us;
           // another final tab may save+reload once.
           let finalSaveReload = 'verified';
           if (info.key === 'consent' && payload && payload._fcRequestMode
               && payload._fcRequestTest) {
-            // Request Test: previous tabs already saved finalize=false
-            // and read back via /show. Stop before consent/finalize=true;
-            // one last /show read-back proves the draft state.
+            // Request Draft: previous tabs already saved
+            // finalize=false and read back via /show. One last
+            // /show read-back proves draft state, then consent
+            // auto-ticks + Submit gate proven — never finalize.
             seqStatusPill('Request Test: reading back halnagad draft…');
             if (typeof vm.load === 'function') {
               const settledTest = await halnagadSaveAndSettle({
@@ -21824,12 +21957,41 @@ candidates.sort((a, b) => a.rank - b.rank);
                 stopTab = info.key; stopReason = settledTest.reason; break;
               }
             }
+            {
+              const nodes474 = getVueNodes();
+              const consent474 = await fcHalnagadConsentEvaluate474(
+                payload, nodes474.vmHead, nodes474.vmMembers,
+                nodes474.allVms, { gathered458: [...gathered458] });
+              lastDetail = { ...(lastDetail || {}), ...consent474 };
+              if (consent474.consent !== 'ticked') {
+                stopTab = info.key;
+                stopReason = 'incomplete on consent: '
+                  + (consent474.consentMissing || []).join('; ');
+                break;
+              }
+            }
             finalSaveReload = 'request-test-draft';
           } else if (info.key === 'consent' && payload && payload._fcRequestMode
               && typeof vm.postTabSave === 'function') {
             // All previous tabs saved+read back by sequence:
-            // consent=1 only now, then finalize=true once.
-            try { vm.isDeclarationConsented = 1; } catch (_) {}
+            // consent auto-tick + completeness proof only now,
+            // then finalize=true once (double-submit guard:
+            // single finalize call, uncertain = /show read-back,
+            // never blind-retry). Incomplete: exact, no submit.
+            {
+              const nodes474 = getVueNodes();
+              const consent474 = await fcHalnagadConsentEvaluate474(
+                payload, nodes474.vmHead, nodes474.vmMembers,
+                nodes474.allVms, { gathered458: [...gathered458] });
+              lastDetail = { ...(lastDetail || {}), ...consent474 };
+              if (consent474.consent !== 'ticked') {
+                stopTab = info.key;
+                stopReason = 'incomplete on consent: '
+                  + (consent474.consentMissing || []).join('; ');
+                break;
+              }
+              try { vm.isDeclarationConsented = 1; } catch (_) {}
+            }
             seqStatusPill('Request: submitting halnagad (finalize=true)…');
             const settledFin = await halnagadSaveAndSettle({
               info, expectedId, expectedDob, allowSameTab: true, proveOnResolve: true,
@@ -21898,9 +22060,8 @@ candidates.sort((a, b) => a.rank - b.rank);
             const settledFinal = await waitHalnagadSettle(info.key, 8000,
               { expectedId, expectedDob, beforeKeys: info.keys, allowSameTab: true });
             if (!settledFinal.ok && !seqStopExplicit) {
-              // Consent tab manual: a settle timeout does not make
-              // us touch consent; report sequence complete only if
-              // identity still matches.
+              // Consent settle timeout: report sequence complete
+              // only if identity still matches.
               const liveFinal = fcLiveIdentityState(getVueNodes().allVms, expectedId, expectedDob);
               if (!liveFinal.matched) { stopReason = settledFinal.reason; break; }
             }
@@ -22095,17 +22256,19 @@ candidates.sort((a, b) => a.rank - b.rank);
           + ' — not submitted. Press Request Draft/Submit to retry.'
         : ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
           + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
-          + '. Fix and press Auto-Fill to resume. Consent and Submit are manual.')
+          + '. Fix and press Auto-Fill to resume. Submit is manual; consent auto-ticks only when complete.')
       : requestTestDone
-        ? ' Request Test complete: halnagad draft saved and read back — not submitted.'
+        ? ' Request Draft complete: halnagad draft saved, read back, consent auto-ticked — not submitted.'
         : requestFinalDone
           ? ' Request Submit complete: halnagad finalized.'
           : tabFill428
             ? ' Tab Fill (' + (tabFillKey428 || doneTabs[0] || 'tab')
-              + '): current tab only filled — press Next yourself. Consent and Submit are manual.'
+              + '): current tab only filled — press Next yourself. Submit is manual.'
             : ' Halnagad sequence complete: ' + doneTabs.join(' → ')
             + (skippedTabs.length ? ' (earlier tabs recovered and verified: ' + skippedTabs.join(', ') + ')' : '')
-            + '. Consent and Submit are manual.';
+            + ((base && base.consent === 'ticked')
+              ? '. Consent auto-ticked; Submit is manual.'
+              : '. Submit is manual.');
     if (payload && payload._fcRequestMode && fcReqResult) {
       const vmFin = halnagadVmNow();
       const benFin = (vmFin && vmFin.beneficiary) || {};
@@ -22125,7 +22288,7 @@ candidates.sort((a, b) => a.rank - b.rank);
             detail: doneTabs.length ? 'saved: ' + doneTabs.join(', ') : '' } });
       } else if (requestTestDone) {
         await fcReqResolvePreviewFromList(vmFin, payload, 'draft');
-        fcReqStep('consent', 'Consent / final', 'skipped', 'skipped — Request Test draft only, not submitted');
+        fcReqStep('consent', 'Consent / final', 'done', 'consent auto-ticked, Submit enabled — Request Draft only, not submitted');
         fcReqResultPatch({ mode: 'halnagad', status: 'draft-ready',
           verification: 'verified', finalizeResponse: null, openKind: 'draft',
           familyId: '', familyIdSource: '',
@@ -22232,7 +22395,11 @@ candidates.sort((a, b) => a.rank - b.rank);
       detail: { ...base, _fcBinding: payload && payload._fcBinding ? { ...payload._fcBinding } : null,
         version: FC_INJECT_VERSION,
         success: stopReason ? false : base.success !== false,
-        consent: requestFinalDone ? 'ticked' : 'manual', consentMissing: [],
+        consent: requestFinalDone ? 'ticked'
+          : ((base && (base.consent === 'ticked'
+              || base.consent === 'blocked'))
+            ? base.consent : 'manual'),
+        consentMissing: (base && base.consentMissing) || [],
         requestMode: !!(payload && payload._fcRequestMode),
         _progressRun: (payload && payload._fcRequestMode)
           ? Number(payload._fcRequestRun || 0) : 0,
@@ -24408,13 +24575,15 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcClearAutoStart();
       // (v4.9.428) Halnagad Tab Fill = current tab only, no
       // save/Next; Full and Tab Auto = existing sequence
-      // (one tab inject -> save -> continue, consent manual).
+      // (one tab inject -> save -> continue; consent auto-tick
+      // when complete, Submit manual).
       if (fcAutofillMode428(payload) === 'tab') {
         fcArmTabFillWatch433(payload, 'halnagad');
       }
       // (v4.9.444) Halnagad Full and Tab Auto are the same
       // sequence: one tab inject -> save -> continue, image
-      // proof exact, consent manual. Tab Fill stays manual Next.
+      // proof exact, consent auto-tick when complete.
+      // Tab Fill stays manual Next.
       await runHalnagadSequential(payload,
         fcAutofillMode428(payload) === 'tab'
           ? { tabFill428: true }
