@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v327';
+  const FC_INJECT_ACTUAL_VERSION = 'v328';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -22946,7 +22946,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       dialogLoading: !!(dvm && dvm.halnagadLoading),
       gateCode, dialogExpected };
   }
-  // (v4.9.472-TEST2) Auto-Fill Cloudflare like Request: render
+  // (v4.9.473) Auto-Fill Cloudflare like Request: render
   // our own managed Turnstile widget (sitekey from
   // captcha-config, same overlay/script path as Request) on the
   // unverified Verification step. Cloudflare auto-ticks when it
@@ -22993,7 +22993,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     return missing;
   }
   function fcAutoTurnstileStatus473(message, ok) {
-    const text = 'TEST2: ' + message;
+    const text = message;
     try { seqStatusPill(text); } catch (_) {}
     try {
       window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
@@ -23064,7 +23064,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       box = document.createElement('div');
       box.id = 'fc-turnstile-overlay';
       box.setAttribute('role', 'dialog');
-      box.setAttribute('aria-label', 'Cloudflare verification TEST2');
+      box.setAttribute('aria-label', 'Cloudflare verification');
       box.style.cssText = 'position:fixed;left:50%;bottom:18px;'
         + 'transform:translateX(-50%);z-index:2147483000;'
         + 'background:#fff;color:#111827;border:1px solid #cbd5e1;'
@@ -23072,7 +23072,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         + 'padding:12px;max-width:min(94vw,360px);text-align:center;'
         + 'font:600 13px system-ui,sans-serif;';
       const label = document.createElement('div');
-      label.textContent = 'TEST2 Cloudflare verification';
+      label.textContent = 'Cloudflare verification';
       label.style.cssText = 'margin:0 0 8px;';
       const host = document.createElement('div');
       host.style.cssText = 'display:flex;justify-content:center;min-height:65px;';
@@ -23141,9 +23141,9 @@ candidates.sort((a, b) => a.rank - b.rank);
         'before-interactive-callback': () => {
           if (!live()) return;
           note(box, 'Cloudflare needs your tap — complete the '
-            + 'checkbox in this TEST2 box.');
+            + 'checkbox in this box.');
           fcAutoTurnstileStatus473('Cloudflare needs interaction '
-            + '— tap the checkbox in the TEST2 Cloudflare box; '
+            + '— tap the checkbox in the Cloudflare box; '
             + 'verification then runs automatically.');
         },
         'after-interactive-callback': () => {
@@ -23929,7 +23929,7 @@ candidates.sort((a, b) => a.rank - b.rank);
               + fill.missing.join(', ')
               + '. Fill it manually, then press Verify. Halnagad is armed.';
           } else if (fill.captchaNeeded) {
-            message = 'TEST2: Benefit known — verification filled; Cloudflare verifying automatically (tap only if Cloudflare asks). Halnagad will auto-start.';
+            message = 'Benefit known — verification filled; Cloudflare verifying automatically (tap only if Cloudflare asks). Halnagad will auto-start.';
             void fcAutoTurnstileStart473(d.payload || { head: { nid: halnagadGate.id, dob: gateHeadDob430 } }, fill, { id: halnagadGate.id, dob: gateHeadDob430 });
           } else {
             message = 'Benefit known — verification filled; press Verify, halnagad will auto-start.';
@@ -24592,7 +24592,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         message = 'Verification partly filled; missing ' + fill.missing.join(', ')
           + '. Fill it manually, then press Verify. Full Auto-Fill will continue automatically.';
       } else if (fill.captchaNeeded) {
-        message = 'TEST2: Verification filled — Cloudflare verifying automatically (tap only if Cloudflare asks). Full Auto-Fill will continue automatically.';
+        message = 'Verification filled — Cloudflare verifying automatically (tap only if Cloudflare asks). Full Auto-Fill will continue automatically.';
         if (!armPartial424 || !armPartial424.armFailed) {
           void fcAutoTurnstileStart473(payload, fill, { id: expectedId, dob: fcPayloadHeadDob(payload) });
         }
