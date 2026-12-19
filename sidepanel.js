@@ -655,7 +655,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.467-live';
+const CURRENT_VERSION_TAG = 'v4.9.469-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -664,7 +664,7 @@ const CURRENT_VERSION_TAG = 'v4.9.467-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v321';
+const EXPECTED_INJECTOR_VERSION = 'v323';
 
 
 let injectorVersionKnown = '';
@@ -14279,6 +14279,24 @@ function handleIncomingMessages(e) {
         && state.lastExtracted) {
       state.lastExtracted.draft_id =
         String(e.data.detail.earlyDraft465.draftId);
+      // (v4.9.469) Bind only separate validated 10-digit
+      // Family/Application ID; clear any old draft-as-family.
+      const earlyFamily469 = fcRealFamilyApplicationId469(
+        e.data.detail.earlyDraft465.familyId
+          || e.data.detail.earlyDraft465.applicationId
+          || e.data.detail.familyId
+          || e.data.detail.applicationId,
+        state.lastExtracted.draft_id);
+      if (earlyFamily469) {
+        state.lastExtracted.family_id = earlyFamily469;
+        state.lastExtracted.application_id = earlyFamily469;
+      } else if (!fcRealFamilyApplicationId469(
+          state.lastExtracted.family_id
+            || state.lastExtracted.application_id,
+          state.lastExtracted.draft_id)) {
+        delete state.lastExtracted.family_id;
+        delete state.lastExtracted.application_id;
+      }
     }
     // (v4.9.136) One autofill work event per fill run that actually
     // ran: only the injector's final 'Auto-filled ...' success —
@@ -34685,6 +34703,27 @@ function saveRequestResult(r) {
     clean.failedSteps = clean.steps
       .filter((s) => s.status === 'failed').map((s) => s.key);
   }
+  // (v4.9.469) Request Family/Application ID must be separate
+  // 10-digit; old/wrong draft copy never propagates. A real
+  // applicationId becomes Family ID on submitted result.
+  {
+    const reqFamily469 = fcRealFamilyApplicationId469(
+      clean.familyId, clean.draftId);
+    const reqApplication469 = fcRealFamilyApplicationId469(
+      clean.applicationId, clean.draftId);
+    clean.applicationId = reqApplication469 || reqFamily469;
+    clean.applicationIdMasked = clean.applicationId
+      ? '•••' + clean.applicationId.slice(-4) : '';
+    clean.familyId = reqFamily469 || reqApplication469;
+    if (!clean.familyId) clean.familyIdSource = '';
+    if (clean.finalizeResponse
+        && typeof clean.finalizeResponse === 'object') {
+      clean.finalizeResponse = { ...clean.finalizeResponse,
+        familyId: clean.familyId,
+        applicationId: clean.applicationId,
+        applicationIdMasked: clean.applicationIdMasked };
+    }
+  }
   if (!(clean.status === 'submitted' && !clean.test && clean.familyId)) {
     clean.familyId = ''; clean.familyIdSource = '';
     if (clean.finalizeResponse && typeof clean.finalizeResponse === 'object') {
@@ -36151,22 +36190,65 @@ function fcRegistryHead455(record) {
   return null;
 }
 function fcRegistryKnownIds455() {
-  const out = { draft_id: '', family_id: '' };
+  const out = { draft_id: '', family_id: '',
+    application_id: '' };
   try {
     const r = requestResultState;
+    const rec = state.lastExtracted || {};
     if (r && r._headBinding
         && r._headBinding === requestResultHeadBinding()) {
       out.draft_id = String(r.draftId || '');
-      if (r.status === 'submitted' && !r.test) {
-        out.family_id = String(r.familyId || '');
-      }
     }
-    const rec = state.lastExtracted || {};
     if (!out.draft_id) {
       out.draft_id = String(rec.draft_id || rec.draftId || '');
     }
+    const candidates469 = [];
+    if (r && r._headBinding
+        && r._headBinding === requestResultHeadBinding()
+        && !r.test) {
+      candidates469.push(r.familyId, r.applicationId);
+    }
+    // State ID is bound to current family; accept it when its
+    // draft carrier matches known draft or no draft is known.
+    const recDraft469 = String(rec.draft_id
+      || rec.draftId || '').trim();
+    if (!recDraft469 || !out.draft_id
+        || recDraft469 === out.draft_id) {
+      candidates469.push(rec.family_id, rec.familyId,
+        rec.application_id, rec.applicationId);
+    }
+    for (const c469 of candidates469) {
+      const real469 = fcRealFamilyApplicationId469(
+        c469, out.draft_id);
+      if (real469) {
+        out.family_id = real469;
+        out.application_id = real469;
+        break;
+      }
+    }
   } catch (_) {}
   return out;
+}
+function fcRegistryFamilyApplicationIds469(result, draftId) {
+  const r469 = result || {};
+  const early469 = r469.earlyDraft465
+    && typeof r469.earlyDraft465 === 'object'
+    ? r469.earlyDraft465 : {};
+  const known469 = fcRegistryKnownIds455();
+  const candidates469 = [
+    r469.familyId, r469.family_id,
+    r469.applicationId, r469.application_id,
+    early469.familyId, early469.applicationId,
+    known469.family_id, known469.application_id,
+  ];
+  for (const c469 of candidates469) {
+    const real469 = fcRealFamilyApplicationId469(
+      c469, draftId);
+    if (real469) {
+      return { familyId: real469, applicationId: real469 };
+    }
+  }
+  return { familyId: '', applicationId: '' };
 }
 // (v4.9.463) Mongo save still showed generic "unreachable":
 // the 12s panel abort fired on slow mobile photo upload and
@@ -36287,12 +36369,74 @@ function fcRegistryLoadSaved455(saved) {
   importExtractedJson({ target: { files: [file], value: '' } });
   return true;
 }
+
+// (v4.9.469) Localhost panel test on real bhata: panel iframe
+// hostname is 127.0.0.1, so deviceIsLocalBypass() is true, but
+// MongoDB checker/save must still run when the parent is real
+// bhata and a device token exists (token header only). Dummy/
+// local parent remains bypass; no token/unknown parent skips
+// with exact status, never silently.
+function fcRegistryLocalGate469() {
+  const token469 = (typeof deviceToken === 'function')
+    ? String(deviceToken() || '').trim() : '';
+  let parent469 = '';
+  try {
+    parent469 = (typeof parentTargetOrigin === 'function')
+      ? String(parentTargetOrigin() || '') : '';
+  } catch (_) {}
+  if (!parent469 || parent469 === '*') {
+    try {
+      parent469 = new URLSearchParams(location.search || '')
+        .get('parent') || parent469;
+    } catch (_) {}
+  }
+  let parentHost469 = '';
+  let parentProtocol469 = '';
+  try {
+    const u469 = new URL(parent469);
+    parentHost469 = String(u469.hostname || '').toLowerCase();
+    parentProtocol469 = String(u469.protocol || '');
+  } catch (_) {}
+  const parentBhata469 = parentProtocol469 === 'https:'
+    && (parentHost469 === 'bhata.gov.bd'
+      || parentHost469.endsWith('.bhata.gov.bd'));
+  const localPanel469 = (typeof deviceIsLocalBypass === 'function')
+    && deviceIsLocalBypass();
+  if (parentBhata469 && token469) {
+    return { skip: false, localhostBhata: localPanel469,
+      reason: '' };
+  }
+  if (parentBhata469 && !token469) {
+    return { skip: true, localhostBhata: localPanel469,
+      reason: 'MongoDB save skipped — '
+        + (localPanel469 ? 'localhost panel on real bhata, '
+          : 'real bhata panel, ')
+        + 'but no device token. Activate this device, '
+        + 'then Auto-Fill again.' };
+  }
+  if (localPanel469) {
+    return { skip: true, localhostBhata: false,
+      reason: 'MongoDB save skipped — local/dummy test panel'
+        + (token469 ? '' : ' and no device token')
+        + '. Open the panel on real bhata to save.' };
+  }
+  if (!token469) {
+    return { skip: true, localhostBhata: false,
+      reason: 'MongoDB save skipped — no device token. '
+        + 'Activate this device, then Auto-Fill again.' };
+  }
+  return { skip: false, localhostBhata: false, reason: '' };
+}
 // Returns true to continue the press, false to stop it.
 async function fcRegistryCheck455(opts) {
   opts = opts || {};
   try {
-    if (typeof deviceIsLocalBypass === 'function'
-        && deviceIsLocalBypass()) return true;
+    const localGate469 = fcRegistryLocalGate469();
+    if (localGate469.skip) {
+      setStatus('Family checker skipped — '
+        + localGate469.reason, 'err');
+      return true;
+    }
     const head = fcRegistryHead455();
     if (!head) return true; // identity gates elsewhere name it
     if (fcRegistryBypass455 === head.key) return true;
@@ -36342,6 +36486,11 @@ async function fcRegistryCheck455(opts) {
     }
     if (payload.found && payload.saved) {
       const saved = payload.saved;
+      // (v4.9.469) Old record may carry Draft ID copied as
+      // Family ID; never display/propagate that wrong value.
+      saved.family_id = fcRealFamilyApplicationId469(
+        saved.family_id || saved.application_id,
+        saved.draft_id);
       // (v4.9.459) An AutoFill/consent snapshot is not a finished
       // family: never alert/load-stop on it. This press overwrites
       // the same head record with the latest data.
@@ -36505,13 +36654,16 @@ async function fcRegistrySave455Inner(result) {
   try {
     if (!result || !['autofill', 'consent', 'draft-ready',
       'submitted', 'stopped'].includes(result.status)) return false;
-    const draftId = String(result.draftId || '');
-    // (v4.9.465) First-page auto-save Family ID attaches to the
-    // MongoDB overwrite already at autofill/consent stage, not
-    // only after submit.
-    const familyId = (!result.test
-      && (result.status === 'submitted' || result.earlyDraft465))
-      ? String(result.familyId || '') : '';
+    const draftId = String(result.draftId
+      || fcRegistryKnownIds455().draft_id || '');
+    // (v4.9.469) Attach only separate validated 10-digit
+    // Family/Application ID at autofill/consent/submit;
+    // preserve captured real ID, drop old draft-as-family.
+    const ids469 = result.test
+      ? { familyId: '', applicationId: '' }
+      : fcRegistryFamilyApplicationIds469(result, draftId);
+    const familyId = ids469.familyId;
+    const applicationId = ids469.applicationId;
     // (v4.9.459) No Draft ID yet still saves: head NID+DOB exact
     // is the record key, IDs attach on a later overwrite.
     const head = fcRegistryHead455();
@@ -36522,8 +36674,11 @@ async function fcRegistrySave455Inner(result) {
     // Dedupe only a repeated final Request result; every AutoFill
     // click/refill carries a fresh sequence and always overwrites.
     if (!result._saveSeq459 && fcRegistrySavedKey455 === saveKey) return true;
-    if (typeof deviceIsLocalBypass === 'function'
-        && deviceIsLocalBypass()) return false;
+    const localGate469 = fcRegistryLocalGate469();
+    if (localGate469.skip) {
+      setStatus(localGate469.reason, 'err');
+      return false;
+    }
     if (stateHasBlobPhotos()) {
       await convertBlobPhotosInState().catch(() => null);
     }
@@ -36547,7 +36702,7 @@ async function fcRegistrySave455Inner(result) {
       result: {
         status: result.status, mode: result.mode || 'normal',
         draftId, familyId,
-        applicationId: result.applicationId || '',
+        applicationId,
         score: result.score === undefined ? null : result.score,
         photos: result.photos || null,
         missing: result.missing || [],
@@ -36599,7 +36754,10 @@ async function fcRegistrySave455Inner(result) {
       setStatus('Saved to MongoDB family checker — '
         + stageLabel459
         + (draftId ? ', Draft ' + draftId : '')
-        + (familyId ? ', Family ' + familyId : '')
+        + (familyId ? ', Family/Application ' + familyId
+          : (result.familyIdLookupError
+            ? ', Family/Application ID blank — '
+              + result.familyIdLookupError : ''))
         + ', photos ' + (out.photosDropped463 ? '0 (dropped: '
             + 'payload too large)' : photoCount
             - droppedPhotos463
@@ -36642,9 +36800,24 @@ async function fcRegistrySave455Inner(result) {
 async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
   try {
     const d = detail || {};
+    const known469 = fcRegistryKnownIds455();
     const draftId = String(d.draftId || d.draft_id
-      || fcRegistryKnownIds455().draft_id || '');
-    const familyId = String(d.familyId || d.family_id || '');
+      || known469.draft_id || '');
+    let familyId = String(d.familyId || d.family_id
+      || (d.earlyDraft465 && d.earlyDraft465.familyId) || '');
+    let applicationId = String(d.applicationId
+      || d.application_id
+      || (d.earlyDraft465
+        && d.earlyDraft465.applicationId) || '');
+    // (v4.9.469) Submit toast from a different draft/family
+    // must not attach its success-page ID to this panel family.
+    if (submitted && known469.draft_id && d.draftId
+        && String(d.draftId) !== String(known469.draft_id)
+        && fcRealFamilyApplicationId469(familyId, draftId)
+          !== known469.family_id) {
+      familyId = known469.family_id;
+      applicationId = known469.application_id;
+    }
     const status459 = submitted ? 'submitted'
       : (stage459 === 'consent' ? 'consent' : 'autofill');
     // (v4.9.459) Every click/refill overwrites the same head
@@ -36654,7 +36827,10 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
       status: status459,
       draftId, familyId,
       earlyDraft465: !!(d.earlyDraft465 && d.earlyDraft465.ok),
-      applicationId: d.applicationId || '',
+      applicationId,
+      familyIdLookupError: String(d.familyIdLookupError
+        || (d.earlyDraft465
+          && d.earlyDraft465.familyIdLookupError) || ''),
       mode: d.halnagad ? 'halnagad' : 'normal',
       updatedAt: new Date().toISOString(),
       _saveSeq459: ++fcRegistrySaveSeq459,

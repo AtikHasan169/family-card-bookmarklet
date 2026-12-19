@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v321';
+  const FC_INJECT_ACTUAL_VERSION = 'v323';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -290,9 +290,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v3', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v3';
-      coreScript.setAttribute('data-fc-core', 'core-v3');
+        ? new URL('fc-core.js?v=core-v4', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v4';
+      coreScript.setAttribute('data-fc-core', 'core-v4');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -15315,14 +15315,37 @@
     if (isSuccess && text
         && /submitted|submission|finali[sz]ed|জমা.*সফল|সফলভাবে.*জমা|আবেদন.*জমা/i.test(text)
         && !/draft/i.test(text)) {
-      try {
-        const q458 = new URLSearchParams(location.search || '');
-        window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
-          { detail: { kind: 'submitted',
-            text: text.replace(/\s+/g, ' ').slice(0, 300),
-            draftId: q458.get('draft_id') || '',
-            applicationId: q458.get('application_id') || '' } }));
-      } catch (_) {}
+      // (v4.9.469) Success page renders পরিবার আইডি after the
+      // toast. Wait bounded, capture that separate 10-digit ID
+      // (or query application_id); never use Draft ID as Family.
+      const submittedText469 = text.replace(/\s+/g, ' ').slice(0, 300);
+      const dispatchSubmitted469 = () => {
+        try {
+          const q458 = new URLSearchParams(location.search || '');
+          const draftId469 = q458.get('draft_id') || '';
+          let familyId469 = fcRealFamilyApplicationId469(
+            q458.get('application_id') || '', draftId469);
+          if (!familyId469) {
+            const pageText469 = String((document.body
+              && document.body.innerText) || '');
+            const m469 = pageText469.match(
+              /পরিবার\s*আইডি[^০-৯0-9]{0,40}([০-৯0-9]{10})/);
+            familyId469 = fcRealFamilyApplicationId469(
+              m469 ? m469[1] : '', draftId469);
+          }
+          window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
+            { detail: { kind: 'submitted', text: submittedText469,
+              draftId: draftId469,
+              familyId: familyId469,
+              applicationId: familyId469,
+              familyIdSource: familyId469
+                ? 'website success পরিবার আইডি' : '',
+              familyIdLookupError: familyId469 ? ''
+                : 'Family/Application ID not captured from website success page/query' } }));
+        } catch (_) {}
+      };
+      const timer469 = setTimeout(dispatchSubmitted469, 1200);
+      try { if (timer469 && typeof timer469.unref === 'function') timer469.unref(); } catch (_) {}
     }
     if ((isError || isWarning) && text) {
       const clean = text.replace(/\s+/g, ' ').replace(/\s*×\s*$/, '').slice(0, 300);
@@ -16808,6 +16831,8 @@
             || (lastDetail && lastDetail.draftId) || ''),
           familyId: String((earlyDraft465
             && earlyDraft465.familyId) || ''),
+          applicationId: String((earlyDraft465
+            && earlyDraft465.applicationId) || ''),
           message: 'Tab Auto gathered ' + done.join(', ')
             + ' but could not leave ' + info.key
             + ': Next did not advance after Next button, goNextTab and goToTab (website validation).'
@@ -16830,6 +16855,8 @@
         || (lastDetail && lastDetail.draftId) || ''),
       familyId: String((earlyDraft465
         && earlyDraft465.familyId) || ''),
+      applicationId: String((earlyDraft465
+        && earlyDraft465.applicationId) || ''),
       message: (gathered458.length
         ? 'Tab Auto gathered all tabs. Done: ' + (done.join(', ') || 'none')
           + '. Incomplete: ' + gathered458.join(' | ')
@@ -16839,6 +16866,196 @@
         + (earlyDraft465 ? ' ' + earlyDraft465.message : '') };
     fcDispatchAutofill(payload, out);
     return out;
+  }
+
+  // (v4.9.469) Draft ID (8-digit) and Family/Application ID
+  // (separate 10-digit) are different IDs. Only a validated
+  // 10-digit value different from the draft may ever be saved
+  // as family_id/applicationId; lookup failure stays blank
+  // with the exact reason, never a copied Draft ID.
+  function fcFamilyApplicationIdFrom469(obj, draftId, submitted) {
+    if (!obj || typeof obj !== 'object') return '';
+    const ids469 = (typeof fcReqIdsFrom === 'function')
+      ? fcReqIdsFrom(obj, draftId) : {};
+    const fam469 = (typeof fcReqFamilyFrom === 'function')
+      ? fcReqFamilyFrom(obj, { submitted: !!submitted }) : {};
+    const candidates469 = [
+      ids469.applicationId, fam469.familyId,
+      obj.application_id, obj.applicationId,
+      obj.family_id, obj.familyId,
+      obj.data && obj.data.application_id,
+      obj.data && obj.data.applicationId,
+      obj.data && obj.data.family_id,
+      obj.data && obj.data.familyId,
+      obj.application && obj.application.application_id,
+      obj.application && obj.application.applicationId,
+      obj.application && obj.application.family_id,
+      obj.application && obj.application.familyId,
+      obj.beneficiary && obj.beneficiary.application_id,
+      obj.beneficiary && obj.beneficiary.applicationId,
+      obj.beneficiary && obj.beneficiary.family_id,
+      obj.beneficiary && obj.beneficiary.familyId,
+    ];
+    for (const c469 of candidates469) {
+      const real469 = fcRealFamilyApplicationId469(c469, draftId);
+      if (real469) return real469;
+    }
+    return '';
+  }
+  async function fcCaptureFamilyApplicationId469(
+      owner, payload, draftId, response) {
+    const draft469 = String(draftId || '').trim();
+    const blank469 = (reason) => ({ familyId: '',
+      applicationId: '', familyIdSource: '',
+      familyIdLookupError: reason });
+    if (!draft469) {
+      return blank469('Family/Application ID lookup skipped: '
+        + 'no Draft ID');
+    }
+    const fromResponse469 = fcFamilyApplicationIdFrom469(
+      response, draft469, true);
+    if (fromResponse469) {
+      return { familyId: fromResponse469,
+        applicationId: fromResponse469,
+        familyIdSource: 'save response application_id',
+        familyIdLookupError: '' };
+    }
+    const payloadDraft469 = String((payload
+      && (payload.draft_id || payload.draftId)) || '').trim();
+    if (payloadDraft469 === draft469) {
+      const kept469 = fcFamilyApplicationIdFrom469(
+        payload, draft469, true);
+      if (kept469) {
+        return { familyId: kept469, applicationId: kept469,
+          familyIdSource: 'preserved captured Family/Application ID',
+          familyIdLookupError: '' };
+      }
+    }
+    const ownerDraft469 = String((owner
+      && (owner.editingDraftId || owner.draftId
+        || (owner.data && owner.data.draft_id))) || '').trim();
+    if (ownerDraft469 === draft469) {
+      const ownerId469 = fcFamilyApplicationIdFrom469(
+        owner, draft469, true)
+        || fcFamilyApplicationIdFrom469(
+          owner && owner.data, draft469, true)
+        || fcFamilyApplicationIdFrom469(
+          owner && owner.beneficiary, draft469, true);
+      if (ownerId469) {
+        return { familyId: ownerId469,
+          applicationId: ownerId469,
+          familyIdSource: 'live form application_id',
+          familyIdLookupError: '' };
+      }
+    }
+    if (!owner || !owner.$axios
+        || typeof fcReqApiUrl !== 'function'
+        || typeof fcReqListRows !== 'function'
+        || typeof fcReqIdsFrom !== 'function') {
+      return blank469('Family/Application ID lookup failed: '
+        + 'website API context unavailable');
+    }
+    const headId469 = fcPayloadHeadId(payload || {});
+    if (!headId469) {
+      return blank469('Family/Application ID lookup failed: '
+        + 'head ID missing');
+    }
+    try {
+      let exactRow469 = null;
+      let exactCount469 = 0;
+      let rowFamily469 = '';
+      for (let page469 = 1; page469 <= 5; page469++) {
+        const res469 = await owner.$axios.get(
+          fcReqApiUrl(owner, 'family-card/applications/drafts'), {
+            params: { search: headId469, page: page469,
+              per_page: 50 },
+            timeout: 30000 });
+        const parsed469 = fcReqListRows(
+          (res469 && res469.data) || {});
+        if (parsed469.unknown) {
+          return blank469('Family/Application ID lookup failed: '
+            + 'draft list ' + (parsed469.reason
+              || 'response unreadable'));
+        }
+        for (const row469 of parsed469.rows) {
+          const rowIds469 = fcReqIdsFrom(row469);
+          const rowDraft469 = String(rowIds469.draftId
+            || rowIds469.recordId || '').trim();
+          if (rowDraft469 !== draft469) continue;
+          const rowHead469 = (typeof fcReqRowIdentity === 'function')
+            ? fcReqRowIdentity(row469) : '';
+          if (rowHead469 && typeof fcIdsMatch === 'function'
+              && !fcIdsMatch(headId469, rowHead469)) {
+            return blank469('Family/Application ID lookup stopped: '
+              + 'exact draft row belongs to a different head');
+          }
+          exactCount469++;
+          exactRow469 = row469;
+          rowFamily469 = fcFamilyApplicationIdFrom469(
+            row469, draft469, true);
+        }
+        if (!parsed469.rows.length) break;
+        if (parsed469.hasTotal
+            && page469 * 50 >= parsed469.total) break;
+        if (!parsed469.hasTotal
+            && parsed469.rows.length < 50) break;
+      }
+      if (!exactRow469) {
+        return blank469('Family/Application ID lookup failed: '
+          + 'exact draft row not found in draft list');
+      }
+      if (exactCount469 > 1) {
+        return blank469('Family/Application ID lookup stopped: '
+          + 'multiple exact draft rows found');
+      }
+      const detailRes469 = await owner.$axios.get(
+        fcReqApiUrl(owner,
+          'family-card/applications/draft/'
+            + encodeURIComponent(draft469)),
+        { params: { lang: 'bn' }, timeout: 30000 });
+      const detailBody469 = (detailRes469
+        && detailRes469.data) || {};
+      if (typeof fcBodyFailed === 'function'
+          && fcBodyFailed(detailBody469)) {
+        return blank469('Family/Application ID lookup failed: '
+          + 'draft detail read-back rejected');
+      }
+      const detailHead469 = (typeof fcReqHeadDetailFrom === 'function')
+        ? fcReqHeadDetailFrom(detailBody469, payload) : {};
+      if (!detailHead469.id
+          && typeof fcReqRowIdentity === 'function') {
+        detailHead469.id = fcReqRowIdentity(
+          detailBody469.data || detailBody469.application
+            || detailBody469);
+      }
+      const verdict469 = (typeof fcReqIdentityVerdict === 'function')
+        ? fcReqIdentityVerdict(payload, detailHead469)
+        : { ok: false, reason: 'identity checker unavailable' };
+      if (!verdict469.ok) {
+        return blank469('Family/Application ID lookup stopped: '
+          + 'draft detail identity not proven for this head'
+          + (verdict469.reason
+            ? ' (' + verdict469.reason + ')' : ''));
+      }
+      const captured469 = fcFamilyApplicationIdFrom469(
+        detailBody469, draft469, true) || rowFamily469;
+      if (!captured469) {
+        return blank469('Family/Application ID lookup failed: '
+          + 'exact draft row/detail returned no separate '
+          + '10-digit application_id');
+      }
+      return { familyId: captured469,
+        applicationId: captured469,
+        familyIdSource: 'draft list আবেদন আইডি',
+        familyIdLookupError: '' };
+    } catch (e469) {
+      const status469 = Number(e469 && e469.response
+        && e469.response.status) || 0;
+      return blank469('Family/Application ID lookup failed: '
+        + (status469 ? 'draft list/detail HTTP ' + status469
+          : String((e469 && e469.message) || e469
+            || 'network error')));
+    }
   }
   // (v4.9.465) First-page auto-save: saving one page (Personal)
   // to draft gives the Family ID early, so the rest of the fill,
@@ -16857,20 +17074,20 @@
     const headDob = fcNormalizeDobIso((payload.head || {}).dob
       || (payload.head || {}).date_of_birth || '');
     if (!headId || !headDob) {
-      return { ok: false, draftId: '', familyId: '',
+      return { ok: false, draftId: '', familyId: '', applicationId: '',
         message: 'First-page auto-save skipped: head ID/DOB '
           + 'missing in panel data.' };
     }
     if (!fcStrictVerified(headId, allVms, headDob)) {
       return { ok: false, skipped: 'pending-verification',
-        draftId: '', familyId: '',
+        draftId: '', familyId: '', applicationId: '',
         message: 'First-page auto-save pending Verify: draft/'
           + 'Family ID will be created automatically after '
           + 'Verify, on the first filled page.' };
     }
     const live465 = fcLiveIdentityState(allVms, headId, headDob);
     if (!live465.matched) {
-      return { ok: false, draftId: '', familyId: '',
+      return { ok: false, draftId: '', familyId: '', applicationId: '',
         message: 'First-page auto-save stopped: live form '
           + 'identity is not this head exact — nothing saved '
           + 'into any draft ID.' };
@@ -16878,7 +17095,7 @@
     const owner465 = [vmHead, ...(allVms || [])].find((v) => v
       && typeof v.saveDraftModule === 'function');
     if (!owner465) {
-      return { ok: false, draftId: '', familyId: '',
+      return { ok: false, draftId: '', familyId: '', applicationId: '',
         message: 'First-page auto-save failed: website draft '
           + 'save method not found on this page.' };
     }
@@ -16901,7 +17118,7 @@
         }),
       ]);
     } catch (e465) {
-      return { ok: false, draftId: '', familyId: '',
+      return { ok: false, draftId: '', familyId: '', applicationId: '',
         message: 'First-page auto-save failed: '
           + String((e465 && e465.message) || e465)
           + ' — fill continues, press Auto-Fill again to retry '
@@ -16915,7 +17132,7 @@
       || (owner465.data && owner465.data.draft_id) || '').trim();
     if (!res465 || res465.success === false || res465.skipped
         || !draftId465) {
-      return { ok: false, draftId: '', familyId: '',
+      return { ok: false, draftId: '', familyId: '', applicationId: '',
         message: 'First-page auto-save failed: '
           + String((res465 && (res465.skippedLabel
             || res465.message)) || 'website returned no draft ID')
@@ -16942,10 +17159,20 @@
         } catch (_) {}
       }
     } catch (_) {}
+    const captured469 = await fcCaptureFamilyApplicationId469(
+      owner465, payload, draftId465, res465);
     return { ok: true, draftId: draftId465,
-      familyId: draftId465,
-      message: 'First page auto-saved to draft — Family ID '
-        + draftId465 + ' created early for this head.' };
+      familyId: captured469.familyId,
+      applicationId: captured469.applicationId,
+      familyIdSource: captured469.familyIdSource,
+      familyIdLookupError: captured469.familyIdLookupError,
+      message: 'First page auto-saved to draft — Draft ID '
+        + draftId465 + ' created early for this head.'
+        + (captured469.familyId
+          ? ' Family/Application ID ' + captured469.familyId
+            + ' captured from ' + captured469.familyIdSource + '.'
+          : ' ' + captured469.familyIdLookupError
+            + '; Draft ID was not used as Family ID.') };
   }
   function fcReplaceExcessMemberRows(vmMembers, targetMemberList, payload) {
     const rows = vmMembers && Array.isArray(vmMembers.familyMembers)
@@ -19037,6 +19264,10 @@
               || (vmHead.data && vmHead.data.draft_id))) || ''),
           familyId: String((earlyDraft465
             && earlyDraft465.familyId) || ''),
+          applicationId: String((earlyDraft465
+            && earlyDraft465.applicationId) || ''),
+          familyIdLookupError: String((earlyDraft465
+            && earlyDraft465.familyIdLookupError) || ''),
           message: (alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
             : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`)
@@ -21680,6 +21911,65 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcScheduleWebsiteCountRefresh(requestFinalDone
         ? 'halnagad-submit' : 'halnagad-draft');
     }
+    // (v4.9.469) Halnagad draft ID is not Family ID. Capture
+    // only a separate validated 10-digit ID from finalize/
+    // beneficiary/live carriers, else exact draft lookup.
+    let halIds469 = { draftId: '', familyId: '',
+      applicationId: '', familyIdSource: '',
+      familyIdLookupError: '', earlyDraft465: null };
+    try {
+      const vmD469 = halnagadVmNow() || {};
+      const benD469 = vmD469.beneficiary || {};
+      const draft469 = String(vmD469.draftId
+        || vmD469.editingDraftId || benD469.draft_id || '');
+      let captured469 = null;
+      const carrier469 = fcFamilyApplicationIdFrom469(
+        requestFinalizeBody || {}, draft469, requestFinalDone)
+        || fcFamilyApplicationIdFrom469(
+          { beneficiary: benD469 }, draft469, requestFinalDone)
+        || fcFamilyApplicationIdFrom469(
+          vmD469, draft469, requestFinalDone);
+      if (carrier469) {
+        captured469 = { familyId: carrier469,
+          applicationId: carrier469,
+          familyIdSource: requestFinalDone
+            ? 'halnagad finalize/beneficiary application_id'
+            : 'halnagad beneficiary application_id',
+          familyIdLookupError: '' };
+      } else if (draft469) {
+        captured469 = await fcCaptureFamilyApplicationId469(
+          vmD469, payload, draft469, requestFinalizeBody || null);
+      } else {
+        captured469 = { familyId: '', applicationId: '',
+          familyIdSource: '',
+          familyIdLookupError: 'Family/Application ID lookup '
+            + 'skipped: no halnagad Draft ID' };
+      }
+      halIds469 = { draftId: draft469,
+        familyId: captured469.familyId,
+        applicationId: captured469.applicationId,
+        familyIdSource: captured469.familyIdSource,
+        familyIdLookupError: captured469.familyIdLookupError,
+        earlyDraft465: draft469 ? { ok: true,
+          draftId: draft469,
+          familyId: captured469.familyId,
+          applicationId: captured469.applicationId,
+          familyIdSource: captured469.familyIdSource,
+          familyIdLookupError: captured469.familyIdLookupError,
+          message: 'Halnagad Draft ID ' + draft469
+            + ' bound from the first saved tab.'
+            + (captured469.familyId
+              ? ' Family/Application ID '
+                + captured469.familyId + ' captured from '
+                + captured469.familyIdSource + '.'
+              : ' ' + captured469.familyIdLookupError
+                + '; Draft ID was not used as Family ID.') }
+          : null };
+    } catch (e469) {
+      halIds469.familyIdLookupError =
+        'Family/Application ID lookup failed: '
+        + String((e469 && e469.message) || e469);
+    }
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
       detail: { ...base, _fcBinding: payload && payload._fcBinding ? { ...payload._fcBinding } : null,
         version: FC_INJECT_VERSION,
@@ -21695,23 +21985,8 @@ candidates.sort((a, b) => a.rank - b.rank);
         requestResult: (payload && payload._fcRequestMode) ? fcReqResultClone() : undefined,
         imageProof: halImageProof444,
         gathered458,
-        // (v4.9.465) Halnagad first tab save already creates/
-        // binds the draft early in its sequence; report that
-        // same ID as Family ID so MongoDB overwrite carries it.
-        ...(() => { try {
-          const vmD = halnagadVmNow() || {};
-          const benD = vmD.beneficiary || {};
-          const id465 = String(vmD.draftId || vmD.editingDraftId
-            || benD.draft_id || benD.id || '');
-          return { draftId: id465, familyId: id465,
-            earlyDraft465: id465 ? { ok: true, draftId: id465,
-              familyId: id465,
-              message: 'Halnagad draft/Family ID ' + id465
-                + ' bound from the first saved tab.' } : null };
-        } catch (_) {
-          return { draftId: '', familyId: '',
-            earlyDraft465: null };
-        } })(),
+        // (v4.9.469) Separate Draft/Family IDs (see above).
+        ...halIds469,
         photos: (() => {
           const ph = { ...((base && base.photos) || {}) };
           delete ph.pendingVerification; delete ph.deferred;
@@ -49598,10 +49873,17 @@ candidates.sort((a, b) => a.rank - b.rank);
         ...prefixKeys('address_', pullAddress),
         ...prefixKeys('permanent_address_', pullPermanentAddress),
         same_as_permanent: (() => {
-          const flag = (vm && vm.sameAsPermanent !== undefined)
-            ? vm.sameAsPermanent
-            : (d.same_as_permanent ?? (vm && vm.addressForm
-              && vm.addressForm.same_as_permanent));
+          // (v4.9.468) Pull handler has vmHead/vmMembers/allVms,
+          // never a bare vm. The live address owner carries the
+          // sameAsPermanent tick; d/addressForm are fallbacks.
+          const addrOwner468 = fcAddressLiveOwner(allVms)
+            || vmHead || vmMembers || null;
+          const flag = (addrOwner468
+              && addrOwner468.sameAsPermanent !== undefined)
+            ? addrOwner468.sameAsPermanent
+            : (d.same_as_permanent ?? (addrOwner468
+              && addrOwner468.addressForm
+              && addrOwner468.addressForm.same_as_permanent));
           if (flag !== undefined && flag !== null && flag !== '') {
             return (flag === true || Number(flag) === 1) ? 1 : 0;
           }

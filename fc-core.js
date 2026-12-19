@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.464, core-v3)
+/* Family Card Pro — shared core (v4.9.469, core-v4)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,8 +7,17 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v3';
+const FC_CORE_VERSION = 'core-v4';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
+// (v4.9.469) Separate 10-digit Family/Application ID only;
+// never the 8-digit Draft ID copied as Family ID.
+function fcRealFamilyApplicationId469(value, draftId) {
+  const raw = String(value ?? '')
+    .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)).trim();
+  if (!/^\d{10}$/.test(raw)) return '';
+  return raw === String(draftId || '').trim() ? '' : raw;
+}
+
 // ---- constants (single copy; fc-tables-v1.json can update) ----
 const FC_BANK_DEFAULT = {"bank_id": 1, "branch_id": 7815, "district_id": 48};
 const FC_CHAPRA_WARDS = {"7": 42765, "8": 42766, "9": 42767};
