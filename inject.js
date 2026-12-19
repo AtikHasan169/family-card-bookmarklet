@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v323';
+  const FC_INJECT_ACTUAL_VERSION = 'v325';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11772,6 +11772,131 @@
     }
     return touched||!!el;
   }
+  // (v4.9.471) Consent page shrunk / Submit disabled: setting
+  // Vue data alone left the bhata consent section collapsed
+  // (stale Vuetify height) and the actual checkbox component /
+  // Submit gate un-updated, while status claimed complete.
+  // Expand the section, click the real checkbox component if
+  // it is still unchecked, then verify checkbox checked AND
+  // Submit enabled before consent may report complete.
+  function fcClearSectionHeight471(el) {
+    if (!el || !el.style) return;
+    el.style.height = 'auto';
+    el.style.maxHeight = 'none';
+    el.style.overflow = 'visible';
+  }
+  function fcExpandConsentSection471(allVms) {
+    try {
+      const el = consentCheckboxEl(allVms);
+      let node = el;
+      for (let i = 0; node && i < 12; i++) {
+        const cls = String(node.className || '');
+        if (i === 0 || /v-window|v-tabs|v-card|v-expansion|section|consent|declaration/i.test(cls)
+            || (node.style && node.style.height)) {
+          fcClearSectionHeight471(node);
+        }
+        node = node.parentElement;
+      }
+      if (typeof fcExpandTabPanel438 === 'function') {
+        fcExpandTabPanel438();
+      }
+      if (el && el.scrollIntoView) {
+        el.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
+      return !!el;
+    } catch (_) { return false; }
+  }
+  function fcConsentSubmitBtn471() {
+    try {
+      if (typeof document === 'undefined'
+          || !document.querySelectorAll) return null;
+      return [...document.querySelectorAll('button')].find((b) =>
+        !(b.closest && b.closest(
+          '#fc-floating-root,#fc-helper-root,#fc-seq-status'))
+        && /সাবমিট করুন|submit/i.test(b.textContent || '')
+        && !/পিডিএফ|pdf/i.test(b.textContent || '')) || null;
+    } catch (_) { return null; }
+  }
+  function fcConsentGateState471(vmHead, allVms, headTarget) {
+    const el = consentCheckboxEl(allVms);
+    const checked = el ? !!el.checked
+      : consentStatus(vmHead, allVms, headTarget) === 'checked';
+    const btn = fcConsentSubmitBtn471();
+    const submitDisabled = btn ? !!(btn.disabled
+      || btn.getAttribute && btn.getAttribute('aria-disabled') === 'true'
+      || /v-btn--disabled|disabled/.test(String(btn.className || '')))
+      : null;
+    return { checkboxFound: !!el, checked, submitFound: !!btn,
+      submitDisabled };
+  }
+  async function fcVerifyConsentGate471(vmHead, allVms, headTarget) {
+    // Normal form only; halnagad consent stays manual.
+    if (fcOnHalnagadForm(allVms)) {
+      return { ok: false, manual: true,
+        reason: 'halnagad consent is manual only' };
+    }
+    let state = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      fcExpandConsentSection471(allVms);
+      state = fcConsentGateState471(vmHead, allVms, headTarget);
+      if (state.checked && state.submitDisabled === false) {
+        return { ok: true, ...state, reason: '' };
+      }
+      if (state.checked && !state.submitFound) {
+        // Submit not rendered yet (consent tab not mounted):
+        // checked checkbox is the available proof, named exact.
+        return { ok: true, ...state,
+          reason: 'Submit button not rendered yet' };
+      }
+      const el = consentCheckboxEl(allVms);
+      if (el && !el.checked) {
+        // Click the actual Vuetify checkbox component so its
+        // own change handler updates the Submit gate.
+        try {
+          const wrap = el.closest ? el.closest('.v-input') : null;
+          const target = (wrap && wrap.querySelector
+            && wrap.querySelector('.v-input__slot,label')) || el;
+          if (target && typeof target.click === 'function') {
+            target.click();
+          }
+        } catch (_) {}
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      state = fcConsentGateState471(vmHead, allVms, headTarget);
+      if (!state.checked) {
+        applyConsentValue(vmHead, allVms, headTarget, true);
+        try {
+          const el2 = consentCheckboxEl(allVms);
+          if (el2) {
+            el2.dispatchEvent(new Event('input', { bubbles: true }));
+            el2.dispatchEvent(new Event('change', { bubbles: true }));
+            const wrap2 = el2.closest
+              ? el2.closest('.v-input') : null;
+            const cv2 = wrap2 && wrap2.__vue__;
+            if (cv2 && typeof cv2.$emit === 'function') {
+              cv2.$emit('input', 1);
+              cv2.$emit('change', 1);
+            }
+          }
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    state = fcConsentGateState471(vmHead, allVms, headTarget);
+    if (state.checked && state.submitDisabled === false) {
+      return { ok: true, ...state, reason: '' };
+    }
+    if (state.checked && !state.submitFound) {
+      return { ok: true, ...state,
+        reason: 'Submit button not rendered yet' };
+    }
+    const reason = !state.checkboxFound
+      ? 'consent checkbox not found on the consent section'
+      : !state.checked
+        ? 'consent checkbox still unchecked after tick attempt'
+        : 'Submit button still disabled after consent tick';
+    return { ok: false, ...state, reason };
+  }
   function fcConsentFreshExtras(nodes, photoResults){
     const freshExtras={optionUnfilled:[],landingPending:[],
       photoResults:photoResults||null,cashUsage:null};
@@ -11848,6 +11973,17 @@
       }
       if(consentManualUntick)return false;
       applyConsentValue(nodes.vmHead,nodes.allVms,ht,true);
+      // (v4.9.471) Expand + prove Submit gate; exact warning
+      // if the website gate still does not open.
+      fcExpandConsentSection471(nodes.allVms);
+      void fcVerifyConsentGate471(nodes.vmHead, nodes.allVms, ht)
+        .then((gate471) => {
+          if (!gate471.ok) {
+            try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
+              {detail:{kind:'warning',
+                text:'Consent gate: ' + gate471.reason}}));}catch(_){}
+          }
+        }).catch(() => {});
       return true;
     }catch(_){return false;}
   }
@@ -16361,7 +16497,7 @@
   // after that leave the section shrunk with fields hidden
   // (programme/cash/external/consent). Clear stale inline
   // height, force update, resize, scroll into view.
-  function fcExpandTabPanel438(doc) {
+  function fcExpandTabPanel438(doc, opts471) {
     doc = doc || (typeof document !== 'undefined' ? document : null);
     if (!doc || !doc.querySelector) return false;
     let panel = null;
@@ -16377,14 +16513,27 @@
       el.style.overflow = 'visible';
     };
     clear438(panel);
+    // (v4.9.471) Programme/Cash/Consent sections stayed shrunk
+    // with white space: stale height also sits on deeper
+    // ancestors and on section containers inside the panel.
+    // Clear every section container, never menus/popups.
     let node = panel.parentElement;
-    for (let i = 0; node && i < 4; i++) {
+    for (let i = 0; node && i < 10; i++) {
       const cls = String(node.className || '');
-      if (/v-window__container|v-tabs-items|v-window\b/.test(cls)) {
+      if (/v-window__container|v-tabs-items|v-window\b|v-card|v-expansion/.test(cls)
+          || (node.style && node.style.height)) {
         clear438(node);
       }
       node = node.parentElement;
     }
+    try {
+      if (panel.querySelectorAll) {
+        panel.querySelectorAll(
+          '.v-window__container,.v-tabs-items,.v-card,'
+          + '.v-expansion-panel-content,.v-expansion-panel-content__wrap')
+          .forEach((el) => clear438(el));
+      }
+    } catch (_) {}
     try {
       const vm = panel.__vue__;
       if (vm && typeof vm.$forceUpdate === 'function') {
@@ -16402,11 +16551,25 @@
       }
     } catch (_) {}
     try {
-      if (panel.scrollIntoView) {
+      if (!(opts471 && opts471.scroll === false)
+          && panel.scrollIntoView) {
         panel.scrollIntoView({ behavior: 'auto', block: 'start' });
       }
     } catch (_) {}
     return true;
+  }
+  // (v4.9.471) Vuetify re-applies stale height after render/
+  // transition, so one clear shrinks again. Repeat bounded.
+  function fcExpandTabPanelSoon471() {
+    try {
+      fcExpandTabPanel438();
+      [350, 900, 1800].forEach((ms) => {
+        const t = setTimeout(() => {
+          try { fcExpandTabPanel438(); } catch (_) {}
+        }, ms);
+        if (t && t.unref) t.unref();
+      });
+    } catch (_) {}
   }
   function fcTabProgress436(mode, key, phase, extra, detail) {
     try {
@@ -16422,9 +16585,8 @@
       }
       if (info && info.vm && info.vm.$forceUpdate) info.vm.$forceUpdate();
       if (phase === 'filled' || phase === 'stopped'
-          || phase === 'next') {
-        fcExpandTabPanel438();
-        setTimeout(() => fcExpandTabPanel438(), 350);
+          || phase === 'next' || phase === 'waiting') {
+        fcExpandTabPanelSoon471();
       }
       try {
         const oldHud = document.getElementById('fc-tab-hud436');
@@ -16443,7 +16605,9 @@
     // stops here — watcher cleared, pill complete then
     // cleared, never 'press Next yourself'.
     const finalConsent449 = info.key === 'consent'
-      && !missing.length && (!detail || detail.success !== false);
+      && !missing.length && (!detail || detail.success !== false)
+      && (!detail || !detail.consent
+        || detail.consent === 'ticked');
     const out = { ...(detail || {}), version: FC_INJECT_VERSION,
       autofillMode428: 'tab', tabKey428: info.key,
       success: !missing.length && (!detail || detail.success !== false),
@@ -16596,7 +16760,9 @@
       const detail435 = await fcResidentSectionHandler435(
         w.kind)(w.payload);
       const finalConsent449r = key === 'consent'
-        && !(detail435 && detail435.success === false);
+        && !(detail435 && detail435.success === false)
+        && !(detail435 && detail435.consentMissing
+          && detail435.consentMissing.length);
       fcTabProgress436('tab', key,
         detail435 && detail435.success === false
           ? 'stopped' : 'filled',
@@ -16845,7 +17011,9 @@
       }
       fcTabProgress436('tab-auto',
         fcNormalTabInfo428().key, 'waiting', 'tab arrived');
+      fcExpandTabPanelSoon471();
     }
+    fcExpandTabPanelSoon471();
     fcTabProgress436('tab-auto', done[done.length - 1] || 'consent',
       'filled', 'complete: ' + done.join(' → '));
     const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
@@ -19205,7 +19373,12 @@
       // tabs do not touch consent at all.
       const routeFlipped = !seqOpts.inner && fcOnHalnagadForm(allVms);
       // Halnagad consent manual only: never evaluate/tick/untick.
-      const consentEvaluate = !seqOpts.inner && !fcHalForm && !routeFlipped && scopeIs428('consent');
+      // (v4.9.471) Inner Tab Auto/Tab Fill consent tab MUST
+      // evaluate too: the old !inner gate meant the consent
+      // tab reported filled/complete without ever ticking the
+      // checkbox, leaving Submit disabled. scopeIs428 limits
+      // inner evaluation to the consent tab itself.
+      const consentEvaluate = !fcHalForm && !routeFlipped && scopeIs428('consent');
       const consentMissing = consentEvaluate
         ? consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras) : [];
       // (v141) Partial normal flow: consent is never
@@ -19217,8 +19390,9 @@
           && !consentMissing.some((x) => /pending NID verification/i.test(x))) {
         consentMissing.push('NID verification pending');
       }
-      const consentWant = consentEvaluate && !preVerifyConsent
+      let consentWant = consentEvaluate && !preVerifyConsent
         && consentMissing.length === 0;
+      let consentGate471 = null;
       if (consentEvaluate) {
         const pendingPhoto = !!(photoResults && (photoResults.pendingVerification || photoResults.deferred));
         consentContext = { targetMemberList, counts, defs, extras: consentExtras, at: Date.now(),
@@ -19231,9 +19405,22 @@
         if (!preVerifyConsent) {
           applyConsentValue(vmHead,allVms,headTarget,consentWant);
           if (consentWant) consentManualUntick = false;
+          // (v4.9.471) Expand consent section and prove the
+          // real gate: checkbox checked + Submit enabled.
+          // Failure is exact missing, never false complete.
+          fcExpandConsentSection471(allVms);
+          if (consentWant) {
+            consentGate471 = await fcVerifyConsentGate471(
+              vmHead, allVms, headTarget);
+            if (!consentGate471.ok) {
+              consentWant = false;
+              consentMissing.push('Consent gate: '
+                + consentGate471.reason);
+            }
+          }
         }
       }
-      const consentNote=(fcHalForm||seqOpts.inner)?' Consent: manual only on halnagad.':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (form complete).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.'))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const consentNote=fcHalForm?' Consent: manual only on halnagad.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (form complete, Submit enabled).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
@@ -19255,8 +19442,9 @@
           rowsReordered,
           cashUsage,
           photos: photoResults,
-          consent: (fcHalForm||seqOpts.inner)?'manual':(preVerifyConsent?'pending-verification':(consentWant?'ticked':'blocked')),
+          consent: fcHalForm?'manual':(!consentEvaluate?'not-evaluated':(preVerifyConsent?'pending-verification':(consentWant?'ticked':'blocked'))),
           consentMissing,
+          consentGate471,
           earlyDraft465,
           draftId: String((earlyDraft465 && earlyDraft465.draftId)
             || (photoResults && photoResults.draftId)
@@ -19277,6 +19465,21 @@
           || (vmHead && (vmHead.editingDraftId
             || (vmHead.data && vmHead.data.draft_id)))) {
         fcScheduleWebsiteCountRefresh('autofill-draft');
+      }
+      // (v4.9.471) Full mode: active section fully expanded,
+      // no collapsed height left behind (no scroll jump).
+      if (!seqOpts.inner) {
+        try {
+          fcExpandTabPanel438(null, { scroll: false });
+          [350, 900].forEach((ms) => {
+            const t471 = setTimeout(() => {
+              try {
+                fcExpandTabPanel438(null, { scroll: false });
+              } catch (_) {}
+            }, ms);
+            if (t471 && t471.unref) t471.unref();
+          });
+        } catch (_) {}
       }
       if (!seqOpts.inner && !seqOpts.dataOnly426 && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, resultDetail);
       if (!seqOpts.inner && !seqOpts.dataOnly426 && !seqOpts.requestMode && !fcHalForm
@@ -45442,6 +45645,270 @@ candidates.sort((a, b) => a.rank - b.rank);
     return { images, missing };
   }
 
+
+  // (v4.9.470) Submitted website read-back for MongoDB save.
+  // Cause: website submit success saved panel lastExtracted +
+  // panel photos, so a field/photo that never filled, or a photo
+  // uploaded directly on the website, was missing/wrong in
+  // MongoDB/Admin. The panel now sends head NID+DOB + validated
+  // Family/Application ID + Draft ID; the injector reads the
+  // actual applied/draft/halnagad record exact by ID, proves
+  // head NID+DOB with the existing verdict, downloads the
+  // applicant/signature/house photo bytes from that record, and
+  // returns record+photos. Identity/ID mismatch is a hard stop
+  // (mismatch:true, panel saves nothing); a plain read-back or
+  // photo failure returns ok:false/missingPhotos so the panel
+  // saves its fallback with an exact warning, never silently
+  // claiming exact website data.
+  function fcSubmittedPhotoValues470(record, slot) {
+    const out = [];
+    const roots = [];
+    const pushRoot = (v) => {
+      if (v && typeof v === 'object' && !Array.isArray(v)
+          && !roots.includes(v)) roots.push(v);
+    };
+    const walk = (v, depth) => {
+      if (!v || typeof v !== 'object' || Array.isArray(v)
+          || depth > 3) return;
+      pushRoot(v);
+      for (const k of ['data', 'application', 'beneficiary',
+          'head', 'applicant', 'media', 'photos']) {
+        walk(v[k], depth + 1);
+      }
+    };
+    walk(record, 0);
+    const keys470 = [slot, slot + '_url', slot + 'Url',
+      slot === 'image' ? 'imageUrl' : slot === 'signature'
+        ? 'signUrl' : 'houseImageUrl'];
+    for (const root of roots) {
+      for (const k of keys470) {
+        const v = fcReqPhotoValueString(root[k]);
+        if (v && !isPlaceholderPhotoValue(v)
+            && !out.some((x) => fcPhotoStoredKeysEqual(x, v)
+              || x === v)) out.push(v);
+      }
+    }
+    return out;
+  }
+  async function fcSubmittedPhotos470(record, vm, owner,
+      sourceRecord) {
+    const names470 = { image: 'Applicant Photo',
+      signature: 'Signature', house_image: 'House Photo' };
+    const results470 = await Promise.all(
+      ['image', 'signature', 'house_image'].map(async (slot) => {
+        const values470 = fcSubmittedPhotoValues470(record, slot);
+        if (!values470.length) {
+          return { slot, ok: false,
+            reason: names470[slot]
+              + ' not present in website submitted record' };
+        }
+        if (values470.length > 1) {
+          return { slot, ok: false,
+            reason: names470[slot]
+              + ' conflicting website photo paths — not used' };
+        }
+        const value470 = values470[0];
+        try {
+          let dataUrl470 = '';
+          if (/^data:image\//i.test(value470)) {
+            dataUrl470 = await downscaleDataUrl(value470);
+          } else {
+            const got470 = await Promise.race([
+              previewPathToDataUrl(value470, vm),
+              new Promise((resolve) => {
+                const t = setTimeout(() => resolve(null), 10000);
+                try { if (t && t.unref) t.unref(); } catch (_) {}
+              })]);
+            // Actual bytes only: a trusted https URL with no
+            // bytes cannot be saved to MongoDB as the photo.
+            if (typeof got470 === 'string'
+                && /^data:image\//i.test(got470)) {
+              dataUrl470 = got470;
+            }
+          }
+          if (!dataUrl470) {
+            return { slot, ok: false,
+              reason: names470[slot]
+                + ' website photo bytes could not be downloaded' };
+          }
+          const entry470 = { slot, name: names470[slot],
+            dataUrl: dataUrl470, owner: { ...owner },
+            source: 'website-submitted-readback',
+            sourcePath: value470.startsWith('data:')
+              ? undefined : value470,
+            sourceRecord };
+          entry470.hash = photoFingerprint(entry470);
+          entry470.sourceProof = photoFingerprint({ dataUrl: [
+            'website-submitted-readback', owner.docType,
+            owner.id, owner.dob, slot, dataUrl470,
+            sourceRecord].join('|') });
+          return { slot, ok: true, entry: entry470 };
+        } catch (_) {
+          return { slot, ok: false,
+            reason: names470[slot]
+              + ' website photo could not be loaded' };
+        }
+      }));
+    return {
+      images: results470.filter((r) => r.ok).map((r) => r.entry),
+      missingPhotos: results470.filter((r) => !r.ok)
+        .map((r) => ({ slot: r.slot, reason: r.reason })),
+    };
+  }
+  async function fcSubmittedReadback470(req) {
+    const r470 = req || {};
+    const headNid470 = toEnDigits(String(r470.head_nid
+      || r470.headNid || '')).replace(/\D+/g, '');
+    const headDob470 = fcNormalizeDobIso(r470.head_dob
+      || r470.headDob || '');
+    const draftId470 = toEnDigits(String(r470.draftId
+      || r470.draft_id || '')).replace(/\D+/g, '');
+    const familyId470 = fcRealFamilyApplicationId469(
+      r470.familyId || r470.family_id || r470.applicationId
+        || r470.application_id || '', draftId470);
+    const fail470 = (warning, mismatch) => ({
+      ok: false, mismatch: !!mismatch, warning,
+      source: '', draftId: draftId470,
+      familyId: familyId470, applicationId: familyId470,
+      record: null, images: [], missingPhotos: [] });
+    if (!headNid470 || !headDob470) {
+      return fail470('submitted read-back not run — panel head '
+        + 'NID/DOB proof missing', false);
+    }
+    if (!familyId470 && !draftId470) {
+      return fail470('submitted read-back not run — no validated '
+        + 'Family/Application ID or Draft ID captured', false);
+    }
+    let vm470 = null;
+    try { vm470 = fcApiContext().vm; } catch (_) {}
+    if (!vm470 || !vm470.$axios
+        || typeof vm470.$axios.get !== 'function') {
+      return fail470('submitted read-back failed — website API '
+        + 'context not found on this page', false);
+    }
+    const payload470 = { head: { nid: headNid470,
+      dob: headDob470, name_en: r470.headNameEn || '',
+      name_bn: r470.headNameBn || '' } };
+    let halToken470 = '';
+    try {
+      halToken470 = sessionStorage.getItem(
+        'fc_halnagad_access_token') || '';
+    } catch (_) {}
+    const halLikely470 = r470.mode === 'halnagad'
+      || (typeof isHalnagadUpdateVm === 'function'
+        && isHalnagadUpdateVm(vm470));
+    const tries470 = [];
+    if (halLikely470) {
+      tries470.push({ kind: 'halnagad',
+        label: 'website halnagad /show record',
+        path: '/global/online-application/'
+          + 'family-card-halnagad/show',
+        params: halToken470 ? { token: halToken470 } : {} });
+    }
+    if (familyId470) {
+      tries470.push({ kind: 'applied',
+        label: 'website applied record',
+        path: 'family-card/applications/applied/'
+          + encodeURIComponent(familyId470) });
+    }
+    if (draftId470) {
+      tries470.push({ kind: 'draft',
+        label: 'website draft/submitted record',
+        path: 'family-card/applications/draft/'
+          + encodeURIComponent(draftId470) });
+    }
+    const errors470 = [];
+    let mismatch470 = '';
+    for (const t470 of tries470) {
+      let body470 = null;
+      try {
+        const res470 = await vm470.$axios.get(
+          fcReqApiUrl(vm470, t470.path),
+          { params: { lang: 'bn', ...(t470.params || {}) },
+            timeout: 30000 });
+        body470 = (res470 && res470.data) || {};
+      } catch (e470) {
+        const status470 = Number(e470 && e470.response
+          && e470.response.status) || 0;
+        errors470.push(t470.label + ' read-back '
+          + (status470 ? 'HTTP ' + status470 : 'failed'));
+        continue;
+      }
+      if (!body470 || typeof body470 !== 'object'
+          || fcBodyFailed(body470)) {
+        errors470.push(t470.label + ' read-back: '
+          + fcBodyFailureReason(body470, 'explicit failure'));
+        continue;
+      }
+      const detail470 = fcReqHeadDetailFrom(body470, payload470);
+      const verdict470 = fcReqIdentityVerdict(payload470,
+        detail470);
+      if (!verdict470.ok) {
+        const reason470 = t470.label + ' identity not proven — '
+          + verdict470.reason;
+        // A record that carries a head identity, but not this
+        // panel head, is a cross-family ID: hard stop, never
+        // panel fallback under that ID. No identity at all is
+        // only an unproven read-back (fallback + warning).
+        if (detail470 && detail470.id) {
+          return fail470(reason470
+            + ' — cross-family stop, nothing overwritten',
+            true);
+        }
+        errors470.push(reason470);
+        continue;
+      }
+      const ids470 = fcReqIdsFrom(body470, draftId470);
+      const fam470 = fcReqFamilyFrom(body470,
+        { submitted: true });
+      const bodyFamily470 = fcRealFamilyApplicationId469(
+        fam470.familyId || ids470.applicationId || '',
+        draftId470);
+      if (familyId470 && bodyFamily470
+          && bodyFamily470 !== familyId470) {
+        return fail470(t470.label
+          + ' Family/Application ID does not match the '
+          + 'captured submitted ID — cross-family stop, '
+          + 'nothing overwritten', true);
+      }
+      const bodyDraft470 = toEnDigits(String(ids470.draftId
+        || '')).replace(/\D+/g, '');
+      if (draftId470 && bodyDraft470
+          && bodyDraft470 !== draftId470
+          && t470.kind === 'draft') {
+        return fail470(t470.label
+          + ' Draft ID does not match the captured Draft ID '
+          + '— cross-family stop, nothing overwritten', true);
+      }
+      const finalFamily470 = familyId470 || bodyFamily470;
+      const finalDraft470 = draftId470 || bodyDraft470;
+      const owner470 = { docType: 'NID',
+        id: String(detail470.id || headNid470)
+          .replace(/\D+/g, ''),
+        dob: detail470.dob || headDob470,
+        nameEn: detail470.nameEn || r470.headNameEn || '',
+        nameBn: detail470.nameBn || r470.headNameBn || '' };
+      const sourceRecord470 = photoFingerprint({ dataUrl:
+        'submitted-record|' + (finalFamily470 || finalDraft470
+          || t470.kind) });
+      const photos470 = await fcSubmittedPhotos470(body470,
+        vm470, owner470, sourceRecord470);
+      return { ok: true, mismatch: false, warning: '',
+        source: t470.label, endpointKind: t470.kind,
+        mode: (t470.kind === 'halnagad' || halLikely470)
+          ? 'halnagad' : 'normal',
+        draftId: finalDraft470, familyId: finalFamily470,
+        applicationId: finalFamily470,
+        score: fcReqScoreFrom(body470),
+        record: body470, images: photos470.images,
+        missingPhotos: photos470.missingPhotos };
+    }
+    if (mismatch470) return fail470(mismatch470, true);
+    return fail470('submitted website read-back failed — '
+      + (errors470.join('; ') || 'no submitted record returned'),
+      false);
+  }
+
   // --- Autofill photo upload (v41) ---
   // The panel's pulled draft photos (state.pulledImages — from a Pull
   // or from an imported JSON export) never reached the form: Auto-Fill
@@ -49484,6 +49951,28 @@ candidates.sort((a, b) => a.rank - b.rank);
       reply({ status: 0, payload: null, errorKind: 'bridge', error: 'bridge error: ' + String(err && err.message || err) });
     }
   });
+
+  fcOnWindow(fcEvent('SUBMITTED_READBACK_REQUEST'),
+    async (event) => {
+      const d470 = (event && event.detail) || {};
+      let detail470;
+      try {
+        detail470 = await fcSubmittedReadback470(d470);
+      } catch (e470) {
+        detail470 = { ok: false, mismatch: false,
+          warning: 'submitted website read-back failed — '
+            + String((e470 && e470.message) || e470
+              || 'unknown error'),
+          source: '', record: null, images: [],
+          missingPhotos: [] };
+      }
+      try {
+        window.dispatchEvent(new CustomEvent(
+          fcEvent('SUBMITTED_READBACK_RESULT'),
+          { detail: { requestId: d470.requestId,
+              version: FC_INJECT_VERSION, ...detail470 } }));
+      } catch (_) {}
+    });
 
   fcOnWindow(fcEvent('PULL_REQUEST'), async (event) => {
     const pullGen = event && event.detail && event.detail.pullGen;

@@ -274,7 +274,10 @@ function photoOwnerMatches(entry, owner) {
 function photoSourceProofValue(entry, owner) {
   // Proof binds the original stamp, not a later current-owner copy.
   const o = (entry && entry.owner) || owner || {};
-  return photoDataHash(['website-pull', o.docType || 'NID',
+  const proofSource470 = entry
+    && entry.source === 'website-submitted-readback'
+    ? 'website-submitted-readback' : 'website-pull';
+  return photoDataHash([proofSource470, o.docType || 'NID',
     String(o.id || '').replace(/\D+/g, ''), o.dob || '',
     normalizePhotoSlot(entry && entry.slot), String((entry && entry.dataUrl) || ''),
     String((entry && entry.sourceRecord) || '')].join('|'));
@@ -289,13 +292,15 @@ function photoSourceProven(entry, owner) {
     // download failure is exact Missing, never a URL upload.
     if (!legacyHttpsPhotoProven(entry, owner)) return false;
     if (entry.sourceProof) {
-      return entry.source === 'website-pull'
+      return (entry.source === 'website-pull'
+        || entry.source === 'website-submitted-readback')
         && entry.sourceProof === photoSourceProofValue(entry, owner);
     }
     return true;
   }
   if (entry.sourceProof) {
-    return entry.source === 'website-pull'
+    return (entry.source === 'website-pull'
+        || entry.source === 'website-submitted-readback')
       && entry.sourceProof === photoSourceProofValue(entry, owner);
   }
   return true; // data:image bytes in panel (capture/import/pull bytes)
@@ -655,7 +660,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.469-live';
+const CURRENT_VERSION_TAG = 'v4.9.471-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -664,7 +669,7 @@ const CURRENT_VERSION_TAG = 'v4.9.469-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v323';
+const EXPECTED_INJECTOR_VERSION = 'v325';
 
 
 let injectorVersionKnown = '';
@@ -13528,6 +13533,12 @@ function handleIncomingMessages(e) {
   if (!isAllowedParentOrigin(e.origin)) return;
   learnedParentOrigin = String(e.origin || '');
   if (e.data.action === 'FC_BENEFIT_RESPONSE') { if (typeof handleBenefitBridgeResponse === 'function') handleBenefitBridgeResponse(e.data.detail); return; }
+  if (e.data.action === 'FC_SUBMITTED_READBACK_RESPONSE') {
+    if (typeof fcSubmittedReadbackResponse470 === 'function') {
+      fcSubmittedReadbackResponse470(e.data.detail);
+    }
+    return;
+  }
   if (e.data.action === 'FC_HELPER_PAGE_INFO') {
     const kind = e.data.page && e.data.page.kind;
     helperPageLabel = kind === 'form' ? 'Form Ready' : kind === 'list' ? 'List Page'
@@ -14129,7 +14140,8 @@ function handleIncomingMessages(e) {
     const toastText = e.data.detail && e.data.detail.text ? String(e.data.detail.text).slice(0, 300) : '';
     if (e.data.detail && e.data.detail.kind === 'submitted') {
       setStatus('Website submit success: ' + toastText
-        + ' — saving family to MongoDB checker…', 'ok');
+        + ' — reading back submitted record + photos, '
+        + 'then saving to MongoDB checker…', 'ok');
       if (typeof fcRegistrySaveAutofill458 === 'function') {
         void fcRegistrySaveAutofill458(e.data.detail, true);
       }
@@ -34779,7 +34791,14 @@ function saveRequestResult(r) {
   // checker (full family + photos + Draft/Family ID + status).
   if (['draft-ready', 'submitted', 'stopped'].includes(clean.status)
       && (clean.draftId || clean.familyId)) {
-    void fcRegistrySave455(clean);
+    // (v4.9.470) Request submitted uses the same website
+    // read-back source as website submit success.
+    if (clean.status === 'submitted' && !clean.test
+        && typeof fcRegistrySaveSubmitted470 === 'function') {
+      void fcRegistrySaveSubmitted470(clean);
+    } else {
+      void fcRegistrySave455(clean);
+    }
   }
 }
 function mergeRequestResultCaptcha(captcha) {
@@ -36592,6 +36611,431 @@ function fcRegistryPhotos455() {
       oldHash: it.oldHash || undefined })),
   };
 }
+// (v4.9.470) Submitted MongoDB data source. Website submit
+// success / Request submitted now read back the actual website
+// submitted record + applicant/signature/house photos (exact
+// Family/Application ID + head NID/DOB proof in the injector)
+// and save THAT to MongoDB. Panel data/photo is fallback only
+// for fields/slots the website read-back lacks, with the source
+// and warning recorded exact in result + family metadata. An
+// empty panel slot never overwrites a website photo; a
+// cross-family ID/head mismatch stops the save entirely.
+const FC_SUBMITTED_SLOTS470 = ['image', 'signature',
+  'house_image'];
+function fcSubmittedReal470(v) {
+  if (v === undefined || v === null) return false;
+  if (typeof v === 'string') return !!v.trim();
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === 'object') return Object.keys(v).length > 0;
+  return true;
+}
+function fcSubmittedClone470(v) {
+  try { return JSON.parse(JSON.stringify(v)); }
+  catch (_) { return v; }
+}
+function fcSubmittedRoots470(record) {
+  const roots = [];
+  const push = (v) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)
+        && !roots.includes(v)) roots.push(v);
+  };
+  const walk = (v, depth) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)
+        || depth > 3) return;
+    push(v);
+    for (const k of ['data', 'application', 'beneficiary',
+        'head', 'applicant']) walk(v[k], depth + 1);
+  };
+  walk(record, 0);
+  return roots;
+}
+function fcSubmittedPick470(sources, keys) {
+  for (const src of sources || []) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of keys) {
+      if (fcSubmittedReal470(src[k])) return src[k];
+    }
+  }
+  return undefined;
+}
+function fcSubmittedOverlay470(target, source, skip) {
+  if (!target || !source || typeof source !== 'object') {
+    return target;
+  }
+  for (const [k, v] of Object.entries(source)) {
+    if (skip && skip.has(k)) continue;
+    if (!fcSubmittedReal470(v)) continue;
+    target[k] = fcSubmittedClone470(v);
+  }
+  return target;
+}
+function fcSubmittedDob470(v) {
+  const s = String(v || '').trim();
+  const iso = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return iso[1] + '-' + iso[2] + '-' + iso[3];
+  const dmy = s.match(/(\d{2})[-/](\d{2})[-/](\d{4})/);
+  if (dmy) return dmy[3] + '-' + dmy[2] + '-' + dmy[1];
+  return s;
+}
+function fcSubmittedPersonKey470(rec) {
+  if (!rec || typeof rec !== 'object') return '';
+  const id = String(rec.nid || rec.verification_number
+    || rec.nid_or_brn || rec.brn_id || rec.brn || '')
+    .replace(/\D+/g, '');
+  const dob = fcSubmittedDob470(rec.dob || rec.date_of_birth
+    || rec.birth_date || '');
+  return id && dob ? id + '|' + dob : '';
+}
+function fcSubmittedAliases470(target, sources) {
+  const map470 = [
+    ['nid', ['nid', 'verification_number', 'nid_or_brn',
+      'national_id', 'nid_number']],
+    ['dob', ['dob', 'date_of_birth', 'birth_date']],
+    ['name_en', ['name_en', 'head_name_en',
+      'applicant_name_en']],
+    ['name_bn', ['name_bn', 'head_name_bn',
+      'applicant_name_bn']],
+    ['father_name_bn', ['father_name_bn', 'father_name',
+      'fathers_name_bn']],
+    ['mother_name_bn', ['mother_name_bn', 'mother_name',
+      'mothers_name_bn']],
+    ['mobile', ['mobile', 'mobile_number', 'phone',
+      'phone_number']],
+    ['relation_id', ['relation_id', 'relationship_id']],
+    ['relationship_id', ['relationship_id', 'relation_id']],
+    ['education_status_id', ['education_status_id',
+      'education_id']],
+    ['health_condition_id', ['health_condition_id',
+      'health_status_id']],
+    ['estimate_annual_income', ['estimate_annual_income',
+      'annual_income', 'income']],
+    ['income', ['income', 'estimate_annual_income',
+      'annual_income']],
+    ['maritial_status_id', ['maritial_status_id',
+      'marital_status_id']],
+    ['gender_id', ['gender_id']],
+    ['religion_id', ['religion_id']],
+    ['livelihood_profession_id', ['livelihood_profession_id',
+      'profession_id']],
+    ['literacy_id', ['literacy_id']],
+  ];
+  for (const [key, aliases] of map470) {
+    const v = fcSubmittedPick470(sources, aliases);
+    if (fcSubmittedReal470(v)) {
+      target[key] = key === 'dob' ? fcSubmittedDob470(v)
+        : fcSubmittedClone470(v);
+    }
+  }
+  return target;
+}
+function fcRegistrySubmittedMerge470(panelFamily, readback,
+    ids) {
+  const family = fcSubmittedClone470(panelFamily || {});
+  delete family.images;
+  const fallbackFields = [];
+  if (!readback || !readback.ok || !readback.record) {
+    return { family, fallbackFields,
+      warning: String((readback && readback.warning)
+        || 'submitted website read-back not available') };
+  }
+  const roots = fcSubmittedRoots470(readback.record);
+  const skipTop = new Set(['data', 'application',
+    'beneficiary', 'head', 'applicant', 'family_members',
+    'familyMembers', 'members', 'media', 'photos', 'images',
+    'result', 'success', 'message', 'errors']);
+  // Website top-level fields win over panel where present.
+  for (const root of roots) {
+    fcSubmittedOverlay470(family, root, skipTop);
+  }
+  const headSources = [];
+  for (const root of roots) {
+    for (const k of ['head', 'beneficiary', 'applicant']) {
+      const v = root[k];
+      if (v && typeof v === 'object' && !Array.isArray(v)
+          && !headSources.includes(v)) headSources.push(v);
+    }
+  }
+  for (const root of roots) {
+    if (fcSubmittedPick470([root],
+        ['verification_number', 'nid_or_brn', 'nid'])
+        && !headSources.includes(root)) headSources.push(root);
+  }
+  const panelHead = (panelFamily && panelFamily.head) || {};
+  const head = fcSubmittedClone470(panelHead);
+  const skipHead = new Set(['family_members', 'members',
+    'media', 'photos', 'images', 'nominee_image',
+    'nominee_signature']);
+  for (const src of [...headSources].reverse()) {
+    fcSubmittedOverlay470(head, src, skipHead);
+  }
+  fcSubmittedAliases470(head, [...headSources, ...roots]);
+  // Address mapping: website permanent_* is the panel present
+  // address, website unprefixed is panel permanent. Never
+  // reverse it.
+  const addrKeys470 = ['division_id', 'division_name',
+    'district_id', 'district_name', 'thana_id', 'thana_name',
+    'union_id', 'union_name', 'pouro_id', 'pouro_name',
+    'city_id', 'city_name', 'city_thana_id',
+    'city_thana_name', 'district_pouro_id',
+    'district_pouro_name', 'ward_id', 'ward_name',
+    'ward_id_union', 'ward_id_pouro', 'ward_id_city',
+    'ward_id_dist', 'post_code', 'address_text', 'village',
+    'ward_no', 'location_type'];
+  for (const k of addrKeys470) {
+    const present470 = fcSubmittedPick470(
+      [...headSources, ...roots], ['permanent_' + k]);
+    if (fcSubmittedReal470(present470)) {
+      head['address_' + k] = fcSubmittedClone470(present470);
+    }
+    const permanent470 = fcSubmittedPick470(
+      [...headSources, ...roots], [k]);
+    if (fcSubmittedReal470(permanent470)) {
+      head['permanent_address_' + k]
+        = fcSubmittedClone470(permanent470);
+    }
+  }
+  for (const k of Object.keys(panelHead)) {
+    if (fcSubmittedReal470(panelHead[k])
+        && !fcSubmittedReal470(
+          fcSubmittedPick470([...headSources, ...roots],
+            [k, 'permanent_' + k.replace(/^address_/, ''),
+              k.replace(/^permanent_address_/, '')]))) {
+      fallbackFields.push('head.' + k);
+    }
+  }
+  family.head = head;
+  // Members: website list is authoritative when present;
+  // panel fills only missing fields of the matched member.
+  let websiteMembers = null;
+  for (const root of roots) {
+    for (const k of ['family_members', 'familyMembers',
+        'members']) {
+      if (Array.isArray(root[k]) && root[k].length) {
+        websiteMembers = root[k]; break;
+      }
+    }
+    if (websiteMembers) break;
+  }
+  const panelMembers = Array.isArray(panelFamily
+    && panelFamily.family_members)
+    ? panelFamily.family_members : [];
+  if (websiteMembers) {
+    const panelByKey = new Map();
+    for (const m of panelMembers) {
+      const key = fcSubmittedPersonKey470(m);
+      if (key && !panelByKey.has(key)) panelByKey.set(key, m);
+    }
+    const headKey470 = fcSubmittedPersonKey470(panelHead);
+    family.family_members = websiteMembers.filter((wm) =>
+      Number(wm && (wm.relationship_id || wm.relation_id))
+        !== 260
+      && (!headKey470
+        || fcSubmittedPersonKey470(wm) !== headKey470))
+      .map((wm) => {
+      const key = fcSubmittedPersonKey470(wm);
+      const matched = key ? panelByKey.get(key) : null;
+      const member = fcSubmittedClone470(matched || {});
+      fcSubmittedOverlay470(member, wm,
+        new Set(['media', 'photos', 'images']));
+      fcSubmittedAliases470(member, [wm]);
+      if (matched) {
+        for (const k of Object.keys(matched)) {
+          if (fcSubmittedReal470(matched[k])
+              && !fcSubmittedReal470(wm[k])) {
+            fallbackFields.push('member.' + k);
+          }
+        }
+      }
+        return member;
+      });
+  } else if (panelMembers.length) {
+    fallbackFields.push('family_members');
+  }
+  // Programme / PMT / cash: website answers win.
+  const defs = { ...((panelFamily
+    && panelFamily.form_defaults) || {}) };
+  const allowance470 = fcSubmittedPick470(roots,
+    ['application_allowance_values', 'allowance_values']);
+  if (Array.isArray(allowance470) && allowance470.length) {
+    const fields470 = { ...(defs.program_fields || {}) };
+    for (const entry of allowance470) {
+      if (!entry || typeof entry !== 'object') continue;
+      const fid = entry.allowance_program_additional_field_id
+        ?? entry.field_id ?? entry.id;
+      const vid = entry
+        .allowance_program_additional_field_values_id
+        ?? entry.value_id ?? entry.value;
+      if (fid !== undefined && vid !== undefined
+          && fcSubmittedReal470(vid)) {
+        fields470[String(fid)] = fcSubmittedClone470(vid);
+      }
+    }
+    defs.program_fields = fields470;
+    family.application_allowance_values
+      = fcSubmittedClone470(allowance470);
+  }
+  const pmt470 = fcSubmittedPick470([...roots, ...headSources],
+    ['application_pmt', 'pmt_values', 'pmt_answers']);
+  if (Array.isArray(pmt470) && pmt470.length) {
+    const pmtMap470 = { ...(defs.pmt || {}) };
+    const answers470 = [];
+    for (const entry of pmt470) {
+      if (!entry || typeof entry !== 'object') continue;
+      const vid = entry.variable_id ?? entry.question_id
+        ?? entry.id;
+      if (vid === undefined || vid === null) continue;
+      let vals = entry.sub_variables ?? entry.value
+        ?? entry.answers ?? entry.answer_id;
+      if (!Array.isArray(vals)) vals = [vals];
+      const ids470 = vals.map((v) => (v && typeof v === 'object'
+        ? (v.id ?? v.value_id ?? v.value) : v))
+        .filter((v) => fcSubmittedReal470(v));
+      if (!ids470.length) continue;
+      pmtMap470[String(vid)] = ids470.length === 1
+        ? ids470[0] : ids470;
+      answers470.push({ variable_id: Number(vid),
+        answers: ids470.map((id) => ({ id })) });
+    }
+    if (answers470.length) {
+      defs.pmt = pmtMap470;
+      head.pmt_answers = answers470;
+      family.application_pmt = fcSubmittedClone470(pmt470);
+    }
+  }
+  const cash470 = fcSubmittedPick470(roots,
+    ['cash_usages', 'cashUsages']);
+  if (Array.isArray(cash470) && cash470.length) {
+    family.cash_usages = fcSubmittedClone470(cash470);
+  }
+  family.form_defaults = defs;
+  if (ids) {
+    if (ids.draftId) family.draft_id = ids.draftId;
+    if (ids.familyId) {
+      family.family_id = ids.familyId;
+      family.application_id = ids.familyId;
+    }
+  }
+  if (readback.score !== null
+      && readback.score !== undefined) {
+    family.pmt_score = readback.score;
+    head.pmt_score = readback.score;
+  }
+  return { family,
+    fallbackFields: [...new Set(fallbackFields)].slice(0, 40),
+    warning: '' };
+}
+function fcRegistrySubmittedPhotos470(panelPhotos, readback,
+    head) {
+  const photos = fcSubmittedClone470(panelPhotos
+    || { head: [], other: [], pulled: [] });
+  photos.head = Array.isArray(photos.head) ? photos.head : [];
+  photos.other = Array.isArray(photos.other) ? photos.other : [];
+  photos.pulled = Array.isArray(photos.pulled)
+    ? photos.pulled : [];
+  const sources = {};
+  const warnings = [];
+  const websiteBySlot = new Map();
+  for (const im of ((readback && readback.images) || [])) {
+    if (!im || !FC_SUBMITTED_SLOTS470.includes(im.slot)) {
+      continue;
+    }
+    if (!/^data:image\//i.test(String(im.dataUrl || ''))) {
+      warnings.push(im.slot
+        + ' website photo had no image bytes — panel fallback');
+      continue;
+    }
+    const owner = im.owner || {};
+    let ownerOk = false;
+    try {
+      ownerOk = typeof fcHeadIdentityKey === 'function'
+        && head && head.key
+        && fcHeadIdentityKey({ head: { nid: owner.id,
+            dob: owner.dob } }) === head.key;
+    } catch (_) {}
+    if (!ownerOk) {
+      const ownerId = String(owner.id || '').replace(/\D+/g, '');
+      ownerOk = !!head && ownerId === String(head.head_nid || '')
+        .replace(/\D+/g, '')
+        && fcSubmittedDob470(owner.dob) === head.head_dob;
+    }
+    if (!ownerOk) {
+      warnings.push(im.slot
+        + ' website photo owner proof mismatch — not used');
+      continue;
+    }
+    websiteBySlot.set(im.slot, im);
+  }
+  for (const slot of FC_SUBMITTED_SLOTS470) {
+    const website = websiteBySlot.get(slot);
+    if (website) {
+      // Website photo wins; an empty/different panel slot
+      // never overwrites it.
+      photos.pulled = photos.pulled.filter(
+        (it) => !it || it.slot !== slot);
+      photos.pulled.push(fcSubmittedClone470(website));
+      sources[slot] = 'website-submitted-readback';
+    } else if (photos.pulled.some(
+        (it) => it && it.slot === slot
+          && fcSubmittedReal470(it.dataUrl))) {
+      sources[slot] = 'panel-fallback';
+    } else {
+      sources[slot] = 'missing';
+    }
+  }
+  for (const missing of ((readback
+      && readback.missingPhotos) || [])) {
+    if (missing && missing.reason) {
+      warnings.push(String(missing.reason)
+        + (sources[missing.slot] === 'panel-fallback'
+          ? ' — panel photo fallback used' : ''));
+    }
+  }
+  return { photos, sources, warnings };
+}
+let fcSubmittedReadbackSeq470 = 0;
+const fcSubmittedReadbackPending470 = new Map();
+function fcSubmittedReadbackResponse470(detail) {
+  const d = detail || {};
+  const pending = fcSubmittedReadbackPending470.get(
+    d.requestId);
+  if (!pending) return false;
+  fcSubmittedReadbackPending470.delete(d.requestId);
+  clearTimeout(pending.timer);
+  pending.resolve(d);
+  return true;
+}
+function fcRequestSubmittedReadback470(req) {
+  return new Promise((resolve) => {
+    const requestId = 'submitted470-'
+      + (++fcSubmittedReadbackSeq470) + '-' + Date.now();
+    const timer = setTimeout(() => {
+      fcSubmittedReadbackPending470.delete(requestId);
+      resolve({ ok: false, mismatch: false,
+        warning: 'submitted website read-back timed out '
+          + 'after 90s', source: '', record: null,
+        images: [], missingPhotos: [] });
+    }, 90000);
+    try { if (timer && timer.unref) timer.unref(); }
+    catch (_) {}
+    fcSubmittedReadbackPending470.set(requestId,
+      { resolve, timer });
+    let posted = false;
+    try {
+      posted = typeof postToParent === 'function'
+        && postToParent({ action: 'FC_SUBMITTED_READBACK',
+            requestId, detail: req }) === true;
+    } catch (_) {}
+    if (!posted) {
+      fcSubmittedReadbackPending470.delete(requestId);
+      clearTimeout(timer);
+      resolve({ ok: false, mismatch: false,
+        warning: 'submitted website read-back could not be '
+          + 'sent to the website page', source: '',
+        record: null, images: [], missingPhotos: [] });
+    }
+  });
+}
+
 let fcRegistrySaveSeq459 = 0;
 // (v4.9.464) Same data skip save, changed data overwrite:
 // fingerprint of family + photos + status/ids/result (volatile
@@ -36654,20 +37098,77 @@ async function fcRegistrySave455Inner(result) {
   try {
     if (!result || !['autofill', 'consent', 'draft-ready',
       'submitted', 'stopped'].includes(result.status)) return false;
-    const draftId = String(result.draftId
-      || fcRegistryKnownIds455().draft_id || '');
+    const readback470 = result.status === 'submitted'
+      ? (result.submittedReadback470 || null) : null;
+    const snapshot470 = result.panelSnapshot470 || null;
+    // (v4.9.470) Cross-family submitted ID/head mismatch:
+    // stop, save nothing, overwrite nothing.
+    if (readback470 && readback470.mismatch) {
+      setStatus('⚠ Submitted MongoDB save stopped — '
+        + (readback470.warning
+          || 'website submitted record belongs to another '
+            + 'family')
+        + '. Nothing saved or overwritten.', 'err');
+      try { alert('⚠ Family checker\n\n'
+        + (readback470.warning
+          || 'Website submitted record belongs to another '
+            + 'family. Nothing saved or overwritten.')); }
+      catch (_) {}
+      return false;
+    }
+    const known470 = snapshot470 ? {
+      draft_id: String((snapshot470.family
+        && (snapshot470.family.draft_id
+          || snapshot470.family.draftId)) || ''),
+      family_id: String((snapshot470.family
+        && (snapshot470.family.family_id
+          || snapshot470.family.familyId)) || ''),
+      application_id: String((snapshot470.family
+        && (snapshot470.family.application_id
+          || snapshot470.family.applicationId)) || ''),
+    } : fcRegistryKnownIds455();
+    let draftId = String((readback470 && readback470.ok
+        && readback470.draftId)
+      || result.draftId || known470.draft_id || '');
     // (v4.9.469) Attach only separate validated 10-digit
     // Family/Application ID at autofill/consent/submit;
     // preserve captured real ID, drop old draft-as-family.
-    const ids469 = result.test
-      ? { familyId: '', applicationId: '' }
-      : fcRegistryFamilyApplicationIds469(result, draftId);
-    const familyId = ids469.familyId;
-    const applicationId = ids469.applicationId;
+    // (v4.9.470) A cross-draft submit toast ID is used only
+    // when the website read-back proved this head; on
+    // read-back failure the known panel IDs stand.
+    if (result._submittedCrossId470
+        && !(readback470 && readback470.ok)) {
+      draftId = String(result._knownDraftId470
+        || known470.draft_id || '');
+    }
+    let familyId = '';
+    if (!result.test) {
+      const candidates470 = [
+        readback470 && readback470.ok
+          ? readback470.familyId : '',
+        result._submittedCrossId470
+          && !(readback470 && readback470.ok)
+          ? result._knownFamilyId470 : result.familyId,
+        result._submittedCrossId470
+          && !(readback470 && readback470.ok)
+          ? result._knownFamilyId470 : result.applicationId,
+        known470.family_id, known470.application_id,
+      ];
+      for (const c470 of candidates470) {
+        const real470 = fcRealFamilyApplicationId469(
+          c470, draftId);
+        if (real470) { familyId = real470; break; }
+      }
+    }
+    const applicationId = familyId;
     // (v4.9.459) No Draft ID yet still saves: head NID+DOB exact
     // is the record key, IDs attach on a later overwrite.
-    const head = fcRegistryHead455();
-    if (!head || !state.lastExtracted) return false;
+    const head = (snapshot470 && snapshot470.head)
+      || fcRegistryHead455();
+    if (!head || !(snapshot470
+        ? snapshot470.family : state.lastExtracted)) {
+      return false;
+    }
     const saveKey = [head.key, result.status, draftId, familyId,
       result.updatedAt || '', result._progressRun || '',
       result._saveSeq459 || ''].join('|');
@@ -36679,15 +37180,81 @@ async function fcRegistrySave455Inner(result) {
       setStatus(localGate469.reason, 'err');
       return false;
     }
-    if (stateHasBlobPhotos()) {
+    if (!snapshot470 && stateHasBlobPhotos()) {
       await convertBlobPhotosInState().catch(() => null);
     }
-    const family = JSON.parse(JSON.stringify(state.lastExtracted));
-    delete family.images;
+    const panelFamily470 = snapshot470
+      ? snapshot470.family : state.lastExtracted;
+    let family;
+    let photos;
+    let submittedSource470 = '';
+    let submittedWarning470 = '';
+    let submittedPhotoSources470 = null;
+    let submittedFallback470 = [];
+    if (result.status === 'submitted') {
+      // (v4.9.470) Website submitted record/photos win; panel
+      // is fallback only, source/warning exact. No read-back
+      // attached at all is also panel fallback + warning,
+      // never silently exact website data.
+      const merged470 = fcRegistrySubmittedMerge470(
+        panelFamily470, readback470,
+        { draftId, familyId });
+      family = merged470.family;
+      submittedFallback470 = merged470.fallbackFields || [];
+      const photoMerged470 = fcRegistrySubmittedPhotos470(
+        snapshot470 ? snapshot470.photos
+          : fcRegistryPhotos455(), readback470, head);
+      photos = photoMerged470.photos;
+      submittedPhotoSources470 = photoMerged470.sources;
+      const warnings470 = [];
+      if (merged470.warning) warnings470.push(merged470.warning);
+      warnings470.push(...photoMerged470.warnings);
+      if (readback470 && readback470.ok
+          && submittedFallback470.length) {
+        warnings470.push('website read-back lacked '
+          + submittedFallback470.slice(0, 8).join(', ')
+          + (submittedFallback470.length > 8
+            ? ' +' + (submittedFallback470.length - 8)
+              + ' more' : '')
+          + ' — panel fallback used for those fields');
+      }
+      const photoFallback470 = FC_SUBMITTED_SLOTS470
+        .filter((slot) => submittedPhotoSources470[slot]
+          === 'panel-fallback');
+      if (readback470 && readback470.ok
+          && photoFallback470.length
+          && !photoMerged470.warnings.length) {
+        warnings470.push('website read-back lacked '
+          + photoFallback470.join(', ')
+          + ' photo — panel photo fallback used');
+      }
+      submittedWarning470 = [...new Set(warnings470)]
+        .join('; ');
+      submittedSource470 = !(readback470 && readback470.ok)
+        ? 'panel-fallback'
+        : (submittedFallback470.length
+            || photoFallback470.length
+            || FC_SUBMITTED_SLOTS470.some((slot) =>
+              submittedPhotoSources470[slot] === 'missing'))
+          ? 'website-readback+panel-fallback'
+          : 'website-readback';
+      family._submitted_source470 = {
+        data_source: submittedSource470,
+        readback_source: (readback470 && readback470.source)
+          || '',
+        photo_sources: submittedPhotoSources470,
+        fallback_fields: submittedFallback470,
+        warning: submittedWarning470,
+      };
+    } else {
+      family = JSON.parse(JSON.stringify(panelFamily470));
+      delete family.images;
+      photos = snapshot470 ? fcSubmittedClone470(
+        snapshot470.photos) : fcRegistryPhotos455();
+    }
     if (typeof fcStripNomineeRecursive408 === 'function') {
       fcStripNomineeRecursive408(family);
     }
-    const photos = fcRegistryPhotos455();
     const photoCount = photos.head.length + photos.other.length
       + photos.pulled.length;
     await fcRegistryRefreshBhata466();
@@ -36695,15 +37262,37 @@ async function fcRegistrySave455Inner(result) {
       head_nid: head.head_nid, head_dob: head.head_dob,
       draft_id: draftId, family_id: familyId,
       status: result.status,
-      source: result.mode === 'halnagad' ? 'halnagad' : 'normal',
+      source: (result.mode === 'halnagad'
+        || (readback470 && readback470.mode === 'halnagad'))
+        ? 'halnagad' : 'normal',
       panel_version: (typeof CURRENT_VERSION_TAG !== 'undefined'
         ? CURRENT_VERSION_TAG : ''),
       family, photos,
       result: {
-        status: result.status, mode: result.mode || 'normal',
+        status: result.status,
+        mode: (result.mode === 'halnagad'
+          || (readback470 && readback470.mode === 'halnagad'))
+          ? 'halnagad' : (result.mode || 'normal'),
         draftId, familyId,
         applicationId,
-        score: result.score === undefined ? null : result.score,
+        score: (readback470 && readback470.ok
+            && readback470.score !== null
+            && readback470.score !== undefined)
+          ? readback470.score
+          : (result.score === undefined ? null : result.score),
+        submitted_data_source470: submittedSource470
+          || undefined,
+        submitted_photo_sources470:
+          submittedPhotoSources470 || undefined,
+        submitted_readback470: result.status === 'submitted'
+          ? { ok: !!(readback470 && readback470.ok),
+              mismatch: !!(readback470
+                && readback470.mismatch),
+              source: (readback470 && readback470.source)
+                || '',
+              warning: submittedWarning470,
+              fallback_fields: submittedFallback470 }
+          : undefined,
         photos: result.photos || null,
         missing: result.missing || [],
         completed: result.completed || [],
@@ -36764,7 +37353,13 @@ async function fcRegistrySave455Inner(result) {
             + (droppedPhotos463 ? ' (' + droppedPhotos463
               + ' oversized dropped)' : ''))
         + (out.attempt > 1 ? ', attempt ' + out.attempt : '')
-        + '. Next time this head alerts + loads saved.', 'ok');
+        + (result.status === 'submitted'
+          ? ', submitted data source: ' + submittedSource470
+            + (submittedWarning470
+              ? ' — warning: ' + submittedWarning470 : '')
+          : '')
+        + '. Next time this head alerts + loads saved.',
+        submittedWarning470 ? 'err' : 'ok');
       return true;
     }
     if (payload.code === 'id_conflict') {
@@ -36792,6 +37387,91 @@ async function fcRegistrySave455Inner(result) {
   }
 }
 
+// (v4.9.470) Submitted save wrapper: snapshot panel family/
+// photos at submit time, read back the actual website
+// submitted record/photos exact by ID + head NID/DOB, then
+// save website data (panel fallback only) through the same
+// serialized MongoDB queue. Background Auto-Fill snapshot
+// behaviour is unchanged.
+const fcSubmittedSaveInflight470 = new Map();
+async function fcRegistrySaveSubmitted470(result) {
+  const r470 = result || {};
+  const head0 = fcRegistryHead455();
+  const key470 = [head0 && head0.key, r470.draftId || '',
+    r470.familyId || r470.applicationId || '',
+    r470._progressRun || '', r470._saveSeq459 || '']
+    .join('|');
+  if (fcSubmittedSaveInflight470.has(key470)) {
+    return fcSubmittedSaveInflight470.get(key470);
+  }
+  const snapshotPromise470 = (async () => {
+    if (stateHasBlobPhotos()) {
+      await convertBlobPhotosInState().catch(() => null);
+    }
+    const head = fcRegistryHead455();
+    if (!head || !state.lastExtracted) return null;
+    if (head0 && head.key !== head0.key) return null;
+    const family = JSON.parse(JSON.stringify(
+      state.lastExtracted));
+    delete family.images;
+    return { head, family, photos: fcRegistryPhotos455() };
+  })();
+  const run470 = async () => {
+    const snapshot = await snapshotPromise470;
+    let readback;
+    if (!snapshot) {
+      // No submit-time panel identity: never save whatever
+      // family happens to be in the panel now.
+      setStatus('⚠ Submitted MongoDB save stopped — panel '
+        + 'head identity missing or changed at submit time. '
+        + 'Nothing saved or overwritten.', 'err');
+      return false;
+    } else {
+      setStatus('Website submitted — reading back the actual '
+        + 'submitted record + photos before MongoDB save…',
+        'idle');
+      readback = await fcRequestSubmittedReadback470({
+        head_nid: snapshot.head.head_nid,
+        head_dob: snapshot.head.head_dob,
+        headNameEn: (snapshot.family.head
+          && snapshot.family.head.name_en) || '',
+        headNameBn: (snapshot.family.head
+          && snapshot.family.head.name_bn) || '',
+        draftId: r470.draftId || '',
+        familyId: r470.familyId || r470.applicationId || '',
+        applicationId: r470.applicationId
+          || r470.familyId || '',
+        mode: r470.mode || 'normal',
+      });
+    }
+    return fcRegistrySave455Inner({ ...r470,
+      status: 'submitted',
+      draftId: (readback && readback.ok && readback.draftId)
+        || r470.draftId || '',
+      familyId: (readback && readback.ok
+          && readback.familyId)
+        || r470.familyId || r470.applicationId || '',
+      applicationId: (readback && readback.ok
+          && readback.applicationId)
+        || r470.applicationId || r470.familyId || '',
+      mode: (readback && readback.mode) || r470.mode
+        || 'normal',
+      panelSnapshot470: snapshot,
+      submittedReadback470: readback });
+  };
+  const queued470 = fcRegistrySaveQueue459.then(
+    run470, run470);
+  fcRegistrySaveQueue459 = queued470.catch(() => false);
+  fcSubmittedSaveInflight470.set(key470, queued470);
+  queued470.finally(() => {
+    if (fcSubmittedSaveInflight470.get(key470)
+        === queued470) {
+      fcSubmittedSaveInflight470.delete(key470);
+    }
+  }).catch(() => {});
+  return queued470;
+}
+
 // (v4.9.458) Auto-Fill save (most used path): on Auto-Fill
 // finish with consent complete/ticked or halnagad sequence
 // complete, and on website submit success, save full family
@@ -36809,35 +37489,43 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
       || d.application_id
       || (d.earlyDraft465
         && d.earlyDraft465.applicationId) || '');
-    // (v4.9.469) Submit toast from a different draft/family
-    // must not attach its success-page ID to this panel family.
-    if (submitted && known469.draft_id && d.draftId
-        && String(d.draftId) !== String(known469.draft_id)
-        && fcRealFamilyApplicationId469(familyId, draftId)
-          !== known469.family_id) {
-      familyId = known469.family_id;
-      applicationId = known469.application_id;
-    }
+    // (v4.9.469/470) Submit toast from a different draft/
+    // family: its success-page ID is used only when the
+    // website read-back proves this panel head (v470). On
+    // read-back failure the known panel IDs stand; on
+    // identity mismatch the save stops entirely.
+    const crossId470 = !!(submitted && known469.draft_id
+      && d.draftId
+      && String(d.draftId) !== String(known469.draft_id)
+      && fcRealFamilyApplicationId469(familyId, draftId)
+        !== known469.family_id);
     const status459 = submitted ? 'submitted'
       : (stage459 === 'consent' ? 'consent' : 'autofill');
     // (v4.9.459) Every click/refill overwrites the same head
     // record with the latest data, Draft ID or not; consent and
     // website submit overwrite again as the final stages.
-    return await fcRegistrySave455({
+    const saveResult470 = {
       status: status459,
       draftId, familyId,
+      _submittedCrossId470: crossId470,
+      _knownDraftId470: known469.draft_id,
+      _knownFamilyId470: known469.family_id,
       earlyDraft465: !!(d.earlyDraft465 && d.earlyDraft465.ok),
       applicationId,
       familyIdLookupError: String(d.familyIdLookupError
         || (d.earlyDraft465
           && d.earlyDraft465.familyIdLookupError) || ''),
-      mode: d.halnagad ? 'halnagad' : 'normal',
+      mode: (d.halnagad || d.mode === 'halnagad')
+        ? 'halnagad' : 'normal',
       updatedAt: new Date().toISOString(),
       _saveSeq459: ++fcRegistrySaveSeq459,
       _progressRun: 'autofill459-' + status459,
       missing: d.consentMissing || d.gathered458 || [],
       completed: [], failed: [],
-    });
+    };
+    return submitted
+      ? await fcRegistrySaveSubmitted470(saveResult470)
+      : await fcRegistrySave455(saveResult470);
   } catch (_) { return false; }
 }
 function sendAutofillPayload(opts) {
