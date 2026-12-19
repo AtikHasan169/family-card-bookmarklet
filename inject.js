@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v326';
+  const FC_INJECT_ACTUAL_VERSION = 'v327';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -22946,11 +22946,293 @@ candidates.sort((a, b) => a.rank - b.rank);
       dialogLoading: !!(dvm && dvm.halnagadLoading),
       gateCode, dialogExpected };
   }
+  // (v4.9.472-TEST2) Auto-Fill Cloudflare like Request: render
+  // our own managed Turnstile widget (sitekey from
+  // captcha-config, same overlay/script path as Request) on the
+  // unverified Verification step. Cloudflare auto-ticks when it
+  // allows; callback token is written to the website vm exactly
+  // as its component emits (nidCaptchaToken + nidCaptchaValue)
+  // and website verifyCard() runs automatically. Halnagad popup
+  // decision and pre-Verify continuation stay in charge after
+  // Verify. Interaction-required shows the widget for manual tap
+  // with exact status. Never synthetic iframe click, never a
+  // fake token. Already verified / BRN never start this.
+  let fcAutoTurnstile473 = null;
+  function fcAutoTurnstileDecision473(fill, verification) {
+    const type = Number((verification
+      && verification.verification_type) || 1);
+    if (type === 2) return { start: false, reason: 'brn-no-captcha' };
+    if (!fill || !fill.formFound) {
+      return { start: false, reason: 'verification-form-missing' };
+    }
+    if (fill.alreadyVerified) {
+      return { start: false, reason: 'already-verified' };
+    }
+    if (fill.verifiedMismatch || fill.verifiedBlank) {
+      return { start: false, reason: 'identity-not-proven' };
+    }
+    const blocking = (fill.missing || []).filter((m) =>
+      !/^(programme|sub-programme)$/.test(String(m)));
+    if (blocking.length) {
+      return { start: false, reason: 'missing:' + blocking.join(',') };
+    }
+    if (!fill.captchaNeeded) {
+      return { start: false, reason: 'captcha-not-needed' };
+    }
+    return { start: true, reason: '' };
+  }
+  function fcAutoTurnstileReady473(data) {
+    const d = data || {};
+    const missing = [];
+    if (!d.program_id && !d.sub_program_id) missing.push('programme');
+    if (!d.gender_id) missing.push('gender');
+    if (!d.verification_number) missing.push('NID');
+    if (!d.date_of_birth && !d.dob) missing.push('date of birth');
+    if (!String(d.name_bn || '').trim()) missing.push('name (Bangla)');
+    if (!String(d.name_en || '').trim()) missing.push('name (English)');
+    return missing;
+  }
+  function fcAutoTurnstileStatus473(message, ok) {
+    const text = 'TEST2: ' + message;
+    try { seqStatusPill(text); } catch (_) {}
+    try {
+      window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
+        detail: { version: FC_INJECT_VERSION, success: ok !== false,
+          verificationOnly: true, requestMode: false,
+          _progressRun: 0, requestRun: 0, preVerify: true,
+          test2Turnstile: true, message: text },
+      }));
+    } catch (_) {}
+  }
+  function fcAutoTurnstileStop473() {
+    const st = fcAutoTurnstile473;
+    fcAutoTurnstile473 = null;
+    if (st && st.timer) { try { clearInterval(st.timer); } catch (_) {} }
+    try { fcTurnstileRemoveOverlay(); } catch (_) {}
+  }
+  async function fcAutoTurnstileStart473(payload, fill, opts) {
+    const o = opts || {};
+    const verification = fcVerificationFromPayload(payload);
+    const decision = fcAutoTurnstileDecision473(fill, verification);
+    if (!decision.start) return false;
+    if (typeof fcReqResult !== 'undefined' && fcReqResult
+        && fcReqResult.status === 'running') return false;
+    const id = String(o.id || fcPayloadHeadId(payload)
+      || verification.verification_number || '').replace(/\D+/g, '');
+    const dob = fcNormalizeDobIso(o.dob || verification.dob
+      || fcPayloadHeadDob(payload) || '');
+    if (!id || !dob) return false;
+    fcAutoTurnstileStop473();
+    const st = { id, dob, attempt: 0, token: '', tokenAt: 0,
+      verifying: false, verifyAt: 0, widgetId: undefined,
+      timer: 0, lastNote: '' };
+    fcAutoTurnstile473 = st;
+    const live = () => fcAutoTurnstile473 === st;
+    const note = (box, text) => {
+      try {
+        const n = box && box.querySelector
+          && box.querySelector('[data-fc-turnstile-note]');
+        if (n) n.textContent = text;
+      } catch (_) {}
+    };
+    let box = null;
+    const failManual = (reason) => {
+      if (!live()) return false;
+      fcAutoTurnstileStop473();
+      fcAutoTurnstileStatus473('Cloudflare auto-verify unavailable ('
+        + reason + ') — complete the website Cloudflare checkbox, '
+        + 'then press Verify. Full Auto-Fill will continue '
+        + 'automatically.', false);
+      return false;
+    };
+    try {
+      const vm0 = fcVerificationVm();
+      if (!vm0 || !vm0.$axios) return failManual('api-context-missing');
+      let config = null;
+      try { config = await fcCaptchaConfig(vm0, false); } catch (_) {}
+      if (!live()) return false;
+      const visible = fcVisibleTurnstile();
+      if (config && config.driver !== 'turnstile' && !visible.visible) {
+        return failManual('captcha-driver-' + config.driver);
+      }
+      const siteKey = String((config && config.siteKey)
+        || visible.siteKey || '').trim();
+      if (!siteKey) return failManual('site-key-missing');
+      const turnstile = await fcTurnstileLoadScript();
+      if (!live()) return false;
+      fcTurnstileRemoveOverlay();
+      box = document.createElement('div');
+      box.id = 'fc-turnstile-overlay';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-label', 'Cloudflare verification TEST2');
+      box.style.cssText = 'position:fixed;left:50%;bottom:18px;'
+        + 'transform:translateX(-50%);z-index:2147483000;'
+        + 'background:#fff;color:#111827;border:1px solid #cbd5e1;'
+        + 'border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.35);'
+        + 'padding:12px;max-width:min(94vw,360px);text-align:center;'
+        + 'font:600 13px system-ui,sans-serif;';
+      const label = document.createElement('div');
+      label.textContent = 'TEST2 Cloudflare verification';
+      label.style.cssText = 'margin:0 0 8px;';
+      const host = document.createElement('div');
+      host.style.cssText = 'display:flex;justify-content:center;min-height:65px;';
+      const noteEl = document.createElement('div');
+      noteEl.dataset.fcTurnstileNote = '1';
+      noteEl.textContent = 'Verifying automatically… tap the '
+        + 'checkbox only if Cloudflare asks.';
+      noteEl.style.cssText = 'margin-top:8px;font-weight:500;color:#475569;';
+      box.append(label, host, noteEl);
+      document.body.appendChild(box);
+      const resetWidget = () => {
+        try { turnstile.reset(st.widgetId); } catch (_) {}
+      };
+      const tryVerify = () => {
+        if (!live()) return;
+        const state = fcVerificationState(st.id, st.dob);
+        if (state.verified || state.dialogOpen) {
+          fcAutoTurnstileStop473();
+          fcAutoTurnstileStatus473(state.dialogOpen
+            ? 'Cloudflare done — halnagad offer decision is open.'
+            : 'Cloudflare done — verification complete, '
+              + 'Auto-Fill continuing automatically.');
+          return;
+        }
+        if (state.identityMismatch) {
+          fcAutoTurnstileStop473();
+          fcAutoTurnstileStatus473('Cloudflare stopped — form '
+            + 'identity changed. Press Auto-Fill again.', false);
+          return;
+        }
+        if (!st.token || st.verifying) return;
+        const vm = state.vm || fcVerificationVm();
+        if (!vm || typeof vm.verifyCard !== 'function') return;
+        const missing = fcAutoTurnstileReady473(vm.data);
+        if (missing.length) {
+          const msg = 'Cloudflare tick done — select '
+            + missing.join(', ') + ' on Verification; website '
+            + 'verification will then run automatically.';
+          if (st.lastNote !== msg) {
+            st.lastNote = msg; note(box, msg);
+            fcAutoTurnstileStatus473(msg);
+          }
+          return;
+        }
+        // Website component emits the token as both fields;
+        // verifyCard() posts captcha_token + captcha_value.
+        vm.nidCaptchaToken = st.token;
+        vm.nidCaptchaValue = st.token;
+        st.verifying = true;
+        st.verifyAt = Date.now();
+        note(box, 'Cloudflare completed — website verification '
+          + 'running automatically…');
+        fcAutoTurnstileStatus473('Cloudflare tick done — website '
+          + 'verification running automatically…');
+        try { vm.verifyCard(); } catch (_) {}
+      };
+      st.widgetId = turnstile.render(host, {
+        sitekey: siteKey,
+        callback: (token) => {
+          if (!live() || !token) return;
+          st.token = String(token);
+          st.tokenAt = Date.now();
+          st.verifying = false;
+          tryVerify();
+        },
+        'before-interactive-callback': () => {
+          if (!live()) return;
+          note(box, 'Cloudflare needs your tap — complete the '
+            + 'checkbox in this TEST2 box.');
+          fcAutoTurnstileStatus473('Cloudflare needs interaction '
+            + '— tap the checkbox in the TEST2 Cloudflare box; '
+            + 'verification then runs automatically.');
+        },
+        'after-interactive-callback': () => {
+          if (!live()) return;
+          note(box, 'Cloudflare checking…');
+        },
+        'expired-callback': () => {
+          if (!live() || st.verifying) return;
+          st.token = '';
+          note(box, 'Cloudflare expired — fresh check started.');
+          fcAutoTurnstileStatus473('Cloudflare token expired — '
+            + 'fresh automatic check started.', false);
+          resetWidget();
+        },
+        'error-callback': (code) => {
+          if (!live()) return;
+          failManual('turnstile-error'
+            + (code ? '-' + String(code) : ''));
+        },
+        'timeout-callback': () => {
+          if (!live() || st.verifying) return;
+          st.token = '';
+          note(box, 'Cloudflare timed out — fresh check started.');
+          fcAutoTurnstileStatus473('Cloudflare timed out — fresh '
+            + 'automatic check started.', false);
+          resetWidget();
+        },
+      });
+      fcAutoTurnstileStatus473('Verification filled — Cloudflare '
+        + 'verifying automatically; tap only if Cloudflare asks. '
+        + 'Full Auto-Fill will continue automatically.');
+      st.timer = setInterval(() => {
+        if (!live()) return;
+        const rec = fcPreVerifyRecord();
+        if (rec && rec.id && !fcIdsMatch(rec.id, st.id, st.dob)) {
+          fcAutoTurnstileStop473();
+          return;
+        }
+        const state = fcVerificationState(st.id, st.dob);
+        if (state.verified || state.dialogOpen) { tryVerify(); return; }
+        if (state.identityMismatch) { tryVerify(); return; }
+        if (st.verifying) {
+          const vm = state.vm;
+          const cleared = vm && !String(vm.nidCaptchaValue || '').trim();
+          if (cleared && Date.now() - st.verifyAt > 3000) {
+            // Website rejected verification and cleared the
+            // token: fresh widget, bounded attempts.
+            st.verifying = false;
+            st.token = '';
+            st.attempt++;
+            if (st.attempt >= 3) {
+              failManual('verification-rejected-3-times');
+              return;
+            }
+            note(box, 'Verification rejected — fresh Cloudflare '
+              + 'check started.');
+            fcAutoTurnstileStatus473('Website verification was '
+              + 'rejected — fresh Cloudflare check started (attempt '
+              + (st.attempt + 1) + ' of 3).', false);
+            resetWidget();
+          } else if (Date.now() - st.verifyAt > 60000) {
+            st.verifying = false;
+            st.token = '';
+            note(box, 'Verification timed out — fresh check started.');
+            fcAutoTurnstileStatus473('Website verification timed '
+              + 'out — fresh Cloudflare check started.', false);
+            resetWidget();
+          }
+          return;
+        }
+        if (st.token && Date.now() - st.tokenAt > 240000) {
+          st.token = '';
+          resetWidget();
+          return;
+        }
+        tryVerify();
+      }, 500);
+      return true;
+    } catch (err) {
+      return failManual(String((err && err.message) || err)
+        .slice(0, 120));
+    }
+  }
   function fcCancelPreVerify(reason, opts) {
     const o = opts || {};
     const rec = fcPreVerifyRecord();
     if (!rec && !o.force) return false;
     fcSetPreVerifyRecord(null);
+    try { fcAutoTurnstileStop473(); } catch (_) {}
     if (!halnagadSeqActive) { try { seqStatusPill(''); } catch (_) {} }
     if (o.clearAutoStart) fcClearAutoStart();
     if (o.dispatch) {
@@ -23647,7 +23929,8 @@ candidates.sort((a, b) => a.rank - b.rank);
               + fill.missing.join(', ')
               + '. Fill it manually, then press Verify. Halnagad is armed.';
           } else if (fill.captchaNeeded) {
-            message = 'Benefit known — verification filled; complete the captcha, then press Verify. Halnagad will auto-start.';
+            message = 'TEST2: Benefit known — verification filled; Cloudflare verifying automatically (tap only if Cloudflare asks). Halnagad will auto-start.';
+            void fcAutoTurnstileStart473(d.payload || { head: { nid: halnagadGate.id, dob: gateHeadDob430 } }, fill, { id: halnagadGate.id, dob: gateHeadDob430 });
           } else {
             message = 'Benefit known — verification filled; press Verify, halnagad will auto-start.';
           }
@@ -24309,7 +24592,10 @@ candidates.sort((a, b) => a.rank - b.rank);
         message = 'Verification partly filled; missing ' + fill.missing.join(', ')
           + '. Fill it manually, then press Verify. Full Auto-Fill will continue automatically.';
       } else if (fill.captchaNeeded) {
-        message = 'Verification filled — complete the captcha, then press Verify. Full Auto-Fill will continue automatically.';
+        message = 'TEST2: Verification filled — Cloudflare verifying automatically (tap only if Cloudflare asks). Full Auto-Fill will continue automatically.';
+        if (!armPartial424 || !armPartial424.armFailed) {
+          void fcAutoTurnstileStart473(payload, fill, { id: expectedId, dob: fcPayloadHeadDob(payload) });
+        }
       } else {
         message = 'Verification filled — press Verify. Full Auto-Fill will continue automatically.';
       }
