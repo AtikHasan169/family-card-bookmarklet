@@ -660,7 +660,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.471-live';
+const CURRENT_VERSION_TAG = 'v4.9.472-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -669,7 +669,7 @@ const CURRENT_VERSION_TAG = 'v4.9.471-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v325';
+const EXPECTED_INJECTOR_VERSION = 'v326';
 
 
 let injectorVersionKnown = '';
@@ -36446,6 +36446,48 @@ function fcRegistryLocalGate469() {
   }
   return { skip: false, localhostBhata: false, reason: '' };
 }
+// (v4.9.472) Checker alert/confirm/status shows the showed
+// person's name (Bangla + English) wherever the saved record
+// carries it; missing name stays blank, never invented.
+function fcRegistryPersonName472(src) {
+  const s = src || {};
+  const famHead = (s.family && s.family.head) || {};
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  const bn = text(s.conflict_head_name_bn || s.head_name_bn
+    || famHead.name_bn || famHead.nameBn);
+  const en = text(s.conflict_head_name_en || s.head_name_en
+    || famHead.name_en || famHead.nameEn);
+  if (bn && en && bn !== en) return bn + ' (' + en + ')';
+  return bn || en || '';
+}
+// Saved/updated time in checker messages: DD/MM/YYYY,
+// h:mm AM/PM in Asia/Dhaka, e.g. 19/12/2026, 5:51 PM.
+function fcRegistrySavedWhen472(value) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return '';
+  try {
+    const parts = {};
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka', day: '2-digit', month: '2-digit',
+      year: 'numeric', hour: 'numeric', minute: '2-digit',
+      hour12: true,
+    }).formatToParts(date).forEach((p) => { parts[p.type] = p.value; });
+    const ampm = String(parts.dayPeriod || '').toUpperCase();
+    return parts.day + '/' + parts.month + '/' + parts.year
+      + ', ' + parts.hour + ':' + parts.minute
+      + (ampm ? ' ' + ampm : '');
+  } catch (_) {
+    return date.toLocaleString();
+  }
+}
+function fcRegistryConflictMsg472(payload, fallback) {
+  const msg = (payload && payload.error) || fallback;
+  const name = fcRegistryPersonName472(payload);
+  if (name && !msg.includes(name)) {
+    return msg + '\nSaved head: ' + name;
+  }
+  return msg;
+}
 // Returns true to continue the press, false to stop it.
 async function fcRegistryCheck455(opts) {
   opts = opts || {};
@@ -36493,8 +36535,8 @@ async function fcRegistryCheck455(opts) {
       return true;
     }
     if (payload.conflict) {
-      const msg = payload.error
-        || 'This ID is already saved for a different family. Stop.';
+      const msg = fcRegistryConflictMsg472(payload,
+        'This ID is already saved for a different family. Stop.');
       if (opts.requestMode
           && typeof failRequestProgressPopup === 'function') {
         failRequestProgressPopup('preparing', msg);
@@ -36513,10 +36555,14 @@ async function fcRegistryCheck455(opts) {
       // (v4.9.459) An AutoFill/consent snapshot is not a finished
       // family: never alert/load-stop on it. This press overwrites
       // the same head record with the latest data.
+      const personName472 = fcRegistryPersonName472(saved);
+      const person472 = personName472
+        ? ' — ' + personName472 : '';
       if (saved.status === 'autofill' || saved.status === 'consent') {
         fcRegistryBypass455 = head.key;
         setStatus('Family checker: saved ' + saved.status
-          + ' snapshot for this head — this press overwrites it '
+          + ' snapshot for this head' + person472
+          + ' — this press overwrites it '
           + 'with the latest data.', 'ok');
         return true;
       }
@@ -36525,18 +36571,19 @@ async function fcRegistryCheck455(opts) {
           + (saved.status || 'saved')
           + (saved.draft_id ? ', Draft ' + saved.draft_id : '')
           + (saved.family_id ? ', Family ' + saved.family_id : '')
-          + '). Photo upload continues for the same head.', 'ok');
+          + ')' + person472
+          + '. Photo upload continues for the same head.', 'ok');
         return true;
       }
       if (opts.resumeDraftId && saved.draft_id
           && String(saved.draft_id) === String(opts.resumeDraftId)) {
         setStatus('Family checker: resuming saved Draft '
-          + saved.draft_id + ' for this head.', 'ok');
+          + saved.draft_id + ' for this head' + person472 + '.', 'ok');
         return true;
       }
-      const when = saved.updated_at
-        ? new Date(saved.updated_at).toLocaleString() : '';
+      const when = fcRegistrySavedWhen472(saved.updated_at);
       const msg = 'This family is already saved in MongoDB.\n\n'
+        + (personName472 ? 'Name: ' + personName472 + '\n' : '')
         + 'Status: ' + (saved.status || 'saved') + '\n'
         + (saved.draft_id ? 'Draft ID: ' + saved.draft_id + '\n' : '')
         + (saved.family_id ? 'Family ID: ' + saved.family_id + '\n' : '')
@@ -36552,7 +36599,7 @@ async function fcRegistryCheck455(opts) {
             + (saved.status || 'saved')
             + (saved.draft_id ? ', Draft ' + saved.draft_id : '')
             + (saved.family_id ? ', Family ' + saved.family_id : '')
-            + ') — no repeat entry.', 'ok');
+            + ')' + person472 + ' — no repeat entry.', 'ok');
         } else {
           setStatus('Saved family found but could not load — '
             + 'press stopped, nothing saved or uploaded.', 'err');
@@ -36568,7 +36615,8 @@ async function fcRegistryCheck455(opts) {
       fcRegistryBypass455 = head.key;
       setStatus('Family checker: saved family exists ('
         + (saved.status || 'saved')
-        + ') — continuing with current panel data by your choice.', 'ok');
+        + ')' + person472
+        + ' — continuing with current panel data by your choice.', 'ok');
       return true;
     }
     return true;
@@ -37363,8 +37411,8 @@ async function fcRegistrySave455Inner(result) {
       return true;
     }
     if (payload.code === 'id_conflict') {
-      const msg = payload.error
-        || 'This ID is already saved for a different family.';
+      const msg = fcRegistryConflictMsg472(payload,
+        'This ID is already saved for a different family.');
       setStatus('⚠ ' + msg, 'err');
       try { alert('⚠ Family checker\n\n' + msg); } catch (_) {}
       return false;

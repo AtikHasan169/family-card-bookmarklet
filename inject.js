@@ -254,7 +254,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v325';
+  const FC_INJECT_ACTUAL_VERSION = 'v326';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11657,7 +11657,17 @@
       let full=false; try{full=isFormFullyFilled(vmHead,vmMembers,allVms,ht,targetMemberList,counts,defs);}catch(_){}
       if(!full){const exact424=fcExactMemberPmtProgrammeMissing424(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs);if(exact424.length)exact424.forEach(add);else add('Member/PMT/Programme fields');}
     }
-    const ex=extras||{};
+    const ex={...(extras||{})};
+    // (v4.9.472) Current stored/preview proof wins over stale
+    // generic pending in every consent evaluation path.
+    try{
+      if(typeof fcConsentFreshExtras==='function'){
+        ex.photoResults=fcConsentFreshExtras(
+          {vmHead,allVms},ex.photoResults).photoResults;
+      }
+    }catch(_){}
+    const storedSlots472=new Set(
+      (ex.photoResults&&ex.photoResults._storedSlots472)||[]);
     // (v138) One message per photo slot: a failed slot is also
     // required-missing, and optionUnfilled may repeat it as
     // "Required photo missing: applicant" — report it once.
@@ -11732,8 +11742,12 @@
         const live=fcLiveIdentityState(allVms,ppId);
         if(!ppId||live.matched){
           const slots=(pp.payload&&Array.isArray(pp.payload.images))
-            ? pp.payload.images.map(im=>im&&im.slot).filter(Boolean) : [];
-          add('Photo pending NID verification: '+(slots.length?slots.join(', '):'photo'));
+            ? pp.payload.images.map(im=>im&&im.slot).filter(Boolean)
+              .filter((slot)=>!storedSlots472.has(String(slot))) : [];
+          if(slots.length||!storedSlots472.size){
+            add('Photo pending NID verification: '
+              +(slots.length?slots.join(', '):'photo'));
+          }
         }
       }
     }catch(_){}
@@ -11927,10 +11941,45 @@
         const base=freshExtras.photoResults||{};
         const keepFailed=(Array.isArray(base.failed)?base.failed:[])
           .filter(x=>!stored.has(String((x&&x.slot)||x)));
+        // (v4.9.472) Generic deferred/pending boolean from a
+        // scoped non-photos inner run (consent tab) blocked
+        // consent as 'Photo pending: photo' even with photos
+        // already stored/read-back verified. Resolve exact
+        // slots from current stored/preview proof: all stored
+        // clears pending + stale pendingVerification record;
+        // otherwise only genuinely pending slots remain, exact.
+        const baseSlots=(typeof fcPhotoSlotsList==='function'
+          ? fcPhotoSlotsList(base.slots) : []);
+        for(const x of baseSlots){
+          if(x&&x.slot&&['uploaded','finished','stored']
+              .includes(String(x.status||''))) stored.add(String(x.slot));
+        }
+        const req472=['image','signature','house_image']
+          .filter((f)=>!stored.has(f));
+        const pendingExact472=baseSlots
+          .filter((x)=>x&&x.slot&&!stored.has(String(x.slot))
+            && ['pending-verification','pending','deferred']
+              .includes(String(x.status||'')))
+          .map((x)=>String(x.slot));
+        const genericPending472=!!(base.pendingVerification
+          || base.deferred);
+        const pending472=pendingExact472.length
+          ? pendingExact472
+          : (genericPending472 ? req472 : []);
+        if(!req472.length){
+          try{
+            if(typeof fcClearPendingPhotosForFamily==='function'){
+              fcClearPendingPhotosForFamily();
+            }
+          }catch(_){}
+        }
         freshExtras.photoResults={...base,failed:keepFailed,
-          requiredMissing:req,
-          slots:(typeof fcPhotoSlotsList==='function'
-              ? fcPhotoSlotsList(base.slots) : []).map(x=>
+          requiredMissing:req472,
+          deferred:pending472.length?pending472:false,
+          pendingVerification:(base.pendingVerification
+            && pending472.length)?pending472:false,
+          _storedSlots472:[...stored],
+          slots:baseSlots.map(x=>
             stored.has(String((x&&x.slot)||''))
               ? {...x,status:'uploaded'} : x)};
       }
@@ -16866,8 +16915,7 @@
       }
       if (info.key === 'nominee') {
         const nextKey = info.keys.slice(info.idx + 1)
-          .find((k) => k !== 'nominee');
-        if (!nextKey) break;
+          .find((k) => k !== 'nominee') || 'consent';
         if (typeof info.vm.goToTab === 'function') {
           await info.vm.goToTab(fcNormalTabId(nextKey));
         } else if ('activeTab' in info.vm) {
@@ -16938,7 +16986,14 @@
       } else {
         done.push(info.key);
       }
-      if (info.key === 'consent' || info.idx >= info.keys.length - 1) break;
+      // (v4.9.472) Real form visibleTabs ends at external:
+      // consent (11) is not a visible tab, so last-visible
+      // break stopped the sequence at external and consent
+      // was never evaluated/ticked. External always continues
+      // to consent; consent itself is the only final tab.
+      if (info.key === 'consent') break;
+      if (info.idx >= info.keys.length - 1
+          && info.key !== 'external') break;
       const nextKey = info.keys.slice(info.idx + 1)
         .find((k) => k !== 'nominee') || 'consent';
       // Auto Next: website Next button first (saves draft),
