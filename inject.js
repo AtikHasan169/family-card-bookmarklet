@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v333';
+  const FC_INJECT_ACTUAL_VERSION = 'v336';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11800,9 +11800,20 @@
   // Submit enabled before consent may report complete.
   function fcClearSectionHeight471(el) {
     if (!el || !el.style) return;
-    el.style.height = 'auto';
-    el.style.maxHeight = 'none';
-    el.style.overflow = 'visible';
+    // (v4.9.479) !important: Vuetify re-writes inline height on
+    // re-measure/transition and re-shrinks the consent section
+    // after a plain clear (real-form: header + footer only,
+    // declaration/checkbox clipped, Submit dark but click
+    // validation error hidden in the collapsed section).
+    try {
+      el.style.setProperty('height', 'auto', 'important');
+      el.style.setProperty('max-height', 'none', 'important');
+      el.style.setProperty('overflow', 'visible', 'important');
+    } catch (_) {
+      el.style.height = 'auto';
+      el.style.maxHeight = 'none';
+      el.style.overflow = 'visible';
+    }
   }
   function fcExpandConsentSection471(allVms) {
     try {
@@ -11840,13 +11851,33 @@
     const el = consentCheckboxEl(allVms);
     const checked = el ? !!el.checked
       : consentStatus(vmHead, allVms, headTarget) === 'checked';
+    // (v4.9.479) Visible proof: wrap must have layout height
+    // and not be display:none/visibility:hidden. No rect API
+    // (tests) counts as visible.
+    let checkboxVisible = false;
+    if (el) {
+      try {
+        const wrap = el.closest ? el.closest('.v-input') : el;
+        const rect = wrap && wrap.getBoundingClientRect
+          ? wrap.getBoundingClientRect() : null;
+        checkboxVisible = !rect || rect.height > 0;
+        if (checkboxVisible && typeof getComputedStyle === 'function'
+            && wrap) {
+          const cs = getComputedStyle(wrap);
+          if (cs && (cs.display === 'none'
+              || cs.visibility === 'hidden')) {
+            checkboxVisible = false;
+          }
+        }
+      } catch (_) { checkboxVisible = true; }
+    }
     const btn = fcConsentSubmitBtn471();
     const submitDisabled = btn ? !!(btn.disabled
       || btn.getAttribute && btn.getAttribute('aria-disabled') === 'true'
       || /v-btn--disabled|disabled/.test(String(btn.className || '')))
       : null;
-    return { checkboxFound: !!el, checked, submitFound: !!btn,
-      submitDisabled };
+    return { checkboxFound: !!el, checked, checkboxVisible,
+      submitFound: !!btn, submitDisabled };
   }
   async function fcVerifyConsentGate471(vmHead, allVms, headTarget) {
     // (v4.9.474) Normal + halnagad consent gate proof.
@@ -11854,7 +11885,12 @@
     for (let attempt = 0; attempt < 3; attempt++) {
       fcExpandConsentSection471(allVms);
       state = fcConsentGateState471(vmHead, allVms, headTarget);
-      if (state.checked && state.submitDisabled === false) {
+      // (v4.9.479) Submit rendered = consent tab active: model
+      // value alone is not proof. Actual checkbox must be
+      // found, checked and visible, Submit enabled.
+      if (state.checkboxFound && state.checked
+          && state.checkboxVisible
+          && state.submitDisabled === false) {
         return { ok: true, ...state, reason: '' };
       }
       if (state.checked && !state.submitFound) {
@@ -11898,7 +11934,9 @@
       }
     }
     state = fcConsentGateState471(vmHead, allVms, headTarget);
-    if (state.checked && state.submitDisabled === false) {
+    if (state.checkboxFound && state.checked
+        && state.checkboxVisible
+        && state.submitDisabled === false) {
       return { ok: true, ...state, reason: '' };
     }
     if (state.checked && !state.submitFound) {
@@ -11906,12 +11944,131 @@
         reason: 'Submit button not rendered yet' };
     }
     const reason = !state.checkboxFound
-      ? 'consent checkbox not found on the consent section'
+      ? 'consent checkbox not rendered on the consent section (section collapsed/not mounted) — Submit click would fail website validation'
       : !state.checked
         ? 'consent checkbox still unchecked after tick attempt'
-        : 'Submit button still disabled after consent tick';
+        : !state.checkboxVisible
+          ? 'consent checkbox hidden in collapsed consent section after expand attempts'
+          : 'Submit button still disabled after consent tick';
     return { ok: false, ...state, reason };
   }
+
+  // (v4.9.479) Website Submit click outcome: bhata
+  // submitApplicationCheck() validates every visible tab and
+  // only then opens the confirm dialog; on failure it toasts
+  // + switches to the first error tab, whose field message
+  // (.v-messages.error--text) can sit in a shrunk section
+  // behind the panel — click looked dead. Watch the click,
+  // expand the error section, surface exact validation text
+  // to the panel. Never clicks Submit itself, no double
+  // submit: observation only, one watcher per click.
+  let fcSubmitWatch479At = 0;
+  function fcSubmitValidationErrors479() {
+    try {
+      if (typeof document === 'undefined'
+          || !document.querySelectorAll) return [];
+      const out = [];
+      [...document.querySelectorAll('.v-messages.error--text')]
+        .forEach((el) => {
+          if (el.closest && el.closest(
+              '#fc-floating-root,#fc-helper-root')) return;
+          const msg = String(el.textContent || '')
+            .replace(/\s+/g, ' ').trim();
+          if (!msg) return;
+          let label = '';
+          try {
+            const wrap = el.closest
+              ? el.closest('.v-input') : null;
+            const lab = wrap && wrap.querySelector
+              ? wrap.querySelector('label') : null;
+            label = String((lab && lab.textContent) || '')
+              .replace(/\s+/g, ' ').trim().slice(0, 60);
+          } catch (_) {}
+          const text = label ? label + ': ' + msg : msg;
+          if (!out.includes(text)) out.push(text);
+        });
+      return out.slice(0, 5);
+    } catch (_) { return []; }
+  }
+  function fcSubmitConfirmOpen479() {
+    try {
+      if (typeof document === 'undefined'
+          || !document.querySelectorAll) return false;
+      return [...document.querySelectorAll(
+        '.v-dialog--active,.v-dialog.v-dialog--active')]
+        .some((d) => d && d.isConnected !== false
+          && String(d.textContent || '').trim());
+    } catch (_) { return false; }
+  }
+  function installSubmitClickWatcher479() {
+    if (typeof document === 'undefined'
+        || !document.addEventListener) return;
+    const handler = (event) => {
+      try {
+        if (!fcInjectorAlive()) return;
+        const t = event && event.target;
+        const btn = t && t.closest ? t.closest('button') : null;
+        if (!btn || (btn.closest && btn.closest(
+            '#fc-floating-root,#fc-helper-root,#fc-seq-status'))) {
+          return;
+        }
+        const label = String(btn.textContent || '');
+        if (!/সাবমিট করুন|জমা দিন|^\s*submit\s*$/i.test(label)
+            || /পিডিএফ|pdf/i.test(label)) return;
+        if (btn.disabled) return;
+        const now = Date.now();
+        if (now - fcSubmitWatch479At < 3000) return;
+        fcSubmitWatch479At = now;
+        let polls = 0;
+        const poll = () => {
+          polls++;
+          try {
+            if (fcSubmitConfirmOpen479()) return;
+            const errs = fcSubmitValidationErrors479();
+            const lastErr = (typeof window !== 'undefined'
+              && window.__FC_LAST_WEBSITE_ERROR__) || null;
+            const toastErr = lastErr && lastErr.at >= now
+              ? String(lastErr.text || '') : '';
+            if (errs.length || toastErr) {
+              if (typeof fcExpandTabPanel438 === 'function') {
+                fcExpandTabPanel438(null, { scroll: false });
+              }
+              const detail479 = errs.length
+                ? errs.join('; ') : toastErr;
+              try {
+                window.dispatchEvent(new CustomEvent(
+                  fcEvent('WEBSITE_TOAST'),
+                  { detail: { kind: 'error',
+                    text: 'Submit blocked by website validation: '
+                      + detail479.slice(0, 260) } }));
+              } catch (_) {}
+              return;
+            }
+            if (polls < 10) {
+              const t479 = setTimeout(poll, 500);
+              if (t479 && t479.unref) t479.unref();
+              return;
+            }
+            try {
+              window.dispatchEvent(new CustomEvent(
+                fcEvent('WEBSITE_TOAST'),
+                { detail: { kind: 'warning',
+                  text: 'Submit click produced no confirm dialog '
+                    + 'and no validation message in 5s — website '
+                    + 'validation may still be running (slow '
+                    + 'network) or blocked silently; check the '
+                    + 'highlighted tab, then click Submit once.' } }));
+            } catch (_) {}
+          } catch (_) {}
+        };
+        const first479 = setTimeout(poll, 700);
+        if (first479 && first479.unref) first479.unref();
+      } catch (_) {}
+    };
+    document.addEventListener('click', handler, true);
+    fcInjectorListeners.push(['__document_click__', handler, true]);
+  }
+  installSubmitClickWatcher479();
   // (v4.9.474) Halnagad consent auto-tick when complete
   // (Atik direction, reversing manual-only). Same completeness
   // proof as normal consent: head/member/PMT/programme fields,
@@ -16726,9 +16883,16 @@
     if (!panel) return false;
     const clear438 = (el) => {
       if (!el || !el.style) return;
-      el.style.height = 'auto';
-      el.style.maxHeight = 'none';
-      el.style.overflow = 'visible';
+      // (v4.9.479) !important beats Vuetify inline re-measure.
+      try {
+        el.style.setProperty('height', 'auto', 'important');
+        el.style.setProperty('max-height', 'none', 'important');
+        el.style.setProperty('overflow', 'visible', 'important');
+      } catch (_) {
+        el.style.height = 'auto';
+        el.style.maxHeight = 'none';
+        el.style.overflow = 'visible';
+      }
     };
     clear438(panel);
     // (v4.9.471) Programme/Cash/Consent sections stayed shrunk
@@ -16752,22 +16916,10 @@
           .forEach((el) => clear438(el));
       }
     } catch (_) {}
-    try {
-      const vm = panel.__vue__;
-      if (vm && typeof vm.$forceUpdate === 'function') {
-        vm.$forceUpdate();
-        if (typeof vm.$nextTick === 'function') {
-          vm.$nextTick(() => clear438(panel));
-        }
-      }
-    } catch (_) {}
-    try {
-      if (typeof window !== 'undefined'
-          && typeof window.dispatchEvent === 'function'
-          && typeof Event === 'function') {
-        window.dispatchEvent(new Event('resize'));
-      }
-    } catch (_) {}
+    // (v4.9.479) No $forceUpdate/resize here: both make
+    // Vuetify re-measure the window container and re-shrink
+    // the section just cleared. Repeated clears in
+    // fcExpandTabPanelSoon471 cover transitions instead.
     try {
       if (!(opts471 && opts471.scroll === false)
           && panel.scrollIntoView) {
@@ -17752,12 +17904,18 @@
       if (!seqOpts.inner && !fcHalForm
           && typeof fcReqClearStaleDraftState === 'function') {
         try {
-          const carriers454 = (typeof fcMediaDraftIds410 === 'function')
-            ? fcMediaDraftIds410(allVms) : [];
-          const route454 = (() => { try {
+          // (v4.9.481) Only a plausible candidate draft ID
+          // (8-digit draft / 10-digit family, digits) owes an
+          // ownership proof. Placeholder carriers ('0', 'null',
+          // blank) on a new form are not an open draft: skip
+          // proof and start Personal immediately.
+          const carriers454 = fcCandidateDraftIds481(
+            (typeof fcMediaDraftIds410 === 'function')
+              ? fcMediaDraftIds410(allVms) : []);
+          const route454 = fcCandidateDraftIds481([(() => { try {
             return String(new URLSearchParams(
               String(location.search || '')).get('draft_id') || '')
-              .trim(); } catch (_) { return ''; } })();
+              .trim(); } catch (_) { return ''; } })()])[0] || '';
           if (carriers454.length || route454) {
             const live454 = fcLiveIdentityState(allVms,
               fcPayloadHeadId(payload),
@@ -17788,7 +17946,7 @@
               try {
                 proof457 = await fcProveOpenDraft457(
                   payload, allVms, ids457, route454,
-                  { budgetMs477: 20000 });
+                  { budgetMs477: 8000 });
               } catch (e457) {
                 proof457 = { ok: false, reason:
                   'draft ownership read-back failed: '
@@ -23861,13 +24019,9 @@ candidates.sort((a, b) => a.rank - b.rank);
           window.__FC_PENDING_PHOTOS__ = null;
         }
       }
-      const claim = photoWatchState.pendingClaim;
-      if (claim && claim.promise && fcIdsMatch(claim.headId, rec.id, rec.headDob)) {
-        await Promise.race([
-          Promise.resolve(claim.promise).catch(() => null),
-          new Promise((r) => setTimeout(r, 20000)),
-        ]);
-      }
+      // (v4.9.481) A pending photo claim is joined/coalesced
+      // at the photo stage inside uploadPulledPhotos; awaiting
+      // it here blocked Personal..External for up to 20s.
     } catch (_) {}
     try { delete payload._fcPreVerify; delete payload._fcHalnagadAutoStart; } catch (_) {}
     // Verify already succeeded for this identity: photo draft
@@ -23875,9 +24029,12 @@ candidates.sort((a, b) => a.rank - b.rank);
     // the verified flag lives only on the verification VM and
     // not on the media/head VMs the photo path scans.
     payload._fcAllowDraftCreate = true;
-    try { seqStatusPill('Verify done — waiting for photo '
-      + 'readiness, then full Auto-Fill starts…'); } catch (_) {}
-    await fcWaitContinuationPhotoReadiness(payload, rec.id);
+    // (v4.9.481) Photo readiness must not block non-photo
+    // sections: Personal..External fill first, photos upload
+    // last inside runAutofill (pending retry is the backstop
+    // when the media VM/token is not ready yet).
+    try { seqStatusPill('Verify done — full Auto-Fill '
+      + 'starting (photos last)…'); } catch (_) {}
     let detail = null;
     if (!payload._fcRequestMode
         && fcAutofillMode428(payload) === 'tab') {
@@ -27926,6 +28083,14 @@ candidates.sort((a, b) => a.rank - b.rank);
   // every carrier + route, and fill continues. No candidate
   // proven (different person / not found / read-back failed)
   // stops exact with the reason — never fills into it.
+  // (v4.9.481) Candidate draft IDs only: digits, 6-12 long,
+  // not all zeros. Anything else is a placeholder carrier on
+  // a new form, not an open draft owing ownership proof.
+  function fcCandidateDraftIds481(ids) {
+    return [...new Set((ids || [])
+      .map((x) => String(x || '').trim())
+      .filter((x) => /^\d{6,12}$/.test(x) && !/^0+$/.test(x)))];
+  }
   async function fcProveOpenDraft457(payload, allVms, ids, routeId, opts477) {
     // (v4.9.477) Total budget: up to 4 IDs x 3 attempts x
     // several API VMs x 2 kinds x 15s could block fill start
@@ -46887,6 +47052,68 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return out;
   }
+  // (v4.9.480) Exact submitted-photo route failure, bounded
+  // and leak-free: pulledPhotoToFile names every byte route
+  // tried; group identical route errors so all route labels
+  // survive, strip URL/stored path/key/filename/head ID/DOB/
+  // record fingerprint, cap length. The Admin warning must
+  // never carry the photo URL/path or head identity.
+  function fcSubmittedPhotoFailReason480(name, err, value,
+      owner, sourceRecord) {
+    let msg = String((err && err.message) || err || 'failed');
+    const secrets480 = [];
+    const addSecret480 = (v) => {
+      const s = String(v || '').trim();
+      if (s.length >= 4 && !secrets480.includes(s)) {
+        secrets480.push(s);
+      }
+    };
+    if (!/^data:/i.test(String(value || ''))) {
+      addSecret480(value);
+      const clean480 = String(value || '')
+        .replace(/[?#].*$/, '');
+      addSecret480(clean480);
+      const key480 = clean480
+        .replace(/^https?:\/\/[^/]+\//i, '')
+        .replace(/^\//, '')
+        .replace(/^(cloud|storage)\//, '');
+      addSecret480(key480);
+      addSecret480(key480.split('/').pop());
+    }
+    addSecret480(owner && owner.id);
+    addSecret480(owner && owner.dob);
+    addSecret480(String((owner && owner.dob) || '')
+      .replace(/\D+/g, ''));
+    addSecret480(sourceRecord);
+    msg = msg.replace(/https?:\/\/[^\s'"\])]+/gi, '[url]')
+      .replace(/data:image\/[^\s'"\])]+/gi, '[data]');
+    for (const s of secrets480
+        .sort((a, b) => b.length - a.length)) {
+      msg = msg.split(s).join('[path]');
+    }
+    msg = msg.replace(/\b\d{8,}\b/g, '[id]')
+      .replace(/\s+/g, ' ').trim();
+    const routes480 = /^Could not fetch photo bytes — routes failed \[(.*)\]$/
+      .exec(msg);
+    if (routes480) {
+      const byMsg480 = new Map();
+      for (const part of routes480[1].split('; ')) {
+        const at = part.indexOf(': ');
+        const label = at > 0 ? part.slice(0, at) : 'route';
+        const why = at > 0 ? part.slice(at + 2) : part;
+        if (!byMsg480.has(why)) byMsg480.set(why, []);
+        byMsg480.get(why).push(label);
+      }
+      msg = 'routes failed [' + [...byMsg480.entries()]
+        .map(([why, labels]) => why
+          + ' (' + labels.join(', ') + ')')
+        .join('; ') + ']';
+    }
+    if (msg.length > 1400) msg = msg.slice(0, 1397) + '…';
+    return name
+      + ' website photo bytes could not be downloaded — '
+      + msg;
+  }
   async function fcSubmittedPhotos470(record, vm, owner,
       sourceRecord) {
     const names470 = { image: 'Applicant Photo',
@@ -46910,23 +47137,38 @@ candidates.sort((a, b) => a.rank - b.rank);
           if (/^data:image\//i.test(value470)) {
             dataUrl470 = await downscaleDataUrl(value470);
           } else {
-            const got470 = await Promise.race([
-              previewPathToDataUrl(value470, vm),
-              new Promise((resolve) => {
-                const t = setTimeout(() => resolve(null), 10000);
-                try { if (t && t.unref) t.unref(); } catch (_) {}
-              })]);
-            // Actual bytes only: a trusted https URL with no
-            // bytes cannot be saved to MongoDB as the photo.
-            if (typeof got470 === 'string'
-                && /^data:image\//i.test(got470)) {
-              dataUrl470 = got470;
+            // (v4.9.480) Reuse the pulled-photo byte routes
+            // for a relative stored path or https value:
+            // fetchStorageFile on any live VM, $axios blob
+            // on api/gateway/fc cloud+storage variants,
+            // fetch include+omit, XHR, img+canvas. The old
+            // previewPathToDataUrl plain omit-credentials
+            // fetch died on the gateway's missing CORS and
+            // returned a trusted URL, never bytes, so every
+            // submitted slot fell back to the panel photo.
+            // Actual bytes only: a URL with no bytes cannot
+            // be saved to MongoDB as the photo.
+            const file480 = await pulledPhotoToFile(
+              vm, value470, slot,
+              { deadline: Date.now() + 45000,
+                timeoutMs: 8000, vms: [vm] });
+            if (!file480 || !file480.size) {
+              throw new Error('downloaded photo bytes empty');
+            }
+            const got480 = await photoFileToDataUrl(file480,
+              { deadline: Date.now() + 8000,
+                timeoutMs: 8000 });
+            if (typeof got480 === 'string'
+                && /^data:image\//i.test(got480)) {
+              dataUrl470 = got480;
             }
           }
           if (!dataUrl470) {
             return { slot, ok: false,
-              reason: names470[slot]
-                + ' website photo bytes could not be downloaded' };
+              reason: fcSubmittedPhotoFailReason480(
+                names470[slot],
+                new Error('downloaded bytes were not an image'),
+                value470, owner, sourceRecord) };
           }
           const entry470 = { slot, name: names470[slot],
             dataUrl: dataUrl470, owner: { ...owner },
@@ -46940,10 +47182,11 @@ candidates.sort((a, b) => a.rank - b.rank);
             owner.id, owner.dob, slot, dataUrl470,
             sourceRecord].join('|') });
           return { slot, ok: true, entry: entry470 };
-        } catch (_) {
+        } catch (e480) {
           return { slot, ok: false,
-            reason: names470[slot]
-              + ' website photo could not be loaded' };
+            reason: fcSubmittedPhotoFailReason480(
+              names470[slot], e480, value470, owner,
+              sourceRecord) };
         }
       }));
     return {
