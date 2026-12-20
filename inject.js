@@ -240,6 +240,7 @@
   // singular allowance_program_additional_field_id shape;
   // dropdown option in values_id, value=pivot.value||''. Bank
   // save mirrors normalizeHalnagadBankForm (v4.9.279).
+  // v475: Tab View Turnstile = managed auto-token like others;
   // v153: Tab View uses the WEBSITE captcha/Verify/halnagad popup
   // (partial Verification fill, displayed captcha mirrored to the
   // progress popup for OCR/manual, website Verify click, popup
@@ -256,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v329';
+  const FC_INJECT_ACTUAL_VERSION = 'v333';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -292,9 +293,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v4', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v4';
-      coreScript.setAttribute('data-fc-core', 'core-v4');
+        ? new URL('fc-core.js?v=core-v5', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v5';
+      coreScript.setAttribute('data-fc-core', 'core-v5');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -8156,7 +8157,10 @@
           const freshB = getVueNodes();
           const { vmHead } = freshB;
           if (!fcNormalWatcherAllowed(armEpoch, freshB.allVms, armBinding)) { clearInterval(timer); return; }
-          const headTarget = getHeadTargetObj(vmHead);
+          fcSetFillStage477(payload, seqOpts,
+        scoped428 ? ('filling ' + tabScope428 + ' tab')
+          : 'filling personal and family fields');
+      const headTarget = getHeadTargetObj(vmHead);
           if (!headTarget) return;
           syncSingleBranch(vmHead, headTarget, desiredBranchId, null, { background: true });
         } catch (_) {}
@@ -16257,6 +16261,51 @@
   let autofillInFlight = false;
   let autofillStartedAt424 = 0;
   let autofillGeneration = 0;
+  // (v4.9.477) Fill stage watchdog: the outer run names its
+  // current stage in the panel status and repeats with
+  // elapsed seconds while a slow-network stage waits, instead
+  // of one stale "Filling the form" for minutes. Stage events
+  // carry stage477 and never trigger save/final-action paths.
+  let fcFillStage477 = '';
+  let fcFillStageAt477 = 0;
+  let fcFillStageTimer477 = null;
+  function fcSetFillStage477(payload, seqOpts, stage) {
+    if (seqOpts && seqOpts.inner) return;
+    fcFillStage477 = String(stage || '');
+    fcFillStageAt477 = Date.now();
+    if (!fcFillStage477) return;
+    try {
+      fcDispatchAutofill(payload, { version: FC_INJECT_VERSION,
+        success: true, stage477: true,
+        message: 'Auto-Fill: ' + fcFillStage477 + '…' });
+    } catch (_) {}
+  }
+  function fcStartFillStageWatchdog477(payload, seqOpts) {
+    if (seqOpts && seqOpts.inner) return;
+    fcStopFillStageWatchdog477();
+    fcFillStageTimer477 = setInterval(() => {
+      if (!autofillInFlight || !fcFillStage477) return;
+      const waited477 = Math.round(
+        (Date.now() - fcFillStageAt477) / 1000);
+      if (waited477 < 10) return;
+      try {
+        fcDispatchAutofill(payload, { version: FC_INJECT_VERSION,
+          success: true, stage477: true,
+          message: 'Auto-Fill: still ' + fcFillStage477
+            + ' (' + waited477 + 's, slow network)…' });
+      } catch (_) {}
+    }, 10000);
+    if (fcFillStageTimer477 && fcFillStageTimer477.unref) {
+      fcFillStageTimer477.unref();
+    }
+  }
+  function fcStopFillStageWatchdog477() {
+    if (fcFillStageTimer477) {
+      clearInterval(fcFillStageTimer477);
+      fcFillStageTimer477 = null;
+    }
+    fcFillStage477 = '';
+  }
   function fcStalePhotoQueueOwner() {
     try {
       const active = photoWatchState.queueActive;
@@ -17661,6 +17710,7 @@
     clearActiveWatchTimers();
     try { const pp = photoWatchState.pendingVerification; if (pp) { if (!fcIdsMatch(pp.headId || pp.headNid, fcPayloadHeadId(payload), fcPayloadHeadDob(payload))) fcClearPendingPhotosForFamily(); else { photoWatchState.pendingVerificationTimer = null; armPendingVerificationPhotos(pp.payload, pp.vmHead, pp.allVms, { at: pp.at }); } } } catch (_) {}
     if (!seqOpts.inner && !seqOpts.dataOnly426) fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true, message: 'Filling the form — please wait, one click is enough…' });
+    fcStartFillStageWatchdog477(payload, seqOpts);
 
     try {
       if (!seqOpts.requestSynthetic) {
@@ -17677,6 +17727,8 @@
         ? fcNormalizeHalnagadTabKey(seqOpts.tabKey) : String(seqOpts.tabKey || '');
       if (!seqOpts.requestSynthetic
           && !(seqOpts.inner && ['image', 'personal_info', 'consent'].includes(seqTabEarly))) {
+        fcSetFillStage477(payload, seqOpts,
+          'waiting for website form data');
         await waitForFormReady(vmHead, vmMembers);
       }
       if (!fcInjectorAlive()) { if (!seqOpts.inner) autofillInFlight = false; return null; }
@@ -17731,9 +17783,12 @@
               const ids457 = [...new Set(
                 [...carriers454, route454].filter(Boolean))];
               let proof457;
+              fcSetFillStage477(payload, seqOpts,
+                'proving open draft ownership (server read-back)');
               try {
                 proof457 = await fcProveOpenDraft457(
-                  payload, allVms, ids457, route454);
+                  payload, allVms, ids457, route454,
+                  { budgetMs477: 20000 });
               } catch (e457) {
                 proof457 = { ok: false, reason:
                   'draft ownership read-back failed: '
@@ -19691,7 +19746,7 @@
       if (!seqOpts.inner && !seqOpts.dataOnly426 && fillGeneration === autofillGeneration) fcDispatchAutofill(payload, errDetail);
       return errDetail;
     } finally {
-      if (!seqOpts.inner && fillGeneration === autofillGeneration) { autofillInFlight = false; autofillStartedAt424 = 0; }
+      if (!seqOpts.inner && fillGeneration === autofillGeneration) { autofillInFlight = false; autofillStartedAt424 = 0; fcStopFillStageWatchdog477(); }
     }
   }
 
@@ -21718,6 +21773,12 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       else {
         const live0 = fcLiveIdentityState(getCachedVueNodes().allVms, expectedId, expectedDob);
+        if (live0.matched) {
+          // (v4.9.478) Halnagad form identity exact (popup
+          // Yes route or already on halnagad page): save
+          // JSON once in background, sequence continues.
+          fcEmitVerifiedSave478(payload, 'halnagad');
+        }
         if (!live0.matched) {
           stopReason = live0.status === 'mismatch'
             ? 'identity mismatch: live halnagad form is a different person'
@@ -23113,6 +23174,34 @@ candidates.sort((a, b) => a.rank - b.rank);
       dialogLoading: !!(dvm && dvm.halnagadLoading),
       gateCode, dialogExpected };
   }
+  // (v4.9.478) Save JSON after Verify: emit once per
+  // proven verification point (panel dedupes per head/
+  // session and delta-checks later verified presses).
+  // Never emitted on unverified partial fill or Verify
+  // failure, never for Request mode (its draft/submit
+  // result save owns that path).
+  function fcEmitVerifiedSave478(payload, mode478) {
+    try {
+      if (!payload || payload._fcRequestMode) return false;
+      const headKey478 = (typeof fcHeadIdentityKey === 'function')
+        ? fcHeadIdentityKey(payload) : '';
+      if (!headKey478) return false;
+      window.dispatchEvent(new CustomEvent(
+        fcEvent('AUTOFILL_RESULT'), {
+          detail: { version: FC_INJECT_VERSION,
+            success: true, verifiedSave478: true,
+            verifiedHeadKey478: headKey478,
+            requestMode: false, _progressRun: 0,
+            requestRun: 0, mode: mode478 || 'normal',
+            _fcBinding: payload._fcBinding
+              ? { ...payload._fcBinding }
+              : { headKey: headKey478 },
+            message: 'Verification accepted — MongoDB '
+              + 'JSON save queued in background.' },
+        }));
+      return true;
+    } catch (_) { return false; }
+  }
   // (v4.9.473) Auto-Fill Cloudflare like Request: render
   // our own managed Turnstile widget (sitekey from
   // captcha-config, same overlay/script path as Request) on the
@@ -23215,16 +23304,26 @@ candidates.sort((a, b) => a.rank - b.rank);
     try {
       const vm0 = fcVerificationVm();
       if (!vm0 || !vm0.$axios) return failManual('api-context-missing');
-      let config = null;
-      try { config = await fcCaptchaConfig(vm0, false); } catch (_) {}
+      // (v4.9.476 amend) Shared sitekey discovery: visible
+      // widget/DOM/vm/script key first, captcha-config retried
+      // with longer timeouts/backoff on slow network, last-good
+      // cached sitekey next. Manual fallback only after every
+      // discovery path fails, with the exact reason.
+      const disc476 = await fcTurnstileDiscover476(vm0, {
+        aggressive: true,
+        isCancelled: () => !live(),
+        onStatus: (m) => fcAutoTurnstileStatus473(m),
+      });
       if (!live()) return false;
-      const visible = fcVisibleTurnstile();
-      if (config && config.driver !== 'turnstile' && !visible.visible) {
-        return failManual('captcha-driver-' + config.driver);
+      if (disc476.driver && disc476.driver !== 'turnstile'
+          && !(disc476.visible && disc476.visible.visible)) {
+        return failManual('captcha-driver-' + disc476.driver);
       }
-      const siteKey = String((config && config.siteKey)
-        || visible.siteKey || '').trim();
-      if (!siteKey) return failManual('site-key-missing');
+      const siteKey = String(disc476.siteKey || '').trim();
+      if (!siteKey) {
+        return failManual(disc476.reason || 'site-key-missing');
+      }
+      const siteKeySource476 = disc476.source || '';
       const turnstile = await fcTurnstileLoadScript();
       if (!live()) return false;
       fcTurnstileRemoveOverlay();
@@ -23327,6 +23426,9 @@ candidates.sort((a, b) => a.rank - b.rank);
         },
         'error-callback': (code) => {
           if (!live()) return;
+          if (siteKeySource476 === 'cache') {
+            fcTurnstileSiteKeyCacheClear476();
+          }
           failManual('turnstile-error'
             + (code ? '-' + String(code) : ''));
         },
@@ -23722,6 +23824,10 @@ candidates.sort((a, b) => a.rank - b.rank);
     rec.claimed = true;
     rec.claimedAt = Date.now();
     fcSetPreVerifyRecord(rec); // claimed record blocks duplicate on replacement/pageshow
+    // (v4.9.478) Verify accepted, identity exact, halnagad
+    // dialog decision resolved (normal route): save JSON
+    // to MongoDB once in background, filling continues.
+    fcEmitVerifiedSave478(rec.payload, 'normal');
     try { seqStatusPill(''); } catch (_) {}
     fcClearAutoStart();
     fcWatcherEpoch++;
@@ -23769,6 +23875,8 @@ candidates.sort((a, b) => a.rank - b.rank);
     // the verified flag lives only on the verification VM and
     // not on the media/head VMs the photo path scans.
     payload._fcAllowDraftCreate = true;
+    try { seqStatusPill('Verify done — waiting for photo '
+      + 'readiness, then full Auto-Fill starts…'); } catch (_) {}
     await fcWaitContinuationPhotoReadiness(payload, rec.id);
     let detail = null;
     if (!payload._fcRequestMode
@@ -24100,6 +24208,15 @@ candidates.sort((a, b) => a.rank - b.rank);
             void fcAutoTurnstileStart473(d.payload || { head: { nid: halnagadGate.id, dob: gateHeadDob430 } }, fill, { id: halnagadGate.id, dob: gateHeadDob430 });
           } else {
             message = 'Benefit known — verification filled; press Verify, halnagad will auto-start.';
+          }
+          // (v4.9.478) Known-benefit verification already
+          // done / halnagad dialog open for this head:
+          // save JSON once in background; popup decision
+          // (Yes halnagad / No normal) is preserved and
+          // its later verified event delta-checks only.
+          if ((dialogOpenMatch || (fill && fill.alreadyVerified))
+              && d.payload) {
+            fcEmitVerifiedSave478(d.payload, 'halnagad');
           }
           window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), {
             detail: { version: FC_INJECT_VERSION, success,
@@ -24595,7 +24712,11 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
     }
     else {
-      const fullNormal = async () => {
+      const fullNormal = async (verified478) => {
+        // (v4.9.478) Already-verified same head: save
+        // JSON once in background before full fill;
+        // later presses delta-check / no-change skip.
+        if (verified478) fcEmitVerifiedSave478(payload, 'normal');
         fcCancelPreVerify('full fill starting', { dispatch: false });
         fcArmAutoStart(payload);
         // (v132) Normal dispatch invalidates any halnagad carry:
@@ -24642,7 +24763,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         // draft/consent into an unverified form.
         const stMissing = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
         if (stMissing.verified && stMissing.identityMatch) {
-          await fullNormal(); return;
+          await fullNormal(true); return;
         }
         fcArmAutoStart(payload);
         fcWatcherEpoch++;
@@ -24727,7 +24848,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           }));
           return;
         }
-        await fullNormal();
+        await fullNormal(true);
         return;
       }
       // (v4.9.448) Atik direction: normal also keeps
@@ -27805,7 +27926,15 @@ candidates.sort((a, b) => a.rank - b.rank);
   // every carrier + route, and fill continues. No candidate
   // proven (different person / not found / read-back failed)
   // stops exact with the reason — never fills into it.
-  async function fcProveOpenDraft457(payload, allVms, ids, routeId) {
+  async function fcProveOpenDraft457(payload, allVms, ids, routeId, opts477) {
+    // (v4.9.477) Total budget: up to 4 IDs x 3 attempts x
+    // several API VMs x 2 kinds x 15s could block fill start
+    // for minutes on slow network with no stage named. The
+    // caller names the stage; here the whole proof is bounded
+    // and each read-back gets only the remaining budget.
+    const budget477 = Math.max(1000,
+      Number(opts477 && opts477.budgetMs477) || 20000);
+    const deadline477 = Date.now() + budget477;
     const headId = (typeof fcPayloadHeadId === 'function')
       ? fcPayloadHeadId(payload) : '';
     const headDob = (payload && payload.head
@@ -27833,15 +27962,27 @@ candidates.sort((a, b) => a.rank - b.rank);
         if (proven.includes(id)) continue;
         let lastErr = '';
         for (let attempt = 1; attempt <= 3 && apiVms.length; attempt++) {
+          if (Date.now() >= deadline477) {
+            lastErr = 'draft ownership read-back timed out after '
+              + Math.round(budget477 / 1000) + 's (slow network)';
+            break;
+          }
           let transient = false;
           for (const apiVm of apiVms) {
             for (const kind of ['draft', 'applied']) {
+              if (Date.now() >= deadline477) {
+                lastErr = 'draft ownership read-back timed out after '
+                  + Math.round(budget477 / 1000) + 's (slow network)';
+                break;
+              }
               try {
                 const res = await apiVm.$axios.get(
                   fcReqApiUrl(apiVm,
                     'family-card/applications/' + kind + '/'
                     + encodeURIComponent(id)),
-                  { params: { lang: 'bn' }, timeout: 15000 });
+                  { params: { lang: 'bn' },
+                    timeout: Math.max(50, Math.min(15000,
+                      deadline477 - Date.now())) });
                 const body = (res && res.data) || {};
                 if (fcBodyFailed(body)) {
                   lastErr = 'server read-back returned failure';
@@ -39662,71 +39803,292 @@ candidates.sort((a, b) => a.rank - b.rank);
   // driver switch is picked up. Turnstile renders on the bhata
   // page itself (site-key domain), not in the panel iframe.
   let fcCaptchaConfigCache = null;
+  // (v4.9.476 amend) Turnstile sitekey discovery, shared by
+  // Auto-Fill Full/Tab, Request and Tab View. Slow-network bug:
+  // one 8s captcha-config attempt (Tab View raced it at 4s) and
+  // a data-sitekey-only DOM scan gave "site-key-missing" while
+  // the website checkbox sat unchecked with Verify disabled.
+  // Order: visible widget/DOM/vm/script key (instant) ->
+  // captcha-config retried, longer timeout + backoff, bounded
+  // -> last-good cached sitekey. Manual fallback only after
+  // all fail, with exact reason. Only the public sitekey is
+  // cached (localStorage, existing fc_* pattern); a token is
+  // never cached or reused — every render gets a fresh token.
+  const FC_TURNSTILE_SITEKEY_CACHE476 = 'fc_turnstile_sitekey_v1';
+  let fcTurnstileSiteKeyMem476 = '';
+  function fcTurnstileSiteKeyValid476(key) {
+    const k = String(key || '').trim();
+    return /^[A-Za-z0-9_-]{4,128}$/.test(k) ? k : '';
+  }
+  function fcTurnstileSiteKeyStore476() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        return localStorage;
+      }
+    } catch (_) {}
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        return window.localStorage;
+      }
+    } catch (_) {}
+    return null;
+  }
+  function fcTurnstileSiteKeyCacheRead476() {
+    if (fcTurnstileSiteKeyMem476) return fcTurnstileSiteKeyMem476;
+    try {
+      const store = fcTurnstileSiteKeyStore476();
+      const raw = store && store.getItem(FC_TURNSTILE_SITEKEY_CACHE476);
+      if (!raw) return '';
+      let key = raw;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.at
+              && Date.now() - Number(parsed.at) > 90 * 86400000) {
+            return '';
+          }
+          key = parsed.siteKey || '';
+        }
+      } catch (_) {}
+      fcTurnstileSiteKeyMem476 = fcTurnstileSiteKeyValid476(key);
+      return fcTurnstileSiteKeyMem476;
+    } catch (_) { return ''; }
+  }
+  function fcTurnstileSiteKeyCacheWrite476(key) {
+    const k = fcTurnstileSiteKeyValid476(key);
+    if (!k) return '';
+    fcTurnstileSiteKeyMem476 = k;
+    try {
+      const store = fcTurnstileSiteKeyStore476();
+      if (store) {
+        store.setItem(FC_TURNSTILE_SITEKEY_CACHE476,
+          JSON.stringify({ siteKey: k, at: Date.now() }));
+      }
+    } catch (_) {}
+    return k;
+  }
+  function fcTurnstileSiteKeyCacheClear476() {
+    fcTurnstileSiteKeyMem476 = '';
+    try {
+      const store = fcTurnstileSiteKeyStore476();
+      if (store) store.removeItem(FC_TURNSTILE_SITEKEY_CACHE476);
+    } catch (_) {}
+  }
+  function fcTurnstileKeyFromText476(text) {
+    const t = String(text || '');
+    if (!t) return '';
+    // Turnstile iframe src embeds the sitekey as a 0x… segment.
+    let m = /0x[0-9A-Za-z_-]{12,}/.exec(t);
+    if (m) return fcTurnstileSiteKeyValid476(m[0]);
+    m = /(?:turnstile[_-]?site[_-]?key|site[_-]?key|sitekey)["']?\s*[:=]\s*["']([A-Za-z0-9_-]{8,128})["']/i
+      .exec(t);
+    return m ? fcTurnstileSiteKeyValid476(m[1]) : '';
+  }
+  // Bounded scan of vm/config carriers for a sitekey field.
+  function fcTurnstileKeyFromCarrier476(root) {
+    const seen = new Set();
+    const queue = [{ obj: root, depth: 0 }];
+    let scanned = 0;
+    while (queue.length && scanned < 300) {
+      const { obj, depth } = queue.shift();
+      if (!obj || typeof obj !== 'object' || seen.has(obj)) continue;
+      seen.add(obj); scanned++;
+      let keys = [];
+      try { keys = Object.keys(obj); } catch (_) { continue; }
+      for (const key of keys) {
+        let value;
+        try { value = obj[key]; } catch (_) { continue; }
+        if (/^(turnstile[_-]?)?site[_-]?key$/i.test(key)
+            && typeof value === 'string') {
+          const found = fcTurnstileSiteKeyValid476(value);
+          if (found) return found;
+        }
+        if (depth >= 4 || !value || typeof value !== 'object') continue;
+        if (key.startsWith('$')
+            && !['$data', '$refs', '$children', '$parent', '$root',
+              '$store'].includes(key)) continue;
+        if (Array.isArray(value)) {
+          if (['$children'].includes(key)) {
+            for (const child of value.slice(0, 40)) {
+              queue.push({ obj: child, depth: depth + 1 });
+            }
+          }
+          continue;
+        }
+        if (depth < 2
+            || /captcha|turnstile|config|state|data/i.test(key)
+            || key.startsWith('$')) {
+          queue.push({ obj: value, depth: depth + 1 });
+        }
+      }
+    }
+    return '';
+  }
   function fcCaptchaConfigParse(body) {
-    const data = (body && body.data && typeof body.data==='object')
-      ? body.data : (body || {});
-    const driver = String(data.driver || '').trim().toLowerCase() === 'turnstile'
-      ? 'turnstile' : 'mews';
-    return { driver, siteKey: String(data.site_key || '').trim() };
+    const roots = [];
+    const seen = new Set();
+    const queue = [body];
+    while (queue.length && roots.length < 30) {
+      const cur = queue.shift();
+      if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+      seen.add(cur); roots.push(cur);
+      for (const key of ['data', 'result', 'captcha', 'config',
+        'turnstile', 'payload']) {
+        if (cur[key] && typeof cur[key] === 'object') {
+          queue.push(cur[key]);
+        }
+      }
+    }
+    let driver = '';
+    let siteKey = '';
+    for (const root of roots) {
+      const rawDriver = String(root.driver || root.captcha_driver
+        || root.captchaDriver || root.type || '').trim().toLowerCase();
+      if (!driver && rawDriver) {
+        driver = /turnstile|cloudflare/.test(rawDriver)
+          ? 'turnstile' : 'mews';
+      }
+      if (!siteKey) {
+        siteKey = String(root.site_key || root.siteKey
+          || root.sitekey || root.turnstile_site_key
+          || root.turnstile_sitekey || root.turnstileSiteKey
+          || '').trim();
+      }
+      if (driver && siteKey) break;
+    }
+    return { driver: driver || 'mews', siteKey };
   }
   // (v190/v191) A visible website Turnstile widget is authoritative
   // even if captcha-config is slow/fails or its shape changes:
   // never fall back to mews image/OCR while it is on screen.
-  // Current app.js renders a manual "I'm not a robot" Cloudflare
-  // button inside .captcha--turnstile with no .cf-turnstile /
-  // data-sitekey / hidden input until execute — detect that too,
-  // otherwise the run sat in Preparing waiting on config.
+  // (v476) Scan every carrier, not just the first visible el:
+  // data-sitekey on widget/descendants, challenges iframe src
+  // (0x… segment), script text/src, captcha-component vm tree,
+  // and window config globals. Our own overlay is excluded.
   function fcVisibleTurnstile() {
+    let siteKey = '';
+    let source = '';
+    let visible = false;
+    const take = (key, src) => {
+      const k = fcTurnstileSiteKeyValid476(key);
+      if (k && !siteKey) { siteKey = k; source = src; }
+      return !!siteKey;
+    };
     try {
+      const inOverlay = (el) => !!(el && el.closest
+        && el.closest('#fc-turnstile-overlay'));
+      const elKey = (el) => {
+        if (!el || inOverlay(el)) return '';
+        const attr = el.getAttribute && (el.getAttribute('data-sitekey')
+          || el.getAttribute('data-site-key')
+          || el.getAttribute('sitekey') || '');
+        if (attr) return attr;
+        if (el.dataset && (el.dataset.sitekey || el.dataset.siteKey)) {
+          return el.dataset.sitekey || el.dataset.siteKey;
+        }
+        return fcTurnstileKeyFromText476(el.src || '');
+      };
+      const scanDescendants = (el) => {
+        if (!el || !el.querySelectorAll) return;
+        const kids = el.querySelectorAll(
+          '[data-sitekey], [data-site-key], iframe[src*="challenges.cloudflare.com"]');
+        for (const kid of kids) {
+          if (take(elKey(kid),
+            /challenges\.cloudflare\.com/.test(String(kid.src || ''))
+              ? 'iframe' : 'dom')) return;
+        }
+      };
       const els = document.querySelectorAll(
-        '.captcha--turnstile, .cf-turnstile, [data-sitekey], input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
-      let siteKey = '';
+        '.captcha--turnstile, .cf-turnstile, [data-sitekey], [data-site-key], input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
       for (const el of els) {
-        const key = el.getAttribute && (el.getAttribute('data-sitekey')
-          || el.getAttribute('data-site-key') || '');
-        if (key) siteKey = String(key).trim();
+        if (inOverlay(el)) continue;
+        take(elKey(el),
+          /challenges\.cloudflare\.com/.test(String(el.src || ''))
+            ? 'iframe' : 'dom');
+        if (!siteKey) scanDescendants(el);
         const rect = el.getBoundingClientRect
           ? el.getBoundingClientRect() : null;
         const style = window.getComputedStyle
           ? window.getComputedStyle(el) : null;
-        const visible = (!style || (style.display !== 'none'
+        const shown = (!style || (style.display !== 'none'
             && style.visibility !== 'hidden'))
           && (!rect || (rect.width > 0 && rect.height > 0));
-        const isWidget = el.classList
+        const isWidget = (el.classList
             && (el.classList.contains('cf-turnstile')
-              || el.classList.contains('captcha--turnstile'))
+              || el.classList.contains('captcha--turnstile')))
           || /challenges\.cloudflare\.com/.test(String(el.src || ''))
-          || !!key;
-        if (visible && isWidget) return { visible: true, siteKey };
-        if (el.name === 'cf-turnstile-response' && siteKey) {
-          return { visible: true, siteKey };
-        }
+          || !!elKey(el);
+        if (shown && isWidget) visible = true;
+        if (el.name === 'cf-turnstile-response') visible = true;
       }
       // Hidden response input alone still proves the component
       // mounted Turnstile (interaction-only may be collapsed).
-      if (document.querySelector('input[name="cf-turnstile-response"]')) {
-        return { visible: true, siteKey };
-      }
-      // Manual-button component without driver class yet: visible
-      // captcha box carrying the Cloudflare robot checkbox text.
+      const hidden = document.querySelector(
+        'input[name="cf-turnstile-response"]');
+      if (hidden && !inOverlay(hidden)) visible = true;
+      // Manual-button component: visible captcha box carrying the
+      // Cloudflare robot checkbox text; key may live on a
+      // descendant or on the component vm / its parents.
       const boxes = document.querySelectorAll(
-        '.captcha-component, .captcha-container');
+        '.captcha-component, .captcha-container, .captcha--turnstile');
       for (const box of boxes) {
+        if (inOverlay(box)) continue;
+        if (!siteKey) {
+          take(elKey(box), 'dom');
+          if (!siteKey) scanDescendants(box);
+        }
+        if (!siteKey) {
+          let node = box;
+          for (let up = 0; node && up < 5; up++) {
+            if (node.__vue__
+                && take(fcTurnstileKeyFromCarrier476(node.__vue__),
+                  'vm')) break;
+            node = node.parentElement || node.parentNode;
+          }
+        }
         const text = String(box.innerText || box.textContent || '');
-        if (!/not a robot|cloudflare/i.test(text)) continue;
+        if (!/not a robot|cloudflare/i.test(text)
+            && !(box.classList
+              && box.classList.contains('captcha--turnstile'))) {
+          continue;
+        }
         const rect = box.getBoundingClientRect
           ? box.getBoundingClientRect() : null;
         if (rect && !(rect.width > 0 && rect.height > 0)) continue;
-        const keyEl = box.querySelector
-          ? box.querySelector('[data-sitekey]') : null;
-        const boxKey = keyEl && keyEl.getAttribute
-          ? String(keyEl.getAttribute('data-sitekey') || '').trim() : '';
-        return { visible: true, siteKey: siteKey || boxKey };
+        visible = true;
+      }
+      if (!siteKey) {
+        // Script carriers: inline config text / turnstile src.
+        const scripts = document.querySelectorAll('script');
+        let scannedChars = 0;
+        for (const script of scripts) {
+          if (scannedChars > 2000000) break;
+          const src = String(script.src || '');
+          if (src && take(fcTurnstileKeyFromText476(src), 'script')) {
+            break;
+          }
+          const text = String(script.textContent || '');
+          if (!text || text.length > 500000) continue;
+          scannedChars += text.length;
+          if (!/site[_-]?key|turnstile/i.test(text)) continue;
+          if (take(fcTurnstileKeyFromText476(text), 'script')) break;
+        }
+      }
+      if (!siteKey && typeof window !== 'undefined') {
+        for (const name of ['captchaConfig', 'turnstileConfig',
+          '__CAPTCHA_CONFIG__', '__NUXT__', '__INITIAL_STATE__']) {
+          try {
+            if (window[name]
+                && take(fcTurnstileKeyFromCarrier476(window[name]),
+                  'vm')) break;
+          } catch (_) {}
+        }
       }
     } catch (_) {}
-    return { visible: false, siteKey: '' };
+    return { visible, siteKey, source };
   }
-  async function fcCaptchaConfig(vm, force) {
+  async function fcCaptchaConfig(vm, force, opts) {
+    const o = opts || {};
     const now = Date.now();
     if (!force && fcCaptchaConfigCache) {
       if (fcCaptchaConfigCache.promise) return fcCaptchaConfigCache.promise;
@@ -39735,19 +40097,64 @@ candidates.sort((a, b) => a.rank - b.rank);
         return fcCaptchaConfigCache.value;
       }
     }
+    const attempts = Math.max(1, Number(o.attempts) || 1);
+    const timeouts = Array.isArray(o.timeouts) && o.timeouts.length
+      ? o.timeouts : [15000, 25000, 35000];
+    const backoffs = Array.isArray(o.backoffMs) && o.backoffMs.length
+      ? o.backoffMs : [1000, 3000];
+    const sleep = typeof o.sleep === 'function' ? o.sleep
+      : (ms) => new Promise((r) => setTimeout(r, ms));
     const promise = (async () => {
-      const res = await vm.$axios.get(
-        fcReqApiUrl(vm, '/global/captcha-config'),
-        { timeout: 8000, headers: { Accept: 'application/json' } });
-      const value = fcCaptchaConfigParse((res && res.data) || {});
-      if (value.driver === 'turnstile' && !value.siteKey
-          && !fcVisibleTurnstile().visible) {
-        const e = new Error('Turnstile site_key missing in '
-          + 'captcha-config response (captcha-config-shape)');
-        e.stage = 'captcha-config-shape'; throw e;
+      let lastError = null;
+      let lastValue = null;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        if (typeof o.isCancelled === 'function' && o.isCancelled()) {
+          const e = new Error('stopped by user — not submitted');
+          e.stage = 'user-stopped'; throw e;
+        }
+        try {
+          const res = await vm.$axios.get(
+            fcReqApiUrl(vm, '/global/captcha-config'),
+            { timeout: timeouts[Math.min(attempt - 1,
+                timeouts.length - 1)],
+              headers: { Accept: 'application/json' } });
+          const value = fcCaptchaConfigParse((res && res.data) || {});
+          lastValue = value;
+          if (value.driver === 'turnstile' && value.siteKey) {
+            fcTurnstileSiteKeyCacheWrite476(value.siteKey);
+          }
+          // Turnstile without a site_key may be a transient
+          // shape/slow-backend answer: retry while attempts
+          // remain, then return it for DOM/cache discovery
+          // instead of throwing the run into manual fallback.
+          if (!(value.driver === 'turnstile' && !value.siteKey)
+              || attempt === attempts) {
+            fcCaptchaConfigCache = { at: Date.now(), value };
+            return value;
+          }
+        } catch (e) {
+          lastError = e;
+          const status = Number(e && e.response
+            && e.response.status) || 0;
+          const retryable = !status || status === 408
+            || status === 429 || status >= 500;
+          if (!retryable || attempt === attempts) {
+            if (lastValue) {
+              fcCaptchaConfigCache = { at: Date.now(),
+                value: lastValue };
+              return lastValue;
+            }
+            throw e;
+          }
+        }
+        if (typeof o.onRetry === 'function') {
+          try { o.onRetry(attempt + 1, attempts); } catch (_) {}
+        }
+        await sleep(backoffs[Math.min(attempt - 1,
+          backoffs.length - 1)]);
       }
-      fcCaptchaConfigCache = { at: Date.now(), value };
-      return value;
+      if (lastValue) return lastValue;
+      throw lastError || new Error('captcha-config failed');
     })();
     fcCaptchaConfigCache = { at: 0, promise,
       value: fcCaptchaConfigCache && fcCaptchaConfigCache.value };
@@ -39758,6 +40165,117 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcCaptchaConfigCache = null;
       throw e;
     }
+  }
+  // Shared discovery for every Turnstile mode. Returns
+  // { driver, siteKey, source, visible, config, configError,
+  //   reason } — reason is the exact manual-fallback cause and
+  // is set only when no sitekey was found anywhere.
+  async function fcTurnstileDiscover476(vm, opts) {
+    const o = opts || {};
+    const cancelled = () => typeof o.isCancelled === 'function'
+      && o.isCancelled();
+    let visible = fcVisibleTurnstile();
+    let domKey = fcTurnstileSiteKeyValid476(visible.siteKey)
+      || (vm ? fcTurnstileKeyFromCarrier476(vm) : '');
+    if (domKey) {
+      fcTurnstileSiteKeyCacheWrite476(domKey);
+      return { driver: 'turnstile', siteKey: domKey,
+        source: visible.source || 'vm', visible,
+        config: null, configError: null, reason: '' };
+    }
+    const cached = fcTurnstileSiteKeyCacheRead476();
+    // Visible widget + cached key: render now on slow network;
+    // refresh config in the background for the next run.
+    if (cached && visible.visible && vm && vm.$axios) {
+      fcCaptchaConfig(vm, true, { attempts: 3,
+        timeouts: o.timeouts, backoffMs: o.backoffMs,
+        sleep: o.sleep }).catch(() => {});
+      return { driver: 'turnstile', siteKey: cached,
+        source: 'cache', visible, config: null,
+        configError: null, reason: '' };
+    }
+    let config = null;
+    let configError = null;
+    if (vm && vm.$axios) {
+      // Aggressive bounded retries whenever Turnstile evidence
+      // exists (visible widget or cached key) or the caller
+      // asks; a plain Request with no evidence keeps one
+      // longer attempt, then its mews probe decides driver.
+      const aggressive = o.aggressive !== false
+        && (o.aggressive === true || visible.visible || !!cached);
+      // Cached key: one foreground config attempt (fresh key /
+      // driver switch still wins when network answers), then
+      // cache + background retries — never wait out all
+      // retries on slow network when a good key is in hand.
+      try {
+        config = await fcCaptchaConfig(vm, !!o.forceConfig, {
+          attempts: cached ? 1 : (aggressive ? 3 : 1),
+          timeouts: o.timeouts, backoffMs: o.backoffMs,
+          sleep: o.sleep, isCancelled: o.isCancelled,
+          onRetry: (next, total) => {
+            if (typeof o.onStatus === 'function') {
+              o.onStatus('Cloudflare site key check retrying '
+                + '(attempt ' + next + ' of ' + total
+                + ', slow network)…');
+            }
+          },
+        });
+      } catch (e) { configError = e; }
+    }
+    if (cancelled()) {
+      return { driver: '', siteKey: '', source: '', visible,
+        config, configError, reason: 'user-stopped' };
+    }
+    // Widget may have mounted / key may have appeared while
+    // config was retrying.
+    visible = fcVisibleTurnstile();
+    domKey = fcTurnstileSiteKeyValid476(visible.siteKey)
+      || (vm ? fcTurnstileKeyFromCarrier476(vm) : '');
+    if (domKey) {
+      fcTurnstileSiteKeyCacheWrite476(domKey);
+      return { driver: 'turnstile', siteKey: domKey,
+        source: visible.source || 'vm', visible, config,
+        configError, reason: '' };
+    }
+    if (config && config.driver !== 'turnstile'
+        && !visible.visible) {
+      return { driver: config.driver, siteKey: '', source: 'config',
+        visible, config, configError, reason: '' };
+    }
+    if (config && config.siteKey) {
+      const key = fcTurnstileSiteKeyCacheWrite476(config.siteKey)
+        || String(config.siteKey).trim();
+      return { driver: 'turnstile', siteKey: key, source: 'config',
+        visible, config, configError, reason: '' };
+    }
+    if (cached) {
+      if (configError && vm && vm.$axios) {
+        fcCaptchaConfig(vm, true, { attempts: 3,
+          timeouts: o.timeouts, backoffMs: o.backoffMs,
+          sleep: o.sleep }).catch(() => {});
+      }
+      return { driver: 'turnstile', siteKey: cached,
+        source: 'cache', visible, config, configError, reason: '' };
+    }
+    const configPart = configError
+      ? 'config-' + String(configError.stage
+          || (Number(configError.response
+            && configError.response.status)
+            ? 'http-' + configError.response.status
+            : (/timeout|ECONNABORTED/i.test(
+                String(configError.code || '') + ' '
+                + String(configError.message || ''))
+              ? 'timeout' : 'failed')))
+      : (config ? 'config-no-site-key' : 'config-unavailable');
+    return {
+      driver: (visible.visible
+        || (config && config.driver === 'turnstile'))
+        ? 'turnstile' : '',
+      siteKey: '', source: '', visible, config, configError,
+      reason: 'site-key-missing: ' + configPart + '; '
+        + (visible.visible ? 'visible-widget-no-key'
+          : 'no-visible-widget') + '; no-cached-key',
+    };
   }
   let fcTurnstileScriptPromise = null;
   function fcTurnstileLoadScript() {
@@ -39816,7 +40334,7 @@ candidates.sort((a, b) => a.rank - b.rank);
   // page. Callback token is submitted as the manual answer for
   // the live attempt; expiry/error clear it and ask for a fresh
   // manual completion. No token is stored in result/state logs.
-  async function fcTurnstileRenderDirect(st, siteKey) {
+  async function fcTurnstileRenderDirect(st, siteKey, siteKeySource) {
     const turnstile = await fcTurnstileLoadScript();
     if (fcCaptchaOcrState !== st || st.submitted
         || fcRequestCancelled) return false;
@@ -39880,6 +40398,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       },
       'error-callback': (code) => {
         if (!liveWidget() || st.submitted || st.refreshing) return;
+        if (siteKeySource === 'cache') {
+          fcTurnstileSiteKeyCacheClear476();
+        }
         note.textContent = 'Turnstile error — stop and press Request again.';
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
           captchaAttempt: st.attempt, captchaDriver: 'turnstile',
@@ -40174,21 +40695,23 @@ candidates.sort((a, b) => a.rank - b.rank);
         partialVerification = await fcRequestPartialVerificationFill(
           payload, 'direct-visible-turnstile');
       }
-      let config = null; let configError = null;
-      // (v192, restored v298/v173) Direct driver selection is
-      // config-first and waits for captcha-config: when it says
-      // Turnstile, its site_key renders our own explicit overlay
-      // widget on the bhata page (fcTurnstileRenderDirect) and the
-      // render callback supplies the token. The later visible-
-      // website-widget shortcut (800ms config race + wait for the
-      // website checkbox token) is removed from the main path.
-      try { config = await fcCaptchaConfig(vm, !!forceConfig); }
-      catch (e) { configError = e; }
+      // (v476) Shared sitekey discovery: visible/DOM/vm/script
+      // key, captcha-config bounded retries (longer timeout +
+      // backoff when Turnstile evidence exists), last-good
+      // cached sitekey. Own overlay whenever a sitekey was
+      // found; visible widget with no key anywhere is the only
+      // website-token fallback, with the exact reason kept.
+      const disc476 = await fcTurnstileDiscover476(vm, {
+        forceConfig: !!forceConfig,
+        isCancelled: () => fcRequestCancelled,
+      });
+      const configError = disc476.configError;
       if (fcRequestCancelled) {
         const stopped = new Error('stopped by user — not submitted');
         stopped.stage = 'user-stopped'; throw stopped;
       }
-      if (config && config.driver === 'turnstile') {
+      if (disc476.siteKey || disc476.driver === 'turnstile'
+          || disc476.visible.visible) {
         if (!partialVerification) {
           // Later fix preserved: partial Verification fill/proof
           // before the restored direct overlay/token callback.
@@ -40196,29 +40719,15 @@ candidates.sort((a, b) => a.rank - b.rank);
             payload, 'direct-config-turnstile');
         }
         return { driver: 'turnstile',
-          siteKey: config.siteKey || visibleTurnstile.siteKey || '',
-          // Own overlay whenever config gave a site_key, even if
-          // the website form widget is also visible (v298 flow).
-          // No site_key + visible widget is the only fallback to
-          // waiting for the website token (later no-mews guard).
-          websiteWidget: !(config.siteKey || visibleTurnstile.siteKey),
-          turnstileFlow: (config.siteKey || visibleTurnstile.siteKey)
+          siteKey: disc476.siteKey || '',
+          siteKeySource: disc476.source || '',
+          websiteWidget: !disc476.siteKey,
+          turnstileFlow: disc476.siteKey
             ? 'v298-direct-overlay' : 'visible-widget-fallback',
           partialVerification,
-          image: '', token: '' };
-      }
-      if (visibleTurnstile.visible) {
-        // Later fix preserved only for config failure / driver
-        // disagreement: never fetch mews image/OCR while a
-        // Turnstile widget is on screen.
-        return { driver: 'turnstile',
-          siteKey: visibleTurnstile.siteKey || '',
-          websiteWidget: !visibleTurnstile.siteKey,
-          turnstileFlow: visibleTurnstile.siteKey
-            ? 'v298-direct-overlay' : 'visible-widget-fallback',
-          partialVerification,
-          configFallback: configError
-            ? String(configError.message || configError) : '',
+          configFallback: disc476.reason
+            || (configError
+              ? String(configError.message || configError) : ''),
           image: '', token: '' };
       }
       try {
@@ -40242,6 +40751,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     const state = await load(!!opts.forceConfig);
     const direct = { image: state.image, vm, source: 'direct',
       driver: state.driver, siteKey: state.siteKey,
+      siteKeySource: state.siteKeySource || '',
       websiteWidget: !!state.websiteWidget,
       turnstileFlow: state.turnstileFlow || '',
       partialVerification: state.partialVerification || null,
@@ -40249,11 +40759,13 @@ candidates.sort((a, b) => a.rank - b.rank);
       refresh: async () => {
         const fresh = await load(true);
         state.driver = fresh.driver; state.siteKey = fresh.siteKey;
+        state.siteKeySource = fresh.siteKeySource || '';
         state.websiteWidget = !!fresh.websiteWidget;
         state.turnstileFlow = fresh.turnstileFlow || '';
         state.partialVerification = fresh.partialVerification || null;
         state.image = fresh.image; state.token = fresh.token;
         direct.driver = fresh.driver; direct.siteKey = fresh.siteKey;
+        direct.siteKeySource = fresh.siteKeySource || '';
         direct.websiteWidget = !!fresh.websiteWidget;
         direct.turnstileFlow = fresh.turnstileFlow || '';
         direct.partialVerification = fresh.partialVerification || null;
@@ -41009,6 +41521,118 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return fcTabViewWaitOutcome(payload, source);
   }
+
+  // (v4.9.475) Tab View Cloudflare like other modes: render our
+  // own managed Turnstile widget (sitekey from captcha-config,
+  // same overlay/script path as Request v473 Auto-Fill). The
+  // callback token feeds the existing website Verify; manual tap
+  // only when Cloudflare requires interaction (exact status).
+  // Error/no site key falls back to the website widget wait.
+  // Never synthetic iframe click, never a fake/reused token.
+  async function fcTabViewManagedTurnstile475(st, siteKey, onToken, siteKeySource) {
+    const turnstile = await fcTurnstileLoadScript();
+    if (fcRequestCancelled || (st && fcCaptchaOcrState !== st)) {
+      return false;
+    }
+    fcTurnstileRemoveOverlay();
+    const box = document.createElement('div');
+    box.id = 'fc-turnstile-overlay';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Cloudflare verification');
+    box.style.cssText = 'position:fixed;left:50%;bottom:18px;'
+      + 'transform:translateX(-50%);z-index:2147483000;'
+      + 'background:#fff;color:#111827;border:1px solid #cbd5e1;'
+      + 'border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.35);'
+      + 'padding:12px;max-width:min(94vw,360px);text-align:center;'
+      + 'font:600 13px system-ui,sans-serif;';
+    const label = document.createElement('div');
+    label.textContent = 'Cloudflare verification';
+    label.style.cssText = 'margin:0 0 8px;';
+    const host = document.createElement('div');
+    host.style.cssText = 'display:flex;justify-content:center;min-height:65px;';
+    const note = document.createElement('div');
+    note.dataset.fcTurnstileNote = '1';
+    note.textContent = 'Verifying automatically… tap the '
+      + 'checkbox only if Cloudflare asks.';
+    note.style.cssText = 'margin-top:8px;font-weight:500;color:#475569;';
+    box.append(label, host, note);
+    document.body.appendChild(box);
+    const live = () => !fcRequestCancelled
+      && (!st || fcCaptchaOcrState === st)
+      && document.getElementById('fc-turnstile-overlay') === box;
+    let widgetId;
+    const resetWidget = () => {
+      try { turnstile.reset(widgetId); } catch (_) {}
+    };
+    widgetId = turnstile.render(host, {
+      sitekey: siteKey,
+      callback: (token) => {
+        if (!live() || !token) return;
+        note.textContent = 'Cloudflare completed — website '
+          + 'verification running automatically…';
+        onToken(String(token));
+      },
+      'before-interactive-callback': () => {
+        if (!live()) return;
+        note.textContent = 'Cloudflare needs your tap — complete '
+          + 'the checkbox in this box.';
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: (st && st.attempt) || 0,
+          captchaDriver: 'turnstile',
+          captchaStage: 'tabview-turnstile-interactive',
+          captchaSource: 'website', captchaManualOnly: true,
+          progressMinimize: true,
+          captchaStatus: 'Cloudflare needs interaction — tap the '
+            + 'checkbox in the Cloudflare box; Tab View '
+            + 'verification then runs automatically.',
+          message: 'Tab View: Cloudflare needs interaction — '
+            + 'tap the checkbox in the Cloudflare box…' });
+      },
+      'after-interactive-callback': () => {
+        if (live()) note.textContent = 'Cloudflare checking…';
+      },
+      'expired-callback': () => {
+        if (!live()) return;
+        note.textContent = 'Cloudflare expired — fresh check started.';
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: (st && st.attempt) || 0,
+          captchaDriver: 'turnstile',
+          captchaStage: 'tabview-turnstile-expired',
+          captchaSource: 'website', captchaManualOnly: false,
+          captchaStatus: 'Cloudflare token expired — fresh '
+            + 'automatic check started.',
+          message: 'Tab View: Cloudflare expired — fresh '
+            + 'automatic check…' });
+        resetWidget();
+      },
+      'error-callback': (code) => {
+        if (!live()) return;
+        if (siteKeySource === 'cache') {
+          fcTurnstileSiteKeyCacheClear476();
+        }
+        fcTurnstileRemoveOverlay();
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: (st && st.attempt) || 0,
+          captchaDriver: 'turnstile',
+          captchaStage: 'tabview-turnstile-error-fallback',
+          captchaSource: 'website', captchaManualOnly: true,
+          progressMinimize: true,
+          captchaStatus: 'Cloudflare auto-verify unavailable '
+            + '(turnstile-error' + (code ? '-' + String(code) : '')
+            + ') — complete the website Cloudflare checkbox; '
+            + 'Tab View verification then continues automatically.',
+          message: 'Tab View: Cloudflare auto-verify unavailable — '
+            + 'complete the website checkbox…' });
+      },
+      'timeout-callback': () => {
+        if (!live()) return;
+        note.textContent = 'Cloudflare timed out — fresh check started.';
+        resetWidget();
+      },
+    });
+    box._fcWidgetId = widgetId;
+    return true;
+  }
   async function fcCaptchaFetchWebsite(payload, st) {
     const expectedId = fcPayloadHeadId(payload);
     if (fcTabViewHalnagadOpenFor(expectedId, fcPayloadHeadDob(payload))) {
@@ -41026,35 +41650,45 @@ candidates.sort((a, b) => a.rank - b.rank);
       return { image: '', source: 'website',
         outcome: { verified: true, source: 'manual' } };
     }
-    // Driver check for Tab View: Turnstile means the WEBSITE
-    // widget is completed manually on the form; its token is
-    // captured/synced from the website model/hidden response and
-    // the website Verify click sends it. No image mirror, no OCR.
+    // Driver check for Tab View (v4.9.475): Turnstile uses our
+    // managed widget like Request/Auto-Fill — auto-token when
+    // Cloudflare allows, manual tap only on interaction demand,
+    // website widget token as fallback. Token feeds the website
+    // Verify click. No image mirror, no OCR.
     // (v191) Partial Verification was filled/proved above, before
     // driver check/minimize. A visible manual Turnstile button
     // (.captcha--turnstile, no .cf-turnstile/input yet) is
     // authoritative and config wait is bounded, so Tab View can
     // never fall into image capture while Turnstile is on screen.
-    const visibleWebsiteTurnstile = fcVisibleTurnstile();
-    let websiteDriver = visibleWebsiteTurnstile.visible ? 'turnstile' : '';
-    if (!websiteDriver) {
-      try {
-        const ctxW = fcApiContext();
-        if (ctxW.vm) {
-          const configW = await Promise.race([
-            fcCaptchaConfig(ctxW.vm, false),
-            new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
-          ]);
-          websiteDriver = (configW && configW.driver) || '';
-        }
-      } catch (_) { websiteDriver = ''; }
-    }
+    // (v476) Shared sitekey discovery instead of the old 4s
+    // config race that lost on slow network: visible/DOM/vm/
+    // script key, captcha-config bounded retries with longer
+    // timeout + backoff, last-good cached sitekey.
+    const ctxW = fcApiContext();
+    const discW476 = await fcTurnstileDiscover476(
+      ctxW.vm || null, {
+        isCancelled: () => fcRequestCancelled,
+        onStatus: (m) => fcCaptchaEmit({
+          captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: (st && st.attempt) || 0,
+          captchaDriver: 'turnstile',
+          captchaStage: 'website-turnstile-waiting',
+          captchaSource: 'website', captchaManualOnly: false,
+          progressMinimize: true, captchaStatus: m,
+          message: 'Tab View: ' + m }),
+      });
+    const visibleWebsiteTurnstile = discW476.visible;
+    let websiteDriver = discW476.driver
+      || (visibleWebsiteTurnstile.visible ? 'turnstile' : '');
+    let websiteSiteKey475 = String(discW476.siteKey || '').trim();
+    const websiteSiteKeySource476 = discW476.source || '';
+    const websiteDiscReason476 = discW476.reason || '';
     if (websiteDriver === 'turnstile' || visibleWebsiteTurnstile.visible) {
       if (st) st.driver = 'turnstile';
       fcReqStep('captcha-image', 'Turnstile captcha', 'done',
         'website Turnstile widget shown', { silent: true });
       fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'running',
-        'waiting for manual website Turnstile completion');
+        'Cloudflare verifying automatically — tap only if asked');
       fcReqResultPatch({ captcha: { method: 'manual',
         stage: 'website-turnstile-waiting', driver: 'turnstile',
         attempt: (st && st.attempt) || 0, source: 'website' } });
@@ -41063,15 +41697,57 @@ candidates.sort((a, b) => a.rank - b.rank);
         captchaDriver: 'turnstile',
         captchaStage: 'website-turnstile-waiting',
         captchaSource: 'website', captchaArmed: true,
-        captchaRefreshing: false, captchaManualOnly: true,
+        captchaRefreshing: false, captchaManualOnly: false,
         progressMinimize: true,
-        captchaStatus: 'Complete the Turnstile captcha on the website form — verification continues automatically.',
-        message: 'Tab View: complete the website Turnstile captcha…' });
+        captchaStatus: 'Cloudflare verifying automatically — tap '
+          + 'the checkbox only if Cloudflare asks; Tab View '
+          + 'verification then continues automatically.',
+        message: 'Tab View: Cloudflare verifying automatically…' });
+      // (v475) Managed widget auto-token; website token fallback.
+      // A pre-existing website token is stale/consumed: ignore it.
+      const baselineW475 = fcWebsiteTurnstileToken();
+      let managedToken475 = '';
+      if (websiteSiteKey475) {
+        try {
+          await fcTabViewManagedTurnstile475(st, websiteSiteKey475,
+            (token475) => { managedToken475 = token475; },
+            websiteSiteKeySource476);
+        } catch (err475) {
+          fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+            captchaAttempt: (st && st.attempt) || 0,
+            captchaDriver: 'turnstile',
+            captchaStage: 'tabview-turnstile-error-fallback',
+            captchaSource: 'website', captchaManualOnly: true,
+            progressMinimize: true,
+            captchaStatus: 'Cloudflare auto-verify unavailable ('
+              + String((err475 && err475.message) || err475)
+                .slice(0, 120)
+              + ') — complete the website Cloudflare checkbox; '
+              + 'Tab View verification then continues automatically.',
+            message: 'Tab View: Cloudflare auto-verify unavailable — '
+              + 'complete the website checkbox…' });
+        }
+      } else {
+        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
+          captchaAttempt: (st && st.attempt) || 0,
+          captchaDriver: 'turnstile',
+          captchaStage: 'tabview-turnstile-error-fallback',
+          captchaSource: 'website', captchaManualOnly: true,
+          progressMinimize: true,
+          captchaStatus: 'Cloudflare auto-verify unavailable '
+            + '(' + (websiteDiscReason476 || 'site-key-missing')
+            + ') — complete the website '
+            + 'Cloudflare checkbox; Tab View verification then '
+            + 'continues automatically.',
+          message: 'Tab View: Cloudflare auto-verify unavailable — '
+            + 'complete the website checkbox…' });
+      }
       const startedW = Date.now();
       const deadlineW = startedW + 300000;
       let lastEmitW = 0;
       while (Date.now() < deadlineW && !fcRequestCancelled) {
         if (st && fcCaptchaOcrState !== st) {
+          fcTurnstileRemoveOverlay();
           return { image: '', source: 'website', driver: 'turnstile',
             outcome: { verified: false,
               error: new Error('stopped by user — not submitted') } };
@@ -41079,17 +41755,27 @@ candidates.sort((a, b) => a.rank - b.rank);
         const stateW = fcVerificationState(expectedId, fcPayloadHeadDob(payload));
         if (stateW.dialogOpen
             || fcTabViewHalnagadOpenFor(expectedId, fcPayloadHeadDob(payload))) {
+          fcTurnstileRemoveOverlay();
           return { image: '', source: 'website', driver: 'turnstile',
             outcome: await fcTabViewWaitOutcome(payload, 'manual') };
         }
         if (stateW.verified && stateW.identityMatch) {
+          fcTurnstileRemoveOverlay();
           return { image: '', source: 'website', driver: 'turnstile',
             outcome: { verified: true, source: 'manual' } };
         }
-        const tokenW = fcWebsiteTurnstileToken();
+        const websiteTokenW = fcWebsiteTurnstileToken();
+        const tokenW = managedToken475
+          || (websiteTokenW && websiteTokenW !== baselineW475
+            && !(st && st.usedTurnstileTokens
+              && st.usedTurnstileTokens.has(websiteTokenW))
+            ? websiteTokenW : '');
         if (tokenW) {
+          fcTurnstileRemoveOverlay();
           fcReqStep('captcha-ocr', 'Complete Turnstile manually', 'done',
-            'website Turnstile completed — token synced',
+            managedToken475
+              ? 'Cloudflare auto-token — website Verify running'
+              : 'website Turnstile completed — token synced',
             { silent: true });
           fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
             captchaAttempt: (st && st.attempt) || 0,
@@ -41109,16 +41795,17 @@ candidates.sort((a, b) => a.rank - b.rank);
             captchaAttempt: (st && st.attempt) || 0,
             captchaDriver: 'turnstile',
             captchaStage: 'website-turnstile-waiting',
-            captchaSource: 'website', captchaManualOnly: true,
+            captchaSource: 'website', captchaManualOnly: false,
             captchaElapsedMs: Date.now() - startedW,
             captchaRemainingMs: Math.max(0, deadlineW - Date.now()),
-            captchaStatus: 'Waiting for manual Turnstile completion on the website form… '
+            captchaStatus: 'Cloudflare verifying automatically — tap only if Cloudflare asks… '
               + Math.round((Date.now() - startedW) / 1000)
               + 's — Stop cancels.',
-            message: 'Tab View: waiting for website Turnstile…' });
+            message: 'Tab View: Cloudflare verifying automatically…' });
         }
         await new Promise((r) => setTimeout(r, 400));
       }
+      fcTurnstileRemoveOverlay();
       const eW = new Error('website Turnstile was not completed '
         + 'within 5 minutes (website-turnstile-timeout) — '
         + 'Tab View stopped, not submitted');
@@ -41403,7 +42090,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         try {
           // Restored v298: render/reset our explicit overlay with
           // the config site_key; callback token submits the answer.
-          if (direct.siteKey) await fcTurnstileRenderDirect(st, direct.siteKey);
+          if (direct.siteKey) await fcTurnstileRenderDirect(st, direct.siteKey, direct.siteKeySource);
           else await fcTurnstileWaitExisting(st);
         }
         catch (e) {
@@ -41563,7 +42250,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           captchaManualOnly: true, progressExpand: true,
           captchaStatus: 'Fresh Turnstile shown — complete it on the page to verify.',
           message: 'Request: complete the fresh Turnstile captcha…' });
-        if (direct.siteKey) await fcTurnstileRenderDirect(st, direct.siteKey);
+        if (direct.siteKey) await fcTurnstileRenderDirect(st, direct.siteKey, direct.siteKeySource);
         else await fcTurnstileWaitExisting(st);
         return true;
       }

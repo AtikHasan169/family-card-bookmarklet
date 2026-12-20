@@ -2871,16 +2871,16 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.474';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.478';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
         document.body.appendChild(sc);
       };
-      if (window.FC_CORE_VERSION === 'core-v4') { loadPanel461(); return; }
+      if (window.FC_CORE_VERSION === 'core-v5') { loadPanel461(); return; }
       var core = document.createElement('script');
-      core.src = 'fc-core.js?v=core-v4';
-      core.setAttribute('data-fc-core', 'core-v4');
+      core.src = 'fc-core.js?v=core-v5';
+      core.setAttribute('data-fc-core', 'core-v5');
       core.onload = loadPanel461;
       core.onerror = function () {
         var d = document.createElement('div');

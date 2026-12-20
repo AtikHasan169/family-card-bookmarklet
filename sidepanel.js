@@ -660,7 +660,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.474-live';
+const CURRENT_VERSION_TAG = 'v4.9.478-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -669,7 +669,7 @@ const CURRENT_VERSION_TAG = 'v4.9.474-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v329';
+const EXPECTED_INJECTOR_VERSION = 'v333';
 
 
 let injectorVersionKnown = '';
@@ -13005,7 +13005,8 @@ function initApp() {
     if (!requestModeEnabled) return;
     if (!state.lastExtracted || !state.lastExtracted.head) {
       // Open existing draft + empty panel: pull draft data first.
-      if (!(await ensureInjectorVersionOk())) {
+      if (!(await fcAutofillStage477('injector update', 20000,
+      () => ensureInjectorVersionOk()))) {
         setStatus('Panel empty and injector updating — tap the bookmarklet again, then Request.', 'err');
         return;
       }
@@ -14269,6 +14270,23 @@ function handleIncomingMessages(e) {
       if (!detail0.requestProgress) return;
     }
     if (detail0.version) noteInjectorVersion(detail0.version);
+    // (v4.9.477) Fill stage progress: status only, never a
+    // save/final-action trigger.
+    if (detail0.stage477) {
+      if (detail0.message) setStatus(detail0.message, 'loading');
+      return;
+    }
+    // (v4.9.478) Verification accepted + identity exact:
+    // save family JSON to MongoDB once in background.
+    // Later verified presses delta-check only (changed
+    // data/IDs/stage saves, no-change skips network).
+    if (detail0.verifiedSave478) {
+      if (!detail0.requestMode
+          && typeof fcRegistrySaveAfterVerify478 === 'function') {
+        void fcRegistrySaveAfterVerify478(detail0);
+      }
+      return;
+    }
     if (detail0.requestProgress) {
       if (activeRequestEvent && detail0.message) setStatus(detail0.message, 'idle');
       if (activeRequestEvent && detail0.progressMinimize
@@ -14382,7 +14400,7 @@ function handleIncomingMessages(e) {
         await deviceRecordEvent('autofill', fingerprint ? { fingerprint } : undefined);
       })().catch(() => {});
     }
-    // (v4.9.459) Finish overwrite: consent ticked/complete (Full,
+    // (v4.9.459/478) Finish delta: consent ticked/complete (Full,
     // Tab Fill consent, Tab Auto, halnagad) saves as consent;
     // any other Auto-filled refill finish overwrites as autofill
     // with its exact missing list. Submit toast saves final.
@@ -36388,12 +36406,16 @@ async function fcRegistryFetch455(path, body, opts463) {
   const o = opts463 || {};
   const timeoutMs = o.timeoutMs || 20000;
   const attempts = o.attempts || 2;
+  const backoffMs = o.backoffMs || 1500;
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   let lastErr = null;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const ctrl = (typeof AbortController !== 'undefined')
       ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    if (ctrl && typeof o.onController === 'function') {
+      o.onController(ctrl);
+    }
     try {
       const res = await fetch(deviceBase() + path, {
         method: 'POST',
@@ -36412,14 +36434,16 @@ async function fcRegistryFetch455(path, body, opts463) {
       const retryable = res.status === 429 || res.status >= 500;
       if (retryable && attempt < attempts
           && !(payload && payload.code === 'id_conflict')) {
-        await new Promise((r) => setTimeout(r, attempt * 1500));
+        await new Promise((r) => setTimeout(r, attempt * backoffMs));
         continue;
       }
       return out;
     } catch (err) {
       lastErr = err;
+      if (typeof o.isSuperseded === 'function'
+          && o.isSuperseded()) throw err;
       if (attempt < attempts) {
-        await new Promise((r) => setTimeout(r, attempt * 1500));
+        await new Promise((r) => setTimeout(r, attempt * backoffMs));
         continue;
       }
       const e = new Error(fcRegistryReason463(
@@ -36600,7 +36624,9 @@ async function fcRegistryCheck455(opts) {
     let out;
     try {
       out = await fcRegistryFetch455('/api/family-card/check',
-        { head_nid: head.head_nid, head_dob: head.head_dob, ...ids });
+        { head_nid: head.head_nid, head_dob: head.head_dob, ...ids },
+        { timeoutMs: opts.fetchTimeoutMs477 || 20000,
+          attempts: opts.fetchAttempts477 || 2 });
     } catch (err463) {
       setStatus('Family checker unavailable — MongoDB check could '
         + 'not run: ' + ((err463 && err463.fcReason463)
@@ -36647,6 +36673,10 @@ async function fcRegistryCheck455(opts) {
       saved.family_id = fcRealFamilyApplicationId469(
         saved.family_id || saved.application_id,
         saved.draft_id);
+      // (v4.9.476) Checker-found record is the last
+      // successfully saved snapshot: seed the delta
+      // baseline for this exact head.
+      fcSeedBaseline476(head.key, saved);
       // (v4.9.459) An AutoFill/consent snapshot is not a finished
       // family: never alert/load-stop on it. This press overwrites
       // the same head record with the latest data.
@@ -37204,6 +37234,652 @@ function fcRegistryPrint464(body) {
       + ':' + h2.toString(36);
   } catch (_) { return ''; }
 }
+// (v4.9.476) Slow-network MongoDB delta save + background
+// retry queue. Panel keeps the last SUCCESSFULLY saved
+// snapshot per exact head (NID+DOB key): family clone, meta
+// (status/ids/source/result/bhata_user, volatile updatedAt
+// excluded) and photo-slot byte hashes (bytes themselves are
+// not retained). Auto-Fill/consent/draft saves after a
+// baseline send only changed family paths + changed photo
+// slots; unchanged photos are omitted; no change skips the
+// network. First save / no baseline and every submitted
+// read-back save are full authoritative overwrites.
+// Wire protocol (delta_version 1): full =
+// {delta:false, delta_mode:'full', family, photos, ...meta};
+// delta = {delta:true, delta_mode:'delta',
+// base_snapshot_hash, snapshot_hash,
+// changes:[{path:'family.head.mobile', value} |
+// {path:'family.family_members[1].income', value}],
+// deleted_paths:[path], photos:{head:[changed only],
+// other:[changed only], pulled:[changed only]},
+// photo_changes:[{slot:'head:0'|'pulled:image', category,
+// index, hash}] (same order as photos[category]),
+// photo_deleted_slots:[slot], ...meta}. Meta (head_nid,
+// head_dob, draft_id, family_id, status, source,
+// panel_version, result, bhata_user) is always sent whole.
+// Save fetch: 90s timeout, 2 immediate attempts with
+// backoff. Transient failure (timeout/network/offline,
+// HTTP 429/502/503/504, store_unavailable) queues the exact
+// snapshot in the background: retries after 15s, 30s, 60s,
+// 120s (bounded), an 'online' event fires a due retry, and
+// Auto-Fill is never blocked. The queued entry is identity-
+// bound (head key); a newer same-head snapshot replaces /
+// coalesces it (delta recomputed against the baseline,
+// which never advances until a save succeeds); a queued
+// submitted snapshot is never replaced or downgraded by an
+// autofill/consent snapshot, and a submitted snapshot
+// replaces any queued older stage. Queued status is exact
+// and not a final failure; the final failure status shows
+// only after the queue is exhausted. Success clears the
+// queue entry and only then advances the baseline.
+// (v4.9.476 amend) Backend delta: a delta whose base record
+// is absent or whose base_snapshot_hash mismatches the
+// stored snapshot_hash returns HTTP 400 code
+// delta_baseline_missing. That is not transient and is
+// never queued as-is: the stale baseline is invalidated
+// (not advanced) and the same snapshot is retried ONCE
+// immediately as a full save; the baseline advances only
+// if that full save succeeds. If the full retry itself
+// fails transiently the normal bounded queue applies and
+// its retry is full (no baseline); a non-transient full
+// failure is the exact final status. Checker seeding uses
+// the server saved.snapshot_hash as the baseline print
+// when present, so base_snapshot_hash matches the server.
+const FC_SAVE_TIMEOUT476 = 90000;
+const FC_SAVE_ATTEMPTS476 = 2;
+const FC_SAVE_BACKOFF476 = 3000;
+const FC_SAVE_RETRY_DELAYS476 = [15000, 30000, 60000, 120000];
+const fcRegistryBaseline476 = new Map();
+const fcRegistryRetryQueue476 = new Map();
+let fcRegistryRetrySeq476 = 0;
+function fcHash476(text) {
+  const s = String(text || '');
+  let h1 = 5381; let h2 = 52711;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = ((h1 << 5) + h1 + c) >>> 0;
+    h2 = ((h2 << 5) - h2 + c) >>> 0;
+  }
+  return s.length + ':' + h1.toString(36) + ':'
+    + h2.toString(36);
+}
+function fcClone476(v) {
+  try { return JSON.parse(JSON.stringify(v)); }
+  catch (_) { return v; }
+}
+function fcPhotoBytes476(photo) {
+  const raw = String((photo
+    && (photo.base64 || photo.dataUrl)) || '');
+  const comma = raw.indexOf(',');
+  const body = raw.startsWith('data:') && comma >= 0
+    ? raw.slice(comma + 1) : raw;
+  return body.replace(/\s+/g, '');
+}
+function fcPhotoSlotKey476(category, photo, index) {
+  if (category === 'pulled' && photo && photo.slot) {
+    return 'pulled:' + String(photo.slot);
+  }
+  return category + ':' + index;
+}
+function fcPhotoSlots476(photos) {
+  const slots = {};
+  for (const cat of ['head', 'other', 'pulled']) {
+    const list = (photos && Array.isArray(photos[cat]))
+      ? photos[cat] : [];
+    list.forEach((photo, index) => {
+      const slot = fcPhotoSlotKey476(cat, photo, index);
+      slots[slot] = { slot, category: cat, index,
+        hash: fcHash476(fcPhotoBytes476(photo)),
+        name: String((photo && photo.name) || '') };
+    });
+  }
+  return slots;
+}
+function fcSnapshot476(body) {
+  const result = { ...(body.result || {}) };
+  delete result.updatedAt;
+  const meta = { status: body.status || '',
+    draft_id: body.draft_id || '',
+    family_id: body.family_id || '',
+    source: body.source || '', result,
+    bhata_user: body.bhata_user || null };
+  const photoSlots = fcPhotoSlots476(body.photos);
+  const print = fcHash476(JSON.stringify({ meta,
+    family: body.family || {},
+    photoSlots: Object.values(photoSlots)
+      .map((s) => s.slot + '=' + s.hash + '|' + s.name)
+      .sort() }));
+  return { meta, family: fcClone476(body.family || {}),
+    photoSlots, print, status: body.status || '' };
+}
+function fcPath476(base, key) {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)
+    ? base + '.' + key
+    : base + '[' + JSON.stringify(key) + ']';
+}
+function fcDiff476(path, before, after, changes, deleted) {
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  const bothObjects = before && after
+    && typeof before === 'object' && typeof after === 'object'
+    && !Array.isArray(before) && !Array.isArray(after);
+  if (bothObjects) {
+    for (const key of Object.keys(before)) {
+      if (!(key in after)) deleted.push(fcPath476(path, key));
+    }
+    for (const key of Object.keys(after)) {
+      if (!(key in before)) {
+        changes.push({ path: fcPath476(path, key),
+          value: fcClone476(after[key]) });
+      } else {
+        fcDiff476(fcPath476(path, key), before[key],
+          after[key], changes, deleted);
+      }
+    }
+    return;
+  }
+  const memberArray = Array.isArray(before)
+    && Array.isArray(after) && before.length === after.length
+    && /(^|\.)family_members$/.test(path);
+  if (memberArray) {
+    after.forEach((item, i) => {
+      fcDiff476(path + '[' + i + ']', before[i], item,
+        changes, deleted);
+    });
+    return;
+  }
+  changes.push({ path, value: fcClone476(after) });
+}
+// Build the wire body for one attempt. Returns
+// {wire, mode, changes, deleted, photoChanges,
+// photoDeleted, snapshot, noChange}.
+function fcBuildSaveWire476(body, baseline) {
+  const snapshot = fcSnapshot476(body);
+  const metaWire = { head_nid: body.head_nid,
+    head_dob: body.head_dob, draft_id: body.draft_id,
+    family_id: body.family_id, status: body.status,
+    source: body.source, panel_version: body.panel_version,
+    result: body.result, bhata_user: body.bhata_user };
+  const full = !baseline || body.status === 'submitted';
+  if (full) {
+    const photoChanges = Object.values(snapshot.photoSlots)
+      .map((s) => ({ slot: s.slot, category: s.category,
+        index: s.index, hash: s.hash }));
+    return { mode: 'full', snapshot, changes: [],
+      deleted: [], photoChanges, photoDeleted: [],
+      noChange: false,
+      wire: { ...metaWire, delta: false, delta_version: 1,
+        delta_mode: 'full',
+        base_snapshot_hash: baseline ? baseline.print : '',
+        snapshot_hash: snapshot.print, changes: [],
+        deleted_paths: [], photo_changes: photoChanges,
+        photo_deleted_slots: [],
+        family: fcClone476(body.family),
+        photos: fcClone476(body.photos) } };
+  }
+  const changes = []; const deleted = [];
+  fcDiff476('family', baseline.family, snapshot.family,
+    changes, deleted);
+  const photoChanges = [];
+  const photos = { head: [], other: [], pulled: [] };
+  for (const cat of ['head', 'other', 'pulled']) {
+    const list = Array.isArray(body.photos && body.photos[cat])
+      ? body.photos[cat] : [];
+    list.forEach((photo, index) => {
+      const slot = fcPhotoSlotKey476(cat, photo, index);
+      const now = snapshot.photoSlots[slot];
+      const was = baseline.photoSlots[slot];
+      if (!was || was.hash !== now.hash
+          || was.name !== now.name) {
+        photoChanges.push({ slot, category: cat, index,
+          hash: now.hash });
+        photos[cat].push(fcClone476(photo));
+      }
+    });
+  }
+  const photoDeleted = Object.keys(baseline.photoSlots)
+    .filter((slot) => !(slot in snapshot.photoSlots));
+  const metaChanged = JSON.stringify(baseline.meta)
+    !== JSON.stringify(snapshot.meta);
+  const noChange = !metaChanged && !changes.length
+    && !deleted.length && !photoChanges.length
+    && !photoDeleted.length;
+  return { mode: 'delta', snapshot, changes, deleted,
+    photoChanges, photoDeleted, noChange,
+    wire: { ...metaWire, delta: true, delta_version: 1,
+      delta_mode: 'delta',
+      base_snapshot_hash: baseline.print,
+      snapshot_hash: snapshot.print, changes,
+      deleted_paths: deleted, photo_changes: photoChanges,
+      photo_deleted_slots: photoDeleted, photos } };
+}
+function fcSaveRank476(status) {
+  return status === 'submitted' ? 3
+    : (status === 'consent' || status === 'draft-ready') ? 2
+    : 1;
+}
+function fcSaveTransient476(out, err) {
+  if (err) return true; // timeout / network / offline throw
+  if (!out) return false;
+  if ([429, 502, 503, 504].includes(out.status)) return true;
+  const code = out.payload && out.payload.code;
+  return code === 'store_unavailable';
+}
+function fcSaveReason476(out, err) {
+  if (err) {
+    return (err && err.fcReason463)
+      || (err && err.message) || 'network error';
+  }
+  const payload = (out && out.payload) || {};
+  return payload.error || ('HTTP ' + (out && out.status)
+    + (out && out.statusText ? ' ' + out.statusText : '')
+    + (out && out.rawSnippet ? ': ' + out.rawSnippet : ''));
+}
+function fcQueueStatus476(entry, reason) {
+  const delay = FC_SAVE_RETRY_DELAYS476[
+    Math.min(entry.retriesUsed,
+      FC_SAVE_RETRY_DELAYS476.length - 1)];
+  setStatus('MongoDB save queued — ' + reason
+    + '. Background retry ' + (entry.retriesUsed + 1)
+    + '/' + FC_SAVE_RETRY_DELAYS476.length + ' in '
+    + Math.round(delay / 1000) + 's (sooner when back '
+    + 'online); Auto-Fill is not blocked. Latest '
+    + entry.body.status + ' snapshot for this head is '
+    + 'kept and will retry automatically — not a final '
+    + 'failure.', 'idle');
+}
+function fcCancelQueued476(headKey, exceptSeq) {
+  const entry = fcRegistryRetryQueue476.get(headKey);
+  if (!entry || entry.seq === exceptSeq) return null;
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.cancelled = true;
+  if (entry.controller) {
+    try { entry.controller.abort(); } catch (_) {}
+  }
+  fcRegistryRetryQueue476.delete(headKey);
+  return entry;
+}
+function fcScheduleRetry476(entry) {
+  if (entry.timer) clearTimeout(entry.timer);
+  const delay = FC_SAVE_RETRY_DELAYS476[entry.retriesUsed];
+  entry.dueAt = Date.now() + delay;
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    void fcRetryQueued476(entry);
+  }, delay);
+  if (entry.timer && typeof entry.timer.unref === 'function') {
+    entry.timer.unref();
+  }
+}
+async function fcRetryQueued476(entry) {
+  if (entry.cancelled
+      || fcRegistryRetryQueue476.get(entry.headKey) !== entry) {
+    return false;
+  }
+  if (typeof navigator !== 'undefined'
+      && navigator.onLine === false) {
+    // Due but offline: do not burn a retry; the online
+    // event fires it.
+    entry.dueAt = Date.now();
+    fcQueueStatus476(entry, 'device offline');
+    return false;
+  }
+  entry.retriesUsed += 1;
+  return fcAttemptSave476(entry, true);
+}
+function fcQueueSave476(headKey, body, reason, ctx) {
+  const existing = fcRegistryRetryQueue476.get(headKey);
+  if (existing && existing.body.status === 'submitted'
+      && body.status !== 'submitted') {
+    // Submitted queued snapshot is never replaced/downgraded.
+    fcQueueStatus476(existing, reason);
+    return existing;
+  }
+  if (existing) fcCancelQueued476(headKey);
+  const entry = { seq: ++fcRegistryRetrySeq476, headKey,
+    body: fcClone476(body), ctx: ctx || {},
+    retriesUsed: 0, timer: null, dueAt: 0,
+    controller: null, cancelled: false };
+  fcRegistryRetryQueue476.set(headKey, entry);
+  fcScheduleRetry476(entry);
+  fcQueueStatus476(entry, reason);
+  return entry;
+}
+if (typeof window !== 'undefined'
+    && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    const now = Date.now();
+    for (const entry of [...fcRegistryRetryQueue476.values()]) {
+      if (!entry.cancelled && entry.dueAt
+          && entry.dueAt <= now) {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = null;
+        void fcRetryQueued476(entry);
+      }
+    }
+  });
+}
+// One network attempt set (2 immediate attempts inside the
+// fetch) for an entry {headKey, body, ctx}. On transient
+// failure the entry is (re)queued until retries exhaust.
+// Returns true when saved or safely queued, false on a
+// final failure. Baseline advances only on success.
+async function fcAttemptSave476(entry, isRetry) {
+  const headKey = entry.headKey;
+  const body = entry.body;
+  const ctx = entry.ctx || {};
+  let baseline = fcRegistryBaseline476.get(headKey) || null;
+  let built = fcBuildSaveWire476(body, baseline);
+  let baselineMissing476 = false;
+  if (built.noChange) {
+    fcCancelQueued476(headKey, entry.seq);
+    if (fcRegistryRetryQueue476.get(headKey) === entry) {
+      fcRegistryRetryQueue476.delete(headKey);
+    }
+    setStatus('MongoDB already latest — same data, '
+      + 'save skipped (no changes — network skipped). '
+      + 'Change any field and Auto-Fill again to '
+      + 'overwrite.', 'ok');
+    return true;
+  }
+  let wire = built.wire;
+  const photoCount = ['head', 'other', 'pulled']
+    .reduce((n, cat) => n
+      + ((body.photos && body.photos[cat]) || []).length, 0);
+  let droppedPhotos = 0;
+  let sentSlots = {};
+  // Trim + record photo slots actually sent (hash multiset)
+  // for the current wire; rerun when the wire is rebuilt
+  // as full after delta_baseline_missing.
+  const prepareWire476 = () => {
+    wire = built.wire;
+    droppedPhotos = fcRegistryTrimPhotos463(
+      wire.photos, JSON.stringify(wire).length);
+    const sentHashes = {};
+    for (const cat of ['head', 'other', 'pulled']) {
+      for (const photo of wire.photos[cat] || []) {
+        const h = fcHash476(fcPhotoBytes476(photo));
+        sentHashes[h] = (sentHashes[h] || 0) + 1;
+      }
+    }
+    sentSlots = {};
+    for (const change of built.photoChanges) {
+      if (sentHashes[change.hash] > 0) {
+        sentHashes[change.hash] -= 1;
+        sentSlots[change.slot] = built.snapshot
+          .photoSlots[change.slot];
+      }
+    }
+  };
+  prepareWire476();
+  const sendWire476 = async (wireBody) => {
+    let sentOut = null; let sentErr = null;
+    try {
+      sentOut = await fcRegistryFetch455(
+        '/api/family-card/save', wireBody,
+        { timeoutMs: FC_SAVE_TIMEOUT476,
+          attempts: FC_SAVE_ATTEMPTS476,
+          backoffMs: FC_SAVE_BACKOFF476,
+          onController: (ctrl) => {
+            entry.controller = ctrl;
+          },
+          isSuperseded: () => entry.cancelled });
+    } catch (e) { sentErr = e; }
+    entry.controller = null;
+    return { out: sentOut, err: sentErr };
+  };
+  let { out, err } = await sendWire476(wire);
+  if (entry.cancelled) return false; // newer snapshot owns it
+  // (v4.9.476 amend) Delta baseline absent/mismatched on
+  // the server: HTTP 400 delta_baseline_missing. Not a
+  // transient queue case — invalidate the stale baseline
+  // (never advance it) and retry this exact snapshot ONCE
+  // immediately as a full save. Baseline advances below
+  // only if that full save succeeds; if it fails, the
+  // normal transient-queue / final-failure handling below
+  // applies to the full attempt, and any queued retry
+  // rebuilds full because no baseline remains.
+  if (!err && built.mode === 'delta' && out
+      && out.status === 400 && out.payload
+      && out.payload.code === 'delta_baseline_missing') {
+    baselineMissing476 = true;
+    const missingReason476 = fcSaveReason476(out, err);
+    if (fcRegistryBaseline476.get(headKey) === baseline) {
+      fcRegistryBaseline476.delete(headKey);
+    }
+    fcRegistrySavedPrint464.delete(headKey);
+    baseline = null;
+    built = fcBuildSaveWire476(body, null);
+    prepareWire476();
+    setStatus('MongoDB delta baseline missing — server '
+      + 'returned HTTP 400 delta_baseline_missing ('
+      + missingReason476 + '); retrying one full save '
+      + 'immediately, not queued.', 'idle');
+    ({ out, err } = await sendWire476(wire));
+    if (entry.cancelled) return false;
+  }
+  // Full payload still rejected for size: retry once without
+  // photos so the family itself is never lost (v463). A
+  // delta never drops its changed photos silently.
+  if (!err && built.mode === 'full'
+      && !(out.payload && out.payload.ok)
+      && (out.status === 413
+        || (out.payload
+          && out.payload.code === 'validation_error'
+          && /photo|oversized|payload|too large/i.test(
+            String(out.payload.error || ''))))) {
+    try {
+      const retryOut = await fcRegistryFetch455(
+        '/api/family-card/save',
+        { ...wire, photos: { head: [], other: [],
+            pulled: [] },
+          photo_changes: [] },
+        { timeoutMs: FC_SAVE_TIMEOUT476,
+          attempts: FC_SAVE_ATTEMPTS476,
+          backoffMs: FC_SAVE_BACKOFF476,
+          onController: (ctrl) => {
+            entry.controller = ctrl;
+          },
+          isSuperseded: () => entry.cancelled });
+      if (retryOut.payload && retryOut.payload.ok) {
+        retryOut.photosDropped476 = true;
+      }
+      out = retryOut;
+    } catch (e) { err = e; out = null; }
+    entry.controller = null;
+    if (entry.cancelled) return false;
+  }
+  const payload = (out && out.payload) || {};
+  if (!err && payload.ok) {
+    // Success: clear queue, advance baseline only now.
+    if (fcRegistryRetryQueue476.get(headKey) === entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      fcRegistryRetryQueue476.delete(headKey);
+    }
+    const newBaseline = built.snapshot;
+    if (out.photosDropped476) {
+      newBaseline.photoSlots = {};
+    } else if (built.mode === 'delta') {
+      const merged = { ...(baseline
+        ? baseline.photoSlots : {}) };
+      for (const slot of built.photoDeleted) delete merged[slot];
+      Object.assign(merged, sentSlots);
+      newBaseline.photoSlots = merged;
+    } else if (droppedPhotos) {
+      newBaseline.photoSlots = sentSlots;
+    }
+    fcRegistryBaseline476.set(headKey, newBaseline);
+    fcRegistrySavedPrint464.set(headKey, newBaseline.print);
+    if (ctx.saveKey) fcRegistrySavedKey455 = ctx.saveKey;
+    const stageLabel = body.status === 'autofill'
+      ? 'Auto-Fill snapshot overwritten (latest)'
+      : body.status === 'consent'
+        ? 'consent complete overwritten (latest)'
+        : body.status === 'submitted'
+          ? 'submitted final overwritten (latest)'
+          : body.status;
+    setStatus('Saved to MongoDB family checker — '
+      + stageLabel
+      + (body.draft_id ? ', Draft ' + body.draft_id : '')
+      + (body.family_id
+        ? ', Family/Application ' + body.family_id
+        : (ctx.familyIdLookupError
+          ? ', Family/Application ID blank — '
+            + ctx.familyIdLookupError : ''))
+      + (built.mode === 'delta'
+        ? ', delta save: ' + built.changes.length
+          + ' changed field(s)'
+          + (built.deleted.length
+            ? ', ' + built.deleted.length + ' removed' : '')
+          + ', ' + Object.keys(sentSlots).length
+          + ' changed photo(s), unchanged photos omitted'
+        : ', full save, photos '
+          + (out.photosDropped476
+            ? '0 (dropped: payload too large)'
+            : photoCount - droppedPhotos
+              + (droppedPhotos ? ' (' + droppedPhotos
+                + ' oversized dropped)' : '')))
+      + (baselineMissing476
+        ? ', after HTTP 400 delta_baseline_missing — '
+          + 'one immediate full retry succeeded'
+        : '')
+      + (out.attempt > 1 ? ', attempt ' + out.attempt : '')
+      + (isRetry ? ', background retry '
+          + entry.retriesUsed + '/'
+          + FC_SAVE_RETRY_DELAYS476.length : '')
+      + (body.status === 'submitted'
+        ? ', submitted data source: '
+          + (ctx.submittedSource || '')
+          + (ctx.submittedWarning
+            ? ' — warning: ' + ctx.submittedWarning : '')
+        : '')
+      + '. Next time this head alerts + loads saved.',
+      ctx.submittedWarning ? 'err' : 'ok');
+    return true;
+  }
+  if (!err && payload.code === 'id_conflict') {
+    if (fcRegistryRetryQueue476.get(headKey) === entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      fcRegistryRetryQueue476.delete(headKey);
+    }
+    const msg = fcRegistryConflictMsg472(payload,
+      'This ID is already saved for a different family.');
+    setStatus('⚠ ' + msg, 'err');
+    try { alert('⚠ Family checker\n\n' + msg); } catch (_) {}
+    return false;
+  }
+  const reason = (baselineMissing476
+    ? 'delta baseline missing (HTTP 400 '
+      + 'delta_baseline_missing), immediate full retry '
+      + 'failed: '
+    : '') + fcSaveReason476(out, err);
+  if (fcSaveTransient476(out, err)) {
+    if (isRetry
+        && entry.retriesUsed
+          >= FC_SAVE_RETRY_DELAYS476.length) {
+      if (fcRegistryRetryQueue476.get(headKey) === entry) {
+        fcRegistryRetryQueue476.delete(headKey);
+      }
+      setStatus('Family checker save failed — ' + reason
+        + ' (immediate attempts ' + FC_SAVE_ATTEMPTS476
+        + '/' + FC_SAVE_ATTEMPTS476
+        + ' + background retries '
+        + FC_SAVE_RETRY_DELAYS476.length + '/'
+        + FC_SAVE_RETRY_DELAYS476.length
+        + ' exhausted). Family was not saved to MongoDB. '
+        + 'Press Auto-Fill again to retry.', 'err');
+      return false;
+    }
+    if (fcRegistryRetryQueue476.get(headKey) === entry) {
+      // Same entry continues its bounded schedule; the
+      // baseline has not advanced, so the retry delta is
+      // recomputed against the last successful snapshot
+      // (or rebuilt full after delta_baseline_missing
+      // invalidated that baseline).
+      fcScheduleRetry476(entry);
+      fcQueueStatus476(entry, reason);
+    } else {
+      fcQueueSave476(headKey, body, reason, ctx);
+    }
+    return true;
+  }
+  if (fcRegistryRetryQueue476.get(headKey) === entry) {
+    if (entry.timer) clearTimeout(entry.timer);
+    fcRegistryRetryQueue476.delete(headKey);
+  }
+  setStatus('Family checker save failed — ' + reason
+    + (baselineMissing476
+      ? ' (immediate full retry attempt '
+      : ' (attempt ')
+    + ((out && out.attempt) || 1) + '/'
+    + FC_SAVE_ATTEMPTS476 + ')'
+    + ' Family was not saved to MongoDB. '
+    + 'Press Auto-Fill again to retry.', 'err');
+  return false;
+}
+// Entry point from the save inner: a newer same-head
+// snapshot replaces/coalesces a queued older one (except a
+// queued submitted, which an autofill/consent snapshot
+// never replaces); then one immediate attempt set runs in
+// the background save flow, never blocking Auto-Fill.
+async function fcRegistrySave476(headKey, body, ctx) {
+  const queued = fcRegistryRetryQueue476.get(headKey);
+  if (queued && queued.body.status === 'submitted'
+      && body.status !== 'submitted') {
+    // Keep the queued submitted; still try this snapshot
+    // now — the submitted full overwrite lands after it.
+    const entry = { seq: ++fcRegistryRetrySeq476, headKey,
+      body: fcClone476(body), ctx: ctx || {},
+      retriesUsed: 0, timer: null, dueAt: 0,
+      controller: null, cancelled: false };
+    const ok = await fcAttemptSave476(entry, false);
+    if (ok && fcRegistryRetryQueue476.get(headKey)
+        === queued) {
+      fcQueueStatus476(queued,
+        'submitted snapshot still queued');
+    }
+    return ok;
+  }
+  if (queued) fcCancelQueued476(headKey);
+  const entry = { seq: ++fcRegistryRetrySeq476, headKey,
+    body: fcClone476(body), ctx: ctx || {},
+    retriesUsed: 0, timer: null, dueAt: 0,
+    controller: null, cancelled: false };
+  return fcAttemptSave476(entry, false);
+}
+// Seed the baseline from a checker-found saved record (the
+// last successfully saved snapshot for this head). Unknown
+// photo slots stay empty, so the next save sends photos as
+// changed while family fields already delta. When the
+// checker record carries the server-stored snapshot_hash,
+// that exact value is the baseline print (the next delta's
+// base_snapshot_hash): a local recompute from the returned
+// family/meta/photos can differ from what the server
+// stored and would draw HTTP 400 delta_baseline_missing.
+function fcSeedBaseline476(headKey, saved) {
+  try {
+    if (!headKey || !saved || !saved.family
+        || typeof saved.family !== 'object') return false;
+    if (fcRegistryBaseline476.has(headKey)) return false;
+    const body = { status: saved.status || '',
+      draft_id: saved.draft_id || '',
+      family_id: saved.family_id
+        || saved.application_id || '',
+      source: saved.source || '',
+      family: saved.family,
+      photos: saved.photos || { head: [], other: [],
+        pulled: [] },
+      result: saved.result || {},
+      bhata_user: saved.bhata_user || null };
+    const snap = fcSnapshot476(body);
+    if (!saved.photos) snap.photoSlots = {};
+    const serverHash476 = (typeof saved.snapshot_hash
+      === 'string') ? saved.snapshot_hash.trim() : '';
+    if (serverHash476) snap.print = serverHash476;
+    fcRegistryBaseline476.set(headKey, snap);
+    return true;
+  } catch (_) { return false; }
+}
+
 // (v4.9.466) Submitted-by capture: if bhata account info is
 // missing/incomplete (username/full name/user ID), ask the page
 // once and wait bounded before the MongoDB save, so Admin shows
@@ -37445,81 +38121,16 @@ async function fcRegistrySave455Inner(result) {
       bhata_user: (typeof deviceBhataUser !== 'undefined'
         ? deviceBhataUser : null),
     };
-    const print464 = fcRegistryPrint464(body);
-    if (print464
-        && fcRegistrySavedPrint464.get(head.key) === print464) {
-      setStatus('MongoDB already latest — same data, '
-        + 'save skipped. Change any field and Auto-Fill '
-        + 'again to overwrite.', 'ok');
-      return true;
-    }
-    const droppedPhotos463 = fcRegistryTrimPhotos463(
-      photos, JSON.stringify(body).length);
-    let out = await fcRegistryFetch455('/api/family-card/save', body,
-      { timeoutMs: 60000, attempts: 3 });
-    // (v4.9.463) Payload still rejected for size: retry once
-    // without photos so the family itself is never lost.
-    if (!(out.payload && out.payload.ok)
-        && (out.status === 413
-          || (out.payload && out.payload.code === 'validation_error'
-            && /photo|oversized|payload|too large/i.test(
-              String(out.payload.error || ''))))) {
-      out = await fcRegistryFetch455('/api/family-card/save',
-        { ...body, photos: { head: [], other: [], pulled: [] } },
-        { timeoutMs: 60000, attempts: 3 });
-      if (out.payload && out.payload.ok) out.photosDropped463 = true;
-    }
-    const payload = out.payload || {};
-    if (payload.ok) {
-      fcRegistrySavedKey455 = saveKey;
-      if (print464 && !out.photosDropped463
-          && !droppedPhotos463) {
-        fcRegistrySavedPrint464.set(head.key, print464);
-      }
-      const stageLabel459 = result.status === 'autofill'
-        ? 'Auto-Fill snapshot overwritten (latest)'
-        : result.status === 'consent'
-          ? 'consent complete overwritten (latest)'
-          : result.status === 'submitted'
-            ? 'submitted final overwritten (latest)'
-            : result.status;
-      setStatus('Saved to MongoDB family checker — '
-        + stageLabel459
-        + (draftId ? ', Draft ' + draftId : '')
-        + (familyId ? ', Family/Application ' + familyId
-          : (result.familyIdLookupError
-            ? ', Family/Application ID blank — '
-              + result.familyIdLookupError : ''))
-        + ', photos ' + (out.photosDropped463 ? '0 (dropped: '
-            + 'payload too large)' : photoCount
-            - droppedPhotos463
-            + (droppedPhotos463 ? ' (' + droppedPhotos463
-              + ' oversized dropped)' : ''))
-        + (out.attempt > 1 ? ', attempt ' + out.attempt : '')
-        + (result.status === 'submitted'
-          ? ', submitted data source: ' + submittedSource470
-            + (submittedWarning470
-              ? ' — warning: ' + submittedWarning470 : '')
-          : '')
-        + '. Next time this head alerts + loads saved.',
-        submittedWarning470 ? 'err' : 'ok');
-      return true;
-    }
-    if (payload.code === 'id_conflict') {
-      const msg = fcRegistryConflictMsg472(payload,
-        'This ID is already saved for a different family.');
-      setStatus('⚠ ' + msg, 'err');
-      try { alert('⚠ Family checker\n\n' + msg); } catch (_) {}
-      return false;
-    }
-    setStatus('Family checker save failed — '
-      + (payload.error || ('HTTP ' + out.status
-        + (out.statusText ? ' ' + out.statusText : '')
-        + (out.rawSnippet ? ': ' + out.rawSnippet : '')))
-      + ' (attempt ' + (out.attempt || 1) + '/3)'
-      + ' Family was not saved to MongoDB. '
-      + 'Press Auto-Fill again to retry.', 'err');
-    return false;
+    // (v4.9.476) Delta/full wire, 90s x2 immediate, then
+    // bounded background retry queue on transient failure.
+    // Baseline advances only on success; queued status is
+    // exact, final failure only after queue exhausted.
+    return await fcRegistrySave476(head.key, body, {
+      saveKey,
+      familyIdLookupError: result.familyIdLookupError || '',
+      submittedSource: submittedSource470,
+      submittedWarning: submittedWarning470,
+    });
   } catch (err463) {
     setStatus('Family checker save failed — '
       + ((err463 && err463.fcReason463)
@@ -37615,11 +38226,72 @@ async function fcRegistrySaveSubmitted470(result) {
   return queued470;
 }
 
-// (v4.9.458) Auto-Fill save (most used path): on Auto-Fill
-// finish with consent complete/ticked or halnagad sequence
-// complete, and on website submit success, save full family
-// to MongoDB checker with exact saved status. Backend needs
-// Draft/Family ID; without one, exact not-saved status.
+// (v4.9.478) Save JSON after Verify, not on every
+// Auto-Fill press. Injector emits verifiedSave478 only
+// after verification accepted with exact head identity
+// (normal continuation claim, already-verified same head,
+// halnagad live-identity match, known-benefit dialog /
+// already-verified). First verified event for a head in
+// this panel session background-saves once (full first /
+// delta with baseline). A later verified press for the
+// same head re-checks through the v476 delta machinery:
+// changed data, Draft/Family ID or stage saves delta;
+// no change skips the network with exact status. A
+// failed save clears the session mark so the next
+// verified press retries; a queued save stays marked
+// (its background retry owns it). Verify failure and
+// unverified partial fill emit nothing, so nothing is
+// saved prematurely. Filling is never blocked.
+const fcVerifiedSave478 = new Map();
+async function fcRegistrySaveAfterVerify478(detail) {
+  const d = detail || {};
+  if (d.requestMode) return false;
+  const head = (typeof fcRegistryHead455 === 'function')
+    ? fcRegistryHead455() : null;
+  if (!head || !state.lastExtracted) {
+    setStatus('Verification accepted, but MongoDB JSON '
+      + 'save stopped — panel head identity missing. '
+      + 'Nothing saved.', 'err');
+    return false;
+  }
+  const boundKey478 = (d._fcBinding && d._fcBinding.headKey)
+    || d.verifiedHeadKey478 || '';
+  if (boundKey478 && boundKey478 !== head.key) {
+    setStatus('Verification accepted for a different '
+      + 'head — MongoDB JSON save stopped, nothing '
+      + 'saved or overwritten.', 'err');
+    return false;
+  }
+  const existing478 = fcVerifiedSave478.get(head.key);
+  if (existing478 && existing478.inflight) {
+    return existing478.promise;
+  }
+  const first478 = !existing478;
+  const entry478 = { inflight: true, promise: null };
+  fcVerifiedSave478.set(head.key, entry478);
+  entry478.promise = (async () => {
+    if (first478) {
+      setStatus('Verification accepted — saving family '
+        + 'JSON to MongoDB in background; filling '
+        + 'continues…', 'idle');
+    }
+    return fcRegistrySaveAutofill458(
+      { ...d, verified478: true }, false, 'autofill');
+  })();
+  let ok478 = false;
+  try { ok478 = await entry478.promise; } catch (_) {}
+  entry478.inflight = false;
+  if (!ok478 && fcVerifiedSave478.get(head.key) === entry478) {
+    fcVerifiedSave478.delete(head.key);
+  }
+  return ok478;
+}
+
+// (v4.9.458/478) Auto-Fill save: after Verify (above),
+// on Auto-Fill finish with consent complete/ticked or
+// halnagad sequence complete (delta / no-change skip),
+// and on website submit success (full read-back), save
+// family to MongoDB checker with exact saved status.
 async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
   try {
     const d = detail || {};
@@ -37644,9 +38316,9 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
         !== known469.family_id);
     const status459 = submitted ? 'submitted'
       : (stage459 === 'consent' ? 'consent' : 'autofill');
-    // (v4.9.459) Every click/refill overwrites the same head
-    // record with the latest data, Draft ID or not; consent and
-    // website submit overwrite again as the final stages.
+    // (v4.9.478) Verified save first, then changed-only
+    // delta on later stage/ID/data changes; consent and
+    // website submit save again as the final stages.
     const saveResult470 = {
       status: status459,
       draftId, familyId,
@@ -37662,8 +38334,10 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
         ? 'halnagad' : 'normal',
       updatedAt: new Date().toISOString(),
       _saveSeq459: ++fcRegistrySaveSeq459,
-      _progressRun: 'autofill459-' + status459,
-      missing: d.consentMissing || d.gathered458 || [],
+      _progressRun: (d.verified478 ? 'verified478-' : 'autofill459-')
+        + status459,
+      missing: d.verified478 ? []
+        : (d.consentMissing || d.gathered458 || []),
       completed: [], failed: [],
     };
     return submitted
@@ -38057,6 +38731,53 @@ function sendAutofillPayload(opts) {
   return true;
 }
 
+// (v4.9.477) Auto-Fill stage watchdog: on slow network the
+// press used to sit behind injector/device/offline-data/
+// checker awaits with only a stale "Filling the form" status
+// and Personal blank. Every pre-fill stage now names itself
+// in the status, repeats with elapsed seconds while it waits,
+// and is bounded: a stage that exceeds its budget returns
+// { timedOut477: true } so the caller proceeds when safe
+// (checker) or stops exact naming the stage (device/offline).
+// The underlying promise keeps running in the background
+// (offline download finishes for the next press); it never
+// blocks field filling indefinitely.
+async function fcAutofillStage477(label, budgetMs, fn) {
+  const t0 = Date.now();
+  // budgetMs 0 = name/beat only, no race (checker confirm
+  // dialog waits for the user; its fetch is bounded inside).
+  const budget = Number(budgetMs) > 0
+    ? Math.max(100, Number(budgetMs)) : 0;
+  try {
+    setStatus('Auto-Fill: waiting for ' + label + '…', 'loading');
+  } catch (_) {}
+  let timer477 = null;
+  let beat477 = null;
+  try {
+    beat477 = setInterval(() => {
+      try {
+        setStatus('Auto-Fill: still waiting for ' + label
+          + ' (' + Math.round((Date.now() - t0) / 1000)
+          + 's, slow network)…', 'loading');
+      } catch (_) {}
+    }, 5000);
+    if (beat477 && beat477.unref) beat477.unref();
+    const work477 = Promise.resolve().then(fn);
+    const out = budget ? await Promise.race([
+      work477,
+      new Promise((resolve) => {
+        timer477 = setTimeout(
+          () => resolve({ timedOut477: true, label }), budget);
+        if (timer477 && timer477.unref) timer477.unref();
+      }),
+    ]) : await work477;
+    return out;
+  } finally {
+    if (timer477) clearTimeout(timer477);
+    if (beat477) clearInterval(beat477);
+  }
+}
+
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   let progressRun = 0;
   if (!requestMode) {
@@ -38112,34 +38833,72 @@ async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   }
   if (stopped()) return;
   // (v4.9.136) Device activation gate (see runExtraction).
-  if (typeof deviceEnsureAllowed === 'function' && !(await deviceEnsureAllowed())) {
-    if (requestMode && !stopped()) failRequestProgressPopup('preparing',
-      'Device activation did not allow this request — not submitted.');
-    return;
+  if (typeof deviceEnsureAllowed === 'function') {
+    const device477 = await fcAutofillStage477(
+      'device activation check', 22000,
+      () => deviceEnsureAllowed());
+    if (!device477 || device477.timedOut477) {
+      const msg477 = device477 && device477.timedOut477
+        ? 'Auto-Fill stopped before filling — device activation '
+          + 'check timed out after 22s (slow network). '
+          + 'Press Auto-Fill again to retry.'
+        : 'Device activation did not allow this request — not submitted.';
+      if (requestMode && !stopped()) failRequestProgressPopup('preparing',
+        msg477);
+      if (device477 && device477.timedOut477) setStatus(msg477, 'err');
+      return;
+    }
   }
   if (stopped()) return;
   // (v4.9.455) MongoDB checker before save/upload: conflict
   // stops exact, same head alerts/loads saved, unavailable
   // warns exact. Resume of the same saved draft continues.
-  if (!(await fcLoadOffline459())) {
-    if (requestMode && !stopped()) failRequestProgressPopup('preparing',
-      fcOfflineState459.error);
-    setStatus(fcOfflineState459.error, 'err');
-    return;
+  {
+    const offline477 = await fcAutofillStage477(
+      'offline reference data', 20000,
+      () => fcLoadOffline459());
+    if (offline477 && offline477.timedOut477) {
+      // Download keeps running in the background; the next
+      // press reuses the same promise/cache.
+      const msg477 = 'Auto-Fill stopped before filling — offline '
+        + 'reference data still downloading after 20s (slow '
+        + 'network). It keeps downloading in the background; '
+        + 'press Auto-Fill again in a moment.';
+      if (requestMode && !stopped()) failRequestProgressPopup('preparing',
+        msg477);
+      setStatus(msg477, 'err');
+      return;
+    }
+    if (!offline477) {
+      if (requestMode && !stopped()) failRequestProgressPopup('preparing',
+        fcOfflineState459.error);
+      setStatus(fcOfflineState459.error, 'err');
+      return;
+    }
   }
   if (stopped()) return;
-  if (!(await fcRegistryCheck455({ requestMode: !!requestMode,
-      resumeDraftId: (resumeMeta && resumeMeta.draftId)
-        || (pendingRequestResumeMeta
-          && pendingRequestResumeMeta.draftId) || '' }))) return;
-  if (stopped()) return;
-  // (v4.9.459) Every Auto-Fill click saves a MongoDB snapshot
-  // first (same head, latest data, Draft ID or not); a change +
-  // refill click overwrites it, consent/submit overwrite final.
-  if (!requestMode && typeof fcRegistrySaveAutofill458 === 'function') {
-    void fcRegistrySaveAutofill458(
-      { autofillMode428: autofillMode428 || 'full' }, false, 'autofill');
+  {
+    // Checker is bounded inside (10s single fetch); on timeout
+    // its own unavailable path continues the fill with local
+    // identity proof, exactly like a checker network failure.
+    const checker477 = await fcAutofillStage477(
+      'family checker (MongoDB)', 0,
+      () => fcRegistryCheck455({ requestMode: !!requestMode,
+        fetchTimeoutMs477: 10000, fetchAttempts477: 1,
+        resumeDraftId: (resumeMeta && resumeMeta.draftId)
+          || (pendingRequestResumeMeta
+            && pendingRequestResumeMeta.draftId) || '' }));
+    if (!checker477) return;
   }
+  if (stopped()) return;
+  // (v4.9.478) No MongoDB JSON save on Auto-Fill press:
+  // unverified partial fill must not send a premature
+  // full/delta snapshot. The injector emits
+  // verifiedSave478 after Verify accepted + identity
+  // exact (or already-verified same head / halnagad
+  // live-identity match); that saves once in background,
+  // later presses delta-check changed data/IDs/stage
+  // only, no-change skips network exact.
   handleAreaPresetChange();
   // NID/BRN check (v4.9.47): warn about a wrong-length ID before
   // filling — the card already flags it, but name it here too so a

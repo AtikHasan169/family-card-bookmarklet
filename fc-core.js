@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.469, core-v4)
+/* Family Card Pro — shared core (v4.9.477, core-v5)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v4';
+const FC_CORE_VERSION = 'core-v5';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -2809,10 +2809,24 @@ async function fcOfflineFetch459(file) {
     }
   }
   let res;
+  // (v4.9.477) Bounded download: an unbounded fetch on slow
+  // network blocked Auto-Fill start indefinitely with no
+  // stage named. 30s per file, then exact failure; the
+  // sidepanel stage watchdog stops the press earlier (20s)
+  // while this download continues in the background.
+  const ctrl477 = (typeof AbortController !== 'undefined')
+    ? new AbortController() : null;
+  const timer477 = ctrl477
+    ? setTimeout(() => ctrl477.abort(), 30000) : null;
   try {
-    res = await fetch(url, { cache: 'default' });
-  } catch (_) {
-    throw new Error(file + ' download failed — offline and no cached copy');
+    res = await fetch(url, { cache: 'default',
+      signal: ctrl477 ? ctrl477.signal : undefined });
+  } catch (e477) {
+    throw new Error(file + (e477 && e477.name === 'AbortError'
+      ? ' download timed out after 30s (slow network)'
+      : ' download failed — offline and no cached copy'));
+  } finally {
+    if (timer477) clearTimeout(timer477);
   }
   if (!res.ok) {
     throw new Error(file + ' HTTP ' + res.status + ' — no cached copy');
