@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.504-live';
+const CURRENT_VERSION_TAG = 'v4.9.505-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.504-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v359';
+const EXPECTED_INJECTOR_VERSION = 'v360';
 
 
 let injectorVersionKnown = '';
@@ -22615,78 +22615,324 @@ function moveImage(category, idx, dir) {
 function setupUpdateChecker() {
   const updateBtn = $('updateCheckBtn');
   if (!updateBtn) return;
-  // (v490 §1) Manual only, 8s timeout, tiny version read (Range
-  // request / streamed head, never the full sidepanel.js+HTML),
-  // result on the button only — banner/PMT pill untouched.
-  updateBtn.addEventListener('click', async () => {
-    const originalText = updateBtn.textContent;
-    updateBtn.textContent = 'Checking...';
-    updateBtn.disabled = true;
-    const revert = (text, ms) => {
-      updateBtn.textContent = text;
+  // (v505) Click shows progress immediately: a clean progress
+  // card + percent on the button from the first paint, checking
+  // percent while the tiny version read streams, then real
+  // downloading percent (streamed bytes) for every update file
+  // BEFORE reloading, so the download itself is never invisible.
+  // Downloaded / up-to-date / error states are exact; a failed
+  // download never reloads, the working panel stays usable.
+  let updateBusy505 = false;
+  // (v505) After the update reload, finish shows the version
+  // once: "Updated ✓ v4.9.505" card + button, then back to Update.
+  try {
+    const finished505 = sessionStorage.getItem(
+      'fc_update_finished505');
+    if (finished505) {
+      sessionStorage.removeItem('fc_update_finished505');
       setTimeout(() => {
+        const card = ensureCard505();
+        card.style.display = '';
+        card.className = 'fc-up505-ok';
+        card.querySelector('.fc-up505-title').textContent =
+          'Updated ✓ ' + finished505;
+        card.querySelector('.fc-up505-pct').textContent = '100%';
+        card.querySelector('.fc-up505-sub').textContent =
+          'Update finished · now running ' + finished505;
+        card.querySelector('.fc-up505-bar').style.width = '100%';
+        const orig = updateBtn.textContent;
+        updateBtn.textContent = 'Updated ✓ ' + finished505;
+        setTimeout(() => {
+          card.style.display = 'none';
+          if (!updateBusy505) updateBtn.textContent = orig;
+        }, 4500);
+      }, 350);
+    }
+  } catch (_) {}
+  const ensureCard505 = () => {
+    let card = document.getElementById('fcUpdateProgress505');
+    if (card) return card;
+    if (!document.getElementById('fcUpdateProgressStyle505')) {
+      const st = document.createElement('style');
+      st.id = 'fcUpdateProgressStyle505';
+      st.textContent = [
+        '#fcUpdateProgress505{position:fixed;top:64px;left:50%;',
+        'transform:translateX(-50%);z-index:2147483000;width:min(340px,calc(100vw - 24px));',
+        'box-sizing:border-box;padding:12px 14px;border-radius:14px;',
+        'background:rgba(255,255,255,.96);color:#1e293b;',
+        'border:1px solid rgba(165,180,252,.9);',
+        'box-shadow:0 14px 36px rgba(30,41,59,.24);',
+        'font:600 12.5px/1.45 system-ui,sans-serif}',
+        'html[data-theme="dark"] #fcUpdateProgress505{',
+        'background:rgba(30,27,75,.96);color:#e0e7ff;',
+        'border-color:rgba(129,140,248,.6)}',
+        '#fcUpdateProgress505 .fc-up505-head{display:flex;',
+        'align-items:center;gap:8px}',
+        '#fcUpdateProgress505 .fc-up505-icon{flex:none;width:16px;',
+        'height:16px;color:#4f46e5}',
+        'html[data-theme="dark"] #fcUpdateProgress505 .fc-up505-icon{color:#a5b4fc}',
+        '#fcUpdateProgress505.fc-up505-spin .fc-up505-icon{',
+        'animation:fcUpSpin505 1s linear infinite}',
+        '@keyframes fcUpSpin505{to{transform:rotate(360deg)}}',
+        '#fcUpdateProgress505 .fc-up505-title{flex:1;min-width:0}',
+        '#fcUpdateProgress505 .fc-up505-pct{flex:none;font-size:15px;',
+        'font-variant-numeric:tabular-nums}',
+        '#fcUpdateProgress505 .fc-up505-sub{margin-top:2px;',
+        'font-weight:500;opacity:.78;overflow-wrap:anywhere}',
+        '#fcUpdateProgress505 .fc-up505-track{margin-top:9px;',
+        'height:8px;border-radius:999px;overflow:hidden;',
+        'background:rgba(99,102,241,.18)}',
+        '#fcUpdateProgress505 .fc-up505-bar{height:100%;width:0%;',
+        'border-radius:999px;background:linear-gradient(90deg,#6366f1,#2563eb);',
+        'transition:width .18s ease}',
+        '#fcUpdateProgress505.fc-up505-ok .fc-up505-bar{',
+        'background:linear-gradient(90deg,#16a34a,#22c55e)}',
+        '#fcUpdateProgress505.fc-up505-err .fc-up505-bar{',
+        'background:linear-gradient(90deg,#dc2626,#f97316)}',
+      ].join('');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    card = document.createElement('div');
+    card.id = 'fcUpdateProgress505';
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-live', 'polite');
+    card.innerHTML =
+      '<div class="fc-up505-head">'
+      + '<svg class="fc-up505-icon" viewBox="0 0 24 24" fill="none"'
+      + ' stroke="currentColor" stroke-width="2.2"'
+      + ' stroke-linecap="round" stroke-linejoin="round"'
+      + ' aria-hidden="true"><polyline points="23 4 23 10 17 10"/>'
+      + '<polyline points="1 20 1 14 7 14"/>'
+      + '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10'
+      + 'M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
+      + '<span class="fc-up505-title"></span>'
+      + '<span class="fc-up505-pct">0%</span></div>'
+      + '<div class="fc-up505-sub"></div>'
+      + '<div class="fc-up505-track"><div class="fc-up505-bar"></div></div>';
+    document.body.appendChild(card);
+    return card;
+  };
+  updateBtn.addEventListener('click', async () => {
+    if (updateBusy505) return;
+    updateBusy505 = true;
+    const originalText = updateBtn.textContent;
+    const card = ensureCard505();
+    const titleEl = card.querySelector('.fc-up505-title');
+    const pctEl = card.querySelector('.fc-up505-pct');
+    const subEl = card.querySelector('.fc-up505-sub');
+    const barEl = card.querySelector('.fc-up505-bar');
+    let hideTimer505 = 0;
+    const show505 = (title, pct, sub, kind) => {
+      const p = Math.max(0, Math.min(100, Math.round(pct || 0)));
+      card.style.display = '';
+      card.className = kind === 'ok' ? 'fc-up505-ok'
+        : kind === 'err' ? 'fc-up505-err' : 'fc-up505-spin';
+      titleEl.textContent = title;
+      pctEl.textContent = p + '%';
+      subEl.textContent = sub || '';
+      barEl.style.width = p + '%';
+      return p;
+    };
+    const finish505 = (btnText, title, sub, kind, hideMs) => {
+      show505(title, 100, sub, kind);
+      updateBtn.textContent = btnText;
+      updateBusy505 = false;
+      clearTimeout(hideTimer505);
+      hideTimer505 = setTimeout(() => {
+        card.style.display = 'none';
         updateBtn.textContent = originalText;
         updateBtn.disabled = false;
-      }, ms || 2500);
+      }, hideMs || 3500);
     };
-    try {
-      const cleanUrl = location.href.split('?')[0];
-      const baseDir = cleanUrl.substring(
-        0, cleanUrl.lastIndexOf('/') + 1);
+    // Immediate, before any network wait: button + card + 0%.
+    updateBtn.disabled = true;
+    updateBtn.textContent = 'Checking 0%';
+    show505('Checking for updates…', 0,
+      'Current ' + CURRENT_VERSION_TAG.replace(/-live$/, ''), '');
+    // Let the progress paint before the fetch starts.
+    await new Promise((r) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      } else setTimeout(r, 0);
+    });
+    const cleanUrl = location.href.split('?')[0];
+    const baseDir = cleanUrl.substring(
+      0, cleanUrl.lastIndexOf('/') + 1);
+    const fetchStream505 = async (url, opts, timeoutMs, onBytes) => {
       const ctrl = (typeof AbortController !== 'undefined')
         ? new AbortController() : null;
       const timer = ctrl
-        ? setTimeout(() => ctrl.abort(), 8000) : null;
-      let headText = '';
+        ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
       try {
-        const res = await fetch(
-          baseDir + 'sidepanel.js?u=' + Date.now(), {
-            cache: 'reload',
-            headers: { Range: 'bytes=0-65535' },
-            signal: ctrl ? ctrl.signal : undefined,
-          });
+        const res = await fetch(url, {
+          cache: 'reload',
+          ...(opts || {}),
+          signal: ctrl ? ctrl.signal : undefined,
+        });
         if (!res.ok && res.status !== 206) {
           throw new Error('HTTP ' + res.status);
         }
+        const total = Number(
+          res.headers && res.headers.get
+            ? res.headers.get('content-length') : 0) || 0;
+        let received = 0;
+        const chunks = [];
         if (res.body && res.body.getReader) {
           const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          while (headText.length < 131072
-              && !/CURRENT_VERSION_TAG\s*=\s*['"][^'"]+['"]/
-                .test(headText)) {
+          for (;;) {
             const chunk = await reader.read();
             if (chunk.done) break;
-            headText += decoder.decode(chunk.value,
-              { stream: true });
+            if (chunk.value) {
+              received += chunk.value.length || 0;
+              chunks.push(chunk.value);
+              if (onBytes && onBytes(received, total, chunks)) {
+                try { await reader.cancel(); } catch (_) {}
+                break;
+              }
+            }
           }
-          try { await reader.cancel(); } catch (_) {}
         } else {
-          headText = (await res.text()).slice(0, 131072);
+          const buf = new Uint8Array(await res.arrayBuffer());
+          received = buf.length;
+          chunks.push(buf);
+          if (onBytes) onBytes(received, total, chunks);
         }
+        return { chunks, received, total };
       } finally {
         if (timer) clearTimeout(timer);
       }
+    };
+    const chunksText505 = (chunks) => {
+      const dec = new TextDecoder();
+      return chunks.map((c) => dec.decode(c, { stream: true }))
+        .join('') + dec.decode();
+    };
+    let phase505 = 'checking';
+    let file505 = '';
+    try {
+      // Checking: tiny streamed head read (Range), percent shown.
+      let headText = '';
+      let headDone505 = false;
+      const head = await fetchStream505(
+        baseDir + 'sidepanel.js?u=' + Date.now(),
+        { headers: { Range: 'bytes=0-65535' } }, 8000,
+        (received, total, chunks) => {
+          if (headDone505) return;
+          headText = chunksText505(chunks);
+          const denom = total > 0 && total <= 131072
+            ? total : 65536;
+          const p = Math.min(90,
+            Math.floor((received / denom) * 100));
+          updateBtn.textContent = 'Checking ' + p + '%';
+          show505('Checking for updates…', p,
+            'Current ' + CURRENT_VERSION_TAG.replace(/-live$/, '')
+            + ' · ' + Math.round(received / 1024) + ' KB read', '');
+          if (/CURRENT_VERSION_TAG\s*=\s*['"][^'"]+['"]/
+              .test(headText)) headDone505 = true;
+          return headDone505;
+        });
+      if (!headText) headText = chunksText505(head.chunks);
       const match = headText.match(
         /CURRENT_VERSION_TAG\s*=\s*['"]([^'"]+)['"]/);
-      const remoteVer = match ? match[1] : CURRENT_VERSION_TAG;
-      if (remoteVer !== CURRENT_VERSION_TAG) {
-        updateBtn.textContent = 'Updating…';
-        const num = String(remoteVer).replace(/^v/, '')
-          .replace(/-live$/, '');
-        const parentQ = new URLSearchParams(location.search)
-          .get('parent');
-        setTimeout(() => {
-          location.href = cleanUrl + '?v='
-            + encodeURIComponent(num)
-            + (parentQ ? '&parent='
-              + encodeURIComponent(parentQ) : '');
-        }, 600);
+      if (!match) throw new Error('version not found in sidepanel.js');
+      const remoteVer = match[1];
+      if (remoteVer === CURRENT_VERSION_TAG) {
+        finish505('Up to Date ✓', 'Up to date ✓',
+          remoteVer.replace(/-live$/, '') + ' is the latest version',
+          'ok', 3500);
         return;
       }
-      revert('Up to Date ✓');
+      // Downloading: every update file streamed with real percent
+      // before reloading into it.
+      phase505 = 'downloading';
+      const num = String(remoteVer).replace(/^v/, '')
+        .replace(/-live$/, '');
+      const files505 = [
+        { name: 'bookmarklet.js', approx: 70000,
+          url: baseDir + 'bookmarklet.js?u=' + Date.now() },
+        { name: 'sidepanel.html', approx: 250000,
+          url: baseDir + 'sidepanel.html?v='
+            + encodeURIComponent(num) },
+        { name: 'sidepanel.js', approx: 2000000,
+          url: baseDir + 'sidepanel.js?v='
+            + encodeURIComponent(num) },
+        { name: 'inject.js', approx: 2700000,
+          url: baseDir + 'inject.js?v='
+            + encodeURIComponent(num) },
+        { name: 'helper.js', approx: 660000, url: '' },
+      ];
+      let helperVer505 = '';
+      for (let i = 0; i < files505.length; i++) {
+        const f = files505[i];
+        file505 = f.name;
+        if (f.name === 'helper.js') {
+          f.url = baseDir + 'helper.js?v='
+            + encodeURIComponent(helperVer505 || num);
+        }
+        const basePct = (i / files505.length) * 100;
+        const spanPct = 100 / files505.length;
+        updateBtn.textContent =
+          'Downloading ' + Math.round(basePct) + '%';
+        show505('Downloading ' + remoteVer.replace(/-live$/, '')
+          + '…', basePct,
+          f.name + ' (' + (i + 1) + '/' + files505.length + ')', '');
+        const got = await fetchStream505(f.url, {}, 120000,
+          (received, total) => {
+            const denom = total > 0 ? total : f.approx;
+            // gzip: streamed bytes are decompressed and can pass
+            // content-length; cap at 99% of the file until done.
+            const frac = Math.min(0.99, received / denom);
+            const p = basePct + frac * spanPct;
+            updateBtn.textContent =
+              'Downloading ' + Math.round(p) + '%';
+            show505('Downloading '
+              + remoteVer.replace(/-live$/, '') + '…', p,
+              f.name + ' (' + (i + 1) + '/' + files505.length
+              + ') · ' + (received / 1048576).toFixed(2)
+              + ' MB downloaded', '');
+          });
+        if (f.name === 'bookmarklet.js') {
+          const hm = chunksText505(got.chunks).match(
+            /FC_HELPER_VERSION\s*=\s*['"]([^'"]+)['"]/);
+          if (hm) helperVer505 = hm[1];
+        }
+        const donePct = ((i + 1) / files505.length) * 100;
+        updateBtn.textContent =
+          'Downloading ' + Math.round(donePct) + '%';
+        show505('Downloading ' + remoteVer.replace(/-live$/, '')
+          + '…', donePct,
+          f.name + ' downloaded (' + (i + 1) + '/'
+          + files505.length + ')', '');
+      }
+      file505 = '';
+      show505('Downloaded ✓', 100,
+        remoteVer.replace(/-live$/, '')
+        + ' downloaded · reloading…', 'ok');
+      updateBtn.textContent = 'Downloaded ✓';
+      try {
+        sessionStorage.setItem('fc_update_finished505',
+          remoteVer.replace(/-live$/, ''));
+      } catch (_) {}
+      const parentQ = new URLSearchParams(location.search)
+        .get('parent');
+      setTimeout(() => {
+        location.href = cleanUrl + '?v='
+          + encodeURIComponent(num)
+          + (parentQ ? '&parent='
+            + encodeURIComponent(parentQ) : '');
+      }, 700);
     } catch (err) {
-      revert(err && err.name === 'AbortError'
-        ? 'Update timeout' : 'Update failed');
+      const timedOut = err && err.name === 'AbortError';
+      const reason = timedOut
+        ? (phase505 === 'checking'
+          ? 'checking timed out after 8s'
+          : 'downloading ' + file505 + ' timed out')
+        : String((err && err.message) || err || 'network error');
+      finish505('Update failed', 'Update failed',
+        (phase505 === 'downloading' && file505
+          ? file505 + ': ' : '') + reason
+        + ' · current version still works, tap Update to retry',
+        'err', 6000);
     }
   });
 }
