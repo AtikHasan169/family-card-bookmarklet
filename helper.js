@@ -72,11 +72,18 @@
  * hierarchy/spacing/typography, restrained severity
  * boxes, aligned buttons/icons, score boxes grid
  * (PMT calculated / Server PMT মিলেছে / Audit score
- * ত্রুটি-সতর্কতা), findings ত্রুটি then সতর্কতা. */
+ * ত্রুটি-সতর্কতা), findings ত্রুটি then সতর্কতা.
+ * helper-v73: list row only — Application ID pill and
+ * row font sizes readable, Verified/status box+icon
+ * exact previous badge, PMT scores in English boxes
+ * like previous (calculated/server/audit compact).
+ * No other restyle. ধরন filter adds জন্ম তারিখ /
+ * Date of Birth type for DOB findings (stored audits
+ * derive it without recheck). */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v72';
+    var HELPER_VERSION = 'helper-v74';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -1915,7 +1922,7 @@
           'verification_number', 'identity_number']));
       }
       function nameKey(m) {
-        return String(pick(m, ['name_en', 'name_bn', 'name']) || '')
+        return String(pick(m, ['name_bn', 'name_en', 'name']) || '')
           .normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
       }
       function relationKey(m) {
@@ -2208,26 +2215,26 @@
      * guidance. Process-pattern signals are advisories: displayed
      * separately and never included in the 0-100 data score. */
     var AUDIT_FINDING_CATALOG = {
-      'FC-IDENTITY': { category: 'Identity', severity: 'high', fix: 'NID/BRN কার্ড বা সনদ দেখে নম্বর বা জন্ম তারিখ ঠিক করুন।' },
-      'FC-NAME': { category: 'Name', severity: 'medium', fix: 'বাংলা ও ইংরেজি নামের বানান NID/BRN নথির সঙ্গে মেলান।' },
-      'FC-DOB': { category: 'Date of birth', severity: 'high', fix: 'NID/BRN নথি থেকে জন্ম তারিখ ঠিক করুন।' },
-      'FC-FAMILY': { category: 'Family', severity: 'medium', fix: 'খানার সদস্য, সম্পর্ক, বৈবাহিক অবস্থা ও সংখ্যা একসঙ্গে যাচাই করুন।' },
-      'FC-EDUCATION': { category: 'Education', severity: 'medium', fix: 'শিক্ষা, সাক্ষরতা ও শিক্ষার্থী অবস্থা বয়সের সঙ্গে মেলান।' },
-      'FC-WORK': { category: 'Profession and income', severity: 'medium', fix: 'এই সদস্যের পেশা ও বার্ষিক আয় যাচাই করুন।' },
-      'FC-INCOME-TOTAL': { category: 'Profession and income', severity: 'medium', fix: 'প্রধান/সব সদস্যের বার্ষিক আয় যোগ করুন; মোট অন্তত ২০,০০০ টাকা কিনা নিশ্চিত করুন, প্রকৃত মোট কম হলে সতর্কতা থাকবে।' },
-      'FC-BENEFIT': { category: 'Benefit', severity: 'medium', fix: 'SSNP, DSS, প্রতিবন্ধিতা ও সরকারি কার্ডের উত্তর মেলান।' },
-      'FC-CASH': { category: 'Cash usage', severity: 'high', fix: '২,৫০০ টাকার নগদ অর্থ ব্যবহার এমনভাবে ভাগ করুন যাতে খাত ও মোট খানার সঙ্গে মেলে।' },
-      'FC-CASH-EDU': { category: 'Cash usage', severity: 'low', fix: 'শিক্ষার্থী/স্কুলবয়সী সন্তান আছে কিনা নিশ্চিত করুন, না থাকলে শিক্ষার টাকা অন্য খাতে নিন।' },
-      'FC-CASH-INCOME': { category: 'Cash usage', severity: 'medium', fix: 'ব্যবসা, কৃষি বা পশুপালনের কাজ আছে কিনা নিশ্চিত করুন, না থাকলে আয়বর্ধক খাতের টাকা সরান।' },
-      'FC-CASH-OTHER': { category: 'Cash usage', severity: 'medium', fix: 'অন্যান্য খাতের বিবরণ লিখুন, অথবা টাকাটি নির্দিষ্ট খাতে নিন।' },
-      'FC-PMT': { category: 'PMT', severity: 'medium', fix: 'ঘর, সম্পদ, জ্বালানি, জমি ও সদস্যদের সঙ্গে PMT উত্তর যাচাই করুন।' },
-      'FC-BANK': { category: 'Mobile and bank', severity: 'medium', fix: 'মোবাইল, MFS ও ব্যাংক হিসাবের মালিকানা/বিবরণ যাচাই করুন।' },
-      'FC-PHOTO': { category: 'Photo', severity: 'low', fix: 'আবেদনকারী, স্বাক্ষর ও বাড়ির ছবি আপলোড বা যাচাই করুন।' },
-      'FC-ADDRESS': { category: 'Address', severity: 'medium', fix: 'খানার অবস্থান থেকে গ্রাম, ওয়ার্ড ও ঠিকানা যাচাই করুন।' },
-      'FC-ENTRY': { category: 'Entry user', severity: 'medium', fix: 'কে আবেদনটি এন্ট্রি করেছেন এবং এন্ট্রি হিসাব এলাকার সঙ্গে মেলে কিনা নিশ্চিত করুন।' },
-      'FC-PDF': { category: 'PDF', severity: 'medium', fix: 'ওয়েবসাইট থেকে সরকারি PDF আবার খুলে পুরো ফাইল যাচাই করুন।' },
-      'FC-BATCH': { category: 'Batch pattern', severity: 'advisory', fix: 'খানাগুলোর ধরন পর্যালোচনা করুন; এটি সতর্কতা, স্কোর বদলায় না।' },
-      'FC-GENERAL': { category: 'General', severity: 'medium', fix: 'আবেদনে এই তথ্যটি যাচাই করুন।' }
+      'FC-IDENTITY': { category: 'Identity', severity: 'high', fix: 'NID/BRN কার্ড বা জন্ম নিবন্ধন সনদ দেখে নম্বর ও জন্ম তারিখ মিলিয়ে যেটি ভুল, সেটি ঠিক করুন।' },
+      'FC-NAME': { category: 'Name', severity: 'medium', fix: 'NID/BRN নথিতে নাম যেভাবে আছে, বাংলা ও ইংরেজি নাম ঠিক সেভাবেই বসান।' },
+      'FC-DOB': { category: 'Date of birth', severity: 'high', fix: 'NID/BRN নথি দেখে পুরো জন্ম তারিখটি (দিন, মাস, সাল) ঠিক করে বসান।' },
+      'FC-FAMILY': { category: 'Family', severity: 'medium', fix: 'সদস্য তালিকা, সম্পর্ক আর বৈবাহিক অবস্থা পাশাপাশি রেখে মিলিয়ে ঠিক করুন।' },
+      'FC-EDUCATION': { category: 'Education', severity: 'medium', fix: 'বয়স দেখে শিক্ষা, পড়তে/লিখতে পারা আর শিক্ষার্থী কিনা—এই তিনটি উত্তর মিলিয়ে ঠিক করুন।' },
+      'FC-WORK': { category: 'Profession and income', severity: 'medium', fix: 'এই সদস্য আসলে কী কাজ করেন আর বছরে কত আয় করেন, তা জেনে পেশা ও আয় ঠিক করুন।' },
+      'FC-INCOME-TOTAL': { category: 'Profession and income', severity: 'medium', fix: 'যাঁদের আয় বসানো হয়নি, তাঁদের বার্ষিক আয় বসান। সত্যিই মোট আয় ২০,০০০ টাকার কম হলে এই সতর্কতা থেকে যাবে।' },
+      'FC-BENEFIT': { category: 'Benefit', severity: 'medium', fix: 'সরকারি কার্ড/ভাতা পান কিনা জেনে SSNP, DSS আর কার্ডের উত্তরগুলো মিলিয়ে ঠিক করুন।' },
+      'FC-CASH': { category: 'Cash usage', severity: 'high', fix: '২,৫০০ টাকা কোন খাতে কত খরচ হবে, তা পরিবারের অবস্থা অনুযায়ী ভাগ করে মোট ঠিক ২,৫০০ করুন।' },
+      'FC-CASH-EDU': { category: 'Cash usage', severity: 'low', fix: 'পড়াশোনা করে এমন সন্তান থাকলে ঠিক আছে; না থাকলে শিক্ষার টাকাটা অন্য খাতে সরিয়ে দিন।' },
+      'FC-CASH-INCOME': { category: 'Cash usage', severity: 'medium', fix: 'ব্যবসা, কৃষি বা পশুপালন থাকলে ঠিক আছে; না থাকলে আয়বর্ধক খাতের টাকাটা অন্য খাতে সরিয়ে দিন।' },
+      'FC-CASH-OTHER': { category: 'Cash usage', severity: 'medium', fix: 'অন্যান্য খাতে টাকা রাখলে কীসে খরচ হবে তা লিখুন; না হলে টাকাটা নির্দিষ্ট খাতে সরিয়ে দিন।' },
+      'FC-PMT': { category: 'PMT', severity: 'medium', fix: 'বাড়িতে গিয়ে/পরিবারের কাছ থেকে জেনে ঘর, সম্পদ, জ্বালানি আর জমির উত্তরগুলো মিলিয়ে ঠিক করুন।' },
+      'FC-BANK': { category: 'Mobile and bank', severity: 'medium', fix: 'মোবাইল নম্বর, মোবাইল ব্যাংকিং আর ব্যাংক হিসাব কার নামে আছে, তা মিলিয়ে ঠিক করুন।' },
+      'FC-PHOTO': { category: 'Photo', severity: 'low', fix: 'যে ছবিটি নেই, সেটি তুলে/বেছে আপলোড করুন।' },
+      'FC-ADDRESS': { category: 'Address', severity: 'medium', fix: 'পরিবারটি যে গ্রাম ও ওয়ার্ডে থাকে, ঠিকানা ঠিক সেভাবেই বসান।' },
+      'FC-ENTRY': { category: 'Entry user', severity: 'medium', fix: 'আবেদনটি যিনি এন্ট্রি করেছেন, তাঁর হিসাব এই এলাকার কিনা নিশ্চিত করুন।' },
+      'FC-PDF': { category: 'PDF', severity: 'medium', fix: 'ওয়েবসাইট থেকে সরকারি PDF-টি আবার নামিয়ে পুরো ফাইলটি যাচাই করুন।' },
+      'FC-BATCH': { category: 'Batch pattern', severity: 'advisory', fix: 'এই পরিবারগুলো আরেকবার দেখে নিন। এটি শুধু সতর্কতা, স্কোর বদলাবে না।' },
+      'FC-GENERAL': { category: 'General', severity: 'medium', fix: 'আবেদনের এই তথ্যটি মূল নথির সঙ্গে মিলিয়ে ঠিক করুন।' }
     };
     function inferAuditFindingCode(message) {
       var m = String(message || '');
@@ -2246,20 +2253,368 @@
       if (/সদস্য|সম্পর্ক|বৈবাহিক|স্বামী|স্ত্রী|পরিবার|প্রধান|বাবা|মা/.test(m)) return 'FC-FAMILY';
       return 'FC-GENERAL';
     }
+
+    /* ===== Human Bangla findings (helper-v74) =====
+     * MD helper-nirikkha-bangla-rules-plan: new findings are
+     * human Bangla at creation (makeAuditFinding) and old
+     * saved English/non-human findings are translated at
+     * display (normalizeAuditFinding always humanizes), so
+     * no recheck is needed. Score/severity/code/filter
+     * counts never change; only language. করণীয় always
+     * comes from the new Bangla catalogue unless a specific
+     * Bangla fix is already present. */
+    function bnDigits503(s) {
+      return String(s == null ? '' : s).replace(/\d[\d,]*/g,
+        function (m, off, whole) {
+          // IDs and masked tails stay as-is for matching.
+          if (m.replace(/,/g, '').length >= 10) return m;
+          if (/•••\s*$/.test(whole.slice(Math.max(0, off - 4), off))) return m;
+          return m.replace(/[0-9]/g, function (d) {
+            return '০১২৩৪৫৬৭৮৯'[+d];
+          });
+        });
+    }
+    function humanizeFinding503(raw, code) {
+      var m = String(raw || '').trim();
+      if (!m) return m;
+      var mm;
+      // Old saved English identity finding (Atik example).
+      mm = m.match(/^(.*?):?\s*17-digit NID\/BRN not accepted: must start with DOB year (\d{4}), but starts (\d{4})\.?$/i);
+      if (mm) {
+        var who = mm[1] ? mm[1].replace(/:\s*$/, '') + '-এর ' : '';
+        return bnDigits503(who + '১৭ অঙ্কের NID/BRN নম্বরটি ' + mm[3]
+          + ' দিয়ে শুরু, কিন্তু জন্ম সাল ' + mm[2]
+          + '। নম্বরটি জন্ম সাল দিয়েই শুরু হতে হয়।');
+      }
+      mm = m.match(/^(.*?):?\s*17-digit (?:NID|BRN)(?:\/BRN)? not accepted: valid DOB birth year required \(ID starts (\d{4})\)\.?$/i);
+      if (mm) {
+        return bnDigits503((mm[1] ? mm[1].replace(/:\s*$/, '') + '-এর ' : '')
+          + 'জন্ম তারিখ না থাকায় ১৭ অঙ্কের NID/BRN নম্বরটি (শুরু ' + mm[2]
+          + ') যাচাই করা যাচ্ছে না। আগে জন্ম তারিখ বসান।');
+      }
+      // Current Bangla 17-digit variants.
+      m = m.replace(/১৭ অঙ্কের NID\/BRN গ্রহণযোগ্য নয়: জন্ম সাল (\d{4}) দিয়ে শুরু হতে হবে, কিন্তু শুরু (\d{4})/g,
+        '১৭ অঙ্কের NID/BRN নম্বরটি $2 দিয়ে শুরু, কিন্তু জন্ম সাল $1। নম্বরটি জন্ম সাল দিয়েই শুরু হতে হয়');
+      m = m.replace(/১৭ অঙ্কের NID\/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ নেই, তাই জন্ম সাল যাচাই করা যায়নি \(নম্বর শুরু (\d{4})\)/g,
+        'জন্ম তারিখ না থাকায় ১৭ অঙ্কের NID/BRN নম্বরটি (শুরু $1) যাচাই করা যাচ্ছে না। আগে জন্ম তারিখ বসান');
+      m = m.replace(/১৭ অঙ্কের NID\/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ ঠিক নয় \(([^)]*)\)(?:, DOB year (\d{4}))?, so birth year cannot be verified \(ID starts (\d{4})\)/g,
+        'জন্ম তারিখটি ঠিকভাবে পড়া যাচ্ছে না ($1), তাই ১৭ অঙ্কের নম্বরটি (শুরু $3) যাচাই করা যাচ্ছে না');
+      m = m.replace(/গ্রহণযোগ্য নয়/g, 'এভাবে দেওয়া যাবে না');
+      // DOB wording.
+      m = m.replace(/জন্ম তারিখ নেই \(DOB missing\)/g, 'জন্ম তারিখ দেওয়া হয়নি');
+      m = m.replace(/জন্ম তারিখ ঠিক নয় \(DOB invalid: ([^)]*)\)/g,
+        'জন্ম তারিখটি ঠিকভাবে পড়া যাচ্ছে না: $1');
+      m = m.replace(/জন্ম তারিখ অসম্পূর্ণ \(DOB year only: (\d{4})\)/g,
+        'জন্ম তারিখে শুধু সাল দেওয়া আছে: $1। দিন ও মাসও লাগবে');
+      m = m.replace(/\bDOB year\b/g, 'জন্ম সাল').replace(/\bDOB\b/g, 'জন্ম তারিখ');
+      // Religion / marital option IDs out of prose.
+      m = m.replace(/ধর্মের ID ঠিক নয় \(\d+\), ওয়েবসাইটের ধর্ম ID 96–100 হবে/g,
+        'ধর্মের উত্তরে অচেনা মান দেওয়া আছে। ধর্মের ঘরটি আবার বেছে দিন');
+      m = m.replace(/পুরুষের বৈবাহিক অবস্থা বিধবা \(\d+\) নয়, বিপত্নীক \(\d+\) হবে/g,
+        'পুরুষ, কিন্তু বৈবাহিক অবস্থা “বিধবা” দেওয়া আছে। পুরুষের ক্ষেত্রে “বিপত্নীক” হবে');
+      m = m.replace(/মহিলার বৈবাহিক অবস্থা বিপত্নীক \(\d+\) নয়, বিধবা \(\d+\) হবে/g,
+        'মহিলা, কিন্তু বৈবাহিক অবস্থা “বিপত্নীক” দেওয়া আছে। মহিলার ক্ষেত্রে “বিধবা” হবে');
+      // Programme / PMT count labels (no field numbers).
+      var countLabels = [
+        [/কার্যক্রমের পুরুষ সদস্য সংখ্যা \(programme male count, field \d+\)/g, 'কর্মসূচির অংশে পুরুষ সদস্য'],
+        [/কার্যক্রমের নারী সদস্য সংখ্যা \(programme female count, field \d+\)/g, 'কর্মসূচির অংশে নারী সদস্য'],
+        [/কার্যক্রমের হিজড়া সদস্য সংখ্যা \(programme hijra count, field \d+\)/g, 'কর্মসূচির অংশে হিজড়া সদস্য'],
+        [/প্রবাসী পুরুষ সদস্য সংখ্যা \(abroad male count, field \d+\)/g, 'প্রবাসী পুরুষ'],
+        [/প্রবাসী মহিলা সদস্য সংখ্যা \(abroad female count, field \d+\)/g, 'প্রবাসী মহিলা'],
+        [/প্রবাসী হিজড়া সদস্য সংখ্যা \(abroad hijra count, field \d+\)/g, 'প্রবাসী হিজড়া'],
+        [/প্রবাসী সদস্য সংখ্যা \(abroad member count\)/g, 'প্রবাসী সদস্য মোট'],
+        [/ঘোষিত পরিবারের সদস্য সংখ্যা \(PMT Q1 household size\)/g, 'পরিবারের মোট সদস্য (PMT প্রশ্ন ১)'],
+        [/খানার শিশু সংখ্যা \(PMT Q7 children under 18\)/g, '১৮ বছরের কম বয়সী শিশু (PMT প্রশ্ন ৭)']
+      ];
+      countLabels.forEach(function (p) { m = m.replace(p[0], p[1]); });
+      m = m.replace(/^(.+?) সংরক্ষিত অপশন\/মান ঠিক নয়, প্রকৃত ([\d-]+)$/,
+        '$1 সংখ্যাটি ঠিকভাবে পড়া যাচ্ছে না। সদস্য তালিকা অনুযায়ী $2 জন');
+      m = m.replace(/^(.+?) সংরক্ষিত ([\d-]+), প্রকৃত ([\d-]+)$/,
+        '$1 $2 জন লেখা আছে, কিন্তু সদস্য তালিকা অনুযায়ী $3 জন');
+      m = m.replace(/PMT খানা\/শিশু\/প্রাপ্তবয়স্ক সংখ্যা মিলছে না: খানা সংরক্ষিত (\d+), শিশু সংরক্ষিত (\d+) \+ প্রাপ্তবয়স্ক প্রকৃত ([\d-]+) = ([\d-]+)/g,
+        'PMT-র সংখ্যাগুলো মিলছে না: মোট সদস্য $1 জন, শিশু $2 জন আর প্রাপ্তবয়স্ক $3 জন যোগ করলে $4 হয়');
+      m = m.replace(/ঘোষিত পরিবারের সদস্য সংখ্যা \((\d+)\) ও তালিকার সদস্য সংখ্যা \((\d+)\) মিলছে না/g,
+        'আবেদনে পরিবারের সদস্য $1 জন লেখা আছে, কিন্তু তালিকায় আছেন $2 জন');
+      // Cash / Q22 / PMT context.
+      m = m.replace(/⚠\s*/g, '');
+      m = m.replace(/নগদ অর্থ ব্যবহারের মোট ([\d,]+) টাকা — ঠিক 2500 টাকা হতে হবে/g,
+        function (_, total) {
+          return 'নগদ টাকার ভাগের যোগফল '
+            + Number(total.replace(/,/g, '')).toLocaleString('en-US')
+            + ' টাকা হয়েছে। মোট ঠিক ২,৫০০ টাকা হতে হবে';
+        });
+      m = m.replace(/নগদ অর্থ ব্যবহারে/g, 'নগদ টাকার ভাগে');
+      m = m.replace(/নগদ অর্থ ব্যবহারের/g, 'নগদ টাকার ভাগের');
+      m = m.replace(/PMT Q22 \(খানার কোন সদস্য কি কৃষি অথবা অকৃষি শ্রমিক হিসেবে নিয়োজিত আছেন\?\) ফাঁকা আছে/g,
+        'শ্রমিক আছেন কিনা (PMT প্রশ্ন ২২) — এই উত্তরটি দেওয়া হয়নি');
+      m = m.replace(/PMT Q22-তে শ্রমিক নেই/g, 'শ্রমিক নেই বলা হয়েছে (PMT প্রশ্ন ২২)');
+      m = m.replace(/PMT Q22-তে শ্রমিক আছে/g, 'শ্রমিক আছেন বলা হয়েছে (PMT প্রশ্ন ২২)');
+      m = m.replace(/আবেদনের JSON-এ PMT\/ফর্মের তথ্য পাওয়া যায়নি/g,
+        'এই আবেদনে PMT উত্তর পাওয়া যায়নি, তাই PMT মিলিয়ে দেখা যায়নি');
+      m = m.replace(/PMT-এর একটি প্রয়োজনীয় উত্তরে ফাঁকা মান আছে/g,
+        'PMT-র একটি দরকারি উত্তর ফাঁকা রয়ে গেছে');
+      m = m.replace(/PMT-তে সম্পদ ও বিদ্যুতের তথ্যের মিল যাচাই করা দরকার/g,
+        'PMT-তে সম্পদ আর বিদ্যুতের উত্তর মিলছে না, আরেকবার দেখুন');
+      m = m.replace(/সম্পদে মোবাইল ফোন আছে, কিন্তু মোবাইল নম্বর নেই/g,
+        'সম্পদের তালিকায় মোবাইল ফোন আছে, কিন্তু মোবাইল নম্বর দেওয়া হয়নি');
+      m = m.replace(/সদস্য সংখ্যার তুলনায় ঘরের সংখ্যা যাচাই করা দরকার/g,
+        'সদস্য অনেক, কিন্তু ঘর মাত্র ১টি। ঘরের সংখ্যা ঠিক আছে কিনা দেখুন');
+      m = m.replace(/পরিবারের মোট আয় ০(?![০-৯])/g, 'পরিবারের মোট আয় ০ টাকা দেওয়া আছে');
+      m = m.replace(/রেমিট্যান্স হ্যাঁ নয়/g, 'রেমিট্যান্সও পান না বলা আছে');
+      m = m.replace(/প্রতি কক্ষে ৬ জনের বেশি সদস্য/g,
+        'প্রতি ঘরে ৬ জনের বেশি সদস্য থাকেন বলে হিসাব হচ্ছে। ঘর ও সদস্যের সংখ্যা দেখুন');
+      m = m.replace(/কৃষি ডিজেল আছে, কিন্তু কৃষিকাজের লক্ষণ পাওয়া যায়নি/g,
+        'কৃষিতে ডিজেল ব্যবহার বলা হয়েছে, কিন্তু কৃষিকাজের কোনো তথ্য পাওয়া যায়নি');
+      m = m.replace(/ব্যবসা\/কৃষি\/পশুপালনের লক্ষণ পাওয়া যায়নি/g,
+        'কোনো সদস্যের পেশায় ব্যবসা, কৃষি বা পশুপালন নেই');
+      m = m.replace(/লক্ষণ পাওয়া যায়নি/g, 'কোনো তথ্য পাওয়া যায়নি');
+      // Entry user: one human term.
+      m = m.replace(/এন্ট্রি ইউজার আইডির ধরন প্রচলিত usso\.<upazila>\.<district>\.e<number> ধরনের নয়/g,
+        'যিনি এন্ট্রি করেছেন, তাঁর ইউজার আইডিটি চেনা ধরনের নয়। আইডিটি ঠিক আছে কিনা দেখুন');
+      m = m.replace(/এন্ট্রি ইউজারের উপজেলা আবেদনের উপজেলার সঙ্গে মিলছে না/g,
+        'যিনি এন্ট্রি করেছেন, তিনি অন্য উপজেলার হিসাব থেকে এন্ট্রি করেছেন বলে মনে হচ্ছে');
+      m = m.replace(/এন্ট্রি ইউজারের জেলা আবেদনের জেলার সঙ্গে মিলছে না/g,
+        'যিনি এন্ট্রি করেছেন, তিনি অন্য জেলার হিসাব থেকে এন্ট্রি করেছেন বলে মনে হচ্ছে');
+      m = m.replace(/এন্ট্রি ব্যবহারকারীর/g, 'যিনি এন্ট্রি করেছেন, তাঁর');
+      m = m.replace(/এন্ট্রি ইউজারের/g, 'যিনি এন্ট্রি করেছেন, তাঁর');
+      m = m.replace(/একই এন্ট্রি ইউজারের নাম\/মোবাইলে অসঙ্গতি আছে/g,
+        'একই ব্যক্তি এন্ট্রি করেছেন, কিন্তু তাঁর নাম/মোবাইলে গরমিল আছে');
+      m = m.replace(/একই এন্ট্রি ইউজার ১০ মিনিটে/g,
+        'একই ব্যক্তি ১০ মিনিটে');
+      m = m.replace(/জমার ধরন যাচাই করুন/g, 'জমার ধরনটা আরেকবার দেখুন');
+      m = m.replace(/এন্ট্রি ইউজার/g, 'যিনি এন্ট্রি করেছেন');
+      m = m.replace(/এন্ট্রি ব্যবহারকারী/g, 'যিনি এন্ট্রি করেছেন');
+      // Batch advisories.
+      m = m.replace(/বয়সের Whipple index \d+ — গোল বয়স বেশি; জন্ম তারিখের ধরন যাচাই করুন/g,
+        'অনেকের বয়স গোল সংখ্যায় (যেমন ৩০, ৩৫, ৪০) দেওয়া আছে। জন্ম তারিখগুলো মিলিয়ে দেখুন');
+      m = m.replace(/একই বাবা-মা ও একই ওয়ার্ডে (\d+)টি আলাদা খানা — সম্পর্ক\/ওয়ার্ড যাচাই করুন/g,
+        'একই বাবা-মায়ের নামে একই ওয়ার্ডে $1টি আলাদা পরিবার আছে। সম্পর্ক আর ওয়ার্ড ঠিক আছে কিনা দেখুন');
+      m = m.replace(/(\d+)টি জন্ম তারিখের মধ্যে (\d+)টি ১ জানুয়ারি — অনুমানে বসানো তারিখ যাচাই করুন/g,
+        '$1টি জন্ম তারিখের মধ্যে $2টি ১ জানুয়ারি। অনুমানে বসানো তারিখ কিনা দেখুন');
+      m = m.replace(/একাধিক ফাইলে আছে/g, 'একাধিক পরিবারে আছে');
+      // Vague / accusing wording -> reason, soft tone.
+      m = m.replace(/মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না \(•••(\d+)\)/g,
+        'মোবাইল নম্বরটি ঠিক মনে হচ্ছে না (শেষাংশ •••$1)। ১১ অঙ্কের, ০১ দিয়ে শুরু হওয়া নম্বর হতে হয়');
+      m = m.replace(/প্রধানের মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না/g,
+        'প্রধানের মোবাইল নম্বরটি ঠিক মনে হচ্ছে না। ১১ অঙ্কের, ০১ দিয়ে শুরু হওয়া নম্বর বসান');
+      m = m.replace(/MFS নম্বরের ধরন ঠিক মনে হচ্ছে না/g,
+        'মোবাইল ব্যাংকিং নম্বরটি ঠিক মনে হচ্ছে না। ১১ অঙ্কের, ০১ দিয়ে শুরু হওয়া নম্বর বসান');
+      m = m.replace(/MFS বেছে নেওয়া হয়েছে, কিন্তু MFS নম্বর নেই/g,
+        'মোবাইল ব্যাংকিং বেছে নেওয়া হয়েছে, কিন্তু মোবাইল ব্যাংকিং নম্বর দেওয়া হয়নি');
+      m = m.replace(/NID\/BRN-এর ধরন ঠিক মনে হচ্ছে না/g,
+        'NID/BRN নম্বরটি ঠিক মনে হচ্ছে না। ১০, ১৩ বা ১৭ অঙ্কের হতে হয়');
+      m = m.replace(/NID\/BRN নম্বরের ধরন সাজানো মনে হচ্ছে/g,
+        'NID/BRN নম্বরে একই অঙ্ক বারবার আছে। কার্ড/সনদ দেখে মিলিয়ে নিন');
+      m = m.replace(/NID\/BRN নম্বরটি সাজানো মনে হচ্ছে/g,
+        'NID/BRN নম্বরে একই অঙ্ক বারবার আছে। কার্ড/সনদ দেখে মিলিয়ে নিন');
+      m = m.replace(/ব্যাংক হিসাব নম্বরের ধরন সাজানো মনে হচ্ছে/g,
+        'ব্যাংক হিসাব নম্বরে একই অঙ্ক বারবার আছে। হিসাবের কাগজ দেখে মিলিয়ে নিন');
+      m = m.replace(/সাজানো মনে হচ্ছে/g, 'একই অঙ্ক বারবার দিয়ে তৈরি মনে হচ্ছে, একবার মিলিয়ে দেখুন');
+      m = m.replace(/নামের ঘরে অর্থহীন\/পরীক্ষামূলক লেখা আছে/g,
+        'নামের ঘরে আসল নামের বদলে পরীক্ষামূলক লেখা মনে হচ্ছে');
+      m = m.replace(/ব্যাংক হিসাব নম্বরের দৈর্ঘ্য ঠিক মনে হচ্ছে না/g,
+        'ব্যাংক হিসাব নম্বরটি অস্বাভাবিক ছোট/বড় মনে হচ্ছে। অঙ্কগুলো মিলিয়ে দেখুন');
+      m = m.replace(/সম্পর্কের তুলনায় বয়সের পার্থক্য ([\d.]+) বছর \(([^)]+)\), কমপক্ষে ১৫ হওয়ার কথা/g,
+        'বাবা/মা হিসেবে বয়সের পার্থক্য মাত্র $1 বছর ($2), যা স্বাভাবিকের চেয়ে কম। জন্ম তারিখ দুটি দেখুন');
+      m = m.replace(/সম্পর্কের তুলনায় বয়সের পার্থক্য ([\d.]+) বছর \(([^)]+)\), ১৮\+ হলে শক্ত প্রমাণ/g,
+        'বাবা/মা হিসেবে বয়সের পার্থক্য মাত্র $1 বছর ($2)। সাধারণত এই পার্থক্য ১৮ বছর বা তার বেশি হয়, জন্ম তারিখ দুটি দেখুন');
+      m = m.replace(/স্বামী\/স্ত্রীর বয়সের পার্থক্য (-?[\d.]+) বছর স্বাভাবিক সীমার বাইরে/g,
+        'স্বামী-স্ত্রীর বয়সের পার্থক্য $1 বছর, যা স্বাভাবিকের চেয়ে বেশি। দুজনের জন্ম তারিখ দেখুন');
+      m = m.replace(/স্বামী\/স্ত্রীর বয়সের পার্থক্য (-?[\d.]+) বছর অস্বাভাবিক, প্রমাণ যাচাই দরকার/g,
+        'স্বামী-স্ত্রীর বয়সের পার্থক্য $1 বছর, আরেকবার মিলিয়ে দেখুন');
+      m = m.replace(/ভাইবোনের বয়সের পার্থক্য ([\d.]+) বছর বেশি/g,
+        'ভাইবোনের বয়সের পার্থক্য $1 বছর, অনেক বেশি। জন্ম তারিখগুলো দেখুন');
+      m = m.replace(/দাদা\/দাদীর বয়সের পার্থক্য (-?[\d.]+) বছর, দুই প্রজন্মের জন্য কম/g,
+        'দাদা/দাদী হিসেবে বয়সের পার্থক্য মাত্র $1 বছর, দুই প্রজন্মের জন্য কম মনে হচ্ছে');
+      m = m.replace(/নাতি\/নাতনির বয়সের পার্থক্য (-?[\d.]+) বছর, দুই প্রজন্মের জন্য কম/g,
+        'নাতি/নাতনি হিসেবে বয়সের পার্থক্য মাত্র $1 বছর, দুই প্রজন্মের জন্য কম মনে হচ্ছে');
+      m = m.replace(/বয়সের পার্থক্য (-?[\d.]+) বছর যাচাই দরকার/g,
+        'বয়সের পার্থক্য $1 বছর, জন্ম তারিখ মিলিয়ে দেখুন');
+      m = m.replace(/ছেলে\/মেয়ের সঙ্গে বয়সের পার্থক্য স্বামী\/স্ত্রীর সীমার বাইরে/g,
+        'ছেলে/মেয়ের সঙ্গে বয়সের পার্থক্য স্বাভাবিকের চেয়ে বেশি। জন্ম তারিখ দেখুন');
+      m = m.replace(/ছেলে\/মেয়ের সঙ্গে বয়সের পার্থক্য অস্বাভাবিক/g,
+        'ছেলে/মেয়ের সঙ্গে বয়সের পার্থক্য আরেকবার মিলিয়ে দেখুন');
+      m = m.replace(/শক্ত প্রমাণ/g, 'স্বাভাবিক');
+      m = m.replace(/স্বাভাবিক সীমার বাইরে/g, 'স্বাভাবিকের চেয়ে বেশি');
+      // Income total human line.
+      m = m.replace(/বার্ষিক আয় যোগ হয়নি:/g, 'আয় বসানো হয়নি:');
+      m = m.replace(/প্রধান\/সব সদস্যের বার্ষিক আয় যোগ হয়েছে/g,
+        'প্রধানসহ সবার আয় বসানো হয়েছে');
+      m = m.replace(/প্রধান\/সব/g, 'প্রধানসহ সব');
+      // Missing -> দেওয়া হয়নি (specific, human).
+      var missing = [
+        [/প্রধানের নাম নেই/g, 'প্রধানের নাম দেওয়া হয়নি। NID দেখে প্রধানের নাম বসান'],
+        [/প্রধানের মোবাইল নম্বর নেই/g, 'প্রধানের মোবাইল নম্বর দেওয়া হয়নি। চালু একটি মোবাইল নম্বর বসান'],
+        [/ঠিকানা\/গ্রাম নেই/g, 'ঠিকানা/গ্রামের নাম দেওয়া হয়নি'],
+        [/ওয়ার্ড নেই/g, 'ওয়ার্ড নম্বর দেওয়া হয়নি'],
+        [/: নাম নেই/g, ': নাম দেওয়া হয়নি'],
+        [/: NID\/BRN নেই/g, ': NID/BRN নম্বর দেওয়া হয়নি'],
+        [/: বাবার নাম নেই/g, ': বাবার নাম দেওয়া হয়নি'],
+        [/: মায়ের নাম নেই/g, ': মায়ের নাম দেওয়া হয়নি'],
+        [/প্রতিবন্ধিতার ধরন নেই/g, 'প্রতিবন্ধী, কিন্তু প্রতিবন্ধিতার ধরন বেছে নেওয়া হয়নি'],
+        [/ব্যাংক\/শাখার তথ্য নেই/g, 'ব্যাংক বা শাখার নাম দেওয়া হয়নি'],
+        [/আবেদনকারীর ছবি নেই/g, 'আবেদনকারীর ছবি দেওয়া হয়নি'],
+        [/স্বাক্ষরের ছবি নেই/g, 'স্বাক্ষরের ছবি দেওয়া হয়নি'],
+        [/বাড়ির ছবি নেই/g, 'বাড়ির ছবি দেওয়া হয়নি। বাড়ির সামনে থেকে তোলা একটি পরিষ্কার ছবি আপলোড করুন']
+      ];
+      missing.forEach(function (p) { m = m.replace(p[0], p[1]); });
+      // Family / relation human phrasing.
+      m = m.replace(/প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী\/স্ত্রী পাওয়া যায়নি/g,
+        'প্রধান বিবাহিত লেখা আছে, কিন্তু সদস্য তালিকায় স্বামী/স্ত্রী কেউ নেই। স্বামী/স্ত্রী থাকলে তাঁকে যোগ করুন, না থাকলে বৈবাহিক অবস্থা ঠিক করুন');
+      m = m.replace(/স্বামী\/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়/g,
+        'সদস্য তালিকায় স্বামী/স্ত্রী আছেন, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত দেওয়া হয়নি');
+      m = m.replace(/সম্পর্ক বিবাহিতের, কিন্তু বৈবাহিক অবস্থা বিবাহিত নয়/g,
+        'স্বামী/স্ত্রী বলা হয়েছে, কিন্তু বৈবাহিক অবস্থা বিবাহিত দেওয়া হয়নি');
+      m = m.replace(/বৈবাহিক অবস্থা অবিবাহিত নয়/g, 'বৈবাহিক অবস্থা অবিবাহিত দেওয়া হয়নি');
+      m = m.replace(/ফ্যামিলি কার্ডের প্রধান পুরুষ/g,
+        'ফ্যামিলি কার্ডের প্রধান পুরুষ দেওয়া আছে। প্রধান মহিলা হতে হয়, সম্পর্ক ঠিক করুন');
+      m = m.replace(/প্রধানের বয়স ১৮ বছরের কম$/g,
+        'প্রধানের বয়স ১৮ বছরের কম। ফ্যামিলি কার্ডের প্রধান প্রাপ্তবয়স্ক হতে হয়, জন্ম তারিখ ঠিক আছে কিনা দেখুন');
+      m = m.replace(/একই নাম ও জন্ম তারিখের সদস্য আগেও আছে/g,
+        'একই নাম ও একই জন্ম তারিখের সদস্য আগেও আছেন। একই ব্যক্তি দুইবার যোগ হয়েছেন কিনা দেখুন');
+      m = m.replace(/একই পরিবারে একই NID\/BRN একাধিকবার আছে/g,
+        'একই NID/BRN নম্বর এই পরিবারে একাধিকবার দেওয়া আছে। একই ব্যক্তি দুইবার যোগ হয়েছেন কিনা দেখুন');
+      m = m.replace(/বাবা\/মায়ের নামে শ্বশুরবাড়ির নাম দেওয়া আছে; নিজের বাবা-মায়ের নাম হবে/g,
+        'বাবা/মায়ের জায়গায় শ্বশুরবাড়ির নাম দেওয়া আছে। নিজের বাবা-মায়ের নাম হবে');
+      // Education / work / benefit.
+      m = m.replace(/বয়স ৪ বছরের কম, কিন্তু পেশা শিক্ষার্থী/g,
+        'বয়স ৩ বছর বা তার কম, কিন্তু পেশা শিক্ষার্থী দেওয়া আছে। এত ছোট বয়সে শিক্ষার্থী হবে না');
+      m = m.replace(/শিক্ষা নিরক্ষর, কিন্তু সাক্ষরতার তথ্যে পড়তে\/লিখতে পারেন বলা আছে/g,
+        'শিক্ষা নিরক্ষর, কিন্তু পড়তে/লিখতে পারেন বলা আছে। দুটি উত্তর মিলছে না');
+      m = m.replace(/শিক্ষা আছে, কিন্তু সাক্ষরতার তথ্যে কোনোটিই পারেন না বলা আছে/g,
+        'শিক্ষা আছে, কিন্তু পড়তেও পারেন না, লিখতেও পারেন না বলা আছে');
+      m = m.replace(/উপার্জনের পেশা, কিন্তু আয় ০/g,
+        'পেশা আছে, কিন্তু বার্ষিক আয় ০ টাকা দেওয়া আছে। আয় থাকলে বসান, না থাকলে পেশা ঠিক করুন');
+      m = m.replace(/আয় অস্বাভাবিক মনে হচ্ছে/g,
+        'বার্ষিক আয় অস্বাভাবিক মনে হচ্ছে। অঙ্কটি ঠিক আছে কিনা দেখুন');
+      m = m.replace(/পেশার তুলনায় আয় বেশি মনে হচ্ছে/g,
+        'পেশার তুলনায় আয় অনেক বেশি মনে হচ্ছে। আয়ের অঙ্কটি দেখুন');
+      m = m.replace(/বয়সের তুলনায় শিক্ষাগত যোগ্যতা বেশি মনে হচ্ছে/g,
+        'বয়সের তুলনায় শিক্ষাগত যোগ্যতা বেশি মনে হচ্ছে। জন্ম তারিখ আর শিক্ষা দুটোই দেখুন');
+      m = m.replace(/বয়সের তুলনায় অবসরপ্রাপ্ত পেশা অস্বাভাবিক মনে হচ্ছে/g,
+        'বয়স কম, কিন্তু পেশা অবসরপ্রাপ্ত দেওয়া আছে');
+      m = m.replace(/বয়সের তুলনায় শিক্ষার্থী পেশা যাচাই করা দরকার/g,
+        'বয়স বেশি, কিন্তু পেশা শিক্ষার্থী দেওয়া আছে। এখনও পড়াশোনা করেন কিনা দেখুন');
+      m = m.replace(/SSNP ও সমাজসেবা ভাতা আছে, কিন্তু DSS ‘না’ দেওয়া আছে/g,
+        'সমাজসেবা ভাতা পান, কিন্তু DSS-এ “না” দেওয়া আছে');
+      m = m.replace(/DSS ‘হ্যাঁ’, কিন্তু SSNP ‘না’/g,
+        'DSS “হ্যাঁ”, কিন্তু SSNP “না” দেওয়া আছে। DSS হলে SSNP-ও “হ্যাঁ” হবে');
+      m = m.replace(/সরকারি কার্ড বেছে নেওয়া হয়েছে, কিন্তু SSNP ‘না’ দেওয়া আছে/g,
+        'সরকারি কার্ড পান বলে বেছে নেওয়া হয়েছে, কিন্তু SSNP-তে “না” দেওয়া আছে');
+      m = m.replace(/প্রতিবন্ধী ‘হ্যাঁ’, কিন্তু স্বাস্থ্যের অবস্থা প্রতিবন্ধী নয়/g,
+        'প্রতিবন্ধী “হ্যাঁ”, কিন্তু স্বাস্থ্যের অবস্থায় প্রতিবন্ধী বলা হয়নি');
+      m = m.replace(/স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা ‘না’ দেওয়া আছে/g,
+        'স্বাস্থ্যের অবস্থা প্রতিবন্ধী, কিন্তু প্রতিবন্ধী কিনা প্রশ্নে “না” দেওয়া আছে');
+      m = m.replace(/রেমিট্যান্স ‘না’ দেওয়া আছে/g, 'রেমিট্যান্স পান না বলা হয়েছে');
+      m = m.replace(/রেমিট্যান্স ‘হ্যাঁ’, কিন্তু প্রবাসী সদস্য পাওয়া যায়নি/g,
+        'রেমিট্যান্স পান বলা হয়েছে, কিন্তু প্রবাসী কোনো সদস্য পাওয়া যায়নি');
+      m = m.replace(/প্রবাসী সদস্য আছে, কিন্তু/g, 'প্রবাসী সদস্য আছেন, কিন্তু');
+      // Cash semantics.
+      m = m.replace(/নগদ টাকার ভাগে একই খাত একাধিকবার আছে/g,
+        'একই খাত একাধিকবার দেওয়া আছে। প্রতিটি খাত একবারই থাকবে');
+      m = m.replace(/নগদ টাকার ভাগের একটি খাতে অস্বাভাবিক পরিমাণ আছে/g,
+        'একটি খাতে অস্বাভাবিক পরিমাণ টাকা রাখা হয়েছে। অঙ্কটি ঠিক আছে কিনা দেখুন');
+      m = m.replace(/নগদ টাকার ভাগে অজানা খাত আছে/g, 'নগদ টাকার ভাগে অচেনা একটি খাত আছে');
+      m = m.replace(/নগদ টাকার ভাগে অন্যান্য বিবরণ আছে, কিন্তু পরিমাণ ০/g,
+        'অন্যান্য খাতে বিবরণ লেখা আছে, কিন্তু টাকার পরিমাণ ০');
+      m = m.replace(/নগদ টাকার ভাগে অন্যান্য খাতে টাকা আছে, কিন্তু বিবরণ নেই/g,
+        'অন্যান্য খাতে টাকা রাখা হয়েছে, কিন্তু কীসে খরচ হবে তা লেখা হয়নি');
+      m = m.replace(/নগদ টাকার ভাগের খাতের যোগফল ও লেখা মোট মিলছে না/g,
+        'খাতগুলোর যোগফল আর লেখা মোট টাকা মিলছে না');
+      m = m.replace(/সন্তানের শিক্ষা খাতে টাকা আছে, কিন্তু শিক্ষার্থী\/স্কুল-বয়সী সদস্য পাওয়া যায়নি/g,
+        'সন্তানের শিক্ষা খাতে টাকা রাখা হয়েছে, কিন্তু পরিবারে শিক্ষার্থী বা স্কুলে যাওয়ার বয়সী কোনো সন্তান পাওয়া যায়নি');
+      m = m.replace(/আয়বর্ধক খাতে টাকা আছে, কিন্তু/g, 'আয়বর্ধক খাতে টাকা রাখা হয়েছে, কিন্তু');
+      // PDF human phrasing.
+      m = m.replace(/PDF-এর শেষের চিহ্ন নেই; ফাইলটি অসম্পূর্ণ হতে পারে।/g,
+        'PDF ফাইলটি অসম্পূর্ণ মনে হচ্ছে, শেষের অংশ পাওয়া যায়নি।');
+      m = m.replace(/PDF-টি এনক্রিপ্ট করা; লেখা বের করা সীমিত হতে পারে।/g,
+        'PDF-টি পাসওয়ার্ড দিয়ে বন্ধ করা, তাই লেখা পুরোপুরি পড়া যায়নি।');
+      m = m.replace(/PDF-এর শিরোনামে ফ্যামিলি কার্ড আবেদনের কথা নেই।/g,
+        'PDF-এর শিরোনাম দেখে এটি ফ্যামিলি কার্ড আবেদনের PDF মনে হচ্ছে না।');
+      m = m.replace(/PDF-এর লেখা পাওয়া যায়নি \(স্ক্যান\/ছবির PDF অথবা অক্ষর মিলছে না\); শুধু ফাইল, তথ্য, পৃষ্ঠা ও ছবি যাচাই করা হয়েছে।/g,
+        'PDF থেকে লেখা বের করা যায়নি। এটি স্ক্যান করা ছবির PDF হতে পারে।');
+      m = m.replace(/PDF-এর লেখা থেকে/g, 'PDF থেকে');
+      m = m.replace(/PDF-এর লেখা থেকে প্রত্যাশিত অংশের মধ্যে মাত্র/g, 'PDF-এর মাত্র');
+      m = m.replace(/PDF-এ ছবি\/স্বাক্ষরের ছবি পাওয়া যায়নি।/g,
+        'PDF-এ ছবি বা স্বাক্ষরের ছবি পাওয়া যায়নি।');
+      m = m.replace(/যাচাই করা JSON\/বর্তমান পরিবারের সঙ্গে/g, 'যাচাই করা পরিবারের সঙ্গে');
+      m = m.replace(/কাঠামোবদ্ধ PDF নিরীক্ষা পাওয়া যায়নি; শুধু ফাইল\/লেখা\/ছবি যাচাই হয়েছে।/g,
+        'PDF-এর বিস্তারিত যাচাই করা যায়নি; শুধু ফাইল, লেখা ও ছবি যাচাই হয়েছে।');
+      // Technical words cleanup (MD §3.2/4.2).
+      m = m.replace(/সংরক্ষিত/g, 'আবেদনে দেওয়া');
+      m = m.replace(/প্রকৃত/g, 'সদস্য তালিকা অনুযায়ী');
+      m = m.replace(/অপশন\/মান/g, 'উত্তর');
+      m = m.replace(/payload/g, 'আবেদন');
+      m = m.replace(/এই তথ্যে/g, 'এই আবেদনে');
+      m = m.replace(/এই তথ্য থেকে/g, 'এই আবেদন থেকে');
+      m = m.replace(/ক্ষেত্র/g, 'অংশ');
+      // Member label: সদস্য ৩ (নাম): ... -> সদস্য ৩ (নাম)-এর ...
+      m = m.replace(/^(সদস্য \d+ \([^)]*\)|প্রধান \([^)]*\)|সদস্য \d+|প্রধান): (?!(?:একই|যিনি|আবেদনে|পরিবারের|কর্মসূচির|প্রবাসী|নগদ|PMT|PDF|শ্রমিক|সন্তানের|আয়বর্ধক|অন্যান্য|একটি|খাতগুলোর|ব্যাংক|মোবাইল ব্যাংকিং|ঠিকানা|ওয়ার্ড))/,
+        '$1-এর ');
+      m = m.replace(/-এর -এর/g, '-এর');
+      if (!/[।!?]$/.test(m)) m += '।';
+      return bnDigits503(m);
+    }
+    function humanizeFix503(fix, code) {
+      var meta = AUDIT_FINDING_CATALOG[code]
+        || AUDIT_FINDING_CATALOG['FC-GENERAL'];
+      var f = String(fix || '').trim();
+      if (!f) return meta.fix;
+      // Old saved English fix / old catalogue line: never show
+      // as-is; the new Bangla catalogue line stands instead.
+      var latinWords = f.replace(/\b(NID|BRN|PMT|MFS|SSNP|DSS|PDF|JSON)\b/g, '')
+        .match(/[A-Za-z]{3,}/g) || [];
+      if (latinWords.length >= 2) return meta.fix;
+      var oldFixes = [
+        'NID/BRN কার্ড বা সনদ দেখে নম্বর বা জন্ম তারিখ ঠিক করুন।',
+        'বাংলা ও ইংরেজি নামের বানান NID/BRN নথির সঙ্গে মেলান।',
+        'NID/BRN নথি থেকে জন্ম তারিখ ঠিক করুন।',
+        'খানার সদস্য, সম্পর্ক, বৈবাহিক অবস্থা ও সংখ্যা একসঙ্গে যাচাই করুন।',
+        'শিক্ষা, সাক্ষরতা ও শিক্ষার্থী অবস্থা বয়সের সঙ্গে মেলান।',
+        'এই সদস্যের পেশা ও বার্ষিক আয় যাচাই করুন।',
+        'SSNP, DSS, প্রতিবন্ধিতা ও সরকারি কার্ডের উত্তর মেলান।',
+        '২,৫০০ টাকার নগদ অর্থ ব্যবহার এমনভাবে ভাগ করুন যাতে খাত ও মোট খানার সঙ্গে মেলে।',
+        'ঘর, সম্পদ, জ্বালানি, জমি ও সদস্যদের সঙ্গে PMT উত্তর যাচাই করুন।',
+        'মোবাইল, MFS ও ব্যাংক হিসাবের মালিকানা/বিবরণ যাচাই করুন।',
+        'আবেদনকারী, স্বাক্ষর ও বাড়ির ছবি আপলোড বা যাচাই করুন।',
+        'খানার অবস্থান থেকে গ্রাম, ওয়ার্ড ও ঠিকানা যাচাই করুন।',
+        'কে আবেদনটি এন্ট্রি করেছেন এবং এন্ট্রি হিসাব এলাকার সঙ্গে মেলে কিনা নিশ্চিত করুন।',
+        'খানাগুলোর ধরন পর্যালোচনা করুন; এটি সতর্কতা, স্কোর বদলায় না।',
+        'আবেদনে এই তথ্যটি যাচাই করুন।'
+      ];
+      if (oldFixes.indexOf(f) >= 0
+          || /^প্রধান\/সব সদস্যের বার্ষিক আয় যোগ করুন/.test(f)
+          || /^শিক্ষার্থী\/স্কুলবয়সী সন্তান আছে কিনা নিশ্চিত করুন/.test(f)
+          || /^ব্যবসা, কৃষি বা পশুপালনের কাজ আছে কিনা নিশ্চিত করুন/.test(f)
+          || /^অন্যান্য খাতের বিবরণ লিখুন/.test(f)
+          || /^ওয়েবসাইট থেকে সরকারি PDF আবার খুলে/.test(f)) {
+        return meta.fix;
+      }
+      return humanizeFinding503(f, code);
+    }
     function makeAuditFinding(severity, message, code, advisory) {
       var c = code || inferAuditFindingCode(message);
       var meta = AUDIT_FINDING_CATALOG[c] || AUDIT_FINDING_CATALOG['FC-GENERAL'];
       return {
         code: c, category: meta.category,
         severity: advisory ? 'advisory' : (severity || meta.severity),
-        message: String(message || ''), fix: meta.fix, advisory: !!advisory
+        message: humanizeFinding503(message, c), fix: meta.fix, advisory: !!advisory
       };
     }
     function normalizeAuditFinding(f) {
       if (!f) return makeAuditFinding('medium', '');
-      if (f.code && f.category && f.fix) return f;
-      var made = makeAuditFinding(f.severity, f.message, f.code, f.advisory || f.severity === 'advisory');
-      return Object.assign({}, f, made);
+      var made = makeAuditFinding(f.severity, f.message, f.code,
+        f.advisory || f.severity === 'advisory');
+      // (helper-v74) Old saved English/non-human message+fix
+      // become human Bangla at display; code/severity/score
+      // unchanged. Original text kept only as legacy
+      // fingerprint so an earlier exclude still matches.
+      return Object.assign({}, f, made, {
+        category: f.category || made.category,
+        fix: humanizeFix503(f.fix, made.code),
+        _legacyMessage: String(f.message || ''),
+        _legacyFix: String(f.fix || '')
+      });
     }
     /* ===== খানা নিরীক্ষা professional wrong-only report
      * (helper-v63, v4.9.491): plain table/list, restrained
@@ -2277,15 +2632,25 @@
       'Cash usage': 'নগদ', 'Photo': 'ছবি', 'Address': 'ঠিকানা',
       'Mobile and bank': 'ব্যাংক', 'Benefit': 'কর্মসূচি',
       'Identity': 'সদস্য/পরিচয়', 'Name': 'সদস্য/পরিচয়',
-      'Date of birth': 'সদস্য/পরিচয়', 'Family': 'সদস্য/পরিচয়',
+      'Date of birth': 'জন্ম তারিখ', 'Family': 'সদস্য/পরিচয়',
       'Education': 'সদস্য/পরিচয়', 'Entry user': 'সাধারণ',
       'PDF': 'সাধারণ', 'Batch pattern': 'সাধারণ',
-      'General': 'সাধারণ'
+      'General': 'সাধারণ', 'Member / identity': 'সদস্য/পরিচয়'
     };
     function nirikkhaCategoryBn491(f) {
+      var code = String((f && f.code) || '');
+      // (helper-v73) Date of Birth / জন্ম তারিখ is its own
+      // ধরন: FC-DOB, Date-of-birth category, and identity
+      // findings whose message is about জন্ম তারিখ/DOB.
+      if (code === 'FC-DOB'
+          || String((f && f.category) || '') === 'Date of birth'
+          || (code !== 'FC-PMT'
+            && /জন্ম তারিখ|জন্ম সাল|\bDOB\b|date of birth/i
+              .test(String((f && f.message) || '')))) {
+        return 'জন্ম তারিখ';
+      }
       var cat = String((f && f.category) || '');
       if (NIRIKKHA_CATEGORY_BN491[cat]) return NIRIKKHA_CATEGORY_BN491[cat];
-      var code = String((f && f.code) || '');
       if (code === 'FC-PMT') return 'PMT';
       if (code === 'FC-WORK' || code === 'FC-INCOME-TOTAL') return 'আয়';
       if (code.indexOf('FC-CASH') === 0) return 'নগদ';
@@ -2305,17 +2670,25 @@
       return true;
     }
     var NIRIKKHA_NOTCHECKED_BN491 = {
-      'Entry user: no entry-user name, username or mobile in this payload.': 'এন্ট্রি ইউজার: এই তথ্যে এন্ট্রি ইউজারের নাম, ইউজারনেম বা মোবাইল নেই।',
-      'Bank account owner/name: not present in this payload.': 'ব্যাংক হিসাবের মালিক/নাম: এই তথ্যে নেই।',
-      'Cash usage: slim applied/migrated payload carries no cash field.': 'নগদ অর্থ ব্যবহার: সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্যে নগদের ক্ষেত্র নেই।',
-      'PMT cross-field checks: no PMT/form fields in this payload.': 'PMT মিল যাচাই: এই তথ্যে PMT/ফর্মের ক্ষেত্র নেই।',
-      'Slim applied/migrated payload: absent member/PMT/cash fields are unavailable, not treated as blank.': 'সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্য: অনুপস্থিত সদস্য/PMT/নগদ ক্ষেত্র পাওয়া যায়নি, ফাঁকা ধরা হয়নি।',
+      'Entry user: no entry-user name, username or mobile in this payload.': 'যিনি এন্ট্রি করেছেন: এই আবেদনে তাঁর নাম, ইউজারনেম বা মোবাইল নেই, তাই যাচাই করা যায়নি।',
+      'এন্ট্রি ইউজার: এই তথ্যে এন্ট্রি ইউজারের নাম, ইউজারনেম বা মোবাইল নেই।': 'যিনি এন্ট্রি করেছেন: এই আবেদনে তাঁর নাম, ইউজারনেম বা মোবাইল নেই, তাই যাচাই করা যায়নি।',
+      'Bank account owner/name: not present in this payload.': 'ব্যাংক হিসাবের মালিক/নাম: এই আবেদনে নেই, তাই যাচাই করা যায়নি।',
+      'ব্যাংক হিসাবের মালিক/নাম: এই তথ্যে নেই।': 'ব্যাংক হিসাবের মালিক/নাম: এই আবেদনে নেই, তাই যাচাই করা যায়নি।',
+      'Cash usage: slim applied/migrated payload carries no cash field.': 'নগদ টাকার ভাগ: জমাকৃত/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে এই অংশ নেই, তাই যাচাই করা যায়নি।',
+      'নগদ অর্থ ব্যবহার: সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্যে নগদের ক্ষেত্র নেই।': 'নগদ টাকার ভাগ: জমাকৃত/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে এই অংশ নেই, তাই যাচাই করা যায়নি।',
+      'PMT cross-field checks: no PMT/form fields in this payload.': 'PMT মিলিয়ে দেখা: এই আবেদনে PMT উত্তর নেই, তাই যাচাই করা যায়নি।',
+      'PMT মিল যাচাই: এই তথ্যে PMT/ফর্মের ক্ষেত্র নেই।': 'PMT মিলিয়ে দেখা: এই আবেদনে PMT উত্তর নেই, তাই যাচাই করা যায়নি।',
+      'Slim applied/migrated payload: absent member/PMT/cash fields are unavailable, not treated as blank.': 'জমাকৃত/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে সদস্য, PMT ও নগদের কিছু তথ্য নেই। সেগুলো ফাঁকা ধরা হয়নি, যাচাইও করা যায়নি।',
+      'সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্য: অনুপস্থিত সদস্য/PMT/নগদ ক্ষেত্র পাওয়া যায়নি, ফাঁকা ধরা হয়নি।': 'জমাকৃত/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে সদস্য, PMT ও নগদের কিছু তথ্য নেই। সেগুলো ফাঁকা ধরা হয়নি, যাচাইও করা যায়নি।',
       'Photos: photo presence is not known from this payload.': 'ছবি: এই তথ্য থেকে ছবি আছে কিনা জানা যায়নি।',
-      'Structured PDF audit unavailable; only file/text/image checks ran.': 'কাঠামোবদ্ধ PDF নিরীক্ষা পাওয়া যায়নি; শুধু ফাইল/লেখা/ছবি যাচাই হয়েছে।'
+      'Structured PDF audit unavailable; only file/text/image checks ran.': 'PDF-এর বিস্তারিত যাচাই করা যায়নি; শুধু ফাইল, লেখা ও ছবি যাচাই হয়েছে।',
+      'কাঠামোবদ্ধ PDF নিরীক্ষা পাওয়া যায়নি; শুধু ফাইল/লেখা/ছবি যাচাই হয়েছে।': 'PDF-এর বিস্তারিত যাচাই করা যায়নি; শুধু ফাইল, লেখা ও ছবি যাচাই হয়েছে।'
     };
     function nirikkhaNotCheckedBn491(list) {
       return (Array.isArray(list) ? list : []).map(function (x) {
-        return NIRIKKHA_NOTCHECKED_BN491[String(x)] || String(x);
+        var s = String(x);
+        if (NIRIKKHA_NOTCHECKED_BN491[s]) return NIRIKKHA_NOTCHECKED_BN491[s];
+        return humanizeFinding503(s, 'FC-GENERAL');
       });
     }
     function nirikkhaWrongFindings491(audit) {
@@ -2332,7 +2705,10 @@
           severityBn: sev === 'high' ? 'ত্রুটি' : 'সতর্কতা',
           advisory: sev === 'advisory' || !!f.advisory,
           message: String(f.message || ''),
-          fix: String(f.fix || '')
+          fix: String(f.fix || ''),
+          legacyFingerprint: [f.code, f.severity,
+            f._legacyMessage || f.message,
+            f._legacyFix || f.fix].join('|')
         };
       }).sort(function (a, b) {
         return (a.severity === 'high' ? 0 : 1)
@@ -2343,6 +2719,13 @@
       return [f && f.code, f && f.severity, f && f.message,
         f && f.fix].join('|');
     }
+    // (helper-v74) Exclude/select survive the language change:
+    // a fingerprint taken from the old English text still
+    // matches the same finding shown in Bangla.
+    function nirikkhaStateHas503(map, f) {
+      return !!(map && (map[nirikkhaFingerprint491(f)]
+        || (f && f.legacyFingerprint && map[f.legacyFingerprint])));
+    }
     /* ===== Helper List problem filter (helper-v64) =====
      * ধরন/গুরুত্ব/স্কোর filter across ALL loaded applications.
      * Problem index is computed from the FULL wrong-findings
@@ -2351,10 +2734,36 @@
      * high = ত্রুটি, medium/low/advisory = সতর্কতা. Excluding a
      * problem in one popup never changes this index/score. */
     var PROBLEM_TYPES492 = ['PMT', 'আয়', 'নগদ', 'ছবি', 'ঠিকানা',
-      'ব্যাংক', 'কর্মসূচি', 'সদস্য/পরিচয়', 'সাধারণ'];
+      'ব্যাংক', 'কর্মসূচি', 'সদস্য/পরিচয়', 'জন্ম তারিখ', 'সাধারণ'];
     function problemIndex492(audit) {
       if (!audit) return null;
       if (audit.problemIndex && audit.problemIndex.types) {
+        // (helper-v73) Stored index predates জন্ম তারিখ type:
+        // derive DOB count from stored findings so old checked
+        // families match the new ধরন filter without recheck.
+        if (!audit.problemIndex.types['জন্ম তারিখ']) {
+          var storedWrong = nirikkhaWrongFindings491({
+            findings: audit.findings || audit.topFindings || [],
+            advisories: audit.advisories || []
+          });
+          var dobCount = storedWrong.filter(function (f) {
+            return f.categoryBn === 'জন্ম তারিখ';
+          }).length;
+          if (dobCount) {
+            var migratedTypes = Object.assign(
+              {}, audit.problemIndex.types);
+            migratedTypes['জন্ম তারিখ'] = dobCount;
+            if (migratedTypes['সদস্য/পরিচয়']) {
+              migratedTypes['সদস্য/পরিচয়'] = Math.max(0,
+                migratedTypes['সদস্য/পরিচয়'] - dobCount);
+              if (!migratedTypes['সদস্য/পরিচয়']) {
+                delete migratedTypes['সদস্য/পরিচয়'];
+              }
+            }
+            return Object.assign({}, audit.problemIndex,
+              { types: migratedTypes });
+          }
+        }
         return audit.problemIndex;
       }
       var wrong = nirikkhaWrongFindings491({
@@ -2537,7 +2946,7 @@
       var findings = Array.isArray(opts.findings) ? opts.findings : [];
       var lines = [
         'খানা নিরীক্ষা — ' + (opts.headName || '—'),
-        'আবেদন আইডি: ' + (opts.applicationId || '—')
+        'Family ID: ' + (opts.applicationId || '—')
           + '   খসড়া আইডি: ' + (opts.draftId || '—'),
         'স্কোর: ' + (opts.score == null ? '—' : opts.score) + '/100'
           + '   ত্রুটি ' + (Number(opts.errorCount) || 0)
@@ -2558,7 +2967,7 @@
           + (f.fix ? ' করণীয়: ' + nirikkhaMask491(f.fix) : '')
           + ' (' + f.code + ')');
       });
-      var notChecked = Array.isArray(opts.notChecked) ? opts.notChecked : [];
+      var notChecked = nirikkhaNotCheckedBn491(opts.notChecked);
       lines.push('যা যাচাই হয়নি: '
         + (notChecked.length
           ? nirikkhaMask491(notChecked.join('; ')) : '—'));
@@ -2608,7 +3017,7 @@
       var st = nirikkhaState491(key);
       var wrong = nirikkhaWrongFindings491(audit);
       var live = {};
-      wrong.forEach(function (f) { live[nirikkhaFingerprint491(f)] = true; });
+      wrong.forEach(function (f) { live[nirikkhaFingerprint491(f)] = true; if (f.legacyFingerprint) live[f.legacyFingerprint] = true; });
       Object.keys(st.excluded).forEach(function (fp) {
         if (!live[fp]) delete st.excluded[fp];
       });
@@ -2616,10 +3025,10 @@
         if (!live[fp] || st.excluded[fp]) delete st.selected[fp];
       });
       var active = wrong.filter(function (f) {
-        return !st.excluded[nirikkhaFingerprint491(f)];
+        return !nirikkhaStateHas503(st.excluded, f);
       });
       var excluded = wrong.filter(function (f) {
-        return !!st.excluded[nirikkhaFingerprint491(f)];
+        return nirikkhaStateHas503(st.excluded, f);
       });
       // Saved audit counts exact (topFindings is capped, so
       // recounting shown findings can differ from main Helper).
@@ -2637,20 +3046,20 @@
         || (audit && audit.summary && audit.summary.headName) || '';
       var shown = active.slice();
       var selectedActive = active.filter(function (f) {
-        return !!st.selected[nirikkhaFingerprint491(f)];
+        return nirikkhaStateHas503(st.selected, f);
       });
       var shownSelected = shown.filter(function (f) {
-        return !!st.selected[nirikkhaFingerprint491(f)];
+        return nirikkhaStateHas503(st.selected, f);
       }).length;
       function rowHtml(f, isExcluded) {
         var fp = nirikkhaFingerprint491(f);
         var sevCls = f.severity === 'high' ? 'sev-error' : 'sev-warning';
         var html = '<tr class="fch-nir-row ' + sevCls
-          + (!isExcluded && st.selected[fp] ? ' is-selected' : '') + '">'
+          + (!isExcluded && nirikkhaStateHas503(st.selected, f) ? ' is-selected' : '') + '">'
           + '<td class="fch-nir-check">'
           + (isExcluded ? '' : '<input type="checkbox" data-nir-select="'
             + esc(fp) + '" data-nir-key="' + esc(key) + '"'
-            + (st.selected[fp] ? ' checked' : '')
+            + (nirikkhaStateHas503(st.selected, f) ? ' checked' : '')
             + ' aria-label="কপির জন্য নির্বাচন করুন">')
           + '</td><td class="fch-nir-main">'
           + '<span class="fch-nir-sev ' + sevCls + '">'
@@ -2665,7 +3074,7 @@
           + '<span class="fch-nir-code">' + esc(f.code) + '</span>';
         if (isExcluded) {
           html += '<div class="fch-nir-fix">কারণ: '
-            + esc((st.excluded[fp] && st.excluded[fp].reason) || '—')
+            + esc(((st.excluded[fp] || st.excluded[f.legacyFingerprint] || {}).reason) || '—')
             + '</div>';
         } else if (st.excludeOpen === fp) {
           html += '<div class="fch-nir-exclude-box">'
@@ -2710,7 +3119,7 @@
       if (ids.applicationId) {
         idHtml = ' <button type="button" class="fch-nir-id" '
           + 'data-nir-copy-id="' + esc(ids.applicationId) + '" '
-          + 'title="আবেদন আইডি কপি করুন" aria-label="আবেদন আইডি কপি করুন"><span>আবেদন আইডি: '
+          + 'title="Family ID কপি করুন" aria-label="Family ID কপি করুন"><span>Family ID: '
           + esc(ids.applicationId) + '</span>' + fchIcon('copy') + '</button>';
       } else if (ids.draftId) {
         idHtml = ' <button type="button" class="fch-nir-id is-draft" '
@@ -3056,8 +3465,8 @@
         var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
         var isHead = relation === 260 || m.relation === 'Self'
           || m.relation === 'Head/Self';
-        var name = pick(m, ['name_en', 'name_bn', 'name'])
-          || (isHead ? pick(head, ['name_en', 'name_bn', 'name']) : '');
+        var name = pick(m, ['name_bn', 'name_en', 'name'])
+          || (isHead ? pick(head, ['name_bn', 'name_en', 'name']) : '');
         var label = (isHead ? 'প্রধান' : 'সদস্য ' + (idx + 1))
           + (name ? ' (' + name + ')' : '');
         if (m._auditUnavailable && m._auditUnavailable.income) {
@@ -3112,7 +3521,7 @@
       if (bank) hashes.bank.push(hashValue(bank));
       var hasSpouse = false, hasHusband = false, hasWife = false;
       members.forEach(function (m, idx) {
-        var label = 'সদস্য ' + (idx + 1) + (pick(m, ['name_en', 'name_bn', 'name']) ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+        var label = 'সদস্য ' + (idx + 1) + (pick(m, ['name_bn', 'name_en', 'name']) ? ' (' + pick(m, ['name_bn', 'name_en', 'name']) + ')' : '');
         var id = pick(m, ['nid_or_brn', 'nid', 'brn', 'brn_id', 'verification_number']);
         var dobInfo = auditDobInfo(m);
         var dob = dobInfo.raw; var dobIso = dobInfo.iso;
@@ -3296,8 +3705,8 @@
               'verification_number', 'identity_number'])) === headIdDigits;
         });
         if (represented) return;
-        var label = 'প্রধান' + (pick(head, ['name_en', 'name_bn', 'name'])
-          ? ' (' + pick(head, ['name_en', 'name_bn', 'name']) + ')' : '');
+        var label = 'প্রধান' + (pick(head, ['name_bn', 'name_en', 'name'])
+          ? ' (' + pick(head, ['name_bn', 'name_en', 'name']) + ')' : '');
         var info = auditDobInfo(head);
         if (info.status === 'missing') {
           add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ নেই, তাই জন্ম সাল যাচাই করা যায়নি (নম্বর শুরু ' + headIdDigits.slice(0, 4) + ')');
@@ -3346,8 +3755,8 @@
         members.forEach(function (m, idx) {
           var rel = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
           var label = 'সদস্য ' + (idx + 1)
-            + (pick(m, ['name_en', 'name_bn', 'name'])
-              ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+            + (pick(m, ['name_bn', 'name_en', 'name'])
+              ? ' (' + pick(m, ['name_bn', 'name_en', 'name']) + ')' : '');
           var father = pick(m, ['father_name_bn', 'father_name', 'father_name_en']);
           var mother = pick(m, ['mother_name_bn', 'mother_name', 'mother_name_en']);
           if (rel === 160 || rel === 161 || m.relation === 'Son' || m.relation === 'Daughter') {
@@ -3412,8 +3821,8 @@
           var age = ageOf(m);
           if (age === null) return;
           var label = 'সদস্য ' + (idx + 1)
-            + (pick(m, ['name_en', 'name_bn', 'name'])
-              ? ' (' + pick(m, ['name_en', 'name_bn', 'name']) + ')' : '');
+            + (pick(m, ['name_bn', 'name_en', 'name'])
+              ? ' (' + pick(m, ['name_bn', 'name_en', 'name']) + ')' : '');
           var diff = age - headAge;
           function parentGap(gap, who) {
             if (gap < 15) add('medium', label + ': সম্পর্কের তুলনায় বয়সের পার্থক্য '
@@ -3818,7 +4227,7 @@
         || pick(app, ['entry_user_mobile', 'created_by_mobile', 'enumerator_mobile', 'collector_mobile'])
         || pick(head, ['entry_user_mobile', 'created_by_mobile', 'enumerator_mobile', 'collector_mobile']));
       var entryKnown = !!(entryName || entryUsername || entryMobile);
-      if (!entryKnown) notChecked.push('এন্ট্রি ইউজার: এই তথ্যে এন্ট্রি ইউজারের নাম, ইউজারনেম বা মোবাইল নেই।');
+      if (!entryKnown) notChecked.push('যিনি এন্ট্রি করেছেন: এই আবেদনে তাঁর নাম, ইউজারনেম বা মোবাইল নেই, তাই যাচাই করা যায়নি।');
       if (entryMobile && !/^01[3-9]\d{8}$/.test(entryMobile)) {
         addRule('FC-ENTRY', 'medium', 'এন্ট্রি ব্যবহারকারীর মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না (•••' + entryMobile.slice(-3) + ')');
       }
@@ -3829,7 +4238,7 @@
         addRule('FC-ENTRY', 'high', 'এন্ট্রি ব্যবহারকারীর মোবাইল আবেদনকারী/সদস্যের মোবাইলের সঙ্গে এক');
       }
       if (entryName && members.some(function (m) {
-        return auditNameNear(entryName, pick(m, ['name_en', 'name_bn', 'name']));
+        return auditNameNear(entryName, pick(m, ['name_bn', 'name_en', 'name']));
       })) addRule('FC-ENTRY', 'medium', 'এন্ট্রি ব্যবহারকারীর নাম আবেদনকারী/সদস্যের নামের সঙ্গে মিলছে');
       var entryUserMatch = entryUsername.match(/^usso\.([a-z]+)\.([a-z]+)\.e\d+$/i);
       if (entryUsername && /^usso\./i.test(entryUsername) && !entryUserMatch) {
@@ -3862,7 +4271,7 @@
       if (bank && (/^(\d)\1+$/.test(bank) || '0123456789'.indexOf(bank.slice(0, 6)) >= 0)) {
         addAdvisory('FC-BANK', 'ব্যাংক হিসাব নম্বরের ধরন সাজানো মনে হচ্ছে (শেষাংশ •••' + bank.slice(-3) + ')');
       }
-      if (!accountName && !accountOwner) notChecked.push('ব্যাংক হিসাবের মালিক/নাম: এই তথ্যে নেই।');
+      if (!accountName && !accountOwner) notChecked.push('ব্যাংক হিসাবের মালিক/নাম: এই আবেদনে নেই, তাই যাচাই করা যায়নি।');
 
       // Cash-category semantics (total rule above stays unchanged).
       if (cash.length) {
@@ -3913,7 +4322,7 @@
           addRule('FC-CASH-INCOME', 'medium', 'আয়বর্ধক খাতে টাকা আছে, কিন্তু ব্যবসা/কৃষি/পশুপালনের লক্ষণ পাওয়া যায়নি');
         }
       } else if (normalized.slimApplied && !cashRaw) {
-        notChecked.push('নগদ অর্থ ব্যবহার: সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্যে নগদের ক্ষেত্র নেই।');
+        notChecked.push('নগদ টাকার ভাগ: জমাকৃত/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে এই অংশ নেই, তাই যাচাই করা যায়নি।');
       }
 
       // Wider PMT cross-field checks. Each rule fires only when
@@ -3976,10 +4385,10 @@
           addRule('FC-PMT', 'medium', 'PMT-তে প্রতি কক্ষে ৬ জনের বেশি সদস্য');
         }
       } else if (!normalized.headUnavailable.pmt) {
-        notChecked.push('PMT মিল যাচাই: এই তথ্যে PMT/ফর্মের ক্ষেত্র নেই।');
+        notChecked.push('PMT মিলিয়ে দেখা: এই আবেদনে PMT উত্তর নেই, তাই যাচাই করা যায়নি।');
       }
       if (normalized.slimApplied) {
-        notChecked.push('সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্য: অনুপস্থিত সদস্য/PMT/নগদ ক্ষেত্র পাওয়া যায়নি, ফাঁকা ধরা হয়নি।');
+        notChecked.push('জমাকৃত/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে সদস্য, PMT ও নগদের কিছু তথ্য নেই। সেগুলো ফাঁকা ধরা হয়নি, যাচাইও করা যায়নি।');
       }
       if (!normalized.photos.known) notChecked.push('ছবি: এই তথ্য থেকে ছবি আছে কিনা জানা যায়নি।');
 
@@ -4004,7 +4413,7 @@
       });
       var batchSignals = {
         householdKey: headIdForBatch ? hashValue('household:' + headIdForBatch)
-          : (headMobile ? hashTextValue('household-mobile:' + headMobile + '|' + auditNameKey(pick(head, ['name_en', 'name_bn', 'name']))) : ''),
+          : (headMobile ? hashTextValue('household-mobile:' + headMobile + '|' + auditNameKey(pick(head, ['name_bn', 'name_en', 'name']))) : ''),
         parentHash: fatherKey && motherKey ? hashTextValue('parents:' + fatherKey + '|' + motherKey) : '',
         ward: String(pick(head, ['ward_no', 'ward']) || '').trim(),
         entryUserHash: entryUsername ? hashTextValue('entry-user:' + entryUsername.toLowerCase()) : '',
@@ -4196,11 +4605,11 @@
       // has padding:0/overflow:hidden (professional box), so
       // direct title/text sat flush on the border and the
       // first letter was clipped ('atch / ward analytics').
-      return '<section class="fch-card fch-batch-card"><div class="fch-card-head fch-box-head"><div class="fch-title-group"><h2 class="fch-title">Batch / ward analytics</h2></div></div><div class="fch-box-body fch-batch-body"><p class="fch-plain-line">সতর্কতা (স্কোরে ধরা হয়নি): '
+      return '<section class="fch-card fch-batch-card"><div class="fch-card-head fch-box-head"><div class="fch-title-group"><h2 class="fch-title">ব্যাচ ও ওয়ার্ডের হিসাব</h2></div></div><div class="fch-box-body fch-batch-body"><p class="fch-plain-line">সতর্কতা (স্কোরে ধরা হয়নি): '
         + result.advisories.length + '</p><p class="fch-plain-line fch-batch-wards">'
         + result.households + ' টি আলাদা খানা (খসড়া/জমাকৃত/স্থানান্তরিত একই খানা একবার ধরা হয়েছে)।'
         + ((result.wardCounts || []).length ? ' ওয়ার্ড: ' + result.wardCounts.slice(0, 12).map(function (w) { return esc(w.ward) + '=' + w.households; }).join(', ') + '.' : '') + '</p>'
-        + (result.advisories.length ? auditFindingsHtml({ findings: [], advisories: result.advisories, notChecked: [], score: null, summary: { headName: 'ব্যাচ / ওয়ার্ড বিশ্লেষণ' } }, { key: 'batch-analytics', batch: true, headName: 'ব্যাচ / ওয়ার্ড বিশ্লেষণ' }) : '') + '</div></section>';
+        + (result.advisories.length ? auditFindingsHtml({ findings: [], advisories: result.advisories, notChecked: [], score: null, summary: { headName: 'ব্যাচ ও ওয়ার্ডের হিসাব' } }, { key: 'batch-analytics', batch: true, headName: 'ব্যাচ ও ওয়ার্ডের হিসাব' }) : '') + '</div></section>';
     }
     /* ===== Print — GitHub ZIP reference design (helper-v72)
      * Aishik Helper reference (permission granted): field
@@ -4426,7 +4835,7 @@
     function auditPanelRecord(payload, meta) {
       meta = Object.assign({}, meta || {});
       if (!meta.source) meta.source = 'panel';
-      if (!meta.label) meta.label = 'Current panel';
+      if (!meta.label) meta.label = 'বর্তমান পরিবার';
       meta.checkPhotos = true;
       return auditApplication(payload, meta);
     }
@@ -5437,7 +5846,7 @@
               medium: findings.filter(function (f) { return f.severity === 'medium'; }).length,
               low: findings.filter(function (f) { return f.severity === 'low'; }).length
             },
-            summary: structuredAudit ? structuredAudit.summary : { headName: 'Official PDF', memberCount: fields.memberCount || 0 }, advisories: structuredAudit ? structuredAudit.advisories : [], notChecked: structuredAudit ? structuredAudit.notChecked : ['কাঠামোবদ্ধ PDF নিরীক্ষা পাওয়া যায়নি; শুধু ফাইল/লেখা/ছবি যাচাই হয়েছে।'], batchSignals: structuredAudit ? structuredAudit.batchSignals : {},
+            summary: structuredAudit ? structuredAudit.summary : { headName: 'সরকারি PDF', memberCount: fields.memberCount || 0 }, advisories: structuredAudit ? structuredAudit.advisories : [], notChecked: structuredAudit ? structuredAudit.notChecked : ['PDF-এর বিস্তারিত যাচাই করা যায়নি; শুধু ফাইল, লেখা ও ছবি যাচাই হয়েছে।'], batchSignals: structuredAudit ? structuredAudit.batchSignals : {},
             photos: structuredAudit ? structuredAudit.photos : undefined,
             hashes: structuredAudit ? structuredAudit.hashes : undefined,
             comparison: comparison.map(normalizeAuditFinding),
@@ -5458,13 +5867,13 @@
           });
           pdfPayloads.push(pdfJs && pdfJs.structured ? pdfJs.structured : null);
         } catch (e) {
-          errors.push({ name: name, message: errorMessage(e, 'Could not check PDF.') });
+          errors.push({ name: name, message: errorMessage(e, 'PDF যাচাই করা যায়নি।') });
         }
       }
       helperState.pdfAudits = audits;
       helperState.pdfPayloads = pdfPayloads;
       helperState.pdfErrors = errors;
-      helperState.pdfProgress = audits.length + ' PDF যাচাই হয়েছে' + (errors.length ? ', ' + errors.length + ' failed' : '');
+      helperState.pdfProgress = audits.length + 'টি PDF যাচাই হয়েছে' + (errors.length ? ', ' + errors.length + 'টি যাচাই করা যায়নি' : '');
       return { audits: audits, errors: errors };
     }
     async function readJsonFileText(file) {
@@ -5526,7 +5935,7 @@
           jsonAudit.serverScorePath = jsonScore ? jsonScore.path : '';
           audits.push(jsonAudit);
         } catch (e) {
-          errors.push({ name: name, message: errorMessage(e, 'Could not check JSON.') });
+          errors.push({ name: name, message: errorMessage(e, 'JSON যাচাই করা যায়নি।') });
         }
       }
       var duplicates = findCrossDuplicates(audits);
@@ -5536,9 +5945,9 @@
       helperState.referenceKind = payloads.length ? 'json' : null;
       helperState.jsonErrors = errors;
       helperState.jsonDuplicates = duplicates;
-      helperState.jsonProgress = audits.length + ' JSON checked'
-        + (errors.length ? ', ' + errors.length + ' failed' : '')
-        + (duplicates.length ? ', ' + duplicates.length + ' cross-file duplicate(s)' : '');
+      helperState.jsonProgress = audits.length + 'টি JSON যাচাই হয়েছে'
+        + (errors.length ? ', ' + errors.length + 'টি যাচাই করা যায়নি' : '')
+        + (duplicates.length ? ', ' + duplicates.length + 'টি একই তথ্য একাধিক পরিবারে' : '');
       if (audits.length) { helperState.lastAudit = audits[0]; helperState.lastPayload = payloads[0] || null; }
       return { audits: audits, errors: errors, duplicates: duplicates };
     }
@@ -5547,7 +5956,7 @@
         var detail = event && event.detail || {};
         if (!detail.payload || typeof detail.payload !== 'object') throw new Error('Nothing to check in the AI panel yet.');
         var audit = auditPanelRecord(detail.payload, {
-          key: 'panel:current', label: 'Current panel', source: 'panel', photoPresence: detail.photoPresence
+          key: 'panel:current', label: 'বর্তমান পরিবার', source: 'panel', photoPresence: detail.photoPresence
         });
         helperState.currentPayload = detail.payload;
         helperState.lastPayload = detail.payload;
@@ -5557,7 +5966,7 @@
         if (!(helperState.jsonAudits || []).length) helperState.jsonAudits = [audit];
         helperState.jsonErrors = [];
         helperState.jsonDuplicates = [];
-        helperState.jsonProgress = 'Current panel checked: score ' + audit.score;
+        helperState.jsonProgress = 'বর্তমান পরিবার যাচাই হয়েছে: স্কোর ' + audit.score;
         helperState.lastAudit = audit;
         if (helperIsOpen()) {
           helperState.popupKey = auditNeedsPopup500(audit)
@@ -5581,7 +5990,7 @@
         helperState.referenceKind = helperState.referencePayload ? 'json' : null;
       }
       helperState.jsonAudits = (helperState.jsonAudits || []).filter(function (a) { return a.key !== 'panel:current'; });
-      if (/^Current panel checked/.test(helperState.jsonProgress || '')) helperState.jsonProgress = '';
+      if (/^(Current panel checked|বর্তমান পরিবার যাচাই হয়েছে)/.test(helperState.jsonProgress || '')) helperState.jsonProgress = '';
       if (helperState.lastAudit && helperState.lastAudit.key === 'panel:current') helperState.lastAudit = null;
       renderHelper();
     });
@@ -5849,7 +6258,7 @@
       return [header].concat((rows || []).map(function (r) {
         var a = helperState.audits[r.key];
         var est = a && a.pmtCalculated && a.pmtCalculated.available ? a.pmtCalculated : null;
-        return cols.map(function (c) { var top = a && a.topFindings ? a.topFindings.map(normalizeAuditFinding) : []; return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'calculatedScore' ? (est ? est.score : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'auditFindingCodes' ? top.map(function (f) { return f.code; }).join(';') : c === 'auditCategories' ? top.map(function (f) { return f.category; }).join(';') : c === 'auditAdvisoryCodes' ? ((a && a.advisories) || []).map(function (f) { return normalizeAuditFinding(f).code; }).join(';') : c === 'auditNotChecked' ? ((a && a.notChecked) || []).join('; ') : r[c]); }).join(',');
+        return cols.map(function (c) { var top = a && a.topFindings ? a.topFindings.map(normalizeAuditFinding) : []; return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'calculatedScore' ? (est ? est.score : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'auditFindingCodes' ? top.map(function (f) { return f.code; }).join(';') : c === 'auditCategories' ? top.map(function (f) { return nirikkhaCategoryBn491(f); }).join(';') : c === 'auditAdvisoryCodes' ? ((a && a.advisories) || []).map(function (f) { return normalizeAuditFinding(f).code; }).join(';') : c === 'auditNotChecked' ? nirikkhaNotCheckedBn491(a && a.notChecked).join('; ') : r[c]); }).join(',');
       })).join('\n');
     }
     function downloadText(text, filename, type) {
@@ -6795,7 +7204,11 @@
         '#fc-helper-root .fch-plain-status{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;text-transform:capitalize;color:var(--fch-sub);background:var(--fch-muted-bg);border:1px solid var(--fch-border)}' +
         '#fc-helper-root .fch-plain-status.fch-status-verified{color:var(--fch-emerald);background:var(--fch-emerald-soft)}#fc-helper-root .fch-plain-status.fch-bad{color:var(--fch-danger);background:var(--fch-danger-soft)}#fc-helper-root .fch-plain-status.fch-warn{color:var(--fch-warn);background:var(--fch-warn-soft)}' +
         '#fc-helper-root .fch-plain-score{display:block;font-size:11.5px;line-height:1.5;color:var(--fch-sub);font-variant-numeric:tabular-nums}' +
-        '#fc-helper-root .fch-matched-problem{display:block;font-size:11px;color:var(--fch-warn)}' +
+        '#fc-helper-root .fch-matched-problem{display:inline-flex;align-items:center;gap:5px;margin-top:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid transparent}' +
+        '#fc-helper-root .fch-matched-problem svg{width:12px;height:12px;flex:none}' +
+        '#fc-helper-root .fch-matched-problem.is-error{background:rgba(254,226,226,.92);color:#b42318;border-color:rgba(248,113,113,.55)}' +
+        '#fc-helper-root .fch-matched-problem.is-warning{background:rgba(254,243,199,.92);color:#92400e;border-color:rgba(251,191,36,.6)}' +
+        '#fc-helper-root .fch-matched-problem.is-clean{background:rgba(220,252,231,.92);color:#166534;border-color:rgba(74,222,128,.55)}' +
         '#fc-helper-root .fch-row-note{display:block;font-size:11px;color:var(--fch-muted)}' +
         '#fc-helper-root .fch-nir-id{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:4px 10px;border-radius:999px;font:inherit;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;background:linear-gradient(180deg,#ffffff,#f1f5f9);color:#334155;border:1px solid #cbd5e1;box-shadow:inset 0 1px 0 #ffffff,0 1px 2px rgba(15,23,42,.06);cursor:pointer;user-select:text}' +
         '#fc-helper-root .fch-nir-id .fch-icon{width:13px;height:13px;flex:0 0 13px}' +
@@ -6934,6 +7347,23 @@
         '#fc-helper-root .fch-nir-note-label{display:flex;align-items:center;gap:6px}#fc-helper-root .fch-nir-note-label .fch-icon{width:14px;height:14px;color:#2563eb}' +
         '#fc-helper-root .fch-nir-action .fch-icon,#fc-helper-root .fch-nir-copy-btn .fch-icon{width:13px;height:13px;flex:0 0 13px}' +
         '#fc-helper-root .fch-nir-action{display:inline-flex;align-items:center;gap:5px}' +
+        /* (helper-v73) List row only: readable ID pill/font,
+           Verified/status previous badge box+icon, English
+           PMT score boxes like previous. No other restyle. */
+        '#fc-helper-root .fch-row-box .fch-applicant-name{font-size:14px;line-height:1.35;font-weight:750}' +
+        '#fc-helper-root .fch-row-box .fch-applicant-meta{font-size:11.5px;line-height:1.4;margin-top:2px}' +
+        '#fc-helper-root .fch-row-box .fch-row-id{display:block;margin-top:5px}' +
+        '#fc-helper-root .fch-row-box .fch-row-id .fch-nir-id{min-height:32px;padding:6px 12px;font-size:13px;font-weight:750;letter-spacing:.02em;gap:7px}' +
+        '#fc-helper-root .fch-row-box .fch-row-id .fch-nir-id .fch-icon{width:14px;height:14px;flex:0 0 14px}' +
+        '#fc-helper-root .fch-row-box .fch-row-status-box{display:inline-flex;align-items:center;gap:5px;min-height:23px;height:auto;padding:3px 9px;font-size:11.5px;line-height:1.2;font-weight:750;text-transform:capitalize;white-space:nowrap}' +
+        '#fc-helper-root .fch-row-box .fch-row-status-box .fch-icon{width:13px;height:13px;flex:0 0 13px}' +
+        '#fc-helper-root .fch-row-box .fch-row-date{font-size:11.5px}' +
+        '#fc-helper-root .fch-col-score{width:158px}' +
+        '#fc-helper-root .fch-row-box .fch-score-open{display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;text-align:left;font:inherit}' +
+        '#fc-helper-root .fch-row-scores{display:flex;flex-direction:column;align-items:flex-start;gap:4px}' +
+        '#fc-helper-root .fch-row-score-box{display:inline-flex;align-items:center;gap:5px;min-height:22px;padding:3px 8px;font-size:10.5px;line-height:1.2;font-weight:720;white-space:nowrap}' +
+        '#fc-helper-root .fch-row-score-box .fch-icon{width:12px;height:12px;flex:0 0 12px}' +
+        '@media(max-width:760px){#fc-helper-root .fch-table{min-width:640px}#fc-helper-root .fch-col-score{display:table-cell;width:132px}#fc-helper-root .fch-row-score-box{font-size:10px;padding:3px 7px}}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -7029,12 +7459,12 @@
     }
     function auditTitle(a) {
       var name = a && a.summary && String(a.summary.headName || '').trim();
-      if (name && name !== 'Official PDF') return name;
-      return String((a && a.label) || 'Application');
+      if (name && name !== 'Official PDF' && name !== 'সরকারি PDF') return name;
+      return String((a && a.label) || 'আবেদন');
     }
     function auditIdLabel(a) {
       var id = nirikkhaIds491(a || {}).applicationId;
-      return id ? 'Application ID: ' + id : '';
+      return id ? 'Family ID: ' + id : '';
     }
     function jsonCheckHtml() {
       var audits = helperState.jsonAudits || [], errors = helperState.jsonErrors || [], dups = helperState.jsonDuplicates || [];
@@ -7054,14 +7484,14 @@
           dups.map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></div>' : '') +
         batchAnalyticsHtml(audits.concat(pdfAudits)) +
         errors.map(function (e) {
-          return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">Could not check</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
+          return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">যাচাই করা যায়নি</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
         }).join('') +
         audits.map(function (a, auditIndex) {
           return resultSummaryHtml497(a, 'json', auditIndex);
         }).join('') +
         (helperState.pdfProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.pdfProgress) + '</div>' : '') +
         pdfErrors.map(function (e) {
-          return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">Could not check PDF</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
+          return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">PDF যাচাই করা যায়নি</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
         }).join('') +
         pdfAudits.map(function (a, auditIndex) {
           return resultSummaryHtml497(a, 'pdf', auditIndex);
@@ -7130,7 +7560,7 @@
       }) : audit);
       var idHtml = ids.applicationId
         ? '<button type="button" class="fch-nir-id" data-nir-copy-id="'
-          + esc(ids.applicationId) + '" title="আবেদন আইডি কপি করুন" aria-label="আবেদন আইডি কপি করুন"><span>আবেদন আইডি: '
+          + esc(ids.applicationId) + '" title="Family ID কপি করুন" aria-label="Family ID কপি করুন"><span>Family ID: '
           + esc(ids.applicationId) + '</span>' + fchIcon('copy') + '</button>'
         : (ids.draftId
           ? '<button type="button" class="fch-nir-id is-draft" data-nir-copy-id="'
@@ -7328,39 +7758,63 @@
           var calc496 = a ? (a.pmtCalculated || null) : null;
           var server496 = a && a.serverScore != null ? a.serverScore
             : (calc496 && calc496.serverScore != null
-              ? calc496.serverScore : null);
-          var badge = a
-            ? '<span class="fch-plain-score" title="'
-              + esc(pmtCalculatedText(calc496)) + '">PMT হিসাব: '
-              + (calc496 && calc496.available
-                ? esc(calc496.score)
-                  + (calc496.match ? ' ✓' : '')
-                : '—')
-              + (server496 == null ? ''
-                : ' · সার্ভার PMT: ' + esc(server496))
-              + '</span>'
-              + '<span class="fch-plain-score">নিরীক্ষা: '
-              + a.score + '/100 · ত্রুটি ' + err491
-              + ' · সতর্কতা ' + warn491 + '</span>'
-            : '<span class="fch-plain-score">যাচাই হয়নি</span>';
+              ? calc496.serverScore
+              : (r.serverScore != null ? r.serverScore : null));
+          // (helper-v73) Row PMT in English boxes like previous:
+          // PMT Score (calculated) / Server Score / Audit Score
+          // badges, compact stacked. Exact saved-audit values.
+          var badge = '<span class="fch-row-scores">'
+            + (server496 == null ? ''
+              : '<span class="fch-badge fch-info fch-row-score-box">' + fchIcon('score')
+                + '<span>Server Score ' + esc(server496) + '</span></span>')
+            + (a
+              ? '<span class="fch-badge ' + (calc496 && calc496.available && calc496.match ? 'fch-ok' : 'fch-warn')
+                + ' fch-row-score-box" title="' + esc(pmtCalculatedText(calc496)) + '">'
+                + fchIcon('score') + '<span>PMT Score (calculated) '
+                + (calc496 && calc496.available
+                  ? esc(calc496.score) + (calc496.match ? ' ✓' : '')
+                  : '—')
+                + '</span></span>'
+                + '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad')
+                + ' fch-row-score-box" title="Errors ' + err491 + ' · Warnings ' + warn491 + '">'
+                + fchIcon('check') + '<span>Audit Score ' + a.score + '</span></span>'
+              : '<span class="fch-badge fch-row-score-box">' + fchIcon('pending')
+                + '<span>Unchecked</span></span>')
+            + '</span>';
           var statusBadge = statusBadgeClass(r.status);
           var place = [r.village, r.ward].filter(Boolean).join(' · ');
           var noteText = [(n.mark || ''), (n.tags || []).join(',')].filter(Boolean).join(' ');
           var rowIds492 = nirikkhaIds491(r);
           var rowIdHtml492 = rowIds492.applicationId
-            ? '<button type="button" class="fch-nir-id" data-row-copy-id="' + esc(rowIds492.applicationId) + '" title="আবেদন আইডি কপি করুন" aria-label="আবেদন আইডি কপি করুন"><span>আবেদন আইডি: ' + esc(rowIds492.applicationId) + '</span>' + fchIcon('copy') + '</button>'
+            ? '<button type="button" class="fch-nir-id" data-row-copy-id="' + esc(rowIds492.applicationId) + '" title="Family ID কপি করুন" aria-label="Family ID কপি করুন"><span>Family ID: ' + esc(rowIds492.applicationId) + '</span>' + fchIcon('copy') + '</button>'
             : (rowIds492.draftId
               ? '<button type="button" class="fch-nir-id is-draft" data-row-copy-id="' + esc(rowIds492.draftId) + '" title="খসড়া আইডি কপি করুন" aria-label="খসড়া আইডি কপি করুন"><span>খসড়া আইডি: ' + esc(rowIds492.draftId) + '</span>' + fchIcon('copy') + '</button>'
               : '');
           var probIdx492 = a ? problemIndex492(a) : null;
           var matchedLine492 = '';
           if (probActive492 && probIdx492) {
+            var matchedText503 = '', matchedCls503 = 'is-warning',
+              matchedIcon503 = 'pending';
             if (helperState.problemType !== 'all' && probIdx492.types[helperState.problemType]) {
-              matchedLine492 = helperState.problemType + ': ' + probIdx492.types[helperState.problemType] + 'টি সমস্যা';
+              matchedText503 = helperState.problemType + ': '
+                + probIdx492.types[helperState.problemType] + 'টি সমস্যা';
+              matchedCls503 = probIdx492.errors ? 'is-error' : 'is-warning';
+              matchedIcon503 = probIdx492.errors ? 'alert' : 'pending';
             } else if (helperState.problemSeverity === 'errors' && probIdx492.errors) {
-              matchedLine492 = 'ত্রুটি: ' + probIdx492.errors + 'টি';
+              matchedText503 = 'ত্রুটি: ' + probIdx492.errors + 'টি';
+              matchedCls503 = 'is-error'; matchedIcon503 = 'alert';
             } else if (helperState.problemSeverity === 'warnings-only' && probIdx492.warnings) {
-              matchedLine492 = 'সতর্কতা: ' + probIdx492.warnings + 'টি';
+              matchedText503 = 'সতর্কতা: ' + probIdx492.warnings + 'টি';
+            } else if (!probIdx492.total
+                && (helperState.problemSeverity === 'none'
+                  || helperState.problemScore === '100')) {
+              matchedText503 = 'কোনো সমস্যা নেই';
+              matchedCls503 = 'is-clean'; matchedIcon503 = 'verified';
+            }
+            if (matchedText503) {
+              matchedLine492 = '<span class="fch-matched-problem '
+                + matchedCls503 + '">' + fchIcon(matchedIcon503)
+                + '<span>' + esc(matchedText503) + '</span></span>';
             }
           }
           return '<tr class="fch-row-box' + (helperState.selected[r.key] ? ' is-selected' : '') + '"><td class="fch-col-select"><input type="checkbox" aria-label="Select application" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
@@ -7369,8 +7823,12 @@
             (rowIdHtml492 ? '<span class="fch-row-id">' + rowIdHtml492 + '</span>' : '') +
             (n.note ? '<span class="fch-row-note">নোট: ' + esc(n.note) + '</span>' : '') +
             (noteText ? '<span class="fch-row-note">' + esc(noteText) + '</span>' : '') +
-            (matchedLine492 ? '<span class="fch-matched-problem">' + esc(matchedLine492) + '</span>' : '') + '</td>' +
-            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-plain-status ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' +
+            matchedLine492 + '</td>' +
+            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-badge fch-row-status-box ' + statusBadge + '">'
+            + fchIcon(/verified|approved/i.test(String(r.status || '')) ? 'verified'
+              : /reject/i.test(String(r.status || '')) ? 'alert'
+              : /edited/i.test(String(r.status || '')) ? 'edited' : 'pending')
+            + '<span>' + esc(r.status || 'unknown') + '</span></span>' +
             '<span class="fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</span><span class="fch-age-chip">' + ageChip(r) + '</span>' +
             (r.progress !== '' && r.progress != null ? '<span class="fch-plain-score">' + esc(r.progress) + '%</span>' : '') +
             '</span></td>' +
