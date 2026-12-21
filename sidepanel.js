@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.503-live';
+const CURRENT_VERSION_TAG = 'v4.9.504-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.503-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v358';
+const EXPECTED_INJECTOR_VERSION = 'v359';
 
 
 let injectorVersionKnown = '';
@@ -40100,6 +40100,8 @@ async function fcAutofillStage477(label, budgetMs, fn) {
   let beat477 = null;
   try {
     beat477 = setInterval(() => {
+      if (typeof fcAutofillStop494 !== 'undefined'
+          && fcAutofillStop494 && fcAutofillStop494.stopped) return;
       try {
         setStatus('Auto-Fill: still waiting for ' + label
           + ' (' + Math.round((Date.now() - t0) / 1000)
@@ -40108,14 +40110,28 @@ async function fcAutofillStage477(label, budgetMs, fn) {
     }, 5000);
     if (beat477 && beat477.unref) beat477.unref();
     const work477 = Promise.resolve().then(fn);
-    const out = budget ? await Promise.race([
-      work477,
+    // (v504) Stop aborts the wait immediately (50ms poll):
+    // no Stopping delay, dispatch guard sees stopped=true.
+    const stopRace504 = new Promise((resolve) => {
+      const poll504 = setInterval(() => {
+        if (typeof fcAutofillStop494 !== 'undefined'
+            && fcAutofillStop494 && fcAutofillStop494.stopped) {
+          clearInterval(poll504);
+          resolve({ stopped477: true, label });
+        }
+      }, 50);
+      if (poll504 && poll504.unref) poll504.unref();
+      work477.then(() => clearInterval(poll504),
+        () => clearInterval(poll504));
+    });
+    const out = await Promise.race(budget ? [
+      work477, stopRace504,
       new Promise((resolve) => {
         timer477 = setTimeout(
           () => resolve({ timedOut477: true, label }), budget);
         if (timer477 && timer477.unref) timer477.unref();
       }),
-    ]) : await work477;
+    ] : [work477, stopRace504]);
     return out;
   } finally {
     if (timer477) clearTimeout(timer477);
@@ -40141,22 +40157,29 @@ function fcShowAutofillStop494(modeLabel) {
     const lab = $('stopAutofillLabel');
     if (lab) lab.textContent = 'Stop ' + (modeLabel || 'Auto-Fill');
   }
+  // (v504) Stop sits in the Auto-Fill button area: it takes
+  // the Auto-Fill grid cell while running, no layout shift.
+  const af504 = $('autofillBtn');
+  if (af504) af504.style.display = 'none';
+}
+function fcHideAutofillStopBtn504() {
+  const btn = $('stopAutofillBtn');
+  if (btn) btn.style.display = 'none';
+  const af504 = $('autofillBtn');
+  if (af504) af504.style.display = '';
 }
 function fcHideAutofillStop494() {
   fcAutofillStop494 = null;
-  const btn = $('stopAutofillBtn');
-  if (btn) btn.style.display = 'none';
+  fcHideAutofillStopBtn504();
 }
 function fcStopAutofill494() {
   if (!fcAutofillStop494 || fcAutofillStop494.stopped) return;
   fcAutofillStop494.stopped = true;
   const modeLabel = fcAutofillStop494.mode || 'Auto-Fill';
-  const btn = $('stopAutofillBtn');
-  if (btn) {
-    btn.disabled = true;
-    const lab = $('stopAutofillLabel');
-    if (lab) lab.textContent = 'Stopping…';
-  }
+  // (v504) Immediate: Stop hides now, Auto-Fill returns for
+  // retry now, no 'Stopping…' delay. fcAutofillStop494 stays
+  // stopped=true so waits abort and dispatch never fires.
+  fcHideAutofillStopBtn504();
   try { fcAutofillFinal474 = null; } catch (_) {}
   try { halnagadAutoStartToken = null; } catch (_) {}
   postToParent({ action: 'FC_AUTOFILL_STOP', detail: {
@@ -40171,11 +40194,6 @@ function fcStopAutofill494() {
   }
   setStatus(modeLabel + ' stopped by user — not submitted. '
     + 'Press ' + modeLabel + ' again to retry.', 'err');
-  setTimeout(() => {
-    if (fcAutofillStop494 && fcAutofillStop494.stopped) {
-      fcHideAutofillStop494();
-    }
-  }, 4000);
 }
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   const modeLabel494 = requestMode ? 'Request'
@@ -40244,11 +40262,16 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       return;
     }
   }
-  if (!(await ensureInjectorVersionOk())) {
-    if (requestMode && !stopped()) failRequestProgressPopup('preparing',
-      'Injector is updating — tap the bookmarklet again. Not submitted.');
-    setStatus('Injector (' + injectorVersionKnown + ') still updating after 15s automatic wait — tap the bookmarklet again.', 'err');
-    return;
+  {
+    const inj504 = await fcAutofillStage477('injector update',
+      20000, () => ensureInjectorVersionOk());
+    if (stopped() || (inj504 && inj504.stopped477)) return;
+    if (!inj504 || inj504.timedOut477) {
+      if (requestMode && !stopped()) failRequestProgressPopup('preparing',
+        'Injector is updating — tap the bookmarklet again. Not submitted.');
+      setStatus('Injector (' + injectorVersionKnown + ') still updating after 15s automatic wait — tap the bookmarklet again.', 'err');
+      return;
+    }
   }
   if (stopped()) return;
   // (v4.9.136) Device activation gate (see runExtraction).
@@ -40256,6 +40279,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
     const device477 = await fcAutofillStage477(
       'device activation check', 22000,
       () => deviceEnsureAllowed());
+    if (stopped() || (device477 && device477.stopped477)) return;
     if (!device477 || device477.timedOut477) {
       const msg477 = device477 && device477.timedOut477
         ? 'Auto-Fill stopped before filling — device activation '
@@ -40276,6 +40300,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
     const offline477 = await fcAutofillStage477(
       'offline reference data', 20000,
       () => fcLoadOffline459());
+    if (stopped() || (offline477 && offline477.stopped477)) return;
     if (offline477 && offline477.timedOut477) {
       // Download keeps running in the background; the next
       // press reuses the same promise/cache.
@@ -40313,7 +40338,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
         resumeDraftId: (resumeMeta && resumeMeta.draftId)
           || (pendingRequestResumeMeta
             && pendingRequestResumeMeta.draftId) || '' }));
-    if (!checker477) return;
+    if (!checker477 || checker477.stopped477) return;
   }
   if (stopped()) return;
   // (v4.9.478) No MongoDB JSON save on Auto-Fill press:

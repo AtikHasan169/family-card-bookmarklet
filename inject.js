@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v358';
+  const FC_INJECT_ACTUAL_VERSION = 'v359';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -4608,12 +4608,42 @@
       }
     }
 
+    // (v504) Site KeyboardDatepicker: $data internalValue (ISO)
+    // + inputValue (DD/MM/YYYY); its value watcher clears the
+    // model on an unusable format. Sync both and emit ISO.
+    try {
+      const kbVms = [];
+      let kbCurr = targetWrap.__vue__;
+      let kbDepth = 0;
+      while (kbCurr && kbDepth < 8) {
+        kbVms.push(kbCurr);
+        kbCurr = kbCurr.$parent; kbDepth++;
+      }
+      if (targetWrap.__vue__) {
+        kbVms.push(...findAllVueComponents(targetWrap.__vue__,
+          (v) => v && v.$data && 'internalValue' in v.$data
+            && 'inputValue' in v.$data));
+      }
+      for (const kb of kbVms) {
+        if (kb && kb.$data && 'internalValue' in kb.$data
+            && 'inputValue' in kb.$data) {
+          setReactive(kb, kb.$data, 'internalValue', parts.iso);
+          setReactive(kb, kb.$data, 'inputValue', parts.slash);
+          if (typeof kb.$emit === 'function') {
+            kb.$emit('input', parts.iso);
+          }
+          break;
+        }
+      }
+    } catch (_) {}
     const inp = targetWrap.querySelector('input');
     if (inp && inp._flatpickr) {
       const fpParts = parseDobParts(String(inp.value || '').trim());
       if (!fpParts || fpParts.iso !== parts.iso) inp._flatpickr.setDate(parts.iso, true);
     } else if (inp && !inp.disabled) {
-      setNativeInputValue(inp, parts.iso, targetWrap.__vue__, parts.iso);
+      // Display format DD/MM/YYYY; ISO in the text field makes
+      // the component blur handler re-emit/revert.
+      setNativeInputValue(inp, parts.slash, targetWrap.__vue__, parts.slash);
     }
 
     if (openedMenuTemporarily && menuVm) {
@@ -11704,6 +11734,10 @@
         const row=rows[idx]; if(!row){add('Member '+(idx+1)+' row');return;}
         for(const k of mKeys)if(isEmptyModelVal(row[k]))add('Member '+(idx+1)+' '+labels[k]);
         try{if(fcDisabilityState(row).disabled&&isEmptyModelVal(row.disability_type_id))add('Member '+(idx+1)+' disability type');}catch(_){}
+        {const wantDob424=(typeof fcNormalizeDobIso==='function')?fcNormalizeDobIso(m.dob||m.date_of_birth||''):'';
+         const gotDob424=(typeof fcNormalizeDobIso==='function')?fcNormalizeDobIso(row.dob||row.date_of_birth||''):'';
+         if(wantDob424&&gotDob424!==wantDob424)add('Member '+(idx+1)+' date of birth want '+wantDob424+' got '+(gotDob424||'blank'));
+         else if(!wantDob424&&!gotDob424)add('Member '+(idx+1)+' date of birth not in panel data');}
         if(isEmptyModelVal(row.estimate_annual_income))add('Member '+(idx+1)+' annual income');
         {const panelInc486=fcPanelIncomePositive486(m);
          if(panelInc486!==null&&Number(row.estimate_annual_income)!==panelInc486)
@@ -16754,8 +16788,17 @@
             && isEmptyModelVal(row.verification_number)) {
           setReactive(vm, row, halIsNID ? 'nid' : 'brn_id', halCleanId); done.members = true;
         }
-        const dobParts = parseDobParts(m.dob);
-        if (!locked.has('dob') && dobParts) { put('dob', dobParts.iso); put('date_of_birth', dobParts.iso); }
+        const dobParts = parseDobParts(m.dob || m.date_of_birth);
+        if (!locked.has('dob') && dobParts
+            && String(row.dob || '') !== dobParts.iso) {
+          // (v504) Exact ISO even over a raw bracket-format value
+          // the site picker would clear to blank.
+          setReactive(vm, row, 'dob', dobParts.iso);
+          if ('date_of_birth' in row) {
+            setReactive(vm, row, 'date_of_birth', dobParts.iso);
+          }
+          done.members = true;
+        }
         if (!locked.has('name_bn') || isDigitsOnlyName(row.name_bn)) put('name_bn', m.name_bn);
         if (!locked.has('name_en') || isDigitsOnlyName(row.name_en)) put('name_en', m.name_en);
         if (!locked.has('father_name_bn') || isDigitsOnlyName(row.father_name_bn)) put('father_name_bn', m.father_name_bn);
@@ -20382,6 +20425,24 @@
           // the option sync below, not here.
           const rowMatched = rowHoldsMember(row, m, { cleanId, isNID, memModelDob, relId, relName, genderId, memReligionId });
           if (rowMatched) {
+            // (v504) Matched row DOB exact: a row matched by NID
+            // with blank DOB previously continued past every DOB
+            // write, so Full/Tab Auto/Tab Fill retry never landed
+            // it and the site demanded DOB before NID. ISO model
+            // write first, before any NID normalization below.
+            if (!lockedFieldSet(row).has('dob')
+                && memDobParts && memModelDob
+                && String(row.dob || '') !== memModelDob) {
+              setReactive(vmMembers, row, 'dob', memModelDob);
+              if ('date_of_birth' in row
+                  && String(row.date_of_birth || '') !== memModelDob) {
+                setReactive(vmMembers, row, 'date_of_birth',
+                  memModelDob);
+              }
+              if (memAge !== null && 'age' in row) {
+                setReactive(vmMembers, row, 'age', memAge);
+              }
+            }
             // (v249) Matched row: under-18 BRN + disability +
             // student normalization same as unmatched.
             const under18M = typeof fcUnder18Member === 'function'
@@ -20500,6 +20561,17 @@
             fcSetReactiveClear(vmMembers, row, 'brn_id', '');
             fcSetReactiveClear(vmMembers, row, 'verification_number', '');
           }
+          // (v504) DOB before NID: the site requires DOB first
+          // (select DOB before entering NID), ISO model value.
+          if (!locked.has('dob') && memDobParts && hasTextVal(memModelDob)) {
+            setReactive(vmMembers, row, 'dob', memModelDob);
+            if ('date_of_birth' in row) {
+              setReactive(vmMembers, row, 'date_of_birth', memModelDob);
+            }
+            if (memAge !== null && 'age' in row) {
+              setReactive(vmMembers, row, 'age', memAge);
+            }
+          }
           if (!locked.has('nid') && !locked.has('brn_id') && hasTextVal(visualCleanId)) {
             if (visualIsNID) {
               setReactive(vmMembers, row, 'nid', visualCleanId);
@@ -20507,13 +20579,6 @@
             } else {
               setReactive(vmMembers, row, 'brn_id', visualCleanId);
               setReactive(vmMembers, row, 'nid', '');
-            }
-          }
-
-          if (!locked.has('dob') && hasTextVal(memModelDob)) {
-            setReactive(vmMembers, row, 'dob', memModelDob);
-            if (memAge !== null && 'age' in row) {
-              setReactive(vmMembers, row, 'age', memAge);
             }
           }
 
@@ -20614,9 +20679,14 @@
             // and beats profession/country guessing below.
             setReactive(vmMembers, row, 'estimate_annual_income', 0);
           } else if (panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0
-              || (panelIncomeExplicit(m) && Number(row.estimate_annual_income) !== panelIncomeValue(m)))) {
-            // (v486) Student panel income (1800) lands; explicit
-            // hand income overwrites a stale website value.
+              || Number(row.estimate_annual_income) !== panelIncomeValue(m)
+                && (panelIncomeValue(m) > 0 || panelIncomeExplicit(m)))) {
+            // (v486/v504) Student panel income (1800) lands; panel
+            // positive income is the displayed exact value and
+            // overwrites a stale website value (75000 over 64000),
+            // matching the exact proof. Blank panel income still
+            // guesses only into blank/0 below; unmarked 0 never
+            // wipes a positive website income.
             setReactive(vmMembers, row, 'estimate_annual_income', panelIncomeValue(m));
           }
 
@@ -21215,8 +21285,7 @@
             targetMemberList.forEach((m452, idx452) => {
               const row452 = mapped452[idx452];
               if (!row452 || !m452) return;
-              if (panelIncomeExplicit(m452)
-                  && fcPanelIncomePositive486(m452) !== null
+              if (fcPanelIncomePositive486(m452) !== null
                   && Number(row452.estimate_annual_income) !== fcPanelIncomePositive486(m452)) {
                 setReactive(vmM452, row452,
                   'estimate_annual_income', fcPanelIncomePositive486(m452));
@@ -25419,7 +25488,11 @@ candidates.sort((a, b) => a.rank - b.rank);
     put('spouse_name_en', m.spouse_name_en);
     const relId444 = Number(m.relationship_id || m.relation_id || 0);
     if (relId444) put('relationship_id', relId444);
-    const dob444 = m.dob || m.date_of_birth || '';
+    // (v504) Panel DOB is DD-MM[Mon]-YYYY; writing it raw into
+    // the model makes the site KeyboardDatepicker watcher emit
+    // null and clear member DOB. ISO only, never raw.
+    const dob444 = (typeof fcNormalizeDobIso === 'function')
+      ? fcNormalizeDobIso(m.dob || m.date_of_birth || '') : '';
     if (dob444) { put('dob', dob444); put('date_of_birth', dob444); }
     const id444 = String(m.nid_or_brn || m.nid || m.brn_id
       || m.verification_number || '').replace(/\s+/g, '');
@@ -25507,8 +25580,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         targets.forEach((m, idx) => {
           const row = mapped440[idx];
           if (!row || !m) return;
-          if (panelIncomeExplicit(m)
-              && fcPanelIncomePositive486(m) !== null
+          if (fcPanelIncomePositive486(m) !== null
               && Number(row.estimate_annual_income) !== fcPanelIncomePositive486(m)) {
             setReactive(vmM, row, 'estimate_annual_income',
               fcPanelIncomePositive486(m));
@@ -34233,7 +34305,10 @@ candidates.sort((a, b) => a.rank - b.rank);
         row.is_member_disabled = want.is_member_disabled;
         delete row.is_disabled;
       }
-      if (panelIncomeExplicit(person)) {
+      if (panelIncomeExplicit(person)
+          || fcPanelIncomePositive486(person) !== null) {
+        // (v504) Panel positive income exact on the owner row
+        // too, matching derived-row/read-back want.
         row.estimate_annual_income = panelIncomeValue(person);
       } else if ((blank(row.estimate_annual_income)
             || (Number(row.estimate_annual_income) === 0
