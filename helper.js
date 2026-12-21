@@ -55,11 +55,28 @@
  * (ambient, button colours, typography, spacing, boxes,
  * popup); আবেদন আইডি display/copy uses exact family_id /
  * application_id only — preview/record/draft IDs are never
- * relabelled as the application ID. */
+ * relabelled as the application ID.
+ * helper-v71: audit popup uses the exact previous audit
+ * glass box; no popup for a clean 100/no-problem audit —
+ * popup only when score <100 or wrong findings exist.
+ * Full/list check stays summary only. Helper list/popup
+ * show both Server PMT and Calculated PMT; calculated
+ * equals the AI panel PMT pill for the same family,
+ * including derived answers (actual score, not dash,
+ * when data is available). AI panel pill unchanged.
+ * helper-v72: print matches the GitHub ZIP reference
+ * (Aishik Helper, permission granted): Bangla A4 landscape
+ * সরেজমিন তদন্তের তালিকা field list + A4 portrait
+ * সরেজমিন যাচাই-ফর্ম field form, reference layout/CSS.
+ * Audit popup professional clean white/glass: clear
+ * hierarchy/spacing/typography, restrained severity
+ * boxes, aligned buttons/icons, score boxes grid
+ * (PMT calculated / Server PMT মিলেছে / Audit score
+ * ত্রুটি-সতর্কতা), findings ত্রুটি then সতর্কতা. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v70';
+    var HELPER_VERSION = 'helper-v72';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -993,7 +1010,22 @@
         if (qid !== '47' && byQid[qid].length) return;
         byQid[qid].push({ id: id, score: (score === undefined || score === null || score === '' || !isFinite(Number(score))) ? null : Number(score) });
       };
-      var containers = [app, payload, payload.data, app && app.head, payload.head].filter(function (c) { return c && typeof c === 'object'; });
+      var containers = [app, payload, payload.data,
+        payload.data && payload.data.application,
+        app && app.application, app && app.head, payload.head,
+        payload.full_form_dump,
+        payload.full_form_dump && payload.full_form_dump.head_data,
+        app && app.full_form_dump,
+        app && app.full_form_dump && app.full_form_dump.head_data]
+        .filter(function (c) { return c && typeof c === 'object'; });
+      var savedAnswerContext500 = containers.some(function (c) {
+        return ['subvariable', 'subvariables',
+          'selected_subvariables', 'pmt_values',
+          'eligibility_info', 'application_pmt', 'pmt_answers']
+          .some(function (name) {
+            return Array.isArray(c[name]) && c[name].length;
+          });
+      });
       containers.forEach(function (c) {
         ['subvariable', 'subvariables', 'selected_subvariables'].forEach(function (name) {
           if (!Array.isArray(c[name])) return;
@@ -1025,13 +1057,19 @@
         });
       });
       var fields = {};
-      try { fields = fieldMap(payload) || {}; } catch (e) { fields = {}; }
+      try {
+        fields = Object.assign({}, fieldMap(app) || {},
+          fieldMap(payload) || {});
+      } catch (e) { fields = {}; }
       PMT_SCORED_QIDS.concat(['500']).forEach(function (qid) {
         if (byQid[qid] && byQid[qid].length) return;
         fieldIdList(fields[qid]).forEach(function (id) { addSel(qid, id, null); });
       });
       // Head PMT picks (panel/current-family shape).
-      var head = (payload.head && typeof payload.head === 'object') ? payload.head : {};
+      var head = (payload.head && typeof payload.head === 'object')
+        ? payload.head
+        : ((app.head && typeof app.head === 'object') ? app.head
+          : ((app.application && app.application.head) || {}));
       [['pmt_kitchen', '36'], ['pmt_dining', '33'], ['pmt_land', '25'], ['pmt_roof', '393'],
        ['pmt_latrine', '41'], ['pmt_remittance', '29'], ['pmt_occupation', '22'], ['no_of_room', '500']]
         .forEach(function (pair) {
@@ -1042,6 +1080,206 @@
         head.pmt_assets.forEach(function (id) { addSel('47', id, null); });
         if (!head.pmt_assets.length && head.pmt_assets_explicit === true) byQid['47'] = [];
       }
+      /* (helper-v71) Calculated PMT must equal the AI panel
+       * PMT pill for the same family. Panel/JSON payloads may
+       * carry only manual picks in form_defaults/head while
+       * Q1/Q7/Q12/Q14/Q18/Q530 are derived from current
+       * members/head (the pill derivation); saved website
+       * payloads may omit zero-score options. Fill those
+       * exact derivations instead of showing PMT —. Manual
+       * roof/rooms are never guessed for panel data. */
+      (function derivePmt500() {
+        var panelShape = !!(payload.head
+          && (Array.isArray(payload.family_members)
+            || payload.form_defaults));
+        var members500 = Array.isArray(payload.family_members)
+          ? payload.family_members
+          : (Array.isArray(app.family_members)
+            ? app.family_members
+            : (Array.isArray(payload.members)
+              ? payload.members : []));
+        members500 = members500.filter(Boolean);
+        var defs500 = payload.form_defaults
+          || app.form_defaults || {};
+        var ageOf500 = function (dob) {
+          if (!dob) return null;
+          var t = String(dob).replace(/\[[^\]]*\]/g, '').trim();
+          var m = t.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+          var y, mo, d;
+          if (m) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+          else {
+            m = t.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+            if (!m) return null;
+            y = +m[1]; mo = +m[2]; d = +m[3];
+          }
+          var now = new Date();
+          var age = now.getFullYear() - y;
+          if (now.getMonth() + 1 < mo
+              || (now.getMonth() + 1 === mo
+                && now.getDate() < d)) age--;
+          return age >= 0 ? age : null;
+        };
+        var setDerived500 = function (qid, id, force) {
+          if (id == null) return;
+          if (force) delete byQid[qid];
+          if (!byQid[qid] || !byQid[qid].length) {
+            addSel(qid, id, null);
+          }
+        };
+        var eduBand500 = {
+          88: 385, 188: 382, 189: 382, 190: 382, 191: 382,
+          192: 383, 89: 383, 193: 383, 90: 383, 91: 383,
+          92: 384, 93: 384, 194: 384, 195: 384, 196: 384,
+          197: 384, 198: 384, 199: 382, 94: 382
+        };
+        var spouseEdu500 = {
+          88: 412, 188: 409, 189: 409, 190: 409, 191: 409,
+          192: 410, 89: 410, 193: 410, 90: 410, 91: 410,
+          92: 411, 93: 411, 194: 411, 195: 411, 196: 411,
+          197: 411, 198: 411, 199: 409, 94: 409
+        };
+        // Household size / children (derived, pill-exact).
+        var selfRow500 = members500.some(function (m) {
+          return m && (m.relation === 'Self'
+            || Number(m.relationship_id || m.relation_id) === 158);
+        });
+        var size500 = Number(defs500.total_members) > 0
+          && panelShape
+          ? 1 + members500.length
+          : (members500.length
+            ? members500.length + (selfRow500 ? 0 : 1)
+            : Number(defs500.total_members) || 0);
+        if (size500 > 0) {
+          var sizeOpt500 = { 1: 442, 2: 443, 3: 444, 4: 445,
+            5: 446, 6: 521, 7: 522, 8: 523, 9: 524,
+            10: 525 }[Math.min(10, size500)];
+          setDerived500('1', sizeOpt500, panelShape);
+        }
+        var kids500 = null;
+        if (defs500.children_under_18 !== undefined
+            && defs500.children_under_18 !== null
+            && String(defs500.children_under_18).trim() !== ''
+            && isFinite(Number(defs500.children_under_18))) {
+          kids500 = Math.max(0,
+            Math.floor(Number(defs500.children_under_18)));
+        } else if (members500.length || panelShape) {
+          kids500 = [head].concat(members500).filter(function (m) {
+            var age = ageOf500(m && (m.dob || m.date_of_birth));
+            var marital = Number(m && (m.maritial_status_id
+              || m.marital_status_id || m.marital_status) || 0);
+            var marriedMinor = age !== null && age < 18
+              && (marital === 101 || m.relation === 'Husband'
+                || m.relation === 'Wife'
+                || m.relation === 'Daughter-in-law'
+                || m.relation === 'Son-in-law');
+            return age !== null && age < 18 && !marriedMinor;
+          }).length;
+        }
+        if (kids500 !== null) {
+          setDerived500('7',
+            { 0: 329, 1: 330, 2: 331, 3: 332, 4: 333,
+              5: 526, 6: 527, 7: 528 }[Math.min(7, kids500)],
+            panelShape);
+        }
+        var headAge500 = ageOf500(head.dob || head.date_of_birth);
+        if (headAge500 !== null) {
+          setDerived500('12',
+            headAge500 < 41 ? 439 : (headAge500 < 60 ? 440 : 441),
+            panelShape);
+        }
+        var headEdu500 = eduBand500[
+          Number(head.education_status_id)];
+        if (headEdu500) {
+          setDerived500('14', headEdu500, panelShape);
+        }
+        var spouse500 = members500.find(function (m) {
+          return m && (m.relation === 'Husband'
+            || m.relation === 'Wife'
+            || [159, 186].indexOf(Number(
+              m.relationship_id || m.relation_id || 0)) >= 0);
+        });
+        if (!spouse500) setDerived500('18', 604, panelShape);
+        else if (spouseEdu500[Number(spouse500.education_status_id)]) {
+          setDerived500('18',
+            spouseEdu500[Number(spouse500.education_status_id)],
+            panelShape);
+        }
+        var area500 = Number(defs500.area_type_id
+          ?? head.area_type_id ?? 1);
+        setDerived500('530',
+          area500 === 2 ? 532 : (area500 === 3 ? 531 : 534),
+          panelShape);
+        if (panelShape) {
+          // Generic presets + derivations, exactly as the
+          // panel pill (explicit form_defaults clear blocks).
+          var ov500 = (defs500.pmt
+            && typeof defs500.pmt === 'object')
+            ? defs500.pmt : {};
+          var explicitClear500 = function (qid) {
+            return Object.prototype.hasOwnProperty.call(ov500, qid)
+              && (ov500[qid] === null || ov500[qid] === false
+                || ov500[qid] === ''
+                || (Array.isArray(ov500[qid])
+                  && !ov500[qid].length));
+          };
+          [['36', 297], ['33', 292], ['41', 386],
+           ['25', 405], ['29', 276]].forEach(function (pair) {
+            if (!explicitClear500(pair[0])) {
+              setDerived500(pair[0], pair[1], false);
+            }
+          });
+          var abroad500 = members500.some(function (m) {
+            return Number(m && (m.is_abroad || m.abroad
+              || m.is_probashi || m.probashi) || 0) === 1
+              || String(m && (m.abroad_country
+                || m.probashi_country) || '').trim() !== '';
+          }) || head.abroad_derived_from_members === true;
+          if (abroad500 && !explicitClear500('29')) {
+            setDerived500('29', 275, true);
+          }
+          var profIds500 = [head].concat(members500)
+            .reduce(function (acc, m) {
+              [m && m.profession,
+               m && m.livelihood_profession_id]
+                .forEach(function (v) {
+                  if (v !== undefined && v !== null
+                      && String(v).trim() !== ''
+                      && isFinite(Number(v))) acc.push(Number(v));
+                });
+              return acc;
+            }, []);
+          var agriculture500 = profIds500.some(function (id) {
+            return id === 151 || id === 210;
+          });
+          var labour500 = profIds500.some(function (id) {
+            return [109, 150, 214, 215, 216, 217, 218, 219,
+              221].indexOf(id) >= 0;
+          });
+          if (agriculture500) setDerived500('22', 402, true);
+          else if (!labour500 && !explicitClear500('22')) {
+            setDerived500('22', 404, false);
+          }
+          if (head.pmt_assets_explicit === true
+              && Array.isArray(head.pmt_assets)
+              && !head.pmt_assets.length) {
+            byQid['47'] = [];
+          } else if ((!byQid['47'] || !byQid['47'].length)
+              && !explicitClear500('47')) {
+            [559, 563, 435, 591].forEach(function (id) {
+              addSel('47', id, null);
+            });
+          }
+        } else if (savedAnswerContext500) {
+          // Saved website PMT: an absent scored question is
+          // its zero-score option (omitted), not missing data.
+          ['36', '33', '41', '25', '29', '22', '393']
+            .forEach(function (qid) {
+              if (!byQid[qid] || !byQid[qid].length) {
+                byQid[qid] = [{ id: 0, score: 0 }];
+              }
+            });
+        }
+      })();
       var selectedQids = Object.keys(byQid).filter(function (q) { return byQid[q].length; });
       if (!selectedQids.length) {
         return unavailable('PMT স্কোর (হিসাব করা) পাওয়া যায়নি: এই রেকর্ডে সংরক্ষিত PMT উত্তর নেই।', { serverScore: serverScore });
@@ -2134,6 +2372,25 @@
         score: audit.score == null ? null : Number(audit.score)
       };
     }
+    // (helper-v71) Popup only for a problem audit: score
+    // below 100 OR any wrong finding (advisory included,
+    // even at score 100). Clean 100/no-problem never pops up.
+    function auditNeedsPopup500(audit) {
+      if (!audit) return false;
+      var idx = problemIndex492(audit);
+      var wrong = idx ? Number(idx.total) || 0 : 0;
+      var counts = audit.counts || {};
+      var counted = (Number(counts.high) || 0)
+        + (Number(counts.medium) || 0)
+        + (Number(counts.low) || 0)
+        + nirikkhaWrongFindings491({
+          findings: [], advisories: audit.advisories || []
+        }).length;
+      if (counted > wrong) wrong = counted;
+      var score = audit.score == null ? null : Number(audit.score);
+      return wrong > 0
+        || (score != null && isFinite(score) && score < 100);
+    }
     function rowProblem492(row) {
       var audit = row && helperState.audits[row.key];
       return audit ? problemIndex492(audit) : null;
@@ -2397,6 +2654,7 @@
             + ' aria-label="কপির জন্য নির্বাচন করুন">')
           + '</td><td class="fch-nir-main">'
           + '<span class="fch-nir-sev ' + sevCls + '">'
+          + fchIcon(f.severity === 'high' ? 'alert' : 'pending')
           + esc(f.severityBn) + '</span> '
           + '<span class="fch-nir-field">' + esc(f.categoryBn)
           + ' — </span>' + esc(f.message)
@@ -2425,10 +2683,12 @@
           + (isExcluded
             ? '<button type="button" class="fch-nir-action" '
               + 'data-nir-restore="' + esc(fp) + '" data-nir-key="'
-              + esc(key) + '">ফিরিয়ে আনুন</button>'
+              + esc(key) + '">' + fchLabel('refresh', 'ফিরিয়ে আনুন')
+              + '</button>'
             : '<button type="button" class="fch-nir-action" '
               + 'data-nir-exclude="' + esc(fp) + '" data-nir-key="'
-              + esc(key) + '">বাদ দিন</button>')
+              + esc(key) + '">' + fchLabel('stop', 'বাদ দিন')
+              + '</button>')
           + '</td></tr>';
         return html;
       }
@@ -2438,7 +2698,9 @@
             ? f.severity === 'high' : f.severity !== 'high';
         });
         if (!group.length) return '';
-        return '<div class="fch-nir-group-title">' + esc(label)
+        return '<div class="fch-nir-group-title">'
+          + fchIcon(sevKey === 'high' ? 'alert' : 'pending')
+          + esc(label)
           + ' (' + group.length + ')</div>'
           + '<table class="fch-nir-table"><tbody>'
           + group.map(function (f) { return rowHtml(f, false); }).join('')
@@ -2457,47 +2719,63 @@
           + esc(ids.draftId) + '</span>' + fchIcon('copy') + '</button>';
       }
       var notChecked = nirikkhaNotCheckedBn491(audit && audit.notChecked);
-      // (helper-v67) Clear three-score header on every one-check
-      // audit: PMT calculated, Server Score when present, audit
-      // score. No ধরন/গুরুত্ব/অবস্থা filter here — that filter is
-      // only on the All Helper List.
+      // (helper-v71) Both PMT scores in Helper: Calculated
+      // (equals AI panel pill, derived answers included;
+      // actual score when data available) and Server.
+      // No ধরন/গুরুত্ব/অবস্থা filter here — All List only.
       var calc496 = audit && audit.pmtCalculated;
       var server496 = audit && audit.serverScore != null
         ? audit.serverScore
         : (calc496 && calc496.serverScore != null
           ? calc496.serverScore : null);
       var pmtHtml496 = '';
+      function scoreBox501(cls, icon, label, valueHtml, subHtml) {
+        return '<div class="fch-score-box ' + cls + '">'
+          + '<span class="fch-score-box-icon">' + fchIcon(icon)
+          + '</span><span class="fch-score-box-text">'
+          + '<span class="fch-score-box-label">' + label + '</span>'
+          + '<span class="fch-score-box-value">' + valueHtml + '</span>'
+          + (subHtml ? '<span class="fch-score-box-sub">'
+            + subHtml + '</span>' : '')
+          + '</span></div>';
+      }
       if (!ctx.batch) {
-        pmtHtml496 = '<span class="fch-nir-score">PMT স্কোর (হিসাব করা): '
-          + (calc496 && calc496.available
-            ? '<b>' + esc(calc496.score) + '</b>'
-              + (calc496.match ? ' ✓' : '')
-            : '<b>—</b>')
-          + '</span>'
-          + (server496 == null ? ''
-            : '<span class="fch-nir-score">সার্ভার স্কোর: <b>'
-              + esc(server496) + '</b>'
-              + (calc496 && calc496.available
-                ? (calc496.match ? ' · মিলেছে ✓'
-                  : ' · মিলেনি (পার্থক্য '
+        var calcSub501 = calc496 && calc496.available
+          ? (server496 == null ? 'সার্ভার স্কোর নেই'
+            : (calc496.match ? 'সার্ভারের সঙ্গে মিলেছে'
+              : 'সার্ভারের সঙ্গে মিলেনি'))
+          : '';
+        pmtHtml496 = scoreBox501('is-calc', 'score',
+            'PMT স্কোর (হিসাব করা)',
+            calc496 && calc496.available
+              ? esc(calc496.score) : '—', calcSub501)
+          + scoreBox501('is-server', 'verified',
+            'সার্ভার PMT স্কোর',
+            server496 == null ? '—' : esc(server496),
+            server496 == null ? 'সার্ভার স্কোর নেই'
+              : (calc496 && calc496.available
+                ? (calc496.match ? 'মিলেছে ✓'
+                  : 'মিলেনি (পার্থক্য '
                     + (calc496.difference > 0 ? '+' : '')
                     + esc(calc496.difference) + ')')
-                : '')
-              + '</span>')
+                : 'হিসাব করা স্কোর নেই'))
           + (calc496 && !calc496.available && calc496.reason
             ? '<span class="fch-nir-score-reason">'
               + esc(calc496.reason) + '</span>' : '');
       }
+      var auditBox501 = scoreBox501('is-audit', 'check',
+        ctx.batch ? 'ব্যাচ নিরীক্ষা' : 'নিরীক্ষা স্কোর',
+        ctx.batch ? (errorCount + warningCount) + 'টি সমস্যা'
+          : ((audit && audit.score != null ? audit.score : '—')
+            + '<small>/100</small>'),
+        'ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
+          + (excluded.length ? ' · বাদ দেওয়া ' + excluded.length : ''));
       var html = '<div class="fch-nir" data-nir-report="' + esc(key) + '">'
-        + '<div class="fch-nir-scores">'
-        + pmtHtml496
-        + '<span class="fch-nir-score">'
-        + (ctx.batch ? '' : 'নিরীক্ষা স্কোর: <b>'
-          + (audit && audit.score != null ? audit.score : '—')
-          + '/100</b> · ')
-        + 'ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
-        + (excluded.length ? ' · বাদ দেওয়া ' + excluded.length : '')
-        + idHtml + '</span></div>';
+        + '<div class="fch-nir-scores fch-score-grid">'
+        + pmtHtml496 + auditBox501
+        + (idHtml && !ctx.popup
+          ? '<div class="fch-score-id">' + idHtml + '</div>' : '')
+        + '</div>';
       {
         html += '<div class="fch-nir-select-bar">'
           + '<input type="checkbox" data-nir-select-all="1" '
@@ -2533,7 +2811,8 @@
         var savedNote492 = (helperState.notes[ctx.rowKey] || {}).note || '';
         var draftNote492 = st.noteDraft != null ? st.noteDraft : savedNote492;
         html += '<div class="fch-nir-note-panel">'
-          + '<label class="fch-nir-note-label">নোট'
+          + '<label class="fch-nir-note-label">'
+          + fchLabel('note', 'নোট')
           + '<textarea class="fch-nir-note" rows="2" data-nir-note="1" '
           + 'data-nir-key="' + esc(key) + '">'
           + esc(draftNote492) + '</textarea></label>'
@@ -2541,11 +2820,13 @@
           + '<button type="button" class="fch-nir-copy-btn" '
           + 'data-nir-add-note="' + esc(ctx.rowKey) + '" '
           + 'data-nir-key="' + esc(key)
-          + '">নোট হিসেবে যোগ করুন</button>'
+          + '">' + fchLabel('note', 'নোট হিসেবে যোগ করুন')
+          + '</button>'
           + (savedNote492
             ? '<button type="button" class="fch-nir-action" '
               + 'data-nir-delete-note="' + esc(ctx.rowKey) + '" '
-              + 'data-nir-key="' + esc(key) + '">নোট মুছুন</button>'
+              + 'data-nir-key="' + esc(key) + '">'
+              + fchLabel('trash', 'নোট মুছুন') + '</button>'
             : '')
           + '<label class="fch-nir-note-include">'
           + '<input type="checkbox" data-nir-note-include="1" '
@@ -2557,7 +2838,8 @@
               + esc(st.noteFeedback) + '</span>' : '')
           + '</div></div>';
       } else {
-        html += '<label class="fch-nir-note-label">নোট (ঐচ্ছিক)'
+        html += '<label class="fch-nir-note-label">'
+          + fchLabel('note', 'নোট (ঐচ্ছিক)')
           + '<textarea class="fch-nir-note" rows="2" data-nir-note="1" '
           + 'data-nir-key="' + esc(key) + '">'
           + esc(st.note) + '</textarea></label>';
@@ -2566,10 +2848,11 @@
         + '<button type="button" class="fch-nir-copy-btn" '
         + 'data-nir-copy="selected" data-nir-key="' + esc(key) + '"'
         + (selectedActive.length ? '' : ' disabled')
-        + '>নির্বাচিত ' + selectedActive.length + 'টি কপি করুন</button>'
+        + '>' + fchIcon('copy') + '<span>নির্বাচিত '
+        + selectedActive.length + 'টি কপি করুন</span></button>'
         + '<button type="button" class="fch-nir-copy-btn" '
         + 'data-nir-copy="all" data-nir-key="' + esc(key)
-        + '">সব সমস্যা কপি</button>'
+        + '">' + fchLabel('copy', 'সব সমস্যা কপি') + '</button>'
         + (selectedActive.length === 0 && active.length
           ? '<span class="fch-nir-copy-hint">'
             + 'কপি করতে সমস্যা নির্বাচন করুন</span>' : '')
@@ -2676,6 +2959,80 @@
       return html;
     }
 
+    function auditPrintHtml501(audit) {
+      var wrong = nirikkhaWrongFindings491(audit);
+      var ids = nirikkhaIds491(audit);
+      var calc = audit && audit.pmtCalculated;
+      var server = audit && audit.serverScore != null
+        ? audit.serverScore
+        : (calc && calc.serverScore != null ? calc.serverScore : null);
+      var errors = wrong.filter(function (f) {
+        return f.severity === 'high';
+      }).length;
+      var probRows = wrong.length ? wrong.map(function (f, i) {
+        var sev = printSeverity501(f);
+        return '<tr><td>' + bn501(i + 1) + '</td><td>'
+          + '<span class="sev ' + sev.cls + '">' + sev.label + '</span>'
+          + '<p><b>✖</b> ' + esc(f.categoryBn + ' — ' + f.message) + '</p>'
+          + (f.fix ? '<p><b>✔</b> করণীয়: ' + esc(f.fix) + '</p>' : '')
+          + '</td><td class="res"><label>☐ সঠিক পাওয়া গেছে</label>'
+          + '<label>☐ সংশোধন প্রয়োজন</label>'
+          + '<label>☐ খানা পাওয়া যায়নি</label></td></tr>';
+      }).join('')
+        : '<tr><td colspan="3" style="text-align:center;color:#6b7280">'
+          + 'কোনো অসঙ্গতি নেই — সদস্য-তালিকা ও ছবি মিলিয়ে নিন।</td></tr>';
+      var notChecked = nirikkhaNotCheckedBn491(audit && audit.notChecked);
+      return '<!doctype html><html lang="bn"><head><meta charset="utf-8">'
+        + '<title>খানা নিরীক্ষা — ' + esc(auditTitle(audit)) + '</title>'
+        + '<style>'
+        + '@font-face{font-family:"F Purno";src:local("Purno Regular"),local("Purno"),local("BCC Purno Regular");size-adjust:130%;unicode-range:U+0980-09FF}'
+        + '@font-face{font-family:"F Purno";src:local("Purno Bold"),local("BCC Purno Bold");font-weight:700;size-adjust:130%;unicode-range:U+0980-09FF}'
+        + '*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#1f2430;font:15px/1.55 Arial,"F Purno","Nirmala UI",sans-serif}'
+        + '.bar{position:sticky;top:0;display:flex;gap:12px;align-items:center;padding:10px 20px;background:#0f2f57;color:#fff}'
+        + '.bar button{font:inherit;font-weight:700;padding:6px 16px;border-radius:8px;border:0;background:#fff;color:#0f2f57;cursor:pointer}'
+        + '.page{max-width:820px;margin:18px auto;background:#fff;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:28px 32px}'
+        + 'h1{font-size:21px;margin:0}h2{font-size:16px;color:#1d4f8f;margin:20px 0 8px;padding-bottom:4px;border-bottom:2px solid #dbe4f0}'
+        + '.sub{color:#6b7280;font-size:13px}'
+        + '.scores{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}'
+        + '.scores div{border:1px solid #e3e6eb;border-radius:8px;padding:8px 12px}.scores b{display:block;font-size:20px}.scores span{font-size:12.5px;color:#6b7280}'
+        + 'table{width:100%;border-collapse:collapse;font-size:14px}th,td{border:1px solid #cfd6e0;padding:6px 8px;vertical-align:top;text-align:left}th{background:#eaf0f8}'
+        + 'td.res{width:175px}td.res label{display:block;font-size:13px}td p{margin:2px 0}'
+        + '.sev{display:inline-block;font-size:11px;font-weight:700;padding:0 6px;border-radius:4px}.s4,.s3{background:#fde2e1;color:#b42318}.s2{background:#fef3c7;color:#92400e}.s1{background:#e0ecff;color:#1d5fc4}'
+        + '.note{margin-top:16px;font-size:12px;color:#6b7280}'
+        + '@media print{body{background:#fff}.bar{display:none}.page{box-shadow:none;margin:0;max-width:none;padding:10mm 12mm}@page{size:A4;margin:0}}'
+        + '</style></head><body>'
+        + '<div class="bar"><b>খানা নিরীক্ষা</b>'
+        + '<button onclick="print()">প্রিন্ট করুন</button></div>'
+        + '<div class="page"><h1>খানা নিরীক্ষা — '
+        + esc(auditTitle(audit)) + '</h1>'
+        + '<div class="sub">সমাজসেবা অধিদপ্তর · ফ্যামিলি কার্ড আবেদন'
+        + (ids.applicationId ? ' · আবেদন আইডি ' + bn501(ids.applicationId) : '')
+        + (ids.draftId ? ' · খসড়া আইডি ' + bn501(ids.draftId) : '')
+        + ' · সদস্য ' + bn501(audit.summary ? audit.summary.memberCount : 0)
+        + '</div>'
+        + '<div class="scores">'
+        + '<div><b>' + (calc && calc.available ? bn501(calc.score) : '—')
+        + '</b><span>PMT স্কোর (হিসাব করা)</span></div>'
+        + '<div><b>' + (server == null ? '—' : bn501(server)) + '</b>'
+        + '<span>সার্ভার PMT স্কোর'
+        + (calc && calc.available && server != null
+          ? (calc.match ? ' · মিলেছে ✓' : ' · মিলেনি') : '')
+        + '</span></div>'
+        + '<div><b>' + bn501(audit.score) + '/১০০</b>'
+        + '<span>নিরীক্ষা স্কোর · ত্রুটি ' + bn501(errors)
+        + ' · সতর্কতা ' + bn501(wrong.length - errors) + '</span></div>'
+        + '</div>'
+        + '<h2>যা যাচাই করবেন</h2>'
+        + '<table><thead><tr><th>#</th><th>অসঙ্গতি ও করণীয়</th>'
+        + '<th>যাচাইয়ের ফল</th></tr></thead><tbody>'
+        + probRows + '</tbody></table>'
+        + (notChecked.length
+          ? '<h2>যা যাচাই হয়নি</h2><ul>' + notChecked.map(function (x) {
+            return '<li>' + esc(x) + '</li>';
+          }).join('') + '</ul>' : '')
+        + '<p class="note">তৈরি: ' + printDate501() + '</p>'
+        + '</div></body></html>';
+    }
     // (helper-v62) Household annual-income total. Saved 0 is a
     // real value and counts; blank/null/non-numeric is missing.
     // Slim applied rows mark absent income unavailable — that is
@@ -3845,53 +4202,226 @@
         + ((result.wardCounts || []).length ? ' ওয়ার্ড: ' + result.wardCounts.slice(0, 12).map(function (w) { return esc(w.ward) + '=' + w.households; }).join(', ') + '.' : '') + '</p>'
         + (result.advisories.length ? auditFindingsHtml({ findings: [], advisories: result.advisories, notChecked: [], score: null, summary: { headName: 'ব্যাচ / ওয়ার্ড বিশ্লেষণ' } }, { key: 'batch-analytics', batch: true, headName: 'ব্যাচ / ওয়ার্ড বিশ্লেষণ' }) : '') + '</div></section>';
     }
+    /* ===== Print — GitHub ZIP reference design (helper-v72)
+     * Aishik Helper reference (permission granted): field
+     * list = A4 landscape সরেজমিন তদন্তের তালিকা table
+     * (content.js printList); field form = A4 portrait
+     * সরেজমিন যাচাই-ফর্ম page (khana/audit.js
+     * openFieldForm). Layout/CSS/labels copied from the
+     * reference; data mapped from Helper rows/audits. */
+    function bn501(v) {
+      return String(v == null ? '' : v)
+        .replace(/[0-9]/g, function (d) { return '০১২৩৪৫৬৭৮৯'[+d]; });
+    }
+    function printDate501(d) {
+      d = d || new Date();
+      return bn501(d.getDate()) + '/' + bn501(d.getMonth() + 1)
+        + '/' + bn501(d.getFullYear());
+    }
+    function printRelationBn501(m) {
+      var rel = String((m && (m.relation || m.relationship)) || '');
+      if (/[\u0980-\u09FF]/.test(rel)) return rel === 'নিজ' ? 'নিজ' : rel;
+      var id = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+      var byId = { 157: 'পিতা', 158: 'মাতা', 159: 'স্বামী', 160: 'পুত্র',
+        161: 'কন্যা', 173: 'দাদা', 174: 'দাদী', 175: 'ভাই', 176: 'বোন',
+        177: 'শ্বশুর', 178: 'শাশুড়ি', 179: 'দেবর', 180: 'ননদ',
+        182: 'পুত্রবধূ', 183: 'নাতি', 184: 'নাতনি', 186: 'স্ত্রী',
+        187: 'জামাতা', 260: 'নিজ', 262: 'বেতনভুক্ত গৃহকর্মী',
+        263: 'অন্যান্য আত্মীয়', 264: 'অনাত্মীয়', 265: 'শ্যালক/শ্যালিকা' };
+      if (byId[id]) return byId[id];
+      var byEn = { Father: 'পিতা', Mother: 'মাতা', Husband: 'স্বামী',
+        Wife: 'স্ত্রী', Son: 'পুত্র', Daughter: 'কন্যা', Self: 'নিজ',
+        'Head/Self': 'নিজ', Brother: 'ভাই', Sister: 'বোন' };
+      return byEn[rel] || rel;
+    }
+    function printContainers501(obj) {
+      var out = [];
+      [obj, obj && obj.application, obj && obj.data,
+        obj && obj.data && obj.data.application, obj && obj.summary,
+        obj && obj.beneficiary, obj && obj.head, obj && obj.applicant,
+        obj && obj.entry_user, obj && obj.created_by,
+        obj && obj.enumerator, obj && obj.collector]
+        .forEach(function (c) {
+          if (c && typeof c === 'object' && out.indexOf(c) < 0) out.push(c);
+        });
+      return out;
+    }
+    function printPick501(obj, keys) {
+      var cs = printContainers501(obj);
+      for (var i = 0; i < cs.length; i++) {
+        var v = pick(cs[i], keys);
+        if (v !== '' && v != null && typeof v !== 'object') return v;
+        if (v && typeof v === 'object') {
+          var nested = pick(v, ['name_bn', 'name_en', 'name', 'label',
+            'value_bn', 'value_en', 'value']);
+          if (nested) return nested;
+        }
+      }
+      return '';
+    }
+    function printPhotoSrc501(obj, slot) {
+      var keys = slot === 'house'
+        ? ['house_image', 'house_photo', 'house_image_url', 'house_photo_url']
+        : slot === 'signature'
+          ? ['signature', 'signature_image', 'signature_url', 'signature_image_url']
+          : ['image', 'photo', 'applicant_photo', 'applicant_image',
+            'image_url', 'photo_url', 'applicant_photo_url',
+            'applicant_image_url'];
+      var cs = printContainers501(obj);
+      if (obj && obj.images && typeof obj.images === 'object') {
+        cs.push(obj.images);
+        if (Array.isArray(obj.images.pulled)) {
+          for (var i = 0; i < obj.images.pulled.length; i++) {
+            var im = obj.images.pulled[i];
+            var s = String((im && (im.slot || im.field || im.name)) || '')
+              .toLowerCase();
+            var match = slot === 'house' ? /house/.test(s)
+              : slot === 'signature' ? /signature|sign/.test(s)
+                : /applicant|photo|image/.test(s);
+            if (match) {
+              var src = typeof im === 'string' ? im
+                : (im.dataUrl || im.url || im.src || im.path || '');
+              if (src) return String(src);
+            }
+          }
+        }
+      }
+      for (var j = 0; j < cs.length; j++) {
+        for (var k = 0; k < keys.length; k++) {
+          var v = cs[j][keys[k]];
+          if (Array.isArray(v)) v = v[0];
+          if (v && typeof v === 'object') {
+            v = v.dataUrl || v.url || v.src || v.path || '';
+          }
+          if (typeof v === 'string' && /^(https?:|data:image)/i.test(v)) {
+            return v;
+          }
+        }
+      }
+      return '';
+    }
+    function printSeverity501(f) {
+      return f.severity === 'high' ? { cls: 's3', label: 'ত্রুটি' }
+        : f.severity === 'advisory' ? { cls: 's1', label: 'সতর্কতা' }
+          : { cls: 's2', label: 'সতর্কতা' };
+    }
     function fieldVerificationHtml(payload, audit) {
       var normalized = normalizeAuditPayload(payload || {}, {
         listKind: audit && audit.listKind, source: audit && audit.source
       });
       var head = normalized.head, members = normalized.members;
-      var relationLabels = {};
-      Object.keys(AUDIT_RELATION_IDS).forEach(function (name) { relationLabels[AUDIT_RELATION_IDS[name]] = name; });
-      var mobile = normalizeMobileValue(pick(head, ['mobile_number', 'mobile', 'phone']));
-      var maskedMobile = mobile ? '•••••••' + mobile.slice(-3) : '';
+      var app = normalized.app || {};
+      var nameBn = pick(head, ['name_bn', 'name']) || '';
+      var nameEn = pick(head, ['name_en']) || '';
+      var ids = nirikkhaIds491(audit || {});
+      var appId = ids.applicationId
+        || exactIds498([head, app], []).applicationId || ids.draftId || '';
+      var area = [pick(head, ['village', 'village_name']),
+        head.ward_no ? 'ওয়ার্ড ' + bn501(head.ward_no) : '',
+        printPick501(app, ['union_name_bn', 'union_name', 'union']),
+        printPick501(app, ['upazila_name_bn', 'upazila_name', 'upazila']),
+        printPick501(app, ['district_name_bn', 'district_name', 'district'])]
+        .filter(Boolean).join(', ')
+        || String(head.address_text || head.address || '');
+      var collector = printPick501(app,
+        ['entry_user_name', 'created_by_name', 'enumerator_name',
+          'collector_name', 'entry_user', 'created_by', 'enumerator',
+          'collector']);
+      var wrong = nirikkhaWrongFindings491(audit || {});
+      function img501(src, label) {
+        return '<figure>' + (src
+          ? '<img src="' + esc(src) + '" alt="' + esc(label) + '">'
+          : '<div class="nophoto">ছবি নেই</div>')
+          + '<figcaption>' + esc(label) + '</figcaption></figure>';
+      }
       var memberRows = members.slice(0, 30).map(function (m, i) {
         var info = auditDobInfo(m);
-        var age = info.status === 'valid' ? Math.floor(ageFromDob(info.iso)) : '';
-        var relation = relationLabels[Number(pick(m, ['relation_id', 'relationship_id']) || 0)]
-          || String(m.relation || '');
-        return '<tr><td>' + (i + 1) + '</td><td>' + esc(pick(m, ['name_bn', 'name_en', 'name']) || '') + '</td><td>'
-          + esc(relation) + '</td><td>' + esc(age) + '</td><td>☐ Present &nbsp; ☐ Absent</td>'
-          + '<td>☐ ID seen &nbsp; ☐ Not seen</td><td style="min-width:150px"></td></tr>';
+        var age = info.status === 'valid'
+          ? Math.floor(ageFromDob(info.iso)) : '';
+        return '<tr><td>' + bn501(i + 1) + '</td><td>'
+          + esc(pick(m, ['name_bn', 'name']) || '')
+          + (pick(m, ['name_en'])
+            ? '<div class="en">' + esc(pick(m, ['name_en'])) + '</div>' : '')
+          + '</td><td>' + esc(printRelationBn501(m)) + '</td><td>'
+          + (age === '' ? '' : bn501(age))
+          + '</td><td class="c">☐</td></tr>';
       }).join('');
-      var findingRows = ((audit && audit.findings) || []).map(normalizeAuditFinding)
-        .concat(((audit && audit.advisories) || []).map(normalizeAuditFinding))
-        .map(function (f, i) {
-          return '<tr><td>' + (i + 1) + '</td><td>' + esc(f.code) + '<br>' + esc(f.category) + '<br>'
-            + esc(severityLabel(f.severity)) + '</td><td>' + esc(f.message) + '<div>Fix: ' + esc(f.fix) + '</div></td>'
-            + '<td>☐ Correct<br>☐ Wrong<br>☐ Not verified</td><td style="min-width:170px"></td></tr>';
-        }).join('');
-      return '<div data-print-portrait="1" style="font-family:Arial,sans-serif;color:#111">'
-        + '<h2 style="text-align:center;margin:0">Family Card Field Verification Form</h2>'
-        + '<p style="text-align:center;margin:4px 0 12px">A4 field copy — sensitive identity/bank numbers are intentionally minimised.</p>'
-        + '<table><tbody>'
-        + '<tr><th>Head</th><td>' + esc(pick(head, ['name_bn', 'name_en', 'name']) || '') + '</td>'
-        + '<th>Application ID</th><td>' + esc(nirikkhaIds491(audit || {}).applicationId || exactIds498([head, normalized && normalized.app], []).applicationId || '') + '</td></tr>'
-        + '<tr><th>Village / address</th><td>' + esc(pick(head, ['village', 'village_name', 'address_text', 'address']) || '') + '</td>'
-        + '<th>Ward</th><td>' + esc(pick(head, ['ward_no', 'ward']) || '') + '</td></tr>'
-        + '<tr><th>Mobile (masked)</th><td>' + esc(maskedMobile) + '</td>'
-        + '<th>Audit score</th><td>' + esc(audit && audit.score != null ? audit.score : '') + '</td></tr>'
-        + '</tbody></table>'
-        + '<h3>Members</h3><table><thead><tr><th>#</th><th>Name</th><th>Relation</th><th>Age</th><th>Present?</th><th>Identity</th><th>Comment</th></tr></thead><tbody>'
+      var probRows = wrong.length ? wrong.map(function (f, i) {
+        var sev = printSeverity501(f);
+        return '<tr><td>' + bn501(i + 1) + '</td><td>'
+          + '<span class="sev ' + sev.cls + '">' + sev.label + '</span>'
+          + '<p><b>✖</b> ' + esc(f.categoryBn + ' — ' + f.message) + '</p>'
+          + (f.fix ? '<p><b>✔</b> করণীয়: ' + esc(f.fix) + '</p>' : '')
+          + '</td><td class="res"><label>☐ সঠিক পাওয়া গেছে</label>'
+          + '<label>☐ সংশোধন প্রয়োজন</label>'
+          + '<label>☐ খানা পাওয়া যায়নি</label></td></tr>';
+      }).join('')
+        : '<tr><td colspan="3" style="text-align:center;color:#6b7280">'
+          + 'কোনো অসঙ্গতি নেই — সদস্য-তালিকা ও ছবি মিলিয়ে নিন।</td></tr>';
+      var notChecked = nirikkhaNotCheckedBn491(audit && audit.notChecked);
+      return '<!doctype html><html lang="bn"><head><meta charset="utf-8">'
+        + '<title>' + esc(nameBn || 'খানা') + ' — সরেজমিন যাচাই-ফর্ম</title>'
+        + '<style>'
+        + '@font-face{font-family:"F Purno";src:local("Purno Regular"),local("Purno"),local("BCC Purno Regular");size-adjust:130%;unicode-range:U+0980-09FF}'
+        + '@font-face{font-family:"F Purno";src:local("Purno Bold"),local("BCC Purno Bold");font-weight:700;size-adjust:130%;unicode-range:U+0980-09FF}'
+        + '*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#1f2430;font:15px/1.55 Arial,"F Purno","Nirmala UI",sans-serif}'
+        + '.bar{position:sticky;top:0;display:flex;gap:12px;align-items:center;padding:10px 20px;background:#0f2f57;color:#fff}'
+        + '.bar button{font:inherit;font-weight:700;padding:6px 16px;border-radius:8px;border:0;background:#fff;color:#0f2f57;cursor:pointer}'
+        + '.page{max-width:820px;margin:18px auto;background:#fff;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:28px 32px}'
+        + 'h1{font-size:21px;margin:0}h2{font-size:16px;color:#1d4f8f;margin:20px 0 8px;padding-bottom:4px;border-bottom:2px solid #dbe4f0}'
+        + '.top{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:start;border-bottom:1px solid #e3e6eb;padding-bottom:12px}.sub{color:#6b7280;font-size:13px}'
+        + '.ph{display:flex;gap:8px}.ph figure{margin:0;text-align:center}.ph img,.nophoto{display:block;height:92px;max-width:160px;object-fit:cover;border:1px solid #e3e6eb;border-radius:4px}'
+        + '.nophoto{width:86px;display:flex;align-items:center;justify-content:center;color:#6b7280;font-size:12px;background:#f7f8fa}.ph figcaption{font-size:11.5px;color:#6b7280}'
+        + '.info{display:grid;grid-template-columns:110px 1fr 110px 1fr;gap:4px 12px;margin-top:12px;font-size:14px}.info dt{color:#6b7280}.info dd{margin:0}'
+        + 'table{width:100%;border-collapse:collapse;font-size:14px}th,td{border:1px solid #cfd6e0;padding:6px 8px;vertical-align:top;text-align:left}th{background:#eaf0f8}'
+        + 'td.c{text-align:center;width:70px}.en{font-size:12px;color:#6b7280}td.res{width:175px}td.res label{display:block;font-size:13px}td p{margin:2px 0}'
+        + '.sev{display:inline-block;font-size:11px;font-weight:700;padding:0 6px;border-radius:4px}.s4,.s3{background:#fde2e1;color:#b42318}.s2{background:#fef3c7;color:#92400e}.s1{background:#e0ecff;color:#1d5fc4}'
+        + '.lines div{border-bottom:1px dashed #b8c0cc;height:28px}.sign{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:34px;text-align:center;font-size:13px}.sign div{border-top:1px solid #1f2430;padding-top:4px}'
+        + '.note{margin-top:16px;font-size:12px;color:#6b7280}'
+        + '@media print{body{background:#fff}.bar{display:none}.page{box-shadow:none;margin:0;max-width:none;padding:10mm 12mm}@page{size:A4;margin:0}}'
+        + '</style></head><body>'
+        + '<div class="bar"><b>সরেজমিন যাচাই-ফর্ম</b>'
+        + '<button onclick="print()">প্রিন্ট করুন</button></div>'
+        + '<div class="page"><div class="top"><div>'
+        + '<h1>সরেজমিন যাচাই-ফর্ম</h1>'
+        + '<div class="sub">সমাজসেবা অধিদপ্তর · ফ্যামিলি কার্ড আবেদন</div></div>'
+        + '<div class="ph">'
+        + img501(printPhotoSrc501(payload, 'applicant'), 'আবেদনকারী')
+        + img501(printPhotoSrc501(payload, 'house'), 'বাসা')
+        + '</div></div>'
+        + '<dl class="info"><dt>আবেদনকারী</dt><dd>' + esc(nameBn)
+        + (nameEn ? '<div class="en">' + esc(nameEn) + '</div>' : '')
+        + '</dd><dt>আবেদন আইডি</dt><dd>' + bn501(appId) + '</dd>'
+        + '<dt>পিতা</dt><dd>'
+        + esc(pick(head, ['father_name_bn', 'father_name']) || '')
+        + '</dd><dt>মোবাইল</dt><dd>'
+        + esc(normalizeMobileValue(pick(head,
+          ['mobile_number', 'mobile', 'phone'])) || '')
+        + '</dd><dt>ঠিকানা</dt><dd style="grid-column:span 3">'
+        + esc(area) + '</dd>'
+        + (collector ? '<dt>তথ্যসংগ্রাহক</dt>'
+          + '<dd style="grid-column:span 3">' + esc(collector) + '</dd>' : '')
+        + '</dl>'
+        + '<h2>সদস্য-তালিকা (খানায় মিলিয়ে নিন)</h2>'
+        + '<table><thead><tr><th>#</th><th>নাম</th><th>সম্পর্ক</th>'
+        + '<th>বয়স</th><th>মিলেছে</th></tr></thead><tbody>'
         + memberRows + '</tbody></table>'
-        + '<h3>Findings and outcomes</h3>'
-        + (findingRows ? '<table><thead><tr><th>#</th><th>Code</th><th>Finding</th><th>Outcome</th><th>Comment</th></tr></thead><tbody>' + findingRows + '</tbody></table>'
-          : '<p>No findings. ☐ Verified correct &nbsp; ☐ Correction needed</p>')
-        + (((audit && audit.notChecked) || []).length
-          ? '<h3>Not checked</h3><ul>' + audit.notChecked.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '')
-        + '<h3>Overall outcome</h3><p>☐ Correct &nbsp; ☐ Correction needed &nbsp; ☐ Not verified &nbsp; ☐ Household not found</p>'
-        + '<p>Comments:</p><p style="border-bottom:1px solid #999;height:24px"></p><p style="border-bottom:1px solid #999;height:24px"></p>'
-        + '<table style="margin-top:24px"><tbody><tr><td>Verifier name:<br><br>Signature:<br><br>Date:</td>'
-        + '<td>Head signature / thumb impression:<br><br><br>Date:</td></tr></tbody></table></div>';
+        + '<h2>যা যাচাই করবেন</h2>'
+        + '<table><thead><tr><th>#</th><th>অসঙ্গতি ও করণীয়</th>'
+        + '<th>যাচাইয়ের ফল</th></tr></thead><tbody>'
+        + probRows + '</tbody></table>'
+        + (notChecked.length
+          ? '<h2>যা যাচাই হয়নি</h2><ul>' + notChecked.map(function (x) {
+            return '<li>' + esc(x) + '</li>';
+          }).join('') + '</ul>' : '')
+        + '<h2>সার্বিক মন্তব্য</h2>'
+        + '<div class="lines"><div></div><div></div><div></div></div>'
+        + '<div class="sign"><div>যাচাইকারীর নাম</div><div>পদবি</div>'
+        + '<div>তারিখ</div><div>স্বাক্ষর</div></div>'
+        + '<p class="note">এটি তথ্য যাচাইয়ের ফর্ম, কারও বিরুদ্ধে ব্যবস্থার '
+        + 'সুপারিশ নয়; প্রতিটি অসঙ্গতির নির্দোষ ব্যাখ্যাও থাকতে পারে — '
+        + 'যা পাওয়া গেছে তা-ই লিখুন। তৈরি: ' + printDate501() + '</p>'
+        + '</div></body></html>';
     }
     function auditPanelRecord(payload, meta) {
       meta = Object.assign({}, meta || {});
@@ -5029,7 +5559,10 @@
         helperState.jsonDuplicates = [];
         helperState.jsonProgress = 'Current panel checked: score ' + audit.score;
         helperState.lastAudit = audit;
-        if (helperIsOpen()) helperState.popupKey = audit.key;
+        if (helperIsOpen()) {
+          helperState.popupKey = auditNeedsPopup500(audit)
+            ? audit.key : '';
+        }
         window.dispatchEvent(new CustomEvent('FC_HELPER2_CHECK_CURRENT_RESULT', {
           detail: { success: true, requestId: detail.requestId || '', audit: audit }
         }));
@@ -5143,6 +5676,10 @@
       if (helperState.running || helperState.zipRunning) return { done: 0, failed: 0, message: 'Helper operation already running' };
       rows = (rows || []).filter(function (r) { return r && r.id && !(helperState.notes[r.key] && helperState.notes[r.key].locked); }).slice(0, 500);
       helperState.running = true; helperState.stop = false;
+      // Full/list check = summary only, never a popup.
+      // One-check sets its popup after batchCheck returns,
+      // and only for a problem audit (helper-v71).
+      helperState.popupKey = '';
       var done = 0, failed = 0, index = 0, lastRender = 0, lastError = '';
       async function worker() {
         while (!helperState.stop && index < rows.length) {
@@ -5320,21 +5857,175 @@
     }
     function printHtml(title, body) {
       var frame = document.createElement('iframe');
-      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+      frame.setAttribute('aria-hidden', 'true');
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
       document.body.appendChild(frame);
       var doc = frame.contentWindow.document;
       doc.open();
-      var portrait = body.indexOf('data-print-portrait="1"') >= 0;
-      doc.write('<!doctype html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>@page{size:A4 ' + (portrait ? 'portrait' : 'landscape') + ';margin:10mm}body{font-family:Arial,sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:4px;text-align:left;vertical-align:top}</style></head><body>' + body + '</body></html>');
+      // Reference print documents are complete HTML pages
+      // with their own @page/CSS — write them as-is.
+      if (/^\s*<!doctype html>/i.test(String(body || ''))) {
+        doc.write(body);
+      } else {
+        var portrait = body.indexOf('data-print-portrait="1"') >= 0;
+        doc.write('<!doctype html><html lang="bn"><head><meta charset="utf-8"><title>'
+          + esc(title) + '</title><style>@page{size:A4 '
+          + (portrait ? 'portrait' : 'landscape')
+          + ';margin:10mm}body{font-family:Arial,"Nirmala UI",sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:4px;text-align:left;vertical-align:top}</style></head><body>'
+          + body + '</body></html>');
+      }
       doc.close();
-      setTimeout(function () { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) {} setTimeout(function () { frame.remove(); }, 1000); }, 250);
+      var go = function () {
+        try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+        catch (e) {}
+        setTimeout(function () { frame.remove(); }, 1000);
+      };
+      if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(go);
+      else setTimeout(go, 300);
     }
     function fieldListHtml(rows) {
-      return '<h2>Family Card field list</h2><table><thead><tr><th>#</th><th>Application</th><th>Status/date</th><th>Applicant</th><th>Mobile</th><th>ID/DOB</th><th>Village/ward</th><th>Members</th><th>Server Score</th><th>Calculated PMT</th><th>Audit Score</th><th>Note/tags</th><th>Top problems</th></tr></thead><tbody>' +
-        rows.map(function (r, i) {
-          var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
-          return '<tr><td>' + (i + 1) + '</td><td>' + esc(r.id) + '</td><td>' + esc(r.status + ' ' + r.date) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.mobile) + '</td><td>' + esc(r.nid + ' ' + r.dob) + '</td><td>' + esc(r.village + ' ' + r.ward) + '</td><td>' + esc(r.members) + '</td><td>' + esc(r.serverScore == null ? '' : r.serverScore) + '</td><td>' + esc(a && a.pmtCalculated && a.pmtCalculated.available ? a.pmtCalculated.score : '') + '</td><td>' + esc(a ? a.score : '') + '</td><td>' + esc((n.note || '') + ' ' + (n.tags || []).join(',')) + '</td><td>' + esc(a ? a.topFindings.map(function (f) { var mf = normalizeAuditFinding(f); return '[' + mf.code + ' ' + mf.category + '] ' + mf.message + ' Fix: ' + mf.fix; }).join('; ') + (((a.advisories || []).length) ? ' Advisory: ' + a.advisories.map(function (f) { return normalizeAuditFinding(f).message; }).join('; ') : '') : '') + '</td></tr>';
-        }).join('') + '</tbody></table>';
+      // Reference printList: sorted গ্রাম → ওয়ার্ড →
+      // তথ্যসংগ্রাহক, A4 landscape, 7 columns.
+      var list = (rows || []).slice().map(function (r) {
+        var a = helperState.audits[r.key];
+        var n = helperState.notes[r.key] || {};
+        var raw = r.raw || {};
+        return {
+          row: r, audit: a, note: n,
+          id: r.applicationId || r.familyId || r.id || '',
+          village: r.village || (a && a.summary && a.summary.village) || '',
+          ward: r.ward || (a && a.summary && a.summary.ward) || '',
+          col: printPick501(raw, ['entry_user_name', 'created_by_name',
+            'enumerator_name', 'collector_name', 'entry_user',
+            'created_by', 'enumerator', 'collector']),
+          husband: printPick501(raw, ['spouse_name_bn', 'husband_name_bn',
+            'spouse_name', 'husband_name']),
+          father: printPick501(raw, ['father_name_bn', 'father_name'])
+        };
+      });
+      var cmp = function (a, b) {
+        return String(a || '').localeCompare(String(b || ''), 'bn',
+          { numeric: true, sensitivity: 'base' });
+      };
+      list.sort(function (a, b) {
+        return cmp(a.village, b.village) || cmp(a.ward, b.ward)
+          || cmp(a.col, b.col) || cmp(a.id, b.id);
+      });
+      function prob501(x) {
+        var a = x.audit;
+        if (!a) return '<span class="na">চেক হয়নি</span>';
+        var wrong = nirikkhaWrongFindings491(a);
+        var calc = a.pmtCalculated;
+        var scoreLine = '<div class="en">PMT হিসাব: '
+          + (calc && calc.available ? bn501(calc.score) : '—')
+          + ' · সার্ভার: '
+          + (a.serverScore == null ? '—' : bn501(a.serverScore))
+          + ' · নিরীক্ষা: ' + bn501(a.score) + '/100</div>';
+        if (!wrong.length) {
+          return '<span class="ok">✔ সমস্যা নেই</span>' + scoreLine;
+        }
+        return '<div class="pl">' + wrong.map(function (f) {
+          var sev = printSeverity501(f);
+          return '<span><b class="' + sev.cls + '">' + sev.label
+            + '</b> ' + esc(f.categoryBn + ' — ' + f.message) + '</span>';
+        }).join('<i> · </i>') + '</div>' + scoreLine;
+      }
+      function memb501(x) {
+        var a = x.audit;
+        var members = a && a.summary && a.summary.members;
+        if (members && members.length) {
+          return '<b>' + bn501(members.length) + ' জন</b> — '
+            + members.map(function (m) {
+              var rel = printRelationBn501(
+                { relation_id: m.relation, relation: m.relation });
+              return esc(m.name)
+                + (rel && rel !== 'নিজ'
+                  ? ' <span class="en">(' + esc(rel) + ')</span>' : '');
+            }).join(', ');
+        }
+        if (x.row.members) {
+          return '<b>' + bn501(x.row.members) + ' জন</b> '
+            + '<span class="na">(নাম: চেক হয়নি)</span>';
+        }
+        return '<span class="na">চেক হয়নি</span>';
+      }
+      function comment501(x) {
+        var parts = [];
+        if (x.note.tags && x.note.tags.length) {
+          parts.push('<span class="note">🏷 '
+            + esc(x.note.tags.join(', ')) + '</span>');
+        }
+        if (x.note.note) {
+          parts.push('<span class="note">📝 ' + esc(x.note.note) + '</span>');
+        }
+        return parts.join(' ') || '<span class="na">—</span>';
+      }
+      var title = 'সরেজমিন তদন্তের তালিকা';
+      var kindLabel = helperState.listKind
+        ? (LIST_KIND_LABELS[helperState.listKind] || helperState.listKind) : '';
+      return '<!doctype html><html lang="bn"><head><meta charset="utf-8">'
+        + '<title>' + title + '</title><style>'
+        + '@font-face{font-family:"P Purno";src:local("Purno Regular"),local("Purno"),local("BCC Purno Regular");size-adjust:130%;unicode-range:U+0980-09FF}'
+        + '@font-face{font-family:"P Purno";src:local("Purno Bold"),local("BCC Purno Bold");font-weight:700;size-adjust:130%;unicode-range:U+0980-09FF}'
+        + '@page{size:A4 landscape;margin:8mm}'
+        + '*{box-sizing:border-box}body{margin:0;font:10.5px/1.35 Arial,"P Purno","Nirmala UI",sans-serif;color:#111}'
+        + 'h1{font-size:15px;margin:0}.sub{font-size:10px;color:#444;margin:2px 0 6px}'
+        + 'table{width:100%;border-collapse:collapse;table-layout:fixed}'
+        + 'thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}'
+        + 'th,td{border:1px solid #888;padding:3px 4px;vertical-align:top;text-align:left;word-wrap:break-word}'
+        + 'th{background:#e8edf4;font-size:10px}'
+        + 'td.n{text-align:center}.mono{font-family:Arial,sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}'
+        + '.en{color:#555;font-size:9.5px}'
+        + 'b.s4,b.s3{color:#b42318}b.s2{color:#92400e}b.s1{color:#1d5fc4}.pl i{color:#999;font-style:normal}'
+        + '.na{color:#777}.ok{color:#0a7a45}.note{padding:0 3px;background:#fff6d6;border:1px solid #e9d27a}'
+        + '.pics{display:flex;gap:3px;align-items:flex-end;margin-bottom:2px}.pics img{border:1px solid #aaa;border-radius:2px}'
+        + '.pics .ph{width:32px;height:40px;object-fit:cover}.pics .hs{height:40px;max-width:60px;object-fit:cover}.pics .sg{height:20px;max-width:64px;object-fit:contain;background:#fff}'
+        + '</style></head><body>'
+        + '<h1>' + title + '</h1>'
+        + '<div class="sub">' + (kindLabel ? esc(kindLabel) + ' · ' : '')
+        + bn501(list.length) + 'টি · গ্রাম → ওয়ার্ড → তথ্যসংগ্রাহক অনুযায়ী সাজানো'
+        + ' · প্রিন্ট: ' + printDate501() + '</div>'
+        + '<table><colgroup><col style="width:2.4%"><col style="width:9%">'
+        + '<col style="width:19%"><col style="width:10.6%">'
+        + '<col style="width:14%"><col style="width:17%">'
+        + '<col style="width:28%"></colgroup>'
+        + '<thead><tr><th>#</th>'
+        + '<th>আবেদন আইডি · যাচাই অবস্থা · তারিখ</th>'
+        + '<th>আবেদনকারী (ছবি · বাসা · স্বাক্ষর · নাম · স্বামী/পিতা · মোবাইল · এনআইডি)</th>'
+        + '<th>গ্রাম · ওয়ার্ড · তথ্যসংগ্রাহক</th><th>সদস্য</th>'
+        + '<th>মন্তব্য</th><th>অসঙ্গতি (খানা নিরীক্ষা)</th></tr></thead><tbody>'
+        + list.map(function (x, i) {
+          var r = x.row;
+          var photo = printPhotoSrc501(r.raw, 'applicant');
+          var house = printPhotoSrc501(r.raw, 'house');
+          var sign = printPhotoSrc501(r.raw, 'signature');
+          var dateText = String(r.date || '').slice(0, 10);
+          return '<tr><td class="n">' + bn501(i + 1) + '</td>'
+            + '<td><span class="mono">' + esc(x.id) + '</span>'
+            + (r.status ? '<div class="en">' + esc(r.status) + '</div>' : '')
+            + (dateText ? '<div class="en">' + esc(dateText) + '</div>' : '')
+            + '</td><td>'
+            + (photo || house || sign
+              ? '<div class="pics">'
+                + (photo ? '<img class="ph" src="' + esc(photo) + '" alt="ছবি">' : '')
+                + (house ? '<img class="hs" src="' + esc(house) + '" alt="বাসা">' : '')
+                + (sign ? '<img class="sg" src="' + esc(sign) + '" alt="স্বাক্ষর">' : '')
+                + '</div>' : '')
+            + '<b>' + esc(r.name) + '</b>'
+            + (x.husband ? '<div>স্বামী: ' + esc(x.husband) + '</div>'
+              : x.father ? '<div>পিতা: ' + esc(x.father) + '</div>' : '')
+            + (r.mobile ? '<div class="mono">📞 ' + esc(r.mobile) + '</div>' : '')
+            + '<div class="en"><span class="mono">'
+            + esc(r.nid || '—') + '</span>'
+            + (r.dob ? ' · জন্ম: ' + esc(r.dob) : '') + '</div></td>'
+            + '<td>' + esc(x.village || '—')
+            + (x.ward ? ' · ওয়ার্ড ' + esc(bn501(x.ward)) : '')
+            + '<div class="en">' + esc(x.col || '') + '</div></td>'
+            + '<td>' + memb501(x) + '</td>'
+            + '<td>' + comment501(x) + '</td>'
+            + '<td>' + prob501(x) + '</td></tr>';
+        }).join('')
+        + '</tbody></table></body></html>';
     }
 
     /* ===== Helper Save ZIP (helper-v40) =====
@@ -5832,6 +6523,7 @@
       copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
       download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
       stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
+      alert: '<path d="M12 3.5 22 20.5H2z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.4" r=".6"/>',
       desktop: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
       trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>',
       list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
@@ -6135,12 +6827,113 @@
         '#fc-helper-root .fch-nir-copy-btn:disabled{opacity:.5;cursor:not-allowed}#fc-helper-root .fch-nir-copy-btn.is-copied{background:#ecfdf5;border-color:#6ee7b7;color:#047857}' +
         '#fc-helper-root .fch-nir-note-include,#fc-helper-root .fch-nir-note-feedback,#fc-helper-root .fch-nir-copy-hint,#fc-helper-root .fch-nir-copy-status{font-size:11.5px;color:var(--fch-muted)}' +
         '#fc-helper-root .fch-nir-copy-fallback{display:block;width:100%;box-sizing:border-box;margin-top:6px;font:inherit;font-size:12px;padding:6px 8px;border:1px solid var(--fch-border);border-radius:6px}' +
-        '#fc-helper-root .fch-popup-backdrop{position:fixed;inset:0;z-index:2147483002;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box}' +
-        '#fc-helper-root .fch-popup-box{width:min(640px,100%);max-height:92dvh;overflow-y:auto;background:var(--fch-surface);color:var(--fch-text);border:1px solid var(--fch-border);border-radius:12px;box-shadow:var(--fch-shadow-sm);padding:14px;box-sizing:border-box}' +
+        '#fc-helper-root .fch-popup-backdrop{position:fixed;inset:0;z-index:2147483002;background:rgba(15,23,42,.55);-webkit-backdrop-filter:blur(8px) saturate(120%);backdrop-filter:blur(8px) saturate(120%);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box}' +
+        /* (helper-v71) Exact previous audit glass box
+           (.fch-json-result material): translucent white
+           gradient, slate border, inset highlight, blur. */
+        '#fc-helper-root .fch-popup-box.fch-audit-glass-box{width:min(640px,100%);max-height:92dvh;overflow-y:auto;background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(241,245,249,.9));color:var(--fch-text);border:1px solid #cbd5e1;border-radius:10px;box-shadow:inset 0 1px 0 #fff,0 14px 30px -24px rgba(15,23,42,.65);-webkit-backdrop-filter:blur(12px) saturate(115%)!important;backdrop-filter:blur(12px) saturate(115%)!important;padding:14px;box-sizing:border-box}' +
+        '#fc-helper-root.fch-dark .fch-popup-box.fch-audit-glass-box{background:linear-gradient(180deg,rgba(30,41,59,.95),rgba(15,23,42,.92));border-color:rgba(148,163,184,.38);box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 14px 30px -24px rgba(0,0,0,.85)}' +
+        /* (helper-v71) Popup professional glass, previous
+           audit style: blue/green radial tints over frosted
+           readable white, coloured severity finding boxes,
+           severity pills, glass score/note/buttons. */
+        '#fc-helper-root .fch-popup-box.fch-audit-glass-box{background:radial-gradient(320px 130px at 4% -55px,rgba(59,130,246,.42),rgba(59,130,246,0) 72%),radial-gradient(300px 130px at 98% -60px,rgba(16,185,129,.34),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(255,255,255,.94),rgba(241,245,249,.88));-webkit-backdrop-filter:blur(16px) saturate(160%)!important;backdrop-filter:blur(16px) saturate(160%)!important}' +
+        '#fc-helper-root.fch-dark .fch-popup-box.fch-audit-glass-box{background:radial-gradient(320px 130px at 4% -55px,rgba(59,130,246,.26),rgba(59,130,246,0) 72%),radial-gradient(300px 130px at 98% -60px,rgba(16,185,129,.22),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(30,41,59,.95),rgba(15,23,42,.92))}' +
+        '#fc-helper-root .fch-popup-backdrop{-webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%)}' +
+        '#fc-helper-root .fch-popup-box .fch-popup-score{display:flex;flex-wrap:wrap;gap:6px 14px;padding:9px 11px;border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,.78),rgba(239,246,255,.62));border:1px solid rgba(255,255,255,.86);box-shadow:inset 0 1px 0 rgba(255,255,255,.98),0 10px 22px -16px rgba(37,99,235,.55);font-size:12.5px;font-weight:650}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-popup-score{background:linear-gradient(180deg,rgba(63,63,70,.66),rgba(39,39,42,.54));border-color:rgba(255,255,255,.2)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-scores{padding:9px 11px;border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(241,245,249,.58));border:1px solid rgba(255,255,255,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.95)}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-scores{background:linear-gradient(180deg,rgba(63,63,70,.62),rgba(39,39,42,.52));border-color:rgba(255,255,255,.18)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-group-title{color:#1c3b68;font-size:13px;font-weight:800;margin-top:12px}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-group-title{color:#bfdbfe}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-table{border-collapse:separate;border-spacing:0 6px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row td{border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;box-shadow:inset 0 1px 0 rgba(255,255,255,.85);padding:8px 7px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row td:first-child{border-left:5px solid #64748b;border-radius:10px 0 0 10px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row td:last-child{border-right:1px solid #cbd5e1;border-radius:0 10px 10px 0}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.sev-error td{background:linear-gradient(180deg,rgba(254,242,242,.96),rgba(254,226,226,.9))}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.sev-error td:first-child{border-left-color:#b91c1c}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.sev-warning td{background:linear-gradient(180deg,rgba(255,251,235,.96),rgba(254,243,199,.9))}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.sev-warning td:first-child{border-left-color:#b45309}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-row.sev-error td{background:rgba(69,10,10,.72)}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-row.sev-warning td{background:rgba(69,26,3,.72)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-sev{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;color:#fff!important;font-size:11px;font-weight:800;box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-sev.sev-error{background:linear-gradient(180deg,#b91c1c,#7f1d1d);border:1px solid #450a0a}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-sev.sev-warning{background:linear-gradient(180deg,#b45309,#92400e);border:1px solid #78350f}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-action,#fc-helper-root .fch-popup-box .fch-nir-copy-btn{border-color:rgba(255,255,255,.72);background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.78),rgba(226,232,240,.62));box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 8px 18px -12px rgba(15,23,42,.55)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-note{background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(248,250,252,.84));border-color:rgba(148,163,184,.45);box-shadow:inset 0 1px 0 #fff}' +
+        '#fc-helper-root .fch-popup-close{width:30px;height:30px;border-radius:6px;border:1px solid rgba(255,255,255,.72);background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(226,232,240,.56));color:var(--fch-danger);box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 8px 18px -12px rgba(15,23,42,.55);cursor:pointer;font-size:15px;line-height:1}' +
         '#fc-helper-root .fch-popup-head{display:flex;align-items:center;justify-content:space-between;gap:8px}' +
         '#fc-helper-root .fch-popup-body{margin-top:8px}#fc-helper-root .fch-popup-tools{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}' +
         '#fc-helper-root .fch-result-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}' +
-        '@media(max-width:760px){#fc-helper-root .fch-popup-backdrop{padding:0;align-items:flex-end}#fc-helper-root .fch-popup-box{max-width:none;max-height:96dvh;border-radius:12px 12px 0 0}}' +
+        '@media(max-width:760px){#fc-helper-root .fch-popup-backdrop{padding:0;align-items:flex-end}#fc-helper-root .fch-popup-box.fch-audit-glass-box{max-width:none;max-height:96dvh;border-radius:10px 10px 0 0}}' +
+        /* (helper-v72) Popup professional clean: clean
+           white/glass, clear hierarchy, spacing,
+           typography, restrained severity boxes,
+           aligned buttons/icons, score boxes grid. */
+        '#fc-helper-root .fch-popup-backdrop{background:rgba(15,23,42,.48);-webkit-backdrop-filter:blur(10px) saturate(120%);backdrop-filter:blur(10px) saturate(120%);padding:18px}' +
+        '#fc-helper-root .fch-popup-box.fch-audit-glass-box{width:min(680px,100%);background:linear-gradient(180deg,rgba(255,255,255,.98),rgba(248,250,252,.96));border:1px solid rgba(203,213,225,.9);border-radius:16px;box-shadow:inset 0 1px 0 #fff,0 24px 60px -24px rgba(15,23,42,.45);-webkit-backdrop-filter:blur(18px) saturate(140%)!important;backdrop-filter:blur(18px) saturate(140%)!important;padding:20px 20px 16px;color:#0f172a;font-size:13.5px;line-height:1.55}' +
+        '#fc-helper-root.fch-dark .fch-popup-box.fch-audit-glass-box{background:linear-gradient(180deg,rgba(30,41,59,.97),rgba(15,23,42,.96));border-color:rgba(148,163,184,.35);color:#f1f5f9}' +
+        '#fc-helper-root .fch-popup-head{align-items:flex-start;padding-bottom:12px;border-bottom:1px solid #e2e8f0}' +
+        '#fc-helper-root.fch-dark .fch-popup-head{border-bottom-color:rgba(148,163,184,.25)}' +
+        '#fc-helper-root .fch-popup-head .fch-title-group{display:flex;flex-direction:column;align-items:flex-start;gap:7px;min-width:0}' +
+        '#fc-helper-root .fch-popup-head .fch-title{font-size:17px;font-weight:750;line-height:1.3;color:#0f2f57;margin:0;overflow-wrap:anywhere}' +
+        '#fc-helper-root.fch-dark .fch-popup-head .fch-title{color:#e2e8f0}' +
+        '#fc-helper-root .fch-popup-close{flex:0 0 32px;width:32px;height:32px;border-radius:999px;border:1px solid #e2e8f0;background:#fff;color:#64748b;box-shadow:0 1px 2px rgba(15,23,42,.06);font-size:16px;display:grid;place-items:center}' +
+        '#fc-helper-root .fch-popup-close:hover{color:#b91c1c;border-color:#fecaca;background:#fef2f2}' +
+        '#fc-helper-root .fch-popup-body{margin-top:14px;display:flex;flex-direction:column;gap:12px}' +
+        '#fc-helper-root .fch-popup-score{display:flex;flex-wrap:wrap;gap:6px 16px;padding:0;border:0;background:none;box-shadow:none;font-size:12.5px;font-weight:600;color:#475569}' +
+        '#fc-helper-root .fch-score-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:0;border:0;background:none;box-shadow:none}' +
+        '#fc-helper-root .fch-score-box{display:flex;align-items:center;gap:10px;min-width:0;padding:11px 12px;border-radius:12px;background:rgba(255,255,255,.82);border:1px solid #e2e8f0;box-shadow:inset 0 1px 0 #fff,0 1px 2px rgba(15,23,42,.04)}' +
+        '#fc-helper-root.fch-dark .fch-score-box{background:rgba(30,41,59,.82);border-color:rgba(148,163,184,.28);box-shadow:none}' +
+        '#fc-helper-root .fch-score-box-icon{flex:0 0 34px;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:#eff6ff;color:#2563eb;border:1px solid #dbeafe}' +
+        '#fc-helper-root .fch-score-box.is-server .fch-score-box-icon{background:#ecfdf5;color:#059669;border-color:#d1fae5}' +
+        '#fc-helper-root .fch-score-box.is-audit .fch-score-box-icon{background:#fffbeb;color:#b45309;border-color:#fde68a}' +
+        '#fc-helper-root .fch-score-box-icon .fch-icon{width:17px;height:17px}' +
+        '#fc-helper-root .fch-score-box-text{display:flex;flex-direction:column;min-width:0;line-height:1.3}' +
+        '#fc-helper-root .fch-score-box-label{font-size:11px;font-weight:650;color:#64748b;line-height:1.3}' +
+        '#fc-helper-root .fch-score-box-value{font-size:19px;font-weight:800;color:#0f172a;font-variant-numeric:tabular-nums;line-height:1.2}' +
+        '#fc-helper-root.fch-dark .fch-score-box-value{color:#f8fafc}' +
+        '#fc-helper-root .fch-score-box-value small{font-size:12px;font-weight:650;color:#94a3b8}' +
+        '#fc-helper-root .fch-score-box-sub{font-size:11px;font-weight:600;color:#64748b;line-height:1.3}' +
+        '#fc-helper-root .fch-score-box.is-server .fch-score-box-sub{color:#059669}' +
+        '#fc-helper-root .fch-score-id{grid-column:1/-1;display:flex;justify-content:flex-start}' +
+        '#fc-helper-root .fch-nir-scores .fch-nir-score-reason{grid-column:1/-1}' +
+        '@media(max-width:560px){#fc-helper-root .fch-score-grid{grid-template-columns:1fr 1fr}#fc-helper-root .fch-score-box.is-audit{grid-column:1/-1}#fc-helper-root .fch-popup-box.fch-audit-glass-box{padding:16px 14px 12px}}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-select-bar{display:flex;align-items:center;gap:7px;margin:0;padding:9px 11px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;font-size:12.5px;font-weight:600;color:#475569}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-select-bar{background:rgba(30,41,59,.7);border-color:rgba(148,163,184,.25);color:#cbd5e1}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-group-title{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:750;color:#0f2f57;margin:4px 0 0}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-table{border-collapse:separate;border-spacing:0 8px;margin-top:-4px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row td{background:#fff;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;box-shadow:none;padding:10px 9px;vertical-align:top}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-row td{background:rgba(30,41,59,.75);border-color:rgba(148,163,184,.25)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row td:first-child{border-left:4px solid #94a3b8;border-radius:12px 0 0 12px;width:30px;text-align:center}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row td:last-child{border-right:1px solid #e2e8f0;border-radius:0 12px 12px 0;width:84px;text-align:right}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.sev-error td{background:#fffafa}#fc-helper-root .fch-popup-box .fch-nir-row.sev-error td:first-child{border-left-color:#dc2626}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.sev-warning td{background:#fffdf5}#fc-helper-root .fch-popup-box .fch-nir-row.sev-warning td:first-child{border-left-color:#d97706}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-row.is-selected td{background:#eff6ff}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-sev{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:750;box-shadow:none}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-sev.sev-error{background:#fef2f2;color:#b91c1c!important;border:1px solid #fecaca}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-sev.sev-warning{background:#fffbeb;color:#92400e!important;border:1px solid #fde68a}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-field{font-weight:700;color:#0f172a}#fc-helper-root.fch-dark .fch-popup-box .fch-nir-field{color:#f1f5f9}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-fix{margin-top:4px;color:#475569;font-size:12.5px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-code{margin-top:3px;font-size:10.5px;letter-spacing:.02em}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-action{display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:5px 10px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;color:#334155;box-shadow:0 1px 2px rgba(15,23,42,.05);font-size:12px;font-weight:650}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-action:hover{border-color:#cbd5e1;background:#f8fafc}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-note-panel,#fc-helper-root .fch-popup-box .fch-nir-notchecked{padding:11px 12px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;margin:0}' +
+        '#fc-helper-root.fch-dark .fch-popup-box .fch-nir-note-panel,#fc-helper-root.fch-dark .fch-popup-box .fch-nir-notchecked{background:rgba(30,41,59,.7);border-color:rgba(148,163,184,.25)}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-note-label{margin:0 0 6px;font-size:12px;font-weight:700;color:#475569}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-note{border-radius:10px;border-color:#cbd5e1;background:#fff;padding:8px 10px;min-height:44px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-note-actions,#fc-helper-root .fch-popup-box .fch-nir-copy-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-copy-btn{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:7px 13px;border-radius:9px;border:1px solid #cbd5e1;background:#fff;color:#1e3a5f;box-shadow:0 1px 2px rgba(15,23,42,.06);font-size:12.5px;font-weight:700}' +
+        '#fc-helper-root .fch-popup-box .fch-nir-copy-btn:hover:not(:disabled){background:#eff6ff;border-color:#93c5fd}' +
+        '#fc-helper-root .fch-popup-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0;padding-top:12px;border-top:1px solid #e2e8f0}' +
+        '#fc-helper-root .fch-popup-tools .fch-btn{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:7px 13px;border-radius:9px;font-size:12.5px;font-weight:700}' +
+        '#fc-helper-root .fch-popup-tools .fch-btn .fch-icon{width:14px;height:14px;flex:0 0 14px}' +
+        '#fc-helper-root .fch-popup-tools [data-act="close-popup"]{margin-left:auto}' +
+        '#fc-helper-root .fch-nir-sev{display:inline-flex;align-items:center;gap:5px}#fc-helper-root .fch-nir-sev .fch-icon{width:12px;height:12px;flex:0 0 12px}' +
+        '#fc-helper-root .fch-nir-group-title .fch-icon{width:15px;height:15px;flex:0 0 15px}#fc-helper-root .fch-nir-group-title:has(.fch-icon-alert){color:#b91c1c}#fc-helper-root .fch-nir-group-title:has(.fch-icon-pending){color:#92400e}' +
+        '#fc-helper-root .fch-nir-note-label{display:flex;align-items:center;gap:6px}#fc-helper-root .fch-nir-note-label .fch-icon{width:14px;height:14px;color:#2563eb}' +
+        '#fc-helper-root .fch-nir-action .fch-icon,#fc-helper-root .fch-nir-copy-btn .fch-icon{width:13px;height:13px;flex:0 0 13px}' +
+        '#fc-helper-root .fch-nir-action{display:inline-flex;align-items:center;gap:5px}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -6276,8 +7069,9 @@
         '</section>';
     }
     // (helper-v68) One-check result summary row: the full
-    // report never renders inline; it opens in the popup.
-    // Multi-file / full check = these summaries only.
+    // report never renders inline. (helper-v71) Popup only
+    // for score <100 / wrong findings; clean 100 summary
+    // only with no report button. Both PMT scores shown.
     function resultSummaryHtml497(a, kind, auditIndex) {
       var wrong = nirikkhaWrongFindings491(a);
       var err = wrong.filter(function (f) {
@@ -6295,13 +7089,17 @@
           ? ' · ' + esc(a.label) : '')
         + ' · PMT স্কোর (হিসাব করা): '
         + (calc && calc.available ? esc(calc.score) : '—')
-        + (server == null ? '' : ' · সার্ভার স্কোর: ' + esc(server))
+        + (server == null ? ''
+          : ' · সার্ভার PMT স্কোর: ' + esc(server))
         + ' · নিরীক্ষা স্কোর: ' + esc(a.score) + '/100'
         + ' · ত্রুটি ' + err + ' · সতর্কতা ' + (wrong.length - err)
         + '</span></div>'
-        + '<button type="button" class="fch-btn fch-btn-accent" '
-        + 'data-open-result="' + kind + ':' + auditIndex
-        + '">রিপোর্ট দেখুন</button></div>';
+        + (auditNeedsPopup500(a)
+          ? '<button type="button" class="fch-btn fch-btn-accent" '
+            + 'data-open-result="' + kind + ':' + auditIndex
+            + '">রিপোর্ট দেখুন</button>'
+          : '<span class="fch-plain-line">কোনো সমস্যা নেই</span>')
+        + '</div>';
     }
     function openResultPopup497(kind, auditIndex) {
       var audit = kind === 'pdf'
@@ -6312,13 +7110,16 @@
       helperState.lastPayload = kind === 'pdf'
         ? (helperState.pdfPayloads || [])[auditIndex] || null
         : (helperState.jsonPayloads || [])[auditIndex] || null;
-      helperState.popupKey = audit.key;
+      helperState.popupKey = auditNeedsPopup500(audit)
+        ? audit.key : '';
       renderHelper();
+      return !!helperState.popupKey;
     }
     function popupAuditHtml492() {
       var key = helperState.popupKey;
       var audit = helperState.lastAudit;
-      if (!key || !audit || audit.key !== key) return '';
+      if (!key || !audit || audit.key !== key
+          || !auditNeedsPopup500(audit)) return '';
       var row = helperState.rows.find(function (r) { return r.key === key; });
       var ids = nirikkhaIds491(row ? Object.assign({}, audit, {
         familyId: audit.familyId || row.familyId || '',
@@ -6336,7 +7137,7 @@
             + esc(ids.draftId) + '" title="খসড়া আইডি কপি করুন" aria-label="খসড়া আইডি কপি করুন"><span>খসড়া আইডি: '
             + esc(ids.draftId) + '</span>' + fchIcon('copy') + '</button>' : '');
       return '<div class="fch-popup-backdrop" data-popup-backdrop="1">'
-        + '<section class="fch-popup-box" role="dialog" aria-modal="true" '
+        + '<section class="fch-popup-box fch-audit-glass-box" role="dialog" aria-modal="true" '
         + 'aria-label="খানা নিরীক্ষা">'
         + '<div class="fch-box-head fch-popup-head"><div class="fch-title-group">'
         + '<h2 class="fch-title">খানা নিরীক্ষা — ' + esc(auditTitle(audit)) + '</h2>'
@@ -6366,14 +7167,16 @@
           : { key: 'popup:' + key, popup: true })
         + '<div class="fch-tools fch-popup-tools">'
         + (row
-          ? '<button class="fch-btn fch-btn-xs" data-act="recheck-popup">আবার যাচাই</button>'
+          ? '<button class="fch-btn fch-btn-xs" data-act="recheck-popup">'
+            + fchLabel('refresh', 'আবার যাচাই') + '</button>'
           : '')
         + '<button class="fch-btn fch-btn-xs" data-act="print-audit">'
         + fchLabel('print', 'নিরীক্ষা ছাপুন') + '</button>'
         + (helperState.lastPayload
           ? '<button class="fch-btn fch-btn-xs" data-act="print-field-form">'
             + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button>' : '')
-        + '<button class="fch-btn fch-btn-xs" data-act="close-popup">বন্ধ করুন</button>'
+        + '<button class="fch-btn fch-btn-xs" data-act="close-popup">'
+        + fchLabel('stop', 'বন্ধ করুন') + '</button>'
         + '</div></div></section></div>';
     }
     async function openOneCheck492(row, forceRecheck) {
@@ -6393,14 +7196,22 @@
           problemIndex: stored.problemIndex || null,
           summary: stored.summary || { headName: row.name, memberCount: 0 }
         };
-        helperState.popupKey = row.key;
+        helperState.popupKey = auditNeedsPopup500(
+          helperState.lastAudit) ? row.key : '';
+        if (!helperState.popupKey) {
+          helperState.progress = 'খানা নিরীক্ষা: '
+            + helperState.lastAudit.score
+            + '/100 · কোনো সমস্যা নেই';
+        }
         renderHelper();
         return;
       }
       await batchCheck([row], 'Checking');
-      // Any score opens the popup, including below 100.
+      // (helper-v71) Popup only below 100 / wrong findings;
+      // clean 100 stays on the list summary/status.
       if (helperState.audits[row.key]) {
-        helperState.popupKey = row.key;
+        helperState.popupKey = auditNeedsPopup500(
+          helperState.audits[row.key]) ? row.key : '';
         renderHelper();
       }
     }
@@ -6520,12 +7331,14 @@
               ? calc496.serverScore : null);
           var badge = a
             ? '<span class="fch-plain-score" title="'
-              + esc(pmtCalculatedText(calc496)) + '">PMT: '
+              + esc(pmtCalculatedText(calc496)) + '">PMT হিসাব: '
               + (calc496 && calc496.available
-                ? esc(calc496.score) + (calc496.match ? ' ✓' : '')
+                ? esc(calc496.score)
+                  + (calc496.match ? ' ✓' : '')
                 : '—')
               + (server496 == null ? ''
-                : ' · সার্ভার: ' + esc(server496)) + '</span>'
+                : ' · সার্ভার PMT: ' + esc(server496))
+              + '</span>'
               + '<span class="fch-plain-score">নিরীক্ষা: '
               + a.score + '/100 · ত্রুটি ' + err491
               + ' · সতর্কতা ' + warn491 + '</span>'
@@ -6990,7 +7803,7 @@
               helperState.progress = scopedFeedback492(printScope, 'ছাপা হয়েছে');
               updateProgressText();
             }
-            else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit — ' + esc(auditTitle(helperState.lastAudit)) + '</h2>' + (auditIdLabel(helperState.lastAudit) ? '<p>' + esc(auditIdLabel(helperState.lastAudit)) + '</p>' : '') + '<p>Score ' + helperState.lastAudit.score + '</p>' + auditFindingsPrintHtml(helperState.lastAudit));
+            else if (act === 'print-audit' && helperState.lastAudit) printHtml('খানা নিরীক্ষা', auditPrintHtml501(helperState.lastAudit));
             else if (act === 'print-field-form' && helperState.lastAudit && helperState.lastPayload) printHtml('Field verification form', fieldVerificationHtml(helperState.lastPayload, helperState.lastAudit));
             else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
             else if (act === 'inline-toggle') { saveSettings({ inlineRows: !inlineEnabled() }); augmentSiteTable(); renderHelper(); }
@@ -7242,7 +8055,12 @@
           findings: stored.topFindings || [], advisories: stored.advisories || [], notChecked: stored.notChecked || [], batchSignals: stored.batchSignals || {}, problemIndex: stored.problemIndex || null, summary: stored.summary || { headName: '', memberCount: 0 }
         };
       }
-      if (stored) helperState.popupKey = key;
+      helperState.popupKey = stored
+        && auditNeedsPopup500(stored) ? key : '';
+      if (stored && !helperState.popupKey) {
+        helperState.progress = 'খানা নিরীক্ষা: ' + stored.score
+          + '/100 · কোনো সমস্যা নেই';
+      }
       renderHelper();
     }
     function buildInlineContent(box, row) {
@@ -7297,17 +8115,20 @@
         editNote(row.key);
       });
       box.appendChild(scoreBtn);
-      if (audit && audit.pmtCalculated && audit.pmtCalculated.available) {
+      if (audit && audit.pmtCalculated
+          && audit.pmtCalculated.available) {
         var calcBtn = document.createElement('span');
-        calcBtn.className = 'fch-badge ' + (audit.pmtCalculated.match ? 'fch-ok' : 'fch-warn');
-        calcBtn.textContent = 'PMT Score (calculated) ' + audit.pmtCalculated.score;
+        calcBtn.className = 'fch-badge '
+          + (audit.pmtCalculated.match ? 'fch-ok' : 'fch-warn');
+        calcBtn.textContent = 'PMT Score (calculated) '
+          + audit.pmtCalculated.score;
         calcBtn.title = pmtCalculatedText(audit.pmtCalculated);
         box.appendChild(calcBtn);
       }
       if (row.serverScore != null) {
         var serverBtn = document.createElement('span');
         serverBtn.className = 'fch-badge fch-info';
-        serverBtn.textContent = 'Server Score ' + row.serverScore;
+        serverBtn.textContent = 'Server PMT Score ' + row.serverScore;
         serverBtn.title = row.serverScorePath || 'application.score';
         box.appendChild(serverBtn);
       }
@@ -7942,6 +8763,7 @@
       problemFilterLabel492: problemFilterLabel492,
       scopedRows492: scopedRows492,
       openOneCheck492: openOneCheck492,
+      auditNeedsPopup500: auditNeedsPopup500,
       inlineEnabled: inlineEnabled,
       editNote: editNote,
       openAuditDetail: openAuditDetail,
