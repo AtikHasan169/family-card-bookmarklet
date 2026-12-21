@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.490-live';
+const CURRENT_VERSION_TAG = 'v4.9.491-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.490-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v345';
+const EXPECTED_INJECTOR_VERSION = 'v346';
 
 
 let injectorVersionKnown = '';
@@ -13295,11 +13295,14 @@ function initApp() {
       },
     };
   }
-  // (v490 §6-§10) খানা নিরীক্ষা professional wrong-only report:
-  // plain table/list, ত্রুটি then সতর্কতা, no correct/pass rows or
-  // counts, filter by type/severity/state, exclude with reason,
-  // select-to-copy with note. View/report only: score, rules and
-  // consent/Auto-Fill blocking are never changed by exclude.
+  // (v490 §6-§10, v491 correction) AI panel খানা নিরীক্ষা:
+  // professional wrong-only report, plain table/list, ত্রুটি
+  // then সতর্কতা, no correct/pass rows or counts, filter by
+  // type/severity/state, exclude with reason, ঠিক করুন edit.
+  // No copy/note/select here — Atik is the entrant on this
+  // page; copy/select/note live only in Helper page audit.
+  // View/report only: score, rules and consent/Auto-Fill
+  // blocking are never changed by exclude.
   let helperLastDetail490 = null;
   const nirikkhaState490 = {
     headKey: '', excluded: new Map(), selected: new Set(),
@@ -13526,58 +13529,11 @@ function initApp() {
       box.appendChild(fl);
     }
 
-    const selectedActive = active.filter(
-      (f) => nirikkhaState490.selected.has(
-        fcNirikkhaFingerprint490(f)));
-    const shownSelected = shown.filter(
-      (f) => nirikkhaState490.selected.has(
-        fcNirikkhaFingerprint490(f))).length;
-    if (nirikkhaState490.filterState !== 'excluded') {
-      const bar = document.createElement('div');
-      bar.className = 'nirikkha-select-bar';
-      const allBox = document.createElement('input');
-      allBox.type = 'checkbox';
-      allBox.setAttribute('aria-label', 'সব নির্বাচন করুন');
-      allBox.checked = shown.length > 0
-        && shownSelected === shown.length;
-      allBox.indeterminate = shownSelected > 0
-        && shownSelected < shown.length;
-      allBox.addEventListener('change', () => {
-        shown.forEach((f) => {
-          const fp = fcNirikkhaFingerprint490(f);
-          if (allBox.checked) nirikkhaState490.selected.add(fp);
-          else nirikkhaState490.selected.delete(fp);
-        });
-        repaint();
-      });
-      const barText = document.createElement('span');
-      barText.textContent = 'সব নির্বাচন করুন · নির্বাচিত: '
-        + selectedActive.length + 'টি'
-        + (selectedActive.length !== shownSelected
-          ? ', ফিল্টারে দেখানো ' + shownSelected + 'টি' : '');
-      bar.append(allBox, barText);
-      box.appendChild(bar);
-    }
-
     const findingRow = (f, isExcluded) => {
       const fp = fcNirikkhaFingerprint490(f);
       const li = document.createElement('li');
       li.className = 'nirikkha-row '
-        + (f.severity === 'high' ? 'sev-error' : 'sev-warning')
-        + (!isExcluded && nirikkhaState490.selected.has(fp)
-          ? ' is-selected' : '');
-      if (!isExcluded) {
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = nirikkhaState490.selected.has(fp);
-        cb.setAttribute('aria-label', 'কপির জন্য নির্বাচন করুন');
-        cb.addEventListener('change', () => {
-          if (cb.checked) nirikkhaState490.selected.add(fp);
-          else nirikkhaState490.selected.delete(fp);
-          repaint();
-        });
-        li.appendChild(cb);
-      }
+        + (f.severity === 'high' ? 'sev-error' : 'sev-warning');
       const main = document.createElement('div');
       main.className = 'nirikkha-row-main';
       const sev = document.createElement('span');
@@ -13632,7 +13588,6 @@ function initApp() {
         confirmBtn.addEventListener('click', () => {
           nirikkhaState490.excluded.set(fp, {
             reason: reasonInput.value.trim() || '—' });
-          nirikkhaState490.selected.delete(fp);
           repaint();
         });
         const cancelBtn = document.createElement('button');
@@ -13721,83 +13676,6 @@ function initApp() {
       box.appendChild(nc);
     }
 
-    const noteLabel = document.createElement('label');
-    noteLabel.className = 'nirikkha-note-label';
-    noteLabel.textContent = 'নোট (ঐচ্ছিক)';
-    const noteInput = document.createElement('textarea');
-    noteInput.className = 'nirikkha-note';
-    noteInput.rows = 2;
-    noteInput.value = nirikkhaState490.note;
-    noteInput.addEventListener('input', () => {
-      nirikkhaState490.note = noteInput.value;
-    });
-    noteLabel.appendChild(noteInput);
-    box.appendChild(noteLabel);
-
-    const copyRow = document.createElement('div');
-    copyRow.className = 'nirikkha-copy-row';
-    const copyStatus = document.createElement('span');
-    copyStatus.className = 'nirikkha-copy-status';
-    const fallback = document.createElement('textarea');
-    fallback.className = 'nirikkha-copy-fallback';
-    fallback.rows = 8;
-    fallback.readOnly = true;
-    fallback.style.display = 'none';
-    const doCopy = async (btn, findings, selectedCount) => {
-      const ids = (typeof fcCurrentApplicationIds490 === 'function')
-        ? fcCurrentApplicationIds490()
-        : { applicationId: '', draftId: '' };
-      const text = fcNirikkhaCopyText490({
-        headName, score: audit.score, errorCount, warningCount,
-        applicationId: ids.applicationId, draftId: ids.draftId,
-        findings, excludedCount: excluded.length,
-        filterLabel: selectedCount == null ? filterLabel : '',
-        selectedCount, note: nirikkhaState490.note,
-        notChecked, date: new Date(),
-      });
-      const original = btn.textContent;
-      const ok = await fcCopyText490(text);
-      if (ok) {
-        btn.textContent = '✓ কপি হয়েছে (Copied)';
-        btn.classList.add('is-copied');
-        copyStatus.textContent = '';
-        fallback.style.display = 'none';
-        setTimeout(() => {
-          btn.textContent = original;
-          btn.classList.remove('is-copied');
-        }, 1500);
-      } else {
-        copyStatus.textContent = 'Copy failed — select the '
-          + 'report text manually';
-        fallback.value = text;
-        fallback.style.display = '';
-        fallback.focus();
-        fallback.select();
-      }
-    };
-    const copySelectedBtn = document.createElement('button');
-    copySelectedBtn.type = 'button';
-    copySelectedBtn.className = 'nirikkha-copy-btn';
-    copySelectedBtn.textContent = 'নির্বাচিত '
-      + selectedActive.length + 'টি কপি করুন';
-    copySelectedBtn.disabled = selectedActive.length === 0;
-    copySelectedBtn.addEventListener('click', () => doCopy(
-      copySelectedBtn, selectedActive, selectedActive.length));
-    const copyAllBtn = document.createElement('button');
-    copyAllBtn.type = 'button';
-    copyAllBtn.className = 'nirikkha-copy-btn';
-    copyAllBtn.textContent = 'সব সমস্যা কপি';
-    copyAllBtn.addEventListener('click', () => doCopy(
-      copyAllBtn, shown, null));
-    copyRow.append(copySelectedBtn, copyAllBtn);
-    if (selectedActive.length === 0 && active.length) {
-      const hint = document.createElement('span');
-      hint.className = 'nirikkha-copy-hint';
-      hint.textContent = 'কপি করতে সমস্যা নির্বাচন করুন';
-      copyRow.appendChild(hint);
-    }
-    copyRow.appendChild(copyStatus);
-    box.append(copyRow, fallback);
     // Auto result silent: content updates in place, a closed box
     // stays closed, no banner, no scroll. Manual opens + scrolls.
     box.hidden = o.auto ? wasHidden : false;
@@ -15568,69 +15446,6 @@ function fcNirikkhaFingerprint490(f) {
   return [f && f.code, f && f.severity, f && f.message,
     f && f.fix].join('|');
 }
-function fcNirikkhaMask490(text) {
-  return String(text == null ? '' : text)
-    .replace(/\b01[3-9]\d{8}\b/g,
-      (m) => m.slice(0, 2) + '******' + m.slice(-3))
-    .replace(/\b\d{13,17}\b/g,
-      (m) => '*******' + m.slice(-4));
-}
-function fcNirikkhaDhakaDate490(date) {
-  const d = date instanceof Date ? date : new Date(date || Date.now());
-  try {
-    const parts = {};
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Dhaka', day: '2-digit', month: '2-digit',
-      year: 'numeric', hour: 'numeric', minute: '2-digit',
-      hour12: true,
-    }).formatToParts(d).forEach((p) => { parts[p.type] = p.value; });
-    return parts.day + '/' + parts.month + '/' + parts.year
-      + ' ' + parts.hour + ':' + parts.minute + ' '
-      + String(parts.dayPeriod || '').toUpperCase();
-  } catch (_) { return d.toLocaleString(); }
-}
-function fcNirikkhaCopyText490(o) {
-  const opts = o || {};
-  const findings = Array.isArray(opts.findings) ? opts.findings : [];
-  const errors = Number(opts.errorCount) || 0;
-  const warnings = Number(opts.warningCount) || 0;
-  const lines = [
-    'খানা নিরীক্ষা — ' + (opts.headName || '—'),
-    'আবেদন আইডি: ' + (opts.applicationId || '—')
-      + '   খসড়া আইডি: ' + (opts.draftId || '—'),
-    'স্কোর: ' + (opts.score == null ? '—' : opts.score) + '/100'
-      + '   ত্রুটি ' + errors + ' · সতর্কতা ' + warnings,
-    'তারিখ: ' + fcNirikkhaDhakaDate490(opts.date),
-  ];
-  if (opts.selectedCount != null) {
-    lines.push('নির্বাচিত সমস্যা: ' + opts.selectedCount + 'টি');
-  }
-  if (opts.filterLabel) lines.push('ফিল্টার: ' + opts.filterLabel);
-  lines.push('');
-  if (!findings.length && !opts.selectedCount) {
-    lines.push('কোনো সমস্যা পাওয়া যায়নি।');
-  }
-  for (const f of findings) {
-    lines.push('[' + f.severityBn + '] ' + f.categoryBn + ' — '
-      + fcNirikkhaMask490(f.message)
-      + (f.fix ? ' করণীয়: ' + fcNirikkhaMask490(f.fix) : '')
-      + ' (' + f.code + ')');
-  }
-  const notChecked = Array.isArray(opts.notChecked)
-    ? opts.notChecked : [];
-  lines.push('যা যাচাই হয়নি: '
-    + (notChecked.length
-      ? fcNirikkhaMask490(notChecked.join('; ')) : '—'));
-  if (Number(opts.excludedCount) > 0) {
-    lines.push('বাদ দেওয়া সমস্যা: ' + opts.excludedCount
-      + 'টি (রিপোর্টে দেখানো হয়নি)');
-  }
-  lines.push('');
-  lines.push('নোট: ' + (String(opts.note || '').trim()
-    ? fcNirikkhaMask490(String(opts.note).trim()) : '—'));
-  return lines.join('\n');
-}
-
 // Halnagad / other-programme note (v4.9.36): the programme the site
 // found for the head when their NID was verified, and whether they
 // only applied or already receive it. A beneficiary gets SSNP Yes +

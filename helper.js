@@ -19,11 +19,16 @@
  * finding kept only for age 0-3.
  * helper-v62: household annual-income warning when any
  * head/member income is blank/missing or the known total is
- * below Tk20,000 (saved 0 counts; warning only). */
+ * below Tk20,000 (saved 0 counts; warning only).
+ * helper-v63: whole Helper page professional plain redesign
+ * (slate/navy, plain table/status/score/PMT, no chips/glass)
+ * + খানা নিরীক্ষা wrong-only report in Helper list/JSON/PDF
+ * audit: filter, exclude/restore, select-copy with note,
+ * Application ID copy. Rules/score/list actions unchanged. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v62';
+    var HELPER_VERSION = 'helper-v63';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -268,7 +273,7 @@
       running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: '',
       siteCheck: 'all', sitePermanent: 'all', siteDate: 'all', siteReason: 'all',
-      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false, listGeneration: 0, operation: '', auditFindingFilter: 'all', lastPayload: null, pdfPayloads: []
+      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false, listGeneration: 0, operation: '', auditFindingFilter: 'all', nirikkha491: {}, lastPayload: null, pdfPayloads: []
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
     // helper-v33: applications load only when Helper is actually
@@ -551,7 +556,7 @@
     }
     async function clearHelperData() {
       Object.keys(memoryStore).forEach(function (k) { memoryStore[k] = {}; });
-      helperState.audits = {}; helperState.notes = {}; helperState.selected = {}; helperState.jsonAudits=[]; helperState.jsonPayloads=[]; helperState.jsonErrors=[]; helperState.jsonDuplicates=[]; helperState.pdfAudits=[]; helperState.pdfErrors=[]; helperState.pdfPayloads=[]; helperState.referencePayload=null; helperState.referenceKind=null; helperState.currentPayload=null; helperState.currentAudit=null; helperState.lastAudit=null; helperState.lastPayload=null; helperState.auditFindingFilter='all'; try { detailCache = {}; detailInflight = {}; } catch (e) {}
+      helperState.audits = {}; helperState.notes = {}; helperState.selected = {}; helperState.jsonAudits=[]; helperState.jsonPayloads=[]; helperState.jsonErrors=[]; helperState.jsonDuplicates=[]; helperState.pdfAudits=[]; helperState.pdfErrors=[]; helperState.pdfPayloads=[]; helperState.referencePayload=null; helperState.referenceKind=null; helperState.currentPayload=null; helperState.currentAudit=null; helperState.lastAudit=null; helperState.lastPayload=null; helperState.auditFindingFilter='all'; helperState.nirikkha491={}; try { detailCache = {}; detailInflight = {}; } catch (e) {}
       try { localStorage.removeItem('fc_pro_helper_settings_v2'); localStorage.removeItem('fc_pro_helper_hash_salt'); } catch (e) {}
       try {
         // Keep a neutralized legacy helper inline-off; otherwise
@@ -838,7 +843,7 @@
         return Object.assign({ available: false, reason: reason, score: null,
           serverScore: null, difference: null, match: null }, extra || {});
       };
-      if (!payload || typeof payload !== 'object') return unavailable('PMT Score (calculated) unavailable: no application data.');
+      if (!payload || typeof payload !== 'object') return unavailable('PMT স্কোর (হিসাব করা) পাওয়া যায়নি: আবেদনের তথ্য নেই।');
       var app = (payload.application && typeof payload.application === 'object') ? payload.application
         : ((payload.data && payload.data.application) || payload);
       var server = serverScoreFrom(payload);
@@ -908,7 +913,7 @@
       }
       var selectedQids = Object.keys(byQid).filter(function (q) { return byQid[q].length; });
       if (!selectedQids.length) {
-        return unavailable('PMT Score (calculated) unavailable: no saved PMT answers in this record.', { serverScore: serverScore });
+        return unavailable('PMT স্কোর (হিসাব করা) পাওয়া যায়নি: এই রেকর্ডে সংরক্ষিত PMT উত্তর নেই।', { serverScore: serverScore });
       }
       // Location Q530 may only exist as location_type_id (1 rural
       // scores 0; 2/3 town scores 12).
@@ -926,7 +931,7 @@
         return qid !== '18' && qid !== '47' && !(byQid[qid] && byQid[qid].length);
       });
       if (missing.length) {
-        return unavailable('PMT Score (calculated) unavailable: saved PMT answers missing for question(s) '
+        return unavailable('PMT স্কোর (হিসাব করা) পাওয়া যায়নি: সংরক্ষিত PMT উত্তর নেই, প্রশ্ন '
           + missing.join(', ') + '.', { serverScore: serverScore, missing: missing });
       }
       var raw = 0, selectedCount = 0;
@@ -943,10 +948,10 @@
       var rooms = pmtCountValue('500', byQid['500'] && byQid['500'][0] && byQid['500'][0].id, 20)
         || pmtCountValue('500', pick(app, ['no_of_room']) || pick(head, ['no_of_room', 'rooms']), 20);
       if (!houseSize) {
-        return unavailable('PMT Score (calculated) unavailable: household size missing.', { serverScore: serverScore, raw: raw });
+        return unavailable('PMT স্কোর (হিসাব করা) পাওয়া যায়নি: খানার সদস্য সংখ্যা নেই।', { serverScore: serverScore, raw: raw });
       }
       if (!rooms) {
-        return unavailable('PMT Score (calculated) unavailable: rooms (Q500) missing.', { serverScore: serverScore, raw: raw, houseSize: houseSize });
+        return unavailable('PMT স্কোর (হিসাব করা) পাওয়া যায়নি: ঘরের সংখ্যা (Q500) নেই।', { serverScore: serverScore, raw: raw, houseSize: houseSize });
       }
       var exact = pmtRound3(871 + raw - 7 * houseSize / rooms);
       var score = Math.round(exact);
@@ -960,14 +965,14 @@
       };
     }
     function pmtCalculatedText(calc) {
-      if (!calc) return 'PMT Score (calculated) unavailable: not checked yet.';
+      if (!calc) return 'PMT স্কোর (হিসাব করা) পাওয়া যায়নি: এখনো যাচাই হয়নি।';
       if (!calc.available) return calc.reason;
-      var text = 'PMT Score (calculated) ' + calc.score;
+      var text = 'PMT স্কোর (হিসাব করা): ' + calc.score;
       if (calc.serverScore == null) return text;
-      return text + ' · Server Score ' + calc.serverScore + ' · '
-        + (calc.match ? 'Match ✓'
-          : 'Difference ' + (calc.difference > 0 ? '+' : '')
-            + calc.difference + ' (Server - calculated)');
+      return text + ' · সার্ভার স্কোর: ' + calc.serverScore + ' · '
+        + (calc.match ? 'মিলেছে ✓'
+          : 'পার্থক্য ' + (calc.difference > 0 ? '+' : '')
+            + calc.difference + ' (সার্ভার − হিসাব করা)');
     }
 
     var AUDIT_DOB_KEYS = ['date_of_birth', 'dob', 'birth_date', 'dateOfBirth',
@@ -1834,26 +1839,26 @@
      * guidance. Process-pattern signals are advisories: displayed
      * separately and never included in the 0-100 data score. */
     var AUDIT_FINDING_CATALOG = {
-      'FC-IDENTITY': { category: 'Identity', severity: 'high', fix: 'Check the NID/BRN card or certificate and correct the number or date of birth.' },
-      'FC-NAME': { category: 'Name', severity: 'medium', fix: 'Match the Bangla and English spelling with the NID/BRN document.' },
-      'FC-DOB': { category: 'Date of birth', severity: 'high', fix: 'Correct the date of birth from the NID/BRN document.' },
-      'FC-FAMILY': { category: 'Family', severity: 'medium', fix: 'Verify the household members, relation, marital status and counts together.' },
-      'FC-EDUCATION': { category: 'Education', severity: 'medium', fix: 'Make education, literacy and student status agree with age.' },
-      'FC-WORK': { category: 'Profession and income', severity: 'medium', fix: 'Verify profession and annual income for this member.' },
-      'FC-INCOME-TOTAL': { category: 'Profession and income', severity: 'medium', fix: 'Add every head/member annual income; confirm the household total is at least Tk20,000 or keep the warning if the real total is lower.' },
-      'FC-BENEFIT': { category: 'Benefit', severity: 'medium', fix: 'Make SSNP, DSS, disability and government-card answers agree.' },
-      'FC-CASH': { category: 'Cash usage', severity: 'high', fix: 'Redistribute the Tk 2500 cash usage so category and total agree with the household.' },
-      'FC-CASH-EDU': { category: 'Cash usage', severity: 'low', fix: 'Confirm a student/school-age child exists, or move education money to another category.' },
-      'FC-CASH-INCOME': { category: 'Cash usage', severity: 'medium', fix: 'Confirm business, agriculture or livestock activity, or move income-generating money.' },
-      'FC-CASH-OTHER': { category: 'Cash usage', severity: 'medium', fix: 'Write the other cash-usage detail, or move the amount to a named category.' },
-      'FC-PMT': { category: 'PMT', severity: 'medium', fix: 'Verify the PMT answers against the house, assets, fuel, land and members.' },
-      'FC-BANK': { category: 'Mobile and bank', severity: 'medium', fix: 'Verify mobile, MFS and bank account ownership/details.' },
-      'FC-PHOTO': { category: 'Photo', severity: 'low', fix: 'Upload or verify the applicant, signature and house photos.' },
-      'FC-ADDRESS': { category: 'Address', severity: 'medium', fix: 'Verify village, ward and address from the household location.' },
-      'FC-ENTRY': { category: 'Entry user', severity: 'medium', fix: 'Confirm who entered the application and whether the entry account matches the area.' },
-      'FC-PDF': { category: 'PDF', severity: 'medium', fix: 'Open the official PDF again from the website and re-check the complete file.' },
-      'FC-BATCH': { category: 'Batch pattern', severity: 'advisory', fix: 'Review the pattern across households; it is advisory and does not change any data score.' },
-      'FC-GENERAL': { category: 'General', severity: 'medium', fix: 'Verify this field on the application.' }
+      'FC-IDENTITY': { category: 'Identity', severity: 'high', fix: 'NID/BRN কার্ড বা সনদ দেখে নম্বর বা জন্ম তারিখ ঠিক করুন।' },
+      'FC-NAME': { category: 'Name', severity: 'medium', fix: 'বাংলা ও ইংরেজি নামের বানান NID/BRN নথির সঙ্গে মেলান।' },
+      'FC-DOB': { category: 'Date of birth', severity: 'high', fix: 'NID/BRN নথি থেকে জন্ম তারিখ ঠিক করুন।' },
+      'FC-FAMILY': { category: 'Family', severity: 'medium', fix: 'খানার সদস্য, সম্পর্ক, বৈবাহিক অবস্থা ও সংখ্যা একসঙ্গে যাচাই করুন।' },
+      'FC-EDUCATION': { category: 'Education', severity: 'medium', fix: 'শিক্ষা, সাক্ষরতা ও শিক্ষার্থী অবস্থা বয়সের সঙ্গে মেলান।' },
+      'FC-WORK': { category: 'Profession and income', severity: 'medium', fix: 'এই সদস্যের পেশা ও বার্ষিক আয় যাচাই করুন।' },
+      'FC-INCOME-TOTAL': { category: 'Profession and income', severity: 'medium', fix: 'প্রধান/সব সদস্যের বার্ষিক আয় যোগ করুন; মোট অন্তত ২০,০০০ টাকা কিনা নিশ্চিত করুন, প্রকৃত মোট কম হলে সতর্কতা থাকবে।' },
+      'FC-BENEFIT': { category: 'Benefit', severity: 'medium', fix: 'SSNP, DSS, প্রতিবন্ধিতা ও সরকারি কার্ডের উত্তর মেলান।' },
+      'FC-CASH': { category: 'Cash usage', severity: 'high', fix: '২,৫০০ টাকার নগদ অর্থ ব্যবহার এমনভাবে ভাগ করুন যাতে খাত ও মোট খানার সঙ্গে মেলে।' },
+      'FC-CASH-EDU': { category: 'Cash usage', severity: 'low', fix: 'শিক্ষার্থী/স্কুলবয়সী সন্তান আছে কিনা নিশ্চিত করুন, না থাকলে শিক্ষার টাকা অন্য খাতে নিন।' },
+      'FC-CASH-INCOME': { category: 'Cash usage', severity: 'medium', fix: 'ব্যবসা, কৃষি বা পশুপালনের কাজ আছে কিনা নিশ্চিত করুন, না থাকলে আয়বর্ধক খাতের টাকা সরান।' },
+      'FC-CASH-OTHER': { category: 'Cash usage', severity: 'medium', fix: 'অন্যান্য খাতের বিবরণ লিখুন, অথবা টাকাটি নির্দিষ্ট খাতে নিন।' },
+      'FC-PMT': { category: 'PMT', severity: 'medium', fix: 'ঘর, সম্পদ, জ্বালানি, জমি ও সদস্যদের সঙ্গে PMT উত্তর যাচাই করুন।' },
+      'FC-BANK': { category: 'Mobile and bank', severity: 'medium', fix: 'মোবাইল, MFS ও ব্যাংক হিসাবের মালিকানা/বিবরণ যাচাই করুন।' },
+      'FC-PHOTO': { category: 'Photo', severity: 'low', fix: 'আবেদনকারী, স্বাক্ষর ও বাড়ির ছবি আপলোড বা যাচাই করুন।' },
+      'FC-ADDRESS': { category: 'Address', severity: 'medium', fix: 'খানার অবস্থান থেকে গ্রাম, ওয়ার্ড ও ঠিকানা যাচাই করুন।' },
+      'FC-ENTRY': { category: 'Entry user', severity: 'medium', fix: 'কে আবেদনটি এন্ট্রি করেছেন এবং এন্ট্রি হিসাব এলাকার সঙ্গে মেলে কিনা নিশ্চিত করুন।' },
+      'FC-PDF': { category: 'PDF', severity: 'medium', fix: 'ওয়েবসাইট থেকে সরকারি PDF আবার খুলে পুরো ফাইল যাচাই করুন।' },
+      'FC-BATCH': { category: 'Batch pattern', severity: 'advisory', fix: 'খানাগুলোর ধরন পর্যালোচনা করুন; এটি সতর্কতা, স্কোর বদলায় না।' },
+      'FC-GENERAL': { category: 'General', severity: 'medium', fix: 'আবেদনে এই তথ্যটি যাচাই করুন।' }
     };
     function inferAuditFindingCode(message) {
       var m = String(message || '');
@@ -1887,56 +1892,483 @@
       var made = makeAuditFinding(f.severity, f.message, f.code, f.advisory || f.severity === 'advisory');
       return Object.assign({}, f, made);
     }
-    function auditFindingsHtml(audit) {
-      var findings = ((audit && audit.findings) || []).map(normalizeAuditFinding);
-      var advisories = ((audit && audit.advisories) || []).map(normalizeAuditFinding);
-      var notChecked = (audit && audit.notChecked) || [];
-      var filter = helperState.auditFindingFilter || 'all';
-      var categories = [];
-      findings.concat(advisories).forEach(function (f) {
-        if (categories.indexOf(f.category) < 0) categories.push(f.category);
+    /* ===== খানা নিরীক্ষা professional wrong-only report
+     * (helper-v63, v4.9.491): plain table/list, restrained
+     * slate/navy, no chips/badges/glass. Only wrong findings:
+     * high = ত্রুটি, medium/low/advisory = সতর্কতা (advisory
+     * stays out of the score, stated plainly). Filter by
+     * type/severity/state, exclude with reason + restore,
+     * select wrong problem(s) to copy with operator note
+     * (NID/BRN/mobile masked), Application ID copy. View/
+     * report only: rules, score and list actions unchanged;
+     * exclude never raises score or unblocks anything.
+     * State is session-only, keyed per audit. */
+    var NIRIKKHA_CATEGORY_BN491 = {
+      'PMT': 'PMT', 'Profession and income': 'আয়',
+      'Cash usage': 'নগদ', 'Photo': 'ছবি', 'Address': 'ঠিকানা',
+      'Mobile and bank': 'ব্যাংক', 'Benefit': 'কর্মসূচি',
+      'Identity': 'সদস্য/পরিচয়', 'Name': 'সদস্য/পরিচয়',
+      'Date of birth': 'সদস্য/পরিচয়', 'Family': 'সদস্য/পরিচয়',
+      'Education': 'সদস্য/পরিচয়', 'Entry user': 'সাধারণ',
+      'PDF': 'সাধারণ', 'Batch pattern': 'সাধারণ',
+      'General': 'সাধারণ'
+    };
+    function nirikkhaCategoryBn491(f) {
+      var cat = String((f && f.category) || '');
+      if (NIRIKKHA_CATEGORY_BN491[cat]) return NIRIKKHA_CATEGORY_BN491[cat];
+      var code = String((f && f.code) || '');
+      if (code === 'FC-PMT') return 'PMT';
+      if (code === 'FC-WORK' || code === 'FC-INCOME-TOTAL') return 'আয়';
+      if (code.indexOf('FC-CASH') === 0) return 'নগদ';
+      if (code === 'FC-PHOTO') return 'ছবি';
+      if (code === 'FC-ADDRESS') return 'ঠিকানা';
+      if (code === 'FC-BANK') return 'ব্যাংক';
+      if (code === 'FC-BENEFIT') return 'কর্মসূচি';
+      return 'সাধারণ';
+    }
+    function nirikkhaIsWrong491(f) {
+      if (!f) return false;
+      var sev = String(f.severity || '').toLowerCase();
+      if (['high', 'medium', 'low', 'advisory'].indexOf(sev) < 0) return false;
+      var msg = String(f.message || '').trim();
+      if (!msg) return false;
+      if (/ঠিক আছে[।.]?$/.test(msg) || /^(ok|pass|correct)\b/i.test(msg)) return false;
+      return true;
+    }
+    var NIRIKKHA_NOTCHECKED_BN491 = {
+      'Entry user: no entry-user name, username or mobile in this payload.': 'এন্ট্রি ইউজার: এই তথ্যে এন্ট্রি ইউজারের নাম, ইউজারনেম বা মোবাইল নেই।',
+      'Bank account owner/name: not present in this payload.': 'ব্যাংক হিসাবের মালিক/নাম: এই তথ্যে নেই।',
+      'Cash usage: slim applied/migrated payload carries no cash field.': 'নগদ অর্থ ব্যবহার: সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্যে নগদের ক্ষেত্র নেই।',
+      'PMT cross-field checks: no PMT/form fields in this payload.': 'PMT মিল যাচাই: এই তথ্যে PMT/ফর্মের ক্ষেত্র নেই।',
+      'Slim applied/migrated payload: absent member/PMT/cash fields are unavailable, not treated as blank.': 'সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্য: অনুপস্থিত সদস্য/PMT/নগদ ক্ষেত্র পাওয়া যায়নি, ফাঁকা ধরা হয়নি।',
+      'Photos: photo presence is not known from this payload.': 'ছবি: এই তথ্য থেকে ছবি আছে কিনা জানা যায়নি।',
+      'Structured PDF audit unavailable; only file/text/image checks ran.': 'কাঠামোবদ্ধ PDF নিরীক্ষা পাওয়া যায়নি; শুধু ফাইল/লেখা/ছবি যাচাই হয়েছে।'
+    };
+    function nirikkhaNotCheckedBn491(list) {
+      return (Array.isArray(list) ? list : []).map(function (x) {
+        return NIRIKKHA_NOTCHECKED_BN491[String(x)] || String(x);
       });
-      function visible(f) { return filter === 'all' || f.category === filter || f.severity === filter; }
-      function groupHtml(title, list) {
-        var shown = list.filter(visible);
-        if (!shown.length) return '';
-        var groups = {};
-        shown.forEach(function (f) { (groups[f.category] = groups[f.category] || []).push(f); });
-        return '<p style="margin:8px 0 2px"><b>' + esc(title) + ' (' + shown.length + ')</b></p>'
-          + Object.keys(groups).map(function (cat) {
-            return '<p style="margin:6px 0 2px;color:var(--fch-sub)"><b>' + esc(cat) + '</b></p><ul class="fch-findings">'
-              + groups[cat].map(function (f) {
-                return '<li class="fch-finding-' + esc(f.severity) + '"><b class="fch-severity fch-severity-' + esc(f.severity) + '">'
-                  + esc(severityLabel(f.severity)) + '</b> <span class="fch-badge">' + esc(f.code) + '</span> ' + esc(f.message)
-                  + '<div style="margin-top:3px;color:var(--fch-sub)">Fix: ' + esc(f.fix) + '</div></li>';
-              }).join('') + '</ul>';
-          }).join('');
+    }
+    function nirikkhaWrongFindings491(audit) {
+      var list = ((audit && audit.findings) || [])
+        .concat((audit && audit.advisories) || [])
+        .map(normalizeAuditFinding);
+      return list.filter(nirikkhaIsWrong491).map(function (f) {
+        var sev = String(f.severity || 'medium').toLowerCase();
+        return {
+          code: String(f.code || 'FC-GENERAL'),
+          category: String(f.category || ''),
+          categoryBn: nirikkhaCategoryBn491(f),
+          severity: sev,
+          severityBn: sev === 'high' ? 'ত্রুটি' : 'সতর্কতা',
+          advisory: sev === 'advisory' || !!f.advisory,
+          message: String(f.message || ''),
+          fix: String(f.fix || '')
+        };
+      }).sort(function (a, b) {
+        return (a.severity === 'high' ? 0 : 1)
+          - (b.severity === 'high' ? 0 : 1);
+      });
+    }
+    function nirikkhaFingerprint491(f) {
+      return [f && f.code, f && f.severity, f && f.message,
+        f && f.fix].join('|');
+    }
+    function nirikkhaMask491(text) {
+      return String(text == null ? '' : text)
+        .replace(/\b01[3-9]\d{8}\b/g, function (m) {
+          return m.slice(0, 2) + '******' + m.slice(-3);
+        })
+        .replace(/\b\d{13,17}\b/g, function (m) {
+          return '*******' + m.slice(-4);
+        });
+    }
+    function nirikkhaDhakaDate491(date) {
+      var d = date instanceof Date ? date : new Date(date || Date.now());
+      try {
+        var parts = {};
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Dhaka', day: '2-digit', month: '2-digit',
+          year: 'numeric', hour: 'numeric', minute: '2-digit',
+          hour12: true
+        }).formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
+        return parts.day + '/' + parts.month + '/' + parts.year
+          + ' ' + parts.hour + ':' + parts.minute + ' '
+          + String(parts.dayPeriod || '').toUpperCase();
+      } catch (e) { return d.toLocaleString(); }
+    }
+    function nirikkhaCopyText491(o) {
+      var opts = o || {};
+      var findings = Array.isArray(opts.findings) ? opts.findings : [];
+      var lines = [
+        'খানা নিরীক্ষা — ' + (opts.headName || '—'),
+        'আবেদন আইডি: ' + (opts.applicationId || '—')
+          + '   খসড়া আইডি: ' + (opts.draftId || '—'),
+        'স্কোর: ' + (opts.score == null ? '—' : opts.score) + '/100'
+          + '   ত্রুটি ' + (Number(opts.errorCount) || 0)
+          + ' · সতর্কতা ' + (Number(opts.warningCount) || 0),
+        'তারিখ: ' + nirikkhaDhakaDate491(opts.date)
+      ];
+      if (opts.selectedCount != null) {
+        lines.push('নির্বাচিত সমস্যা: ' + opts.selectedCount + 'টি');
       }
-      var filterHtml = (findings.length || advisories.length)
-        ? '<div class="fch-tools" style="margin-top:8px"><label>Finding filter <select data-f="auditFindingFilter" aria-label="Finding filter">'
-          + [['all', 'All findings'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['advisory', 'Advisory']]
-            .concat(categories.map(function (c) { return [c, c]; }))
-            .map(function (o) { return '<option value="' + esc(o[0]) + '"' + (filter === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('')
-          + '</select></label></div>' : '';
-      return filterHtml
-        + (findings.length ? groupHtml('Findings', findings) : '<p style="margin:8px 0 0">কোনো সমস্যা পাওয়া যায়নি।</p>')
-        + groupHtml('Advisory — not in score', advisories)
-        + (notChecked.length ? '<details style="margin-top:8px"><summary>Not checked (' + notChecked.length + ')</summary><ul>'
-          + notChecked.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></details>' : '');
+      if (opts.filterLabel) lines.push('ফিল্টার: ' + opts.filterLabel);
+      lines.push('');
+      if (!findings.length && !opts.selectedCount) {
+        lines.push('কোনো সমস্যা পাওয়া যায়নি।');
+      }
+      findings.forEach(function (f) {
+        lines.push('[' + f.severityBn + '] ' + f.categoryBn + ' — '
+          + nirikkhaMask491(f.message)
+          + (f.fix ? ' করণীয়: ' + nirikkhaMask491(f.fix) : '')
+          + ' (' + f.code + ')');
+      });
+      var notChecked = Array.isArray(opts.notChecked) ? opts.notChecked : [];
+      lines.push('যা যাচাই হয়নি: '
+        + (notChecked.length
+          ? nirikkhaMask491(notChecked.join('; ')) : '—'));
+      if (Number(opts.excludedCount) > 0) {
+        lines.push('বাদ দেওয়া সমস্যা: ' + opts.excludedCount
+          + 'টি (রিপোর্টে দেখানো হয়নি)');
+      }
+      lines.push('');
+      lines.push('নোট: ' + (String(opts.note || '').trim()
+        ? nirikkhaMask491(String(opts.note).trim()) : '—'));
+      return lines.join('\n');
+    }
+    function nirikkhaAuditKey491(audit, ctx) {
+      if (ctx && ctx.key) return String(ctx.key);
+      return String((audit && (audit.key || audit.id || audit.label)) || 'audit');
+    }
+    function nirikkhaState491(key) {
+      if (!helperState.nirikkha491) helperState.nirikkha491 = {};
+      if (!helperState.nirikkha491[key]) {
+        helperState.nirikkha491[key] = {
+          excluded: {}, selected: {}, filterType: 'all',
+          filterSeverity: 'all', filterState: 'all', note: '',
+          excludeOpen: '', copyFailed: ''
+        };
+      }
+      return helperState.nirikkha491[key];
+    }
+    function nirikkhaIds491(audit) {
+      var id = audit && audit.id ? String(audit.id) : '';
+      if (!id && audit && audit.key) {
+        var m = String(audit.key).match(/^(?:applied|drafts|halnagad-drafts|migration-drafts|not-listed):(\d+)$/);
+        if (m) id = m[1];
+      }
+      var d = digits(id);
+      if (/^\d{10}$/.test(d)) return { applicationId: d, draftId: '' };
+      if (/^\d{8}$/.test(d)) return { applicationId: '', draftId: d };
+      return { applicationId: '', draftId: '' };
+    }
+    function auditFindingsHtml(audit, ctx) {
+      ctx = ctx || {};
+      var key = nirikkhaAuditKey491(audit, ctx);
+      var st = nirikkhaState491(key);
+      var wrong = nirikkhaWrongFindings491(audit);
+      var live = {};
+      wrong.forEach(function (f) { live[nirikkhaFingerprint491(f)] = true; });
+      Object.keys(st.excluded).forEach(function (fp) {
+        if (!live[fp]) delete st.excluded[fp];
+      });
+      Object.keys(st.selected).forEach(function (fp) {
+        if (!live[fp] || st.excluded[fp]) delete st.selected[fp];
+      });
+      var active = wrong.filter(function (f) {
+        return !st.excluded[nirikkhaFingerprint491(f)];
+      });
+      var excluded = wrong.filter(function (f) {
+        return !!st.excluded[nirikkhaFingerprint491(f)];
+      });
+      var errorCount = wrong.filter(function (f) {
+        return f.severity === 'high';
+      }).length;
+      var warningCount = wrong.length - errorCount;
+      var ids = nirikkhaIds491(audit);
+      var headName = ctx.headName
+        || (audit && audit.summary && audit.summary.headName) || '';
+      var typeCounts = {};
+      active.forEach(function (f) {
+        typeCounts[f.categoryBn] = (typeCounts[f.categoryBn] || 0) + 1;
+      });
+      var activeErrors = active.filter(function (f) {
+        return f.severity === 'high';
+      }).length;
+      function sel(name, label, value, options) {
+        return '<label class="fch-nir-filter">' + esc(label) + ' '
+          + '<select data-nir-filter="' + esc(name) + '" data-nir-key="'
+          + esc(key) + '" aria-label="' + esc(label) + '">'
+          + options.map(function (o) {
+            return '<option value="' + esc(o[0]) + '"'
+              + (value === o[0] ? ' selected' : '') + '>'
+              + esc(o[1]) + '</option>';
+          }).join('') + '</select></label>';
+      }
+      var shown = active.filter(function (f) {
+        return (st.filterType === 'all' || f.categoryBn === st.filterType)
+          && (st.filterSeverity === 'all'
+            || (st.filterSeverity === 'high'
+              ? f.severity === 'high' : f.severity !== 'high'));
+      });
+      var filterParts = [];
+      if (st.filterType !== 'all') filterParts.push(st.filterType);
+      if (st.filterSeverity !== 'all') {
+        filterParts.push(st.filterSeverity === 'high' ? 'ত্রুটি' : 'সতর্কতা');
+      }
+      var filterLabel = filterParts.join(' · ');
+      var selectedActive = active.filter(function (f) {
+        return !!st.selected[nirikkhaFingerprint491(f)];
+      });
+      var shownSelected = shown.filter(function (f) {
+        return !!st.selected[nirikkhaFingerprint491(f)];
+      }).length;
+      function rowHtml(f, isExcluded) {
+        var fp = nirikkhaFingerprint491(f);
+        var sevCls = f.severity === 'high' ? 'sev-error' : 'sev-warning';
+        var html = '<tr class="fch-nir-row ' + sevCls
+          + (!isExcluded && st.selected[fp] ? ' is-selected' : '') + '">'
+          + '<td class="fch-nir-check">'
+          + (isExcluded ? '' : '<input type="checkbox" data-nir-select="'
+            + esc(fp) + '" data-nir-key="' + esc(key) + '"'
+            + (st.selected[fp] ? ' checked' : '')
+            + ' aria-label="কপির জন্য নির্বাচন করুন">')
+          + '</td><td class="fch-nir-main">'
+          + '<span class="fch-nir-sev ' + sevCls + '">'
+          + esc(f.severityBn) + '</span> '
+          + '<span class="fch-nir-field">' + esc(f.categoryBn)
+          + ' — </span>' + esc(f.message)
+          + (f.advisory ? ' <span class="fch-nir-note-inline">'
+            + '(স্কোরে ধরা হয়নি)</span>' : '')
+          + (f.fix ? '<div class="fch-nir-fix">করণীয়: '
+            + esc(f.fix) + '</div>' : '')
+          + '<span class="fch-nir-code">' + esc(f.code) + '</span>';
+        if (isExcluded) {
+          html += '<div class="fch-nir-fix">কারণ: '
+            + esc((st.excluded[fp] && st.excluded[fp].reason) || '—')
+            + '</div>';
+        } else if (st.excludeOpen === fp) {
+          html += '<div class="fch-nir-exclude-box">'
+            + '<input type="text" data-nir-exclude-reason="1" '
+            + 'placeholder="বাদ দেওয়ার কারণ (ঐচ্ছিক)" '
+            + 'aria-label="বাদ দেওয়ার কারণ">'
+            + '<button type="button" class="fch-nir-action" '
+            + 'data-nir-exclude-confirm="' + esc(fp)
+            + '" data-nir-key="' + esc(key) + '">নিশ্চিত করুন</button>'
+            + '<button type="button" class="fch-nir-action" '
+            + 'data-nir-exclude-cancel="1" data-nir-key="'
+            + esc(key) + '">বাতিল</button></div>';
+        }
+        html += '</td><td class="fch-nir-actions">'
+          + (isExcluded
+            ? '<button type="button" class="fch-nir-action" '
+              + 'data-nir-restore="' + esc(fp) + '" data-nir-key="'
+              + esc(key) + '">ফিরিয়ে আনুন</button>'
+            : '<button type="button" class="fch-nir-action" '
+              + 'data-nir-exclude="' + esc(fp) + '" data-nir-key="'
+              + esc(key) + '">বাদ দিন</button>')
+          + '</td></tr>';
+        return html;
+      }
+      function groupHtml(sevKey, label) {
+        var group = shown.filter(function (f) {
+          return sevKey === 'high'
+            ? f.severity === 'high' : f.severity !== 'high';
+        });
+        if (!group.length) return '';
+        return '<div class="fch-nir-group-title">' + esc(label)
+          + ' (' + group.length + ')</div>'
+          + '<table class="fch-nir-table"><tbody>'
+          + group.map(function (f) { return rowHtml(f, false); }).join('')
+          + '</tbody></table>';
+      }
+      var idHtml = '';
+      if (ids.applicationId) {
+        idHtml = ' <button type="button" class="fch-nir-id" '
+          + 'data-nir-copy-id="' + esc(ids.applicationId) + '" '
+          + 'title="আবেদন আইডি কপি করুন">আবেদন আইডি: '
+          + esc(ids.applicationId) + ' ⧉</button>';
+      } else if (ids.draftId) {
+        idHtml = ' <button type="button" class="fch-nir-id is-draft" '
+          + 'data-nir-copy-id="' + esc(ids.draftId) + '" '
+          + 'title="খসড়া আইডি কপি করুন">খসড়া আইডি: '
+          + esc(ids.draftId) + ' ⧉</button>';
+      }
+      var notChecked = nirikkhaNotCheckedBn491(audit && audit.notChecked);
+      var html = '<div class="fch-nir" data-nir-report="' + esc(key) + '">'
+        + '<div class="fch-nir-score-line">'
+        + (ctx.batch ? '' : 'স্কোর: '
+          + (audit && audit.score != null ? audit.score : '—') + '/100 · ')
+        + 'ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
+        + (excluded.length ? ' · বাদ দেওয়া ' + excluded.length : '')
+        + idHtml + '</div>'
+        + '<div class="fch-nir-filters">'
+        + sel('filterType', 'ধরন', st.filterType,
+          [['all', 'সব ধরন (' + active.length + ')']].concat(
+            Object.keys(typeCounts).map(function (t) {
+              return [t, t + ' (' + typeCounts[t] + ')'];
+            })))
+        + sel('filterSeverity', 'গুরুত্ব', st.filterSeverity,
+          [['all', 'সব (' + active.length + ')'],
+            ['high', 'ত্রুটি (' + activeErrors + ')'],
+            ['medium', 'সতর্কতা (' + (active.length - activeErrors) + ')']])
+        + sel('filterState', 'অবস্থা', st.filterState,
+          [['all', 'সব'], ['active', 'সক্রিয়'],
+            ['excluded', 'বাদ দেওয়া']])
+        + '<button type="button" class="fch-nir-action" '
+        + 'data-nir-filter-reset="1" data-nir-key="' + esc(key)
+        + '">সব</button></div>'
+        + (filterLabel ? '<div class="fch-nir-filter-line">ফিল্টার: '
+          + esc(filterLabel) + ' — দেখানো হচ্ছে ' + shown.length
+          + 'টি</div>' : '');
+      if (st.filterState !== 'excluded') {
+        html += '<div class="fch-nir-select-bar">'
+          + '<input type="checkbox" data-nir-select-all="1" '
+          + 'data-nir-key="' + esc(key) + '"'
+          + (shown.length && shownSelected === shown.length
+            ? ' checked' : '')
+          + ' aria-label="সব নির্বাচন করুন"> সব নির্বাচন করুন'
+          + ' · নির্বাচিত: ' + selectedActive.length + 'টি'
+          + (selectedActive.length !== shownSelected
+            ? ', ফিল্টারে দেখানো ' + shownSelected + 'টি' : '')
+          + '</div>';
+        if (!wrong.length) {
+          html += '<div class="fch-nir-empty">'
+            + 'কোনো সমস্যা পাওয়া যায়নি।</div>';
+        } else if (!shown.length && active.length) {
+          html += '<div class="fch-nir-empty">'
+            + 'এই ফিল্টারে কোনো সমস্যা নেই।</div>';
+        }
+        html += groupHtml('high', 'ত্রুটি')
+          + groupHtml('warning', 'সতর্কতা');
+      }
+      if (excluded.length && st.filterState !== 'active') {
+        html += '<div class="fch-nir-excluded">'
+          + '<div class="fch-nir-group-title">বাদ দেওয়া সমস্যা ('
+          + excluded.length + ')</div>'
+          + '<table class="fch-nir-table"><tbody>'
+          + excluded.map(function (f) { return rowHtml(f, true); }).join('')
+          + '</tbody></table></div>';
+      }
+      if (notChecked.length) {
+        html += '<div class="fch-nir-notchecked">'
+          + '<div>যা যাচাই হয়নি</div><ul>'
+          + notChecked.map(function (x) {
+            return '<li>' + esc(x) + '</li>';
+          }).join('') + '</ul></div>';
+      }
+      html += '<label class="fch-nir-note-label">নোট (ঐচ্ছিক)'
+        + '<textarea class="fch-nir-note" rows="2" data-nir-note="1" '
+        + 'data-nir-key="' + esc(key) + '">'
+        + esc(st.note) + '</textarea></label>'
+        + '<div class="fch-nir-copy-row">'
+        + '<button type="button" class="fch-nir-copy-btn" '
+        + 'data-nir-copy="selected" data-nir-key="' + esc(key) + '"'
+        + (selectedActive.length ? '' : ' disabled')
+        + '>নির্বাচিত ' + selectedActive.length + 'টি কপি করুন</button>'
+        + '<button type="button" class="fch-nir-copy-btn" '
+        + 'data-nir-copy="all" data-nir-key="' + esc(key)
+        + '">সব সমস্যা কপি</button>'
+        + (selectedActive.length === 0 && active.length
+          ? '<span class="fch-nir-copy-hint">'
+            + 'কপি করতে সমস্যা নির্বাচন করুন</span>' : '')
+        + '<span class="fch-nir-copy-status" role="status"></span></div>'
+        + (st.copyFailed
+          ? '<div class="fch-nir-copy-status">কপি হয়নি — '
+            + 'রিপোর্টের লেখা নিজে নির্বাচন করুন</div>'
+            + '<textarea class="fch-nir-copy-fallback" rows="8" '
+            + 'readonly>' + esc(st.copyFailed) + '</textarea>'
+          : '')
+        + '</div>';
+      // Stash render context for copy binding (session only).
+      st._ctx = {
+        headName: headName, score: audit && audit.score,
+        errorCount: errorCount, warningCount: warningCount,
+        applicationId: ids.applicationId, draftId: ids.draftId,
+        excludedCount: excluded.length, filterLabel: filterLabel,
+        notChecked: notChecked,
+        shownFps: shown.map(nirikkhaFingerprint491),
+        selectedFps: selectedActive.map(nirikkhaFingerprint491),
+        wrongByFp: {}
+      };
+      wrong.forEach(function (f) {
+        st._ctx.wrongByFp[nirikkhaFingerprint491(f)] = f;
+      });
+      return html;
+    }
+    function nirikkhaCopyTextFor491(key, mode) {
+      var st = nirikkhaState491(key);
+      var c = st._ctx || {};
+      var fps = mode === 'selected'
+        ? (c.selectedFps || []) : (c.shownFps || []);
+      var findings = fps.map(function (fp) {
+        return (c.wrongByFp || {})[fp];
+      }).filter(Boolean);
+      return nirikkhaCopyText491({
+        headName: c.headName, score: c.score,
+        errorCount: c.errorCount, warningCount: c.warningCount,
+        applicationId: c.applicationId, draftId: c.draftId,
+        findings: findings, excludedCount: c.excludedCount,
+        filterLabel: mode === 'selected' ? '' : c.filterLabel,
+        selectedCount: mode === 'selected' ? findings.length : null,
+        note: st.note, notChecked: c.notChecked, date: new Date()
+      });
+    }
+    function nirikkhaCopy491(text) {
+      function fallback() {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus(); ta.select();
+          var ok = document.execCommand('copy');
+          ta.remove();
+          return !!ok;
+        } catch (e) { return false; }
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text)
+          .then(function () { return true; })
+          .catch(function () { return fallback(); });
+      }
+      return Promise.resolve(fallback());
     }
     function auditFindingsPrintHtml(audit) {
-      var findings = ((audit && audit.findings) || []).map(normalizeAuditFinding);
-      var advisories = ((audit && audit.advisories) || []).map(normalizeAuditFinding);
-      function list(title, rows) {
-        if (!rows.length) return '';
-        return '<h3>' + esc(title) + '</h3><ul>' + rows.map(function (f) {
-          return '<li>[' + esc(f.code) + ' · ' + esc(f.category) + ' · ' + esc(severityLabel(f.severity)) + '] '
-            + esc(f.message) + ' — Fix: ' + esc(f.fix) + '</li>';
-        }).join('') + '</ul>';
+      var wrong = nirikkhaWrongFindings491(audit);
+      var errors = wrong.filter(function (f) {
+        return f.severity === 'high';
+      }).length;
+      var ids = nirikkhaIds491(audit);
+      var html = '<p>স্কোর: '
+        + (audit && audit.score != null ? audit.score : '—')
+        + '/100 · ত্রুটি ' + errors + ' · সতর্কতা '
+        + (wrong.length - errors)
+        + (ids.applicationId
+          ? ' · আবেদন আইডি: ' + esc(ids.applicationId) : '')
+        + (ids.draftId
+          ? ' · খসড়া আইডি: ' + esc(ids.draftId) : '')
+        + '</p>';
+      if (!wrong.length) {
+        html += '<p>কোনো সমস্যা পাওয়া যায়নি।</p>';
+      } else {
+        html += '<table><thead><tr><th>গুরুত্ব</th><th>ধরন</th>'
+          + '<th>সমস্যা</th><th>করণীয়</th><th>কোড</th></tr></thead>'
+          + '<tbody>' + wrong.map(function (f) {
+            return '<tr><td>' + esc(f.severityBn) + '</td><td>'
+              + esc(f.categoryBn) + '</td><td>' + esc(f.message)
+              + '</td><td>' + esc(f.fix) + '</td><td>'
+              + esc(f.code) + '</td></tr>';
+          }).join('') + '</tbody></table>';
       }
-      return list('Findings', findings) + list('Advisory — not in score', advisories)
-        + (((audit && audit.notChecked) || []).length
-          ? '<h3>Not checked</h3><ul>' + audit.notChecked.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '');
+      if (((audit && audit.notChecked) || []).length) {
+        html += '<h3>যা যাচাই হয়নি</h3><ul>'
+          + nirikkhaNotCheckedBn491(audit.notChecked).map(function (x) {
+            return '<li>' + esc(x) + '</li>';
+          }).join('') + '</ul>';
+      }
+      return html;
     }
 
     // (helper-v62) Household annual-income total. Saved 0 is a
@@ -1964,7 +2396,7 @@
           || m.relation === 'Head/Self';
         var name = pick(m, ['name_en', 'name_bn', 'name'])
           || (isHead ? pick(head, ['name_en', 'name_bn', 'name']) : '');
-        var label = (isHead ? 'Head/প্রধান' : 'Member ' + (idx + 1) + '/সদস্য ' + (idx + 1))
+        var label = (isHead ? 'প্রধান' : 'সদস্য ' + (idx + 1))
           + (name ? ' (' + name + ')' : '');
         if (m._auditUnavailable && m._auditUnavailable.income) {
           unavailable = true;
@@ -2126,13 +2558,13 @@
         var idDigits = digits(id);
         if (idDigits && /^(\d)\1+$/.test(idDigits)) add('medium', label + ': NID/BRN নম্বরটি সাজানো মনে হচ্ছে');
         if (idDigits.length === 17 && dobInfo.status === 'missing') {
-          add('high', label + ': 17-digit NID/BRN not accepted: DOB missing, so birth year cannot be verified (ID starts ' + idDigits.slice(0, 4) + ')');
+          add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ নেই, তাই জন্ম সাল যাচাই করা যায়নি (নম্বর শুরু ' + idDigits.slice(0, 4) + ')');
         } else if (idDigits.length === 17 && dobInfo.status === 'invalid') {
-          add('high', label + ': 17-digit NID/BRN not accepted: DOB invalid (' + dobInfo.display + ')'
+          add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ ঠিক নয় (' + dobInfo.display + ')'
             + (dobInfo.year ? ', DOB year ' + dobInfo.year : '')
             + ', so birth year cannot be verified (ID starts ' + idDigits.slice(0, 4) + ')');
         } else if (idDigits.length === 17 && idDigits.slice(0, 4) !== dobInfo.year) {
-          add('high', label + ': 17-digit NID/BRN not accepted: must start with DOB year ' + dobInfo.year + ', but starts ' + idDigits.slice(0, 4));
+          add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম সাল ' + dobInfo.year + ' দিয়ে শুরু হতে হবে, কিন্তু শুরু ' + idDigits.slice(0, 4));
         }
         if (age !== null && age < 18 && idDigits.length === 10) add('medium', label + ': বয়স ১৮ বছরের কম, কিন্তু ১০ অঙ্কের NID দেওয়া আছে');
         // Selected identity/name/DOB heuristics (helper-v55).
@@ -2173,15 +2605,12 @@
         if (!income485.alert) return;
         var totalText = income485.total.toLocaleString('en-US');
         var missingText = income485.missing.length
-          ? '; annual income missing/not added: ' + income485.missing.join(', ')
-          : '; all head/member annual incomes added';
+          ? '; বার্ষিক আয় যোগ হয়নি: ' + income485.missing.join(', ')
+          : '; প্রধান/সব সদস্যের বার্ষিক আয় যোগ হয়েছে';
         addRule('FC-INCOME-TOTAL', 'medium',
-          '⚠ পরিবারের মোট বার্ষিক আয় Tk' + totalText
-          + (income485.total < 20000 ? ' — Tk20,000-এর কম' : '')
-          + missingText
-          + ' (household annual income total Tk' + totalText
-          + (income485.total < 20000 ? ' is below Tk20,000' : '')
-          + ')');
+          'পরিবারের মোট বার্ষিক আয় ' + totalText + ' টাকা'
+          + (income485.total < 20000 ? ' — ২০,০০০ টাকার কম' : '')
+          + missingText);
       })();
       (function auditHeadReligion() {
         var represented = members.some(function (m) {
@@ -2209,13 +2638,13 @@
           ? ' (' + pick(head, ['name_en', 'name_bn', 'name']) + ')' : '');
         var info = auditDobInfo(head);
         if (info.status === 'missing') {
-          add('high', label + ': 17-digit NID/BRN not accepted: DOB missing, so birth year cannot be verified (ID starts ' + headIdDigits.slice(0, 4) + ')');
+          add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ নেই, তাই জন্ম সাল যাচাই করা যায়নি (নম্বর শুরু ' + headIdDigits.slice(0, 4) + ')');
         } else if (info.status === 'invalid') {
-          add('high', label + ': 17-digit NID/BRN not accepted: DOB invalid (' + info.display + ')'
+          add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম তারিখ ঠিক নয় (' + info.display + ')'
             + (info.year ? ', DOB year ' + info.year : '')
             + ', so birth year cannot be verified (ID starts ' + headIdDigits.slice(0, 4) + ')');
         } else if (headIdDigits.slice(0, 4) !== info.year) {
-          add('high', label + ': 17-digit NID/BRN not accepted: must start with DOB year ' + info.year + ', but starts ' + headIdDigits.slice(0, 4));
+          add('high', label + ': ১৭ অঙ্কের NID/BRN গ্রহণযোগ্য নয়: জন্ম সাল ' + info.year + ' দিয়ে শুরু হতে হবে, কিন্তু শুরু ' + headIdDigits.slice(0, 4));
         }
       })();
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
@@ -2486,9 +2915,9 @@
               ? (expectedMin === expectedMax ? String(expectedMax) : expectedMin + '-' + expectedMax)
               : String(expectedMax);
             if (Number.isNaN(entry.value)) {
-              add('high', label + ' saved option/value is invalid, actual ' + actualText);
+              add('high', label + ' সংরক্ষিত অপশন/মান ঠিক নয়, প্রকৃত ' + actualText);
             } else if (entry.value < expectedMin || entry.value > expectedMax) {
-              add('high', label + ' saved ' + entry.value + ', actual ' + actualText);
+              add('high', label + ' সংরক্ষিত ' + entry.value + ', প্রকৃত ' + actualText);
             }
           });
         }
@@ -2584,8 +3013,8 @@
           var expectedHouseholdMin = Math.min(q7Saved + adultsActual.min, 10);
           var expectedHouseholdMax = Math.min(q7Saved + adultsActual.max, 10);
           if (q1Saved < expectedHouseholdMin || q1Saved > expectedHouseholdMax) {
-            add('high', 'PMT household/children/adult count mismatch: household saved ' + q1Saved
-              + ', children saved ' + q7Saved + ' + adults actual '
+            add('high', 'PMT খানা/শিশু/প্রাপ্তবয়স্ক সংখ্যা মিলছে না: খানা সংরক্ষিত ' + q1Saved
+              + ', শিশু সংরক্ষিত ' + q7Saved + ' + প্রাপ্তবয়স্ক প্রকৃত '
               + (adultsActual.unknown ? adultsActual.min + '-' + adultsActual.max : adultsActual.known)
               + ' = ' + (expectedHouseholdMin === expectedHouseholdMax
                 ? expectedHouseholdMax : expectedHouseholdMin + '-' + expectedHouseholdMax));
@@ -2727,7 +3156,7 @@
         || pick(app, ['entry_user_mobile', 'created_by_mobile', 'enumerator_mobile', 'collector_mobile'])
         || pick(head, ['entry_user_mobile', 'created_by_mobile', 'enumerator_mobile', 'collector_mobile']));
       var entryKnown = !!(entryName || entryUsername || entryMobile);
-      if (!entryKnown) notChecked.push('Entry user: no entry-user name, username or mobile in this payload.');
+      if (!entryKnown) notChecked.push('এন্ট্রি ইউজার: এই তথ্যে এন্ট্রি ইউজারের নাম, ইউজারনেম বা মোবাইল নেই।');
       if (entryMobile && !/^01[3-9]\d{8}$/.test(entryMobile)) {
         addRule('FC-ENTRY', 'medium', 'এন্ট্রি ব্যবহারকারীর মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না (•••' + entryMobile.slice(-3) + ')');
       }
@@ -2771,7 +3200,7 @@
       if (bank && (/^(\d)\1+$/.test(bank) || '0123456789'.indexOf(bank.slice(0, 6)) >= 0)) {
         addAdvisory('FC-BANK', 'ব্যাংক হিসাব নম্বরের ধরন সাজানো মনে হচ্ছে (শেষাংশ •••' + bank.slice(-3) + ')');
       }
-      if (!accountName && !accountOwner) notChecked.push('Bank account owner/name: not present in this payload.');
+      if (!accountName && !accountOwner) notChecked.push('ব্যাংক হিসাবের মালিক/নাম: এই তথ্যে নেই।');
 
       // Cash-category semantics (total rule above stays unchanged).
       if (cash.length) {
@@ -2822,7 +3251,7 @@
           addRule('FC-CASH-INCOME', 'medium', 'আয়বর্ধক খাতে টাকা আছে, কিন্তু ব্যবসা/কৃষি/পশুপালনের লক্ষণ পাওয়া যায়নি');
         }
       } else if (normalized.slimApplied && !cashRaw) {
-        notChecked.push('Cash usage: slim applied/migrated payload carries no cash field.');
+        notChecked.push('নগদ অর্থ ব্যবহার: সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্যে নগদের ক্ষেত্র নেই।');
       }
 
       // Wider PMT cross-field checks. Each rule fires only when
@@ -2885,12 +3314,12 @@
           addRule('FC-PMT', 'medium', 'PMT-তে প্রতি কক্ষে ৬ জনের বেশি সদস্য');
         }
       } else if (!normalized.headUnavailable.pmt) {
-        notChecked.push('PMT cross-field checks: no PMT/form fields in this payload.');
+        notChecked.push('PMT মিল যাচাই: এই তথ্যে PMT/ফর্মের ক্ষেত্র নেই।');
       }
       if (normalized.slimApplied) {
-        notChecked.push('Slim applied/migrated payload: absent member/PMT/cash fields are unavailable, not treated as blank.');
+        notChecked.push('সংক্ষিপ্ত জমাকৃত/স্থানান্তরিত তথ্য: অনুপস্থিত সদস্য/PMT/নগদ ক্ষেত্র পাওয়া যায়নি, ফাঁকা ধরা হয়নি।');
       }
-      if (!normalized.photos.known) notChecked.push('Photos: photo presence is not known from this payload.');
+      if (!normalized.photos.known) notChecked.push('ছবি: এই তথ্য থেকে ছবি আছে কিনা জানা যায়নি।');
 
       // Minimised batch signals: hashes/aggregates only. No raw
       // identity, mobile, bank account or full record is stored.
@@ -3087,11 +3516,11 @@
     function batchAnalyticsHtml(audits) {
       var result = batchAnalytics(audits);
       if (!result.advisories.length && !(result.wardCounts || []).length) return '';
-      return '<section class="fch-card"><span class="fch-badge fch-warn">Batch / ward analytics — advisory, not in score: '
-        + result.advisories.length + '</span><p style="margin:6px 0;color:var(--fch-sub)">'
-        + result.households + ' distinct household(s) after draft/applied/migrated de-duplication.'
-        + ((result.wardCounts || []).length ? ' Wards: ' + result.wardCounts.slice(0, 12).map(function (w) { return esc(w.ward) + '=' + w.households; }).join(', ') + '.' : '') + '</p>'
-        + (result.advisories.length ? auditFindingsHtml({ findings: [], advisories: result.advisories, notChecked: [] }) : '') + '</section>';
+      return '<section class="fch-card"><h2 class="fch-title">Batch / ward analytics</h2><p class="fch-plain-line">সতর্কতা (স্কোরে ধরা হয়নি): '
+        + result.advisories.length + '</p><p class="fch-plain-line">'
+        + result.households + ' টি আলাদা খানা (খসড়া/জমাকৃত/স্থানান্তরিত একই খানা একবার ধরা হয়েছে)।'
+        + ((result.wardCounts || []).length ? ' ওয়ার্ড: ' + result.wardCounts.slice(0, 12).map(function (w) { return esc(w.ward) + '=' + w.households; }).join(', ') + '.' : '') + '</p>'
+        + (result.advisories.length ? auditFindingsHtml({ findings: [], advisories: result.advisories, notChecked: [], score: null, summary: { headName: 'ব্যাচ / ওয়ার্ড বিশ্লেষণ' } }, { key: 'batch-analytics', batch: true, headName: 'ব্যাচ / ওয়ার্ড বিশ্লেষণ' }) : '') + '</section>';
     }
     function fieldVerificationHtml(payload, audit) {
       var normalized = normalizeAuditPayload(payload || {}, {
@@ -4155,7 +4584,7 @@
               medium: findings.filter(function (f) { return f.severity === 'medium'; }).length,
               low: findings.filter(function (f) { return f.severity === 'low'; }).length
             },
-            summary: structuredAudit ? structuredAudit.summary : { headName: 'Official PDF', memberCount: fields.memberCount || 0 }, advisories: structuredAudit ? structuredAudit.advisories : [], notChecked: structuredAudit ? structuredAudit.notChecked : ['Structured PDF audit unavailable; only file/text/image checks ran.'], batchSignals: structuredAudit ? structuredAudit.batchSignals : {},
+            summary: structuredAudit ? structuredAudit.summary : { headName: 'Official PDF', memberCount: fields.memberCount || 0 }, advisories: structuredAudit ? structuredAudit.advisories : [], notChecked: structuredAudit ? structuredAudit.notChecked : ['কাঠামোবদ্ধ PDF নিরীক্ষা পাওয়া যায়নি; শুধু ফাইল/লেখা/ছবি যাচাই হয়েছে।'], batchSignals: structuredAudit ? structuredAudit.batchSignals : {},
             photos: structuredAudit ? structuredAudit.photos : undefined,
             hashes: structuredAudit ? structuredAudit.hashes : undefined,
             comparison: comparison.map(normalizeAuditFinding),
@@ -4182,7 +4611,7 @@
       helperState.pdfAudits = audits;
       helperState.pdfPayloads = pdfPayloads;
       helperState.pdfErrors = errors;
-      helperState.pdfProgress = audits.length + ' PDF checked' + (errors.length ? ', ' + errors.length + ' failed' : '');
+      helperState.pdfProgress = audits.length + ' PDF যাচাই হয়েছে' + (errors.length ? ', ' + errors.length + ' failed' : '');
       return { audits: audits, errors: errors };
     }
     async function readJsonFileText(file) {
@@ -5309,6 +5738,130 @@
         '#fc-helper2-panel.open,#fc-helper2-panel.open *{touch-action:pan-y}' +
         '#fc-helper2-panel.open .fch-table-wrap,#fc-helper2-panel.open .fch-table-wrap *{touch-action:pan-x pan-y}' +
         '#fc-helper2-panel.open .fch-body{overflow-y:scroll;scrollbar-gutter:stable}' +
+
+        /* (helper-v63) Professional plain Helper page: restrained
+           slate/navy, white surfaces, thin borders, aligned table
+           rows, plain status/score/PMT text, quiet actions.
+           No blue chips/badges, no AI glass/gradient/blur. */
+        '#fc-helper-root{--fch-bg:#f1f5f9;--fch-surface:#fff;--fch-muted-bg:#f1f5f9;--fch-border:#cbd5e1;--fch-border-hover:#94a3b8;--fch-text:#1e293b;--fch-sub:#475569;--fch-muted:#64748b;--fch-primary:#1e3a5f;--fch-accent:#1e3a5f;--fch-accent-soft:#eef2f7;--fch-emerald:#166534;--fch-emerald-soft:#f0fdf4;--fch-danger:#b91c1c;--fch-danger-soft:#fef2f2;--fch-warn:#b45309;--fch-warn-soft:#fffbeb;--fch-ring:rgba(30,58,95,.22);--fch-shadow-xs:none;--fch-shadow-sm:none}' +
+        '#fc-helper-root.fch-dark{--fch-bg:#0f172a;--fch-surface:#1e293b;--fch-muted-bg:#334155;--fch-border:#475569;--fch-border-hover:#64748b;--fch-text:#f1f5f9;--fch-sub:#cbd5e1;--fch-muted:#94a3b8;--fch-primary:#e2e8f0;--fch-accent:#93c5fd;--fch-accent-soft:#1e3a5f;--fch-emerald:#86efac;--fch-danger:#fca5a5;--fch-warn:#fcd34d}' +
+        '#fc-helper2-panel{background:#f1f5f9!important;border-left:1px solid #cbd5e1;box-shadow:-8px 0 24px rgba(15,23,42,.18)}' +
+        '#fc-helper-root.fch-dark #fc-helper2-panel{background:#0f172a!important}' +
+        '#fc-helper-root .fch-navbar{background:#fff!important;border-bottom:1px solid #cbd5e1;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}' +
+        '#fc-helper-root .fch-navbar::after{display:none}' +
+        '#fc-helper-root.fch-dark .fch-navbar{background:#1e293b!important;border-bottom-color:#475569}' +
+        '#fc-helper-root .fch-logo{background:#1e3a5f;color:#fff;border-radius:6px;box-shadow:none}' +
+        '#fc-helper-root.fch-dark .fch-logo{background:#e2e8f0;color:#0f172a}' +
+        '#fc-helper-root .fch-tabs{background:#e2e8f0;border:1px solid #cbd5e1;border-radius:6px;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}' +
+        '#fc-helper-root .fch-tabs::after{display:none}' +
+        '#fc-helper-root .fch-tab{border-radius:4px;color:#475569}' +
+        '#fc-helper-root .fch-tab-droplet{background:#1e3a5f;border-radius:4px;box-shadow:none}' +
+        '#fc-helper-root.fch-dark .fch-tabs{background:#334155;border-color:#475569}' +
+        '#fc-helper-root .fch-conn{background:transparent;border:0;color:#475569;padding:2px 4px}' +
+        '#fc-helper-root .fch-dot{box-shadow:none;background:#166534}' +
+        '#fc-helper-root .fch-body{background:#f1f5f9;gap:10px}' +
+        '#fc-helper-root.fch-dark .fch-body{background:#0f172a}' +
+        '#fc-helper-root .fch-card,#fc-helper-root .fch-json-result{background:#fff!important;border:1px solid #cbd5e1!important;border-radius:8px;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}' +
+        '#fc-helper-root.fch-dark .fch-card,#fc-helper-root.fch-dark .fch-json-result{background:#1e293b!important;border-color:#475569!important}' +
+        '#fc-helper-root .fch-card-enter{animation:none}' +
+        '#fc-helper-root .fch-step{background:#eef2f7;border:1px solid #cbd5e1;color:#1e3a5f;border-radius:4px}' +
+        '#fc-helper-root .fch-title{color:#1e3a5f;font-weight:700}' +
+        '#fc-helper-root.fch-dark .fch-title{color:#e2e8f0}' +
+        /* Remaining badges render as plain text, never chips. */
+        '#fc-helper-root .fch-badge{background:transparent!important;border:0!important;border-radius:0;padding:0;color:#475569!important;font-weight:600;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-shadow:none!important}' +
+        '#fc-helper-root .fch-badge.fch-ok{color:#166534!important}#fc-helper-root .fch-badge.fch-warn{color:#b45309!important}#fc-helper-root .fch-badge.fch-bad{color:#b91c1c!important}#fc-helper-root .fch-badge.fch-info{color:#1e3a5f!important}' +
+        '#fc-helper-root .fch-severity,#fc-helper-root .fch-severity-chip{background:transparent!important;border:0!important;border-radius:0;padding:0;box-shadow:none!important;text-shadow:none!important}' +
+        '#fc-helper-root .fch-severity-high,#fc-helper-root .fch-severity-chip-high{color:#b91c1c!important}#fc-helper-root .fch-severity-medium,#fc-helper-root .fch-severity-chip-medium{color:#b45309!important}#fc-helper-root .fch-severity-low,#fc-helper-root .fch-severity-chip-low{color:#475569!important}' +
+        '#fc-helper-root .fch-btn,#fc-helper-root .fch-icon-btn{background:#fff!important;border:1px solid #cbd5e1!important;color:#334155!important;border-radius:6px;box-shadow:none!important;text-shadow:none!important}' +
+        '#fc-helper-root .fch-btn:hover,#fc-helper-root .fch-icon-btn:hover{background:#f1f5f9!important;border-color:#94a3b8!important;transform:none}' +
+        '#fc-helper-root .fch-btn-accent{background:#1e3a5f!important;border-color:#1e3a5f!important;color:#fff!important}' +
+        '#fc-helper-root .fch-btn-accent:hover{background:#16294a!important}' +
+        '#fc-helper-root .fch-btn-emerald{background:#fff!important;border-color:#94a3b8!important;color:#166534!important}' +
+        '#fc-helper-root .fch-btn-danger{background:#fff!important;border-color:#cbd5e1!important;color:#b91c1c!important}' +
+        '#fc-helper-root .fch-btn-dark{background:#1e293b!important;color:#fff!important}' +
+        '#fc-helper-root .fch-copy-btn{background:#fff!important;border:1px solid #cbd5e1!important;color:#334155!important;border-radius:6px!important;box-shadow:none!important;text-shadow:none!important}' +
+        '#fc-helper-root .fch-copy-btn.is-copied{background:#f0fdf4!important;border-color:#86efac!important;color:#166534!important}' +
+        '#fc-helper-root.fch-dark .fch-btn,#fc-helper-root.fch-dark .fch-icon-btn{background:#1e293b!important;border-color:#475569!important;color:#e2e8f0!important}' +
+        '#fc-helper-root.fch-dark .fch-btn-accent{background:#e2e8f0!important;color:#0f172a!important}' +
+        '#fc-helper-root .fch-field input,#fc-helper-root .fch-field select,#fc-helper-root .fch-tools input,#fc-helper-root .fch-tools select{background:#fff!important;border:1px solid #cbd5e1;border-radius:6px;box-shadow:none!important}' +
+        '#fc-helper-root.fch-dark .fch-field input,#fc-helper-root.fch-dark .fch-field select,#fc-helper-root.fch-dark .fch-tools input,#fc-helper-root.fch-dark .fch-tools select{background:#0f172a!important;border-color:#475569;color:#f1f5f9}' +
+        '#fc-helper-root .fch-status{background:#fff!important;border:1px solid #cbd5e1;border-radius:6px;box-shadow:none!important;color:#475569}' +
+        '#fc-helper-root.fch-dark .fch-status{background:#1e293b!important;border-color:#475569;color:#cbd5e1}' +
+        /* Aligned plain list table. */
+        '#fc-helper-root .fch-table{border-collapse:collapse}' +
+        '#fc-helper-root .fch-table thead th{background:#eef2f7;color:#334155;font-weight:700;text-align:left;border-bottom:1px solid #cbd5e1;padding:7px 8px}' +
+        '#fc-helper-root.fch-dark .fch-table thead th{background:#334155;color:#e2e8f0;border-bottom-color:#475569}' +
+        '#fc-helper-root .fch-table tbody td{border-bottom:1px solid #e2e8f0;padding:7px 8px;vertical-align:top;background:transparent!important}' +
+        '#fc-helper-root.fch-dark .fch-table tbody td{border-bottom-color:#334155}' +
+        '#fc-helper-root .fch-table tbody tr:hover{background:#f8fafc!important}' +
+        '#fc-helper-root.fch-dark .fch-table tbody tr:hover{background:#16213a!important}' +
+        '#fc-helper-root .fch-applicant-name{font-weight:650;color:#1e293b}' +
+        '#fc-helper-root.fch-dark .fch-applicant-name{color:#f1f5f9}' +
+        '#fc-helper-root .fch-applicant-meta,#fc-helper-root .fch-applicant-place,#fc-helper-root .fch-row-date{color:#64748b;font-variant-numeric:tabular-nums}' +
+        '#fc-helper-root .fch-plain-line{font-size:12px;color:#475569;margin:4px 0}' +
+        '#fc-helper-root.fch-dark .fch-plain-line{color:#cbd5e1}' +
+        '#fc-helper-root .fch-plain-score{display:block;font-size:11.5px;color:#334155;font-variant-numeric:tabular-nums;white-space:normal}' +
+        '#fc-helper-root.fch-dark .fch-plain-score{color:#e2e8f0}' +
+        '#fc-helper-root .fch-plain-status{font-size:11.5px;font-weight:650;color:#475569;text-transform:capitalize}' +
+        '#fc-helper-root .fch-plain-status.fch-status-verified{color:#166534}#fc-helper-root .fch-plain-status.fch-bad{color:#b91c1c}#fc-helper-root .fch-plain-status.fch-warn{color:#b45309}' +
+        '#fc-helper-root .fch-age-text{font-size:10.5px;color:#64748b}#fc-helper-root .fch-age-mid{color:#b45309}#fc-helper-root .fch-age-old{color:#b91c1c;font-weight:650}' +
+        '#fc-helper-root .fch-row-action{background:transparent!important;border:1px solid transparent!important;color:#64748b!important;border-radius:6px;box-shadow:none!important}' +
+        '#fc-helper-root .fch-row-action:hover{background:#f1f5f9!important;border-color:#cbd5e1!important;color:#1e3a5f!important}' +
+        '#fc-helper-root .fch-row-action.is-primary{color:#1e3a5f!important;border-color:#cbd5e1!important;background:#fff!important}' +
+        '#fc-helper-root.fch-dark .fch-row-action{color:#94a3b8!important}#fc-helper-root.fch-dark .fch-row-action:hover{background:#334155!important;color:#e2e8f0!important}' +
+        '#fc-helper-root .fch-plain-list{margin:6px 0 0;padding-left:18px;color:#334155}' +
+        /* খানা নিরীক্ষা report (helper-v63). */
+        '#fc-helper-root .fch-nir{margin-top:8px;border-top:1px solid #cbd5e1;padding-top:8px}' +
+        '#fc-helper-root .fch-nir-score-line{font-size:12.5px;font-weight:650;color:#1e293b}' +
+        '#fc-helper-root.fch-dark .fch-nir-score-line{color:#f1f5f9}' +
+        '#fc-helper-root .fch-nir-id{font:inherit;font-size:12px;font-weight:650;color:#1e3a5f;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 8px;cursor:pointer;font-variant-numeric:tabular-nums}' +
+        '#fc-helper-root .fch-nir-id.is-draft{border-style:dashed;color:#475569}' +
+        '#fc-helper-root .fch-nir-id.is-copied{color:#166534;border-color:#86efac;background:#f0fdf4}' +
+        '#fc-helper-root .fch-nir-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:8px}' +
+        '#fc-helper-root .fch-nir-filter{font-size:11.5px;color:#475569;display:flex;flex-direction:column;gap:2px}' +
+        '#fc-helper-root .fch-nir-filter select{font:inherit;font-size:12px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#1e293b}' +
+        '#fc-helper-root.fch-dark .fch-nir-filter select{background:#0f172a;border-color:#475569;color:#f1f5f9}' +
+        '#fc-helper-root .fch-nir-filter-line,#fc-helper-root .fch-nir-select-bar{font-size:12px;color:#475569;margin-top:7px}' +
+        '#fc-helper-root .fch-nir-select-bar input{width:15px;height:15px;accent-color:#1e3a5f;vertical-align:-2px}' +
+        '#fc-helper-root .fch-nir-group-title{font-size:12.5px;font-weight:700;color:#1e3a5f;margin-top:10px}' +
+        '#fc-helper-root.fch-dark .fch-nir-group-title{color:#e2e8f0}' +
+        '#fc-helper-root .fch-nir-table{width:100%;border-collapse:collapse;font-size:12.5px}' +
+        '#fc-helper-root .fch-nir-row td{border-top:1px solid #e2e8f0;padding:7px 6px;vertical-align:top}' +
+        '#fc-helper-root .fch-nir-row{border-left:3px solid transparent}' +
+        '#fc-helper-root .fch-nir-row.sev-error{border-left-color:#b91c1c}' +
+        '#fc-helper-root .fch-nir-row.sev-warning{border-left-color:#b45309}' +
+        '#fc-helper-root .fch-nir-row.is-selected{background:#f1f5f9}' +
+        '#fc-helper-root.fch-dark .fch-nir-row td{border-top-color:#334155}' +
+        '#fc-helper-root.fch-dark .fch-nir-row.is-selected{background:#334155}' +
+        '#fc-helper-root .fch-nir-check{width:24px}#fc-helper-root .fch-nir-check input{width:15px;height:15px;accent-color:#1e3a5f}' +
+        '#fc-helper-root .fch-nir-main{overflow-wrap:anywhere;color:#1e293b}' +
+        '#fc-helper-root.fch-dark .fch-nir-main{color:#f1f5f9}' +
+        '#fc-helper-root .fch-nir-sev{font-weight:700}.fch-nir-sev.sev-error{color:#b91c1c}.fch-nir-sev.sev-warning{color:#b45309}' +
+        '#fc-helper-root .fch-nir-field{color:#475569}' +
+        '#fc-helper-root .fch-nir-note-inline{color:#64748b;font-size:11.5px}' +
+        '#fc-helper-root .fch-nir-fix{color:#334155;margin-top:2px}' +
+        '#fc-helper-root.fch-dark .fch-nir-fix{color:#cbd5e1}' +
+        '#fc-helper-root .fch-nir-code{display:block;font-family:ui-monospace,monospace;font-size:10.5px;color:#94a3b8;margin-top:2px}' +
+        '#fc-helper-root .fch-nir-actions{width:76px;text-align:right}' +
+        '#fc-helper-root .fch-nir-action{font:inherit;font-size:11.5px;color:#475569;background:transparent;border:0;padding:2px 4px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}' +
+        '#fc-helper-root .fch-nir-action:hover{color:#1e3a5f}' +
+        '#fc-helper-root .fch-nir-exclude-box{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}' +
+        '#fc-helper-root .fch-nir-exclude-box input{flex:1 1 160px;font:inherit;font-size:12px;padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#1e293b}' +
+        '#fc-helper-root .fch-nir-excluded{opacity:.72;margin-top:6px}' +
+        '#fc-helper-root .fch-nir-empty{font-size:12.5px;margin-top:8px;color:#334155}' +
+        '#fc-helper-root .fch-nir-notchecked{font-size:12px;color:#64748b;margin-top:10px}' +
+        '#fc-helper-root .fch-nir-notchecked ul{margin:4px 0 0;padding-left:18px}' +
+        '#fc-helper-root .fch-nir-note-label{display:block;font-size:12px;color:#475569;margin-top:10px}' +
+        '#fc-helper-root .fch-nir-note{display:block;width:100%;box-sizing:border-box;margin-top:3px;font:inherit;font-size:12.5px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#1e293b}' +
+        '#fc-helper-root.fch-dark .fch-nir-note{background:#0f172a;border-color:#475569;color:#f1f5f9}' +
+        '#fc-helper-root .fch-nir-copy-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}' +
+        '#fc-helper-root .fch-nir-copy-btn{font:inherit;font-size:12px;font-weight:650;padding:6px 12px;border-radius:6px;border:1px solid #1e3a5f;background:#1e3a5f;color:#fff;cursor:pointer}' +
+        '#fc-helper-root .fch-nir-copy-btn:disabled{background:#e2e8f0;border-color:#cbd5e1;color:#94a3b8;cursor:not-allowed}' +
+        '#fc-helper-root .fch-nir-copy-btn.is-copied{background:#166534;border-color:#166534}' +
+        '#fc-helper-root .fch-nir-copy-hint,#fc-helper-root .fch-nir-copy-status{font-size:11.5px;color:#64748b}' +
+        '#fc-helper-root .fch-nir-copy-fallback{display:block;width:100%;box-sizing:border-box;margin-top:6px;font:inherit;font-size:12px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px}' +
+        '#fc-helper-root .fch-footer{background:#fff;border-top:1px solid #cbd5e1;color:#64748b}' +
+        '#fc-helper-root.fch-dark .fch-footer{background:#1e293b;border-top-color:#475569}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -5384,21 +5937,23 @@
       var d = new Date(row.updated || row.date);
       if (isNaN(d)) return '';
       var days = Math.floor((Date.now() - d.getTime()) / 86400000);
-      if (days >= 7) return '<span class="fch-badge fch-bad">' + days + 'd old</span>';
-      if (days >= 3) return '<span class="fch-badge fch-warn">' + days + 'd old</span>';
-      return '<span class="fch-badge">' + days + 'd</span>';
+      var cls = days >= 7 ? 'fch-age-old' : days >= 3 ? 'fch-age-mid' : '';
+      return '<span class="fch-age-text ' + cls + '">' + days
+        + (days >= 3 ? 'd old' : 'd') + '</span>';
     }
 
     function photoBadges(audit) {
       var p = audit && audit.photos || {};
-      function badge(label, ok) {
-        return '<span class="fch-badge ' + (ok ? 'fch-ok' : 'fch-warn') + '">' + label + ' ' + (ok ? '✓' : 'missing') + '</span>';
+      function item(label, ok) {
+        return label + ': ' + (ok ? 'আছে' : 'নেই');
       }
-      if (!p.known) return '<span class="fch-badge">Form photos not in export</span>'
-        + '<span class="fch-badge">Source images ' + Number(p.sourceImages || 0) + '</span>'
-        + '<span class="fch-badge">NID uploads ' + Number(p.nidUploads || 0) + '</span>';
-      return badge('Applicant photo', p.applicant) + badge('Signature', p.signature) + badge('House photo', p.house)
-        + '<span class="fch-badge">NID uploads ' + Number(p.nidUploads || 0) + '</span>';
+      if (!p.known) return 'ফর্মের ছবি রপ্তানিতে নেই · উৎস ছবি '
+        + Number(p.sourceImages || 0) + ' · NID আপলোড '
+        + Number(p.nidUploads || 0);
+      return item('আবেদনকারীর ছবি', p.applicant) + ' · '
+        + item('স্বাক্ষর', p.signature) + ' · '
+        + item('বাড়ির ছবি', p.house) + ' · NID আপলোড '
+        + Number(p.nidUploads || 0);
     }
     function auditTitle(a) {
       var name = a && a.summary && String(a.summary.headName || '').trim();
@@ -5418,7 +5973,7 @@
       var pdfAudits = helperState.pdfAudits || [], pdfErrors = helperState.pdfErrors || [];
       return '<section class="fch-card fch-json-card"><div class="fch-card-head"><div class="fch-title-group">' +
          '<span class="fch-step">✓</span><h2 class="fch-title">Check JSON / PDF</h2></div>' +
-         '<span class="fch-badge">' + audits.length + ' JSON · ' + pdfAudits.length + ' PDF checked</span></div>' +
+         '<span class="fch-plain-line">' + audits.length + ' JSON · ' + pdfAudits.length + ' PDF checked</span></div>' +
         '<p class="fch-json-desc" style="margin:0 0 9px;color:var(--fch-sub)">Select exported Family Card JSON or official website PDF files. This only checks them — it never imports or overwrites the current panel family. PDF.js reads every page, text position and image, runs the full Bangla audit, and compares field-by-field with checked JSON/current family.</p>' +
          '<div class="fch-tools"><button class="fch-btn fch-btn-accent" data-act="check-json" title="Check JSON" aria-label="Check JSON">' + fchLabel('file', 'Check JSON') + '</button>' +
         '<button class="fch-btn fch-btn-emerald" data-act="check-pdf" title="Check PDF" aria-label="Check PDF">' + fchLabel('pdf', 'Check PDF') + '</button>' +
@@ -5427,52 +5982,44 @@
         (audits.length || errors.length || pdfAudits.length || pdfErrors.length ? '<button class="fch-btn fch-btn-xs" data-act="clear-json" title="Clear results" aria-label="Clear results">' + fchLabel('trash', 'Clear results') + '</button>' : '') +
         '</div>' +
         (helperState.jsonProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.jsonProgress) + '</div>' : '') +
-        (dups.length ? '<div class="fch-json-result"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dups.length + '</span><ul class="fch-findings">' +
+        (dups.length ? '<div class="fch-json-result"><div class="fch-nir-sev sev-error">একাধিক ফাইলে একই তথ্য: ' + dups.length + '</div><ul class="fch-plain-list">' +
           dups.map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></div>' : '') +
         batchAnalyticsHtml(audits.concat(pdfAudits)) +
         errors.map(function (e) {
-          return '<div class="fch-json-result"><span class="fch-badge fch-bad">Could not check</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
+          return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">Could not check</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
         }).join('') +
         audits.map(function (a, auditIndex) {
-          var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
-          return '<details class="fch-json-result" open><summary>' + esc(auditTitle(a)) +
-            (a.serverScore == null ? '' : ' <span class="fch-badge fch-info">Server Score ' + esc(a.serverScore) + '</span>') +
-            (a.pmtCalculated && a.pmtCalculated.available ? ' <span class="fch-badge ' + (a.pmtCalculated.match ? 'fch-ok' : 'fch-warn') + '">PMT Score (calculated) ' + esc(a.pmtCalculated.score) + (a.pmtCalculated.match ? ' ✓' : '') + '</span>' : '') +
-            ' <span class="fch-badge ' + badge + '">Audit Score ' + a.score + '</span></summary>' +
-            '<p style="margin:6px 0 0"><span class="fch-badge">' + esc(pmtCalculatedText(a.pmtCalculated)) + '</span></p>' +
-            '<div class="fch-json-meta">' + (a.label && a.label !== auditTitle(a) ? '<span class="fch-badge">' + esc(a.label) + '</span>' : '') + (auditIdLabel(a) ? '<span class="fch-badge">' + esc(auditIdLabel(a)) + '</span>' : '') +
-            '<span class="fch-badge">Members ' + a.summary.memberCount + '</span>' +
-            '<span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + a.counts.high + '</span>' +
-            '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + a.counts.medium + '</span>' +
-            '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + a.counts.low + '</span>' + photoBadges(a) + '</div>' +
-            auditFindingsHtml(a) +
-            '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-field-form-json="' + auditIndex + '">' + fchLabel('print', 'Field form') + '</button></div>' +
+          return '<details class="fch-json-result" open><summary>খানা নিরীক্ষা — ' + esc(auditTitle(a)) + '</summary>' +
+            '<p class="fch-plain-line">' +
+            (a.serverScore == null ? '' : 'সার্ভার স্কোর: ' + esc(a.serverScore) + ' · ') +
+            (a.pmtCalculated && a.pmtCalculated.available ? 'PMT স্কোর (হিসাব করা): ' + esc(a.pmtCalculated.score) + (a.pmtCalculated.match ? ' ✓' : '') + ' · ' : '') +
+            'সদস্য: ' + a.summary.memberCount +
+            (a.label && a.label !== auditTitle(a) ? ' · ' + esc(a.label) : '') + '</p>' +
+            '<p class="fch-plain-line">' + esc(pmtCalculatedText(a.pmtCalculated)) + '</p>' +
+            '<p class="fch-plain-line">' + photoBadges(a) + '</p>' +
+            auditFindingsHtml(a, { key: 'json:' + auditIndex + ':' + nirikkhaAuditKey491(a) }) +
+            '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-field-form-json="' + auditIndex + '">' + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button></div>' +
             '</details>';
         }).join('') +
         (helperState.pdfProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.pdfProgress) + '</div>' : '') +
         pdfErrors.map(function (e) {
-          return '<div class="fch-json-result"><span class="fch-badge fch-bad">Could not check PDF</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
+          return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">Could not check PDF</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
         }).join('') +
         pdfAudits.map(function (a, auditIndex) {
-          var badge = a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad';
           var pdf = a.pdf || {}, fields = pdf.fields || {};
-          return '<details class="fch-json-result" open><summary>' + esc(auditTitle(a)) +
-            ' <span class="fch-badge ' + badge + '">PDF Score ' + a.score + '</span></summary>' +
-            '<div class="fch-json-meta">' + (a.label && a.label !== auditTitle(a) ? '<span class="fch-badge">' + esc(a.label) + '</span>' : '') + (auditIdLabel(a) ? '<span class="fch-badge">' + esc(auditIdLabel(a)) + '</span>' : '') + '<span class="fch-badge">Pages ' + Number(pdf.pages || 0) + '</span>' +
-            '<span class="fch-badge ' + (pdf.textAvailable ? 'fch-ok' : 'fch-warn') + '">Text ' + (pdf.textAvailable ? 'available' : 'unavailable') + '</span>' +
-            '<span class="fch-badge">Images ' + Number(pdf.images || 0) + '</span>' +
-            '<span class="fch-badge">IDs ' + Number(fields.ids || 0) + '</span>' +
-            '<span class="fch-badge">Mobiles ' + Number(fields.mobiles || 0) + '</span>' +
-            '<span class="fch-badge">Dates ' + Number(fields.dobs || 0) + '</span>' +
-            '<span class="fch-badge">Sections ' + esc((pdf.sections || []).join(', ') || 'none recognized') + '</span>' +
-            '<span class="fch-badge">Parser ' + esc(pdf.parser || 'fallback') + '</span>' +
-            '<span class="fch-badge">Members ' + Number(pdf.structuredMembers || (a.summary && a.summary.memberCount) || 0) + '</span>' +
-            '<span class="fch-badge ' + (pdf.comparisonCount ? 'fch-warn' : 'fch-ok') + '">JSON diff ' + Number(pdf.comparisonCount || 0) + '</span>' +
-            '<span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + a.counts.high + '</span>' +
-            '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + a.counts.medium + '</span>' +
-            '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + a.counts.low + '</span></div>' +
-            auditFindingsHtml(a) +
-            '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-field-form-pdf="' + auditIndex + '">' + fchLabel('print', 'Field form') + '</button></div>' +
+          return '<details class="fch-json-result" open><summary>খানা নিরীক্ষা — ' + esc(auditTitle(a)) + '</summary>' +
+            '<p class="fch-plain-line">Pages: ' + Number(pdf.pages || 0) +
+            ' · লেখা: ' + (pdf.textAvailable ? 'আছে' : 'নেই') +
+            ' · ছবি: ' + Number(pdf.images || 0) +
+            ' · আইডি: ' + Number(fields.ids || 0) +
+            ' · মোবাইল: ' + Number(fields.mobiles || 0) +
+            ' · তারিখ: ' + Number(fields.dobs || 0) +
+            ' · অংশ: ' + esc((pdf.sections || []).join(', ') || 'চেনা যায়নি') +
+            ' · পার্সার: ' + esc(pdf.parser || 'fallback') +
+            ' · সদস্য: ' + Number(pdf.structuredMembers || (a.summary && a.summary.memberCount) || 0) +
+            ' · JSON পার্থক্য: ' + Number(pdf.comparisonCount || 0) + '</p>' +
+            auditFindingsHtml(a, { key: 'pdf:' + auditIndex + ':' + nirikkhaAuditKey491(a) }) +
+            '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-field-form-pdf="' + auditIndex + '">' + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button></div>' +
             '</details>';
         }).join('') +
         '</section>';
@@ -5494,7 +6041,7 @@
       var activeEl = document.activeElement;
       var focusSelector = null, focusSelStart = null, focusSelEnd = null;
       if (activeEl && activeEl !== document.body && panel.contains(activeEl)) {
-        var attrs = ['data-f', 'data-act', 'data-sel', 'data-check', 'data-note', 'data-profile', 'data-pdf', 'data-field-form-row', 'data-field-form-json', 'data-field-form-pdf'];
+        var attrs = ['data-f', 'data-act', 'data-sel', 'data-check', 'data-note', 'data-profile', 'data-pdf', 'data-field-form-row', 'data-field-form-json', 'data-field-form-pdf', 'data-nir-note'];
         for (var ai = 0; ai < attrs.length; ai++) {
           var av = activeEl.getAttribute && activeEl.getAttribute(attrs[ai]);
           if (av) { focusSelector = '[' + attrs[ai] + '="' + String(av).replace(/"/g, '') + '"]'; break; }
@@ -5521,7 +6068,7 @@
         '<div class="fch-body">' + jsonCheckHtml() +
         '<section class="fch-card fch-list-card"><div class="fch-card-head"><div class="fch-title-group">' +
         '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
-        '<span class="fch-badge">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
+        '<span class="fch-plain-line">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
         '<div class="fch-filter-grid">' +
         '<label class="fch-field"><span>List</span><select data-f="listKind" aria-label="List type">' + Object.keys(LIST_KIND_LABELS).map(function (k) { return '<option value="' + k + '"' + (effectiveListKind() === k ? ' selected' : '') + '>' + LIST_KIND_LABELS[k] + '</option>'; }).join('') + '</select></label>' +
         '<label class="fch-field fch-field-wide"><span>Search</span><input data-f="query" type="search" autocomplete="off" placeholder="Name, member, ID or mobile" value="' + esc(helperState.query) + '"></label>' +
@@ -5540,18 +6087,20 @@
         '<button class="fch-btn fch-btn-xs" data-act="desktop">' + fchLabel('desktop', 'Desktop layout') + '</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle" title="Toggle inline rows" aria-label="Toggle inline rows">' + fchLabel('list', 'Inline rows: ' + (inlineEnabled() ? 'On' : 'Off')) + '</button><button class="fch-btn fch-btn-xs" data-act="clear">' + fchLabel('trash', 'Clear Helper Data') + '</button>' +
         '</div></section>' +
         '<div class="fch-status fch-list-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
-        (dup.length ? '<section class="fch-card"><span class="fch-badge fch-bad">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</span><ul class="fch-findings">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
+        (dup.length ? '<section class="fch-card"><div class="fch-nir-sev sev-error">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</div><ul class="fch-plain-list">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
         batchAnalyticsHtml(Object.keys(helperState.audits || {}).map(function (k) { return helperState.audits[k]; })) +
         '<details class="fch-card fch-applications-card"' + ((page.kind === 'list' && document.querySelector('[data-fch2-toolbar]')) ? '' : ' open') + '><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
-        '<span class="fch-badge">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
+        '<span class="fch-plain-line">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
         '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-score">Audit</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         displayRows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
+          var wrong491 = a ? nirikkhaWrongFindings491(a) : [];
+          var err491 = wrong491.filter(function (f) { return f.severity === 'high'; }).length;
           var estBadge = (a && a.pmtCalculated && a.pmtCalculated.available
-            ? '<span class="fch-badge ' + (a.pmtCalculated.match ? 'fch-ok' : 'fch-warn') + '" title="' + esc(pmtCalculatedText(a.pmtCalculated)) + '">PMT Score (calculated) ' + esc(a.pmtCalculated.score) + (a.pmtCalculated.match ? ' ✓' : '') + '</span>' : '');
-          var badge = (r.serverScore == null ? '' : '<span class="fch-badge fch-info" title="' + esc(r.serverScorePath || 'application.score') + '">Server Score ' + esc(r.serverScore) + '</span>') + estBadge +
-            (a ? '<span class="fch-badge ' + (a.score >= 85 ? 'fch-ok' : a.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Audit Score ' + a.score + '</span>' : '<span class="fch-badge">Unchecked</span>');
+            ? '<span class="fch-plain-score" title="' + esc(pmtCalculatedText(a.pmtCalculated)) + '">PMT (calculated): ' + esc(a.pmtCalculated.score) + (a.pmtCalculated.match ? ' ✓' : '') + '</span>' : '');
+          var badge = (r.serverScore == null ? '' : '<span class="fch-plain-score" title="' + esc(r.serverScorePath || 'application.score') + '">Server Score: ' + esc(r.serverScore) + '</span>') + estBadge +
+            (a ? '<span class="fch-plain-score">স্কোর: ' + a.score + '/100 · ত্রুটি ' + err491 + ' · সতর্কতা ' + (wrong491.length - err491) + '</span>' : '<span class="fch-plain-score">যাচাই হয়নি</span>');
           var statusBadge = statusBadgeClass(r.status);
           var place = [r.village, r.ward].filter(Boolean).join(' · ');
           var noteText = [(n.mark || ''), (n.tags || []).join(','), (n.note || '')].filter(Boolean).join(' ');
@@ -5559,9 +6108,9 @@
             '<td class="fch-col-applicant"><span class="fch-applicant-name">' + esc(r.name) + '</span><span class="fch-applicant-meta">' + esc(r.mobile + ' ' + r.nid) + '</span>' +
             (place ? '<span class="fch-applicant-place">' + esc(place) + '</span>' : '') +
             (noteText ? '<span class="fch-row-note">' + esc(noteText) + '</span>' : '') + '</td>' +
-            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-badge ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' +
+            '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-plain-status ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' +
             '<span class="fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</span><span class="fch-age-chip">' + ageChip(r) + '</span>' +
-            (r.progress !== '' && r.progress != null ? '<span class="fch-badge">' + esc(r.progress) + '%</span>' : '') +
+            (r.progress !== '' && r.progress != null ? '<span class="fch-plain-score">' + esc(r.progress) + '%</span>' : '') +
             '<span class="fch-score-inline">' + badge + '</span></span></td>' +
             '<td class="fch-col-score">' + badge + '</td>' +
             '<td class="fch-col-actions"><div class="fch-row-actions" role="group" aria-label="Application actions">' +
@@ -5575,18 +6124,14 @@
         (rows.length > displayRows.length ? '<div class="fch-tools" style="padding:8px 12px"><button type="button" class="fch-btn fch-btn-xs" data-act="show-more-rows">Show more applications (' + displayRows.length + '/' + rows.length + ')</button></div>' : '') +
         '</details>' +
         (audit ? '<section class="fch-card fch-audit-card"><div class="fch-card-head"><div class="fch-title-group">' +
-          '<span class="fch-step">3</span><h2 class="fch-title">Audit — ' + esc(auditTitle(audit)) + '</h2></div>' +
-          (audit.serverScore == null ? '' : '<span class="fch-badge fch-info">Server Score ' + esc(audit.serverScore) + '</span>') +
-          '<span class="fch-badge ' + (audit.score >= 85 ? 'fch-ok' : audit.score >= 60 ? 'fch-warn' : 'fch-bad') + '">Audit Score ' + audit.score + '</span></div>' +
-          '<p class="fch-audit-sub" style="margin:0">' + (auditIdLabel(audit) ? esc(auditIdLabel(audit)) + ' · ' : '') + 'members ' + audit.summary.memberCount + '</p>' +
-          '<p style="margin:6px 0 0"><span class="fch-badge ' + (audit.pmtCalculated && audit.pmtCalculated.available ? (audit.pmtCalculated.match ? 'fch-ok' : 'fch-warn') : '') + '">' + esc(pmtCalculatedText(audit.pmtCalculated)) + '</span></p>' +
-          '<div class="fch-json-meta"><span class="fch-badge fch-severity-chip fch-severity-chip-high">High ' + audit.counts.high + '</span>' +
-          '<span class="fch-badge fch-severity-chip fch-severity-chip-medium">Medium ' + audit.counts.medium + '</span>' +
-          '<span class="fch-badge fch-severity-chip fch-severity-chip-low">Low ' + audit.counts.low + '</span>' +
-          ((audit.advisories || []).length ? '<span class="fch-badge fch-warn">Advisory ' + audit.advisories.length + ' (not in score)</span>' : '') + '</div>' +
-          auditFindingsHtml(audit) +
-          '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit" title="Print audit" aria-label="Print audit">' + fchLabel('print', 'Print audit') + '</button>' +
-          (helperState.lastPayload ? '<button class="fch-btn fch-btn-xs" data-act="print-field-form" title="Print field verification form" aria-label="Print field verification form">' + fchLabel('print', 'Field form') + '</button>' : '') +
+          '<span class="fch-step">3</span><h2 class="fch-title">খানা নিরীক্ষা — ' + esc(auditTitle(audit)) + '</h2></div></div>' +
+          '<p class="fch-plain-line">' +
+          (audit.serverScore == null ? '' : 'সার্ভার স্কোর: ' + esc(audit.serverScore) + ' · ') +
+          'সদস্য: ' + audit.summary.memberCount + '</p>' +
+          '<p class="fch-plain-line">' + esc(pmtCalculatedText(audit.pmtCalculated)) + '</p>' +
+          auditFindingsHtml(audit, { key: 'list:' + nirikkhaAuditKey491(audit) }) +
+          '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit" title="Print audit" aria-label="Print audit">' + fchLabel('print', 'নিরীক্ষা ছাপুন') + '</button>' +
+          (helperState.lastPayload ? '<button class="fch-btn fch-btn-xs" data-act="print-field-form" title="Print field verification form" aria-label="Print field verification form">' + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button>' : '') +
           '</div></section>' : '') +
         '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
       if (oldNavbar) {
@@ -5628,6 +6173,121 @@
           helperState[f] = el.value; renderHelper();
         });
         if (el.tagName === 'INPUT' && el.type !== 'date') el.addEventListener('input', function () { helperState[el.getAttribute('data-f')] = el.value; });
+      });
+      // (helper-v63) খানা নিরীক্ষা report controls: filter /
+      // exclude / restore / select-to-copy / note / ID copy.
+      // View/report only; rerender keeps scroll (saved above).
+      panel.querySelectorAll('[data-nir-filter]').forEach(function (el) {
+        el.addEventListener('change', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          st[el.getAttribute('data-nir-filter')] = el.value;
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-filter-reset]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          st.filterType = 'all'; st.filterSeverity = 'all';
+          st.filterState = 'all';
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-select]').forEach(function (el) {
+        el.addEventListener('change', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          var fp = el.getAttribute('data-nir-select');
+          if (el.checked) st.selected[fp] = true;
+          else delete st.selected[fp];
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-select-all]').forEach(function (el) {
+        el.addEventListener('change', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          var fps = (st._ctx && st._ctx.shownFps) || [];
+          fps.forEach(function (fp) {
+            if (el.checked) st.selected[fp] = true;
+            else delete st.selected[fp];
+          });
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-exclude]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          var fp = el.getAttribute('data-nir-exclude');
+          st.excludeOpen = st.excludeOpen === fp ? '' : fp;
+          renderHelper();
+          var input = panel.querySelector('[data-nir-exclude-reason]');
+          if (input) input.focus();
+        });
+      });
+      panel.querySelectorAll('[data-nir-exclude-confirm]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          var fp = el.getAttribute('data-nir-exclude-confirm');
+          var box = el.closest('.fch-nir-exclude-box');
+          var input = box ? box.querySelector('[data-nir-exclude-reason]') : null;
+          st.excluded[fp] = {
+            reason: (input && input.value.trim()) || '—'
+          };
+          delete st.selected[fp];
+          st.excludeOpen = '';
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-exclude-cancel]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          nirikkhaState491(el.getAttribute('data-nir-key')).excludeOpen = '';
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-restore]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          delete st.excluded[el.getAttribute('data-nir-restore')];
+          renderHelper();
+        });
+      });
+      panel.querySelectorAll('[data-nir-note]').forEach(function (el) {
+        el.addEventListener('input', function () {
+          nirikkhaState491(el.getAttribute('data-nir-key')).note = el.value;
+        });
+      });
+      panel.querySelectorAll('[data-nir-copy]').forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var key = el.getAttribute('data-nir-key');
+          var st = nirikkhaState491(key);
+          var text = nirikkhaCopyTextFor491(
+            key, el.getAttribute('data-nir-copy'));
+          var original = el.textContent;
+          var ok = await nirikkhaCopy491(text);
+          if (ok) {
+            st.copyFailed = '';
+            el.textContent = '✓ কপি হয়েছে (Copied)';
+            el.classList.add('is-copied');
+            setTimeout(function () {
+              el.textContent = original;
+              el.classList.remove('is-copied');
+            }, 1500);
+          } else {
+            st.copyFailed = text;
+            renderHelper();
+          }
+        });
+      });
+      panel.querySelectorAll('[data-nir-copy-id]').forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var original = el.textContent;
+          var ok = await nirikkhaCopy491(
+            el.getAttribute('data-nir-copy-id'));
+          el.textContent = ok ? '✓ কপি হয়েছে' : 'কপি হয়নি';
+          if (ok) el.classList.add('is-copied');
+          setTimeout(function () {
+            el.textContent = original;
+            el.classList.remove('is-copied');
+          }, 1500);
+        });
       });
       var jsonInput = panel.querySelector('[data-json-input]');
       if (jsonInput) jsonInput.addEventListener('change', async function () {
