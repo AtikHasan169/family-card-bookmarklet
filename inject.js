@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v336';
+  const FC_INJECT_ACTUAL_VERSION = 'v337';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -12069,13 +12069,134 @@
     fcInjectorListeners.push(['__document_click__', handler, true]);
   }
   installSubmitClickWatcher479();
+  // (v4.9.482) Auto-Fill website submit (Atik direction):
+  // Request Submit segment is selection/show only. Auto-Fill
+  // clicks the bhata Submit button itself and confirms the
+  // website dialog (হ্যাঁ/Yes); it never calls the Request
+  // Submit/finalize API path. Submitted success toast then
+  // drives the existing read-back/MongoDB submitted save.
+  const fcWebsiteSubmitClaimed482 = new Set();
+  function fcWebsiteSubmitToast482(kind, text) {
+    try {
+      window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
+        { detail: { kind, text } }));
+    } catch (_) {}
+  }
+  function fcConfirmYesBtn482() {
+    try {
+      if (typeof document === 'undefined'
+          || !document.querySelectorAll) return null;
+      const dialogs = [...document.querySelectorAll(
+        '.v-dialog--active,.v-dialog.v-dialog--active')]
+        .filter((d) => d && d.isConnected !== false
+          && String(d.textContent || '').trim());
+      for (const d of dialogs) {
+        const btns = d.querySelectorAll
+          ? [...d.querySelectorAll('button')] : [];
+        const yes = btns.find((b) => !b.disabled
+          && /^\s*(হ্যাঁ|yes|নিশ্চিত করুন|confirm)\s*$/i
+            .test(String(b.textContent || '').trim()));
+        if (yes) return yes;
+      }
+      return null;
+    } catch (_) { return null; }
+  }
+  async function fcAutofillWebsiteSubmit482(detail) {
+    const claimKey = String((detail && detail.claimKey) || '');
+    if (claimKey && fcWebsiteSubmitClaimed482.has(claimKey)) {
+      fcWebsiteSubmitToast482('warning',
+        'Website Submit already started for this Auto-Fill '
+        + 'press — not submitted again.');
+      return { ok: false, reason: 'already-claimed' };
+    }
+    if (claimKey) fcWebsiteSubmitClaimed482.add(claimKey);
+    const btn = fcConsentSubmitBtn471();
+    if (!btn) {
+      fcWebsiteSubmitToast482('error',
+        'Auto-Fill submit stopped: website Submit button not '
+        + 'found on the consent section — not submitted.');
+      return { ok: false, reason: 'submit-button-not-found' };
+    }
+    const disabled = !!(btn.disabled
+      || (btn.getAttribute
+        && btn.getAttribute('aria-disabled') === 'true')
+      || /v-btn--disabled/.test(String(btn.className || '')));
+    if (disabled) {
+      fcWebsiteSubmitToast482('error',
+        'Auto-Fill submit stopped: website Submit button is '
+        + 'disabled (consent not proven) — not submitted.');
+      return { ok: false, reason: 'submit-disabled' };
+    }
+    if (btn.scrollIntoView) {
+      try { btn.scrollIntoView({ block: 'center' }); } catch (_) {}
+    }
+    const clickedAt = Date.now();
+    btn.click();
+    // Poll bounded: confirm dialog -> click হ্যাঁ/Yes once;
+    // validation error/toast -> exact stop; neither in 15s
+    // (slow network) -> exact status, never re-click Submit.
+    let confirmClicked = false;
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => {
+        const t = setTimeout(r, 500);
+        if (t && t.unref) t.unref();
+      });
+      if (!confirmClicked) {
+        const yes = fcConfirmYesBtn482();
+        if (yes) {
+          confirmClicked = true;
+          yes.click();
+          fcWebsiteSubmitToast482('warning',
+            'Website Submit clicked and confirm dialog accepted '
+            + '— waiting for website submitted result…');
+          continue;
+        }
+      }
+      const errs = fcSubmitValidationErrors479();
+      const lastErr = (typeof window !== 'undefined'
+        && window.__FC_LAST_WEBSITE_ERROR__) || null;
+      const toastErr = lastErr && lastErr.at >= clickedAt
+        ? String(lastErr.text || '') : '';
+      if (errs.length || toastErr) {
+        if (typeof fcExpandTabPanel438 === 'function') {
+          fcExpandTabPanel438(null, { scroll: false });
+        }
+        fcWebsiteSubmitToast482('error',
+          'Submit blocked by website validation: '
+          + (errs.length ? errs.join('; ') : toastErr)
+            .slice(0, 260));
+        return { ok: false, reason: 'website-validation',
+          confirmClicked };
+      }
+      if (confirmClicked && !fcSubmitConfirmOpen479()) {
+        return { ok: true, reason: 'confirm-accepted' };
+      }
+    }
+    fcWebsiteSubmitToast482('warning',
+      confirmClicked
+        ? 'Website confirm accepted, but no submitted result '
+          + 'or validation message in 15s (slow network) — '
+          + 'check the website page; Submit was not clicked again.'
+        : 'Website Submit clicked, but no confirm dialog or '
+          + 'validation message in 15s (slow network) — check '
+          + 'the highlighted tab; Submit was not clicked again.');
+    return { ok: false, reason: 'no-confirm-or-validation',
+      confirmClicked };
+  }
+  if (typeof fcOnWindow === 'function') {
+    fcOnWindow(fcEvent('AUTOFILL_WEBSITE_SUBMIT'), (event) => {
+      if (!fcInjectorAlive()) return;
+      void fcAutofillWebsiteSubmit482(
+        (event && event.detail) || {});
+    });
+  }
   // (v4.9.474) Halnagad consent auto-tick when complete
   // (Atik direction, reversing manual-only). Same completeness
   // proof as normal consent: head/member/PMT/programme fields,
   // exact photo slots from stored/preview proof, cash total.
   // Complete: expand section, tick actual checkbox, prove
   // Submit enabled. Incomplete: exact missing, no tick.
-  // Final Submit is never auto-clicked.
+  // Final Submit auto-clicks only via v482 Auto-Fill website submit.
   async function fcHalnagadConsentEvaluate474(payload, vmHead,
       vmMembers, allVms, seqOpts) {
     const headId = fcPayloadHeadId(payload);

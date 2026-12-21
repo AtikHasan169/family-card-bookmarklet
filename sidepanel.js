@@ -660,7 +660,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.481-live';
+const CURRENT_VERSION_TAG = 'v4.9.482-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -669,7 +669,7 @@ const CURRENT_VERSION_TAG = 'v4.9.481-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v336';
+const EXPECTED_INJECTOR_VERSION = 'v337';
 
 
 let injectorVersionKnown = '';
@@ -4325,10 +4325,12 @@ let familyGeneration = 0;
 let pendingPullGeneration = null;
 let pendingAutofillBinding = null;
 let autofillRunSeq = 0;
-// (v4.9.474) Request segment captured at the Auto-Fill press
-// decides the final action: Draft/Tab View stop at consent;
-// Submit continues into the existing Request Submit/finalize
-// path once consent is proven complete (normal + halnagad).
+// (v4.9.474/482) Request segment captured at the Auto-Fill
+// press is selection/show only: Draft/Tab View stop at
+// consent; Submit selected means Auto-Fill itself clicks the
+// website Submit button + confirm dialog once consent is
+// proven complete (normal + halnagad). It never calls the
+// Request Submit/finalize API path.
 // Claimed press keys prevent double submit from duplicate
 // result events; a fresh press is a fresh claim.
 let fcAutofillFinal474 = null;
@@ -4370,16 +4372,16 @@ function fcAutofillFinalDecision474(detail, captured, ctx) {
   if (!d.success || missing.length) {
     const exact = [...new Set(missing.filter(Boolean))];
     return { action: 'stop', reason: 'incomplete',
-      text: 'Request Submit selected, but Auto-Fill is incomplete — not submitted: '
+      text: 'Submit selected, but Auto-Fill is incomplete — website Submit not clicked: '
         + exact.join('; ') + '.' };
   }
   const key = String((ctx && ctx.claimKey) || '');
   if (key && ctx && ctx.claimed && ctx.claimed.has(key)) {
     return { action: 'stop', reason: 'already-submitted-or-submitting',
-      text: 'Request Submit already started for this Auto-Fill press — not submitted again.' };
+      text: 'Website Submit already started for this Auto-Fill press — not submitted again.' };
   }
-  return { action: 'submit', reason: 'request-submit-selected-complete',
-    text: 'Request Submit selected and consent complete — submitting now…' };
+  return { action: 'submit', reason: 'submit-selected-complete-website',
+    text: 'Submit selected and consent complete — clicking website Submit…' };
 }
 function invalidateFamilyAsync() { familyGeneration++; pendingPullGeneration = null; pendingRequestAfterPull = false; if (extractionController) { try { extractionController.abort(); } catch (_) {} } }
 function isFreshAt(at, maxAge) {
@@ -14420,10 +14422,11 @@ function handleIncomingMessages(e) {
         void fcRegistrySaveAutofill458(e.data.detail, false, 'autofill');
       }
     }
-    // (v4.9.474) Auto-Fill final action from the Request
-    // segment captured at press: Draft/Tab View stop at
-    // consent; Submit + consent ticked/complete continues
-    // into existing Request Submit/finalize once.
+    // (v4.9.474/482) Auto-Fill final action: segment is
+    // selection/show only. Draft/Tab View stop at consent;
+    // Submit + consent ticked/complete clicks the website
+    // Submit button itself (injector), never Request
+    // Submit/finalize.
     if (fcAutofillFinal474 && e.data.detail
         && !e.data.detail.requestMode
         && !e.data.detail.verificationOnly
@@ -14443,14 +14446,9 @@ function handleIncomingMessages(e) {
           fcAutofillSubmitted474.add(
             captured474.id + ':' + headNow474);
           setStatus(decision474.text, 'idle');
-          fillMode = 'submit';
-          try { localStorage.setItem('fc_pro_fill_mode', fillMode); } catch (_) {}
-          if (typeof paintRequestMode === 'function') paintRequestMode();
-          startRequestProgressPopup();
-          if (!(requestResultState
-              && requestResultState.stopStage === 'preflight')) {
-            void triggerFormAutofill(true);
-          }
+          postToParent({ action: 'FC_AUTOFILL_WEBSITE_SUBMIT',
+            detail: { claimKey: captured474.id + ':' + headNow474,
+              headKey: headNow474 } });
         } else {
           setStatus(statusMessage + ' ' + decision474.text,
             decision474.reason === 'incomplete' ? 'err' : 'ok');

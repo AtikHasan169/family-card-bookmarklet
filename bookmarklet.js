@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.481';
+  const FC_PANEL_VERSION = '4.9.482';
   const FC_HELPER_VERSION = 'helper-v61';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -132,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v336';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v337';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -1350,6 +1350,20 @@
           fcEvent('SUBMITTED_READBACK_REQUEST'),
           { detail: { requestId: data.requestId,
               ...(data.detail || {}) } }));
+      }
+    }
+    if (data.action === 'FC_AUTOFILL_WEBSITE_SUBMIT') {
+      // (v4.9.482) Auto-Fill website submit: injector clicks
+      // the bhata Submit button + confirm dialog itself.
+      if (injectorVersionBlocked()) {
+        sendStatusReply();
+        sendToPanel({ action: 'FC_WEBSITE_TOAST',
+          detail: { kind: 'error',
+            text: injectorBlockedMessage('Auto-Fill website submit') } });
+      } else {
+        window.dispatchEvent(new CustomEvent(
+          fcEvent('AUTOFILL_WEBSITE_SUBMIT'),
+          { detail: data.detail || {} }));
       }
     }
     if (data.action === 'FC_PULL_DRAFT') {
