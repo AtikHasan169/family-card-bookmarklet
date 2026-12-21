@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.492-live';
+const CURRENT_VERSION_TAG = 'v4.9.494-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.492-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v347';
+const EXPECTED_INJECTOR_VERSION = 'v349';
 
 
 let injectorVersionKnown = '';
@@ -13113,6 +13113,8 @@ function initApp() {
   $('stopExtractBtn').addEventListener('click', () => {
     if (extractionController) extractionController.abort();
   });
+  { const sb494 = $('stopAutofillBtn');
+    if (sb494) sb494.addEventListener('click', fcStopAutofill494); }
   // (v4.9.432) Three Auto-Fill ways behind one segmented
   // selector like Request: Full | Tab Fill | Tab Auto. Picking a
   // segment only selects; the main Auto-Fill press runs the
@@ -14834,6 +14836,9 @@ function handleIncomingMessages(e) {
         }
       }
       if (vd.armOnlyFailed || vd.continuationCancelled) {
+        if (typeof fcHideAutofillStop494 === 'function') {
+          fcHideAutofillStop494();
+        }
         // Auto-Fill arm failure clears its token; a stale Request
         // event must not clear the current run's token.
         // (v4.9.439) Fresh same-head press binding/gate is NOT
@@ -14869,6 +14874,18 @@ function handleIncomingMessages(e) {
     // with panel overwrites), so a website-filled 2500 never
     // false-warns and a wrong effective total is not overwritten
     // by the success message. Unverified totals use soft wording.
+    if (typeof fcHideAutofillStop494 === 'function') {
+      fcHideAutofillStop494();
+      // Tab Fill watcher stays armed for the next tab: Stop
+      // stays visible until consent complete / stopped.
+      if (e.data.detail.autofillMode428 === 'tab'
+          && !/Tab Fill \(consent\): filled — complete/.test(
+            String(e.data.detail.message || ''))
+          && !e.data.detail.stopped) {
+        fcShowAutofillStop494('Tab Fill');
+        fcAutofillDispatched494 = true;
+      }
+    }
     let statusMessage = e.data.detail.message;
     const cashWarning = (e.data.detail.success && typeof cashAutofillWarning === 'function')
       ? cashAutofillWarning(e.data.detail.cashUsage, state.lastExtracted) : '';
@@ -39684,6 +39701,11 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
   } catch (_) { return false; }
 }
 function sendAutofillPayload(opts) {
+  if (typeof fcAutofillStop494 !== 'undefined'
+      && fcAutofillStop494 && fcAutofillStop494.stopped) {
+    return false;
+  }
+  fcAutofillDispatched494 = true;
   // Request payloads dispatch only for the explicit Request run.
   if (opts && opts.requestMode
       && !isExplicitRequestRun(opts._progressRun)) return false;
@@ -40120,7 +40142,79 @@ async function fcAutofillStage477(label, budgetMs, fn) {
   }
 }
 
+// (v4.9.494) Stop Auto-Fill, like Stop Extraction: dock
+// button visible during Full/Tab Fill/Tab Auto/Request,
+// cancels panel stages + injector fill/waits/submit-before-
+// click. Exact stopped status, no partial/double submit:
+// final-action claim is cleared so Submit never fires.
+let fcAutofillStop494 = null;
+let fcAutofillDispatched494 = false;
+function fcShowAutofillStop494(modeLabel) {
+  fcAutofillStop494 = { stopped: false, mode: modeLabel || '',
+    at: Date.now() };
+  fcAutofillDispatched494 = false;
+  const btn = $('stopAutofillBtn');
+  if (btn) {
+    btn.style.display = 'inline-flex';
+    btn.disabled = false;
+    const lab = $('stopAutofillLabel');
+    if (lab) lab.textContent = 'Stop ' + (modeLabel || 'Auto-Fill');
+  }
+}
+function fcHideAutofillStop494() {
+  fcAutofillStop494 = null;
+  const btn = $('stopAutofillBtn');
+  if (btn) btn.style.display = 'none';
+}
+function fcStopAutofill494() {
+  if (!fcAutofillStop494 || fcAutofillStop494.stopped) return;
+  fcAutofillStop494.stopped = true;
+  const modeLabel = fcAutofillStop494.mode || 'Auto-Fill';
+  const btn = $('stopAutofillBtn');
+  if (btn) {
+    btn.disabled = true;
+    const lab = $('stopAutofillLabel');
+    if (lab) lab.textContent = 'Stopping…';
+  }
+  try { fcAutofillFinal474 = null; } catch (_) {}
+  try { halnagadAutoStartToken = null; } catch (_) {}
+  postToParent({ action: 'FC_AUTOFILL_STOP', detail: {
+    mode: modeLabel,
+    requestMode: modeLabel === 'Request',
+    run: (typeof requestProgressActiveRun !== 'undefined'
+      ? requestProgressActiveRun : 0) } });
+  postToParent({ action: 'FC_HALNAGAD_GATE', clear: true });
+  if (modeLabel === 'Request'
+      && typeof stopRequestProgressPopup === 'function') {
+    stopRequestProgressPopup();
+  }
+  setStatus(modeLabel + ' stopped by user — not submitted. '
+    + 'Press ' + modeLabel + ' again to retry.', 'err');
+  setTimeout(() => {
+    if (fcAutofillStop494 && fcAutofillStop494.stopped) {
+      fcHideAutofillStop494();
+    }
+  }, 4000);
+}
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
+  const modeLabel494 = requestMode ? 'Request'
+    : autofillMode428 === 'tab' ? 'Tab Fill'
+    : autofillMode428 === 'tab-auto' ? 'Tab Auto' : 'Auto-Fill';
+  fcShowAutofillStop494(modeLabel494);
+  try {
+    await triggerFormAutofillInner494(requestMode, resumeMeta,
+      autofillMode428);
+  } finally {
+    // Dispatched: Stop stays until the final result (or the
+    // stopped timeout above). Never dispatched (early exact
+    // failure): hide now.
+    if (!fcAutofillDispatched494
+        && !(fcAutofillStop494 && fcAutofillStop494.stopped)) {
+      fcHideAutofillStop494();
+    }
+  }
+}
+async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode428) {
   let progressRun = 0;
   if (!requestMode) {
     fcAutofillFinal474 = { mode: fillMode,
@@ -40150,8 +40244,10 @@ async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
     }
     showRequestCaptchaImmediately();
   }
-  const stopped = () => !!(requestMode && progressRun
-    && requestProgressCancelledRun === progressRun);
+  const stopped = () => !!((fcAutofillStop494
+      && fcAutofillStop494.stopped)
+    || (requestMode && progressRun
+    && requestProgressCancelledRun === progressRun));
   if (!state.lastExtracted) {
     if (requestMode) failRequestProgressPopup('preparing',
       'No family data in panel — extract or pull first. Not submitted.');

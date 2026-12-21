@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v347';
+  const FC_INJECT_ACTUAL_VERSION = 'v349';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -363,11 +363,21 @@
       }
     });
   }
+  // (v4.9.494) Auto-Fill Stop button (panel dock, like Stop
+  // Extraction): one global stop for Full/Tab Fill/Tab Auto/
+  // Request. Reset on each new panel press (AUTOFILL handler);
+  // every bounded wait/fill checkpoint that already polls
+  // fcSeqStopped cancels, and submit clicks check it first.
+  let fcAutofillStop494 = { stopped: false, at: 0, mode: '' };
+  function fcAutofillStopped494() {
+    return !!fcAutofillStop494.stopped;
+  }
   function fcSeqStopped(seqOpts) {
     try {
-      return !!(seqOpts && ((seqOpts.stopToken && seqOpts.stopToken.stopped)
+      return fcAutofillStopped494()
+        || !!(seqOpts && ((seqOpts.stopToken && seqOpts.stopToken.stopped)
         || (typeof seqOpts.stopCheck === 'function' && seqOpts.stopCheck())));
-    } catch (_) { return false; }
+    } catch (_) { return fcAutofillStopped494(); }
   }
 
   // --- Profession income table (v52) ---
@@ -11575,18 +11585,40 @@
         return /সম্মতি|ঘোষণা|consent|declaration/i.test(txt);
       });
       if(!matches.length)return null;
+      // (v4.9.494) Prefer a visible consent checkbox: a hidden
+      // duplicate (inactive window item / collapsed section)
+      // earlier in DOM order must not shadow the real one.
+      const vis494=(e)=>{
+        try{
+          let node=e.closest?e.closest('.v-input'):e;
+          const rect=node&&node.getBoundingClientRect
+            ?node.getBoundingClientRect():null;
+          if(rect&&!(rect.height>0))return false;
+          for(let i=0;node&&i<20;i++){
+            if(node.style&&node.style.display==='none')return false;
+            if(typeof getComputedStyle==='function'){
+              const cs=getComputedStyle(node);
+              if(cs&&(cs.display==='none'
+                ||cs.visibility==='hidden'))return false;
+            }
+            node=node.parentElement;
+          }
+          return true;
+        }catch(_){return true;}
+      };
       const owners=(allVms||[]).filter(v=>v&&(!v.$el||v.$el.isConnected!==false));
-      const contained=matches.find(e=>{
+      const containedList=matches.filter(e=>{
         const wrap=e.closest?e.closest('.v-input'):e;
         return owners.some(v=>v.$el&&typeof v.$el.contains==='function'
           &&(v.$el.contains(wrap)||v.$el.contains(e)));
       });
+      const contained=containedList.find(vis494)||containedList[0];
       if(contained)return contained;
       const provable=owners.some(v=>v.$el&&typeof v.$el.contains==='function');
       // Checkbox owner same live form: if containment is provable
       // and none matches, do not touch a stale/other-form box.
       if(provable&&owners.length)return null;
-      return matches[0];
+      return matches.find(vis494)||matches[0];
     }catch(_){return null;}
   }
   function consentStatus(vmHead,allVms,headTarget){
@@ -12888,17 +12920,70 @@
   function fcExpandConsentSection471(allVms) {
     try {
       const el = consentCheckboxEl(allVms);
+      // (v4.9.494) Tab Fill consent hidden: clearing heights
+      // never shows a checkbox inside a display:none ancestor
+      // (inactive .v-window-item kept by the portal, collapsed
+      // .v-expansion-panel-content). Clear height on EVERY
+      // ancestor and force display/visibility on the collapsed
+      // containers; open a collapsed expansion panel by its
+      // header (only when not active, never toggle it shut).
       let node = el;
-      for (let i = 0; node && i < 12; i++) {
+      for (let i = 0; node && i < 20; i++) {
+        fcClearSectionHeight471(node);
         const cls = String(node.className || '');
-        if (i === 0 || /v-window|v-tabs|v-card|v-expansion|section|consent|declaration/i.test(cls)
-            || (node.style && node.style.height)) {
-          fcClearSectionHeight471(node);
+        const collapsed494 = /v-window-item|v-tab-item|v-expansion-panel-content/.test(cls)
+          || (node.style && node.style.display === 'none');
+        if (collapsed494 && node.style
+            && node.style.setProperty) {
+          try {
+            node.style.setProperty('display', 'block', 'important');
+            node.style.setProperty('visibility', 'visible',
+              'important');
+          } catch (_) {}
+          if (/v-window-item|v-tab-item/.test(cls)
+              && node.classList && node.classList.add) {
+            try { node.classList.add('v-window-item--active'); }
+            catch (_) {}
+          }
         }
         node = node.parentElement;
       }
+      try {
+        const panel494 = el && el.closest
+          ? el.closest('.v-expansion-panel') : null;
+        if (panel494
+            && !/v-expansion-panel--active/.test(
+              String(panel494.className || ''))) {
+          const header494 = panel494.querySelector
+            ? panel494.querySelector(
+                '.v-expansion-panel-header,button') : null;
+          const expanded494 = header494 && header494.getAttribute
+            ? header494.getAttribute('aria-expanded') : null;
+          if (header494 && expanded494 !== 'true'
+              && typeof header494.click === 'function') {
+            header494.click();
+          }
+        }
+      } catch (_) {}
       if (typeof fcExpandTabPanel438 === 'function') {
         fcExpandTabPanel438();
+      }
+      // Re-clear after tab-panel expand: Vuetify transition
+      // re-measure can re-hide the consent container.
+      node = el;
+      for (let i = 0; node && i < 20; i++) {
+        const cls = String(node.className || '');
+        if ((/v-window-item|v-tab-item|v-expansion-panel-content/.test(cls)
+            || (node.style && node.style.display === 'none'))
+            && node.style && node.style.setProperty) {
+          try {
+            node.style.setProperty('display', 'block', 'important');
+            node.style.setProperty('visibility', 'visible',
+              'important');
+          } catch (_) {}
+        }
+        fcClearSectionHeight471(node);
+        node = node.parentElement;
       }
       if (el && el.scrollIntoView) {
         el.scrollIntoView({ behavior: 'auto', block: 'center' });
@@ -12972,7 +13057,9 @@
   async function fcVerifyConsentGate471(vmHead, allVms, headTarget) {
     // (v4.9.474) Normal + halnagad consent gate proof.
     let state = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (typeof fcAutofillStopped494 === 'function'
+          && fcAutofillStopped494()) break;
       fcExpandConsentSection471(allVms);
       state = fcConsentGateState471(vmHead, allVms, headTarget);
       // (v4.9.479) Submit rendered = consent tab active: model
@@ -12984,10 +13071,12 @@
           && state.submitDisabled === false) {
         return { ok: true, ...state, reason: '' };
       }
-      if (!state.submitFound) {
-        // (plan §3) Submit footer renders only on the consent
-        // tab: activate it (normal form) and re-prove. Still
-        // not rendered after attempts = blocked exact below.
+      if (!state.submitFound || !state.checkboxFound
+          || !state.checkboxVisible) {
+        // (v4.9.494) Footer Submit renders on other tabs too,
+        // so submit-found never proved the consent tab active:
+        // a hidden checkbox means activate consent tab (11)
+        // and re-prove. Still hidden after attempts = exact.
         try {
           const vm490 = [vmHead, ...(allVms || [])].find((v) => v
             && (Array.isArray(v.visibleTabs) || 'activeTab' in v)
@@ -13013,9 +13102,11 @@
           }
         } catch (_) {}
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 350));
+      fcExpandConsentSection471(allVms);
       state = fcConsentGateState471(vmHead, allVms, headTarget);
-      if (!state.checked) {
+      if (!state.checked && !(typeof fcAutofillStopped494 === 'function'
+          && fcAutofillStopped494())) {
         applyConsentValue(vmHead, allVms, headTarget, true);
         try {
           const el2 = consentCheckboxEl(allVms);
@@ -13031,8 +13122,16 @@
             }
           }
         } catch (_) {}
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 350));
+        fcExpandConsentSection471(allVms);
       }
+    }
+    if (typeof fcAutofillStopped494 === 'function'
+        && fcAutofillStopped494()) {
+      state = fcConsentGateState471(vmHead, allVms, headTarget);
+      return { ok: false, ...state, stopped: true,
+        reason: 'stopped by user — consent not ticked, '
+          + 'not submitted' };
     }
     state = fcConsentGateState471(vmHead, allVms, headTarget);
     if (state.checkboxFound && state.checked
@@ -13302,6 +13401,14 @@
     // Snapshot pre-existing field errors: only NEW validation
     // after this click is this submit's exact failure.
     const errsBefore490 = new Set(fcSubmitValidationErrors479());
+    if (typeof fcAutofillStopped494 === 'function'
+        && fcAutofillStopped494()) {
+      if (claimKey) fcWebsiteSubmitClaimed482.delete(claimKey);
+      fcWebsiteSubmitToast482('error',
+        'Auto-Fill stopped by user before Submit click — '
+        + 'not submitted.');
+      return { ok: false, reason: 'stopped-by-user' };
+    }
     const clickedAt = Date.now();
     btn.click();
     // (plan §4) Normal: সাবমিট করুন -> website validation ->
@@ -13317,6 +13424,14 @@
       });
       if (!hal490 && !confirmClicked) {
         const yes = fcConfirmYesBtn482();
+        if (yes && typeof fcAutofillStopped494 === 'function'
+            && fcAutofillStopped494()) {
+          fcWebsiteSubmitToast482('error',
+            'Auto-Fill stopped by user before নিশ্চিত করুন — '
+            + 'confirm not clicked, not submitted.');
+          return { ok: false, reason: 'stopped-by-user',
+            confirmClicked: false, halnagad: false };
+        }
         if (yes) {
           confirmClicked = true;
           yes.click();
@@ -19267,6 +19382,15 @@
         fcSetFillStage477(payload, seqOpts,
           'waiting for website form data');
         await waitForFormReady(vmHead, vmMembers);
+      }
+      if (fcAutofillStopped494()) {
+        const stopped494 = { version: FC_INJECT_VERSION,
+          success: false, stopped: true, consent: 'manual',
+          consentMissing: [],
+          message: 'Auto-Fill stopped by user — filling '
+            + 'cancelled, not submitted.' };
+        if (!seqOpts.inner) fcDispatchAutofill(payload, stopped494);
+        return stopped494;
       }
       if (!fcInjectorAlive()) { if (!seqOpts.inner) autofillInFlight = false; return null; }
       const fresh = getVueNodes();
@@ -26248,6 +26372,8 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (!fcInjectorAlive()) return;
     const payload = event.detail;
     if (!payload) return;
+    // (v4.9.494) New panel press clears a previous Stop.
+    fcAutofillStop494 = { stopped: false, at: 0, mode: '' };
     // (v4.9.459) Exact offline JSON must be loaded (cached copy
     // offline) before any fill/save; no cache + no network stops
     // exact instead of filling with guessed/missing data.
@@ -28796,6 +28922,32 @@ candidates.sort((a, b) => a.rank - b.rank);
     window.dispatchEvent(new CustomEvent(fcEvent('AUTOFILL_RESULT'), { detail }));
     try { seqStatusPill(''); } catch (_) {}
   }
+  fcOnWindow(fcEvent('AUTOFILL_STOP'), (event) => {
+    const d494 = (event && event.detail) || {};
+    fcAutofillStop494 = { stopped: true, at: Date.now(),
+      mode: String(d494.mode || '') };
+    try { halnagadSeqStop = true; seqStopExplicit = true; }
+    catch (_) {}
+    try { fcResidentStop434('stopped by user'); } catch (_) {}
+    try {
+      if (typeof fcCancelPreVerify === 'function') {
+        fcCancelPreVerify('stopped by user',
+          { dispatch: false, clearAutoStart: true });
+      }
+    } catch (_) {}
+    try { if (typeof fcClearAutoStart === 'function') fcClearAutoStart(); }
+    catch (_) {}
+    try { clearActiveWatchTimers(); } catch (_) {}
+    try { seqStatusPill(''); } catch (_) {}
+    // Request run: existing exact stopped result/Resume path.
+    if (d494.requestMode && d494.run) {
+      try {
+        window.dispatchEvent(new CustomEvent(
+          fcEvent('REQUEST_STOP'),
+          { detail: { run: d494.run } }));
+      } catch (_) {}
+    }
+  });
   fcOnWindow(fcEvent('REQUEST_STOP'), (event) => {
     try { fcResidentStop434('stopped by user'); } catch (_) {}
     const d = (event && event.detail) || {};

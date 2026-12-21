@@ -30,11 +30,15 @@
  * polished professional box design, full check summary only,
  * one-check popup report (no ধরন filter in popup), Add as
  * note into existing IndexedDB notes record, Application ID
- * copy in row box + popup. Rules/score unchanged. */
+ * copy in row box + popup. Rules/score unchanged.
+ * helper-v65: professional glass touch on Helper page only,
+ * matching the AI panel style — subtle translucent navy/slate
+ * boxes, soft blur/shadow/border, specular top edge. AI panel
+ * design unchanged; rules/score/behaviour unchanged. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v64';
+    var HELPER_VERSION = 'helper-v65';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -6128,6 +6132,36 @@
         '@media(max-width:760px){#fc-helper-root .fch-popup-backdrop{padding:0;align-items:flex-end}#fc-helper-root .fch-popup-box{max-width:none;max-height:96dvh;border-radius:16px 16px 0 0}#fc-helper-root .fch-box-body{padding:14px}#fc-helper-root .fch-card-head,#fc-helper-root .fch-box-head{padding:12px 14px}}' +
         '#fc-helper-root .fch-footer{background:#fff;border-top:1px solid #cbd5e1;color:#64748b}' +
         '#fc-helper-root.fch-dark .fch-footer{background:#1e293b;border-top-color:#475569}' +
+        /* (helper-v65) Professional glass touch, Helper page
+           only, matching AI panel style: subtle translucent
+           navy/slate, soft blur, layered shadow, specular top
+           edge. No chip/gradient-heavy AI look. Blur only on
+           cards/headers/popup; list rows translucent without
+           backdrop-filter so long lists stay smooth. */
+        '#fc-helper2-panel{background:linear-gradient(180deg,#e8eef6,#eef2f7 220px)!important}' +
+        '#fc-helper-root.fch-dark #fc-helper2-panel{background:linear-gradient(180deg,#0d1626,#0b1220 220px)!important}' +
+        '#fc-helper-root .fch-body{background:transparent}' +
+        '#fc-helper-root .fch-card{background:rgba(255,255,255,.72)!important;border:1px solid rgba(255,255,255,.65)!important;box-shadow:0 1px 2px rgba(16,42,80,.06),0 12px 32px rgba(16,42,80,.10),inset 0 1px 0 rgba(255,255,255,.85)!important;backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%)}' +
+        '#fc-helper-root.fch-dark .fch-card{background:rgba(22,33,58,.78)!important;border-color:rgba(122,165,221,.28)!important;box-shadow:0 1px 2px rgba(0,0,0,.25),0 12px 32px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.14)!important}' +
+        '#fc-helper-root .fch-card-head,#fc-helper-root .fch-box-head{background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,0) 55%),rgba(28,59,104,.92);box-shadow:inset 0 1px 0 rgba(255,255,255,.35);backdrop-filter:blur(12px) saturate(140%);-webkit-backdrop-filter:blur(12px) saturate(140%)}' +
+        '#fc-helper-root.fch-dark .fch-card-head,#fc-helper-root.fch-dark .fch-box-head{background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,0) 55%),rgba(18,42,77,.92)}' +
+        '#fc-helper-root .fch-problem-filter,#fc-helper-root .fch-popup-score,#fc-helper-root .fch-nir-note-panel{background:rgba(246,248,251,.62);border-color:rgba(215,223,233,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.8)}' +
+        '#fc-helper-root.fch-dark .fch-problem-filter,#fc-helper-root.fch-dark .fch-popup-score,#fc-helper-root.fch-dark .fch-nir-note-panel{background:rgba(16,28,51,.62);border-color:rgba(44,61,92,.9);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}' +
+        '#fc-helper-root .fch-field input,#fc-helper-root .fch-field select,#fc-helper-root .fch-nir-note{background:rgba(255,255,255,.82);border-color:rgba(215,223,233,.9)}' +
+        '#fc-helper-root.fch-dark .fch-field input,#fc-helper-root.fch-dark .fch-field select,#fc-helper-root.fch-dark .fch-nir-note{background:rgba(15,23,42,.82)}' +
+        '#fc-helper-root .fch-btn{box-shadow:0 1px 2px rgba(16,42,80,.08),inset 0 1px 0 rgba(255,255,255,.55)!important}' +
+        '#fc-helper-root .fch-btn-accent{background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,0) 55%),rgba(28,59,104,.94)!important}' +
+        '#fc-helper-root .fch-row-box td{background:rgba(255,255,255,.78)!important;border-color:rgba(215,223,233,.9);box-shadow:inset 0 1px 0 rgba(255,255,255,.8)}' +
+        '#fc-helper-root .fch-row-box.is-selected td{background:rgba(224,236,250,.88)!important;border-color:rgba(28,59,104,.75)}' +
+        '#fc-helper-root.fch-dark .fch-row-box td{background:rgba(22,33,58,.82)!important;border-color:rgba(44,61,92,.9);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}' +
+        '#fc-helper-root.fch-dark .fch-row-box.is-selected td{background:rgba(27,44,77,.92)!important;border-color:rgba(122,165,221,.8)}' +
+        '#fc-helper-root .fch-popup-backdrop{background:rgba(15,35,65,.42);backdrop-filter:blur(6px) saturate(130%);-webkit-backdrop-filter:blur(6px) saturate(130%)}' +
+        '#fc-helper-root .fch-popup-box{background:rgba(255,255,255,.86);border:1px solid rgba(255,255,255,.7);box-shadow:0 18px 50px rgba(10,30,60,.30),inset 0 1px 0 rgba(255,255,255,.9);backdrop-filter:blur(16px) saturate(145%);-webkit-backdrop-filter:blur(16px) saturate(145%)}' +
+        '#fc-helper-root.fch-dark .fch-popup-box{background:rgba(22,33,58,.88);border-color:rgba(122,165,221,.30)}' +
+        '#fc-helper-root .fch-footer{background:rgba(255,255,255,.72);backdrop-filter:blur(10px) saturate(135%);-webkit-backdrop-filter:blur(10px) saturate(135%)}' +
+        '#fc-helper-root.fch-dark .fch-footer{background:rgba(30,41,59,.78)}' +
+        '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){#fc-helper-root .fch-card,#fc-helper-root .fch-popup-box,#fc-helper-root .fch-footer{background:#fff!important}#fc-helper-root.fch-dark .fch-card,#fc-helper-root.fch-dark .fch-popup-box{background:#16213a!important}}' +
+        '@media (prefers-reduced-transparency:reduce){#fc-helper-root .fch-card,#fc-helper-root .fch-popup-box,#fc-helper-root .fch-footer,#fc-helper-root .fch-row-box td{background:#fff!important;backdrop-filter:none;-webkit-backdrop-filter:none}#fc-helper-root.fch-dark .fch-card,#fc-helper-root.fch-dark .fch-popup-box,#fc-helper-root.fch-dark .fch-row-box td{background:#16213a!important}}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
