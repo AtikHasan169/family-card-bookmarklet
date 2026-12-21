@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.496-live';
+const CURRENT_VERSION_TAG = 'v4.9.497-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.496-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v351';
+const EXPECTED_INJECTOR_VERSION = 'v352';
 
 
 let injectorVersionKnown = '';
@@ -13282,6 +13282,32 @@ function initApp() {
       )));
     } catch (_) { return null; }
     payload.form_defaults = payload.form_defaults || {};
+    // (v497) AI Check PMT source = current panel answers, the
+    // same calculation as the PMT pill — not only saved PMT
+    // subvariables (derived Q1/Q7/Q12/Q14 etc. live in the
+    // current members/head, so saved-only read showed PMT —
+    // with false missing Q1,7,12,14 while the pill showed 790).
+    try {
+      const calc497 = computePmtCalculatedScore(state.lastExtracted);
+      payload.panel_pmt_calculated = {
+        complete: !!calc497.complete, score: calc497.score,
+        raw: calc497.raw, exact: calc497.exact,
+        householdSize: calc497.householdSize, rooms: calc497.rooms,
+        selected: calc497.selected || {},
+        missingIds: calc497.missingIds || [],
+        missing: calc497.missing || [],
+      };
+      payload.form_defaults.pmt = {
+        ...(payload.form_defaults.pmt || {}),
+        ...(calc497.selected || {}),
+      };
+      // Truly unanswered manual picks must not be masked by a
+      // stale saved answer in the snapshot copy.
+      (calc497.missingIds || []).forEach((qid) => {
+        delete payload.form_defaults.pmt[qid];
+        delete payload.form_defaults.pmt[String(qid)];
+      });
+    } catch (_) {}
     if (!payload.form_defaults.village && areaPresets.village) payload.form_defaults.village = areaPresets.village;
     if (!payload.form_defaults.ward_no && areaPresets.ward_no) payload.form_defaults.ward_no = areaPresets.ward_no;
     if (!payload.form_defaults.post_code && areaPresets.post_code) payload.form_defaults.post_code = areaPresets.post_code;

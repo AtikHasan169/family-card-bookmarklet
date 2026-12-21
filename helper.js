@@ -42,11 +42,19 @@
  * ধরন filter lives only on the All Helper List. One-check
  * header shows PMT calculated, Server Score when present,
  * and audit score clearly. Exclude/select-copy/Add note
- * preserved; rules/score unchanged. */
+ * preserved; rules/score unchanged.
+ * helper-v68: Helper glass restored to the previous
+ * (pre-plain-redesign) glass look — coloured badge/severity
+ * pills, tinted finding boxes, glass step/logo/tabs — with
+ * improved letter typography/readability and the professional
+ * box layout kept. One-check result always opens in a popup
+ * (list row, JSON, PDF, current panel); full/list check and
+ * multi-file check show summary only, tap one for its popup.
+ * List ধরন filter, PMT scores, Add as note, ID copy kept. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v67';
+    var HELPER_VERSION = 'helper-v68';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -866,6 +874,48 @@
         : ((payload.data && payload.data.application) || payload);
       var server = serverScoreFrom(payload);
       var serverScore = server ? server.value : null;
+      // (helper-v68) Current-panel check: the panel sends its
+      // own PMT calculation (same as the PMT pill, derived
+      // Q1/Q7/Q12/Q14 from current members/head included).
+      // That is the source here — saved subvariables alone
+      // falsely reported PMT — / missing Q1,7,12,14 while the
+      // pill showed a score. Exact missing = truly unanswered
+      // manual picks from the panel calculation only.
+      var panelCalc497 = payload.panel_pmt_calculated;
+      if (panelCalc497 && typeof panelCalc497 === 'object') {
+        var panelScore497 = Number(panelCalc497.score);
+        if (panelCalc497.complete && isFinite(panelScore497)) {
+          return {
+            available: true, reason: '',
+            raw: panelCalc497.raw == null ? null : Number(panelCalc497.raw),
+            houseSize: Number(panelCalc497.householdSize) || null,
+            rooms: Number(panelCalc497.rooms) || null,
+            score: panelScore497,
+            exact: panelCalc497.exact == null
+              ? panelScore497 : Number(panelCalc497.exact),
+            serverScore: serverScore,
+            difference: serverScore == null
+              ? null : serverScore - panelScore497,
+            match: serverScore == null
+              ? null : panelScore497 === serverScore,
+            selectedCount: panelCalc497.selected
+              ? Object.keys(panelCalc497.selected).length : 0,
+            source: 'panel'
+          };
+        }
+        var panelMissing497 = Array.isArray(panelCalc497.missing)
+          && panelCalc497.missing.length
+          ? panelCalc497.missing
+          : (panelCalc497.missingIds || []).map(function (q) {
+              return 'Q' + q;
+            });
+        return unavailable(
+          'PMT স্কোর (হিসাব করা) পাওয়া যায়নি: বর্তমান প্যানেলে উত্তর নেই'
+          + (panelMissing497.length
+            ? ' — ' + panelMissing497.join(', ') : '') + '.',
+          { serverScore: serverScore,
+            missing: panelCalc497.missingIds || [] });
+      }
       // Selected option scores: exact saved subvariable objects win
       // (each carries its own score); ID-only shapes fall back to
       // the known non-zero score table (unlisted option = 0).
@@ -4887,6 +4937,7 @@
         helperState.jsonDuplicates = [];
         helperState.jsonProgress = 'Current panel checked: score ' + audit.score;
         helperState.lastAudit = audit;
+        if (helperIsOpen()) helperState.popupKey = audit.key;
         window.dispatchEvent(new CustomEvent('FC_HELPER2_CHECK_CURRENT_RESULT', {
           detail: { success: true, requestId: detail.requestId || '', audit: audit }
         }));
@@ -6210,6 +6261,91 @@
         '#fc-helper-root.fch-dark .fch-footer{background:radial-gradient(300px 120px at 10% 118%,rgba(59,130,246,.4),rgba(59,130,246,0) 72%),radial-gradient(300px 120px at 92% 118%,rgba(16,185,129,.36),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(39,39,42,.62),rgba(24,24,27,.54));border-top-color:rgba(255,255,255,.18)}' +
         '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){#fc-helper-root .fch-navbar,#fc-helper-root .fch-footer{background-color:rgba(239,246,255,.96)!important}#fc-helper-root .fch-card,#fc-helper-root .fch-popup-box{background:rgba(255,255,255,.94)!important}#fc-helper-root.fch-dark .fch-card,#fc-helper-root.fch-dark .fch-popup-box{background:rgba(24,24,27,.96)!important}}' +
         '@media (prefers-reduced-transparency:reduce){#fc-helper-root .fch-card,#fc-helper-root .fch-popup-box,#fc-helper-root .fch-footer,#fc-helper-root .fch-navbar,#fc-helper-root .fch-row-box td{background:#fff!important;backdrop-filter:none;-webkit-backdrop-filter:none}#fc-helper-root.fch-dark .fch-card,#fc-helper-root.fch-dark .fch-popup-box,#fc-helper-root.fch-dark .fch-row-box td{background:#18181b!important}}' +
+        /* (helper-v68) Previous Helper glass restored (the
+           look before the plain redesign): coloured badge /
+           severity pills, tinted finding boxes, glass step,
+           status pill, score inset — with improved letter
+           typography/readability and the professional box
+           layout (header/body/inset/row box/popup) kept.
+           One-check result always in the popup; full check
+           summary only. */
+        '#fc-helper-root{font-family:"Hind Siliguri",Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}' +
+        '#fc-helper2-panel{font-size:14px;line-height:1.6;color:#172033}' +
+        '#fc-helper-root.fch-dark #fc-helper2-panel{color:#f8fafc}' +
+        '#fc-helper-root .fch-brand h1{font-size:15.5px;font-weight:800;letter-spacing:-.01em;line-height:1.25}' +
+        '#fc-helper-root .fch-brand span{font-size:12px;line-height:1.35}' +
+        '#fc-helper-root .fch-card{border-radius:18px}' +
+        '#fc-helper-root .fch-card-head,#fc-helper-root .fch-box-head{padding:15px 18px}' +
+        '#fc-helper-root .fch-card-head .fch-title,#fc-helper-root .fch-box-head .fch-title{font-size:17.5px;font-weight:800;letter-spacing:-.01em;line-height:1.3}' +
+        '#fc-helper-root .fch-box-subtitle{font-size:12.5px;line-height:1.45}' +
+        '#fc-helper-root .fch-box-count{font-size:13.5px;font-weight:750}' +
+        '#fc-helper-root .fch-box-body{padding:16px 18px 18px}' +
+        '#fc-helper-root .fch-step{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;min-width:24px;border-radius:8px;font-size:12px;font-weight:800;color:#fff;background:radial-gradient(20px 10px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92));border:1px solid rgba(255,255,255,.7);box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 8px 16px -10px rgba(37,99,235,.8)}' +
+        '#fc-helper-root .fch-json-desc{font-size:13px;line-height:1.6}' +
+        '#fc-helper-root .fch-field>span,#fc-helper-root .fch-field span{font-size:12px;font-weight:700;letter-spacing:.02em;line-height:1.4}' +
+        '#fc-helper-root .fch-field input,#fc-helper-root .fch-field select,#fc-helper-root .fch-tools input,#fc-helper-root .fch-tools select{height:40px;min-height:40px;font-size:14px;line-height:1.45;border-radius:11px}' +
+        '#fc-helper-root .fch-btn{font-size:13px;font-weight:700;min-height:38px;padding:8px 13px;border-radius:11px;line-height:1.3}' +
+        '#fc-helper-root .fch-btn-xs{font-size:12.5px;min-height:34px;padding:6px 10px}' +
+        '#fc-helper-root .fch-problem-summary{font-size:13.5px;line-height:1.65}' +
+        '#fc-helper-root .fch-status{font-size:13px;line-height:1.6;padding:10px 13px;border-radius:12px}' +
+        '#fc-helper-root .fch-table{font-size:13.5px;line-height:1.5}' +
+        '#fc-helper-root .fch-table thead th{font-size:11px;font-weight:800;letter-spacing:.06em}' +
+        '#fc-helper-root .fch-applicant-name{font-size:14.5px;font-weight:750;line-height:1.4}' +
+        '#fc-helper-root .fch-applicant-meta,#fc-helper-root .fch-applicant-place,#fc-helper-root .fch-row-date,#fc-helper-root .fch-row-note{font-size:12px;line-height:1.5}' +
+        '#fc-helper-root .fch-row-box td{padding:14px 12px}' +
+        '#fc-helper-root .fch-row-box td:first-child{border-radius:14px 0 0 14px}#fc-helper-root .fch-row-box td:last-child{border-radius:0 14px 14px 0}' +
+        /* Previous glass pills, restored. */
+        '#fc-helper-root .fch-badge{display:inline-flex;align-items:center;gap:4px;min-height:22px;padding:2px 9px;border-radius:999px;font-size:11.5px;line-height:1.35;font-weight:750;border:1px solid rgba(255,255,255,.72)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 8px 16px -11px rgba(15,23,42,.7)!important;background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(100,116,139,.95),rgba(71,85,105,.94))!important;color:#fff!important}' +
+        '#fc-helper-root .fch-badge.fch-ok{background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#2563eb,#1d4ed8)!important;color:#fff!important}' +
+        '#fc-helper-root .fch-badge.fch-warn{background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#d97706,#b45309)!important;color:#fff!important}' +
+        '#fc-helper-root .fch-badge.fch-bad{background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#dc2626,#b91c1c)!important;color:#fff!important}' +
+        '#fc-helper-root .fch-badge.fch-info{background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#0284c7,#0369a1)!important;color:#fff!important}' +
+        '#fc-helper-root .fch-badge.fch-status-verified{background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#15803d)!important;color:#fff!important}' +
+        '#fc-helper-root .fch-plain-status{display:inline-flex;align-items:center;min-height:22px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:750;line-height:1.35;text-transform:capitalize;color:#fff;background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(100,116,139,.95),rgba(71,85,105,.94));border:1px solid rgba(255,255,255,.72);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 8px 16px -11px rgba(15,23,42,.7)}' +
+        '#fc-helper-root .fch-plain-status.fch-status-verified{color:#fff;background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#15803d)}' +
+        '#fc-helper-root .fch-plain-status.fch-bad{color:#fff;background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#dc2626,#b91c1c)}' +
+        '#fc-helper-root .fch-plain-status.fch-warn{color:#fff;background:radial-gradient(70px 24px at 50% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,#d97706,#b45309)}' +
+        '#fc-helper-root .fch-plain-score{display:block;font-size:12.5px;line-height:1.55;font-weight:650;color:#1e3a5f;font-variant-numeric:tabular-nums}' +
+        '#fc-helper-root.fch-dark .fch-plain-score{color:#bfdbfe}' +
+        '#fc-helper-root .fch-plain-line{font-size:13px;line-height:1.6}' +
+        '#fc-helper-root .fch-severity,#fc-helper-root .fch-severity-chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;line-height:1.4;color:#fff!important;border:1px solid rgba(255,255,255,.72)!important;text-shadow:0 1px 2px rgba(15,23,42,.4)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 8px 16px -11px rgba(15,23,42,.7)!important}' +
+        '#fc-helper-root .fch-severity-high,#fc-helper-root .fch-severity-chip-high{background:linear-gradient(135deg,rgba(251,113,133,.98),rgba(220,38,38,.96))!important}' +
+        '#fc-helper-root .fch-severity-medium,#fc-helper-root .fch-severity-chip-medium{background:linear-gradient(135deg,rgba(251,191,36,.98),rgba(217,119,6,.96))!important}' +
+        '#fc-helper-root .fch-severity-low,#fc-helper-root .fch-severity-chip-low{background:linear-gradient(135deg,rgba(52,211,153,.97),rgba(5,150,105,.95))!important}' +
+        '#fc-helper-root .fch-severity-advisory{background:linear-gradient(180deg,#64748b,#475569)!important}' +
+        /* Result summary row (full/multi check): glass box,
+           report itself only in the popup. */
+        '#fc-helper-root .fch-result-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;padding:13px 15px;border-radius:14px}' +
+        '#fc-helper-root .fch-result-main{display:flex;flex-direction:column;gap:2px;min-width:0}' +
+        '#fc-helper-root .fch-result-main b{font-size:14.5px;line-height:1.45}' +
+        /* Popup report: previous glass finding boxes + letters. */
+        '#fc-helper-root .fch-popup-box{border-radius:20px}' +
+        '#fc-helper-root .fch-popup-body{padding:16px 18px 18px}' +
+        '#fc-helper-root .fch-popup-score{font-size:13.5px;line-height:1.6;border-radius:13px;padding:12px 15px}' +
+        '#fc-helper-root .fch-nir-scores{font-size:14px;line-height:1.6;gap:6px 20px}' +
+        '#fc-helper-root .fch-nir-score b{font-size:17px}' +
+        '#fc-helper-root .fch-nir-group-title{font-size:14px;font-weight:800;margin-top:14px}' +
+        '#fc-helper-root .fch-nir-table{border-collapse:separate;border-spacing:0 8px;font-size:13.5px;line-height:1.6}' +
+        '#fc-helper-root .fch-nir-row td{border-top:1px solid rgba(255,255,255,.78);border-bottom:1px solid rgba(255,255,255,.78);padding:11px 10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.75)}' +
+        '#fc-helper-root .fch-nir-row td:first-child{border-left:5px solid transparent;border-radius:12px 0 0 12px}' +
+        '#fc-helper-root .fch-nir-row td:last-child{border-right:1px solid rgba(255,255,255,.78);border-radius:0 12px 12px 0}' +
+        '#fc-helper-root .fch-nir-row.sev-error td{background:linear-gradient(135deg,rgba(255,228,230,.92),rgba(254,205,211,.7))}' +
+        '#fc-helper-root .fch-nir-row.sev-error td:first-child{border-left-color:#dc2626}' +
+        '#fc-helper-root .fch-nir-row.sev-warning td{background:linear-gradient(135deg,rgba(254,243,199,.94),rgba(253,230,138,.7))}' +
+        '#fc-helper-root .fch-nir-row.sev-warning td:first-child{border-left-color:#d97706}' +
+        '#fc-helper-root .fch-nir-row.is-selected td{outline:2px solid rgba(37,99,235,.55);outline-offset:-2px}' +
+        '#fc-helper-root.fch-dark .fch-nir-row.sev-error td{background:linear-gradient(135deg,rgba(127,29,29,.72),rgba(69,10,10,.62))}' +
+        '#fc-helper-root.fch-dark .fch-nir-row.sev-warning td{background:linear-gradient(135deg,rgba(120,53,15,.72),rgba(69,26,3,.62))}' +
+        '#fc-helper-root .fch-nir-sev{font-weight:800}' +
+        '#fc-helper-root .fch-nir-fix{margin-top:3px;line-height:1.6}' +
+        '#fc-helper-root .fch-nir-code{font-size:11px;margin-top:3px}' +
+        '#fc-helper-root .fch-nir-empty{font-size:13.5px;line-height:1.6}' +
+        '#fc-helper-root .fch-nir-notchecked{font-size:12.5px;line-height:1.6}' +
+        '#fc-helper-root .fch-nir-note{font-size:13.5px;line-height:1.6;padding:9px 11px;border-radius:11px}' +
+        '#fc-helper-root .fch-nir-copy-btn{font-size:13px;font-weight:750;padding:8px 14px;border-radius:11px}' +
+        '#fc-helper-root .fch-nir-id{font-size:12.5px;font-weight:750;padding:4px 10px;border-radius:999px}' +
+        '#fc-helper-root .fch-footer{font-size:12px;line-height:1.5}' +
+        '@media(max-width:760px){#fc-helper2-panel{font-size:13.5px}#fc-helper-root .fch-applicant-name{font-size:13.5px}#fc-helper-root .fch-applicant-meta,#fc-helper-root .fch-applicant-place,#fc-helper-root .fch-row-date{font-size:11.5px}#fc-helper-root .fch-card-head .fch-title,#fc-helper-root .fch-box-head .fch-title{font-size:16px}#fc-helper-root .fch-box-body{padding:14px}#fc-helper-root .fch-popup-body{padding:14px}#fc-helper-root .fch-action-grid .fch-btn{font-size:12px}}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -6337,36 +6473,56 @@
           return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">Could not check</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
         }).join('') +
         audits.map(function (a, auditIndex) {
-          return '<details class="fch-json-result" open><summary>খানা নিরীক্ষা — ' + esc(auditTitle(a)) + '</summary>' +
-            '<p class="fch-plain-line">সদস্য: ' + a.summary.memberCount +
-            (a.label && a.label !== auditTitle(a) ? ' · ' + esc(a.label) : '') + '</p>' +
-            '<p class="fch-plain-line">' + photoBadges(a) + '</p>' +
-            auditFindingsHtml(a, { key: 'json:' + auditIndex + ':' + nirikkhaAuditKey491(a) }) +
-            '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-field-form-json="' + auditIndex + '">' + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button></div>' +
-            '</details>';
+          return resultSummaryHtml497(a, 'json', auditIndex);
         }).join('') +
         (helperState.pdfProgress ? '<div class="fch-status" role="status" style="margin-top:9px">' + esc(helperState.pdfProgress) + '</div>' : '') +
         pdfErrors.map(function (e) {
           return '<div class="fch-json-result"><span class="fch-nir-sev sev-error">Could not check PDF</span> <b>' + esc(e.name) + '</b><div>' + esc(e.message) + '</div></div>';
         }).join('') +
         pdfAudits.map(function (a, auditIndex) {
-          var pdf = a.pdf || {}, fields = pdf.fields || {};
-          return '<details class="fch-json-result" open><summary>খানা নিরীক্ষা — ' + esc(auditTitle(a)) + '</summary>' +
-            '<p class="fch-plain-line">Pages: ' + Number(pdf.pages || 0) +
-            ' · লেখা: ' + (pdf.textAvailable ? 'আছে' : 'নেই') +
-            ' · ছবি: ' + Number(pdf.images || 0) +
-            ' · আইডি: ' + Number(fields.ids || 0) +
-            ' · মোবাইল: ' + Number(fields.mobiles || 0) +
-            ' · তারিখ: ' + Number(fields.dobs || 0) +
-            ' · অংশ: ' + esc((pdf.sections || []).join(', ') || 'চেনা যায়নি') +
-            ' · পার্সার: ' + esc(pdf.parser || 'fallback') +
-            ' · সদস্য: ' + Number(pdf.structuredMembers || (a.summary && a.summary.memberCount) || 0) +
-            ' · JSON পার্থক্য: ' + Number(pdf.comparisonCount || 0) + '</p>' +
-            auditFindingsHtml(a, { key: 'pdf:' + auditIndex + ':' + nirikkhaAuditKey491(a) }) +
-            '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-field-form-pdf="' + auditIndex + '">' + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button></div>' +
-            '</details>';
+          return resultSummaryHtml497(a, 'pdf', auditIndex);
         }).join('') +
         '</section>';
+    }
+    // (helper-v68) One-check result summary row: the full
+    // report never renders inline; it opens in the popup.
+    // Multi-file / full check = these summaries only.
+    function resultSummaryHtml497(a, kind, auditIndex) {
+      var wrong = nirikkhaWrongFindings491(a);
+      var err = wrong.filter(function (f) {
+        return f.severity === 'high';
+      }).length;
+      var calc = a && a.pmtCalculated;
+      var server = a && a.serverScore != null ? a.serverScore
+        : (calc && calc.serverScore != null ? calc.serverScore : null);
+      return '<div class="fch-json-result fch-result-summary">'
+        + '<div class="fch-result-main"><b>খানা নিরীক্ষা — '
+        + esc(auditTitle(a)) + '</b>'
+        + '<span class="fch-plain-line">সদস্য: '
+        + esc(a.summary ? a.summary.memberCount : 0)
+        + (a.label && a.label !== auditTitle(a)
+          ? ' · ' + esc(a.label) : '')
+        + ' · PMT স্কোর (হিসাব করা): '
+        + (calc && calc.available ? esc(calc.score) : '—')
+        + (server == null ? '' : ' · সার্ভার স্কোর: ' + esc(server))
+        + ' · নিরীক্ষা স্কোর: ' + esc(a.score) + '/100'
+        + ' · ত্রুটি ' + err + ' · সতর্কতা ' + (wrong.length - err)
+        + '</span></div>'
+        + '<button type="button" class="fch-btn fch-btn-accent" '
+        + 'data-open-result="' + kind + ':' + auditIndex
+        + '">রিপোর্ট দেখুন</button></div>';
+    }
+    function openResultPopup497(kind, auditIndex) {
+      var audit = kind === 'pdf'
+        ? (helperState.pdfAudits || [])[auditIndex]
+        : (helperState.jsonAudits || [])[auditIndex];
+      if (!audit) return;
+      helperState.lastAudit = audit;
+      helperState.lastPayload = kind === 'pdf'
+        ? (helperState.pdfPayloads || [])[auditIndex] || null
+        : (helperState.jsonPayloads || [])[auditIndex] || null;
+      helperState.popupKey = audit.key;
+      renderHelper();
     }
     function popupAuditHtml492() {
       var key = helperState.popupKey;
@@ -6394,12 +6550,27 @@
         + '<div class="fch-popup-score">'
         + '<span>সদস্য: ' + esc(audit.summary ? audit.summary.memberCount : 0) + '</span>'
         + (row && row.status ? '<span>' + esc(row.status) + '</span>' : '')
+        + (!row && audit.label && audit.label !== auditTitle(audit)
+          ? '<span>' + esc(audit.label) + '</span>' : '')
         + '</div>'
-        + auditFindingsHtml(audit, {
-            key: 'list:' + key, popup: true, rowKey: key
-          })
+        + (!row && audit.source === 'pdf' && audit.pdf
+          ? '<p class="fch-plain-line">Pages: '
+            + Number(audit.pdf.pages || 0)
+            + ' · লেখা: ' + (audit.pdf.textAvailable ? 'আছে' : 'নেই')
+            + ' · ছবি: ' + Number(audit.pdf.images || 0)
+            + ' · অংশ: '
+            + esc((audit.pdf.sections || []).join(', ') || 'চেনা যায়নি')
+            + ' · JSON পার্থক্য: '
+            + Number(audit.pdf.comparisonCount || 0) + '</p>'
+          : (!row ? '<p class="fch-plain-line">'
+            + photoBadges(audit) + '</p>' : ''))
+        + auditFindingsHtml(audit, row
+          ? { key: 'list:' + key, popup: true, rowKey: key }
+          : { key: 'popup:' + key, popup: true })
         + '<div class="fch-tools fch-popup-tools">'
-        + '<button class="fch-btn fch-btn-xs" data-act="recheck-popup">আবার যাচাই</button>'
+        + (row
+          ? '<button class="fch-btn fch-btn-xs" data-act="recheck-popup">আবার যাচাই</button>'
+          : '')
         + '<button class="fch-btn fch-btn-xs" data-act="print-audit">'
         + fchLabel('print', 'নিরীক্ষা ছাপুন') + '</button>'
         + (helperState.lastPayload
@@ -6822,7 +6993,12 @@
         if (!files.length) return;
         helperState.jsonProgress = 'Checking ' + files.length + ' JSON file(s)…';
         renderHelper();
-        try { await auditJsonFiles(files); }
+        try {
+          await auditJsonFiles(files);
+          if ((helperState.jsonAudits || []).length === 1) {
+            openResultPopup497('json', 0); return;
+          }
+        }
         catch (e) { helperState.jsonProgress = 'JSON check failed: ' + errorMessage(e, 'unknown error'); }
         renderHelper();
       });
@@ -6845,7 +7021,12 @@
         pdfInput.value = '';
         helperState.pdfProgress = 'Checking ' + files.length + ' PDF file(s)…';
         renderHelper();
-        try { await auditPdfFiles(files); }
+        try {
+          await auditPdfFiles(files);
+          if ((helperState.pdfAudits || []).length === 1) {
+            openResultPopup497('pdf', 0); return;
+          }
+        }
         catch (e) { helperState.pdfProgress = 'PDF check failed: ' + errorMessage(e, 'unknown error'); }
         renderHelper();
       });
@@ -6878,6 +7059,13 @@
       });
       panel.querySelectorAll('[data-note]').forEach(function (el) {
         el.addEventListener('click', function () { editNote(el.getAttribute('data-note')); });
+      });
+      panel.querySelectorAll('[data-open-result]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var parts = String(el.getAttribute('data-open-result') || '')
+            .split(':');
+          openResultPopup497(parts[0], Number(parts[1]));
+        });
       });
       panel.querySelectorAll('[data-field-form-json]').forEach(function (el) {
         el.addEventListener('click', function () {
@@ -6920,7 +7108,7 @@
           try {
             if (act === 'check-json') { var ji = panel.querySelector('[data-json-input]'); if (ji) ji.click(); }
             else if (act === 'check-pdf') { var pi = panel.querySelector('[data-pdf-input]'); if (pi) pi.click(); }
-            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfPayloads = []; helperState.pdfProgress = ''; helperState.referencePayload = null; helperState.referenceKind = null; helperState.jsonPayloads = []; helperState.currentPayload = null; helperState.currentAudit = null; helperState.lastPayload = null; renderHelper(); }
+            else if (act === 'clear-json') { helperState.jsonAudits = []; helperState.jsonErrors = []; helperState.jsonDuplicates = []; helperState.jsonProgress = ''; helperState.pdfAudits = []; helperState.pdfErrors = []; helperState.pdfPayloads = []; helperState.pdfProgress = ''; helperState.referencePayload = null; helperState.referenceKind = null; helperState.jsonPayloads = []; helperState.currentPayload = null; helperState.currentAudit = null; helperState.lastPayload = null; helperState.popupKey = ''; renderHelper(); }
             else if (act === 'helper-update') await checkForHelperUpdate();
             else if (act === 'theme-toggle') toggleHelperTheme();
             else if (act === 'close') closeHelper(false);
