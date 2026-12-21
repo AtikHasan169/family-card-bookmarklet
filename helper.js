@@ -24,11 +24,17 @@
  * (slate/navy, plain table/status/score/PMT, no chips/glass)
  * + খানা নিরীক্ষা wrong-only report in Helper list/JSON/PDF
  * audit: filter, exclude/restore, select-copy with note,
- * Application ID copy. Rules/score/list actions unchanged. */
+ * Application ID copy. Rules/score/list actions unchanged.
+ * helper-v64: Helper List সমস্যার ধরন/গুরুত্ব/স্কোর filter
+ * across all applications (problem index at audit save),
+ * polished professional box design, full check summary only,
+ * one-check popup report (no ধরন filter in popup), Add as
+ * note into existing IndexedDB notes record, Application ID
+ * copy in row box + popup. Rules/score unchanged. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v63';
+    var HELPER_VERSION = 'helper-v64';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -273,7 +279,7 @@
       running: false, stop: false, lastAudit: null, jsonAudits: [], jsonPayloads: [], jsonErrors: [], jsonDuplicates: [], jsonProgress: '', pdfAudits: [], pdfErrors: [], pdfProgress: '', referencePayload: null, referenceKind: null, currentPayload: null, currentAudit: null, query: '', status: 'all',
       tag: '', dateFrom: '', dateTo: '', sort: 'default', progress: '',
       siteCheck: 'all', sitePermanent: 'all', siteDate: 'all', siteReason: 'all',
-      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false, listGeneration: 0, operation: '', auditFindingFilter: 'all', nirikkha491: {}, lastPayload: null, pdfPayloads: []
+      siteSearchMode: 'applicant', siteQuery: '', siteRowsLoading: false, listKind: '', renderLimit: 25, storedLoaded: false, zipRunning: false, listGeneration: 0, operation: '', auditFindingFilter: 'all', nirikkha491: {}, lastPayload: null, pdfPayloads: [], problemType: 'all', problemSeverity: 'all', problemScore: 'all', popupKey: ''
     };
     var memoryStore = { auditIndex: {}, notes: {}, marks: {}, tags: {}, settings: {} };
     // helper-v33: applications load only when Helper is actually
@@ -556,7 +562,7 @@
     }
     async function clearHelperData() {
       Object.keys(memoryStore).forEach(function (k) { memoryStore[k] = {}; });
-      helperState.audits = {}; helperState.notes = {}; helperState.selected = {}; helperState.jsonAudits=[]; helperState.jsonPayloads=[]; helperState.jsonErrors=[]; helperState.jsonDuplicates=[]; helperState.pdfAudits=[]; helperState.pdfErrors=[]; helperState.pdfPayloads=[]; helperState.referencePayload=null; helperState.referenceKind=null; helperState.currentPayload=null; helperState.currentAudit=null; helperState.lastAudit=null; helperState.lastPayload=null; helperState.auditFindingFilter='all'; helperState.nirikkha491={}; try { detailCache = {}; detailInflight = {}; } catch (e) {}
+      helperState.audits = {}; helperState.notes = {}; helperState.selected = {}; helperState.jsonAudits=[]; helperState.jsonPayloads=[]; helperState.jsonErrors=[]; helperState.jsonDuplicates=[]; helperState.pdfAudits=[]; helperState.pdfErrors=[]; helperState.pdfPayloads=[]; helperState.referencePayload=null; helperState.referenceKind=null; helperState.currentPayload=null; helperState.currentAudit=null; helperState.lastAudit=null; helperState.lastPayload=null; helperState.auditFindingFilter='all'; helperState.nirikkha491={}; helperState.problemType='all'; helperState.problemSeverity='all'; helperState.problemScore='all'; helperState.popupKey=''; try { detailCache = {}; detailInflight = {}; } catch (e) {}
       try { localStorage.removeItem('fc_pro_helper_settings_v2'); localStorage.removeItem('fc_pro_helper_hash_salt'); } catch (e) {}
       try {
         // Keep a neutralized legacy helper inline-off; otherwise
@@ -1974,6 +1980,153 @@
       return [f && f.code, f && f.severity, f && f.message,
         f && f.fix].join('|');
     }
+    /* ===== Helper List problem filter (helper-v64) =====
+     * ধরন/গুরুত্ব/স্কোর filter across ALL loaded applications.
+     * Problem index is computed from the FULL wrong-findings
+     * list at audit save (before topFindings 20-cap); old
+     * stored audits derive it from stored findings. Wrong-only:
+     * high = ত্রুটি, medium/low/advisory = সতর্কতা. Excluding a
+     * problem in one popup never changes this index/score. */
+    var PROBLEM_TYPES492 = ['PMT', 'আয়', 'নগদ', 'ছবি', 'ঠিকানা',
+      'ব্যাংক', 'কর্মসূচি', 'সদস্য/পরিচয়', 'সাধারণ'];
+    function problemIndex492(audit) {
+      if (!audit) return null;
+      if (audit.problemIndex && audit.problemIndex.types) {
+        return audit.problemIndex;
+      }
+      var wrong = nirikkhaWrongFindings491({
+        findings: audit.findings || audit.topFindings || [],
+        advisories: audit.advisories || []
+      });
+      var types = {}, errors = 0;
+      wrong.forEach(function (f) {
+        types[f.categoryBn] = (types[f.categoryBn] || 0) + 1;
+        if (f.severity === 'high') errors++;
+      });
+      return {
+        types: types, errors: errors,
+        warnings: wrong.length - errors, total: wrong.length,
+        score: audit.score == null ? null : Number(audit.score)
+      };
+    }
+    function rowProblem492(row) {
+      var audit = row && helperState.audits[row.key];
+      return audit ? problemIndex492(audit) : null;
+    }
+    function problemFilterActive492() {
+      return helperState.problemType !== 'all'
+        || helperState.problemSeverity !== 'all'
+        || helperState.problemScore !== 'all';
+    }
+    function problemScoreBand492(score) {
+      if (score == null || !isFinite(Number(score))) return 'unchecked';
+      score = Number(score);
+      if (score >= 100) return '100';
+      if (score >= 90) return '90-99';
+      if (score >= 80) return '80-89';
+      return 'below-80';
+    }
+    function problemFilterLabel492() {
+      var parts = [];
+      if (helperState.problemType !== 'all') {
+        parts.push(helperState.problemType);
+      }
+      if (helperState.problemSeverity === 'errors') parts.push('ত্রুটি আছে');
+      if (helperState.problemSeverity === 'warnings-only') {
+        parts.push('শুধু সতর্কতা');
+      }
+      if (helperState.problemSeverity === 'none') {
+        parts.push('কোনো সমস্যা নেই');
+      }
+      var scoreLabels = {
+        '100': 'স্কোর ১০০', '90-99': 'স্কোর ৯০–৯৯',
+        '80-89': 'স্কোর ৮০–৮৯', 'below-80': 'স্কোর ৮০-এর নিচে',
+        'unchecked': 'যাচাই হয়নি'
+      };
+      if (helperState.problemScore !== 'all') {
+        parts.push(scoreLabels[helperState.problemScore]
+          || helperState.problemScore);
+      }
+      return parts.join(' · ');
+    }
+    function problemRowMatches492(row) {
+      if (!problemFilterActive492()) return true;
+      var idx = rowProblem492(row);
+      if (helperState.problemScore === 'unchecked') {
+        if (idx) return false;
+      } else {
+        if (!idx) return false;
+        if (helperState.problemScore !== 'all'
+            && problemScoreBand492(idx.score)
+              !== helperState.problemScore) return false;
+      }
+      if (helperState.problemType !== 'all') {
+        if (!idx || !idx.types[helperState.problemType]) return false;
+      }
+      if (helperState.problemSeverity === 'errors'
+          && (!idx || idx.errors < 1)) return false;
+      if (helperState.problemSeverity === 'warnings-only'
+          && (!idx || idx.errors > 0 || idx.warnings < 1)) return false;
+      if (helperState.problemSeverity === 'none'
+          && (!idx || idx.total > 0)) return false;
+      return true;
+    }
+    function problemCounts492(rows) {
+      var counts = {
+        types: {}, errors: 0, warningsOnly: 0, none: 0,
+        checked: 0, unchecked: 0,
+        scores: { '100': 0, '90-99': 0, '80-89': 0,
+          'below-80': 0, 'unchecked': 0 }
+      };
+      (rows || []).forEach(function (r) {
+        var idx = rowProblem492(r);
+        if (!idx) {
+          counts.unchecked++; counts.scores.unchecked++; return;
+        }
+        counts.checked++;
+        Object.keys(idx.types).forEach(function (t) {
+          counts.types[t] = (counts.types[t] || 0) + 1;
+        });
+        if (idx.errors > 0) counts.errors++;
+        else if (idx.warnings > 0) counts.warningsOnly++;
+        else counts.none++;
+        counts.scores[problemScoreBand492(idx.score)]++;
+      });
+      return counts;
+    }
+    function scopedRows492() {
+      var selected = selectedRows();
+      var visible = visibleRows();
+      if (!problemFilterActive492()) {
+        return {
+          rows: selected.length ? selected : visible,
+          selectedCount: selected.length,
+          scopedCount: selected.length ? selected.length : visible.length,
+          filtered: false
+        };
+      }
+      if (!selected.length) {
+        return { rows: visible, selectedCount: 0,
+          scopedCount: visible.length, filtered: true };
+      }
+      var visKeys = {};
+      visible.forEach(function (r) { visKeys[r.key] = true; });
+      var rows = selected.filter(function (r) { return visKeys[r.key]; });
+      return { rows: rows, selectedCount: selected.length,
+        scopedCount: rows.length, filtered: true };
+    }
+    function scopedFeedback492(scope, what) {
+      var label = problemFilterLabel492();
+      if (scope.filtered && scope.selectedCount
+          && scope.scopedCount !== scope.selectedCount) {
+        return 'নির্বাচিত ' + scope.selectedCount
+          + 'টির মধ্যে ফিল্টারে আছে ' + scope.scopedCount
+          + 'টি — ' + scope.scopedCount + 'টির ' + what
+          + ' (ফিল্টার: ' + label + ')';
+      }
+      return scope.scopedCount + 'টি আবেদনের ' + what
+        + (scope.filtered ? ' (ফিল্টার: ' + label + ')' : '');
+    }
     function nirikkhaMask491(text) {
       return String(text == null ? '' : text)
         .replace(/\b01[3-9]\d{8}\b/g, function (m) {
@@ -2031,9 +2184,11 @@
         lines.push('বাদ দেওয়া সমস্যা: ' + opts.excludedCount
           + 'টি (রিপোর্টে দেখানো হয়নি)');
       }
-      lines.push('');
-      lines.push('নোট: ' + (String(opts.note || '').trim()
-        ? nirikkhaMask491(String(opts.note).trim()) : '—'));
+      if (opts.note != null) {
+        lines.push('');
+        lines.push('নোট: ' + (String(opts.note || '').trim()
+          ? nirikkhaMask491(String(opts.note).trim()) : '—'));
+      }
       return lines.join('\n');
     }
     function nirikkhaAuditKey491(audit, ctx) {
@@ -2046,7 +2201,7 @@
         helperState.nirikkha491[key] = {
           excluded: {}, selected: {}, filterType: 'all',
           filterSeverity: 'all', filterState: 'all', note: '',
-          excludeOpen: '', copyFailed: ''
+          excludeOpen: '', copyFailed: '', noteDraft: null, noteInclude: false, noteFeedback: ''
         };
       }
       return helperState.nirikkha491[key];
@@ -2105,7 +2260,7 @@
               + esc(o[1]) + '</option>';
           }).join('') + '</select></label>';
       }
-      var shown = active.filter(function (f) {
+      var shown = ctx.popup ? active.slice() : active.filter(function (f) {
         return (st.filterType === 'all' || f.categoryBn === st.filterType)
           && (st.filterSeverity === 'all'
             || (st.filterSeverity === 'high'
@@ -2202,7 +2357,7 @@
         + 'ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
         + (excluded.length ? ' · বাদ দেওয়া ' + excluded.length : '')
         + idHtml + '</div>'
-        + '<div class="fch-nir-filters">'
+        + (ctx.popup ? '' : ('<div class="fch-nir-filters">'
         + sel('filterType', 'ধরন', st.filterType,
           [['all', 'সব ধরন (' + active.length + ')']].concat(
             Object.keys(typeCounts).map(function (t) {
@@ -2217,11 +2372,11 @@
             ['excluded', 'বাদ দেওয়া']])
         + '<button type="button" class="fch-nir-action" '
         + 'data-nir-filter-reset="1" data-nir-key="' + esc(key)
-        + '">সব</button></div>'
+        + '">সব</button></div>'))
         + (filterLabel ? '<div class="fch-nir-filter-line">ফিল্টার: '
           + esc(filterLabel) + ' — দেখানো হচ্ছে ' + shown.length
           + 'টি</div>' : '');
-      if (st.filterState !== 'excluded') {
+      if (ctx.popup || st.filterState !== 'excluded') {
         html += '<div class="fch-nir-select-bar">'
           + '<input type="checkbox" data-nir-select-all="1" '
           + 'data-nir-key="' + esc(key) + '"'
@@ -2242,7 +2397,7 @@
         html += groupHtml('high', 'ত্রুটি')
           + groupHtml('warning', 'সতর্কতা');
       }
-      if (excluded.length && st.filterState !== 'active') {
+      if (excluded.length && (ctx.popup || st.filterState !== 'active')) {
         html += '<div class="fch-nir-excluded">'
           + '<div class="fch-nir-group-title">বাদ দেওয়া সমস্যা ('
           + excluded.length + ')</div>'
@@ -2257,11 +2412,40 @@
             return '<li>' + esc(x) + '</li>';
           }).join('') + '</ul></div>';
       }
-      html += '<label class="fch-nir-note-label">নোট (ঐচ্ছিক)'
-        + '<textarea class="fch-nir-note" rows="2" data-nir-note="1" '
-        + 'data-nir-key="' + esc(key) + '">'
-        + esc(st.note) + '</textarea></label>'
-        + '<div class="fch-nir-copy-row">'
+      if (ctx.rowKey) {
+        var savedNote492 = (helperState.notes[ctx.rowKey] || {}).note || '';
+        var draftNote492 = st.noteDraft != null ? st.noteDraft : savedNote492;
+        html += '<div class="fch-nir-note-panel">'
+          + '<label class="fch-nir-note-label">নোট'
+          + '<textarea class="fch-nir-note" rows="2" data-nir-note="1" '
+          + 'data-nir-key="' + esc(key) + '">'
+          + esc(draftNote492) + '</textarea></label>'
+          + '<div class="fch-nir-note-actions">'
+          + '<button type="button" class="fch-nir-copy-btn" '
+          + 'data-nir-add-note="' + esc(ctx.rowKey) + '" '
+          + 'data-nir-key="' + esc(key)
+          + '">নোট হিসেবে যোগ করুন</button>'
+          + (savedNote492
+            ? '<button type="button" class="fch-nir-action" '
+              + 'data-nir-delete-note="' + esc(ctx.rowKey) + '" '
+              + 'data-nir-key="' + esc(key) + '">নোট মুছুন</button>'
+            : '')
+          + '<label class="fch-nir-note-include">'
+          + '<input type="checkbox" data-nir-note-include="1" '
+          + 'data-nir-key="' + esc(key) + '"'
+          + (st.noteInclude ? ' checked' : '')
+          + '> কপিতে নোট যোগ করুন</label>'
+          + (st.noteFeedback
+            ? '<span class="fch-nir-note-feedback" role="status">'
+              + esc(st.noteFeedback) + '</span>' : '')
+          + '</div></div>';
+      } else {
+        html += '<label class="fch-nir-note-label">নোট (ঐচ্ছিক)'
+          + '<textarea class="fch-nir-note" rows="2" data-nir-note="1" '
+          + 'data-nir-key="' + esc(key) + '">'
+          + esc(st.note) + '</textarea></label>';
+      }
+      html += '<div class="fch-nir-copy-row">'
         + '<button type="button" class="fch-nir-copy-btn" '
         + 'data-nir-copy="selected" data-nir-key="' + esc(key) + '"'
         + (selectedActive.length ? '' : ' disabled')
@@ -2286,7 +2470,7 @@
         errorCount: errorCount, warningCount: warningCount,
         applicationId: ids.applicationId, draftId: ids.draftId,
         excludedCount: excluded.length, filterLabel: filterLabel,
-        notChecked: notChecked,
+        notChecked: notChecked, rowKey: ctx.rowKey || '',
         shownFps: shown.map(nirikkhaFingerprint491),
         selectedFps: selectedActive.map(nirikkhaFingerprint491),
         wrongByFp: {}
@@ -2311,7 +2495,11 @@
         findings: findings, excludedCount: c.excludedCount,
         filterLabel: mode === 'selected' ? '' : c.filterLabel,
         selectedCount: mode === 'selected' ? findings.length : null,
-        note: st.note, notChecked: c.notChecked, date: new Date()
+        note: c.rowKey
+          ? (st.noteInclude
+            ? ((helperState.notes[c.rowKey] || {}).note || '') : null)
+          : st.note,
+        notChecked: c.notChecked, date: new Date()
       });
     }
     function nirikkhaCopy491(text) {
@@ -4797,8 +4985,10 @@
           return sum + ({ high: 18, medium: 9, low: 4 }[f.severity] || 5);
         }, 0));
       }
+      audit.problemIndex = problemIndex492(audit);
       var stored = {
         key: audit.key, listKind: audit.listKind, id: audit.id, recordId: row.recordId || '', auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
+        problemIndex: audit.problemIndex,
         counts: audit.counts, topFindings: audit.findings.slice(0, 20), advisories: (audit.advisories || []).slice(0, 20), notChecked: (audit.notChecked || []).slice(0, 20), batchSignals: audit.batchSignals || {}, summary: audit.summary,
         serverScore: audit.serverScore, serverScorePath: audit.serverScorePath, pmtCalculated: audit.pmtCalculated || null,
         hashes: audit.hashes, checkedAt: audit.checkedAt
@@ -4818,7 +5008,10 @@
       async function worker() {
         while (!helperState.stop && index < rows.length) {
           var row = rows[index++];
-          helperState.progress = (label || 'Checking') + ' ' + (done + failed + 1) + '/' + rows.length + ' — ' + row.key;
+          var progCounts = problemCounts492(rows);
+          helperState.progress = 'যাচাই চলছে: ' + (done + failed + 1) + '/' + rows.length
+            + ' · ত্রুটি আছে ' + progCounts.errors + 'টি'
+            + ' · যাচাই হয়নি ' + progCounts.unchecked + 'টি';
           // Cheap status-line update per item; the full panel
           // (100-row table) re-renders at most twice a second.
           updateProgressText();
@@ -4832,7 +5025,14 @@
       }
       finally {
         helperState.running = false;
-        helperState.progress = 'Check finished: ' + done + ' done, ' + failed + ' failed' + (failed && lastError ? ' — ' + lastError : '') + (helperState.stop ? ' (stopped)' : '');
+        var finCounts = problemCounts492(rows);
+        helperState.progress = 'যাচাই শেষ: ' + (done + failed) + 'টি'
+          + ' · ত্রুটি আছে ' + finCounts.errors + 'টি'
+          + ' · শুধু সতর্কতা ' + finCounts.warningsOnly + 'টি'
+          + ' · কোনো সমস্যা নেই ' + finCounts.none + 'টি'
+          + (failed ? ' · ব্যর্থ ' + failed + 'টি' : '')
+          + (failed && lastError ? ' — ' + lastError : '')
+          + (helperState.stop ? ' (বন্ধ করা হয়েছে)' : '');
         renderHelper();
         augmentSiteTable();
       }
@@ -4925,6 +5125,7 @@
         if (helperState.siteDate === '7' && (ageDays < 0 || ageDays > 7)) return false;
         if (helperState.siteDate === '30' && (ageDays < 0 || ageDays > 30)) return false;
       }
+      if (!problemRowMatches492(row)) return false;
       if (helperState.dateFrom && date && date < helperState.dateFrom) return false;
       if (helperState.dateTo && date && date > helperState.dateTo) return false;
       return true;
@@ -5186,11 +5387,13 @@
         updateProgressText();
         return { busy: true, successes: [], failures: [] };
       }
-      var selected = selectedRows();
+      var scope492 = scopedRows492();
       var rows = Array.isArray(rowsOverride) ? rowsOverride.slice()
-        : (selected.length ? selected : visibleRows());
+        : scope492.rows;
       var scope = Array.isArray(rowsOverride) ? 'given rows'
-        : (selected.length ? 'selected rows' : 'visible rows');
+        : (scope492.filtered
+          ? 'filtered rows (' + problemFilterLabel492() + ')'
+          : (scope492.selectedCount ? 'selected rows' : 'visible rows'));
       if (rows.length > 500) rows = rows.slice(0, 500);
       if (!rows.length) {
         helperState.progress = 'Save ZIP: no selected or visible rows.';
@@ -5860,6 +6063,69 @@
         '#fc-helper-root .fch-nir-copy-btn.is-copied{background:#166534;border-color:#166534}' +
         '#fc-helper-root .fch-nir-copy-hint,#fc-helper-root .fch-nir-copy-status{font-size:11.5px;color:#64748b}' +
         '#fc-helper-root .fch-nir-copy-fallback{display:block;width:100%;box-sizing:border-box;margin-top:6px;font:inherit;font-size:12px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px}' +
+        /* (helper-v64) Polished professional box design:
+           navy header band, white box, soft shadow/border,
+           inset grouping panels. No glass/gradient/chips. */
+        '#fc-helper2-panel{background:#eef2f7!important}' +
+        '#fc-helper-root.fch-dark #fc-helper2-panel{background:#0b1220!important}' +
+        '#fc-helper-root .fch-body{background:#eef2f7;gap:14px;padding:14px}' +
+        '#fc-helper-root.fch-dark .fch-body{background:#0b1220}' +
+        '#fc-helper-root .fch-card{background:#fff!important;border:1px solid #d7dfe9!important;border-radius:14px;box-shadow:0 1px 2px rgba(16,42,80,.06),0 8px 24px rgba(16,42,80,.08)!important;padding:0;overflow:hidden}' +
+        '#fc-helper-root.fch-dark .fch-card{background:#16213a!important;border-color:#2c3d5c!important}' +
+        '#fc-helper-root .fch-card-head,#fc-helper-root .fch-box-head{background:#1c3b68;color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}' +
+        '#fc-helper-root.fch-dark .fch-card-head,#fc-helper-root.fch-dark .fch-box-head{background:#122a4d}' +
+        '#fc-helper-root .fch-card-head .fch-title,#fc-helper-root .fch-box-head .fch-title{color:#fff!important;font-size:18px;font-weight:750;margin:0}' +
+        '#fc-helper-root .fch-box-subtitle{display:block;color:#b9cbe4;font-size:12.5px;margin-top:2px}' +
+        '#fc-helper-root .fch-box-count{color:#dbe7f7;font-size:13px;font-weight:650;font-variant-numeric:tabular-nums}' +
+        '#fc-helper-root .fch-card-head .fch-plain-line{color:#dbe7f7!important}' +
+        '#fc-helper-root .fch-step{display:none}' +
+        '#fc-helper-root .fch-box-body{padding:18px}' +
+        '#fc-helper-root .fch-json-card,#fc-helper-root .fch-applications-card{padding-bottom:14px}' +
+        '#fc-helper-root .fch-json-card>*:not(.fch-card-head),#fc-helper-root .fch-applications-card>*:not(summary){margin-left:18px;margin-right:18px}' +
+        '#fc-helper-root .fch-filter-grid{gap:14px}' +
+        '#fc-helper-root .fch-field span{font-size:12px;font-weight:650;color:#64748b;letter-spacing:.02em}' +
+        '#fc-helper-root .fch-field input,#fc-helper-root .fch-field select{border:1px solid #d7dfe9;border-radius:9px;padding:10px;box-shadow:inset 0 1px 2px rgba(16,42,80,.05)}' +
+        '#fc-helper-root .fch-problem-filter{background:#f6f8fb;border:1px solid #d7dfe9;border-left:4px solid #1c3b68;border-radius:10px;padding:14px;margin-top:16px}' +
+        '#fc-helper-root.fch-dark .fch-problem-filter{background:#101c33;border-color:#2c3d5c;border-left-color:#7aa5dd}' +
+        '#fc-helper-root .fch-problem-summary{font-size:13px;color:#334155;margin-top:12px;line-height:1.6}' +
+        '#fc-helper-root.fch-dark .fch-problem-summary{color:#cbd5e1}' +
+        '#fc-helper-root .fch-action-grid{margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0;gap:8px}' +
+        '#fc-helper-root .fch-btn{border-radius:9px;padding:8px 12px;font-weight:650;box-shadow:0 1px 2px rgba(16,42,80,.08)!important}' +
+        '#fc-helper-root .fch-btn-accent{background:#1c3b68!important;border-color:#1c3b68!important;color:#fff!important}' +
+        '#fc-helper-root .fch-select-bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}' +
+        '#fc-helper-root .fch-table{border-collapse:separate;border-spacing:0 12px}' +
+        '#fc-helper-root .fch-table thead th{background:transparent;border:0;padding:0 12px}' +
+        '#fc-helper-root .fch-row-box td{background:#fff!important;border-top:1px solid #d7dfe9;border-bottom:1px solid #d7dfe9;padding:14px 12px;box-shadow:0 1px 2px rgba(16,42,80,.05)}' +
+        '#fc-helper-root .fch-row-box td:first-child{border-left:1px solid #d7dfe9;border-radius:12px 0 0 12px}' +
+        '#fc-helper-root .fch-row-box td:last-child{border-right:1px solid #d7dfe9;border-radius:0 12px 12px 0}' +
+        '#fc-helper-root .fch-row-box:hover td{border-color:#b6c6dc}' +
+        '#fc-helper-root .fch-row-box.is-selected td{background:#eef4fc!important;border-color:#1c3b68}' +
+        '#fc-helper-root.fch-dark .fch-row-box td{background:#16213a!important;border-color:#2c3d5c}' +
+        '#fc-helper-root.fch-dark .fch-row-box.is-selected td{background:#1b2c4d!important;border-color:#7aa5dd}' +
+        '#fc-helper-root .fch-row-id{display:block;margin-top:4px}' +
+        '#fc-helper-root .fch-row-note{display:block;font-size:12.5px;color:#475569;margin-top:4px;overflow-wrap:anywhere}' +
+        '#fc-helper-root.fch-dark .fch-row-note{color:#cbd5e1}' +
+        '#fc-helper-root .fch-matched-problem{display:block;font-size:12.5px;font-weight:700;color:#b91c1c;margin-top:4px}' +
+        '#fc-helper-root .fch-score-open{font:inherit;background:transparent;border:0;padding:0;cursor:pointer;text-align:left}' +
+        '#fc-helper-root .fch-popup-backdrop{position:fixed;inset:0;background:rgba(15,35,65,.48);z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:14px}' +
+        '#fc-helper-root .fch-popup-box{background:#fff;border:1px solid #d7dfe9;border-radius:16px;box-shadow:0 18px 50px rgba(10,30,60,.32);width:100%;max-width:720px;max-height:92dvh;display:flex;flex-direction:column;overflow:hidden}' +
+        '#fc-helper-root.fch-dark .fch-popup-box{background:#16213a;border-color:#2c3d5c}' +
+        '#fc-helper-root .fch-popup-head{flex:0 0 auto}' +
+        '#fc-helper-root .fch-popup-id{display:block;margin-top:6px}' +
+        '#fc-helper-root .fch-popup-id .fch-nir-id{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45);color:#fff}' +
+        '#fc-helper-root .fch-popup-close{font:inherit;font-size:22px;line-height:1;background:transparent;border:0;color:#fff;cursor:pointer;padding:4px 8px}' +
+        '#fc-helper-root .fch-popup-body{padding:18px;overflow-y:auto;min-height:0}' +
+        '#fc-helper-root .fch-popup-score{display:flex;flex-wrap:wrap;gap:8px 18px;background:#f6f8fb;border:1px solid #d7dfe9;border-radius:10px;padding:12px 14px;font-size:13.5px;font-weight:650;color:#1e293b}' +
+        '#fc-helper-root.fch-dark .fch-popup-score{background:#101c33;border-color:#2c3d5c;color:#e2e8f0}' +
+        '#fc-helper-root .fch-popup-tools{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}' +
+        '#fc-helper-root .fch-nir-note-panel{background:#f6f8fb;border:1px solid #d7dfe9;border-radius:10px;padding:12px 14px;margin-top:12px}' +
+        '#fc-helper-root.fch-dark .fch-nir-note-panel{background:#101c33;border-color:#2c3d5c}' +
+        '#fc-helper-root .fch-nir-note-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px}' +
+        '#fc-helper-root .fch-nir-note-include{font-size:12.5px;color:#334155;display:inline-flex;gap:6px;align-items:center}' +
+        '#fc-helper-root.fch-dark .fch-nir-note-include{color:#cbd5e1}' +
+        '#fc-helper-root .fch-nir-note-include input{width:15px;height:15px;accent-color:#1c3b68}' +
+        '#fc-helper-root .fch-nir-note-feedback{font-size:12.5px;font-weight:650;color:#166534}' +
+        '@media(max-width:760px){#fc-helper-root .fch-popup-backdrop{padding:0;align-items:flex-end}#fc-helper-root .fch-popup-box{max-width:none;max-height:96dvh;border-radius:16px 16px 0 0}#fc-helper-root .fch-box-body{padding:14px}#fc-helper-root .fch-card-head,#fc-helper-root .fch-box-head{padding:12px 14px}}' +
         '#fc-helper-root .fch-footer{background:#fff;border-top:1px solid #cbd5e1;color:#64748b}' +
         '#fc-helper-root.fch-dark .fch-footer{background:#1e293b;border-top-color:#475569}' +
         '</style>' +
@@ -6024,6 +6290,82 @@
         }).join('') +
         '</section>';
     }
+    function popupAuditHtml492() {
+      var key = helperState.popupKey;
+      var audit = helperState.lastAudit;
+      if (!key || !audit || audit.key !== key) return '';
+      var row = helperState.rows.find(function (r) { return r.key === key; });
+      var ids = nirikkhaIds491(audit);
+      var idHtml = ids.applicationId
+        ? '<button type="button" class="fch-nir-id" data-nir-copy-id="'
+          + esc(ids.applicationId) + '" title="আবেদন আইডি কপি করুন">আবেদন আইডি: '
+          + esc(ids.applicationId) + ' ⧉</button>'
+        : (ids.draftId
+          ? '<button type="button" class="fch-nir-id is-draft" data-nir-copy-id="'
+            + esc(ids.draftId) + '" title="খসড়া আইডি কপি করুন">খসড়া আইডি: '
+            + esc(ids.draftId) + ' ⧉</button>' : '');
+      return '<div class="fch-popup-backdrop" data-popup-backdrop="1">'
+        + '<section class="fch-popup-box" role="dialog" aria-modal="true" '
+        + 'aria-label="খানা নিরীক্ষা">'
+        + '<div class="fch-box-head fch-popup-head"><div class="fch-title-group">'
+        + '<h2 class="fch-title">খানা নিরীক্ষা — ' + esc(auditTitle(audit)) + '</h2>'
+        + (idHtml ? '<span class="fch-popup-id">' + idHtml + '</span>' : '')
+        + '</div><button type="button" class="fch-popup-close" '
+        + 'data-act="close-popup" aria-label="বন্ধ করুন">×</button></div>'
+        + '<div class="fch-popup-body">'
+        + '<div class="fch-popup-score">'
+        + (audit.pmtCalculated && audit.pmtCalculated.available
+          ? '<span>PMT স্কোর (হিসাব করা): ' + esc(audit.pmtCalculated.score)
+            + (audit.pmtCalculated.match ? ' ✓' : '') + '</span>' : '')
+        + (audit.serverScore == null ? ''
+          : '<span>সার্ভার স্কোর: ' + esc(audit.serverScore)
+            + (audit.pmtCalculated && audit.pmtCalculated.available
+              ? (audit.pmtCalculated.match ? ' · মিলেছে ✓' : ' · মিলেনি') : '')
+            + '</span>')
+        + '<span>সদস্য: ' + esc(audit.summary ? audit.summary.memberCount : 0) + '</span>'
+        + (row && row.status ? '<span>' + esc(row.status) + '</span>' : '')
+        + '</div>'
+        + '<p class="fch-plain-line">' + esc(pmtCalculatedText(audit.pmtCalculated)) + '</p>'
+        + auditFindingsHtml(audit, {
+            key: 'list:' + key, popup: true, rowKey: key
+          })
+        + '<div class="fch-tools fch-popup-tools">'
+        + '<button class="fch-btn fch-btn-xs" data-act="recheck-popup">আবার যাচাই</button>'
+        + '<button class="fch-btn fch-btn-xs" data-act="print-audit">'
+        + fchLabel('print', 'নিরীক্ষা ছাপুন') + '</button>'
+        + (helperState.lastPayload
+          ? '<button class="fch-btn fch-btn-xs" data-act="print-field-form">'
+            + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button>' : '')
+        + '<button class="fch-btn fch-btn-xs" data-act="close-popup">বন্ধ করুন</button>'
+        + '</div></div></section></div>';
+    }
+    async function openOneCheck492(row, forceRecheck) {
+      if (!row) return;
+      var stored = helperState.audits[row.key];
+      if (stored && !forceRecheck) {
+        helperState.lastAudit = {
+          key: stored.key, id: stored.id, score: stored.score,
+          serverScore: stored.serverScore == null ? null : stored.serverScore,
+          serverScorePath: stored.serverScorePath || '',
+          pmtCalculated: stored.pmtCalculated || null,
+          counts: stored.counts || { high: 0, medium: 0, low: 0 },
+          findings: stored.topFindings || [],
+          advisories: stored.advisories || [],
+          notChecked: stored.notChecked || [],
+          batchSignals: stored.batchSignals || {},
+          problemIndex: stored.problemIndex || null,
+          summary: stored.summary || { headName: row.name, memberCount: 0 }
+        };
+        helperState.popupKey = row.key;
+        renderHelper();
+        return;
+      }
+      await batchCheck([row], 'Checking');
+      if (helperState.audits[row.key]) {
+        helperState.popupKey = row.key;
+        renderHelper();
+      }
+    }
     function renderHelper() {
       var panel = document.getElementById('fc-helper2-panel');
       if (!panel || !panel.classList.contains('open')) return;
@@ -6050,6 +6392,9 @@
       }
       var page = currentPage();
       var rows = visibleRows();
+      var probCounts492 = problemCounts492(helperState.rows);
+      var probActive492 = problemFilterActive492();
+      var probLabel492 = problemFilterLabel492();
       var displayRows = rows.slice(0, Math.max(10, Number(helperState.renderLimit) || 25));
       var dup = findCrossDuplicates(rows.map(function (r) { return helperState.audits[r.key]; }).filter(Boolean));
       var audit = helperState.lastAudit;
@@ -6066,9 +6411,10 @@
         '<button type="button" class="fch-icon-btn" data-act="close" title="Close" aria-label="Close Helper">×</button></div>' +
         '<div class="fch-update-status" role="status" aria-live="polite" hidden></div></nav>' +
         '<div class="fch-body">' + jsonCheckHtml() +
-        '<section class="fch-card fch-list-card"><div class="fch-card-head"><div class="fch-title-group">' +
-        '<span class="fch-step">1</span><h2 class="fch-title">List Helper</h2></div>' +
-        '<span class="fch-plain-line">' + rows.length + '/' + helperState.rows.length + ' loaded · total ' + helperState.total + '</span></div>' +
+        '<section class="fch-card fch-list-card fch-box"><div class="fch-card-head fch-box-head"><div class="fch-title-group">' +
+        '<h2 class="fch-title">তালিকা সহায়ক</h2><span class="fch-box-subtitle">' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></div>' +
+        '<span class="fch-box-count">লোড ' + helperState.rows.length + '/' + helperState.total + '</span></div>' +
+        '<div class="fch-box-body">' +
         '<div class="fch-filter-grid">' +
         '<label class="fch-field"><span>List</span><select data-f="listKind" aria-label="List type">' + Object.keys(LIST_KIND_LABELS).map(function (k) { return '<option value="' + k + '"' + (effectiveListKind() === k ? ' selected' : '') + '>' + LIST_KIND_LABELS[k] + '</option>'; }).join('') + '</select></label>' +
         '<label class="fch-field fch-field-wide"><span>Search</span><input data-f="query" type="search" autocomplete="off" placeholder="Name, member, ID or mobile" value="' + esc(helperState.query) + '"></label>' +
@@ -6078,20 +6424,50 @@
         '<label class="fch-field"><span>To date</span><input data-f="dateTo" type="date" aria-label="To date" value="' + esc(helperState.dateTo) + '"></label>' +
         '<label class="fch-field"><span>Sort by</span><select data-f="sort" aria-label="Sort by"><option value="default">Default order</option><option value="name" ' + (helperState.sort === 'name' ? 'selected' : '') + '>Name A–Z</option><option value="date" ' + (helperState.sort === 'date' ? 'selected' : '') + '>Newest date</option><option value="score" ' + (helperState.sort === 'score' ? 'selected' : '') + '>Audit score</option><option value="server-score" ' + (helperState.sort === 'server-score' ? 'selected' : '') + '>PMT Score (Server Score) ↑ Lowest first</option><option value="server-score-desc" ' + (helperState.sort === 'server-score-desc' ? 'selected' : '') + '>PMT Score (Server Score) ↓ Highest first</option></select></label>' +
         '<label class="fch-field fch-rows-field"><span>Rows per page</span><select data-f="rowsPerPage" aria-label="Rows per page">' + [10,20,50,100].map(function (n) { return '<option value="' + n + '" ' + (rowsPerPage() === n ? 'selected' : '') + '>' + n + ' rows</option>'; }).join('') + '</select></label>' +
-        '</div><div class="fch-action-grid">' +
+        '</div>' +
+        '<div class="fch-problem-filter"><div class="fch-filter-grid">' +
+        '<label class="fch-field"><span>সমস্যার ধরন</span><select data-f="problemType" aria-label="সমস্যার ধরন">' +
+        '<option value="all"' + (helperState.problemType === 'all' ? ' selected' : '') + '>সব ধরন</option>' +
+        PROBLEM_TYPES492.filter(function (t) { return probCounts492.types[t] || helperState.problemType === t; }).map(function (t) {
+          return '<option value="' + esc(t) + '"' + (helperState.problemType === t ? ' selected' : '') + '>' + esc(t) + ' (' + (probCounts492.types[t] || 0) + ')</option>';
+        }).join('') + '</select></label>' +
+        '<label class="fch-field"><span>গুরুত্ব</span><select data-f="problemSeverity" aria-label="গুরুত্ব">' +
+        [['all', 'সব'], ['errors', 'ত্রুটি আছে (' + probCounts492.errors + ')'], ['warnings-only', 'শুধু সতর্কতা (' + probCounts492.warningsOnly + ')'], ['none', 'কোনো সমস্যা নেই (' + probCounts492.none + ')']].map(function (o) {
+          return '<option value="' + o[0] + '"' + (helperState.problemSeverity === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+        }).join('') + '</select></label>' +
+        '<label class="fch-field"><span>স্কোর</span><select data-f="problemScore" aria-label="স্কোর">' +
+        [['all', 'সব স্কোর'], ['100', '১০০ (' + probCounts492.scores['100'] + ')'], ['90-99', '৯০–৯৯ (' + probCounts492.scores['90-99'] + ')'], ['80-89', '৮০–৮৯ (' + probCounts492.scores['80-89'] + ')'], ['below-80', '৮০-এর নিচে (' + probCounts492.scores['below-80'] + ')'], ['unchecked', 'যাচাই হয়নি (' + probCounts492.scores.unchecked + ')']].map(function (o) {
+          return '<option value="' + o[0] + '"' + (helperState.problemScore === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+        }).join('') + '</select></label></div>' +
+        '<div class="fch-problem-summary">' +
+        esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) +
+        ' · লোড হয়েছে ' + helperState.rows.length + '/' + helperState.total +
+        ' · যাচাই হয়েছে ' + probCounts492.checked +
+        ' · যাচাই হয়নি ' + probCounts492.unchecked +
+        (probActive492
+          ? '<br>ফিল্টার: ' + esc(probLabel492) + ' — ' + rows.length
+            + 'টি আবেদন · নির্বাচিত ' + selectedRows().length + 'টি '
+            + '<button type="button" class="fch-btn fch-btn-xs" data-act="clear-problem-filter">ফিল্টার মুছুন</button>'
+          : '') +
+        '</div></div><div class="fch-action-grid">' +
         '<button class="fch-btn fch-btn-xs" data-act="refresh">' + fchLabel('refresh', 'Refresh list') + '</button><button class="fch-btn fch-btn-xs" data-act="whole">' + fchLabel('search', 'Whole-list search') + '</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-selected">' + fchLabel('check', 'Check selected') + '</button><button class="fch-btn fch-btn-xs fch-btn-accent" data-act="check-page">' + fchLabel('check', 'Check this page') + '</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-emerald" data-act="unchecked-all">' + fchLabel('list', 'Unchecked all') + '</button><button class="fch-btn fch-btn-xs" data-act="recheck-all">' + fchLabel('refresh', 'Recheck all') + '</button>' +
         '<button class="fch-btn fch-btn-xs fch-btn-danger" data-act="stop">' + fchLabel('stop', 'Stop') + '</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-ids">' + fchLabel('copy', 'Copy IDs') + '</button><button class="fch-btn fch-btn-xs fch-copy-btn" data-act="copy-nid">' + fchLabel('copy', 'Copy NID/BRN') + '</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="csv">' + fchLabel('download', 'CSV') + '</button><button class="fch-btn fch-btn-xs" data-act="excel">' + fchLabel('download', 'Excel') + '</button><button class="fch-btn fch-btn-xs" data-act="save-zip" title="Save official PDFs as ZIP" aria-label="Save official PDFs as ZIP">' + fchLabel('download', 'Save ZIP') + '</button><button class="fch-btn fch-btn-xs" data-act="print">' + fchLabel('print', 'Print field list') + '</button>' +
         '<button class="fch-btn fch-btn-xs" data-act="desktop">' + fchLabel('desktop', 'Desktop layout') + '</button><button class="fch-btn fch-btn-xs" data-act="inline-toggle" title="Toggle inline rows" aria-label="Toggle inline rows">' + fchLabel('list', 'Inline rows: ' + (inlineEnabled() ? 'On' : 'Off')) + '</button><button class="fch-btn fch-btn-xs" data-act="clear">' + fchLabel('trash', 'Clear Helper Data') + '</button>' +
-        '</div></section>' +
+        '</div></div></section>' +
         '<div class="fch-status fch-list-status" role="status">' + esc(helperState.progress || 'Ready') + ' · Showing ' + rows.length + '/' + helperState.rows.length + ' loaded, total ' + helperState.total + '. Selected ' + selectedRows().length + '.</div>' +
         (dup.length ? '<section class="fch-card"><div class="fch-nir-sev sev-error">একাধিক ফাইলে একই তথ্য: ' + dup.length + '</div><ul class="fch-plain-list">' + dup.slice(0, 20).map(function (d) { return '<li>' + esc(d.message) + '</li>'; }).join('') + '</ul></section>' : '') +
         batchAnalyticsHtml(Object.keys(helperState.audits || {}).map(function (k) { return helperState.audits[k]; })) +
         '<details class="fch-card fch-applications-card"' + ((page.kind === 'list' && document.querySelector('[data-fch2-toolbar]')) ? '' : ' open') + '><summary class="fch-card-head" style="cursor:pointer"><span class="fch-title-group">' +
         '<span class="fch-step">2</span><span class="fch-title">Applications</span></span>' +
-        '<span class="fch-plain-line">' + selectedRows().length + ' selected · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
+        '<span class="fch-plain-line">' + rows.length + 'টি আবেদন · নির্বাচিত ' + selectedRows().length + 'টি · ' + esc(LIST_KIND_LABELS[effectiveListKind()] || effectiveListKind()) + '</span></summary>' +
+        '<div class="fch-select-bar"><button type="button" class="fch-btn fch-btn-xs" data-act="select-filtered">সব নির্বাচন করুন (ফিল্টারের) · ' + rows.length + 'টি</button>' +
+        '<button type="button" class="fch-btn fch-btn-xs" data-act="clear-selection">নির্বাচন মুছুন</button></div>' +
+        (rows.length ? '' : '<div class="fch-nir-empty">এই ফিল্টারে কোনো আবেদন নেই। '
+          + (probActive492 ? '<button type="button" class="fch-btn fch-btn-xs" data-act="clear-problem-filter">ফিল্টার মুছুন</button>' : '')
+          + '</div>') +
         '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-score">Audit</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         displayRows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
@@ -6103,16 +6479,37 @@
             (a ? '<span class="fch-plain-score">স্কোর: ' + a.score + '/100 · ত্রুটি ' + err491 + ' · সতর্কতা ' + (wrong491.length - err491) + '</span>' : '<span class="fch-plain-score">যাচাই হয়নি</span>');
           var statusBadge = statusBadgeClass(r.status);
           var place = [r.village, r.ward].filter(Boolean).join(' · ');
-          var noteText = [(n.mark || ''), (n.tags || []).join(','), (n.note || '')].filter(Boolean).join(' ');
-          return '<tr><td class="fch-col-select"><input type="checkbox" aria-label="Select application" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
+          var noteText = [(n.mark || ''), (n.tags || []).join(',')].filter(Boolean).join(' ');
+          var rowIds492 = nirikkhaIds491({ id: r.id, key: r.key });
+          var rowIdHtml492 = rowIds492.applicationId
+            ? '<button type="button" class="fch-nir-id" data-row-copy-id="' + esc(rowIds492.applicationId) + '" title="আবেদন আইডি কপি করুন">আবেদন আইডি: ' + esc(rowIds492.applicationId) + ' ⧉</button>'
+            : (rowIds492.draftId
+              ? '<button type="button" class="fch-nir-id is-draft" data-row-copy-id="' + esc(rowIds492.draftId) + '" title="খসড়া আইডি কপি করুন">খসড়া আইডি: ' + esc(rowIds492.draftId) + ' ⧉</button>'
+              : '');
+          var probIdx492 = a ? problemIndex492(a) : null;
+          var matchedLine492 = '';
+          if (probActive492 && probIdx492) {
+            if (helperState.problemType !== 'all' && probIdx492.types[helperState.problemType]) {
+              matchedLine492 = helperState.problemType + ': ' + probIdx492.types[helperState.problemType] + 'টি সমস্যা';
+            } else if (helperState.problemSeverity === 'errors' && probIdx492.errors) {
+              matchedLine492 = 'ত্রুটি: ' + probIdx492.errors + 'টি';
+            } else if (helperState.problemSeverity === 'warnings-only' && probIdx492.warnings) {
+              matchedLine492 = 'সতর্কতা: ' + probIdx492.warnings + 'টি';
+            }
+          }
+          return '<tr class="fch-row-box' + (helperState.selected[r.key] ? ' is-selected' : '') + '"><td class="fch-col-select"><input type="checkbox" aria-label="Select application" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
             '<td class="fch-col-applicant"><span class="fch-applicant-name">' + esc(r.name) + '</span><span class="fch-applicant-meta">' + esc(r.mobile + ' ' + r.nid) + '</span>' +
             (place ? '<span class="fch-applicant-place">' + esc(place) + '</span>' : '') +
-            (noteText ? '<span class="fch-row-note">' + esc(noteText) + '</span>' : '') + '</td>' +
+            (r.members ? '<span class="fch-applicant-place">সদস্য: ' + esc(r.members) + '</span>' : '') +
+            (rowIdHtml492 ? '<span class="fch-row-id">' + rowIdHtml492 + '</span>' : '') +
+            (n.note ? '<span class="fch-row-note">নোট: ' + esc(n.note) + '</span>' : '') +
+            (noteText ? '<span class="fch-row-note">' + esc(noteText) + '</span>' : '') +
+            (matchedLine492 ? '<span class="fch-matched-problem">' + esc(matchedLine492) + '</span>' : '') + '</td>' +
             '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-plain-status ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' +
             '<span class="fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</span><span class="fch-age-chip">' + ageChip(r) + '</span>' +
             (r.progress !== '' && r.progress != null ? '<span class="fch-plain-score">' + esc(r.progress) + '%</span>' : '') +
-            '<span class="fch-score-inline">' + badge + '</span></span></td>' +
-            '<td class="fch-col-score">' + badge + '</td>' +
+            '<span class="fch-score-inline"><button type="button" class="fch-score-open" data-open-audit="' + esc(r.key) + '" title="খানা নিরীক্ষা দেখুন" aria-label="খানা নিরীক্ষা দেখুন">' + badge + '</button></span></span></td>' +
+            '<td class="fch-col-score"><button type="button" class="fch-score-open" data-open-audit="' + esc(r.key) + '" title="খানা নিরীক্ষা দেখুন" aria-label="খানা নিরীক্ষা দেখুন">' + badge + '</button></td>' +
             '<td class="fch-col-actions"><div class="fch-row-actions" role="group" aria-label="Application actions">' +
             '<button type="button" class="fch-btn fch-row-action is-primary" data-check="' + esc(r.key) + '" title="Check" aria-label="Check application">' + fchIcon('check') + '</button>' +
             '<button type="button" class="fch-btn fch-row-action" data-note="' + esc(r.key) + '" title="Note" aria-label="Edit note and tags">' + fchIcon('note') + '</button>' +
@@ -6123,16 +6520,7 @@
         }).join('') + '</tbody></table></div>' +
         (rows.length > displayRows.length ? '<div class="fch-tools" style="padding:8px 12px"><button type="button" class="fch-btn fch-btn-xs" data-act="show-more-rows">Show more applications (' + displayRows.length + '/' + rows.length + ')</button></div>' : '') +
         '</details>' +
-        (audit ? '<section class="fch-card fch-audit-card"><div class="fch-card-head"><div class="fch-title-group">' +
-          '<span class="fch-step">3</span><h2 class="fch-title">খানা নিরীক্ষা — ' + esc(auditTitle(audit)) + '</h2></div></div>' +
-          '<p class="fch-plain-line">' +
-          (audit.serverScore == null ? '' : 'সার্ভার স্কোর: ' + esc(audit.serverScore) + ' · ') +
-          'সদস্য: ' + audit.summary.memberCount + '</p>' +
-          '<p class="fch-plain-line">' + esc(pmtCalculatedText(audit.pmtCalculated)) + '</p>' +
-          auditFindingsHtml(audit, { key: 'list:' + nirikkhaAuditKey491(audit) }) +
-          '<div class="fch-tools" style="margin-top:8px"><button class="fch-btn fch-btn-xs" data-act="print-audit" title="Print audit" aria-label="Print audit">' + fchLabel('print', 'নিরীক্ষা ছাপুন') + '</button>' +
-          (helperState.lastPayload ? '<button class="fch-btn fch-btn-xs" data-act="print-field-form" title="Print field verification form" aria-label="Print field verification form">' + fchLabel('print', 'মাঠ যাচাই ফর্ম') + '</button>' : '') +
-          '</div></section>' : '') +
+        popupAuditHtml492() +
         '</div><footer class="fch-footer"><div class="fch-credit">Made with <span class="heart-beat">❤️</span> by <a href="https://www.facebook.com/ARAtik169" target="_blank" rel="noopener noreferrer">Atik Hasan</a></div></footer>';
       if (oldNavbar) {
         var newNavbar = panel.querySelector('.fch-navbar');
@@ -6170,7 +6558,10 @@
             helperState.listKind = el.value; helperState.page = 1; helperState.selected = {};
             saveSettings({ listKind: el.value }); await refreshList(); return;
           }
-          helperState[f] = el.value; renderHelper();
+          helperState[f] = el.value;
+          if (f === 'problemType' || f === 'problemSeverity'
+              || f === 'problemScore') helperState.renderLimit = 25;
+          renderHelper();
         });
         if (el.tagName === 'INPUT' && el.type !== 'date') el.addEventListener('input', function () { helperState[el.getAttribute('data-f')] = el.value; });
       });
@@ -6251,9 +6642,83 @@
       });
       panel.querySelectorAll('[data-nir-note]').forEach(function (el) {
         el.addEventListener('input', function () {
-          nirikkhaState491(el.getAttribute('data-nir-key')).note = el.value;
+          var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+          if (st._ctx && st._ctx.rowKey) st.noteDraft = el.value;
+          else st.note = el.value;
+          st.noteFeedback = '';
         });
       });
+      panel.querySelectorAll('[data-nir-note-include]').forEach(function (el) {
+        el.addEventListener('change', function () {
+          nirikkhaState491(el.getAttribute('data-nir-key')).noteInclude
+            = el.checked;
+        });
+      });
+      panel.querySelectorAll('[data-nir-add-note],[data-nir-delete-note]')
+        .forEach(function (el) {
+          el.addEventListener('click', async function () {
+            var rowKey = el.getAttribute('data-nir-add-note')
+              || el.getAttribute('data-nir-delete-note');
+            var st = nirikkhaState491(el.getAttribute('data-nir-key'));
+            var deleting = el.hasAttribute('data-nir-delete-note');
+            var old = helperState.notes[rowKey]
+              || { key: rowKey, note: '', tags: [], mark: '' };
+            var text = deleting ? ''
+              : String(st.noteDraft != null ? st.noteDraft
+                : (old.note || '')).trim();
+            var value = {
+              key: rowKey, note: text, tags: old.tags || [],
+              mark: old.mark || '', locked: !!old.locked,
+              updatedAt: new Date().toISOString()
+            };
+            helperState.notes[rowKey] = value;
+            await storagePut('notes', value);
+            st.noteDraft = text;
+            st.noteFeedback = text ? '✓ নোট যোগ হয়েছে' : 'নোট মুছে গেছে';
+            renderHelper();
+            augmentSiteTable();
+          });
+        });
+      panel.querySelectorAll('[data-row-copy-id]').forEach(function (el) {
+        el.addEventListener('click', async function (e) {
+          e.stopPropagation();
+          var original = el.textContent;
+          var ok = await nirikkhaCopy491(
+            el.getAttribute('data-row-copy-id'));
+          el.textContent = ok ? '✓ Copied' : 'কপি হয়নি';
+          if (ok) el.classList.add('is-copied');
+          setTimeout(function () {
+            el.textContent = original;
+            el.classList.remove('is-copied');
+          }, 1500);
+        });
+      });
+      panel.querySelectorAll('[data-open-audit]').forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var row = helperState.rows.find(function (r) {
+            return r.key === el.getAttribute('data-open-audit');
+          });
+          if (row) await openOneCheck492(row, false);
+        });
+      });
+      if (!panel.dataset.fchPopupEsc) {
+        panel.dataset.fchPopupEsc = '1';
+        panel.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && helperState.popupKey) {
+            helperState.popupKey = '';
+            renderHelper();
+          }
+        });
+      }
+      var popupBackdrop = panel.querySelector('[data-popup-backdrop]');
+      if (popupBackdrop) {
+        popupBackdrop.addEventListener('click', function (e) {
+          if (e.target === popupBackdrop) {
+            helperState.popupKey = '';
+            renderHelper();
+          }
+        });
+      }
       panel.querySelectorAll('[data-nir-copy]').forEach(function (el) {
         el.addEventListener('click', async function () {
           var key = el.getAttribute('data-nir-key');
@@ -6329,7 +6794,7 @@
       panel.querySelectorAll('[data-check]').forEach(function (el) {
         el.addEventListener('click', async function () {
           var row = helperState.rows.find(function (r) { return r.key === el.getAttribute('data-check'); });
-          if (row) { await batchCheck([row], 'Checking'); }
+          if (row) { await openOneCheck492(row, false); }
         });
       });
       panel.querySelectorAll('[data-profile]').forEach(function (el) {
@@ -6400,6 +6865,33 @@
             else if (act === 'close') closeHelper(false);
             else if (act === 'ai') closeHelper(true);
             else if (act === 'show-more-rows') { helperState.renderLimit = (Number(helperState.renderLimit) || 25) + 25; renderHelper(); }
+            else if (act === 'clear-problem-filter') {
+              helperState.problemType = 'all';
+              helperState.problemSeverity = 'all';
+              helperState.problemScore = 'all';
+              helperState.renderLimit = 25;
+              renderHelper();
+            }
+            else if (act === 'select-filtered') {
+              visibleRows().forEach(function (r) {
+                helperState.selected[r.key] = true;
+              });
+              renderHelper();
+            }
+            else if (act === 'clear-selection') {
+              helperState.selected = {};
+              renderHelper();
+            }
+            else if (act === 'close-popup') {
+              helperState.popupKey = '';
+              renderHelper();
+            }
+            else if (act === 'recheck-popup') {
+              var prow = helperState.rows.find(function (r) {
+                return r.key === helperState.popupKey;
+              });
+              if (prow) await openOneCheck492(prow, true);
+            }
             else if (act === 'refresh') await refreshList();
             else if (act === 'whole') await wholeListSearch(kind);
             else if (act === 'check-selected') await batchCheck(selectedRows(), 'Checking selected');
@@ -6413,17 +6905,36 @@
             }
             else if (act === 'stop') helperState.stop = true;
             else if (act === 'copy-ids' || act === 'copy-nid') {
-              var copyValues = (selectedRows().length ? selectedRows() : visibleRows()).map(function (r) { return act === 'copy-ids' ? r.id : r.nid; }).filter(Boolean);
+              var copyScope = scopedRows492();
+              var copyValues = copyScope.rows.map(function (r) { return act === 'copy-ids' ? r.id : r.nid; }).filter(Boolean);
               await navigator.clipboard.writeText(copyValues.join('\n'));
+              helperState.progress = scopedFeedback492(copyScope,
+                act === 'copy-ids' ? 'আইডি কপি হয়েছে' : 'NID/BRN কপি হয়েছে');
+              updateProgressText();
               var copyLabel = el.innerHTML;
               el.innerHTML = fchLabel('verified', 'Copied');
               el.classList.add('is-copied');
               setTimeout(function () { el.innerHTML = copyLabel; el.classList.remove('is-copied'); }, 900);
             }
-            else if (act === 'csv') downloadText(rowsToCsv(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.csv', 'text/csv;charset=utf-8');
-            else if (act === 'excel') downloadText(fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
+            else if (act === 'csv') {
+              var csvScope = scopedRows492();
+              downloadText(rowsToCsv(csvScope.rows), 'family-card-helper.csv', 'text/csv;charset=utf-8');
+              helperState.progress = scopedFeedback492(csvScope, 'CSV হয়েছে');
+              updateProgressText();
+            }
+            else if (act === 'excel') {
+              var xlScope = scopedRows492();
+              downloadText(fieldListHtml(xlScope.rows), 'family-card-helper.xls', 'application/vnd.ms-excel;charset=utf-8');
+              helperState.progress = scopedFeedback492(xlScope, 'Excel হয়েছে');
+              updateProgressText();
+            }
             else if (act === 'save-zip') await savePdfZip();
-            else if (act === 'print') printHtml('Field list', fieldListHtml(selectedRows().length ? selectedRows() : visibleRows()));
+            else if (act === 'print') {
+              var printScope = scopedRows492();
+              printHtml('Field list', fieldListHtml(printScope.rows));
+              helperState.progress = scopedFeedback492(printScope, 'ছাপা হয়েছে');
+              updateProgressText();
+            }
             else if (act === 'print-audit' && helperState.lastAudit) printHtml('Audit', '<h2>Audit — ' + esc(auditTitle(helperState.lastAudit)) + '</h2>' + (auditIdLabel(helperState.lastAudit) ? '<p>' + esc(auditIdLabel(helperState.lastAudit)) + '</p>' : '') + '<p>Score ' + helperState.lastAudit.score + '</p>' + auditFindingsPrintHtml(helperState.lastAudit));
             else if (act === 'print-field-form' && helperState.lastAudit && helperState.lastPayload) printHtml('Field verification form', fieldVerificationHtml(helperState.lastPayload, helperState.lastAudit));
             else if (act === 'desktop') setDesktopLayout(!settings().desktopLayout);
@@ -6673,9 +7184,10 @@
         helperState.lastAudit = {
           key: stored.key, score: stored.score, serverScore: stored.serverScore == null ? null : stored.serverScore,
           serverScorePath: stored.serverScorePath || '', pmtCalculated: stored.pmtCalculated || null, counts: stored.counts || { high: 0, medium: 0, low: 0 },
-          findings: stored.topFindings || [], advisories: stored.advisories || [], notChecked: stored.notChecked || [], batchSignals: stored.batchSignals || {}, summary: stored.summary || { headName: '', memberCount: 0 }
+          findings: stored.topFindings || [], advisories: stored.advisories || [], notChecked: stored.notChecked || [], batchSignals: stored.batchSignals || {}, problemIndex: stored.problemIndex || null, summary: stored.summary || { headName: '', memberCount: 0 }
         };
       }
+      if (stored) helperState.popupKey = key;
       renderHelper();
     }
     function buildInlineContent(box, row) {
@@ -7369,6 +7881,12 @@
       zipCrc32: zipCrc32,
       pdfZipFilename: pdfZipFilename,
       rowMatches: rowMatches,
+      problemIndex492: problemIndex492,
+      problemCounts492: problemCounts492,
+      problemRowMatches492: problemRowMatches492,
+      problemFilterLabel492: problemFilterLabel492,
+      scopedRows492: scopedRows492,
+      openOneCheck492: openOneCheck492,
       inlineEnabled: inlineEnabled,
       editNote: editNote,
       openAuditDetail: openAuditDetail,

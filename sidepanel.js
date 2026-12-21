@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.491-live';
+const CURRENT_VERSION_TAG = 'v4.9.492-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.491-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v346';
+const EXPECTED_INJECTOR_VERSION = 'v347';
 
 
 let injectorVersionKnown = '';
@@ -13380,7 +13380,7 @@ function initApp() {
     if (!o.repaint) helperLastDetail490 = detail || null;
     const wasHidden = box.hidden;
     box.textContent = '';
-    box.classList.add('nirikkha-report');
+    box.classList.add('nirikkha-report', 'nirikkha-box');
     const audit = detail && detail.audit;
     const head = document.createElement('div');
     head.className = 'nirikkha-head';
@@ -13398,7 +13398,10 @@ function initApp() {
       msg.className = 'nirikkha-empty';
       msg.textContent = (detail && detail.message)
         || 'Helper check unavailable.';
-      box.append(head, msg);
+      const failBody = document.createElement('div');
+      failBody.className = 'nirikkha-body';
+      failBody.appendChild(msg);
+      box.append(head, failBody);
       delete box.dataset.fcNirikkha490;
       // Auto failure stays silent: a closed box stays closed.
       box.hidden = o.auto ? wasHidden : false;
@@ -13410,6 +13413,9 @@ function initApp() {
       + (headName ? ' — ' + headName : '');
     head.append(title, close);
     box.appendChild(head);
+    const body = document.createElement('div');
+    body.className = 'nirikkha-body';
+    box.appendChild(body);
 
     const wrong = fcNirikkhaWrongFindings490(audit);
     const errorCount = wrong.filter(
@@ -13450,7 +13456,7 @@ function initApp() {
       + ' · ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
       + (excluded.length
         ? ' · বাদ দেওয়া ' + excluded.length : '');
-    box.appendChild(scoreLine);
+    body.appendChild(scoreLine);
 
     const repaint = () => renderHelperCheckResult(
       helperLastDetail490, { repaint: true, auto: o.auto });
@@ -13504,7 +13510,7 @@ function initApp() {
       repaint();
     });
     filterRow.appendChild(resetBtn);
-    box.appendChild(filterRow);
+    body.appendChild(filterRow);
 
     const shown = active.filter((f) =>
       (nirikkhaState490.filterType === 'all'
@@ -13526,7 +13532,7 @@ function initApp() {
       fl.className = 'nirikkha-filter-line';
       fl.textContent = 'ফিল্টার: ' + filterLabel
         + ' — দেখানো হচ্ছে ' + shown.length + 'টি';
-      box.appendChild(fl);
+      body.appendChild(fl);
     }
 
     const findingRow = (f, isExcluded) => {
@@ -13625,12 +13631,12 @@ function initApp() {
         const ok = document.createElement('div');
         ok.className = 'nirikkha-empty';
         ok.textContent = 'কোনো সমস্যা পাওয়া যায়নি।';
-        box.appendChild(ok);
+        body.appendChild(ok);
       } else if (!shown.length && active.length) {
         const empty = document.createElement('div');
         empty.className = 'nirikkha-empty';
         empty.textContent = 'এই ফিল্টারে কোনো সমস্যা নেই।';
-        box.appendChild(empty);
+        body.appendChild(empty);
       }
       [['high', 'ত্রুটি'], ['warning', 'সতর্কতা']].forEach(
         ([key, label]) => {
@@ -13643,7 +13649,7 @@ function initApp() {
           const list = document.createElement('ul');
           list.className = 'nirikkha-list';
           group.forEach((f) => list.appendChild(findingRow(f, false)));
-          box.append(gt, list);
+          body.append(gt, list);
         });
     }
     if (excluded.length
@@ -13657,7 +13663,7 @@ function initApp() {
       list.className = 'nirikkha-list';
       excluded.forEach((f) => list.appendChild(findingRow(f, true)));
       wrap.append(gt, list);
-      box.appendChild(wrap);
+      body.appendChild(wrap);
     }
     const notChecked = Array.isArray(audit.notChecked)
       ? audit.notChecked : [];
@@ -13673,7 +13679,7 @@ function initApp() {
         ncList.appendChild(li);
       });
       nc.append(ncTitle, ncList);
-      box.appendChild(nc);
+      body.appendChild(nc);
     }
 
     // Auto result silent: content updates in place, a closed box

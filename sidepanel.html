@@ -2605,6 +2605,83 @@
       font-size: 12px; border: 1px solid #cbd5e1; border-radius: 6px;
       background: #f8fafc; color: #1e293b; font-family: inherit;
     }
+    /* (v4.9.492) AI panel খানা নিরীক্ষা professional box:
+       same as Helper — navy header band, white card, soft
+       shadow/border, score inset, wrong-only table rows.
+       No copy/note/select here (entrant page). */
+    html body #helperCheckResult.helper-check-result.nirikkha-box {
+      background: #ffffff !important; color: #1e293b !important;
+      border: 1px solid #d7dfe9 !important; border-radius: 14px !important;
+      box-shadow: 0 1px 2px rgba(16,42,80,.06),
+        0 8px 24px rgba(16,42,80,.08) !important;
+      padding: 0 !important; overflow: hidden;
+    }
+    html[data-theme="dark"] body #helperCheckResult.nirikkha-box {
+      background: #16213a !important; color: #e2e8f0 !important;
+      border-color: #2c3d5c !important;
+    }
+    #helperCheckResult .nirikkha-head {
+      background: #1c3b68; color: #ffffff; border-bottom: 0;
+      padding: 14px 18px; gap: 12px;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-head {
+      background: #122a4d; border-bottom: 0;
+    }
+    #helperCheckResult .nirikkha-title {
+      font-size: 17px; font-weight: 750; color: #ffffff;
+    }
+    #helperCheckResult .nirikkha-close {
+      color: #ffffff; font-size: 22px; padding: 2px 8px;
+    }
+    #helperCheckResult .nirikkha-body { padding: 18px; }
+    #helperCheckResult .nirikkha-score-line {
+      background: #f6f8fb; border: 1px solid #d7dfe9;
+      border-radius: 10px; padding: 12px 14px; margin: 0;
+      font-size: 13.5px; font-weight: 650; color: #1e293b;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-score-line {
+      background: #101c33; border-color: #2c3d5c; color: #e2e8f0;
+    }
+    #helperCheckResult .nirikkha-filters {
+      background: #f6f8fb; border: 1px solid #d7dfe9;
+      border-left: 4px solid #1c3b68; border-radius: 10px;
+      padding: 12px 14px; margin-top: 14px; gap: 10px 14px;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-filters {
+      background: #101c33; border-color: #2c3d5c;
+      border-left-color: #7aa5dd;
+    }
+    #helperCheckResult .nirikkha-filters label {
+      font-size: 12px; font-weight: 650; color: #64748b;
+    }
+    #helperCheckResult .nirikkha-filters select {
+      border: 1px solid #d7dfe9; border-radius: 9px; padding: 8px 10px;
+      font-size: 13px; box-shadow: inset 0 1px 2px rgba(16,42,80,.05);
+    }
+    #helperCheckResult .nirikkha-group-title {
+      font-size: 15px; font-weight: 700; color: #1c3b68; margin: 16px 0 6px;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-group-title {
+      color: #dbe7f7;
+    }
+    #helperCheckResult .nirikkha-row {
+      padding: 10px 8px; font-size: 13.5px;
+      border-top: 1px solid #e2e8f0; border-left: 3px solid #b45309;
+    }
+    #helperCheckResult .nirikkha-row.sev-error { border-left-color: #b91c1c; }
+    #helperCheckResult .nirikkha-action {
+      color: #475569; font-size: 12.5px; font-weight: 600;
+      text-decoration: underline; text-underline-offset: 2px;
+    }
+    #helperCheckResult .nirikkha-action:hover { color: #1c3b68; }
+    #helperCheckResult .nirikkha-exclude-box input {
+      border: 1px solid #d7dfe9; border-radius: 9px; padding: 8px 10px;
+    }
+    #helperCheckResult .nirikkha-empty { font-size: 13.5px; margin-top: 12px; }
+    @media (max-width: 680px) {
+      #helperCheckResult .nirikkha-body { padding: 14px; }
+      #helperCheckResult .nirikkha-head { padding: 12px 14px; }
+    }
     @media (max-width: 480px) {
       #helperCheckResult .nirikkha-row { flex-wrap: wrap; }
       #helperCheckResult .nirikkha-actions { flex-basis: 100%; padding-left: 24px; }
@@ -3037,7 +3114,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.491';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.492';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
