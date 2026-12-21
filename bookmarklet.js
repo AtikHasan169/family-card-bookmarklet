@@ -18,8 +18,8 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.482';
-  const FC_HELPER_VERSION = 'helper-v61';
+  const FC_PANEL_VERSION = '4.9.487';
+  const FC_HELPER_VERSION = 'helper-v62';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
@@ -132,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v337';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v342';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -651,7 +651,7 @@
   function fingerprintOf(data) {
     try {
       const copy = { ...(data || {}) };
-      delete copy._savedAt; delete copy._ownerTabId; delete copy._rev; delete copy._photosStripped;
+      delete copy._savedAt; delete copy._ownerTabId; delete copy._rev; delete copy._photosStripped; delete copy._sessionCompact484; delete copy._strippedNidCount484; delete copy._strippedFormCount484; delete copy._keptNidCount484;
       const json = JSON.stringify(copy);
       let h = 5381;
       for (let i = 0; i < json.length; i++) h = ((h << 5) + h + json.charCodeAt(i)) | 0;
@@ -684,27 +684,62 @@
     }
     return copy;
   }
-  function stripSessionImages(data) {
+  // (v4.9.484) Tab-session quota tiers. Fault: one full payload
+  // (NID uploads + form photos + pre-crop originals) exceeded
+  // session/local storage, and the only fallback stripped EVERY
+  // photo silently — a new tab then restored the family with no
+  // NID photo and no reason. Tiers keep the most bytes storage
+  // permits: compact drops duplicate originals only; nid keeps
+  // NID/BRN uploads and strips form-photo bytes; stripped is the
+  // last resort and records exact counts for the panel status.
+  function sessionPhotoCounts484(data) {
+    const n = (list) => (Array.isArray(list) ? list : [])
+      .filter((it) => it && (it.base64 || it.dataUrl || it.url)).length;
+    return { nid: n(data && data.head) + n(data && data.other),
+      form: n(data && data.pulledImages) };
+  }
+  function compactSessionImages484(data, mode) {
     try {
       if (!data || typeof data !== 'object') return data;
-      const stripItem = (it) => {
+      const counts = sessionPhotoCounts484(data);
+      const compactItem = (it, keepBytes) => {
         if (!it || typeof it !== 'object') return it;
         const copy = { ...it };
-        ['dataUrl', 'originalDataUrl', 'base64', 'originalBase64', 'preview', 'url'].forEach((k) => { delete copy[k]; });
+        ['originalDataUrl', 'originalBase64', 'preview'].forEach((k) => { delete copy[k]; });
+        if (!keepBytes) ['dataUrl', 'base64', 'url'].forEach((k) => { delete copy[k]; });
         return copy;
       };
-      const copy = { ...data, _photosStripped: true };
-      if (Array.isArray(copy.pulledImages)) copy.pulledImages = copy.pulledImages.map(stripItem);
-      // Byte-less NID/BRN entries are ghosts (undefined thumbnails,
-      // broken extraction) — drop them from a stripped copy.
-      if (Array.isArray(copy.head)) copy.head = [];
-      if (Array.isArray(copy.other)) copy.other = [];
+      const copy = { ...data };
+      if (mode === 'compact') {
+        copy._sessionCompact484 = true;
+        delete copy._photosStripped;
+      } else {
+        copy._photosStripped = mode; // 'form' | 'all'
+        copy._strippedNidCount484 = mode === 'all' ? counts.nid : 0;
+        copy._strippedFormCount484 = counts.form;
+        copy._keptNidCount484 = mode === 'all' ? 0 : counts.nid;
+      }
+      if (Array.isArray(copy.head)) {
+        copy.head = mode === 'all' ? []
+          : copy.head.map((it) => compactItem(it, true));
+      }
+      if (Array.isArray(copy.other)) {
+        copy.other = mode === 'all' ? []
+          : copy.other.map((it) => compactItem(it, true));
+      }
+      if (Array.isArray(copy.pulledImages)) {
+        copy.pulledImages = copy.pulledImages
+          .map((it) => compactItem(it, mode === 'compact'));
+      }
       if (copy.lastExtracted && typeof copy.lastExtracted === 'object') {
         copy.lastExtracted = stripNestedImages(copy.lastExtracted);
         delete copy.lastExtracted.images;
       }
       return copy;
     } catch (e) { return data; }
+  }
+  function stripSessionImages(data) {
+    return compactSessionImages484(data, 'all');
   }
   function readSharedSession() {
     try {
@@ -734,21 +769,24 @@
       _ownerTabId: panelTabId,
       _rev: ((sharedBefore && sharedBefore._rev) || 0) + 1,
     };
-    let fullJson = null;
-    let strippedJson = null;
-    const getFullJson = () => {
-      if (fullJson === null) fullJson = JSON.stringify(payload);
-      return fullJson;
+    const variantCache484 = {};
+    const getVariantJson484 = (mode) => {
+      if (!(mode in variantCache484)) {
+        variantCache484[mode] = JSON.stringify(mode === 'full'
+          ? payload : compactSessionImages484(payload, mode));
+      }
+      return variantCache484[mode];
     };
-    const getStrippedJson = () => {
-      if (strippedJson === null) strippedJson = JSON.stringify(stripSessionImages(payload));
-      return strippedJson;
+    const saveTiered484 = (storage) => {
+      for (const mode of ['full', 'compact', 'form', 'all']) {
+        try {
+          storage.setItem(SESSION_DRAFT_KEY, getVariantJson484(mode));
+          return mode;
+        } catch (e) {}
+      }
+      return '';
     };
-    let saved = false;
-    try { sessionStorage.setItem(SESSION_DRAFT_KEY, getFullJson()); saved = true; } catch (e) {}
-    if (!saved) {
-      try { sessionStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); saved = true; } catch (e) {}
-    }
+    const saved = !!saveTiered484(sessionStorage);
     // Publish latest for another Chrome tab, photos included where
     // storage permits (stripped fallback on quota). Guards: a blank
     // form or an unchanged idle flush must not erase another tab's
@@ -763,10 +801,7 @@
     if (sharedIsOthers && !changed) publish = false;
     let backedUp = false;
     if (publish) {
-      try { localStorage.setItem(SESSION_DRAFT_KEY, getFullJson()); backedUp = true; } catch (e) {}
-      if (!backedUp) {
-        try { localStorage.setItem(SESSION_DRAFT_KEY, getStrippedJson()); backedUp = true; } catch (e) {}
-      }
+      backedUp = !!saveTiered484(localStorage);
       if (backedUp) claimedSharedKey = sessionKeyOf(payload);
     }
     lastOwnFingerprint = fingerprint;

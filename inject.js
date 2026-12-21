@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v337';
+  const FC_INJECT_ACTUAL_VERSION = 'v342';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -11621,6 +11621,9 @@
         for(const k of mKeys)if(isEmptyModelVal(row[k]))add('Member '+(idx+1)+' '+labels[k]);
         try{if(fcDisabilityState(row).disabled&&isEmptyModelVal(row.disability_type_id))add('Member '+(idx+1)+' disability type');}catch(_){}
         if(isEmptyModelVal(row.estimate_annual_income))add('Member '+(idx+1)+' annual income');
+        {const panelInc486=fcPanelIncomePositive486(m);
+         if(panelInc486!==null&&Number(row.estimate_annual_income)!==panelInc486)
+           add('Member '+(idx+1)+' annual income want '+panelInc486+' got '+(isEmptyModelVal(row.estimate_annual_income)?'blank':row.estimate_annual_income));}
       });
       try{
         const ps=resolvePmtState(vmHead,allVms,headTarget);
@@ -11644,9 +11647,127 @@
     }catch(_){}
     return out;
   }
+  // (v4.9.483) Widow/bidhoba head false-missing: consent read
+  // only one head object, but a widow head's identity/DOB/
+  // education/profession can live on the identity-mapped Self
+  // member row or a split verification/personal form object
+  // while the object picked as headTarget holds only name/
+  // mobile/marital/account. Spouse blanking must never erase
+  // the head herself. Resolve an effective head from actual
+  // website data, identity-proven against the panel target
+  // head (exact NID/BRN; DOB/name only for id-less split
+  // objects). A different person's row/object never merges.
+  // Non-married spouse names stay blank in the effective copy;
+  // the website model itself is not mutated here.
+  function fcConsentEffectiveHead483(vmHead,vmMembers,allVms,headTarget,targetMemberList){
+    const base=headTarget||getHeadTargetObj(vmHead)||{};
+    const ht={...base};
+    const normId=v=>String(v||'').replace(/\D+/g,'');
+    const idOf=o=>normId(o&&(o.verification_number||o.nid_or_brn
+      ||o.nid||o.brn_id||o.brn));
+    const dobOf=o=>String((o&&(o.date_of_birth||o.dob))||'').trim();
+    const targetHead=(targetMemberList||[]).find(m=>m
+      &&(m.is_self===true||m.relation==='Head/Self'
+        ||Number(m.relationship_id||m.relation_id||0)===260))
+      ||(targetMemberList||[])[0]||null;
+    const anchorId=idOf(targetHead)||idOf(base);
+    const anchorDob=dobOf(targetHead)||dobOf(base);
+    const nameMatch=o=>{
+      const bn=String((o&&o.name_bn)||'').trim();
+      const en=String((o&&o.name_en)||'').trim().toLowerCase();
+      const baseBn=String(base.name_bn||(targetHead&&targetHead.name_bn)||'').trim();
+      const baseEn=String(base.name_en||(targetHead&&targetHead.name_en)||'').trim().toLowerCase();
+      return !!((bn&&baseBn&&bn===baseBn)||(en&&baseEn&&en===baseEn));
+    };
+    const candidates=[];
+    const pushCand=o=>{if(o&&typeof o==='object'
+      &&!candidates.includes(o))candidates.push(o);};
+    pushCand(base);
+    for(const v of [vmHead,...(allVms||[])]){
+      if(!v||(v.$el&&v.$el.isConnected===false))continue;
+      pushCand(v.data); pushCand(v.form); pushCand(v.$data);
+      pushCand(v.beneficiary);
+    }
+    if(vmMembers)pushCand(vmMembers.beneficiary);
+    try{
+      const rows=fcIdentityMemberRows440(vmMembers,targetMemberList);
+      const headIdx=(targetMemberList||[]).indexOf(targetHead);
+      if(rows&&headIdx>=0)pushCand(rows[headIdx]);
+      const rawRows=(vmMembers&&Array.isArray(vmMembers.familyMembers))
+        ?vmMembers.familyMembers:[];
+      pushCand(rawRows.find(r=>r&&(r.is_self===true
+        ||Number(r.relationship_id||r.relation_id||0)===260)));
+    }catch(_){}
+    const accepted=candidates.filter(o=>{
+      if(o===base)return true;
+      const oid=idOf(o);
+      if(anchorId&&oid)return oid===anchorId;
+      if(oid&&anchorDob&&dobOf(o))return dobOf(o)===anchorDob;
+      // Id-less split form object: exact DOB or exact name
+      // proof only, never a bare object from another form.
+      if(anchorDob&&dobOf(o)&&dobOf(o)===anchorDob)return true;
+      return !oid&&nameMatch(o)
+        &&(!anchorDob||!dobOf(o)||dobOf(o)===anchorDob);
+    });
+    const pick=(keys)=>{
+      for(const o of accepted){
+        for(const k of keys){
+          const v=o[k];
+          if(v!==undefined&&v!==null&&String(v).trim()!=='')return v;
+        }
+      }
+      return undefined;
+    };
+    if(!idOf(ht)){
+      const id=pick(['verification_number','nid_or_brn','nid','brn_id','brn']);
+      if(id!==undefined)ht.verification_number=id;
+    }
+    if(!dobOf(ht)){
+      const dob=pick(['date_of_birth','dob']);
+      if(dob!==undefined)ht.date_of_birth=dob;
+    }
+    if(isEmptyModelVal(ht.education_status)){
+      const edu=pick(['education_status','education_status_id']);
+      if(edu!==undefined)ht.education_status=edu;
+    }
+    if(!validHeadProfessionId(ht.profession)){
+      const prof=pick(['profession','profession_id']);
+      if(validHeadProfessionId(prof))ht.profession=prof;
+      else{
+        const liv=pick(['livelihood_profession_id']);
+        const mapped=(typeof LIVELIHOOD_TO_HEAD_PROFESSION!=='undefined'
+          &&LIVELIHOOD_TO_HEAD_PROFESSION)
+          ?LIVELIHOOD_TO_HEAD_PROFESSION[Number(liv)]:undefined;
+        if(validHeadProfessionId(mapped))ht.profession=mapped;
+        else if(validHeadProfessionId(liv))ht.profession=liv;
+      }
+    }
+    if(isEmptyModelVal(ht.marital_status)){
+      const marital=pick(['marital_status','maritial_status_id',
+        'marital_status_id']);
+      if(marital!==undefined)ht.marital_status=marital;
+    }
+    if(isEmptyModelVal(ht.mobile)){
+      const mobile=pick(['mobile','mobile_number']);
+      if(mobile!==undefined)ht.mobile=mobile;
+    }
+    if(!String(ht.name_bn||'').trim()){
+      const v=pick(['name_bn']); if(v!==undefined)ht.name_bn=v;
+    }
+    if(!String(ht.name_en||'').trim()){
+      const v=pick(['name_en']); if(v!==undefined)ht.name_en=v;
+    }
+    // Widow/non-married: spouse names blank, head fields exact.
+    if(Number(ht.marital_status)!==101){
+      ht.spouse_name_bn=''; ht.spouse_name_en='';
+      ht.husband_name_bn=''; ht.husband_name_en='';
+    }
+    return ht;
+  }
   function consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,extras){
     const missing=[]; const add=x=>{if(x&&!missing.includes(x))missing.push(x);};
-    const ht=headTarget||getHeadTargetObj(vmHead)||{};
+    const ht=fcConsentEffectiveHead483(vmHead,vmMembers,allVms,
+      headTarget,targetMemberList);
     const mob=toEnDigits(String(ht.mobile||'')).replace(/\D+/g,'');
     if(!/^01\d{9}$/.test(mob))add('Mobile number');
     if(!String(ht.name_bn||'').trim())add('Head name (Bangla)');
@@ -11661,7 +11782,7 @@
     else add('Account type');
     if(targetMemberList&&targetMemberList.length&&counts&&defs){
       let full=false; try{full=isFormFullyFilled(vmHead,vmMembers,allVms,ht,targetMemberList,counts,defs);}catch(_){}
-      if(!full){const exact424=fcExactMemberPmtProgrammeMissing424(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs);if(exact424.length)exact424.forEach(add);else add('Member/PMT/Programme fields');}
+      if(!full){const exact424=fcExactMemberPmtProgrammeMissing424(vmHead,vmMembers,allVms,ht,targetMemberList,counts,defs);if(exact424.length)exact424.forEach(add);else if(!missing.length)add('Member/PMT/Programme fields');}
     }
     const ex={...(extras||{})};
     // (v4.9.472) Current stored/preview proof wins over stale
@@ -12764,6 +12885,14 @@
   }
   function panelIncomeExplicitZero(m) {
     return panelIncomeExplicit(m) && panelIncomeValue(m) === 0;
+  }
+  // (v4.9.486) Panel positive annual income (hand-explicit or
+  // imported real, e.g. student scholarship 1800) always wins
+  // over the student-age 0 guess. Student 0 is only the guess
+  // for blank/unmarked-0 panel income.
+  function fcPanelIncomePositive486(m) {
+    const v = panelIncomeValue(m);
+    return (v !== null && v > 0) ? v : null;
   }
   // A recorded income correction is hand-explicit even when an old
   // payload's record still carries the guessed value / no marker.
@@ -14672,9 +14801,8 @@
       if (hasTextVal(m.dob) && isEmptyModelVal(row.dob) && isEmptyModelVal(row.date_of_birth) && !lockedW.has('dob')) return true;
       if (panelIncomeExplicitZero(m)
           && isEmptyModelVal(row.estimate_annual_income)) return true;
-      if (!panelIncomeExplicit(m)
-          && (panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0)
-          && !(Number(row.estimate_annual_income) > 0)) return true; // (v86) country income wipe counts
+      if ((fcPanelIncomePositive486(m) !== null || abroadCountryIncomeMid(m) > 0)
+          && !(Number(row.estimate_annual_income) > 0)) return true; // (v86/v486) panel/country income wipe counts
       // Student radio (v72): lone wipe must trigger re-apply — it was
       // missing from the key list below, so '' survived when every
       // other field was filled. Panel flag / Student profession wins
@@ -15446,8 +15574,7 @@
             && isEmptyModelVal(row.estimate_annual_income)) {
           setReactive(vm, row, 'estimate_annual_income', 0);
           done.members = true;
-        } else if (!panelIncomeExplicit(m)
-            && (panelIncomeValue(m) > 0 || abroadCountryIncomeMid(m) > 0)
+        } else if ((fcPanelIncomePositive486(m) !== null || abroadCountryIncomeMid(m) > 0)
             && !(Number(row.estimate_annual_income) > 0)) {
           setReactive(vm, row, 'estimate_annual_income',
             panelIncomeValue(m) > 0 ? panelIncomeValue(m) : rollIncome(abroadCountryIncomeMid(m)));
@@ -16206,8 +16333,7 @@
       if (fcDisabilityState(row).disabled && isEmptyModelVal(row.disability_type_id)) return false;
       if (panelIncomeExplicitZero(targetMemberList[idx])
           && Number(row.estimate_annual_income) !== 0) return false;
-      if (!panelIncomeExplicit(targetMemberList[idx])
-          && (panelIncomeValue(targetMemberList[idx]) > 0 || abroadCountryIncomeMid(targetMemberList[idx]) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86) country income must land
+      if ((fcPanelIncomePositive486(targetMemberList[idx]) !== null || abroadCountryIncomeMid(targetMemberList[idx]) > 0) && !(Number(row.estimate_annual_income) > 0)) return false; // (v86/v486) panel/country income must land
     }
     // (v116) Benefit exact-set is part of fully-filled: a missing
     // programme 162 (or extras beside it) must not fast-path skip.
@@ -19225,7 +19351,10 @@
             // Hand-typed 0 (v225) overwrites a guessed website row
             // and beats profession/country guessing below.
             setReactive(vmMembers, row, 'estimate_annual_income', 0);
-          } else if ((!isStudentRow || abroadAdult) && panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0)) {
+          } else if (panelIncomeValue(m) !== null && (isEmptyModelVal(row.estimate_annual_income) || Number(row.estimate_annual_income) === 0
+              || (panelIncomeExplicit(m) && Number(row.estimate_annual_income) !== panelIncomeValue(m)))) {
+            // (v486) Student panel income (1800) lands; explicit
+            // hand income overwrites a stale website value.
             setReactive(vmMembers, row, 'estimate_annual_income', panelIncomeValue(m));
           }
 
@@ -19253,7 +19382,8 @@
             if (isEmptyModelVal(row.estimate_annual_income) || (Number(row.estimate_annual_income) === 0 && incomeMidForHeadRecord(m) !== 0)) {
               setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForHeadRecord(m));
             }
-          } else if (isStudentRow && !abroadAdult) {
+          } else if (isStudentRow && !abroadAdult
+              && fcPanelIncomePositive486(m) === null) {
             setReactive(vmMembers, row, 'estimate_annual_income', 0);
           } else if (relName === 'Husband' && !row.estimate_annual_income) {
             setReactive(vmMembers, row, 'estimate_annual_income', incomeGuessForMember(m, relName));
@@ -19823,7 +19953,12 @@
             targetMemberList.forEach((m452, idx452) => {
               const row452 = mapped452[idx452];
               if (!row452 || !m452) return;
-              if (panelIncomeExplicitZero(m452)) {
+              if (panelIncomeExplicit(m452)
+                  && fcPanelIncomePositive486(m452) !== null
+                  && Number(row452.estimate_annual_income) !== fcPanelIncomePositive486(m452)) {
+                setReactive(vmM452, row452,
+                  'estimate_annual_income', fcPanelIncomePositive486(m452));
+              } else if (panelIncomeExplicitZero(m452)) {
                 if (Number(row452.estimate_annual_income) !== 0) {
                   setReactive(vmM452, row452,
                     'estimate_annual_income', 0);
@@ -24046,7 +24181,12 @@ candidates.sort((a, b) => a.rank - b.rank);
         targets.forEach((m, idx) => {
           const row = mapped440[idx];
           if (!row || !m) return;
-          if (panelIncomeExplicitZero(m)) {
+          if (panelIncomeExplicit(m)
+              && fcPanelIncomePositive486(m) !== null
+              && Number(row.estimate_annual_income) !== fcPanelIncomePositive486(m)) {
+            setReactive(vmM, row, 'estimate_annual_income',
+              fcPanelIncomePositive486(m));
+          } else if (panelIncomeExplicitZero(m)) {
             if (Number(row.estimate_annual_income) !== 0) {
               setReactive(vmM, row, 'estimate_annual_income', 0);
             }
@@ -32741,8 +32881,12 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       if (panelIncomeExplicit(person)) {
         row.estimate_annual_income = panelIncomeValue(person);
-      } else if (blank(row.estimate_annual_income)
+      } else if ((blank(row.estimate_annual_income)
+            || (Number(row.estimate_annual_income) === 0
+              && Number(want.estimate_annual_income) > 0))
           && !blank(want.estimate_annual_income)) {
+        // (v486) Owner row seeded 0 must not swallow panel
+        // student income 1800 from the derived row.
         row.estimate_annual_income = want.estimate_annual_income;
       }
       // (v246) Normal owner Self mobile exact applicant;
@@ -36633,7 +36777,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (wantIncome !== undefined && wantIncome !== null
           && String(wantIncome).trim() !== ''
           && (want._fcIncomeExplicit === true
-            || Number(wantIncome) === 0
+            || Number(wantIncome) !== 0
             || !(opts && opts.incomeExactZeroOnly))) {
         const gotIncome = got.estimate_annual_income ?? got.income;
         if (gotIncome === undefined || gotIncome === null
@@ -50182,6 +50326,14 @@ candidates.sort((a, b) => a.rank - b.rank);
     return r&&r.id?{mediaVm:r.mediaVm||mediaVm,error:''}
       :{mediaVm,error:(r&&r.error)||'Draft could not be created for photo upload'};
   }
+  // (v4.9.487) AI extraction photo is not a form photo: a stale
+  // panel payload carrying an extraction-sourced slot entry is
+  // rejected here too. Camera/upload/website-pull slot photos pass.
+  function fcIsExtractionPayloadPhoto487(im) {
+    const source = String((im && im.source) || '').trim().toLowerCase();
+    return ['extract', 'extraction', 'ai', 'ai-extract',
+      'ai-extraction', 'document-extract'].includes(source);
+  }
   async function uploadPulledPhotosOnce(payload, vmHead, allVms, opts) {
     const photoOpts = opts || {};
     const photoLabel = (field) => field === 'image' ? 'applicant'
@@ -50212,6 +50364,15 @@ candidates.sort((a, b) => a.rank - b.rank);
     // family's photo never lands on this form.
     const images = [];
     for (const im of allImages) {
+      if (fcIsExtractionPayloadPhoto487(im)) {
+        const slotName487 = (im && im.slot) || 'photo';
+        const reason487 = 'AI extraction photo is not a form photo'
+          + ' — add it separately in the photo slot.';
+        summary.failed.push({ slot: slotName487, message: reason487 });
+        summary.slots.push({ slot: slotName487, status: 'failed',
+          message: reason487 });
+        continue;
+      }
       const verdict = fcPhotoOwnerVerdict(payload, im);
       if (verdict.ok) { images.push(im); continue; }
       const slotName = (im && im.slot) || 'photo';

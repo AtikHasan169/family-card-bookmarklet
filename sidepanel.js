@@ -97,6 +97,66 @@ function stateHasBlobPhotos() {
       && String(im.dataUrl || im.url || '').startsWith('blob:'));
 }
 const FC_FORM_PHOTO_SLOTS = ['image', 'signature', 'house_image'];
+// (v4.9.487) AI extraction images are reading inputs only: an
+// extraction image must never become the applicant, signature or
+// house form photo. Only a photo separately added in a form slot
+// (camera/upload, captured) or pulled from the website may occupy
+// a slot. Extraction-sourced entries, and unmarked entries whose
+// bytes are an extraction image, are dropped at canonicalization
+// so extraction/import/session/send/export/registry all inherit it.
+function fcExtractionPhotoBytes487() {
+  const out = new Set();
+  try {
+    if (typeof state === 'undefined' || !state) return out;
+    for (const list of [state.head, state.other]) {
+      for (const item of (Array.isArray(list) ? list : [])) {
+        for (const v of [item && item.base64,
+          item && item.originalBase64]) {
+          const b64 = String(v || '').replace(/\s+/g, '');
+          if (b64) out.add(b64);
+        }
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+function fcIsExtractionFormPhoto487(im) {
+  if (!im || typeof im !== 'object') return false;
+  const source = String(im.source || '').trim().toLowerCase();
+  if (['extract', 'extraction', 'ai', 'ai-extract',
+    'ai-extraction', 'document-extract'].includes(source)) return true;
+  // Separately added in a form slot, or the website's own photo:
+  // preserved even when the same bytes were also used to extract.
+  if (source === 'camera' || source === 'upload'
+      || source === 'website-pull' || im.captured) return false;
+  const raw = String(im.dataUrl || im.base64 || im.url || '');
+  const b64 = (raw.includes(',') ? raw.slice(raw.indexOf(',') + 1) : raw)
+    .replace(/\s+/g, '');
+  return !!b64 && fcExtractionPhotoBytes487().has(b64);
+}
+function fcStripExtractionRecordPhotos487(record) {
+  if (!record || typeof record !== 'object') return record;
+  delete record.images;
+  const keys = ['image', 'signature', 'house_image', 'photo',
+    'photo_url', 'image_url', 'applicant_photo', 'applicant_image',
+    'signature_url', 'house_photo', 'house_image_url'];
+  const stripRow = (row) => {
+    if (!row || typeof row !== 'object') return;
+    for (const k of keys) delete row[k];
+  };
+  stripRow(record.head);
+  if (Array.isArray(record.family_members)) {
+    record.family_members.forEach(stripRow);
+  }
+  const dump = record.full_form_dump;
+  if (dump && typeof dump === 'object') {
+    stripRow(dump.head_data);
+    if (Array.isArray(dump.family_members_raw)) {
+      dump.family_members_raw.forEach(stripRow);
+    }
+  }
+  return record;
+}
 function canonicalPulledPhotoEntry(im, opts) {
   if (!im || typeof im !== 'object') return null;
   const slot = normalizePhotoSlot(im.slot);
@@ -123,7 +183,7 @@ function canonicalPulledImages(list, opts) {
   for (const raw of (Array.isArray(list) ? list : [])) {
     const entry = canonicalPulledPhotoEntry(raw,
       { allowBlob: !(opts && opts.dropBlob) });
-    if (!entry) continue;
+    if (!entry || fcIsExtractionFormPhoto487(entry)) continue;
     const old = bySlot.get(entry.slot);
     const curOwner = (typeof currentPhotoOwner === 'function')
       ? currentPhotoOwner() : null;
@@ -425,6 +485,42 @@ function fcEitherNoExplicit412(p) {
 // (oldest first, DOB ascending); no husband: head, then age
 // descending. Unknown DOB last, stable. Panel/payload/
 // AutoFill/Request/identity proof all use this order.
+// (v4.9.487) BRN preservation: AI extract may carry a birth-
+// certificate number duplicated into nid + nid_or_brn (brn_id
+// blank), only under nid, or a session/member row may carry
+// doc_type BRN + nid_or_brn with brn_id blank. The old readers
+// excluded the nid carrier for BRN rows and dropped the number.
+// Exact BRN evidence only: brn_id/brn carrier, or doc_type BRN /
+// verification_type 2 with a 17-digit carrier. An under-18
+// NID-only number is never relabelled BRN — BRN stays required
+// with its exact missing reason.
+function fcMemberBrnValue487(m) {
+  if (!m || typeof m !== 'object') return '';
+  const digits = (v) => String(v || '')
+    .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d))
+    .replace(/\D+/g, '');
+  const explicit = digits(m.brn_id || m.brn);
+  if (explicit.length === 17) return explicit;
+  const isBrn = String(m.doc_type || m.document_type || '')
+    .trim().toUpperCase() === 'BRN'
+    || Number(m.verification_type ?? m.verificationType) === 2;
+  if (!isBrn) return '';
+  for (const k of ['nid_or_brn', 'verification_number', 'nid']) {
+    const v = digits(m[k]);
+    if (v.length === 17) return v;
+  }
+  return '';
+}
+function fcRescueMemberBrn487(m) {
+  const brn = fcMemberBrnValue487(m);
+  if (!brn) return '';
+  m.doc_type = 'BRN';
+  m.verification_type = 2;
+  m.brn_id = brn;
+  m.nid_or_brn = brn;
+  if (String(m.nid || '').replace(/\D+/g, '') === brn) delete m.nid;
+  return brn;
+}
 function fcCanonicalizeFamilyRecord(record, opts) {
   const conflicts = [];
   if (!record || typeof record !== 'object') return conflicts;
@@ -448,6 +544,7 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   const members = [];
   for (const m of (Array.isArray(record.family_members) ? record.family_members : [])) {
     if (!m || typeof m !== 'object') continue;
+    fcRescueMemberBrn487(m);
     if (fcRecordAliasConflict(m, false)) {
       conflicts.push('Member identity aliases conflict — ID fields do not agree.');
     }
@@ -492,8 +589,7 @@ function fcCanonicalizeFamilyRecord(record, opts) {
     const age = typeof calculateAgeYears === 'function'
       ? calculateAgeYears(m.dob || m.date_of_birth) : null;
     if (age !== null && age < 18) {
-      const distinctBrn = String(m.brn_id || m.brn || '')
-        .replace(/\D+/g, '');
+      const distinctBrn = fcMemberBrnValue487(m);
       const nidDigits = String(m.nid || '').replace(/\D+/g, '');
       if (distinctBrn && distinctBrn !== nidDigits) {
         m.brn_id = distinctBrn;
@@ -619,7 +715,21 @@ function fcDocumentPhotoBelongs(item, record, opts) {
     // (v403 D H1) Blank-head retention only panel-edit/
     // session same generation.
     if (!ownKey) return fcBlankIntermediateAllowed(opts, record);
-    return stamped === ownKey;
+    if (stamped === ownKey) return true;
+    // (v4.9.484) Canonical NID form can change between stamp and
+    // restore (13-digit <-> 17-digit with birth year); exact
+    // string compare dropped the NID photo silently. Proof stays
+    // head NID + DOB exact, only the ID form is canonicalised.
+    const parse484 = (k) => {
+      const parts = String(k || '').split('|');
+      return parts.length === 3 && parts[0] === 'NID'
+        ? { id: parts[1], dob: parts[2] } : null;
+    };
+    const a484 = parse484(stamped);
+    const b484 = parse484(ownKey);
+    return !!(a484 && b484 && a484.dob === b484.dob
+      && typeof photoIdsMatch === 'function'
+      && photoIdsMatch(a484.id, b484.id, b484.dob));
   }
   if (opts && opts.allowPendingGeneration
       && typeof familyGeneration !== 'undefined'
@@ -660,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.482-live';
+const CURRENT_VERSION_TAG = 'v4.9.487-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -669,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.482-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v337';
+const EXPECTED_INJECTOR_VERSION = 'v342';
 
 
 let injectorVersionKnown = '';
@@ -13675,6 +13785,56 @@ function handleIncomingMessages(e) {
       return;
     }
     if (s) {
+      // (v4.9.484) NID/BRN document-photo restore: merge by bytes
+      // (not only-when-empty), owner proof head NID+DOB, and exact
+      // reason when quota stripped bytes or owner proof failed.
+      const fcDocRestore484 = { restored: 0, droppedOwner: 0,
+        droppedBytes: 0 };
+      const fcMergeDoc484 = (category, list) => {
+        if (!Array.isArray(list)) return;
+        for (const item of list) {
+          if (!item || !(item.base64 || item.dataUrl || item.url)) {
+            fcDocRestore484.droppedBytes++;
+            continue;
+          }
+          const bytes484 = item.base64 || item.dataUrl || item.url;
+          if ((state[category] || []).some((it) =>
+              (it.base64 || it.dataUrl || it.url) === bytes484)) continue;
+          if (!fcDocumentPhotoBelongs(item, s.lastExtracted,
+              { allowUnstampedForRecord: true })) {
+            fcDocRestore484.droppedOwner++;
+            continue;
+          }
+          state[category].push(fcStampDocumentPhoto(
+            item, category, s.lastExtracted));
+          fcDocRestore484.restored++;
+        }
+      };
+      const fcDocNote484 = () => {
+        const notes484 = [];
+        const stripped484 = s._photosStripped;
+        if (stripped484 === true || stripped484 === 'all') {
+          notes484.push('NID photo not restored — tab storage quota '
+            + 'stripped photo bytes when saving'
+            + (Number(s._strippedNidCount484)
+              ? ' (' + Number(s._strippedNidCount484)
+                + ' NID upload(s) lost)' : '')
+            + '; re-add the NID photo');
+        } else if (stripped484 === 'form') {
+          notes484.push('NID photo restored; form photo bytes were '
+            + 'stripped by tab storage quota — re-add form photos');
+        }
+        if (fcDocRestore484.droppedOwner) {
+          notes484.push(fcDocRestore484.droppedOwner
+            + ' NID photo(s) not restored — owner head NID+DOB '
+            + 'does not match this family');
+        }
+        if (fcDocRestore484.droppedBytes && !stripped484) {
+          notes484.push(fcDocRestore484.droppedBytes
+            + ' NID photo(s) not restored — saved bytes missing');
+        }
+        return notes484.length ? ' ' + notes484.join('; ') + '.' : '';
+      };
       // (v4.9.243) A late restore must never swap verdicts/photos
       // under a family already started in this tab, and byte-less
       // photo entries (quota-stripped snapshot) are ghosts.
@@ -13704,22 +13864,8 @@ function handleIncomingMessages(e) {
           }
           return;
         }
-        const usablePhoto418 = (im) => !!(im
-          && (im.base64 || im.dataUrl || im.url));
-        if (Array.isArray(s.head) && !state.head.length) {
-          state.head = s.head.filter(usablePhoto418)
-            .filter((item) => fcDocumentPhotoBelongs(item,
-              s.lastExtracted, { allowUnstampedForRecord: true }));
-          state.head.forEach((item) => fcStampDocumentPhoto(
-            item, 'head', s.lastExtracted));
-        }
-        if (Array.isArray(s.other) && !state.other.length) {
-          state.other = s.other.filter(usablePhoto418)
-            .filter((item) => fcDocumentPhotoBelongs(item,
-              s.lastExtracted, { allowUnstampedForRecord: true }));
-          state.other.forEach((item) => fcStampDocumentPhoto(
-            item, 'other', s.lastExtracted));
-        }
+        fcMergeDoc484('head', s.head);
+        fcMergeDoc484('other', s.other);
         if (Array.isArray(s.pulledImages) && s.pulledImages.length) {
           const owner418 = currentPhotoOwner();
           const haveSlots418 = new Set((state.pulledImages || [])
@@ -13808,22 +13954,11 @@ function handleIncomingMessages(e) {
         if (typeof reconcileRequestResultWithPanel === 'function') {
           reconcileRequestResultWithPanel('session-restore', { final: true });
         }
-        setStatus('Saved session merged for the same family.', 'ok');
+        setStatus('Saved session merged for the same family.' + fcDocNote484(), fcDocNote484() ? 'err' : 'ok');
         return;
       }
-      const usablePhoto = (im) => !!(im && (im.base64 || im.dataUrl || im.url));
-      if (Array.isArray(s.head) && !state.head.length) {
-        state.head = s.head.filter(usablePhoto)
-          .filter((item) => fcDocumentPhotoBelongs(item, s.lastExtracted,
-            { allowUnstampedForRecord: true }));
-        state.head.forEach((item) => fcStampDocumentPhoto(item, 'head', s.lastExtracted));
-      }
-      if (Array.isArray(s.other) && !state.other.length) {
-        state.other = s.other.filter(usablePhoto)
-          .filter((item) => fcDocumentPhotoBelongs(item, s.lastExtracted,
-            { allowUnstampedForRecord: true }));
-        state.other.forEach((item) => fcStampDocumentPhoto(item, 'other', s.lastExtracted));
-      }
+      fcMergeDoc484('head', s.head);
+      fcMergeDoc484('other', s.other);
       if (Array.isArray(s.pulledImages) && !state.pulledImages.length) {
         const strippedSlots = s.pulledImages.filter(isStrippedPhotoEntry)
           .map((im) => normalizePhotoSlot(im.slot))
@@ -13942,7 +14077,7 @@ function handleIncomingMessages(e) {
         }
         renderExtractedCards(state.lastExtracted);
         $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
-        setStatus('Restored previous session data automatically!', 'ok');
+        setStatus('Restored previous session data automatically!' + fcDocNote484(), fcDocNote484() ? 'err' : 'ok');
         // (v4.9.129) The editable cards rebuild from lastExtracted
         // (the raw AI JSON), so portal spellings applied before the
         // reload are gone from the rebuilt records — re-apply them
@@ -19011,10 +19146,21 @@ function saveSessionStateNow() {
     if (Array.isArray(state.pulledImages)) {
       state.pulledImages = canonicalPulledImages(state.pulledImages);
     }
+    // (v4.9.484) Session copy drops pre-crop originals (duplicate
+    // bytes) so NID uploads fit tab storage; live state keeps them.
+    const sessionDoc484 = (list) => (Array.isArray(list) ? list : [])
+      .map((it) => {
+        if (!it || typeof it !== 'object') return it;
+        const copy = { ...it };
+        delete copy.originalBase64;
+        delete copy.originalDataUrl;
+        delete copy.preview;
+        return copy;
+      });
     const payload = {
-      head: state.head,
-      other: state.other,
-      pulledImages: state.pulledImages,
+      head: sessionDoc484(state.head),
+      other: sessionDoc484(state.other),
+      pulledImages: sessionDoc484(state.pulledImages),
       lastExtracted: state.lastExtracted,
       halnagad: (() => {
         if (!state.lastExtracted) return null;
@@ -28943,7 +29089,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // that came from the head role may still carry `nid` — read either
     // key, never let a wrong-key record destroy the NID on rebuild.
     // The canonical output key stays `nid_or_brn`.
-    const rawMemId = toEnglishDigits(
+    const rawMemId = fcMemberBrnValue487(m) || toEnglishDigits(
       (String(m?.doc_type || '').toUpperCase() === 'BRN' || Number(m?.verification_type) === 2)
         ? (s(m?.brn_id) || s(m?.brn) || (s(m?.nid_or_brn) && s(m?.nid_or_brn) !== s(m?.nid) ? s(m?.nid_or_brn) : ''))
         : (s(m?.nid) || s(m?.verification_number) || (s(m?.nid_or_brn) && s(m?.nid_or_brn) !== s(m?.brn_id) ? s(m?.nid_or_brn) : ''))).replace(/\s+/g, '');
@@ -29032,7 +29178,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         m && Object.prototype.hasOwnProperty.call(m, 'spouse_name_en')
           ? m.spouse_name_en : m?.husband_name_en)),
       nid_or_brn: cleanMemId,
-      brn_id: s(m?.brn_id) || s(m?.brn) || '',
+      brn_id: fcMemberBrnValue487(m) || s(m?.brn_id) || s(m?.brn) || '',
       dob: memDob,
       date_of_birth: memDob,
       age: memAge,
@@ -29973,6 +30119,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         : (typeof familyGeneration !== 'undefined' ? familyGeneration : 0),
     };
     recalculateHouseholdSummary(result);
+  }
+  if (normOpts && normOpts.source === 'extract') {
+    fcStripExtractionRecordPhotos487(result);
   }
   return result;
 }

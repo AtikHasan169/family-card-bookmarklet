@@ -16,11 +16,14 @@
  * are dropped before counting.
  * helper-v59: age 4-5 with Student profession (220) is valid
  * (hand student / site student gate); under-age student
- * finding kept only for age 0-3. */
+ * finding kept only for age 0-3.
+ * helper-v62: household annual-income warning when any
+ * head/member income is blank/missing or the known total is
+ * below Tk20,000 (saved 0 counts; warning only). */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v61';
+    var HELPER_VERSION = 'helper-v62';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -1837,6 +1840,7 @@
       'FC-FAMILY': { category: 'Family', severity: 'medium', fix: 'Verify the household members, relation, marital status and counts together.' },
       'FC-EDUCATION': { category: 'Education', severity: 'medium', fix: 'Make education, literacy and student status agree with age.' },
       'FC-WORK': { category: 'Profession and income', severity: 'medium', fix: 'Verify profession and annual income for this member.' },
+      'FC-INCOME-TOTAL': { category: 'Profession and income', severity: 'medium', fix: 'Add every head/member annual income; confirm the household total is at least Tk20,000 or keep the warning if the real total is lower.' },
       'FC-BENEFIT': { category: 'Benefit', severity: 'medium', fix: 'Make SSNP, DSS, disability and government-card answers agree.' },
       'FC-CASH': { category: 'Cash usage', severity: 'high', fix: 'Redistribute the Tk 2500 cash usage so category and total agree with the household.' },
       'FC-CASH-EDU': { category: 'Cash usage', severity: 'low', fix: 'Confirm a student/school-age child exists, or move education money to another category.' },
@@ -1933,6 +1937,50 @@
       return list('Findings', findings) + list('Advisory — not in score', advisories)
         + (((audit && audit.notChecked) || []).length
           ? '<h3>Not checked</h3><ul>' + audit.notChecked.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '');
+    }
+
+    // (helper-v62) Household annual-income total. Saved 0 is a
+    // real value and counts; blank/null/non-numeric is missing.
+    // Slim applied rows mark absent income unavailable — that is
+    // not blank, so it neither names a missing field nor lets a
+    // partial total false-alert. Head income may live on the head
+    // object while the Self row is blank (and vice versa).
+    function auditHouseholdIncome485(members, head) {
+      var keys = ['income', 'yearly_income', 'estimate_annual_income'];
+      function parseIncome(raw) {
+        if (raw === undefined || raw === null) return null;
+        if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+        var text = String(raw).trim()
+          .replace(/[০-৯]/g, function (d) { return '০১২৩৪৫৬৭৮৯'.indexOf(d); })
+          .replace(/[,_\s]/g, '');
+        if (!text) return null;
+        var n = Number(text);
+        return Number.isFinite(n) ? n : null;
+      }
+      var total = 0, missing = [], unavailable = false;
+      (members || []).forEach(function (m, idx) {
+        var relation = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+        var isHead = relation === 260 || m.relation === 'Self'
+          || m.relation === 'Head/Self';
+        var name = pick(m, ['name_en', 'name_bn', 'name'])
+          || (isHead ? pick(head, ['name_en', 'name_bn', 'name']) : '');
+        var label = (isHead ? 'Head/প্রধান' : 'Member ' + (idx + 1) + '/সদস্য ' + (idx + 1))
+          + (name ? ' (' + name + ')' : '');
+        if (m._auditUnavailable && m._auditUnavailable.income) {
+          unavailable = true;
+          return;
+        }
+        var value = parseIncome(pick(m, keys));
+        if (value === null && isHead) value = parseIncome(pick(head, keys));
+        if (value === null) missing.push(label);
+        else total += value;
+      });
+      return {
+        total: total,
+        missing: missing,
+        unavailable: unavailable,
+        alert: !unavailable && (missing.length > 0 || total < 20000)
+      };
     }
     function auditApplication(payload, meta) {
       meta = meta || {};
@@ -2116,6 +2164,25 @@
           addRule('FC-BANK', 'medium', label + ': মোবাইল নম্বরের ধরন ঠিক মনে হচ্ছে না (•••' + memberMobile.slice(-3) + ')');
         }
       });
+      // (helper-v62) Annual income not added / total below
+      // Tk20,000: Helper warning only — never a consent or
+      // Auto-Fill gate. Exact missing head/member fields + total.
+      (function auditHouseholdIncomeTotal() {
+        if (!members.length) return;
+        var income485 = auditHouseholdIncome485(members, head);
+        if (!income485.alert) return;
+        var totalText = income485.total.toLocaleString('en-US');
+        var missingText = income485.missing.length
+          ? '; annual income missing/not added: ' + income485.missing.join(', ')
+          : '; all head/member annual incomes added';
+        addRule('FC-INCOME-TOTAL', 'medium',
+          '⚠ পরিবারের মোট বার্ষিক আয় Tk' + totalText
+          + (income485.total < 20000 ? ' — Tk20,000-এর কম' : '')
+          + missingText
+          + ' (household annual income total Tk' + totalText
+          + (income485.total < 20000 ? ' is below Tk20,000' : '')
+          + ')');
+      })();
       (function auditHeadReligion() {
         var represented = members.some(function (m) {
           return Number(pick(m, ['relation_id', 'relationship_id']) || 0) === 260;
