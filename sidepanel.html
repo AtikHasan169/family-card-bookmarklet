@@ -2446,6 +2446,170 @@
       .request-step-spinner { animation:none !important; }
     }
 
+    /* Panel plan (v490): PMT score pill + Application ID copy pill
+       in the nav status row; professional খানা নিরীক্ষা report.
+       Plain slate/navy, thin borders, no glass/gradient/chips. */
+    .nav-status { flex-wrap: wrap; }
+    #pmtScorePill, #applicationIdPill {
+      display: inline-flex; align-items: center; gap: 4px;
+      height: 28px; padding: 3px 9px; border-radius: 999px;
+      border: 1px solid #cbd5e1; background: #f8fafc; color: #334155;
+      font-size: 10.5px; font-weight: 700; line-height: 1;
+      white-space: nowrap; box-shadow: none; backdrop-filter: none;
+    }
+    #pmtScorePill[hidden], #applicationIdPill[hidden] { display: none !important; }
+    #applicationIdPill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      cursor: pointer; user-select: text;
+    }
+    #applicationIdPill:focus-visible {
+      outline: 2px solid #2563eb; outline-offset: 1px;
+    }
+    #applicationIdPill.is-copied { color: #047857; border-color: #6ee7b7; background: #ecfdf5; }
+    #applicationIdPill.is-copy-failed { color: #b91c1c; border-color: #fca5a5; background: #fef2f2; }
+    html[data-theme="dark"] #pmtScorePill,
+    html[data-theme="dark"] #applicationIdPill {
+      background: #1e293b; border-color: #475569; color: #e2e8f0;
+    }
+    @media (max-width: 680px) {
+      #applicationIdPill { order: 6; flex: 1 1 100%; justify-content: flex-start; }
+    }
+    html body #helperCheckResult.helper-check-result {
+      background: #ffffff !important; color: #1e293b !important;
+      border: 1px solid #cbd5e1 !important; border-radius: 8px !important;
+      box-shadow: none !important; backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      font-family: "Nikosh", "Hind Siliguri", system-ui, sans-serif;
+      padding: 10px 12px; margin: 8px 12px 0;
+    }
+    html[data-theme="dark"] body #helperCheckResult.helper-check-result {
+      background: #0f172a !important; color: #e2e8f0 !important;
+      border-color: #334155 !important;
+    }
+    #helperCheckResult .nirikkha-head {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-head { border-bottom-color: #334155; }
+    #helperCheckResult .nirikkha-title { font-size: 13px; font-weight: 700; }
+    #helperCheckResult .nirikkha-close {
+      margin-left: auto; border: 0; background: transparent; color: inherit;
+      font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px;
+    }
+    #helperCheckResult .nirikkha-score-line {
+      font-size: 12.5px; margin: 7px 0 0; font-variant-numeric: tabular-nums;
+    }
+    #helperCheckResult .nirikkha-stale {
+      font-size: 11.5px; color: #b45309; margin: 5px 0 0;
+    }
+    #helperCheckResult .nirikkha-filters {
+      display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+      margin: 8px 0 0; font-size: 12px;
+    }
+    #helperCheckResult .nirikkha-filters select {
+      padding: 3px 6px; font-size: 12px; border: 1px solid #cbd5e1;
+      border-radius: 5px; background: #ffffff; color: #1e293b;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-filters select {
+      background: #1e293b; color: #e2e8f0; border-color: #475569;
+    }
+    #helperCheckResult .nirikkha-filter-line,
+    #helperCheckResult .nirikkha-select-bar {
+      font-size: 12px; color: #475569; margin: 7px 0 0;
+      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-filter-line,
+    html[data-theme="dark"] #helperCheckResult .nirikkha-select-bar { color: #94a3b8; }
+    #helperCheckResult .nirikkha-group-title {
+      font-size: 12.5px; font-weight: 700; margin: 10px 0 4px;
+    }
+    #helperCheckResult .nirikkha-list { list-style: none; margin: 0; padding: 0; }
+    #helperCheckResult .nirikkha-row {
+      display: flex; gap: 8px; align-items: flex-start;
+      padding: 7px 8px; border-top: 1px solid #e2e8f0;
+      border-left: 3px solid #d97706; font-size: 12.5px; line-height: 1.5;
+    }
+    #helperCheckResult .nirikkha-row.sev-error { border-left-color: #dc2626; }
+    #helperCheckResult .nirikkha-row.is-selected { background: #f1f5f9; }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-row { border-top-color: #334155; }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-row.is-selected { background: #1e293b; }
+    #helperCheckResult .nirikkha-row input[type="checkbox"] {
+      width: 16px; height: 16px; flex: 0 0 auto; margin-top: 2px;
+      accent-color: #1e3a5f; cursor: pointer;
+    }
+    #helperCheckResult .nirikkha-row-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+    #helperCheckResult .nirikkha-sev { font-weight: 700; }
+    #helperCheckResult .nirikkha-sev.sev-error { color: #b91c1c; }
+    #helperCheckResult .nirikkha-sev.sev-warning { color: #b45309; }
+    #helperCheckResult .nirikkha-field { color: #475569; }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-field { color: #94a3b8; }
+    #helperCheckResult .nirikkha-fix { color: #334155; }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-fix { color: #cbd5e1; }
+    #helperCheckResult .nirikkha-code {
+      font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: #94a3b8;
+    }
+    #helperCheckResult .nirikkha-actions {
+      display: flex; gap: 10px; flex: 0 0 auto; padding-top: 2px;
+    }
+    #helperCheckResult .nirikkha-action {
+      border: 0; background: transparent; color: #64748b; cursor: pointer;
+      font-size: 11.5px; padding: 0; text-decoration: underline;
+    }
+    #helperCheckResult .nirikkha-exclude-box {
+      display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;
+    }
+    #helperCheckResult .nirikkha-exclude-box input {
+      flex: 1 1 180px; padding: 4px 7px; font-size: 12px;
+      border: 1px solid #cbd5e1; border-radius: 5px;
+      background: #ffffff; color: #1e293b;
+    }
+    #helperCheckResult .nirikkha-excluded .nirikkha-row {
+      color: #64748b; border-left-color: #cbd5e1; background: #f8fafc;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-excluded .nirikkha-row { background: #111827; }
+    #helperCheckResult .nirikkha-empty { font-size: 12.5px; margin: 8px 0 0; }
+    #helperCheckResult .nirikkha-notchecked {
+      font-size: 12px; color: #64748b; margin-top: 10px;
+      border-top: 1px solid #e2e8f0; padding-top: 7px;
+    }
+    #helperCheckResult .nirikkha-notchecked ul { margin: 4px 0 0; padding-left: 18px; }
+    #helperCheckResult .nirikkha-note-label {
+      display: block; font-size: 12px; margin: 10px 0 4px; color: #475569;
+    }
+    #helperCheckResult .nirikkha-note {
+      width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12.5px;
+      border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #ffffff; color: #1e293b; font-family: inherit;
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-note,
+    html[data-theme="dark"] #helperCheckResult .nirikkha-exclude-box input {
+      background: #1e293b; color: #e2e8f0; border-color: #475569;
+    }
+    #helperCheckResult .nirikkha-copy-row {
+      display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px;
+    }
+    #helperCheckResult .nirikkha-copy-btn {
+      padding: 5px 12px; font-size: 12.5px; font-weight: 650; cursor: pointer;
+      border: 1px solid #1e3a5f; border-radius: 6px;
+      background: #ffffff; color: #1e3a5f;
+    }
+    #helperCheckResult .nirikkha-copy-btn:disabled { opacity: .45; cursor: not-allowed; }
+    #helperCheckResult .nirikkha-copy-btn.is-copied { color: #047857; border-color: #047857; }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-copy-btn {
+      background: #1e293b; color: #bfdbfe; border-color: #3b82f6;
+    }
+    #helperCheckResult .nirikkha-copy-hint,
+    #helperCheckResult .nirikkha-copy-status { font-size: 11.5px; color: #64748b; }
+    #helperCheckResult .nirikkha-copy-fallback {
+      width: 100%; box-sizing: border-box; margin-top: 8px; padding: 6px 8px;
+      font-size: 12px; border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #f8fafc; color: #1e293b; font-family: inherit;
+    }
+    @media (max-width: 480px) {
+      #helperCheckResult .nirikkha-row { flex-wrap: wrap; }
+      #helperCheckResult .nirikkha-actions { flex-basis: 100%; padding-left: 24px; }
+    }
+
   </style>
   <script>
     // Apply the saved theme (or the OS preference) before first paint.
@@ -2483,6 +2647,8 @@
       </div>
       <div class="nav-status">
       <button type="button" class="btn btn-xs nav-pill" id="universalCheckBtn" title="Check all members' NIDs and BRNs at once against the NID portal and the BDRIS birth register" style="display:none;">সব যাচাই</button>
+      <div class="conn-pill pmt-score-pill" id="pmtScorePill" hidden><span id="pmtScorePillText">PMT —</span></div>
+      <button type="button" class="conn-pill id-copy-pill" id="applicationIdPill" hidden title="Copy ID"></button>
       <div class="conn-pill" id="connStatus">
         <span class="conn-dot"></span>
         <span id="connText">Checking...</span>
@@ -2871,7 +3037,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.487';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.490';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);

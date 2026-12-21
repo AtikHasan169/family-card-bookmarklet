@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.487-live';
+const CURRENT_VERSION_TAG = 'v4.9.490-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.487-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v342';
+const EXPECTED_INJECTOR_VERSION = 'v345';
 
 
 let injectorVersionKnown = '';
@@ -1846,21 +1846,35 @@ function pmtScoreBandText(calc) {
 // above Class 13 scores 14 (head) / 18 (spouse).
 // First pulled answer id for a PMT question, or undefined. Pulled
 // answers look like { variable_id, question, answers: [{id, name}] }.
+// (v4.9.489) Pulled PMT aliases: variable_id/question_id/id and
+// answers/sub_variables/sub_variable_ids/value, ids or objects.
+function fcPmtPulledVals489(pa) {
+  if (!pa || typeof pa !== 'object') return [];
+  const raw = pa.answers ?? pa.sub_variables ?? pa.sub_variable_ids
+    ?? pa.sub_variable_id ?? pa.value ?? pa.answer_id;
+  const list = Array.isArray(raw) ? raw : [raw];
+  return list.map((v) => Number(v && typeof v === 'object'
+    ? (v.id ?? v.value_id ?? v.value) : v))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+function fcPmtPulledEntry489(pmtAnswers, qid) {
+  if (!Array.isArray(pmtAnswers)) return null;
+  return pmtAnswers.find((e) => e && Number(e.variable_id
+    ?? e.question_id ?? e.pmt_variable_id ?? e.id) === Number(qid)
+    && fcPmtPulledVals489(e).length)
+    || pmtAnswers.find((e) => e && Number(e.variable_id
+      ?? e.question_id ?? e.pmt_variable_id ?? e.id) === Number(qid))
+    || null;
+}
 function pmtPulledAnswerId(pmtAnswers, qid) {
-  if (!Array.isArray(pmtAnswers)) return undefined;
-  const pa = pmtAnswers.find((e) => e && Number(e.variable_id) === Number(qid));
-  if (!pa || !Array.isArray(pa.answers) || !pa.answers.length) return undefined;
-  const id = Number(pa.answers[0] && pa.answers[0].id);
-  return Number.isFinite(id) ? id : undefined;
+  const vals = fcPmtPulledVals489(fcPmtPulledEntry489(pmtAnswers, qid));
+  return vals.length ? vals[0] : undefined;
 }
 // All pulled answer ids for a PMT question, or undefined. Q47
 // (durable assets) is multi-answer, so the singular helper above
 // only takes the first — this one takes the whole list.
 function pmtPulledAnswerIds(pmtAnswers, qid) {
-  if (!Array.isArray(pmtAnswers)) return undefined;
-  const pa = pmtAnswers.find((e) => e && Number(e.variable_id) === Number(qid));
-  if (!pa || !Array.isArray(pa.answers) || !pa.answers.length) return undefined;
-  const ids = pa.answers.map((a) => Number(a && a.id)).filter((n) => Number.isFinite(n));
+  const ids = fcPmtPulledVals489(fcPmtPulledEntry489(pmtAnswers, qid));
   return ids.length ? ids : undefined;
 }
 // Effective PMT picks for the head: raw (extract/pull) wins, then the
@@ -2546,6 +2560,11 @@ function updatePmtScoreLine() {
       + ' - 7×' + calc.householdSize + '/' + calc.rooms + ') = '
       + calc.exact + '. নীতি-ব্যান্ড খসড়া নীতি অনুযায়ী; চূড়ান্ত যোগ্যতা সার্ভার/কর্মসূচির নিয়মে।'
     : 'PMT স্কোর needs every filled PMT answer; manual picks are never guessed.';
+  // (v490 §2/§7) Nav PMT pill + Application ID pill refresh with
+  // every existing PMT score caller; banner text never erases them.
+  if (typeof fcUpdatePmtScorePill490 === 'function') {
+    fcUpdatePmtScorePill490(data, calc, band);
+  }
   const el = document.querySelector('[data-field="pmt_score_total"]');
   if (el) {
     const valueEl = el.querySelector
@@ -12880,7 +12899,6 @@ function initApp() {
       setStatus(validateEndpointUrl(checkProxyBase).error, 'err');
     }
     try { localStorage.setItem('fc_pro_check_proxy', checkProxyBase); } catch (_) {}
-    brnCheckAvailablePromise = null;
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
   });
   if ($('customBearerToken')) $('customBearerToken').addEventListener('input', e => {
@@ -13214,7 +13232,7 @@ function initApp() {
       if (helperOpenBtn) helperOpenBtn.click();
     }
     if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
-      window.__fcScheduleHelperAutoCheck443();
+      window.__fcScheduleHelperAutoCheck443('landing');
     }
   };
   function armHelperMissingTimer() {
@@ -13277,85 +13295,525 @@ function initApp() {
       },
     };
   }
-  function renderHelperCheckResult(detail) {
+  // (v490 §6-§10) খানা নিরীক্ষা professional wrong-only report:
+  // plain table/list, ত্রুটি then সতর্কতা, no correct/pass rows or
+  // counts, filter by type/severity/state, exclude with reason,
+  // select-to-copy with note. View/report only: score, rules and
+  // consent/Auto-Fill blocking are never changed by exclude.
+  let helperLastDetail490 = null;
+  const nirikkhaState490 = {
+    headKey: '', excluded: new Map(), selected: new Set(),
+    filterType: 'all', filterSeverity: 'all', filterState: 'all',
+    note: '',
+  };
+  function nirikkhaHeadKey490() {
+    try {
+      return (typeof fcHeadIdentityKey === 'function')
+        ? fcHeadIdentityKey(state.lastExtracted) : '';
+    } catch (_) { return ''; }
+  }
+  function nirikkhaFixTarget490(f) {
+    // Secondary ঠিক করুন shortcut: scroll/highlight/focus the
+    // exact panel field or person card; selection never changes.
+    const data = state.lastExtracted || {};
+    const people = [data.head,
+      ...((data.family_members) || [])].filter(Boolean);
+    let target = null;
+    for (const person of people) {
+      const names = [person.name_bn, person.name_en]
+        .filter(Boolean).map(String);
+      if (names.some((n) => n.length > 2
+          && String(f.message || '').includes(n))) {
+        const idx = (data.family_members || []).indexOf(person);
+        target = (typeof findNidCardForRecord === 'function')
+          ? findNidCardForRecord(person, person === data.head, idx)
+          : null;
+        if (target) break;
+      }
+    }
+    if (!target) {
+      const fieldByCode = {
+        'FC-PMT': 'pmt_floor', 'FC-CASH': null,
+        'FC-ADDRESS': 'address_text', 'FC-BANK': 'mobile_number',
+        'FC-WORK': 'estimate_annual_income',
+        'FC-INCOME-TOTAL': 'estimate_annual_income',
+        'FC-IDENTITY': 'nid', 'FC-DOB': 'dob', 'FC-NAME': 'name_bn',
+      };
+      const field = fieldByCode[f.code];
+      if (field) {
+        target = document.querySelector(
+          '[data-field="' + field + '"]');
+      }
+      if (!target && String(f.code).indexOf('FC-CASH') === 0) {
+        target = document.querySelector('[data-cash-card="1"]');
+      }
+      if (!target && f.code === 'FC-PHOTO') {
+        target = document.getElementById('pulledCard')
+          || document.querySelector('[data-form-photos="1"]');
+      }
+    }
+    if (!target) return;
+    try {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch (_) {}
+    const prevOutline = target.style ? target.style.outline : '';
+    if (target.style) target.style.outline = '2px solid #b45309';
+    setTimeout(() => {
+      if (target.style) target.style.outline = prevOutline || '';
+    }, 1600);
+    const focusable = target.matches
+      && target.matches('input,select,textarea')
+      ? target
+      : (target.querySelector
+        ? target.querySelector('input,select,textarea') : null);
+    if (focusable && focusable.focus) {
+      try { focusable.focus({ preventScroll: true }); } catch (_) {}
+    }
+  }
+  function renderHelperCheckResult(detail, opts) {
+    const o = opts || {};
     const box = $('helperCheckResult');
     if (!box) return;
+    if (!o.repaint) helperLastDetail490 = detail || null;
+    const wasHidden = box.hidden;
     box.textContent = '';
+    box.classList.add('nirikkha-report');
     const audit = detail && detail.audit;
-    if (!detail || !detail.success || !audit) {
-      box.hidden = false;
-      const head = document.createElement('div');
-      head.className = 'helper-check-result-head';
-      const title = document.createElement('strong');
-      title.textContent = 'Current check failed';
-      const close = document.createElement('button');
-      close.type = 'button'; close.className = 'helper-check-close'; close.textContent = '×';
-      close.setAttribute('aria-label', 'Close check result');
-      close.addEventListener('click', () => { box.hidden = true; });
-      head.append(title, close);
-      const msg = document.createElement('div');
-      msg.textContent = (detail && detail.message) || 'Helper check unavailable.';
-      box.append(head, msg);
-      return;
-    }
     const head = document.createElement('div');
-    head.className = 'helper-check-result-head';
+    head.className = 'nirikkha-head';
     const title = document.createElement('strong');
-    title.textContent = 'Current family check';
-    const score = document.createElement('span');
-    score.className = 'helper-check-score' + (audit.score >= 85 ? '' : audit.score >= 60 ? ' warn' : ' bad');
-    score.textContent = 'Score ' + audit.score;
+    title.className = 'nirikkha-title';
     const close = document.createElement('button');
-    close.type = 'button'; close.className = 'helper-check-close'; close.textContent = '×';
+    close.type = 'button'; close.className = 'nirikkha-close';
+    close.textContent = '×';
     close.setAttribute('aria-label', 'Close check result');
     close.addEventListener('click', () => { box.hidden = true; });
-    head.append(title, score, close);
-    const meta = document.createElement('div');
-    meta.className = 'helper-check-meta';
-    const photos = audit.photos || {};
-    [
-      [(audit.summary && audit.summary.headName) || 'Head name missing', 'chip-head'],
-      ['Members ' + ((audit.summary && audit.summary.memberCount) || 0), 'chip-members'],
-      ['High ' + ((audit.counts && audit.counts.high) || 0), 'chip-high'],
-      ['Medium ' + ((audit.counts && audit.counts.medium) || 0), 'chip-medium'],
-      ['Low ' + ((audit.counts && audit.counts.low) || 0), 'chip-low'],
-      ['Applicant photo ' + (photos.applicant ? '✓' : 'missing'), photos.applicant ? 'chip-photo-ok' : 'chip-photo-missing'],
-      ['Signature ' + (photos.signature ? '✓' : 'missing'), photos.signature ? 'chip-photo-ok' : 'chip-photo-missing'],
-      ['House photo ' + (photos.house ? '✓' : 'missing'), photos.house ? 'chip-photo-ok' : 'chip-photo-missing'],
-      ['NID uploads ' + (photos.nidUploads || 0), 'chip-uploads'],
-    ].forEach(([text, cls]) => {
-      const chip = document.createElement('span');
-      chip.className = cls;
-      chip.textContent = text;
-      meta.appendChild(chip);
-    });
-    box.append(head, meta);
-    if (Array.isArray(audit.findings) && audit.findings.length) {
-      const list = document.createElement('ul');
-      list.className = 'helper-check-findings';
-      const severityLabels = { high: 'High', medium: 'Medium', low: 'Low' };
-      audit.findings.forEach((f) => {
-        const li = document.createElement('li');
-        const sevKey = ['high', 'medium', 'low'].includes(f.severity) ? f.severity : 'low';
-        li.className = 'finding-' + sevKey;
-        const sev = document.createElement('b');
-        sev.className = 'helper-check-severity severity-' + sevKey;
-        sev.textContent = severityLabels[sevKey];
-        li.append(sev, document.createTextNode(' ' + String(f.message || '')));
-        list.appendChild(li);
-      });
-      box.appendChild(list);
-    } else {
-      const ok = document.createElement('div');
-      ok.textContent = 'No findings.';
-      ok.style.marginTop = '8px';
-      box.appendChild(ok);
+    if (!detail || !detail.success || !audit) {
+      title.textContent = 'খানা নিরীক্ষা';
+      head.append(title, close);
+      const msg = document.createElement('div');
+      msg.className = 'nirikkha-empty';
+      msg.textContent = (detail && detail.message)
+        || 'Helper check unavailable.';
+      box.append(head, msg);
+      delete box.dataset.fcNirikkha490;
+      // Auto failure stays silent: a closed box stays closed.
+      box.hidden = o.auto ? wasHidden : false;
+      return;
     }
-    box.hidden = false;
-    try { box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+    box.dataset.fcNirikkha490 = '1';
+    const headName = (audit.summary && audit.summary.headName) || '';
+    title.textContent = 'খানা নিরীক্ষা'
+      + (headName ? ' — ' + headName : '');
+    head.append(title, close);
+    box.appendChild(head);
+
+    const wrong = fcNirikkhaWrongFindings490(audit);
+    const errorCount = wrong.filter(
+      (f) => f.severity === 'high').length;
+    const warningCount = wrong.length - errorCount;
+    // Session-only, bound to head NID+DOB: different head clears
+    // filter/exclude/selection/note; identical finding on rerun
+    // keeps its state, a changed value is a new finding.
+    const headKey = nirikkhaHeadKey490();
+    if (headKey !== nirikkhaState490.headKey) {
+      nirikkhaState490.headKey = headKey;
+      nirikkhaState490.excluded = new Map();
+      nirikkhaState490.selected = new Set();
+      nirikkhaState490.filterType = 'all';
+      nirikkhaState490.filterSeverity = 'all';
+      nirikkhaState490.filterState = 'all';
+      nirikkhaState490.note = '';
+    }
+    const liveFps = new Set(wrong.map(fcNirikkhaFingerprint490));
+    for (const fp of [...nirikkhaState490.excluded.keys()]) {
+      if (!liveFps.has(fp)) nirikkhaState490.excluded.delete(fp);
+    }
+    for (const fp of [...nirikkhaState490.selected]) {
+      if (!liveFps.has(fp)
+          || nirikkhaState490.excluded.has(fp)) {
+        nirikkhaState490.selected.delete(fp);
+      }
+    }
+    const excludedFps = nirikkhaState490.excluded;
+    const active = wrong.filter(
+      (f) => !excludedFps.has(fcNirikkhaFingerprint490(f)));
+    const excluded = wrong.filter(
+      (f) => excludedFps.has(fcNirikkhaFingerprint490(f)));
+
+    const scoreLine = document.createElement('div');
+    scoreLine.className = 'nirikkha-score-line';
+    scoreLine.textContent = 'স্কোর: ' + audit.score + '/100'
+      + ' · ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
+      + (excluded.length
+        ? ' · বাদ দেওয়া ' + excluded.length : '');
+    box.appendChild(scoreLine);
+
+    const repaint = () => renderHelperCheckResult(
+      helperLastDetail490, { repaint: true, auto: o.auto });
+    const typeCounts = new Map();
+    active.forEach((f) => typeCounts.set(f.categoryBn,
+      (typeCounts.get(f.categoryBn) || 0) + 1));
+    const activeErrors = active.filter(
+      (f) => f.severity === 'high').length;
+    const filterRow = document.createElement('div');
+    filterRow.className = 'nirikkha-filters';
+    const mkSelect = (labelText, value, options, onChange) => {
+      const label = document.createElement('label');
+      label.textContent = labelText + ' ';
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', labelText);
+      options.forEach(([v, t]) => {
+        const opt = document.createElement('option');
+        opt.value = v; opt.textContent = t;
+        if (v === value) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.value = value;
+      sel.addEventListener('change', () => onChange(sel.value));
+      label.appendChild(sel);
+      return label;
+    };
+    filterRow.append(
+      mkSelect('ধরন', nirikkhaState490.filterType,
+        [['all', 'সব ধরন (' + active.length + ')'],
+          ...[...typeCounts.entries()].map(
+            ([t, n]) => [t, t + ' (' + n + ')'])],
+        (v) => { nirikkhaState490.filterType = v; repaint(); }),
+      mkSelect('গুরুত্ব', nirikkhaState490.filterSeverity,
+        [['all', 'সব (' + active.length + ')'],
+          ['high', 'ত্রুটি (' + activeErrors + ')'],
+          ['medium', 'সতর্কতা (' + (active.length - activeErrors)
+            + ')']],
+        (v) => { nirikkhaState490.filterSeverity = v; repaint(); }),
+      mkSelect('অবস্থা', nirikkhaState490.filterState,
+        [['all', 'সব'], ['active', 'সক্রিয়'],
+          ['excluded', 'বাদ দেওয়া']],
+        (v) => { nirikkhaState490.filterState = v; repaint(); }));
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'nirikkha-action';
+    resetBtn.textContent = 'সব';
+    resetBtn.addEventListener('click', () => {
+      nirikkhaState490.filterType = 'all';
+      nirikkhaState490.filterSeverity = 'all';
+      nirikkhaState490.filterState = 'all';
+      repaint();
+    });
+    filterRow.appendChild(resetBtn);
+    box.appendChild(filterRow);
+
+    const shown = active.filter((f) =>
+      (nirikkhaState490.filterType === 'all'
+        || f.categoryBn === nirikkhaState490.filterType)
+      && (nirikkhaState490.filterSeverity === 'all'
+        || (nirikkhaState490.filterSeverity === 'high'
+          ? f.severity === 'high' : f.severity !== 'high')));
+    const filterParts = [];
+    if (nirikkhaState490.filterType !== 'all') {
+      filterParts.push(nirikkhaState490.filterType);
+    }
+    if (nirikkhaState490.filterSeverity !== 'all') {
+      filterParts.push(nirikkhaState490.filterSeverity === 'high'
+        ? 'ত্রুটি' : 'সতর্কতা');
+    }
+    const filterLabel = filterParts.join(' · ');
+    if (filterLabel) {
+      const fl = document.createElement('div');
+      fl.className = 'nirikkha-filter-line';
+      fl.textContent = 'ফিল্টার: ' + filterLabel
+        + ' — দেখানো হচ্ছে ' + shown.length + 'টি';
+      box.appendChild(fl);
+    }
+
+    const selectedActive = active.filter(
+      (f) => nirikkhaState490.selected.has(
+        fcNirikkhaFingerprint490(f)));
+    const shownSelected = shown.filter(
+      (f) => nirikkhaState490.selected.has(
+        fcNirikkhaFingerprint490(f))).length;
+    if (nirikkhaState490.filterState !== 'excluded') {
+      const bar = document.createElement('div');
+      bar.className = 'nirikkha-select-bar';
+      const allBox = document.createElement('input');
+      allBox.type = 'checkbox';
+      allBox.setAttribute('aria-label', 'সব নির্বাচন করুন');
+      allBox.checked = shown.length > 0
+        && shownSelected === shown.length;
+      allBox.indeterminate = shownSelected > 0
+        && shownSelected < shown.length;
+      allBox.addEventListener('change', () => {
+        shown.forEach((f) => {
+          const fp = fcNirikkhaFingerprint490(f);
+          if (allBox.checked) nirikkhaState490.selected.add(fp);
+          else nirikkhaState490.selected.delete(fp);
+        });
+        repaint();
+      });
+      const barText = document.createElement('span');
+      barText.textContent = 'সব নির্বাচন করুন · নির্বাচিত: '
+        + selectedActive.length + 'টি'
+        + (selectedActive.length !== shownSelected
+          ? ', ফিল্টারে দেখানো ' + shownSelected + 'টি' : '');
+      bar.append(allBox, barText);
+      box.appendChild(bar);
+    }
+
+    const findingRow = (f, isExcluded) => {
+      const fp = fcNirikkhaFingerprint490(f);
+      const li = document.createElement('li');
+      li.className = 'nirikkha-row '
+        + (f.severity === 'high' ? 'sev-error' : 'sev-warning')
+        + (!isExcluded && nirikkhaState490.selected.has(fp)
+          ? ' is-selected' : '');
+      if (!isExcluded) {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = nirikkhaState490.selected.has(fp);
+        cb.setAttribute('aria-label', 'কপির জন্য নির্বাচন করুন');
+        cb.addEventListener('change', () => {
+          if (cb.checked) nirikkhaState490.selected.add(fp);
+          else nirikkhaState490.selected.delete(fp);
+          repaint();
+        });
+        li.appendChild(cb);
+      }
+      const main = document.createElement('div');
+      main.className = 'nirikkha-row-main';
+      const sev = document.createElement('span');
+      sev.className = 'nirikkha-sev '
+        + (f.severity === 'high' ? 'sev-error' : 'sev-warning');
+      sev.textContent = f.severityBn;
+      const field = document.createElement('span');
+      field.className = 'nirikkha-field';
+      field.textContent = ' ' + f.categoryBn + ' — ';
+      main.append(sev, field,
+        document.createTextNode(f.message));
+      if (f.fix) {
+        const fix = document.createElement('div');
+        fix.className = 'nirikkha-fix';
+        fix.textContent = 'করণীয়: ' + f.fix;
+        main.appendChild(fix);
+      }
+      const code = document.createElement('span');
+      code.className = 'nirikkha-code';
+      code.textContent = f.code;
+      main.appendChild(code);
+      if (isExcluded) {
+        const reason = document.createElement('div');
+        reason.className = 'nirikkha-fix';
+        reason.textContent = 'কারণ: '
+          + (excludedFps.get(fp).reason || '—');
+        main.appendChild(reason);
+      }
+      li.appendChild(main);
+      const actions = document.createElement('div');
+      actions.className = 'nirikkha-actions';
+      if (!isExcluded) {
+        const fixBtn = document.createElement('button');
+        fixBtn.type = 'button';
+        fixBtn.className = 'nirikkha-action';
+        fixBtn.textContent = 'ঠিক করুন';
+        fixBtn.addEventListener('click', () => nirikkhaFixTarget490(f));
+        const exBtn = document.createElement('button');
+        exBtn.type = 'button';
+        exBtn.className = 'nirikkha-action';
+        exBtn.textContent = 'বাদ দিন';
+        const exBox = document.createElement('div');
+        exBox.className = 'nirikkha-exclude-box';
+        exBox.style.display = 'none';
+        const reasonInput = document.createElement('input');
+        reasonInput.type = 'text';
+        reasonInput.placeholder = 'বাদ দেওয়ার কারণ (ঐচ্ছিক)';
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'nirikkha-action';
+        confirmBtn.textContent = 'নিশ্চিত করুন';
+        confirmBtn.addEventListener('click', () => {
+          nirikkhaState490.excluded.set(fp, {
+            reason: reasonInput.value.trim() || '—' });
+          nirikkhaState490.selected.delete(fp);
+          repaint();
+        });
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'nirikkha-action';
+        cancelBtn.textContent = 'বাতিল';
+        cancelBtn.addEventListener('click', () => {
+          exBox.style.display = 'none';
+        });
+        exBox.append(reasonInput, confirmBtn, cancelBtn);
+        main.appendChild(exBox);
+        exBtn.addEventListener('click', () => {
+          exBox.style.display = exBox.style.display === 'none'
+            ? '' : 'none';
+          if (exBox.style.display !== 'none') reasonInput.focus();
+        });
+        actions.append(fixBtn, exBtn);
+      } else {
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'nirikkha-action';
+        restoreBtn.textContent = 'ফিরিয়ে আনুন';
+        restoreBtn.addEventListener('click', () => {
+          nirikkhaState490.excluded.delete(fp);
+          repaint();
+        });
+        actions.appendChild(restoreBtn);
+      }
+      li.appendChild(actions);
+      return li;
+    };
+
+    if (nirikkhaState490.filterState !== 'excluded') {
+      if (!wrong.length) {
+        const ok = document.createElement('div');
+        ok.className = 'nirikkha-empty';
+        ok.textContent = 'কোনো সমস্যা পাওয়া যায়নি।';
+        box.appendChild(ok);
+      } else if (!shown.length && active.length) {
+        const empty = document.createElement('div');
+        empty.className = 'nirikkha-empty';
+        empty.textContent = 'এই ফিল্টারে কোনো সমস্যা নেই।';
+        box.appendChild(empty);
+      }
+      [['high', 'ত্রুটি'], ['warning', 'সতর্কতা']].forEach(
+        ([key, label]) => {
+          const group = shown.filter((f) => key === 'high'
+            ? f.severity === 'high' : f.severity !== 'high');
+          if (!group.length) return;
+          const gt = document.createElement('div');
+          gt.className = 'nirikkha-group-title';
+          gt.textContent = label + ' (' + group.length + ')';
+          const list = document.createElement('ul');
+          list.className = 'nirikkha-list';
+          group.forEach((f) => list.appendChild(findingRow(f, false)));
+          box.append(gt, list);
+        });
+    }
+    if (excluded.length
+        && nirikkhaState490.filterState !== 'active') {
+      const wrap = document.createElement('div');
+      wrap.className = 'nirikkha-excluded';
+      const gt = document.createElement('div');
+      gt.className = 'nirikkha-group-title';
+      gt.textContent = 'বাদ দেওয়া সমস্যা (' + excluded.length + ')';
+      const list = document.createElement('ul');
+      list.className = 'nirikkha-list';
+      excluded.forEach((f) => list.appendChild(findingRow(f, true)));
+      wrap.append(gt, list);
+      box.appendChild(wrap);
+    }
+    const notChecked = Array.isArray(audit.notChecked)
+      ? audit.notChecked : [];
+    if (notChecked.length) {
+      const nc = document.createElement('div');
+      nc.className = 'nirikkha-notchecked';
+      const ncTitle = document.createElement('div');
+      ncTitle.textContent = 'যা যাচাই হয়নি';
+      const ncList = document.createElement('ul');
+      notChecked.forEach((x) => {
+        const li = document.createElement('li');
+        li.textContent = String(x);
+        ncList.appendChild(li);
+      });
+      nc.append(ncTitle, ncList);
+      box.appendChild(nc);
+    }
+
+    const noteLabel = document.createElement('label');
+    noteLabel.className = 'nirikkha-note-label';
+    noteLabel.textContent = 'নোট (ঐচ্ছিক)';
+    const noteInput = document.createElement('textarea');
+    noteInput.className = 'nirikkha-note';
+    noteInput.rows = 2;
+    noteInput.value = nirikkhaState490.note;
+    noteInput.addEventListener('input', () => {
+      nirikkhaState490.note = noteInput.value;
+    });
+    noteLabel.appendChild(noteInput);
+    box.appendChild(noteLabel);
+
+    const copyRow = document.createElement('div');
+    copyRow.className = 'nirikkha-copy-row';
+    const copyStatus = document.createElement('span');
+    copyStatus.className = 'nirikkha-copy-status';
+    const fallback = document.createElement('textarea');
+    fallback.className = 'nirikkha-copy-fallback';
+    fallback.rows = 8;
+    fallback.readOnly = true;
+    fallback.style.display = 'none';
+    const doCopy = async (btn, findings, selectedCount) => {
+      const ids = (typeof fcCurrentApplicationIds490 === 'function')
+        ? fcCurrentApplicationIds490()
+        : { applicationId: '', draftId: '' };
+      const text = fcNirikkhaCopyText490({
+        headName, score: audit.score, errorCount, warningCount,
+        applicationId: ids.applicationId, draftId: ids.draftId,
+        findings, excludedCount: excluded.length,
+        filterLabel: selectedCount == null ? filterLabel : '',
+        selectedCount, note: nirikkhaState490.note,
+        notChecked, date: new Date(),
+      });
+      const original = btn.textContent;
+      const ok = await fcCopyText490(text);
+      if (ok) {
+        btn.textContent = '✓ কপি হয়েছে (Copied)';
+        btn.classList.add('is-copied');
+        copyStatus.textContent = '';
+        fallback.style.display = 'none';
+        setTimeout(() => {
+          btn.textContent = original;
+          btn.classList.remove('is-copied');
+        }, 1500);
+      } else {
+        copyStatus.textContent = 'Copy failed — select the '
+          + 'report text manually';
+        fallback.value = text;
+        fallback.style.display = '';
+        fallback.focus();
+        fallback.select();
+      }
+    };
+    const copySelectedBtn = document.createElement('button');
+    copySelectedBtn.type = 'button';
+    copySelectedBtn.className = 'nirikkha-copy-btn';
+    copySelectedBtn.textContent = 'নির্বাচিত '
+      + selectedActive.length + 'টি কপি করুন';
+    copySelectedBtn.disabled = selectedActive.length === 0;
+    copySelectedBtn.addEventListener('click', () => doCopy(
+      copySelectedBtn, selectedActive, selectedActive.length));
+    const copyAllBtn = document.createElement('button');
+    copyAllBtn.type = 'button';
+    copyAllBtn.className = 'nirikkha-copy-btn';
+    copyAllBtn.textContent = 'সব সমস্যা কপি';
+    copyAllBtn.addEventListener('click', () => doCopy(
+      copyAllBtn, shown, null));
+    copyRow.append(copySelectedBtn, copyAllBtn);
+    if (selectedActive.length === 0 && active.length) {
+      const hint = document.createElement('span');
+      hint.className = 'nirikkha-copy-hint';
+      hint.textContent = 'কপি করতে সমস্যা নির্বাচন করুন';
+      copyRow.appendChild(hint);
+    }
+    copyRow.appendChild(copyStatus);
+    box.append(copyRow, fallback);
+    // Auto result silent: content updates in place, a closed box
+    // stays closed, no banner, no scroll. Manual opens + scrolls.
+    box.hidden = o.auto ? wasHidden : false;
+    if (!o.auto && !o.repaint) {
+      try {
+        box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } catch (_) {}
+    }
   }
   window.__fcRenderHelperCheckResult = renderHelperCheckResult;
   window.__fcClearHelperCheckResult = () => {
+    helperLastDetail490 = null;
+    nirikkhaState490.headKey = '';
+    nirikkhaState490.excluded = new Map();
+    nirikkhaState490.selected = new Set();
+    nirikkhaState490.note = '';
     helperCheckQueued = false;
     helperAutoCheckFingerprint443 = '';
     if (helperAutoCheckTimer443) { clearTimeout(helperAutoCheckTimer443); helperAutoCheckTimer443 = 0; }
@@ -13485,7 +13943,12 @@ function initApp() {
     }
     return true;
   }
-  function scheduleHelperAutoCheck443() {
+  // (v490 §1) Helper auto-check triggers only: landing,
+  // incomplete->complete, before Auto-Fill/Request, finish of a
+  // run. Edit/session-save never schedules it (asset click rule).
+  function scheduleHelperAutoCheck443(reason) {
+    if (!['landing', 'complete', 'before-autofill',
+      'before-request', 'finish'].includes(reason)) return;
     if (helperAutoCheckTimer443) clearTimeout(helperAutoCheckTimer443);
     helperAutoCheckTimer443 = setTimeout(() => {
       helperAutoCheckTimer443 = 0;
@@ -13496,7 +13959,7 @@ function initApp() {
       }
       if (!helperReady) return;
       if (helperCheckPendingId) {
-        scheduleHelperAutoCheck443();
+        scheduleHelperAutoCheck443(reason);
         return;
       }
       runHelperCurrentCheck443(true);
@@ -13521,15 +13984,19 @@ function initApp() {
     if (helperCheckCurrentBtn) {
       helperCheckCurrentBtn.disabled = false;
       helperCheckCurrentBtn.textContent = '✓ Check';
+      if (detail && detail.success && detail.audit) {
+        helperCheckCurrentBtn.title = 'খানা নিরীক্ষা স্কোর: '
+          + detail.audit.score + '/100 — Check again';
+      }
     }
     if (!detail || !detail.success || !detail.audit) {
       helperAutoCheckFingerprint443 = '';
       if (wasAuto) return;
     }
-    renderHelperCheckResult(detail || {});
-    if (detail && detail.success && detail.audit) setStatus('Current family check score ' + detail.audit.score + ' — family unchanged.', 'ok');
-    else setStatus((detail && detail.message) || 'Current check failed — family unchanged.', 'err');
-    scheduleHelperAutoCheck443();
+    // (v490 §1) Auto result silent: result box content only, no
+    // banner write, no scroll, no self-reschedule. Manual result
+    // opens the report; the banner is not overwritten either way.
+    renderHelperCheckResult(detail || {}, { auto: wasAuto });
   };
   // New Form (v4.9.48): a blank form to type every name by hand —
   // replaces the Pull All button (the user asked for New Form, not a
@@ -13574,7 +14041,6 @@ function initApp() {
   if (nidCheckToggleBtn) nidCheckToggleBtn.addEventListener('click', () => {
     nidCheckEnabled = !nidCheckEnabled;
     try { localStorage.setItem('fc_pro_nid_check', nidCheckEnabled ? '1' : '0'); } catch (_) {}
-    brnCheckAvailablePromise = null;
     paintNidCheckBtn();
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
     if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
@@ -13583,7 +14049,7 @@ function initApp() {
       // Toggle-on reruns the batches (v4.9.177): bump the landing so
       // the once-per-landing guards pass; decided verdicts still skip.
       state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
-      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted);
+      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted, null, { manual: true });
     }
   });
 
@@ -13621,10 +14087,40 @@ function initApp() {
       return;
     }
     state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
+    state._identityManual490 = true;
     universalCheckBtn.disabled = true;
+    // (v4.9.488) Immediate feedback: result can arrive delayed on
+    // slow network / serial NID queue; name the wait with elapsed
+    // seconds instead of looking dead. Tracker summary overwrites.
+    const checkStartedAt488 = Date.now();
+    setStatus('Checking NIDs/BRNs… please wait (slow network can take a minute per check)', 'ok');
+    const checkTicker488 = setInterval(() => {
+      const secs = Math.round((Date.now() - checkStartedAt488) / 1000);
+      if (secs >= 5) setStatus('Checking NIDs/BRNs… still waiting for result (' + secs + 's, slow network)', 'ok');
+    }, 5000);
     try {
-      await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted), runBenefitBatchCheck(state.lastExtracted)]);
+      const batchResults = await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted, { manual: true }), runBenefitBatchCheck(state.lastExtracted, null, { manual: true })]);
+      // (v4.9.488) BRN member present but no BRN check ran and no
+      // stored verdict: say exact why instead of silent nothing.
+      // BRN check is the BDRIS gateway, independent of bhata
+      // enumeration open/closed.
+      const brnMembers = (Array.isArray(state.lastExtracted.family_members) ? state.lastExtracted.family_members : [])
+        .filter((m) => String((m && m.doc_type) || '').toUpperCase().trim() === 'BRN');
+      const brnRan = Array.isArray(batchResults[1]) && batchResults[1].length > 0;
+      if (brnMembers.length && !brnRan) {
+        const anyStored = brnMembers.some((m) => {
+          const chk = checkIdNumber(identityRecordId(m, false), m.dob, m.doc_type);
+          return chk.ok && chk.value && typeof brnCheckVerdicts !== 'undefined' && brnCheckVerdicts.has(chk.value);
+        });
+        if (!anyStored) {
+          const bad = brnMembers.find((m) => !checkIdNumber(identityRecordId(m, false), m.dob, m.doc_type).ok || !parseNidDob(m.dob));
+          setStatus(bad
+            ? 'BRN check did not run — member BRN/DOB invalid or missing; fix BRN number and date of birth, then সব যাচাই again.'
+            : 'BRN check did not run — no BRN result returned; tap Check BRN on the member card.', 'err');
+        }
+      }
     } finally {
+      clearInterval(checkTicker488);
       universalCheckBtn.disabled = false;
     }
   });
@@ -14091,6 +14587,9 @@ function handleIncomingMessages(e) {
         // verdict yet (the batches skip the ones already verdicted, so
         // a good verdict is never overwritten by a transient failure).
         if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted); }
+        if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+          window.__fcScheduleHelperAutoCheck443('landing');
+        }
       }
       // (v4.9.83) After lastExtracted is restored: the Form Photos
       // gate reads it, so a photo-less restored record still opens it.
@@ -14492,6 +14991,14 @@ function handleIncomingMessages(e) {
     const cashBad = !!cashWarning;
     if (cashWarning) statusMessage += ' ' + cashWarning;
     setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err');
+    // (v490 §1) Helper auto-check at finish of a run (silent).
+    if (e.data.detail.success
+        && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443('finish');
+    }
+    if (typeof fcUpdateApplicationIdPill490 === 'function') {
+      fcUpdateApplicationIdPill490();
+    }
     // (v4.9.465) Early first-page draft/Family ID binds to this
     // panel family record (binding already checked above), so
     // the MongoDB checker known-ID check and later overwrites
@@ -14720,6 +15227,9 @@ function handleIncomingMessages(e) {
         pruneIdentityStateToFamily(state.lastExtracted);
       }
       runMobileBatchCheck(state.lastExtracted);
+      if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+        window.__fcScheduleHelperAutoCheck443('landing');
+      }
       // Halnagad (v4.9.36): the programme the site found for the head.
       if (res.payload.halnagad) applyHalnagadBenefit(res.payload.halnagad);
       else publishHalnagadGateIdentity(state.lastExtracted);
@@ -14778,10 +15288,347 @@ function renderServerScore(info) {
   serverScoreState = info || null;
 }
 function clearServerScore() { renderServerScore(null); }
-function setStatus(message, mode = 'idle') {
+// (v490 panel plan §1) Status lanes: one banner, but errors are
+// sticky against auto-check noise and auto successes are silent.
+// Manual/operator messages (no opts.auto) always write and clear
+// the sticky lane; an auto progress/success never overwrites a
+// sticky error, and an auto success never writes at all.
+let fcStatusLane490 = { kind: 'idle', at: 0, message: '' };
+function setStatus(message, mode = 'idle', opts) {
+  const o = opts || {};
+  if (o.auto && mode === 'ok' && !o.force) return false;
+  if (o.auto && mode !== 'err' && fcStatusLane490.kind === 'err'
+      && !o.force) return false;
   const banner = $('statusBanner');
+  if (!banner || !$('statusText')) return false;
   banner.className = `status-banner ${mode}`;
   $('statusText').textContent = message;
+  fcStatusLane490 = { kind: mode === 'err' ? 'err' : mode,
+    at: Date.now(), message: String(message || '') };
+  return true;
+}
+
+// (v490 §7/§8) Copy with a truthful result: clipboard API first,
+// then a selectable textarea + execCommand. Returns true only
+// when a copy actually happened; never claims success blindly.
+async function fcCopyText490(text) {
+  const value = String(text == null ? '' : text);
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard
+        && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand
+      && document.execCommand('copy');
+    document.body.removeChild(ta);
+    return !!ok;
+  } catch (_) { return false; }
+}
+
+// (v490 §2/§7) Nav pills: PMT score + copyable Application ID.
+// Owner-bound to the current head NID+DOB; a different head
+// clears the ID pill until that family's own ID is captured.
+let fcIdPillOwner490 = '';
+let fcIdPillTimer490 = 0;
+function fcCurrentApplicationIds490() {
+  const out = { applicationId: '', draftId: '', headKey: '' };
+  try {
+    const rec = (typeof state !== 'undefined')
+      ? state.lastExtracted : null;
+    if (!rec || !rec.head) return out;
+    out.headKey = (typeof fcHeadIdentityKey === 'function')
+      ? fcHeadIdentityKey(rec) : '';
+    if (!out.headKey) return out;
+    let result = null;
+    try {
+      if (typeof requestResultState !== 'undefined'
+          && requestResultState
+          && typeof requestResultHeadBinding === 'function'
+          && requestResultState._headBinding
+          && requestResultState._headBinding
+            === requestResultHeadBinding(rec)
+          && !requestResultState.test) {
+        result = requestResultState;
+      }
+    } catch (_) {}
+    const draftRaw = String((result && result.draftId)
+      || rec.draft_id || rec.draftId || '').trim();
+    if (/^\d{8}$/.test(draftRaw) && draftRaw !== '00000000') {
+      out.draftId = draftRaw;
+    }
+    const candidates = [
+      result && result.familyId, result && result.applicationId,
+      rec.family_id, rec.familyId,
+      rec.application_id, rec.applicationId,
+    ];
+    for (const c of candidates) {
+      const real = (typeof fcRealFamilyApplicationId469 === 'function')
+        ? fcRealFamilyApplicationId469(c, out.draftId)
+        : (/^\d{10}$/.test(String(c || '').trim())
+          && String(c).trim() !== out.draftId
+          ? String(c).trim() : '');
+      if (real && real !== '0000000000') {
+        out.applicationId = real;
+        break;
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+function fcUpdateApplicationIdPill490() {
+  if (typeof document === 'undefined') return;
+  const pill = document.getElementById('applicationIdPill');
+  if (!pill) return;
+  const ids = fcCurrentApplicationIds490();
+  if (ids.headKey !== fcIdPillOwner490) {
+    // Different head loaded: previous family's ID never remains.
+    fcIdPillOwner490 = ids.headKey;
+    pill.classList.remove('is-copied', 'is-copy-failed');
+    pill.textContent = '';
+    pill.hidden = true;
+    delete pill.dataset.copyValue;
+  }
+  const value = ids.applicationId || ids.draftId;
+  if (!value) { pill.hidden = true; delete pill.dataset.copyValue; return; }
+  const label = ids.applicationId ? 'আবেদন আইডি' : 'খসড়া আইডি';
+  pill.dataset.copyValue = value;
+  pill.dataset.copyLabel = label;
+  if (!pill.classList.contains('is-copied')
+      && !pill.classList.contains('is-copy-failed')) {
+    pill.textContent = label + ': ' + value + ' ⧉';
+  }
+  pill.title = 'Copy ' + label + ' ' + value;
+  pill.hidden = false;
+  if (!pill.dataset.fcWired490) {
+    pill.dataset.fcWired490 = '1';
+    pill.addEventListener('click', async () => {
+      const copyValue = pill.dataset.copyValue || '';
+      const copyLabel = pill.dataset.copyLabel || 'আইডি';
+      if (!/^\d{8}$|^\d{10}$/.test(copyValue)) return;
+      const ok = await fcCopyText490(copyValue);
+      if (fcIdPillTimer490) clearTimeout(fcIdPillTimer490);
+      pill.classList.toggle('is-copied', ok);
+      pill.classList.toggle('is-copy-failed', !ok);
+      pill.textContent = ok
+        ? copyLabel + ': ' + copyValue + ' ✓ Copied'
+        : copyLabel + ': ' + copyValue
+          + ' — Copy failed — long-press to copy';
+      fcIdPillTimer490 = setTimeout(() => {
+        pill.classList.remove('is-copied', 'is-copy-failed');
+        fcUpdateApplicationIdPill490();
+      }, ok ? 1500 : 3000);
+      if (fcIdPillTimer490 && fcIdPillTimer490.unref) {
+        fcIdPillTimer490.unref();
+      }
+    });
+  }
+}
+function fcUpdatePmtScorePill490(data, calc, band) {
+  if (typeof document === 'undefined') return;
+  const pill = document.getElementById('pmtScorePill');
+  const text = document.getElementById('pmtScorePillText');
+  if (!pill || !text) return;
+  if (!data || !data.head) { pill.hidden = true; return; }
+  pill.hidden = false;
+  if (calc && calc.complete) {
+    text.textContent = 'PMT ' + calc.score;
+    text.style.color = band ? band.color : '';
+    pill.title = (typeof pmtScoreBreakdownText === 'function'
+      ? pmtScoreBreakdownText(calc) : '')
+      + (typeof pmtScoreBandText === 'function'
+        && pmtScoreBandText(calc)
+        ? ' · ' + pmtScoreBandText(calc) : '');
+  } else {
+    text.textContent = 'PMT —';
+    text.style.color = '';
+    const missing = (calc && Array.isArray(calc.missing))
+      ? calc.missing : [];
+    pill.title = missing.length
+      ? 'PMT incomplete — missing: ' + missing.join(', ')
+      : 'PMT incomplete';
+  }
+  fcUpdateApplicationIdPill490();
+}
+// (v490 §1) Open Helper result only marks stale on edit: quiet
+// line, no rerun, no banner, no scroll.
+function fcMarkHelperStale490() {
+  if (typeof document === 'undefined') return;
+  const box = document.getElementById('helperCheckResult');
+  if (!box || box.hidden || !box.dataset.fcNirikkha490) return;
+  let stale = box.querySelector('[data-nirikkha-stale="1"]');
+  if (!stale) {
+    stale = document.createElement('div');
+    stale.className = 'nirikkha-stale';
+    stale.dataset.nirikkhaStale = '1';
+    stale.textContent = 'তথ্য বদলেছে — ✓ Check চাপুন';
+    const scoreLine = box.querySelector('.nirikkha-score-line');
+    if (scoreLine && scoreLine.after) scoreLine.after(stale);
+    else box.appendChild(stale);
+  }
+}
+
+// (v490 §1) Incomplete->complete is the only edit-driven Helper
+// trigger; complete->complete edits (asset ticks) never rerun it.
+let fcHelperWasComplete490 = false;
+let fcHelperCompleteHead490 = '';
+function fcHelperCompleteTransition490(data) {
+  try {
+    const headKey = (typeof fcHeadIdentityKey === 'function')
+      ? fcHeadIdentityKey(data) : '';
+    if (headKey !== fcHelperCompleteHead490) {
+      fcHelperCompleteHead490 = headKey;
+      fcHelperWasComplete490 = false;
+    }
+    const complete = !!(data
+      && typeof window !== 'undefined'
+      && typeof window.__fcHelperAutoCheckComplete443 === 'function'
+      && window.__fcHelperAutoCheckComplete443(data));
+    const transition = complete && !fcHelperWasComplete490;
+    fcHelperWasComplete490 = complete;
+    if (transition
+        && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443('complete');
+    }
+    return transition;
+  } catch (_) { return false; }
+}
+
+// (v490 §6-§10) খানা নিরীক্ষা pure helpers: wrong-only findings,
+// Bangla type/severity, exact fingerprint, masked copy text.
+// Helper rules/score are untouched; this is rendering data only.
+const FC_NIRIKKHA_CATEGORY_BN490 = {
+  'PMT': 'PMT',
+  'Profession and income': 'আয়',
+  'Cash usage': 'নগদ',
+  'Photo': 'ছবি',
+  'Identity': 'সদস্য/পরিচয়',
+  'Name': 'সদস্য/পরিচয়',
+  'Date of birth': 'সদস্য/পরিচয়',
+  'Family': 'সদস্য/পরিচয়',
+  'Education': 'সদস্য/পরিচয়',
+  'Address': 'ঠিকানা',
+  'Mobile and bank': 'ব্যাংক',
+  'Benefit': 'কর্মসূচি',
+};
+function fcNirikkhaCategoryBn490(f) {
+  const cat = String((f && f.category) || '');
+  if (FC_NIRIKKHA_CATEGORY_BN490[cat]) {
+    return FC_NIRIKKHA_CATEGORY_BN490[cat];
+  }
+  const code = String((f && f.code) || '');
+  if (code === 'FC-PMT') return 'PMT';
+  if (code === 'FC-WORK' || code === 'FC-INCOME-TOTAL') return 'আয়';
+  if (code.indexOf('FC-CASH') === 0) return 'নগদ';
+  if (code === 'FC-PHOTO') return 'ছবি';
+  if (code === 'FC-ADDRESS') return 'ঠিকানা';
+  if (code === 'FC-BANK') return 'ব্যাংক';
+  if (code === 'FC-BENEFIT') return 'কর্মসূচি';
+  if (['FC-IDENTITY', 'FC-NAME', 'FC-DOB', 'FC-FAMILY',
+    'FC-EDUCATION'].includes(code)) return 'সদস্য/পরিচয়';
+  return 'সাধারণ';
+}
+function fcNirikkhaIsWrong490(f) {
+  if (!f || f.advisory) return false;
+  const sev = String(f.severity || '').toLowerCase();
+  if (!['high', 'medium', 'low'].includes(sev)) return false;
+  const msg = String(f.message || '').trim();
+  if (!msg) return false;
+  // Pass-confirming rows never render/count/copy (§6 only-wrong).
+  if (/ঠিক আছে[।.]?$/.test(msg) || /^(ok|pass|correct)\b/i.test(msg)) {
+    return false;
+  }
+  return true;
+}
+function fcNirikkhaWrongFindings490(audit) {
+  const list = (audit && Array.isArray(audit.findings))
+    ? audit.findings : [];
+  return list.filter(fcNirikkhaIsWrong490).map((f) => ({
+    code: String(f.code || 'FC-GENERAL'),
+    category: String(f.category || ''),
+    categoryBn: fcNirikkhaCategoryBn490(f),
+    severity: String(f.severity || 'medium').toLowerCase(),
+    severityBn: String(f.severity || '').toLowerCase() === 'high'
+      ? 'ত্রুটি' : 'সতর্কতা',
+    message: String(f.message || ''),
+    fix: String(f.fix || ''),
+  })).sort((a, b) => (a.severity === 'high' ? 0 : 1)
+    - (b.severity === 'high' ? 0 : 1));
+}
+function fcNirikkhaFingerprint490(f) {
+  return [f && f.code, f && f.severity, f && f.message,
+    f && f.fix].join('|');
+}
+function fcNirikkhaMask490(text) {
+  return String(text == null ? '' : text)
+    .replace(/\b01[3-9]\d{8}\b/g,
+      (m) => m.slice(0, 2) + '******' + m.slice(-3))
+    .replace(/\b\d{13,17}\b/g,
+      (m) => '*******' + m.slice(-4));
+}
+function fcNirikkhaDhakaDate490(date) {
+  const d = date instanceof Date ? date : new Date(date || Date.now());
+  try {
+    const parts = {};
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka', day: '2-digit', month: '2-digit',
+      year: 'numeric', hour: 'numeric', minute: '2-digit',
+      hour12: true,
+    }).formatToParts(d).forEach((p) => { parts[p.type] = p.value; });
+    return parts.day + '/' + parts.month + '/' + parts.year
+      + ' ' + parts.hour + ':' + parts.minute + ' '
+      + String(parts.dayPeriod || '').toUpperCase();
+  } catch (_) { return d.toLocaleString(); }
+}
+function fcNirikkhaCopyText490(o) {
+  const opts = o || {};
+  const findings = Array.isArray(opts.findings) ? opts.findings : [];
+  const errors = Number(opts.errorCount) || 0;
+  const warnings = Number(opts.warningCount) || 0;
+  const lines = [
+    'খানা নিরীক্ষা — ' + (opts.headName || '—'),
+    'আবেদন আইডি: ' + (opts.applicationId || '—')
+      + '   খসড়া আইডি: ' + (opts.draftId || '—'),
+    'স্কোর: ' + (opts.score == null ? '—' : opts.score) + '/100'
+      + '   ত্রুটি ' + errors + ' · সতর্কতা ' + warnings,
+    'তারিখ: ' + fcNirikkhaDhakaDate490(opts.date),
+  ];
+  if (opts.selectedCount != null) {
+    lines.push('নির্বাচিত সমস্যা: ' + opts.selectedCount + 'টি');
+  }
+  if (opts.filterLabel) lines.push('ফিল্টার: ' + opts.filterLabel);
+  lines.push('');
+  if (!findings.length && !opts.selectedCount) {
+    lines.push('কোনো সমস্যা পাওয়া যায়নি।');
+  }
+  for (const f of findings) {
+    lines.push('[' + f.severityBn + '] ' + f.categoryBn + ' — '
+      + fcNirikkhaMask490(f.message)
+      + (f.fix ? ' করণীয়: ' + fcNirikkhaMask490(f.fix) : '')
+      + ' (' + f.code + ')');
+  }
+  const notChecked = Array.isArray(opts.notChecked)
+    ? opts.notChecked : [];
+  lines.push('যা যাচাই হয়নি: '
+    + (notChecked.length
+      ? fcNirikkhaMask490(notChecked.join('; ')) : '—'));
+  if (Number(opts.excludedCount) > 0) {
+    lines.push('বাদ দেওয়া সমস্যা: ' + opts.excludedCount
+      + 'টি (রিপোর্টে দেখানো হয়নি)');
+  }
+  lines.push('');
+  lines.push('নোট: ' + (String(opts.note || '').trim()
+    ? fcNirikkhaMask490(String(opts.note).trim()) : '—'));
+  return lines.join('\n');
 }
 
 // Halnagad / other-programme note (v4.9.36): the programme the site
@@ -15982,6 +16829,11 @@ async function checkNidViaEpassport(nid, dob) {
 // no owner -> one couldn't-verify summary (never not-registered).
 // Checking is one compact line. Member cards carry nothing.
 const mobileCheckVerdicts = new Map();
+// (v490 §1) Mobile unverifiable negative cache (~5 min, auto
+// only; manual Check Mobile bypasses) + auto-checked triples so
+// blur/render never re-fires an unchanged complete triple.
+const mobileNegativeCache490 = new Map();
+const mobileAutoDone490 = new Set();
 const mobileCheckInFlight = new Map();
 const mobileCheckTimers = new Map();
 let mobileCheckSummary = null;
@@ -16086,9 +16938,45 @@ function renderMobileCheckSummary() {
     return false;
   });
   if (anyPending) {
-    setMobileVerdict(mobileCheckSummary.verdictEl, { verdict: 'checking', text: 'Checking…' });
+    // (v4.9.489) Elapsed seconds while checking; stale pending
+    // (no in-flight, no timer, older than the 45s bound) lands an
+    // exact timeout verdict instead of Checking… forever.
+    const now489 = Date.now();
+    if (!mobileCheckSummary.pendingSince489) {
+      mobileCheckSummary.pendingSince489 = now489;
+    }
+    const age489 = now489 - mobileCheckSummary.pendingSince489;
+    const live489 = active.some((e) => {
+      const triple = mobileSummaryTriple(e);
+      return (triple && mobileCheckInFlight.has(triple.key))
+        || mobileCheckTimers.has(e.record);
+    });
+    if (age489 > 50000 && !live489) {
+      mobileCheckSummary.pending.clear();
+      delete mobileCheckSummary.pendingSince489;
+      setMobileVerdict(mobileCheckSummary.verdictEl,
+        { verdict: 'unverifiable',
+          text: "⚠ Couldn't verify — check timed out, try again" });
+      return;
+    }
+    setMobileVerdict(mobileCheckSummary.verdictEl,
+      { verdict: 'checking',
+        text: 'Checking… (' + Math.floor(age489 / 1000) + 's)' });
+    if (!mobileCheckSummary.tick489) {
+      mobileCheckSummary.tick489 = setInterval(() => {
+        if (mobileCheckSummary) renderMobileCheckSummary();
+      }, 5000);
+      if (mobileCheckSummary.tick489.unref) {
+        mobileCheckSummary.tick489.unref();
+      }
+    }
     return;
   }
+  if (mobileCheckSummary.tick489) {
+    clearInterval(mobileCheckSummary.tick489);
+    delete mobileCheckSummary.tick489;
+  }
+  delete mobileCheckSummary.pendingSince489;
   const anyUnverifiable = active.some((e) => {
     const r = mobileSummaryResult(e);
     return r && r.verdict === 'unverifiable';
@@ -16133,7 +17021,7 @@ function recordMobileSummaryResult(record, isHead, result, key) {
   renderMobileCheckSummary();
   return true;
 }
-async function checkSingleMobile(record, verdictEl, isHead, mobileOverride) {
+async function checkSingleMobile(record, verdictEl, isHead, mobileOverride, opts490) {
   const triple0 = mobileCheckTriple(record, isHead, mobileOverride);
   const done = (result) => {
     if (!recordMobileSummaryResult(record, isHead, result, triple0 ? triple0.key : '')) {
@@ -16154,61 +17042,97 @@ async function checkSingleMobile(record, verdictEl, isHead, mobileOverride) {
   if (!mobile) return done({ verdict: 'unverifiable', text: "⚠ Couldn't verify — valid mobile needed" });
   const stored = triple && mobileCheckVerdicts.get(triple.key);
   if (stored && (stored.verdict === 'belongs' || stored.verdict === 'invalid')) return done(stored);
+  if (triple && !(opts490 && opts490.manual)) {
+    const neg = mobileNegativeCache490.get(triple.key);
+    if (neg && Date.now() - neg.at < 300000) return done(neg.out);
+  }
   if (!markMobileSummaryPending(record, isHead, mobileOverride) && verdictEl) {
     setMobileVerdict(verdictEl, { verdict: 'checking', text: 'Checking…' });
   }
   const existing = triple && mobileCheckInFlight.get(triple.key);
   if (existing) return done(await existing);
   const task = (async () => {
-    const r = await nidCheckPost(checkProxyUrl('nid', 'mobile'), {
-      nid: chk.value,
-      dob: formatNidDobForEpassport(dob),
-      mobile,
-    });
+    // (v4.9.489) Mobile check bounded at 45s with exact timeout
+    // verdict — never stuck on Checking… past the bound.
+    const r = await Promise.race([
+      nidCheckPost(checkProxyUrl('nid', 'mobile'), {
+        nid: chk.value,
+        dob: formatNidDobForEpassport(dob),
+        mobile,
+      }),
+      new Promise((resolve) => {
+        const t = setTimeout(() => resolve(
+          { httpOk: false, status: 0, payload: null, timedOut: true }),
+          45000);
+        if (t && typeof t.unref === 'function') t.unref();
+      }),
+    ]);
     const out = classifyMobileCheckResult(r);
     if (triple && (out.verdict === 'belongs' || out.verdict === 'invalid')) {
       mobileCheckVerdicts.set(triple.key, out);
+      mobileNegativeCache490.delete(triple.key);
       if (typeof saveSessionState === 'function') saveSessionState();
+    } else if (triple && out.verdict === 'unverifiable') {
+      mobileNegativeCache490.set(triple.key,
+        { out, at: Date.now() });
     }
+    if (triple) mobileAutoDone490.add(triple.key);
     return out;
   })();
   if (triple) mobileCheckInFlight.set(triple.key, task);
   try { return done(await task); }
   finally { if (triple && mobileCheckInFlight.get(triple.key) === task) mobileCheckInFlight.delete(triple.key); }
 }
-async function runMobileBatchCheck(data) {
+async function runMobileBatchCheck(data, opts490) {
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
   const headMobile = headMobileForCheck(data);
   const people = [];
   if (data && data.head) people.push({ record: data.head, isHead: true, mobile: headMobile });
   if (data && Array.isArray(data.family_members)) data.family_members.forEach((m) => people.push({ record: m, isHead: false, mobile: headMobile }));
-  const jobs = people.filter((p) => mobileCheckTriple(p.record, p.isHead, p.mobile))
-    .map((p) => checkSingleMobile(p.record, null, p.isHead, p.mobile));
-  return Promise.all(jobs);
+  // (v490 §1) Sequential head->members, stop at first "belongs":
+  // one SIM has one owner, later checks are noise.
+  const results = [];
+  for (const person of people) {
+    if (!mobileCheckTriple(person.record, person.isHead, person.mobile)) continue;
+    const out = await checkSingleMobile(person.record, null,
+      person.isHead, person.mobile, opts490);
+    results.push(out);
+    if (out && out.verdict === 'belongs') break;
+  }
+  return results;
 }
+// (v490 §1) Blur-only auto trigger: complete + changed triple.
+// No keystroke, no render scheduling. Head blur checks the
+// family sequentially; member blur checks that member only.
 function scheduleMobileAutoCheck(record, isHead, mobileOverride) {
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return;
-  // Typed head mobile/NID/DOB: member checks use the head number,
-  // so reschedule every member too (per-record debounce + stored/
-  // in-flight dedupe keep this from becoming a duplicate storm).
-  if (isHead && typeof state !== 'undefined' && state.lastExtracted
-      && Array.isArray(state.lastExtracted.family_members)) {
-    const headMobile = normalizeMobileForCheck(record && record.mobile_number);
-    state.lastExtracted.family_members.forEach((m) => scheduleMobileAutoCheck(m, false, headMobile));
-  }
-  if (!mobileCheckTriple(record, isHead, mobileOverride)) return;
+  const triple = mobileCheckTriple(record, isHead, mobileOverride);
+  if (!triple) return;
+  if (mobileAutoDone490.has(triple.key)) return;
+  const neg = mobileNegativeCache490.get(triple.key);
+  if (neg && Date.now() - neg.at < 300000) return;
+  const stored = mobileCheckVerdicts.get(triple.key);
+  if (stored && (stored.verdict === 'belongs'
+      || stored.verdict === 'invalid')) return;
   markMobileSummaryPending(record, isHead, mobileOverride);
   const prev = mobileCheckTimers.get(record);
   if (prev) clearTimeout(prev);
   mobileCheckTimers.set(record, setTimeout(() => {
     mobileCheckTimers.delete(record);
-    if (typeof nidCheckEnabled !== 'undefined' && nidCheckEnabled) {
-      void checkSingleMobile(record, null, isHead, mobileOverride);
-    } else {
-      mobileSummaryEntriesFor(record, isHead).forEach((e) => mobileCheckSummary.pending.delete(e));
+    if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) {
+      mobileSummaryEntriesFor(record, isHead).forEach(
+        (e) => mobileCheckSummary
+          && mobileCheckSummary.pending.delete(e));
       renderMobileCheckSummary();
+      return;
     }
-  }, 800));
+    if (isHead && typeof state !== 'undefined'
+        && state.lastExtracted) {
+      void runMobileBatchCheck(state.lastExtracted);
+    } else {
+      void checkSingleMobile(record, null, isHead, mobileOverride);
+    }
+  }, 300));
 }
 // Manual Check Mobile (v4.9.165): the one button in the household
 // number section checks the head number against the head NID and
@@ -16220,8 +17144,14 @@ async function runMobileManualCheck(entries) {
   const headMobile = normalizeMobileForCheck(headEntry && headEntry.record && headEntry.record.mobile_number);
   const eligible = entries.filter((e) => !isBrnRecord(e.record));
   const toRun = eligible.length ? eligible : entries;
-  const jobs = toRun.map((e) => checkSingleMobile(e.record, null, e.isHead, headMobile));
-  return Promise.all(jobs);
+  const results = [];
+  for (const e of toRun) {
+    const out = await checkSingleMobile(e.record, null, e.isHead,
+      headMobile, { manual: true });
+    results.push(out);
+    if (out && out.verdict === 'belongs') break;
+  }
+  return results;
 }
 // Household number section (v4.9.165): ONE summary row with the
 // one Check Mobile button. Stored verdicts repaint into the
@@ -16260,7 +17190,8 @@ function createMobileCheckRows(headRecord, members) {
     const triple = mobileCheckTriple(entry.record, entry.isHead, entry.isHead ? '' : headMobile);
     const stored = triple && mobileCheckVerdicts.get(triple.key);
     if (stored) mobileCheckSummary.results.set(entry, { result: stored, key: triple.key });
-    else scheduleMobileAutoCheck(entry.record, entry.isHead, entry.isHead ? '' : headMobile);
+    // (v490 §1) Render never triggers a mobile check: stored
+    // verdict repaint only; landing batch / blur / manual run it.
   });
   renderMobileCheckSummary();
   return [row];
@@ -16310,6 +17241,7 @@ function setNidVerdict(cardEl, nid, verdict, reason, dob) {
   }
   const span = cardEl.querySelector('[data-nid-verdict="1"]');
   if (!span) return;
+  span.style.display = ''; // (v4.9.488) result never lands invisible
   span.textContent = nidVerdictText(verdict, reason);
   span.style.color = verdict === 'correct' ? '#059669' : (verdict === 'mismatch' ? 'var(--danger)' : (verdict === 'checking' ? 'var(--text-muted)' : '#d97706'));
 }
@@ -16565,6 +17497,10 @@ async function runNidBatchCheck(data, findCard) {
 // HTTP 422 gender_not_female / can_offer_migrate false;
 // application_id only = applied, not receiving.
 const benefitVerdicts = new Map();
+// (v490 §1) Benefit unverifiable negative cache (~3 min, auto
+// only): manual tap and Auto-Fill forceFresh head recheck always
+// bypass it, so head safety is unchanged.
+const benefitNegativeCache490 = new Map();
 const benefitCheckInFlight = new Map();
 const benefitBridgePending = new Map();
 let benefitBridgeSeq = 0;
@@ -17395,6 +18331,13 @@ async function checkSingleBenefit(record, cardEl, opts) {
     if (typeof syncJsonOutput === 'function') syncJsonOutput();
     return stored;
   }
+  if (!manual && !opts.forceFresh) {
+    const neg = benefitNegativeCache490.get(key);
+    if (neg && Date.now() - neg.at < 180000) {
+      settle(neg.out, false);
+      return neg.out;
+    }
+  }
   if (manual) paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts);
   const flightKey414 = key + (opts.isHead ? '|head' : '|member');
   if (benefitCheckInFlight.has(flightKey414)) {
@@ -17406,7 +18349,12 @@ async function checkSingleBenefit(record, cardEl, opts) {
   const task = (async () => {
     const out = await benefitCheckFetch(chk.value, dob, verificationType, !!opts.isHead);
     out.at = Date.now();
-    if (out.verdict !== 'unverifiable') benefitVerdicts.set(key, out);
+    if (out.verdict !== 'unverifiable') {
+      benefitVerdicts.set(key, out);
+      benefitNegativeCache490.delete(key);
+    } else {
+      benefitNegativeCache490.set(key, { out, at: out.at });
+    }
     return out;
   })();
   const entry = { promise: task, manual };
@@ -17421,11 +18369,14 @@ async function checkSingleBenefit(record, cardEl, opts) {
     if (benefitCheckInFlight.get(flightKey414) === entry) benefitCheckInFlight.delete(flightKey414);
   }
 }
-async function runBenefitBatchCheck(data, findCard) {
+async function runBenefitBatchCheck(data, findCard, opts) {
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
   const people = [];
   if (data && data.head) people.push({ record: data.head, isHead: true, idx: -1 });
-  if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  // (v490 §1) Member benefit is manual-only (সব যাচাই / card);
+  // auto landing checks the head only. Head safety at
+  // Auto-Fill (missing/stale/unverified recheck) is unchanged.
+  if (opts && opts.manual && data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
   // (v4.9.239) Duplicate same-ID records check once; the verdict
   // then settles on every duplicate through the sanitize gate,
   // so a duplicate can never grow its own card list.
@@ -17508,7 +18459,18 @@ function identityCheckTrackStart(count, landing) {
   const t = st._identityCheck;
   t.running += count;
   t.total += count;
-  if (typeof setStatus === 'function') setStatus('Checking NIDs/BRNs… ' + (t.total - t.running) + ' of ' + t.total + ' done', 'ok');
+  // (v490 §1) Progress lane: button/card, not the banner,
+  // unless the operator pressed সব যাচাই manually.
+  const btn490 = (typeof document !== 'undefined')
+    ? document.getElementById('universalCheckBtn') : null;
+  if (btn490 && !btn490.disabled) {
+    btn490.textContent = 'যাচাই… ' + (t.total - t.running)
+      + '/' + t.total;
+  }
+  if (st._identityManual490 && typeof setStatus === 'function') {
+    setStatus('Checking NIDs/BRNs… ' + (t.total - t.running)
+      + ' of ' + t.total + ' done', 'loading');
+  }
 }
 function identityCheckTrackFinish(results, landing) {
   const st = (typeof state !== 'undefined') ? state : null;
@@ -17526,16 +18488,31 @@ function identityCheckTrackFinish(results, landing) {
     t.running--;
   }
   if (t.running > 0) {
-    if (typeof setStatus === 'function') setStatus('Checking NIDs/BRNs… ' + (t.total - t.running) + ' of ' + t.total + ' done', 'ok');
+    if (st._identityManual490 && typeof setStatus === 'function') {
+      setStatus('Checking NIDs/BRNs… ' + (t.total - t.running)
+        + ' of ' + t.total + ' done', 'loading');
+    }
     return;
+  }
+  const btnDone490 = (typeof document !== 'undefined')
+    ? document.getElementById('universalCheckBtn') : null;
+  if (btnDone490 && !btnDone490.disabled) {
+    btnDone490.textContent = 'সব যাচাই';
   }
   if (typeof setStatus === 'function') {
     const parts = [];
     if (t.correct) parts.push(t.correct + ' correct');
     if (t.mismatch) parts.push(t.mismatch + ' mismatch');
     if (t.unverifiable) parts.push(t.unverifiable + ' couldn\'t verify');
-    setStatus('Identity check done: ' + (parts.join(', ') || 'nothing to check'), 'ok');
+    const summary = 'Identity check done: '
+      + (parts.join(', ') || 'nothing to check');
+    // Mismatch is a sticky error; auto success is silent;
+    // manual সব যাচাই always reports.
+    if (t.mismatch) setStatus(summary, 'err');
+    else if (st._identityManual490) setStatus(summary, 'ok');
+    else setStatus(summary, 'ok', { auto: true });
   }
+  st._identityManual490 = false;
   st._identityCheck = null;
 }
 // (v4.9.99) The Check NID button moved to the card header, beside
@@ -17824,35 +18801,14 @@ const brnCheckVerdicts = new Map();
 // (v4.9.340) Overlapping BRN checks for the same BRN+DOB join one
 // start/captcha/validate flow instead of sending duplicates.
 const brnCheckInFlight = new Map();
-let brnCheckAvailablePromise = null;
+// (v4.9.488) BRN availability is the toggle alone, like NID since
+// v4.9.130. The old 3s /api/brn/health probe hid the Check BRN
+// button and silently skipped the BRN batch on slow network while
+// NID checks (no health gate) worked — সব যাচাই looked dead for
+// BRN members. The start POST itself now reports the exact
+// gateway/auth/BDRIS error on the card.
 function brnCheckAvailable() {
-  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return Promise.resolve(false);
-  if (!brnCheckAvailablePromise) {
-    brnCheckAvailablePromise = (async () => {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 3000);
-        let res = null;
-        try {
-          res = await fetch(checkProxyUrl('brn', 'health'), { cache: 'no-store', signal: ctrl.signal,
-            headers: (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {}) });
-        } finally {
-          clearTimeout(timer);
-        }
-        if (!res || !res.ok) {
-          brnCheckAvailablePromise = null; // transient failure: retry next call
-          return false;
-        }
-        const body = await res.json().catch(() => null);
-        if (!(body && body.ok === true)) brnCheckAvailablePromise = null; // transient
-        return !!(body && body.ok === true);
-      } catch (_) {
-        brnCheckAvailablePromise = null; // transient network failure: retry next call
-        return false;
-      }
-    })();
-  }
-  return brnCheckAvailablePromise;
+  return Promise.resolve(!(typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled));
 }
 function classifyBrnCheckResult(input) {
   const inp = input || {};
@@ -17922,11 +18878,23 @@ function classifyBrnCheckResult(input) {
 }
 async function startBrnCheck(brn, dob) {
   const r = await nidCheckPost(checkProxyUrl('brn', 'start'));
-  if (r.timedOut) return { ok: false, reason: 'check timed out — try again' };
+  if (r.timedOut) return { ok: false, reason: 'BRN check timed out — try again' };
   if (!r.httpOk || !r.payload || r.payload.ok !== true) {
-    const code = r.payload && r.payload.code;
-    if (code === 'brn_unreachable') return { ok: false, reason: 'BDRIS site unreachable' };
-    return { ok: false, reason: (r.payload && r.payload.error) || (r.httpOk ? 'could not start BRN check' : 'network error') };
+    // (v4.9.488) Exact start failure, same classification as
+    // validate: never a silent/generic dead check.
+    const code = String((r.payload && r.payload.code) || '').toLowerCase();
+    const errText = String((r.payload && r.payload.error) || '').trim();
+    const http = Number(r.status || 0);
+    if (code === 'brn_unreachable' || http === 502 || http === 503 || http === 504) {
+      return { ok: false, reason: 'BDRIS site unreachable — try again' };
+    }
+    if (http === 401 || http === 403 || code === 'unauthorized' || code === 'not_configured') {
+      return { ok: false, reason: 'BRN check unauthorized' + (http ? ' (HTTP ' + http + ')' : '') + (errText ? ' — ' + errText : '') };
+    }
+    if (http === 429 || code === 'rate_limited' || code === 'too_many_requests') {
+      return { ok: false, reason: 'BRN check rate limited (HTTP 429) — try again' };
+    }
+    return { ok: false, reason: errText || (r.httpOk ? 'could not start BRN check' : 'BRN check network error' + (http ? ' (HTTP ' + http + ')' : '')) };
   }
   return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '' };
 }
@@ -17979,6 +18947,10 @@ function setBrnVerdict(cardEl, brn, verdict, reason, dob) {
   }
   const span = cardEl.querySelector('[data-nid-verdict="1"]');
   if (!span) return;
+  // (v4.9.488) Always unhide: the span starts display:none until
+  // availability paints it, so a checking/result verdict could
+  // land invisible (BRN health-probe failure hid the result).
+  span.style.display = '';
   span.textContent = brnVerdictText(verdict, reason);
   span.style.color = verdict === 'correct' ? '#059669' : ((verdict === 'mismatch' || verdict === 'not_found') ? 'var(--danger)' : (verdict === 'checking' ? 'var(--text-muted)' : '#d97706'));
 }
@@ -19212,9 +20184,8 @@ function saveSessionStateNow() {
         ? fcHeldPeople420 : null,
     };
     postToParent({ action: 'FC_SAVE_SESSION', sessionData: payload });
-    if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
-      window.__fcScheduleHelperAutoCheck443();
-    }
+    // (v490 §1) Session save never schedules Helper: an asset/PMT
+    // edit click is value + PMT score/pill + session save only.
   } catch (e) {}
 }
 
@@ -21710,6 +22681,21 @@ function syncJsonOutput() {
   }
   sanitizeBenefitCardsInData(state.lastExtracted);
   recalculateHouseholdSummary(state.lastExtracted);
+  // (v490 §1/§5) Edit path: cash fingerprint recalc + repaint in
+  // place, Helper stale mark only, ID pill owner refresh, and
+  // Helper auto-check solely on incomplete->complete transition.
+  if (typeof fcCashRecalcOnEdit490 === 'function') {
+    fcCashRecalcOnEdit490(state.lastExtracted);
+  }
+  if (typeof fcMarkHelperStale490 === 'function') {
+    fcMarkHelperStale490();
+  }
+  if (typeof fcUpdateApplicationIdPill490 === 'function') {
+    fcUpdateApplicationIdPill490();
+  }
+  if (typeof fcHelperCompleteTransition490 === 'function') {
+    fcHelperCompleteTransition490(state.lastExtracted);
+  }
   if (deferSyncJsonOutput) {
     if (!deferredSyncScheduled) {
       deferredSyncScheduled = true;
@@ -21810,41 +22796,78 @@ function moveImage(category, idx, dir) {
 function setupUpdateChecker() {
   const updateBtn = $('updateCheckBtn');
   if (!updateBtn) return;
+  // (v490 §1) Manual only, 8s timeout, tiny version read (Range
+  // request / streamed head, never the full sidepanel.js+HTML),
+  // result on the button only — banner/PMT pill untouched.
   updateBtn.addEventListener('click', async () => {
     const originalText = updateBtn.textContent;
     updateBtn.textContent = 'Checking...';
     updateBtn.disabled = true;
-    setStatus('Checking for updates...', 'loading');
+    const revert = (text, ms) => {
+      updateBtn.textContent = text;
+      setTimeout(() => {
+        updateBtn.textContent = originalText;
+        updateBtn.disabled = false;
+      }, ms || 2500);
+    };
     try {
       const cleanUrl = location.href.split('?')[0];
-      const baseDir = cleanUrl.substring(0, cleanUrl.lastIndexOf('/') + 1);
-      const [jsRes] = await Promise.all([
-        fetch(`${baseDir}sidepanel.js?u=${Date.now()}`, { cache: 'reload' }),
-        fetch(`${cleanUrl}?u=${Date.now()}`, { cache: 'reload' })
-      ]);
-      if (jsRes.ok) {
-        const jsText = await jsRes.text();
-        const match = jsText.match(/CURRENT_VERSION_TAG\s*=\s*['"]([^'"]+)['"]/);
-        const remoteVer = match ? match[1] : CURRENT_VERSION_TAG;
-        setStatus(`Up to Date (${remoteVer})!`, 'ok');
-        updateBtn.textContent = 'Up to Date ✓';
-        if (remoteVer !== CURRENT_VERSION_TAG) {
-          // Reload to the NEW version URL so cacheable ?v= URLs
-          // still pick the update up at once (v4.9.177).
-          const num = String(remoteVer).replace(/^v/, '').replace(/-live$/, '');
-          const parentQ = new URLSearchParams(location.search).get('parent');
-          setTimeout(() => {
-            location.href = cleanUrl + '?v=' + encodeURIComponent(num)
-              + (parentQ ? '&parent=' + encodeURIComponent(parentQ) : '');
-          }, 600);
-          return;
+      const baseDir = cleanUrl.substring(
+        0, cleanUrl.lastIndexOf('/') + 1);
+      const ctrl = (typeof AbortController !== 'undefined')
+        ? new AbortController() : null;
+      const timer = ctrl
+        ? setTimeout(() => ctrl.abort(), 8000) : null;
+      let headText = '';
+      try {
+        const res = await fetch(
+          baseDir + 'sidepanel.js?u=' + Date.now(), {
+            cache: 'reload',
+            headers: { Range: 'bytes=0-65535' },
+            signal: ctrl ? ctrl.signal : undefined,
+          });
+        if (!res.ok && res.status !== 206) {
+          throw new Error('HTTP ' + res.status);
         }
-        setTimeout(() => { updateBtn.textContent = originalText; updateBtn.disabled = false; }, 2500);
-      } else throw new Error('HTTP ' + jsRes.status);
+        if (res.body && res.body.getReader) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          while (headText.length < 131072
+              && !/CURRENT_VERSION_TAG\s*=\s*['"][^'"]+['"]/
+                .test(headText)) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            headText += decoder.decode(chunk.value,
+              { stream: true });
+          }
+          try { await reader.cancel(); } catch (_) {}
+        } else {
+          headText = (await res.text()).slice(0, 131072);
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      const match = headText.match(
+        /CURRENT_VERSION_TAG\s*=\s*['"]([^'"]+)['"]/);
+      const remoteVer = match ? match[1] : CURRENT_VERSION_TAG;
+      if (remoteVer !== CURRENT_VERSION_TAG) {
+        updateBtn.textContent = 'Updating…';
+        const num = String(remoteVer).replace(/^v/, '')
+          .replace(/-live$/, '');
+        const parentQ = new URLSearchParams(location.search)
+          .get('parent');
+        setTimeout(() => {
+          location.href = cleanUrl + '?v='
+            + encodeURIComponent(num)
+            + (parentQ ? '&parent='
+              + encodeURIComponent(parentQ) : '');
+        }, 600);
+        return;
+      }
+      revert('Up to Date ✓');
     } catch (err) {
-      setStatus('Update check failed. Check connection.', 'err');
-      updateBtn.textContent = 'Error';
-      setTimeout(() => { updateBtn.textContent = originalText; updateBtn.disabled = false; }, 2500);
+      revert(err && err.name === 'AbortError'
+        ? 'Update timeout' : 'Update failed');
     }
   });
 }
@@ -23658,6 +24681,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         if (convertCardMobile(inputEl, targetObj)) syncJsonOutput();
         toggleMobileWarning(inputEl, targetObj);
       }
+      if ((f.key === 'mobile_number' || f.key === 'nid'
+          || f.key === 'nid_or_brn' || f.key === 'dob')
+          && typeof scheduleMobileAutoCheck === 'function') {
+        scheduleMobileAutoCheck(targetObj,
+          !!(state.lastExtracted
+            && state.lastExtracted.head === targetObj));
+      }
       if (f.key === 'estimate_annual_income') {
         inputEl.value = displayTextValue(targetObj[f.key]);
         refreshAnnualIncomePreview(inputEl);
@@ -23791,10 +24821,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         if (flipDocTypeLive(inputEl, targetObj, f.key) && onUpdateMeta) onUpdateMeta();
       }
       if (f.key === 'mobile_number') toggleMobileWarning(inputEl, targetObj);
-      if ((f.key === 'mobile_number' || f.key === 'nid' || f.key === 'nid_or_brn' || f.key === 'dob')
-        && typeof scheduleMobileAutoCheck === 'function') {
-        scheduleMobileAutoCheck(targetObj, !!(state.lastExtracted && state.lastExtracted.head === targetObj));
-      }
+      // (v490 §1) Typing never triggers a mobile check; blur
+      // with a complete changed triple does (blur handler).
       // A valid hand income edit is a correction (v4.9.370),
       // including exact 0 and a monthly shortcut's annual value:
       // Auto-Fill/Request must land it over a guessed website row
@@ -28880,7 +29908,23 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   const rawMfsProvider = (hHouse.mfs_provider_id !== undefined && hHouse.mfs_provider_id !== null && String(hHouse.mfs_provider_id).trim() !== '')
     ? hHouse.mfs_provider_id
     : (raw?.form_defaults?.program_fields
-      ? (raw.form_defaults.program_fields['138'] ?? raw.form_defaults.program_fields[138]) : undefined);
+      ? (raw.form_defaults.program_fields['138'] ?? raw.form_defaults.program_fields[138])
+      // (v4.9.489) Pull carriers: programme field 138 list entry,
+      // then PMT 138 pulled answer — MFS must not pull blank when
+      // the website draft holds it under either carrier.
+      : (() => {
+          const pf = Array.isArray(hHouse.program_fields)
+            ? hHouse.program_fields.find((x) => x
+              && Number(x.field_id ?? x.allowance_program_additional_field_id
+                ?? x.allowance_program_additional_fields_id) === 138)
+            : null;
+          const pfVal = pf ? (pf.value_id
+            ?? pf.allowance_program_additional_field_values_id
+            ?? pf.value) : undefined;
+          if (pfVal !== undefined && pfVal !== null
+              && String(pfVal).trim() !== '') return pfVal;
+          return pmtPulledAnswerId(hHouse.pmt_answers, 138);
+        })());
   const prevMfsProvider = (headHouseholdPrev && headHouseholdPrev.mfs_provider_id !== undefined && headHouseholdPrev.mfs_provider_id !== null && String(headHouseholdPrev.mfs_provider_id).trim() !== '')
     ? headHouseholdPrev.mfs_provider_id
     : (householdCarry && prev?.form_defaults?.program_fields
@@ -29003,6 +30047,21 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
         && roomPrev !== undefined && roomPrev !== null
         && String(roomPrev).trim() !== '') {
       head.no_of_room = Number(roomPrev);
+    }
+  }
+  // (v4.9.489) Rooms count (1-20) -> Q500 option id (501-520);
+  // a bare count renders blank in the panel select. Pulled Q500
+  // answer fills rooms when the scalar was absent.
+  {
+    if ((head.no_of_room === undefined || head.no_of_room === null
+        || String(head.no_of_room).trim() === '')
+        && Array.isArray(head.pmt_answers)) {
+      const q500 = pmtPulledAnswerId(head.pmt_answers, 500);
+      if (q500 !== undefined) head.no_of_room = q500;
+    }
+    const roomN = Number(head.no_of_room);
+    if (Number.isFinite(roomN) && roomN >= 1 && roomN <= 20) {
+      head.no_of_room = roomN + 500;
     }
   }
   // (v4.9.296) Bank account name/number are not required and
@@ -29748,7 +30807,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // keep its marker, explicit zeros and last duplicate through
     // import/session/export; pulled explicit keeps merge semantics.
     result.cash_usages = canonicalCashUsages(raw.cash_usages
-      .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null, explicit_zero: !!(u && u.explicit_zero) })));
+      .map((u) => ({ lookup_id: legacyId(u && (u.lookup_id ?? u.id), typeof CASH_USAGE_OPTIONS !== 'undefined' ? CASH_USAGE_OPTIONS : null), amount: Number(u && u.amount || 0), other_detail: (u && u.other_detail) || null, explicit_zero: !!(u && u.explicit_zero), source: u && u.source })));
     result.cash_usage_source = raw.cash_usage_source === 'explicit-modified'
       ? 'explicit-modified'
       : raw.cash_usage_source === 'generated-random'
@@ -31312,7 +32371,7 @@ function cashUsageTotal(data) {
   return usages.reduce((s, u) => s + (Number(u && u.amount || 0) > 0 ? Number(u.amount) : 0), 0);
 }
 function cashCapOf(data){ const c=Number(data&&data.cash_usage_cap||0); return c>0?c:2500; }
-function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?list:[]).forEach(u=>{ if(!u)return; const id=Number(u.lookup_id??u.id); if(!(id>=266&&id<=274))return; const amt=Number(u.amount||0)||0; const prev=by.get(id); by.set(id,{lookup_id:id,amount:amt,other_detail:String(u.other_detail||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0}); }); return [...by.values()].filter(u=>u.amount>0||u.other_detail||u.explicit_zero); }
+function canonicalCashUsages(list){ const by=new Map(); (Array.isArray(list)?list:[]).forEach(u=>{ if(!u)return; const id=Number(u.lookup_id??u.id); if(!(id>=266&&id<=274))return; const amt=Number(u.amount||0)||0; const src=['generated','hand','pulled'].includes(u.source)?u.source:undefined; const row={lookup_id:id,amount:amt,other_detail:String(u.other_detail||'').trim()||null,explicit_zero:u.explicit_zero===true||amt===0}; if(src)row.source=src; by.set(id,row); }); return [...by.values()].sort((a,b)=>a.lookup_id-b.lookup_id).filter(u=>u.amount>0||u.other_detail||u.explicit_zero); }
 // (v4.9.391) Rule-safe Tk2500 cash (weighted + Random):
 // generated money must never trip the Helper cash rules.
 // Evidence gates, matching Helper FC-CASH-EDU / FC-CASH-INCOME:
@@ -31409,15 +32468,80 @@ function cashRuleEvidence(data) {
     || (p.disability_type_id !== undefined && p.disability_type_id !== null
       && String(p.disability_type_id).trim() !== '')
     || (ageOf(p) !== null && ageOf(p) >= 60));
+  // (v490 §5) Finer evidence: per-person health/elderly/disabled,
+  // livelihood counts, household income band, programme
+  // remittance/abroad answers — real changes move amounts.
+  const healthOf = (person) => Number(person.is_disabled) === 1
+    || Number(person.is_member_disabled) === 1
+    || [204, 205, 206].includes(Number(person.health_condition_id))
+    || normalizedLivelihood(person) === 224
+    || (person.disability_type_id !== undefined
+      && person.disability_type_id !== null
+      && String(person.disability_type_id).trim() !== '');
+  const incomeOf = (person) => {
+    for (const k of ['estimate_annual_income', 'income',
+      'yearly_income']) {
+      const v = person[k];
+      if (v !== undefined && v !== null
+          && String(v).trim() !== ''
+          && Number.isFinite(Number(v))) return Number(v);
+    }
+    return 0;
+  };
+  const incomeTotal = people.reduce(
+    (sum, person) => sum + Math.max(0, incomeOf(person)), 0);
+  const incomeBand = incomeTotal < 20000 ? 0
+    : incomeTotal < 60000 ? 1
+    : incomeTotal < 120000 ? 2 : 3;
+  const livelihoods = people.map(normalizedLivelihood);
+  const remittanceRaw = head.pmt_remittance
+    ?? pmt[29] ?? pmt['29'];
+  const abroadCount = ['program_abroad_male',
+    'program_abroad_female', 'program_abroad_hijra']
+    .reduce((sum, k) => sum
+      + Math.max(0, Math.min(6, Number(head[k]) || 0)), 0);
   return {
     people: people.length, students,
     student: students > 0,
     incomeActivity,
-    agriculture: people.some((p) =>
-      normalizedLivelihood(p) === 210) || occupation === 402,
+    agriculture: people.some((person) =>
+      normalizedLivelihood(person) === 210) || occupation === 402,
     rented: ownership === 573 || ownership === 574,
-    healthNeed
+    healthNeed,
+    healthCount: people.filter(healthOf).length,
+    disabledCount: people.filter((person) =>
+      Number(person.is_disabled) === 1
+      || Number(person.is_member_disabled) === 1).length,
+    elderlyCount: people.filter((person) =>
+      ageOf(person) !== null && ageOf(person) >= 60).length,
+    childCount: people.filter((person) =>
+      ageOf(person) !== null && ageOf(person) < 18).length,
+    businessCount: livelihoods.filter((v) => v === 211).length,
+    agricultureCount: livelihoods.filter((v) => v === 210).length,
+    earnerCount: livelihoods.filter((v) =>
+      [210, 211, 212, 213, 214, 215, 216, 217, 218, 219,
+        221, 226].includes(v)).length,
+    livelihoods,
+    incomeTotal, incomeBand,
+    remittance: Number(remittanceRaw) === 275,
+    abroadCount,
+    assetsCount: assets.length,
+    incomeAssets: assets.filter(
+      (id) => [437, 561, 566, 592].includes(id)).length,
+    occupation,
   };
+}
+function cashEvidenceFingerprint490(data) {
+  const ev = cashRuleEvidence(data);
+  return JSON.stringify([
+    ev.people, ev.students, ev.healthCount, ev.disabledCount,
+    ev.elderlyCount, ev.childCount, ev.rented ? 1 : 0,
+    ev.incomeActivity ? 1 : 0, ev.agriculture ? 1 : 0,
+    ev.businessCount, ev.agricultureCount, ev.earnerCount,
+    ev.livelihoods, ev.incomeBand, ev.remittance ? 1 : 0,
+    ev.abroadCount, ev.assetsCount, ev.incomeAssets,
+    ev.occupation, cashCapOf(data),
+  ]);
 }
 function cashRowsRuleSafe(data, rows) {
   const ev = cashRuleEvidence(data);
@@ -31433,134 +32557,133 @@ function cashRowsRuleSafe(data, rows) {
   if (amt(274) > 0) return false;
   return true;
 }
-function weightedCashUsages(data) {
+// (v490 §5) Deterministic allocation around locked (hand/pulled)
+// rows: generated categories share the remaining cap by finer
+// evidence weights, multiples of 50, total exactly cap whenever
+// locked sum leaves room and an eligible generated row exists.
+// Gates unchanged: Education student-only, Housing rented-only,
+// Income-generating activity-only, Clothing/Loan/Other never
+// generated (hand Clothing/Loan/Other rows stand exact).
+function cashGeneratedWeights490(ev) {
+  return {
+    266: 400 + 50 * ev.people + 25 * ev.childCount
+      + (ev.incomeBand === 0 ? 50 : 0)
+      - (ev.agriculture ? 50 : 0) - (ev.remittance ? 25 : 0),
+    267: 300 + 150 * ev.healthCount + 50 * ev.elderlyCount
+      + 50 * ev.disabledCount,
+    268: ev.student ? 150 + 100 * ev.students : 0,
+    269: ev.rented ? 250 + 25 * ev.people : 0,
+    270: 0,
+    271: ev.incomeActivity
+      ? 350 + 100 * ev.businessCount + 50 * ev.agricultureCount
+        + 50 * ev.incomeAssets + 25 * ev.incomeBand : 0,
+    272: 100 + 50 * ev.incomeBand + (ev.remittance ? 100 : 0)
+      + 25 * ev.abroadCount,
+    273: 0,
+    274: 0,
+  };
+}
+const CASH_GENERATED_BOUNDS490 = {
+  266: [300, 1000], 267: [200, 900], 268: [100, 600],
+  269: [100, 600], 271: [200, 1500], 272: [0, 600],
+};
+function weightedCashUsages(data, locked, jitter) {
   const cap = cashCapOf(data);
   const ev = cashRuleEvidence(data);
-  let food = ev.student ? 500 : 600;
-  let medical = ev.healthNeed ? 700 : 500;
-  let education = ev.students >= 3 ? 400 : ev.student ? 300 : 0;
-  let clothing = 0; // (v4.9.419) generated Clothing always 0
-  let housing = ev.rented ? 400 : 0;
-  let savings = 0, loan = 0, income = 0;
-  if (ev.people >= 8) food += 200;
-  else if (ev.people >= 6) food += 100;
-  if (ev.agriculture) food = Math.max(300, food - 100);
-  const rest = () => cap - food - medical - education
-    - clothing - housing - savings - loan - income;
-  if (ev.incomeActivity) {
-    income = rest();
-    // Keep Income at least 200 by trimming lower-priority rows.
-    const trim = [['housing', () => housing, (v) => { housing = v; }],
-      ['clothing', () => clothing, (v) => { clothing = v; }],
-      ['education', () => education, (v) => { education = v; }],
-      ['medical', () => medical, (v) => { medical = v; }],
-      ['food', () => food, (v) => { food = v; }]];
-    for (const [, get, set] of trim) {
-      if (income >= 200) break;
-      const cut = Math.min(get(), 200 - income);
-      set(get() - cut); income += cut;
+  const weights = (typeof cashGeneratedWeights490 === 'function')
+    ? cashGeneratedWeights490(ev) : {
+    266: 400 + 50 * ev.people, 267: 300 + 150 * ev.healthCount,
+    268: ev.student ? 150 + 100 * ev.students : 0,
+    269: ev.rented ? 250 + 25 * ev.people : 0, 270: 0,
+    271: ev.incomeActivity ? 350 : 0, 272: 100, 273: 0, 274: 0,
+  };
+  const BOUNDS490 = (typeof CASH_GENERATED_BOUNDS490 !== 'undefined')
+    ? CASH_GENERATED_BOUNDS490 : {
+    266: [300, 1000], 267: [200, 900], 268: [100, 600],
+    269: [100, 600], 271: [200, 1500], 272: [0, 600] };
+  const lockedMap = locked instanceof Map ? locked : new Map();
+  const lockedSum = [...lockedMap.entries()]
+    .filter(([k]) => typeof k === 'number')
+    .reduce((sum, [, v]) => sum + Math.max(0, Number(v) || 0), 0);
+  const remainder = cap - lockedSum;
+  const eligible = Object.keys(BOUNDS490)
+    .map(Number)
+    .filter((id) => !lockedMap.has(id) && weights[id] > 0);
+  const amounts = new Map();
+  if (remainder > 0 && eligible.length) {
+    const rand = typeof jitter === 'function' ? jitter : null;
+    const effWeight = new Map(eligible.map((id) => [id,
+      weights[id] * (rand ? (0.7 + rand() * 0.65) : 1)]));
+    const totalWeight = [...effWeight.values()]
+      .reduce((sum, v) => sum + v, 0);
+    let assigned = 0;
+    const fractions = [];
+    for (const id of eligible) {
+      const [min, max] = BOUNDS490[id];
+      const raw = remainder * effWeight.get(id) / totalWeight;
+      let amt = Math.floor(raw / 50) * 50;
+      amt = Math.max(min, Math.min(max, amt));
+      amounts.set(id, amt);
+      assigned += amt;
+      fractions.push([id, raw - Math.floor(raw / 50) * 50]);
     }
-    if (income < 0) income = 0;
-  } else {
-    // No income activity: remainder goes to always-eligible
-    // Food/Medical/Savings, never to 270, 271 or Loan.
-    savings = 300; loan = 0;
-    let extra = rest();
-    const grow = [['food', 900, () => food, (v) => { food = v; }],
-      ['medical', 800, () => medical, (v) => { medical = v; }],
-      ['savings', 600, () => savings, (v) => { savings = v; }]];
-    for (const [, max, get, set] of grow) {
-      if (extra <= 0) break;
-      const add = Math.min(max - get(), extra);
-      if (add > 0) { set(get() + add); extra -= add; }
-    }
-    if (extra > 0) food += extra;
-    if (extra < 0) {
-      // Over cap (large/health/rented/student family): trim
-      // loan/savings/clothing/housing/education/medical/food.
-      const trim = [['savings', () => savings, (v) => { savings = v; }],
-        ['clothing', () => clothing, (v) => { clothing = v; }],
-        ['housing', () => housing, (v) => { housing = v; }],
-        ['education', () => education, (v) => { education = v; }],
-        ['medical', () => medical, (v) => { medical = v; }],
-        ['food', () => food, (v) => { food = v; }]];
-      for (const [, get, set] of trim) {
-        if (extra >= 0) break;
-        const cut = Math.min(get(), -extra);
-        set(get() - cut); extra += cut;
+    // Balance to exact remainder in 50 steps: add by largest
+    // fractional remainder, trim by lowest priority first.
+    fractions.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    let guard = 0;
+    while (assigned < remainder && guard++ < 500) {
+      let moved = false;
+      for (const [id] of fractions) {
+        const max = BOUNDS490[id][1];
+        if (amounts.get(id) + 50 <= max
+            && assigned + 50 <= remainder) {
+          amounts.set(id, amounts.get(id) + 50);
+          assigned += 50; moved = true; break;
+        }
       }
+      if (!moved) break;
+    }
+    const trimOrder = [272, 269, 268, 271, 267, 266];
+    guard = 0;
+    while (assigned > remainder && guard++ < 500) {
+      let moved = false;
+      for (const id of trimOrder) {
+        if (!amounts.has(id)) continue;
+        const min = BOUNDS490[id][0];
+        if (amounts.get(id) - 50 >= Math.min(min, amounts.get(id))
+            && amounts.get(id) >= 50) {
+          amounts.set(id, amounts.get(id) - 50);
+          assigned -= 50; moved = true; break;
+        }
+      }
+      if (!moved) break;
+    }
+    if (assigned !== remainder && amounts.has(266)) {
+      // Food is always eligible: final exact fix, never invent
+      // an evidence category.
+      amounts.set(266, Math.max(0,
+        amounts.get(266) + (remainder - assigned)));
     }
   }
-  const rows = [[266, food], [267, medical], [268, education],
-    [269, housing], [270, clothing], [271, income],
-    [272, savings], [273, loan]]
-    .filter(([, amt]) => amt > 0)
-    .map(([lookup_id, amount]) => ({ lookup_id, amount, other_detail: null }));
+  const rows = [];
+  for (let id = 266; id <= 274; id++) {
+    if (lockedMap.has(id)) {
+      const amt = Math.max(0, Number(lockedMap.get(id)) || 0);
+      rows.push({ lookup_id: id, amount: amt,
+        other_detail: null, explicit_zero: amt === 0,
+        source: lockedMap.get(id + ':source') || 'hand' });
+    } else if ((amounts.get(id) || 0) > 0) {
+      rows.push({ lookup_id: id, amount: amounts.get(id),
+        other_detail: null, source: 'generated' });
+    }
+  }
   return rows;
 }
-// (v4.9.391) Random Tk2500 distribution: realistic amounts
-// (multiples of 50) jittered around the rule-safe weighted
-// baseline. Education/Housing/Income chances are 0 without
-// their evidence; Other never. Total exactly cap.
-// rng is injectable for tests; defaults to Math.random.
-function randomCashUsages(data, rng) {
+// Random press: jitter generated rows only; hand rows survive
+// exact, pulled rows convert to generated (operator action).
+function randomCashUsages(data, rng, locked) {
   const rand = typeof rng === 'function' ? rng : Math.random;
-  const cap = cashCapOf(data);
-  const ev = cashRuleEvidence(data);
-  const base = new Map(weightedCashUsages(data)
-    .map((u) => [Number(u.lookup_id), Number(u.amount) || 0]));
-  // [id, baseline, min, max, includeChance]
-  const specs = [
-    [266, base.get(266) || 600, 400, 1000, 1],
-    [267, base.get(267) || 500, 200, 900, 1],
-    [268, base.get(268) || 0, 200, 500, ev.student ? 1 : 0],
-    [269, base.get(269) || 0, 200, 600, ev.rented ? 1 : 0],
-    [270, 0, 100, 500, 0], // generated Clothing always 0
-    [271, base.get(271) || 0, 200, 1400, ev.incomeActivity ? 1 : 0],
-    [272, base.get(272) || 0, 100, 500, base.get(272) ? 1 : 0.35],
-    [273, 0, 100, 500, 0]
-  ];
-  const amounts = new Map();
-  for (const [id, baseline, min, max, chance] of specs) {
-    if (!chance || rand() >= chance) { amounts.set(id, 0); continue; }
-    const centre = baseline > 0 ? baseline : (min + max) / 2;
-    const jittered = centre * (0.7 + rand() * 0.65);
-    const rounded = Math.round(jittered / 50) * 50;
-    amounts.set(id, Math.min(max, Math.max(min, rounded)));
-  }
-  const totalOf = () => [...amounts.values()]
-    .reduce((s, v) => s + v, 0);
-  // Balance to exactly cap in 50 steps across eligible rows
-  // only (excluded evidence categories stay 0), respecting
-  // each category min/max.
-  const order = [271, 266, 267, 268, 269, 272, 273];
-  const bounds = new Map(specs.map(([id, , min, max]) => [id, [min, max]]));
-  let guard = 0;
-  while (totalOf() !== cap && guard++ < 500) {
-    const diff = cap - totalOf();
-    const step = diff > 0 ? 50 : -50;
-    let moved = false;
-    for (const id of order) {
-      const cur = amounts.get(id) || 0;
-      if (!cur) continue;
-      const [min, max] = bounds.get(id);
-      const next = cur + step;
-      if (next < min || next > max) continue;
-      amounts.set(id, next); moved = true; break;
-    }
-    if (!moved) break;
-  }
-  // Final exact fix on Food (always eligible) if bounds
-  // stopped the loop; never invent an evidence category.
-  if (totalOf() !== cap) {
-    amounts.set(266, Math.max(0, (amounts.get(266) || 0)
-      + (cap - totalOf())));
-  }
-  return [...amounts.entries()]
-    .filter(([, amt]) => amt > 0)
-    .sort((a, b) => a[0] - b[0])
-    .map(([lookup_id, amount]) => ({ lookup_id, amount,
-      other_detail: null }));
+  return weightedCashUsages(data, locked, rand);
 }
 function isFlatCashDefault(rows) {
   const list = canonicalCashUsages(rows).filter((u) => u.amount > 0);
@@ -31571,43 +32694,184 @@ function isFlatCashDefault(rows) {
   if (list.length === 1) return true;
   return list.every((u) => u.amount === list[0].amount);
 }
-// Manual/pulled explicit cash wins. Replace only blank or a
-// generated/flat default; generated rows recompute with family.
-function ensureWeightedCashUsages(data) {
+// (v490 §5) Per-category lock: hand/pulled rows stand exact,
+// generated rows recalculate when the evidence fingerprint
+// changes. Same fingerprint = same distribution (no jitter).
+const fcCashFingerprint490 = new WeakMap();
+function cashLockedMap490(rows) {
+  const locked = new Map();
+  for (const row of rows) {
+    if (row.source === 'hand' || row.source === 'pulled') {
+      locked.set(row.lookup_id, row.amount);
+      locked.set(row.lookup_id + ':source', row.source);
+      if (row.other_detail) {
+        locked.set(row.lookup_id + ':other', row.other_detail);
+      }
+    }
+  }
+  return locked;
+}
+function ensureWeightedCashUsages(data, opts) {
   if (!data || !data.head) return data;
-  const rows = canonicalCashUsages(data.cash_usages || []);
-  const explicit = data.cash_usage_source === 'explicit'
-    || data.cash_usage_source === 'explicit-modified'
-    || data.cash_usage_explicit === true;
-  if (data.cash_usage_source === 'explicit-modified') {
-    data.cash_usages = rows; return data;
+  const o = opts || {};
+  let rows = canonicalCashUsages(data.cash_usages || []);
+  const overall = data.cash_usage_source || '';
+  const hasRowSource = rows.some((r) => r.source);
+  if (!hasRowSource && rows.length) {
+    // Legacy migration: explicit-modified = hand rows,
+    // explicit/pulled non-flat = pulled, generated = generated.
+    let legacy = null;
+    if (overall === 'explicit-modified') legacy = 'hand';
+    else if (overall === 'explicit'
+        || data.cash_usage_explicit === true) legacy = 'pulled';
+    else if (overall === 'generated-weighted'
+        || overall === 'generated-random') legacy = 'generated';
+    else if (!isFlatCashDefault(rows)) legacy = 'pulled';
+    if (legacy) rows = rows.map((r) => ({ ...r, source: legacy }));
+    else rows = []; // flat default: regenerate weighted
   }
-  // (v4.9.390) Random-button cash is a complete distribution:
-  // it stands exactly as generated (total cap) across renders,
-  // extract/pull/session; only another Random press or a hand
-  // edit (explicit-modified, which wins) changes it.
-  if (data.cash_usage_source === 'generated-random'
-      && rows.length
-      && rows.reduce((s, u) => s + (Number(u.amount) > 0
-        ? Number(u.amount) : 0), 0) === cashCapOf(data)
-      && cashRowsRuleSafe(data, rows)) {
-    data.cash_usages = rows; return data;
-  }
-  // (v4.9.391) A generated distribution that no longer fits
-  // the family evidence (e.g. Income money with no business/
-  // agriculture/livestock) is regenerated rule-safe; hand
-  // edits (explicit-modified, above) still win as typed.
-  if (rows.length && explicit) { data.cash_usages = rows; return data; }
-  if (rows.length && data.cash_usage_source !== 'generated-weighted'
-      && data.cash_usage_source !== 'generated-random'
-      && !isFlatCashDefault(rows)) {
+  const fingerprint = (typeof cashEvidenceFingerprint490
+      === 'function')
+    ? cashEvidenceFingerprint490(data)
+    : JSON.stringify(cashRuleEvidence(data));
+  const prevFingerprint = (typeof fcCashFingerprint490
+      !== 'undefined')
+    ? fcCashFingerprint490.get(data) : data._cashFp490;
+  const hasGenerated = rows.some((r) => r.source === 'generated');
+  const hasHand = rows.some((r) => r.source === 'hand');
+  const allLocked = rows.length > 0 && !hasGenerated;
+  if (allLocked) {
+    // Pulled website truth / all-hand: untouched until Random
+    // or a hand edit converts non-hand rows to generated.
     data.cash_usages = rows;
-    data.cash_usage_source = 'explicit';
+    if (typeof fcCashFingerprint490 !== 'undefined') {
+      fcCashFingerprint490.set(data, fingerprint);
+    } else data._cashFp490 = fingerprint;
     return data;
   }
-  data.cash_usages = weightedCashUsages(data);
-  data.cash_usage_source = 'generated-weighted';
+  if (!rows.length && overall === 'explicit-modified'
+      && !o.forceRecalc) {
+    data.cash_usages = [];
+    if (typeof fcCashFingerprint490 !== 'undefined') {
+      fcCashFingerprint490.set(data, fingerprint);
+    } else data._cashFp490 = fingerprint;
+    return data;
+  }
+  const fingerprintChanged = prevFingerprint !== undefined
+    && prevFingerprint !== fingerprint;
+  // Stale generated rows that break current gates (e.g. old
+  // generated Clothing) regenerate even on first sight.
+  const generatedUnsafe = hasGenerated
+    && typeof cashRowsRuleSafe === 'function'
+    && !cashRowsRuleSafe(data, rows.map((r) => (
+      r.source === 'generated' ? r : { ...r, amount: 0 })));
+  if (rows.length && hasGenerated && !fingerprintChanged
+      && !generatedUnsafe && !o.forceRecalc) {
+    data.cash_usages = rows;
+    if (typeof fcCashFingerprint490 !== 'undefined') {
+      fcCashFingerprint490.set(data, fingerprint);
+    } else data._cashFp490 = fingerprint;
+    return data;
+  }
+  if (!rows.length || hasGenerated || hasHand || o.forceRecalc) {
+    const locked = (typeof cashLockedMap490 === 'function')
+      ? cashLockedMap490(rows) : (() => {
+        const m = new Map();
+        rows.forEach((row) => {
+          if (row.source === 'hand' || row.source === 'pulled') {
+            m.set(row.lookup_id, row.amount);
+            m.set(row.lookup_id + ':source', row.source);
+            if (row.other_detail) {
+              m.set(row.lookup_id + ':other', row.other_detail);
+            }
+          }
+        });
+        return m;
+      })();
+    const next = weightedCashUsages(data, locked, null)
+      .map((row) => {
+        const other = locked.get(row.lookup_id + ':other');
+        return other ? { ...row, other_detail: other } : row;
+      });
+    // Keep hand explicit-zero rows canonical filtering kept.
+    data.cash_usages = canonicalCashUsages(next);
+    if (!hasHand) data.cash_usage_source = 'generated-weighted';
+    else data.cash_usage_source = 'explicit-modified';
+    if (typeof fcCashFingerprint490 !== 'undefined') {
+      fcCashFingerprint490.set(data, fingerprint);
+    } else data._cashFp490 = fingerprint;
+    return data;
+  }
+  data.cash_usages = rows;
+  if (typeof fcCashFingerprint490 !== 'undefined') {
+      fcCashFingerprint490.set(data, fingerprint);
+    } else data._cashFp490 = fingerprint;
   return data;
+}
+function cashRowsKey490(rows) {
+  return canonicalCashUsages(rows || [])
+    .map((r) => r.lookup_id + ':' + r.amount + ':'
+      + (r.other_detail || '')).join('|');
+}
+// Edit-path recalc: fingerprint change repaints cash inputs in
+// place. Value-only: no banner, no Helper/check, no scroll.
+function fcCashRecalcOnEdit490(data) {
+  if (!data || !data.head) return false;
+  const before = cashRowsKey490(data.cash_usages);
+  ensureWeightedCashUsages(data);
+  const after = cashRowsKey490(data.cash_usages);
+  if (before === after) return false;
+  if (typeof document !== 'undefined') {
+    const byId = new Map((data.cash_usages || [])
+      .map((u) => [Number(u.lookup_id), u]));
+    document.querySelectorAll('[data-cash-amount]')
+      .forEach((input) => {
+        const row = byId.get(Number(input.dataset.cashAmount));
+        if (row && row.source === 'hand') return;
+        input.value = row && Number(row.amount) > 0
+          ? String(row.amount) : '';
+      });
+    const total = cashUsageTotal(data);
+    const cap = cashCapOf(data);
+    document.querySelectorAll('[data-cash-tag]')
+      .forEach((tag) => {
+        tag.textContent = cashTagText490(data);
+        tag.style.color = total !== cap ? 'var(--danger)' : '';
+      });
+    document.querySelectorAll('[data-cash-warn]')
+      .forEach((warn) => {
+        const warning = cashUsageWarningText(total);
+        warn.textContent = warning;
+        warn.style.display = warning ? '' : 'none';
+      });
+  }
+  return true;
+}
+function cashTagText490(data) {
+  const total = cashUsageTotal(data);
+  const cap = cashCapOf(data);
+  const rows = canonicalCashUsages(data && data.cash_usages);
+  const hasHand = rows.some((r) => r.source === 'hand');
+  const hasPulled = rows.some((r) => r.source === 'pulled');
+  const kind = hasHand ? 'Hand' : hasPulled ? 'Pulled' : 'Auto';
+  return 'মোট ' + total + '/' + cap + ' · ' + kind;
+}
+// Panel = payload assertion: recompute at payload build must be
+// a no-op; any difference is named exact, never silent.
+function fcCashPayloadAssert490(data) {
+  if (!data || !data.head) return '';
+  const beforeRows = canonicalCashUsages(data.cash_usages || []);
+  const before = cashRowsKey490(beforeRows);
+  ensureWeightedCashUsages(data);
+  const after = cashRowsKey490(data.cash_usages);
+  if (before === after) return '';
+  const fmt = (rows) => canonicalCashUsages(rows)
+    .filter((r) => r.amount > 0)
+    .map((r) => r.lookup_id + '=' + r.amount).join(', ');
+  return 'Cash distribution recalculated before fill: panel ['
+    + fmt(beforeRows) + '] -> payload ['
+    + fmt(data.cash_usages) + '] (total '
+    + cashUsageTotal(data) + '/' + cashCapOf(data) + ').';
 }
 function cashAutofillWarning(cashInfo, data) {
   if (!cashInfo) return '';
@@ -31628,6 +32892,7 @@ function buildCashUsageCard(data) {
   ensureWeightedCashUsages(data);
   const card = document.createElement('div');
   card.className = 'record-card';
+  if (card.dataset) card.dataset.cashCard = '1';
   const cap = Number(data.cash_usage_cap || CASH_USAGE_CAP) || CASH_USAGE_CAP;
 
   const headEl = document.createElement('div');
@@ -31636,6 +32901,7 @@ function buildCashUsageCard(data) {
   titleSpan.textContent = '২৫০০ টাকা বিতরণ (Cash Usage)';
   const tagSpan = document.createElement('span');
   tagSpan.className = 'record-tag';
+  if (tagSpan.dataset) tagSpan.dataset.cashTag = '1';
   const randomBtn = document.createElement('button');
   randomBtn.type = 'button';
   randomBtn.className = 'cash-random-btn';
@@ -31658,13 +32924,16 @@ function buildCashUsageCard(data) {
   // it never blocks Auto-Fill and never changes an amount.
   const warnEl = document.createElement('div');
   warnEl.className = 'cash-total-warning';
+  if (warnEl.dataset) warnEl.dataset.cashWarn = '1';
   warnEl.setAttribute('role', 'alert');
   warnEl.style.cssText = 'margin:8px 12px 0;padding:8px 10px;border:1px solid #f59e0b;border-radius:8px;background:rgba(245,158,11,.14);color:var(--text-main);font-size:12.5px;font-weight:700;line-height:1.45;';
   card.appendChild(warnEl);
 
   const refreshTotal = () => {
     const total = cashUsageTotal(data);
-    tagSpan.textContent = `মোট ${total} / ${cap} টাকা`;
+    tagSpan.textContent = (typeof cashTagText490 === 'function')
+      ? cashTagText490(data)
+      : `মোট ${total} / ${cap} টাকা`;
     tagSpan.style.color = total !== cap ? 'var(--danger)' : '';
     const warning = cashUsageWarningText(total);
     warnEl.textContent = warning;
@@ -31674,9 +32943,15 @@ function buildCashUsageCard(data) {
 
   const setUsage = (lookupId, amount, otherDetail) => {
     if (!Array.isArray(data.cash_usages)) data.cash_usages = [];
+    // (v490 §5) Hand edit locks only this category; pulled rows
+    // convert to generated and recalculate around the hand row.
+    data.cash_usages.forEach((u) => {
+      if (u.source === 'pulled') u.source = 'generated';
+    });
     let entry = data.cash_usages.find((u) => Number(u.lookup_id) === lookupId);
     if (!entry) { entry = { lookup_id: lookupId, amount: 0, other_detail: null }; data.cash_usages.push(entry); }
     entry.amount = amount;
+    entry.source = 'hand';
     if (otherDetail !== undefined) entry.other_detail = otherDetail || null;
     entry.explicit_zero = !(Number(amount) > 0);
     // (v4.9.369) Keep an explicit-zero row: removal is part of the
@@ -31694,6 +32969,7 @@ function buildCashUsageCard(data) {
     kEl.textContent = opt.label;
     kEl.style.whiteSpace = 'normal';
     const amt = document.createElement('input');
+    if (amt.dataset) amt.dataset.cashAmount = String(opt.id);
     amt.type = 'number';
     amt.min = '0';
     amt.step = '1';
@@ -31716,6 +32992,16 @@ function buildCashUsageCard(data) {
       }
       setUsage(opt.id, v);
       data.cash_usage_source = 'explicit-modified';
+      // Generated rows recalculate around the hand row at once.
+      ensureWeightedCashUsages(data, { forceRecalc: true });
+      const byId490 = new Map((data.cash_usages || [])
+        .map((u) => [Number(u.lookup_id), u]));
+      inputs.forEach((input, id) => {
+        if (Number(id) === opt.id) return;
+        const row = byId490.get(Number(id));
+        input.value = row && Number(row.amount) > 0
+          ? String(row.amount) : '';
+      });
       refreshTotal();
       recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
       syncJsonOutput();
@@ -31739,6 +33025,8 @@ function buildCashUsageCard(data) {
         const amtV = Number((inputs.get(opt.id) || {}).value || 0) || 0;
         setUsage(opt.id, amtV, oIn.value);
         data.cash_usage_source = 'explicit-modified';
+        ensureWeightedCashUsages(data, { forceRecalc: true });
+        refreshTotal();
         recordHeadCorrection('cash_usages', (data.cash_usages || []).map((u) => ({ ...u })));
         syncJsonOutput();
       });
@@ -31753,8 +33041,28 @@ function buildCashUsageCard(data) {
   // Auto-Fill/Request/read-back. A later hand edit switches
   // the source to explicit-modified and wins as before.
   randomBtn.addEventListener('click', () => {
-    data.cash_usages = randomCashUsages(data);
-    data.cash_usage_source = 'generated-random';
+    // (v490 §5) Random regenerates non-hand rows only; hand
+    // rows survive exact, pulled rows convert to generated.
+    const handLocked = new Map();
+    canonicalCashUsages(data.cash_usages || []).forEach((row) => {
+      if (row.source === 'hand') {
+        handLocked.set(row.lookup_id, row.amount);
+        handLocked.set(row.lookup_id + ':source', 'hand');
+        if (row.other_detail) {
+          handLocked.set(row.lookup_id + ':other',
+            row.other_detail);
+        }
+      }
+    });
+    data.cash_usages = canonicalCashUsages(
+      randomCashUsages(data, null, handLocked).map((row) => {
+        const other = handLocked.get(row.lookup_id + ':other');
+        return other ? { ...row, other_detail: other } : row;
+      }));
+    data.cash_usage_source = handLocked.size
+      ? 'explicit-modified' : 'generated-random';
+    fcCashFingerprint490.set(data,
+      cashEvidenceFingerprint490(data));
     const byId = new Map(data.cash_usages
       .map((u) => [Number(u.lookup_id), u]));
     inputs.forEach((input, id) => {
@@ -31762,7 +33070,11 @@ function buildCashUsageCard(data) {
       input.value = row && Number(row.amount) > 0
         ? String(row.amount) : '';
     });
-    if (otherDetailInput) otherDetailInput.value = '';
+    if (otherDetailInput) {
+      const otherRow = byId.get(274);
+      otherDetailInput.value = (otherRow
+        && otherRow.other_detail) || '';
+    }
     refreshTotal();
     syncJsonOutput();
   });
@@ -33330,12 +34642,9 @@ async function runExtraction() {
     const onStreamProgress = (received) => {
       if (extractGen !== familyGeneration) return;
       setStatus(`Extracting with ${model}... receiving answer — ${received.length} chars`, 'loading');
-      for (const cand of scanStreamedMembers(received)) {
-        // The head object candidate (NID only) is checked; a
-        // duplicate Head/Self row inside family_members is skipped.
-        if (!cand.isHead && (String(cand.relation || '') === 'Head/Self' || cand.relationId === 260)) continue;
-        void startMidstreamCheck(cand, midstreamStarted);
-      }
+      // (v490 §1) No mid-stream NID/BRN/benefit checks (no
+      // unprompted captcha boxes): identity checks run once on
+      // extraction landing, or manually via সব যাচাই / card.
     };
 
     if (provider === 'custom_fast' || provider === 'custom') {
@@ -33545,6 +34854,9 @@ async function runExtraction() {
     runBrnBatchCheck(normalized);
     runMobileBatchCheck(normalized);
     runBenefitBatchCheck(normalized);
+    if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443('landing');
+    }
     $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     const defs = normalized.form_defaults;
     setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
@@ -35324,6 +36636,9 @@ function requestResultCopyText(r) {
   return lines.join('\n');
 }
 function renderRequestResultCard() {
+  if (typeof fcUpdateApplicationIdPill490 === 'function') {
+    fcUpdateApplicationIdPill490();
+  }
   const card = $('requestResultCard');
   if (!card) return;
   const r = requestResultState;
@@ -36755,11 +38070,14 @@ function fcRegistryConflictMsg472(payload, fallback) {
   return msg;
 }
 // Returns true to continue the press, false to stop it.
-async function fcRegistryCheck455(opts) {
+let fcRegistryLastOutcome490 = '';
+async function fcRegistryCheck455Inner490(opts) {
+  fcRegistryLastOutcome490 = '';
   opts = opts || {};
   try {
     const localGate469 = fcRegistryLocalGate469();
     if (localGate469.skip) {
+      fcRegistryLastOutcome490 = 'negative';
       setStatus('Family checker skipped — '
         + localGate469.reason, 'err');
       return true;
@@ -36775,6 +38093,7 @@ async function fcRegistryCheck455(opts) {
         { timeoutMs: opts.fetchTimeoutMs477 || 20000,
           attempts: opts.fetchAttempts477 || 2 });
     } catch (err463) {
+      fcRegistryLastOutcome490 = 'negative';
       setStatus('Family checker unavailable — MongoDB check could '
         + 'not run: ' + ((err463 && err463.fcReason463)
           || (err463 && err463.message) || 'network error')
@@ -36785,24 +38104,28 @@ async function fcRegistryCheck455(opts) {
     const payload = out.payload || {};
     if (out.status === 503 || payload.code === 'store_unavailable'
         || payload.code === 'encryption_not_configured') {
+      fcRegistryLastOutcome490 = 'negative';
       setStatus('Family checker unavailable — '
         + (payload.error || 'MongoDB is not configured or unreachable.')
         + ' Continuing with local identity proof only.', 'err');
       return true;
     }
     if (out.status === 401 || out.status === 403) {
+      fcRegistryLastOutcome490 = 'negative';
       setStatus('Family checker blocked — '
         + (payload.error || 'active panel device required.')
         + ' Continuing with local identity proof only.', 'err');
       return true;
     }
     if (!payload.ok) {
+      fcRegistryLastOutcome490 = 'negative';
       setStatus('Family checker warning — '
         + (payload.error || ('check failed HTTP ' + out.status))
         + ' Continuing with local identity proof only.', 'err');
       return true;
     }
     if (payload.conflict) {
+      fcRegistryLastOutcome490 = 'conflict';
       const msg = fcRegistryConflictMsg472(payload,
         'This ID is already saved for a different family. Stop.');
       if (opts.requestMode
@@ -36831,6 +38154,7 @@ async function fcRegistryCheck455(opts) {
       const person472 = personName472
         ? ' — ' + personName472 : '';
       if (saved.status === 'autofill' || saved.status === 'consent') {
+        fcRegistryLastOutcome490 = 'found-continue';
         fcRegistryBypass455 = head.key;
         setStatus('Family checker: saved ' + saved.status
           + ' snapshot for this head' + person472
@@ -36839,6 +38163,7 @@ async function fcRegistryCheck455(opts) {
         return true;
       }
       if (opts.photoOnly) {
+        fcRegistryLastOutcome490 = 'found-other';
         setStatus('Family checker: this head is already saved ('
           + (saved.status || 'saved')
           + (saved.draft_id ? ', Draft ' + saved.draft_id : '')
@@ -36849,6 +38174,7 @@ async function fcRegistryCheck455(opts) {
       }
       if (opts.resumeDraftId && saved.draft_id
           && String(saved.draft_id) === String(opts.resumeDraftId)) {
+        fcRegistryLastOutcome490 = 'found-other';
         setStatus('Family checker: resuming saved Draft '
           + saved.draft_id + ' for this head' + person472 + '.', 'ok');
         return true;
@@ -36866,6 +38192,7 @@ async function fcRegistryCheck455(opts) {
       try { load = confirm('⚠ Family checker\n\n' + msg); }
       catch (_) { load = false; }
       if (load) {
+        fcRegistryLastOutcome490 = 'found-other';
         if (fcRegistryLoadSaved455(saved)) {
           setStatus('Saved family loaded from MongoDB checker ('
             + (saved.status || 'saved')
@@ -36884,6 +38211,7 @@ async function fcRegistryCheck455(opts) {
         }
         return false;
       }
+      fcRegistryLastOutcome490 = 'found-continue';
       fcRegistryBypass455 = head.key;
       setStatus('Family checker: saved family exists ('
         + (saved.status || 'saved')
@@ -36891,11 +38219,53 @@ async function fcRegistryCheck455(opts) {
         + ' — continuing with current panel data by your choice.', 'ok');
       return true;
     }
+    fcRegistryLastOutcome490 = 'ok';
     return true;
   } catch (_) {
+    fcRegistryLastOutcome490 = 'negative';
     setStatus('Family checker warning — check could not run. '
       + 'Continuing with local identity proof only.', 'err');
     return true;
+  }
+}
+// (v490 §1) Family Checker once per head per session (same
+// known IDs), negative cache ~8 min for not-found/unavailable
+// repeats, in-flight join for overlapping presses. A conflict
+// result is cached as stop for the same head+IDs and still
+// stops every press; changed IDs are a new key and recheck.
+const fcRegistryCheckCache490 = new Map();
+const fcRegistryCheckInFlight490 = new Map();
+async function fcRegistryCheck455(opts) {
+  opts = opts || {};
+  let head = null;
+  try { head = fcRegistryHead455(); } catch (_) {}
+  if (!head) return fcRegistryCheck455Inner490(opts);
+  if (fcRegistryBypass455 === head.key) return true;
+  const ids = fcRegistryKnownIds455();
+  const key = head.key + '|' + ids.draft_id + '|' + ids.family_id;
+  const hit = fcRegistryCheckCache490.get(key);
+  if (hit && (hit.kind === 'ok' || hit.kind === 'conflict'
+      || hit.kind === 'found-continue'
+      || Date.now() - hit.at < 480000)) {
+    return hit.result;
+  }
+  const existing = fcRegistryCheckInFlight490.get(key);
+  if (existing) return existing;
+  const task = (async () => {
+    const result = await fcRegistryCheck455Inner490(opts);
+    const kind = fcRegistryLastOutcome490 || 'negative';
+    if (kind !== 'found-other') {
+      fcRegistryCheckCache490.set(key,
+        { kind, result, at: Date.now() });
+    }
+    return result;
+  })();
+  fcRegistryCheckInFlight490.set(key, task);
+  try { return await task; }
+  finally {
+    if (fcRegistryCheckInFlight490.get(key) === task) {
+      fcRegistryCheckInFlight490.delete(key);
+    }
   }
 }
 function fcRegistryPhotos455() {
@@ -38712,7 +40082,11 @@ function sendAutofillPayload(opts) {
       return false;
     }
   }
-  ensureWeightedCashUsages(state.lastExtracted);
+  // (v490 §5) Panel rows = payload rows assertion: a payload
+  // recompute difference is named exact, never silent.
+  const cashDiff490 = (typeof fcCashPayloadAssert490 === 'function')
+    ? fcCashPayloadAssert490(state.lastExtracted) : '';
+  if (cashDiff490) setStatus(cashDiff490, 'idle');
   const payload = JSON.parse(JSON.stringify(state.lastExtracted));
   fcCanonicalizeFamilyRecord(payload);
   pendingAutofillBinding = {
@@ -39028,6 +40402,12 @@ async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
     // Checker is bounded inside (10s single fetch); on timeout
     // its own unavailable path continues the fill with local
     // identity proof, exactly like a checker network failure.
+    // (v490 §1) Helper auto-check before Auto-Fill/Request
+    // (non-blocking, silent result; fingerprint dedupe inside).
+    if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443(
+        requestMode ? 'before-request' : 'before-autofill');
+    }
     const checker477 = await fcAutofillStage477(
       'family checker (MongoDB)', 0,
       () => fcRegistryCheck455({ requestMode: !!requestMode,
@@ -39487,6 +40867,9 @@ function importExtractedJson(e) {
       runMobileBatchCheck(normalized);
       if (typeof runBenefitBatchCheck === 'function') {
         runBenefitBatchCheck(normalized);
+      }
+      if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+        window.__fcScheduleHelperAutoCheck443('landing');
       }
       $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
       publishHalnagadGateIdentity(normalized);

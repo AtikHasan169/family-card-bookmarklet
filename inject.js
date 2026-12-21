@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v342';
+  const FC_INJECT_ACTUAL_VERSION = 'v345';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -8633,16 +8633,38 @@
   // soon as any non-empty array exists; a draft that genuinely has
   // no program answers just waits out the timeout, then the pull
   // proceeds with what it has.
-  async function waitForProgramValues(timeoutMs = 4000) {
+  async function waitForProgramValues(timeoutMs = 5000) {
+    // (v4.9.489) Skeleton arrays exist before draft hydration
+    // (allowance/PMT entries with null values), so a non-empty
+    // array proved nothing: Pull read floor/wall/roof/rooms/MFS
+    // blank on a saved draft. Wait (bounded) for FILLED values in
+    // both programme and PMT; a genuinely unanswered draft waits
+    // out the bound, then Pull proceeds with what it has.
     const t0 = Date.now();
     for (;;) {
       const nodes = getVueNodes();
       const vms = [nodes.vmHead, nodes.vmMembers, ...(nodes.allVms || [])];
+      let progFilled = false, pmtFilled = false;
       for (const v of vms) {
         if (!v) continue;
-        const lists = [v.applicationAllowanceValues, v.data && v.data.applicationAllowanceValues];
-        if (lists.some((l) => Array.isArray(l) && l.length)) return true;
+        const progLists = [v.applicationAllowanceValues,
+          v.application_allowance_values,
+          v.data && v.data.applicationAllowanceValues,
+          v.data && v.data.application_allowance_values];
+        if (progLists.some((l) => Array.isArray(l)
+            && l.some((x) => fcAllowanceValId489(x) !== undefined))) {
+          progFilled = true;
+        }
+        const pmtLists = [v.application_pmt, v.applicationPmt,
+          v.data && v.data.application_pmt,
+          v.data && v.data.applicationPmt,
+          v.form && v.form.application_pmt];
+        if (pmtLists.some((l) => Array.isArray(l)
+            && l.some((e) => fcPmtEntryVals489(e).length))) {
+          pmtFilled = true;
+        }
       }
+      if (progFilled && pmtFilled) return true;
       if (Date.now() - t0 > timeoutMs) return false;
       await new Promise(r => setTimeout(r, 150));
     }
@@ -11388,16 +11410,46 @@
   // {variable_id, sub_variables}). Matching only `id` silently skipped
   // every direct model write on the real page, leaving PMT to DOM
   // drives alone — which cannot run while the PMT tab is not open.
+  // (v4.9.489) PMT entry aliases: live form uses variable_id +
+  // sub_variables, API/read-back shapes use id/question_id +
+  // sub_variable_ids/value/answers. Pull must read every shape or
+  // manual floor/wall/roof/rooms pull blank while defaults mask it.
+  function fcPmtEntryQid489(e) {
+    if (!e || typeof e !== 'object') return NaN;
+    return Number(e.variable_id ?? e.question_id
+      ?? e.pmt_variable_id ?? e.id);
+  }
+  function fcPmtEntryVals489(e) {
+    if (!e || typeof e !== 'object') return [];
+    const raw = e.sub_variables ?? e.sub_variable_ids
+      ?? e.sub_variable_id ?? e.value ?? e.answers ?? e.answer_id;
+    const list = Array.isArray(raw) ? raw : [raw];
+    return list.map((v) => Number(v && typeof v === 'object'
+      ? (v.id ?? v.value_id ?? v.value) : v))
+      .filter((n) => Number.isFinite(n) && n > 0);
+  }
+  function fcAllowanceValId489(x) {
+    if (!x || typeof x !== 'object') return undefined;
+    const raw = x.allowance_program_additional_field_values_id
+      ?? x.value_id ?? x.selected_id ?? x.value;
+    const v = (raw && typeof raw === 'object')
+      ? (raw.id ?? raw.value_id ?? raw.value) : raw;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  }
   function resolvePmtState(vmHead, allVms, headTarget) {
     let pmtArray = null, pmtOwnerVm = null, pmtVariables = null; const pmtArrays=[];
     const consider = (vm, arr) => { if (Array.isArray(arr) && !pmtArrays.includes(arr)) pmtArrays.push(arr); if (!pmtArray && Array.isArray(arr)) { pmtArray = arr; pmtOwnerVm = vm; } };
     if (headTarget) {
       consider(vmHead, headTarget.application_pmt);
+      consider(vmHead, headTarget.applicationPmt);
       if (Array.isArray(headTarget.PMTVariables) && headTarget.PMTVariables.length) pmtVariables = headTarget.PMTVariables;
     }
     (allVms || []).forEach(v => {
       if (!v) return;
       if (v.data) consider(v, v.data.application_pmt);
+      if (v.form) consider(v, v.form.application_pmt);
+      consider(v, v.application_pmt);
       consider(v, v.applicationPmt);
       if (!pmtVariables && Array.isArray(v.PMTVariables) && v.PMTVariables.length) pmtVariables = v.PMTVariables;
       if (!pmtVariables && v.data && Array.isArray(v.data.PMTVariables) && v.data.PMTVariables.length) pmtVariables = v.data.PMTVariables;
@@ -11406,7 +11458,7 @@
     // rendered/submit array: primary = longest, then most filled.
     if (pmtArrays.length > 1) {
       const score = (a) => a.length * 1000
-        + a.filter((e) => e && !isEmptyModelVal(e.sub_variables)).length;
+        + a.filter((e) => fcPmtEntryVals489(e).length).length * 10;
       const best = [...pmtArrays].sort((a, b) => score(b) - score(a))[0];
       if (best && best !== pmtArray) pmtArray = best;
     }
@@ -11422,7 +11474,7 @@
   }
   function findPmtEntryIn(pmtArray, qid) {
     if (!Array.isArray(pmtArray)) return null;
-    return pmtArray.find(e => e && (Number(e.variable_id) === Number(qid) || Number(e.id) === Number(qid))) || null;
+    return pmtArray.find(e => e && fcPmtEntryQid489(e) === Number(qid)) || null;
   }
   // Program additional-field values + field definitions (the parent
   // owns both; DynamicAdditionalFields only renders them).
@@ -11889,6 +11941,903 @@
     if(ex.cashUsage&&Array.isArray(ex.cashUsage.warnings))ex.cashUsage.warnings.forEach(x=>add(String(x)));
     return missing;
   }
+  // (v4.9.490 plan §3) Auto-Fill Full exact proof. Fresh
+  // post-fill re-read of the live Vue model, exact-value
+  // compare per section, fail-closed: unreadable = missing/
+  // unverified, never proven. success = all sections proven
+  // (callers gate consent tick, green status, registry
+  // consent and website Submit on it). Identity proof is
+  // exact NID/BRN + DOB; site-locked name spelling stands
+  // (presence only, panel spelling never overwrites proof).
+  // Normal server read-back is NOT claimed: normal Full does
+  // not save every module (only early Personal + photo draft
+  // link), so the existing draft GET would compare a stale/
+  // partial draft. Label stays "filled on page, not
+  // server-verified" until an all-module save is approved.
+  function fcFullProof490(payload, vmHead, vmMembers, allVms,
+      headTarget, targetMemberList, counts, defs, extras, opts) {
+    const o490 = opts || {};
+    const hal490 = !!o490.halnagad;
+    const defs490 = defs || (payload && payload.form_defaults) || {};
+    const targets490 = Array.isArray(targetMemberList)
+      ? targetMemberList : [];
+    const names490 = ['personal', 'address', 'programme', 'bank',
+      'pmt', 'family', 'cash', 'external', 'photos'];
+    const sections490 = {};
+    for (const n490 of names490) {
+      sections490[n490] = { status: 'proven', missing: [],
+        unverified: '' };
+    }
+    const blockers490 = [];
+    const add490 = (sec, msg) => {
+      const s490 = sections490[sec];
+      if (s490 && msg && !s490.missing.includes(msg)) {
+        s490.missing.push(msg);
+      }
+    };
+    const unv490 = (sec, reason) => {
+      const s490 = sections490[sec];
+      if (s490 && reason && !s490.unverified) {
+        s490.unverified = reason;
+      }
+    };
+    const digits490 = (v) => String(v ?? '')
+      .replace(/[০-৯]/g, (c) => '০১২৩৪৫৬৭৮৯'.indexOf(c))
+      .replace(/\D+/g, '');
+    const blank490 = (v) => v === undefined || v === null
+      || String(v).trim() === '' || String(v).trim() === '0';
+    const idEq490 = (a, b) => {
+      const da = digits490(a), db = digits490(b);
+      if (!da || !db) return false;
+      if (da === db) return true;
+      try {
+        return typeof fcIdsMatch === 'function'
+          && fcIdsMatch(da, db);
+      } catch (_) { return false; }
+    };
+    const dobEq490 = (a, b) => {
+      const norm490 = (v) => (typeof fcNormalizeDobIso === 'function'
+        ? fcNormalizeDobIso(v || '') : String(v || '').trim());
+      const da = norm490(a), db = norm490(b);
+      return !!da && da === db;
+    };
+    const numEq490 = (sec, label, want, got) => {
+      if (want === undefined || want === null || want === ''
+          || want === false) return false;
+      const w490 = Number(want);
+      if (!Number.isFinite(w490)) return false;
+      const gotBlank490 = got === undefined || got === null
+        || String(got).trim() === '';
+      if (gotBlank490 || Number(got) !== w490) {
+        add490(sec, label + ' want ' + w490 + ' got '
+          + (gotBlank490 ? 'blank' : got));
+      }
+      return true;
+    };
+    const head490 = (payload && payload.head) || {};
+    const targetHead490 = targets490.find((m) => m
+      && (m.is_self === true || m.relation === 'Head/Self'
+        || Number(m.relationship_id || m.relation_id || 0) === 260))
+      || targets490[0] || head490;
+    let ht490 = headTarget || {};
+    try {
+      ht490 = fcConsentEffectiveHead483(vmHead, vmMembers, allVms,
+        headTarget, targets490);
+    } catch (_) {}
+    // ---- personal ----
+    try {
+      if (!String(ht490.name_bn || '').trim()) {
+        add490('personal', 'Head name (Bangla)');
+      }
+      if (!String(ht490.name_en || '').trim()) {
+        add490('personal', 'Head name (English)');
+      }
+      const wantId490 = targetHead490.verification_number
+        || targetHead490.nid_or_brn || targetHead490.nid
+        || targetHead490.brn_id || head490.nid_or_brn
+        || head490.nid || head490.brn_id;
+      const gotId490 = ht490.verification_number || ht490.nid_or_brn
+        || ht490.nid || ht490.brn_id;
+      if (!wantId490) unv490('personal',
+        'head NID/BRN not in panel data — identity unverified');
+      else if (!idEq490(wantId490, gotId490)) {
+        add490('personal', 'Head NID/BRN want '
+          + digits490(wantId490) + ' got '
+          + (digits490(gotId490) || 'blank'));
+      }
+      const wantDob490 = targetHead490.dob
+        || targetHead490.date_of_birth || head490.dob
+        || head490.date_of_birth;
+      const gotDob490 = ht490.date_of_birth || ht490.dob;
+      if (!wantDob490) unv490('personal',
+        'head date of birth not in panel data — unverified');
+      else if (!dobEq490(wantDob490, gotDob490)) {
+        add490('personal', 'Head date of birth want ' + wantDob490
+          + ' got ' + (gotDob490 || 'blank'));
+      }
+      const wantMob490 = (typeof fcPanelMobile === 'function')
+        ? fcPanelMobile(payload) : digits490(head490.mobile);
+      const gotMob490 = digits490(ht490.mobile
+        || ht490.mobile_number);
+      if (!/^01\d{9}$/.test(wantMob490 || '')) {
+        add490('personal', 'Mobile number (panel)');
+      } else if (gotMob490 !== wantMob490) {
+        add490('personal', 'Mobile number want ' + wantMob490
+          + ' got ' + (gotMob490 || 'blank'));
+      }
+      const headOpts490 = defs490.head_options || {};
+      const eduWant490 = headOpts490.education_status
+        ?? targetHead490.education_status_id
+        ?? targetHead490.education_status
+        ?? head490.education_status_id;
+      if (!numEq490('personal', 'Head education', eduWant490,
+          ht490.education_status ?? ht490.education_status_id)
+          && blank490(ht490.education_status
+            ?? ht490.education_status_id)) {
+        add490('personal', 'Head education');
+      }
+      const profWant490 = headOpts490.profession
+        ?? targetHead490.profession ?? head490.profession;
+      if (!numEq490('personal', 'Head profession', profWant490,
+          ht490.profession)
+          && !validHeadProfessionId(ht490.profession)) {
+        add490('personal', 'Head profession');
+      }
+      const marWant490 = headOpts490.marital_status
+        ?? targetHead490.marital_status
+        ?? targetHead490.maritial_status_id
+        ?? head490.marital_status;
+      if (!numEq490('personal', 'Head marital status', marWant490,
+          ht490.marital_status ?? ht490.maritial_status_id)
+          && blank490(ht490.marital_status
+            ?? ht490.maritial_status_id)) {
+        add490('personal', 'Head marital status');
+      }
+      // Spouse: married exact, non-married/widow blank exact.
+      try {
+        const pw490 = (typeof fcHalnagadPersonalWant === 'function')
+          ? fcHalnagadPersonalWant(payload) : null;
+        if (pw490 && pw490.clearSpouse) {
+          if (String(ht490.spouse_name_bn || '').trim()
+              || String(ht490.spouse_name_en || '').trim()) {
+            add490('personal',
+              'Spouse name must be blank (non-married head)');
+          }
+        } else if (pw490 && pw490.married) {
+          if (pw490.spouseBn
+              && String(ht490.spouse_name_bn || '').trim()
+                !== String(pw490.spouseBn).trim()) {
+            add490('personal', 'Spouse name (Bangla) want '
+              + pw490.spouseBn + ' got '
+              + (String(ht490.spouse_name_bn || '').trim()
+                || 'blank'));
+          }
+          if (pw490.spouseEn
+              && String(ht490.spouse_name_en || '').trim()
+                .toLowerCase()
+                !== String(pw490.spouseEn).trim().toLowerCase()) {
+            add490('personal', 'Spouse name (English) want '
+              + pw490.spouseEn + ' got '
+              + (String(ht490.spouse_name_en || '').trim()
+                || 'blank'));
+          }
+        }
+      } catch (_) {}
+    } catch (e490) {
+      unv490('personal', 'personal re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- address ----
+    try {
+      const found490 = (typeof fcAddressModel438 === 'function')
+        ? fcAddressModel438(allVms) : null;
+      if (!found490 || !found490.af) {
+        unv490('address', 'address model not readable on page');
+      } else {
+        const af490 = found490.af;
+        const want490 = fcReqAddressPayload(payload, {},
+          (typeof fcWebsiteAddressAutoIds === 'function')
+            ? fcWebsiteAddressAutoIds(found490.vm) : {});
+        for (const k490 of fcAddressCascadeMissing433(
+            want490, af490)) {
+          add490('address', 'Address ' + k490 + ' want '
+            + want490[k490] + ' got '
+            + (blank490(af490[k490]) ? 'blank' : af490[k490]));
+        }
+        for (const k490 of fcAddressSiteMissing(af490)) {
+          add490('address', 'Address ' + k490 + ' blank');
+        }
+        for (const k490 of ['address', 'permanent_address']) {
+          const w490 = String(want490[k490] || '').trim();
+          const g490 = String(af490[k490] || '').trim();
+          if (!g490) add490('address', 'Address ' + k490
+            + ' (village) blank');
+          else if (w490 && g490 !== w490) {
+            add490('address', 'Address ' + k490 + ' want ' + w490
+              + ' got ' + g490);
+          }
+        }
+        for (const k490 of ['post_code', 'permanent_post_code']) {
+          const w490 = digits490(want490[k490]);
+          const g490 = digits490(af490[k490]);
+          if (!g490) add490('address', 'Address ' + k490 + ' blank');
+          else if (w490 && g490 !== w490) {
+            add490('address', 'Address ' + k490 + ' want ' + w490
+              + ' got ' + g490);
+          }
+        }
+        if (Number(want490.same_as_permanent) === 1
+            && found490.vm
+            && 'sameAsPermanent' in found490.vm
+            && found490.vm.sameAsPermanent !== true) {
+          add490('address', 'Address Same-as-Present tick');
+        }
+      }
+    } catch (e490) {
+      unv490('address', 'address re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- programme ----
+    try {
+      const prog490 = resolveProgramState(vmHead, allVms,
+        headTarget);
+      if (!prog490.valuesArrays.length) {
+        unv490('programme', 'programme model not readable on page');
+      } else {
+        const people490 = targets490.map((m) => ({
+          ...m, gender_id: (typeof resolveGenderId === 'function')
+            ? resolveGenderId(m) : m.gender_id }));
+        const pc490 = (typeof fcProgramCountsFromPeople
+            === 'function')
+          ? fcProgramCountsFromPeople(people490) : null;
+        const male490 = counts && counts.maleCount !== undefined
+          ? Number(counts.maleCount) : (pc490 ? pc490.male : 0);
+        const female490 = counts && counts.femaleCount !== undefined
+          ? Number(counts.femaleCount) : (pc490 ? pc490.female : 0);
+        const hijra490 = counts
+            && counts.otherGenderCount !== undefined
+          ? Number(counts.otherGenderCount)
+          : (pc490 ? pc490.hijra : 0);
+        const rows490 = fcIdentityMemberRows440(vmMembers,
+          targets490);
+        const anyDss490 = rows490.some((r) => r
+            && Number(r.is_dss_training_or_financial_benefit) === 1)
+          || targets490.some((m) => m
+            && Number(m.is_dss_training_or_financial_benefit) === 1);
+        const derived490 = new Map([
+          [75, { number: Math.min(10, male490 || 0) }],
+          [77, { number: Math.min(10, female490 || 0) }],
+          [142, { number: Math.min(6, hijra490 || 0) }],
+          [96, anyDss490 ? 650 : 651],
+          [139, { number: Math.min(6, pc490 ? pc490.abroadMale
+            : Number((counts || {}).abroadMale) || 0) }],
+          [140, { number: Math.min(6, pc490 ? pc490.abroadFemale
+            : Number((counts || {}).abroadFemale) || 0) }],
+          [141, { number: Math.min(6, pc490 ? pc490.abroadHijra
+            : Number((counts || {}).abroadHijra) || 0) }],
+        ]);
+        const progOv490 = defs490.program_fields || {};
+        const wantFids490 = (typeof eligibilityWantedIds
+            === 'function')
+          ? eligibilityWantedIds(defs490, counts
+              || { femaleCount: female490 }).prog
+          : [75, 142, 96, 139, 140, 141, 77];
+        for (const fid490 of wantFids490) {
+          const wantId490 = programFallbackId(fid490,
+            derived490.get(Number(fid490)), progOv490);
+          if (!wantId490) {
+            if (Number(fid490) === 77 && !female490) continue;
+            unv490('programme', 'Programme field ' + fid490
+              + ' exact option not derivable');
+            continue;
+          }
+          for (const arr490 of prog490.valuesArrays) {
+            const e490 = arr490.find((x) => x
+              && allowanceFieldId(x) === Number(fid490));
+            const cur490 = e490
+              ? (e490.allowance_program_additional_field_values_id
+                ?? e490.allow_addi_field_values_id) : undefined;
+            if (Number(cur490) !== Number(wantId490)) {
+              add490('programme', 'Programme field ' + fid490
+                + ' want ' + wantId490 + ' got '
+                + (blank490(cur490) ? 'blank' : cur490));
+            }
+          }
+        }
+      }
+    } catch (e490) {
+      unv490('programme', 'programme re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- bank ----
+    try {
+      const cands490 = [headTarget, vmHead && vmHead.data,
+        vmHead && vmHead.form,
+        ...(allVms || []).flatMap((v) => [v && v.data, v && v.form,
+          v && v.beneficiary])].filter((x) => x
+          && typeof x === 'object');
+      const live490 = cands490.find((x) => x === headTarget
+          && ('account_type' in x || 'bank_name' in x
+            || 'branch_name' in x))
+        || cands490.find((x) => Number(x.account_type) === 1
+          || !blank490(x.bank_name) || !blank490(x.branch_name))
+        || null;
+      if (!live490) {
+        unv490('bank', 'bank model not readable on page');
+      } else {
+        let desired490 = {};
+        try {
+          desired490 = (typeof branchDesiredFromPayload
+              === 'function')
+            ? branchDesiredFromPayload(head490) : {};
+        } catch (_) {}
+        if (Number(live490.account_type) !== 1) {
+          add490('bank', 'Account type want 1 (Bank Account) got '
+            + (blank490(live490.account_type) ? 'blank'
+              : live490.account_type));
+        }
+        const bankWant490 = head490.bank_name_id
+          ?? defs490.bank_name_id ?? defs490.bank_name;
+        if (blank490(live490.bank_name)) {
+          add490('bank', 'Bank name blank');
+        } else if (!numEq490('bank', 'Bank name', bankWant490,
+            live490.bank_name)) {
+          unv490('bank',
+            'bank exact ID not in panel data — unverified');
+        }
+        const branchWant490 = desired490.id
+          ?? head490.branch_name_id;
+        if (blank490(live490.branch_name)) {
+          add490('bank', 'Bank branch blank');
+        } else if (!numEq490('bank', 'Bank branch', branchWant490,
+            live490.branch_name)) {
+          unv490('bank',
+            'branch exact ID not in panel data — unverified');
+        }
+        const ownerWant490 = (typeof fcBankOwnerId === 'function')
+          ? fcBankOwnerId(head490.account_owner_id,
+              head490.account_owner, live490.account_owner)
+          : 142;
+        numEq490('bank', 'Account owner', ownerWant490 || 142,
+          live490.account_owner);
+        for (const k490 of ['account_name', 'account_number',
+            'mfs_name']) {
+          if (String(live490[k490] ?? '').trim()) {
+            add490('bank', k490 + ' must be blank');
+          }
+        }
+      }
+    } catch (e490) {
+      unv490('bank', 'bank re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- pmt ----
+    try {
+      const ps490 = resolvePmtState(vmHead, allVms, headTarget);
+      if (!ps490.pmtArray) {
+        unv490('pmt', 'PMT model not readable on page');
+      } else {
+        const pmtOv490 = defs490.pmt || {};
+        const wantQ490 = new Set((typeof eligibilityWantedIds
+            === 'function')
+          ? eligibilityWantedIds(defs490, counts).pmt
+          : [576, 530, 571, 1, 7, 12, 14, 18, 29, 47, 548, 40,
+              567, 41, 22]);
+        // Manual floor/wall/roof/Q22: blank is missing even
+        // when an override tried to opt out.
+        for (const q490 of [536, 30, 393, 22]) wantQ490.add(q490);
+        const vals490 = (e) => {
+          if (!e) return [];
+          if (typeof fcPmtEntryVals489 === 'function') {
+            try { return fcPmtEntryVals489(e); } catch (_) {}
+          }
+          const v490 = e.sub_variables;
+          return (Array.isArray(v490) ? v490 : [v490])
+            .filter((x) => !blank490(x));
+        };
+        const arrays490 = (ps490.pmtArrays || [ps490.pmtArray])
+          .filter((a) => Array.isArray(a) && a.length);
+        for (const qid490 of wantQ490) {
+          const ov490 = pmtOv490[qid490]
+            ?? pmtOv490[String(qid490)];
+          const pulled490 = (defs490.pulledPmt
+              && typeof defs490.pulledPmt.get === 'function')
+            ? defs490.pulledPmt.get(qid490)
+              ?? defs490.pulledPmt.get(String(qid490)) : undefined;
+          for (const arr490 of arrays490) {
+            const e490 = findPmtEntryIn(arr490, qid490);
+            const got490 = vals490(e490).map(Number)
+              .filter((n) => Number.isFinite(n) && n > 0);
+            if (!got490.length) {
+              add490('pmt', 'PMT Q' + qid490 + ' blank');
+              continue;
+            }
+            const wantVals490 = (Array.isArray(ov490) ? ov490
+                : (ov490 !== undefined && ov490 !== null
+                  && ov490 !== false ? [ov490]
+                  : (pulled490 !== undefined && pulled490 !== null
+                    ? (Array.isArray(pulled490) ? pulled490
+                      : [pulled490]) : null)));
+            if (wantVals490) {
+              const wantNums490 = wantVals490.map(Number)
+                .filter((n) => Number.isFinite(n) && n > 0);
+              if (wantNums490.length
+                  && !(typeof pmtIdSetEqual === 'function'
+                    ? pmtIdSetEqual(got490, wantNums490)
+                    : got490.join(',') === wantNums490.join(','))) {
+                add490('pmt', 'PMT Q' + qid490 + ' want '
+                  + wantNums490.join(',') + ' got '
+                  + got490.join(','));
+              }
+            }
+          }
+          if (qid490 === 22) {
+            const rows490 = fcIdentityMemberRows440(vmMembers,
+              targets490);
+            const q22_490 = (typeof q22OccupationState
+                === 'function')
+              ? q22OccupationState(targetHead490, targets490,
+                  rows490, headTarget, defs490) : null;
+            const e490 = findPmtEntryIn(ps490.pmtArray, 22);
+            const got490 = Number(vals490(e490)[0]);
+            if (![402, 403, 404].includes(got490)) {
+              add490('pmt', 'PMT Q22 manual occupation blank/'
+                + 'invalid (got '
+                + (blank490(got490) ? 'blank' : got490) + ')');
+            } else if (q22_490 && q22_490.exact
+                && (q22_490.kind === 'agriculture'
+                  || q22_490.handPresent)
+                && got490 !== Number(q22_490.exact)) {
+              add490('pmt', 'PMT Q22 want ' + q22_490.exact
+                + ' got ' + got490);
+            }
+          }
+          if (qid490 === 47 && ov490 === undefined) {
+            const e490 = findPmtEntryIn(ps490.pmtArray, 47);
+            const got490 = vals490(e490).map(Number);
+            for (const id490 of [559, 563, 435, 591]) {
+              if (!got490.includes(id490)) {
+                add490('pmt', 'PMT Q47 asset ' + id490 + ' missing');
+              }
+            }
+          }
+          if (qid490 === 1) {
+            const q1_490 = Array.isArray(ps490.pmtVariables)
+              ? ps490.pmtVariables.find((q) => Number(q.id) === 1)
+              : null;
+            const child490 = q1_490
+                && Array.isArray(q1_490.children)
+              ? q1_490.children.find((c) => (typeof
+                    householdSizeNumber === 'function'
+                  ? householdSizeNumber(c && (c.name_en ?? c.name_bn))
+                  : Number(c && (c.name_en ?? c.name_bn)))
+                  === Math.min(10, targets490.length)) : null;
+            if (child490) {
+              const e490 = findPmtEntryIn(ps490.pmtArray, 1);
+              const got490 = Number(vals490(e490)[0]);
+              if (got490 !== Number(child490.id)) {
+                add490('pmt', 'PMT Q1 household size want '
+                  + child490.id + ' got '
+                  + (blank490(got490) ? 'blank' : got490));
+              }
+            }
+          }
+        }
+      }
+    } catch (e490) {
+      unv490('pmt', 'PMT re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- family ----
+    try {
+      const rowsRaw490 = (vmMembers
+          && Array.isArray(vmMembers.familyMembers))
+        ? vmMembers.familyMembers : null;
+      if (!rowsRaw490) {
+        unv490('family', 'member rows not readable on page');
+      } else {
+        if (rowsRaw490.length !== targets490.length) {
+          add490('family', 'Member rows ' + rowsRaw490.length
+            + '/' + targets490.length);
+        }
+        const rows490 = fcIdentityMemberRows440(vmMembers,
+          targets490);
+        const labels490 = { literacy_id: 'literacy',
+          education_status_id: 'education',
+          livelihood_profession_id: 'profession',
+          health_condition_id: 'health condition',
+          maritial_status_id: 'marital status',
+          is_currently_student: 'student flag',
+          is_gov_job_holder: 'govt job holder',
+          is_ssnp_covered: 'SSNP',
+          is_dss_training_or_financial_benefit: 'DSS' };
+        let ben490 = null;
+        try {
+          ben490 = (typeof resolveMemberBenefits === 'function')
+            ? resolveMemberBenefits(vmMembers, targets490, defs490)
+            : null;
+        } catch (_) {}
+        targets490.forEach((m490, idx490) => {
+          const row490 = rows490[idx490];
+          const tag490 = 'Member ' + (idx490 + 1) + ' ';
+          if (!row490) { add490('family', tag490 + 'row'); return; }
+          const wantId490 = m490.verification_number
+            || m490.nid_or_brn || m490.nid || m490.brn_id;
+          const gotId490 = row490.verification_number
+            || row490.nid_or_brn || row490.nid || row490.brn_id;
+          if (!wantId490) {
+            unv490('family', tag490
+              + 'NID/BRN not in panel data — unverified');
+          } else if (!idEq490(wantId490, gotId490)) {
+            add490('family', tag490 + 'NID/BRN want '
+              + digits490(wantId490) + ' got '
+              + (digits490(gotId490) || 'blank'));
+          }
+          const wantDob490 = m490.dob || m490.date_of_birth;
+          const gotDob490 = row490.dob || row490.date_of_birth;
+          if (!wantDob490) {
+            unv490('family', tag490
+              + 'date of birth not in panel data — unverified');
+          } else if (!dobEq490(wantDob490, gotDob490)) {
+            add490('family', tag490 + 'date of birth want '
+              + wantDob490 + ' got ' + (gotDob490 || 'blank'));
+          }
+          if (!String(row490.name_bn || '').trim()
+              && !String(row490.name_en || '').trim()) {
+            add490('family', tag490 + 'name');
+          }
+          const relWant490 = m490.relationship_id
+            ?? m490.relation_id;
+          if (relWant490 !== undefined && relWant490 !== null
+              && Number(relWant490) > 0) {
+            numEq490('family', tag490 + 'relationship', relWant490,
+              row490.relationship_id ?? row490.relation_id);
+          }
+          const genWant490 = (typeof resolveGenderId === 'function')
+            ? resolveGenderId(m490) : m490.gender_id;
+          if (genWant490) {
+            numEq490('family', tag490 + 'gender', genWant490,
+              row490.gender_id ?? row490.gender ?? row490.sex);
+          }
+          for (const k490 of Object.keys(labels490)) {
+            if (blank490(row490[k490])
+                && !(k490.startsWith('is_')
+                  && Number(row490[k490]) === 0)) {
+              // is_* 0 is a real answer, blank490 treats '0'
+              // as blank; only truly empty flags are missing.
+              if (row490[k490] === undefined
+                  || row490[k490] === null
+                  || String(row490[k490]).trim() === '') {
+                add490('family', tag490 + labels490[k490]);
+                continue;
+              }
+            }
+            const want490 = m490[k490];
+            if (want490 !== undefined && want490 !== null
+                && want490 !== ''
+                && Number.isFinite(Number(want490))
+                && k490 !== 'is_ssnp_covered'
+                && k490 !== 'is_dss_training_or_financial_benefit') {
+              numEq490('family', tag490 + labels490[k490],
+                Number(want490), row490[k490]);
+            }
+          }
+          const ben490i = ben490 && ben490.byIdx
+            ? ben490.byIdx[idx490] : null;
+          if (ben490i && ben490i.ssnpProvided
+              && Number(row490.is_ssnp_covered) !== ben490i.ssnp) {
+            add490('family', tag490 + 'SSNP want ' + ben490i.ssnp
+              + ' got ' + (blank490(row490.is_ssnp_covered)
+                && Number(row490.is_ssnp_covered) !== 0
+                ? 'blank' : row490.is_ssnp_covered));
+          }
+          if (ben490i && ben490i.dssProvided
+              && Number(row490.is_dss_training_or_financial_benefit)
+                !== ben490i.dss) {
+            add490('family', tag490 + 'DSS want ' + ben490i.dss
+              + ' got '
+              + row490.is_dss_training_or_financial_benefit);
+          }
+          try {
+            const dis490 = (typeof fcDisabilityState === 'function')
+              ? fcDisabilityState(row490) : null;
+            const disWant490 = (typeof fcDisabilityState
+                === 'function') ? fcDisabilityState(m490) : null;
+            if (dis490 && disWant490
+                && !!dis490.disabled !== !!disWant490.disabled) {
+              add490('family', tag490 + 'disability flag want '
+                + (disWant490.disabled ? 'disabled'
+                  : 'not disabled'));
+            }
+            if (dis490 && dis490.disabled) {
+              if (blank490(row490.disability_type_id)) {
+                add490('family', tag490 + 'disability type');
+              } else if (m490.disability_type_id) {
+                numEq490('family', tag490 + 'disability type',
+                  m490.disability_type_id,
+                  row490.disability_type_id);
+              }
+            }
+          } catch (_) {}
+          // Income: blank missing; panel positive (incl.
+          // student 1800) and explicit 0 exact.
+          if (row490.estimate_annual_income === undefined
+              || row490.estimate_annual_income === null
+              || String(row490.estimate_annual_income).trim()
+                === '') {
+            add490('family', tag490 + 'annual income blank');
+          } else {
+            const pos490 = (typeof fcPanelIncomePositive486
+                === 'function')
+              ? fcPanelIncomePositive486(m490) : null;
+            if (pos490 !== null
+                && Number(row490.estimate_annual_income) !== pos490) {
+              add490('family', tag490 + 'annual income want '
+                + pos490 + ' got '
+                + row490.estimate_annual_income);
+            } else if (typeof panelIncomeExplicitZero === 'function'
+                && panelIncomeExplicitZero(m490)
+                && Number(row490.estimate_annual_income) !== 0) {
+              add490('family', tag490 + 'annual income want 0 got '
+                + row490.estimate_annual_income);
+            }
+          }
+        });
+      }
+    } catch (e490) {
+      unv490('family', 'family re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- cash (fresh re-read of actual rows) ----
+    try {
+      const owners490 = [vmHead, ...(allVms || [])].filter((v) =>
+        v && Array.isArray(v.cashUsageRows));
+      const owner490 = owners490[0] || vmHead;
+      const res490 = (typeof fcCashResolve === 'function')
+        ? fcCashResolve(payload || {}, owner490 || null,
+            hal490 ? 'halnagad' : 'normal') : null;
+      if (res490 && !res490.enabled) {
+        // Cash section disabled on this programme: not required.
+      } else if (!owners490.length
+          || !owners490.some((v) => v.cashUsageRows.length)) {
+        unv490('cash', 'cash rows not readable on page');
+      } else {
+        const rows490 = owner490.cashUsageRows;
+        const actual490 = rows490.reduce((sum, r) => sum
+          + Math.max(0, Number(r && r.amount) || 0), 0);
+        if (actual490 !== 2500) {
+          add490('cash', 'Cash usage Tk 2500 total (now '
+            + actual490 + ', re-read from website rows)');
+        }
+        const wants490 = (typeof canonicalCashWants === 'function')
+          ? canonicalCashWants(payload, owner490,
+              hal490 ? 'halnagad' : 'normal') : new Map();
+        const explicitPreserved490 = (typeof fcCashSource
+              === 'function')
+          && fcCashSource(payload) === 'generated-weighted'
+          && typeof fcCashExplicitRows === 'function'
+          && fcCashExplicitRows(rows490);
+        if (!explicitPreserved490) {
+          const modified490 = (typeof fcCashModified === 'function')
+            && fcCashModified(payload);
+          for (const [lid490, w490] of wants490) {
+            const row490 = rows490.find((r) => Number(r
+              && r.lookup_id) === Number(lid490));
+            if (!row490) {
+              add490('cash', 'Cash category ' + lid490
+                + ' not on form');
+            } else if (Number(row490.amount || 0) !== w490.amount) {
+              add490('cash', 'Cash category ' + lid490 + ' want '
+                + w490.amount + ' got ' + (row490.amount || 0));
+            }
+          }
+          if (modified490) {
+            for (const row490 of rows490) {
+              if (Number(row490 && row490.amount) > 0
+                  && !wants490.has(Number(row490.lookup_id))) {
+                add490('cash', 'Cash category '
+                  + row490.lookup_id + ' extra amount '
+                  + row490.amount + ' not in panel distribution');
+              }
+            }
+          }
+        }
+        const other490 = rows490.find((r) => Number(r
+          && r.lookup_id) === Number((res490 && res490.otherId)
+            || 274));
+        if (other490 && Number(other490.amount) > 0
+            && !String(other490.other_detail || '').trim()) {
+          add490('cash', 'Cash Other detail missing');
+        }
+      }
+    } catch (e490) {
+      unv490('cash', 'cash re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- external ----
+    try {
+      const owner490 = [vmHead, ...(allVms || [])].find((v) => v
+        && (v.programDetails || v.external_user_info
+          || (v.data && v.data.external_user_info))) || null;
+      if (!owner490 && !hal490) {
+        unv490('external', 'external model not readable on page');
+      } else if (owner490 && typeof fcExternalEnabled === 'function'
+          && fcExternalEnabled(owner490)) {
+        for (const m490 of fcExternalMissing(owner490, payload)) {
+          add490('external', m490);
+        }
+        const want490 = fcExternalWant(owner490, payload) || {};
+        const live490 = owner490.external_user_info
+          || (owner490.data && owner490.data.external_user_info)
+          || {};
+        if (want490.user_name_en
+            && String(live490.user_name_en || '').trim()
+              .toUpperCase()
+              !== String(want490.user_name_en).trim()
+                .toUpperCase()) {
+          add490('external', 'external: user name (English) want '
+            + want490.user_name_en + ' got '
+            + (String(live490.user_name_en || '').trim()
+              || 'blank'));
+        }
+        if (want490.user_mobile
+            && digits490(live490.user_mobile)
+              !== digits490(want490.user_mobile)) {
+          add490('external', 'external: user mobile want '
+            + want490.user_mobile + ' got '
+            + (live490.user_mobile || 'blank'));
+        }
+      }
+      // Disabled: external info not required by the site flag.
+    } catch (e490) {
+      unv490('external', 'external re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- photos (stored server path only) ----
+    try {
+      let mv490 = null;
+      try {
+        mv490 = (typeof findUploadMediaVm === 'function')
+          ? findUploadMediaVm(vmHead, allVms) : null;
+      } catch (e490) {
+        add490('photos', 'Photo media VM read failed: '
+          + ((e490 && e490.message) || e490));
+      }
+      const serverPath490 = (slot) => {
+        if (!mv490) return null;
+        let p490 = null;
+        try {
+          p490 = (typeof storedMediaPath === 'function')
+            ? storedMediaPath(mv490, slot) : null;
+        } catch (e490) {
+          add490('photos', 'Photo ' + slot
+            + ' stored-path read failed: '
+            + ((e490 && e490.message) || e490));
+          return null;
+        }
+        if (p490 && !/^(data:|blob:)/i.test(String(p490))) {
+          return p490;
+        }
+        // Server path carriers only (data/beneficiary string
+        // path). Preview/dataUrl/File never counts.
+        for (const root490 of [mv490.data, mv490.beneficiary,
+            mv490.form]) {
+          const v490 = root490 && root490[slot];
+          if (typeof v490 === 'string' && v490.trim()
+              && !/^(data:|blob:)/i.test(v490.trim())
+              && !(typeof isPlaceholderPhotoValue === 'function'
+                && isPlaceholderPhotoValue(v490))) {
+            return v490;
+          }
+        }
+        return null;
+      };
+      for (const slot490 of ['image', 'signature', 'house_image']) {
+        if (!serverPath490(slot490)) {
+          add490('photos', 'Required photo missing: ' + slot490
+            + (mv490 ? ' (no stored server path; preview does '
+                + 'not count)' : ' (no media VM on page)'));
+        }
+      }
+    } catch (e490) {
+      unv490('photos', 'photo re-read failed: '
+        + ((e490 && e490.message) || e490));
+    }
+    // ---- extras: known missing from the fill passes ----
+    const ex490 = extras || {};
+    const alias490 = { program: 'programme', cash_usage: 'cash',
+      verification: 'personal', consent: '' };
+    const sectionOf490 = (entry) => {
+      let key490 = '';
+      try {
+        key490 = (typeof fcTabEntryKey435 === 'function')
+          ? fcTabEntryKey435(entry) : '';
+      } catch (_) {}
+      if (key490 in alias490) key490 = alias490[key490];
+      return names490.includes(key490) ? key490 : '';
+    };
+    for (const entry490 of (Array.isArray(ex490.optionUnfilled)
+        ? ex490.optionUnfilled : [])) {
+      const sec490 = sectionOf490(entry490);
+      // Fresh exact proof for that section supersedes a stale
+      // fill-pass note; anything else stays blocking.
+      if (sec490 && !sections490[sec490].missing.length
+          && !sections490[sec490].unverified) continue;
+      if (sec490) add490(sec490, String(entry490));
+      else if (!blockers490.includes(String(entry490))) {
+        blockers490.push(String(entry490));
+      }
+    }
+    for (const entry490 of (Array.isArray(ex490.landingPending)
+        ? ex490.landingPending : [])) {
+      const msg490 = 'Correction not landed: ' + entry490;
+      if (!blockers490.includes(msg490)) blockers490.push(msg490);
+    }
+    for (const g490 of (Array.isArray(o490.gathered)
+        ? o490.gathered : [])) {
+      const msg490 = 'Incomplete tab: ' + g490;
+      if (!blockers490.includes(msg490)) blockers490.push(msg490);
+    }
+    if (o490.skippedVerified === false
+        && Array.isArray(o490.skippedTabs)
+        && o490.skippedTabs.length) {
+      blockers490.push('Earlier tabs not verified saved: '
+        + o490.skippedTabs.join(', '));
+    }
+    const missing490 = [];
+    for (const n490 of names490) {
+      const s490 = sections490[n490];
+      s490.status = s490.missing.length ? 'missing'
+        : (s490.unverified ? 'unverified' : 'proven');
+      for (const m490 of s490.missing) {
+        if (!missing490.includes(m490)) missing490.push(m490);
+      }
+      if (s490.unverified) {
+        const msg490 = n490 + ' unverified: ' + s490.unverified;
+        if (!missing490.includes(msg490)) missing490.push(msg490);
+      }
+    }
+    for (const b490 of blockers490) {
+      if (!missing490.includes(b490)) missing490.push(b490);
+    }
+    const allProven490 = names490.every((n490) =>
+      sections490[n490].status === 'proven')
+      && !blockers490.length;
+    const tabsSaved490 = hal490 && !blockers490.length
+      && o490.skippedVerified !== false;
+    const proof490 = {
+      ...sections490,
+      allProven: allProven490,
+      missing: missing490,
+      blockers: blockers490,
+      halnagad: hal490,
+      tabsSaved: tabsSaved490,
+      serverVerified: !!(hal490 && tabsSaved490
+        && allProven490),
+      serverReason: hal490
+        ? (tabsSaved490
+          ? 'halnagad tabs tab-saved and read back via /show'
+          : 'halnagad earlier tabs not proven tab-saved/read back')
+        : 'filled on page, not server-verified (normal Full '
+          + 'does not save every module; draft read-back would '
+          + 'compare a stale/partial draft)',
+      at: Date.now(),
+    };
+    try {
+      if (typeof window !== 'undefined') {
+        window.__FC_LAST_FULL_PROOF490__ = {
+          proof: proof490,
+          headId: digits490(targetHead490.verification_number
+            || targetHead490.nid_or_brn || targetHead490.nid
+            || targetHead490.brn_id),
+          headDob: targetHead490.dob
+            || targetHead490.date_of_birth || '',
+          at: proof490.at,
+        };
+      }
+    } catch (_) {}
+    return proof490;
+  }
   function applyConsentValue(vmHead,allVms,headTarget,want){
     // (v4.9.474) Normal + halnagad: consent value/checkbox
     // component update. Callers gate on completeness proof.
@@ -11964,7 +12913,7 @@
       return [...document.querySelectorAll('button')].find((b) =>
         !(b.closest && b.closest(
           '#fc-floating-root,#fc-helper-root,#fc-seq-status'))
-        && /সাবমিট করুন|submit/i.test(b.textContent || '')
+        && /সাবমিট করুন|জমা দিন|submit/i.test(b.textContent || '')
         && !/পিডিএফ|pdf/i.test(b.textContent || '')) || null;
     } catch (_) { return null; }
   }
@@ -11997,8 +12946,28 @@
       || btn.getAttribute && btn.getAttribute('aria-disabled') === 'true'
       || /v-btn--disabled|disabled/.test(String(btn.className || '')))
       : null;
+    // (plan §3) Submit must be rendered AND visible: a
+    // hidden/unmounted footer button is blocked exact, never
+    // a soft pass. No rect API (tests) counts as visible.
+    let submitVisible = false;
+    if (btn) {
+      try {
+        const rect = btn.getBoundingClientRect
+          ? btn.getBoundingClientRect() : null;
+        submitVisible = !rect || rect.height > 0;
+        if (submitVisible && typeof getComputedStyle === 'function') {
+          const cs = getComputedStyle(btn);
+          if (cs && (cs.display === 'none'
+              || cs.visibility === 'hidden')) {
+            submitVisible = false;
+          }
+        }
+      } catch (_) { submitVisible = true; }
+    }
     return { checkboxFound: !!el, checked, checkboxVisible,
-      submitFound: !!btn, submitDisabled };
+      submitFound: !!btn, submitVisible, submitDisabled,
+      submitLabel: btn
+        ? String(btn.textContent || '').trim() : '' };
   }
   async function fcVerifyConsentGate471(vmHead, allVms, headTarget) {
     // (v4.9.474) Normal + halnagad consent gate proof.
@@ -12010,15 +12979,26 @@
       // value alone is not proof. Actual checkbox must be
       // found, checked and visible, Submit enabled.
       if (state.checkboxFound && state.checked
-          && state.checkboxVisible
+          && state.checkboxVisible && state.submitFound
+          && state.submitVisible
           && state.submitDisabled === false) {
         return { ok: true, ...state, reason: '' };
       }
-      if (state.checked && !state.submitFound) {
-        // Submit not rendered yet (consent tab not mounted):
-        // checked checkbox is the available proof, named exact.
-        return { ok: true, ...state,
-          reason: 'Submit button not rendered yet' };
+      if (!state.submitFound) {
+        // (plan §3) Submit footer renders only on the consent
+        // tab: activate it (normal form) and re-prove. Still
+        // not rendered after attempts = blocked exact below.
+        try {
+          const vm490 = [vmHead, ...(allVms || [])].find((v) => v
+            && (Array.isArray(v.visibleTabs) || 'activeTab' in v)
+            && !(typeof isHalnagadUpdateVm === 'function'
+              && isHalnagadUpdateVm(v)));
+          if (vm490 && typeof vm490.goToTab === 'function') {
+            await vm490.goToTab(11);
+          } else if (vm490 && 'activeTab' in vm490) {
+            vm490.activeTab = 11;
+          }
+        } catch (_) {}
       }
       const el = consentCheckboxEl(allVms);
       if (el && !el.checked) {
@@ -12056,13 +13036,10 @@
     }
     state = fcConsentGateState471(vmHead, allVms, headTarget);
     if (state.checkboxFound && state.checked
-        && state.checkboxVisible
+        && state.checkboxVisible && state.submitFound
+        && state.submitVisible
         && state.submitDisabled === false) {
       return { ok: true, ...state, reason: '' };
-    }
-    if (state.checked && !state.submitFound) {
-      return { ok: true, ...state,
-        reason: 'Submit button not rendered yet' };
     }
     const reason = !state.checkboxFound
       ? 'consent checkbox not rendered on the consent section (section collapsed/not mounted) — Submit click would fail website validation'
@@ -12070,7 +13047,11 @@
         ? 'consent checkbox still unchecked after tick attempt'
         : !state.checkboxVisible
           ? 'consent checkbox hidden in collapsed consent section after expand attempts'
-          : 'Submit button still disabled after consent tick';
+          : !state.submitFound
+            ? 'Submit button not rendered on the consent section — consent gate blocked, not submitted'
+            : !state.submitVisible
+              ? 'Submit button hidden on the consent section — consent gate blocked, not submitted'
+              : 'Submit button still disabled after consent tick';
     return { ok: false, ...state, reason };
   }
 
@@ -12192,8 +13173,9 @@
   installSubmitClickWatcher479();
   // (v4.9.482) Auto-Fill website submit (Atik direction):
   // Request Submit segment is selection/show only. Auto-Fill
-  // clicks the bhata Submit button itself and confirms the
-  // website dialog (হ্যাঁ/Yes); it never calls the Request
+  // clicks the bhata Submit button itself (normal সাবমিট
+  // করুন -> নিশ্চিত করুন; halnagad জমা দিন direct); it never
+  // calls the Request
   // Submit/finalize API path. Submitted success toast then
   // drives the existing read-back/MongoDB submitted save.
   const fcWebsiteSubmitClaimed482 = new Set();
@@ -12204,6 +13186,9 @@
     } catch (_) {}
   }
   function fcConfirmYesBtn482() {
+    // (plan §4) Normal confirm is নিশ্চিত করুন only. হ্যাঁ /
+    // হ্যাঁ, চালিয়ে যান is the halnagad migration-offer
+    // dialog and is never clicked by Auto-Fill submit.
     try {
       if (typeof document === 'undefined'
           || !document.querySelectorAll) return null;
@@ -12215,7 +13200,7 @@
         const btns = d.querySelectorAll
           ? [...d.querySelectorAll('button')] : [];
         const yes = btns.find((b) => !b.disabled
-          && /^\s*(হ্যাঁ|yes|নিশ্চিত করুন|confirm)\s*$/i
+          && /^\s*(নিশ্চিত করুন|confirm)\s*$/i
             .test(String(b.textContent || '').trim()));
         if (yes) return yes;
       }
@@ -12223,7 +13208,49 @@
     } catch (_) { return null; }
   }
   async function fcAutofillWebsiteSubmit482(detail) {
-    const claimKey = String((detail && detail.claimKey) || '');
+    const d490 = detail || {};
+    // Draft/Tab View stop at consent (panel decision is the
+    // authority; this is defence if a mode is ever passed).
+    const mode490 = String(d490.mode || d490.finalMode || '');
+    if (mode490 === 'draft' || mode490 === 'tabview') {
+      fcWebsiteSubmitToast482('warning',
+        (mode490 === 'draft' ? 'Request Draft' : 'Tab View')
+        + ' selected — stopped at consent, not submitted.');
+      return { ok: false, reason: 'stop-at-consent' };
+    }
+    // Exact proof defence: a stored incomplete proof for
+    // this head blocks the click. No stored proof (injector
+    // reloaded) keeps the panel consent-ticked gate as the
+    // authority, as before.
+    try {
+      const stored490 = (typeof window !== 'undefined')
+        ? window.__FC_LAST_FULL_PROOF490__ : null;
+      const headKey490 = String(d490.headKey || '');
+      if (stored490 && stored490.proof
+          && !stored490.proof.allProven
+          && (!headKey490 || !stored490.headId
+            || headKey490.includes(stored490.headId))) {
+        fcWebsiteSubmitToast482('error',
+          'Auto-Fill submit stopped: Incomplete: '
+          + (stored490.proof.missing || []).join('; ')
+          + ' — website Submit not clicked.');
+        return { ok: false, reason: 'proof-incomplete',
+          proof: stored490.proof };
+      }
+      if (stored490 && stored490.proof
+          && stored490.proof.halnagad
+          && stored490.proof.allProven
+          && !stored490.proof.tabsSaved
+          && (!headKey490 || !stored490.headId
+            || headKey490.includes(stored490.headId))) {
+        fcWebsiteSubmitToast482('error',
+          'Auto-Fill submit stopped: halnagad earlier tabs '
+          + 'not proven tab-saved — জমা দিন not clicked.');
+        return { ok: false, reason: 'halnagad-tabs-not-saved',
+          proof: stored490.proof };
+      }
+    } catch (_) {}
+    const claimKey = String(d490.claimKey || '');
     if (claimKey && fcWebsiteSubmitClaimed482.has(claimKey)) {
       fcWebsiteSubmitToast482('warning',
         'Website Submit already started for this Auto-Fill '
@@ -12238,6 +13265,9 @@
         + 'found on the consent section — not submitted.');
       return { ok: false, reason: 'submit-button-not-found' };
     }
+    const label490 = String(btn.textContent || '').trim();
+    const hal490 = /জমা দিন/.test(label490)
+      || d490.halnagad === true;
     const disabled = !!(btn.disabled
       || (btn.getAttribute
         && btn.getAttribute('aria-disabled') === 'true')
@@ -12248,32 +13278,56 @@
         + 'disabled (consent not proven) — not submitted.');
       return { ok: false, reason: 'submit-disabled' };
     }
+    // Visible proof, same rule as the consent gate.
+    let visible490 = true;
+    try {
+      const rect490 = btn.getBoundingClientRect
+        ? btn.getBoundingClientRect() : null;
+      visible490 = !rect490 || rect490.height > 0;
+      if (visible490 && typeof getComputedStyle === 'function') {
+        const cs490 = getComputedStyle(btn);
+        if (cs490 && (cs490.display === 'none'
+            || cs490.visibility === 'hidden')) visible490 = false;
+      }
+    } catch (_) { visible490 = true; }
+    if (!visible490) {
+      fcWebsiteSubmitToast482('error',
+        'Auto-Fill submit stopped: website Submit button is '
+        + 'hidden on the consent section — not submitted.');
+      return { ok: false, reason: 'submit-hidden' };
+    }
     if (btn.scrollIntoView) {
       try { btn.scrollIntoView({ block: 'center' }); } catch (_) {}
     }
+    // Snapshot pre-existing field errors: only NEW validation
+    // after this click is this submit's exact failure.
+    const errsBefore490 = new Set(fcSubmitValidationErrors479());
     const clickedAt = Date.now();
     btn.click();
-    // Poll bounded: confirm dialog -> click হ্যাঁ/Yes once;
-    // validation error/toast -> exact stop; neither in 15s
-    // (slow network) -> exact status, never re-click Submit.
+    // (plan §4) Normal: সাবমিট করুন -> website validation ->
+    // নিশ্চিত করুন once. Halnagad: জমা দিন direct once after
+    // every earlier tab was tab-saved, no confirm dialog.
+    // Validation error/toast -> exact stop; neither outcome
+    // in 15s (slow network) -> exact status, never re-click.
     let confirmClicked = false;
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => {
         const t = setTimeout(r, 500);
         if (t && t.unref) t.unref();
       });
-      if (!confirmClicked) {
+      if (!hal490 && !confirmClicked) {
         const yes = fcConfirmYesBtn482();
         if (yes) {
           confirmClicked = true;
           yes.click();
           fcWebsiteSubmitToast482('warning',
-            'Website Submit clicked and confirm dialog accepted '
-            + '— waiting for website submitted result…');
+            'Website সাবমিট করুন clicked and নিশ্চিত করুন '
+            + 'accepted — waiting for website submitted result…');
           continue;
         }
       }
-      const errs = fcSubmitValidationErrors479();
+      const errs = fcSubmitValidationErrors479()
+        .filter((x) => !errsBefore490.has(x));
       const lastErr = (typeof window !== 'undefined'
         && window.__FC_LAST_WEBSITE_ERROR__) || null;
       const toastErr = lastErr && lastErr.at >= clickedAt
@@ -12287,22 +13341,42 @@
           + (errs.length ? errs.join('; ') : toastErr)
             .slice(0, 260));
         return { ok: false, reason: 'website-validation',
-          confirmClicked };
+          confirmClicked, halnagad: hal490 };
+      }
+      const href490 = (typeof window !== 'undefined'
+          && window.location && window.location.href) || '';
+      if (/\/submitted(\?|$)/.test(href490)) {
+        return { ok: true, reason: 'submitted-page',
+          confirmClicked, halnagad: hal490 };
       }
       if (confirmClicked && !fcSubmitConfirmOpen479()) {
-        return { ok: true, reason: 'confirm-accepted' };
+        return { ok: true, reason: 'confirm-accepted',
+          halnagad: false };
+      }
+      if (hal490 && !fcConsentSubmitBtn471()) {
+        // জমা দিন gone after click with no validation: the
+        // page moved on (submitted view replaces the form).
+        return { ok: true, reason: 'halnagad-submitted',
+          halnagad: true };
       }
     }
     fcWebsiteSubmitToast482('warning',
-      confirmClicked
-        ? 'Website confirm accepted, but no submitted result '
-          + 'or validation message in 15s (slow network) — '
-          + 'check the website page; Submit was not clicked again.'
-        : 'Website Submit clicked, but no confirm dialog or '
-          + 'validation message in 15s (slow network) — check '
-          + 'the highlighted tab; Submit was not clicked again.');
+      hal490
+        ? 'Halnagad জমা দিন clicked once, but no submitted '
+          + 'page or validation message in 15s (slow network) '
+          + '— check the website page; জমা দিন was not '
+          + 'clicked again.'
+        : confirmClicked
+          ? 'Website নিশ্চিত করুন accepted, but no submitted '
+            + 'result or validation message in 15s (slow '
+            + 'network) — check the website page; Submit was '
+            + 'not clicked again.'
+          : 'Website সাবমিট করুন clicked, but no নিশ্চিত করুন '
+            + 'dialog or validation message in 15s (slow '
+            + 'network) — check the highlighted tab; Submit '
+            + 'was not clicked again.');
     return { ok: false, reason: 'no-confirm-or-validation',
-      confirmClicked };
+      confirmClicked, halnagad: hal490 };
   }
   if (typeof fcOnWindow === 'function') {
     fcOnWindow(fcEvent('AUTOFILL_WEBSITE_SUBMIT'), (event) => {
@@ -12390,8 +13464,33 @@
       missing474.push('Earlier tabs not verified saved: '
         + seqOpts.skippedTabs.join(', '));
     }
+    // (plan §3) Fresh exact proof per section; consent ticks
+    // only when every section is proven. Gathered/skipped
+    // tabs block exact (halnagad submit posts consent only,
+    // earlier tabs must already be tab-saved).
+    const proof474 = fcFullProof490(payload, vmHead, vmMembers,
+      allVms, headTarget, targetMemberList, counts474, defs474,
+      extras474, { halnagad: true,
+        gathered: (seqOpts && seqOpts.gathered458) || [],
+        skippedTabs: (seqOpts && seqOpts.skippedTabs) || [],
+        // Tab Fill consent-only never proves earlier tabs
+        // were tab-saved; sequence/Request calls do.
+        skippedVerified: seqOpts && seqOpts.tabScope428
+          ? seqOpts.skippedVerified === true
+          : (seqOpts ? seqOpts.skippedVerified : undefined) });
+    if (proof474.cash.status === 'proven') {
+      for (let i474 = missing474.length - 1; i474 >= 0; i474--) {
+        if (/^Cash usage Tk/.test(missing474[i474])) {
+          missing474.splice(i474, 1);
+        }
+      }
+    }
+    for (const m474 of proof474.missing) {
+      if (!missing474.includes(m474)) missing474.push(m474);
+    }
     consentContext = { targetMemberList, counts: counts474,
-      defs: defs474, extras: extras474, at: Date.now(),
+      defs: defs474, extras: extras474, payload,
+      proof490: proof474, at: Date.now(),
       expiresAt: Date.now() + 600000, headId, headDob,
       binding: fcFormBinding(payload, 'halnagad', allVms),
       skippedTabs: [], kind: 'halnagad' };
@@ -12402,8 +13501,9 @@
       fcExpandConsentSection471(allVms);
       return { version: FC_INJECT_VERSION, success: false,
         consent: 'blocked', consentMissing: missing474,
-        message: 'Halnagad consent not ticked — missing: '
-          + missing474.join('; ')
+        proof490: proof474,
+        message: 'Incomplete: Halnagad consent not ticked — '
+          + 'missing: ' + missing474.join('; ')
           + '. Fix and press Auto-Fill to resume. '
           + 'Submit is manual.' };
     }
@@ -12413,19 +13513,23 @@
     const gate474 = await fcVerifyConsentGate471(
       vmHead, allVms, headTarget);
     if (!gate474.ok) {
+      applyConsentValue(vmHead, allVms, headTarget, false);
       return { version: FC_INJECT_VERSION, success: false,
         consent: 'blocked',
         consentMissing: ['Consent gate: ' + gate474.reason],
-        consentGate471: gate474,
-        message: 'Halnagad consent gate: ' + gate474.reason
+        consentGate471: gate474, proof490: proof474,
+        message: 'Incomplete: Halnagad consent gate: '
+          + gate474.reason
           + '. Fix and press Auto-Fill to resume. '
           + 'Submit is manual.' };
     }
-    return { version: FC_INJECT_VERSION, success: true,
+    proof474.consentGate = gate474;
+    return { version: FC_INJECT_VERSION,
+      success: proof474.allProven,
       consent: 'ticked', consentMissing: [],
-      consentGate471: gate474,
-      message: 'Halnagad consent auto-ticked (form complete, '
-        + 'Submit enabled). '
+      consentGate471: gate474, proof490: proof474,
+      message: 'Halnagad consent auto-ticked (all sections '
+        + 'proven, জমা দিন enabled). '
         + ((payload && payload._fcRequestMode)
           ? (payload._fcRequestTest
             ? 'Request Draft: not submitted.'
@@ -12507,6 +13611,20 @@
     }catch(_){}
     return freshExtras;
   }
+  function fcConsentProofMissing490(ctx, nodes, ht, photoResults) {
+    // (plan §3) Heal/manual-tick paths re-prove exact sections;
+    // a watcher heal can never re-tick against a missing proof.
+    if (!ctx || !ctx.payload) return [];
+    try {
+      const proof490 = fcFullProof490(ctx.payload, nodes.vmHead,
+        nodes.vmMembers, nodes.allVms, ht, ctx.targetMemberList,
+        ctx.counts, ctx.defs,
+        fcConsentFreshExtras(nodes, photoResults || null),
+        { halnagad: ctx.kind === 'halnagad' });
+      ctx.proof490 = proof490;
+      return proof490.missing || [];
+    } catch (_) { return ['exact proof re-read failed']; }
+  }
   function fcConsentReevaluateAfterHeal(reason, photoResults){
     // (v4.9.474) Watcher heal re-evaluation for the armed
     // form kind (normal or halnagad consent context).
@@ -12535,6 +13653,10 @@
       const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,
         nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,
         fcConsentFreshExtras(nodes,photoResults));
+      for (const m490 of fcConsentProofMissing490(
+          ctx, nodes, ht, photoResults)) {
+        if (!missing.includes(m490)) missing.push(m490);
+      }
       if(missing.length){
         applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
         consentManualUntick=false;
@@ -12551,6 +13673,7 @@
       void fcVerifyConsentGate471(nodes.vmHead, nodes.allVms, ht)
         .then((gate471) => {
           if (!gate471.ok) {
+            applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
             try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
               {detail:{kind:'warning',
                 text:'Consent gate: ' + gate471.reason}}));}catch(_){}
@@ -12589,6 +13712,9 @@
           return;
         }
         const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,fcConsentFreshExtras(nodes,null));
+        for (const m490 of fcConsentProofMissing490(ctx,nodes,ht,null)) {
+          if (!missing.includes(m490)) missing.push(m490);
+        }
         const cv=wrap.__vue__;
         const wantNow=cv&&cv.internalValue!==undefined?Number(cv.internalValue)===1:!!input.checked;
         if(missing.length){
@@ -17640,7 +18766,13 @@
     fcTabProgress436('tab-auto', done[done.length - 1] || 'consent',
       'filled', 'complete: ' + done.join(' → '));
     const out = { ...(lastDetail || {}), version: FC_INJECT_VERSION,
-      success: !gathered458.length, autofillMode428: 'tab-auto',
+      // (plan §3) Gathered empty is not proof: consent-tab
+      // exact proof must also be all-proven for success/green.
+      success: !gathered458.length
+        && !(lastDetail && lastDetail.proof490
+          && !lastDetail.proof490.allProven)
+        && !(lastDetail && lastDetail.consent === 'blocked'),
+      autofillMode428: 'tab-auto',
       gathered458, earlyDraft465,
       draftId: String((earlyDraft465 && earlyDraft465.draftId)
         || (lastDetail && lastDetail.draftId) || ''),
@@ -17652,8 +18784,14 @@
         ? 'Tab Auto gathered all tabs. Done: ' + (done.join(', ') || 'none')
           + '. Incomplete: ' + gathered458.join(' | ')
           + '. Fix and press Tab Auto to continue.'
-        : 'Tab Auto complete: ' + done.join(' → ')
-          + '. Consent checked last only when complete.')
+        : (lastDetail && lastDetail.proof490
+            && !lastDetail.proof490.allProven)
+          ? 'Incomplete: Tab Auto gathered all tabs. Done: '
+            + (done.join(', ') || 'none') + '. Missing: '
+            + (lastDetail.proof490.missing || []).join('; ')
+            + '. Fix and press Tab Auto to continue.'
+          : 'Tab Auto complete: ' + done.join(' → ')
+            + '. Consent checked last only when complete.')
         + (earlyDraft465 ? ' ' + earlyDraft465.message : '') };
     fcDispatchAutofill(payload, out);
     return out;
@@ -20026,9 +21164,56 @@
       // tab reported filled/complete without ever ticking the
       // checkbox, leaving Submit disabled. scopeIs428 limits
       // inner evaluation to the consent tab itself.
-      const consentEvaluate = !fcHalForm && !routeFlipped && scopeIs428('consent');
-      const consentMissing = consentEvaluate
+      const consentEvaluate = !fcHalForm && !routeFlipped && scopeIs428('consent')
+        // Request model prep has its own module save/read-back
+        // proof; Full page proof (photos stored etc.) must not
+        // fail it before Request uploads/saves anything.
+        && !seqOpts.requestModelOnly && !seqOpts.requestSynthetic
+        && !seqOpts.requestMode;
+      let consentMissing = consentEvaluate
         ? consentMissingFields(vmHead,vmMembers,allVms,headTarget,targetMemberList,counts,defs,consentExtras) : [];
+      // (plan §3) Fresh exact proof per section on the live
+      // model. Consent ticks, success/green, registry consent
+      // and website Submit all require every section proven;
+      // known missing/unfilled/pending/gathered can no longer
+      // show green "Auto-filled".
+      let proof490 = null;
+      if (consentEvaluate) {
+        let nodes490 = null;
+        try { nodes490 = getVueNodes(); } catch (_) {}
+        proof490 = fcFullProof490(payload,
+          (nodes490 && nodes490.vmHead) || vmHead,
+          (nodes490 && nodes490.vmMembers) || vmMembers,
+          (nodes490 && nodes490.allVms && nodes490.allVms.length)
+            ? nodes490.allVms : allVms,
+          headTarget, targetMemberList, counts, defs,
+          consentExtras, { halnagad: false,
+            gathered: seqOpts.gathered458 || [] });
+        const alias490 = { program: 'programme',
+          cash_usage: 'cash', verification: 'personal' };
+        consentMissing = consentMissing.filter((entry490) => {
+          const t490 = String(entry490);
+          if (/^Cash usage Tk/.test(t490)
+              && proof490.cash.status === 'proven') return false;
+          if (/photo/i.test(t490)
+              && proof490.photos.status === 'proven') return false;
+          if (optionUnfilled.includes(t490)) {
+            let key490 = '';
+            try { key490 = fcTabEntryKey435(t490); } catch (_) {}
+            if (key490 in alias490) key490 = alias490[key490];
+            if (proof490[key490]
+                && proof490[key490].status === 'proven') {
+              return false;
+            }
+          }
+          return true;
+        });
+        for (const m490 of proof490.missing) {
+          if (!consentMissing.includes(m490)) {
+            consentMissing.push(m490);
+          }
+        }
+      }
       // (v141) Partial normal flow: consent is never
       // ticked/removed before Verify. Keep the context so
       // post-Verify photo proof re-evaluates and ticks then.
@@ -20043,7 +21228,7 @@
       let consentGate471 = null;
       if (consentEvaluate) {
         const pendingPhoto = !!(photoResults && (photoResults.pendingVerification || photoResults.deferred));
-        consentContext = { targetMemberList, counts, defs, extras: consentExtras, at: Date.now(),
+        consentContext = { targetMemberList, counts, defs, extras: consentExtras, payload, proof490, at: Date.now(),
           expiresAt: Date.now() + ((pendingPhoto || preVerifyConsent) ? 1800000 : 600000),
           headId: fcPayloadHeadId(payload), headDob: fcPayloadHeadDob(payload),
           binding: fcFormBinding(payload,'normal',allVms),
@@ -20062,13 +21247,16 @@
               vmHead, allVms, headTarget);
             if (!consentGate471.ok) {
               consentWant = false;
+              applyConsentValue(vmHead,allVms,headTarget,false);
               consentMissing.push('Consent gate: '
                 + consentGate471.reason);
+            } else if (proof490) {
+              proof490.consentGate = consentGate471;
             }
           }
         }
       }
-      const consentNote=fcHalForm?' Consent: auto-ticks on the halnagad consent tab when complete.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (form complete, Submit enabled).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const consentNote=fcHalForm?' Consent: auto-ticks on the halnagad consent tab when complete.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (all sections proven on page, Submit enabled; filled on page, not server-verified).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
@@ -20078,9 +21266,18 @@
       const pendingNote = landing.pending.length
         ? ` Corrections pending (not landed yet — they will be retried on the next Auto-Fill): ${landing.pending.join('; ')}.`
         : '';
+      const success490 = consentEvaluate
+        ? !!(proof490 && proof490.allProven && consentWant
+            && !preVerifyConsent && !consentMissing.length)
+        : true;
+      const incomplete490 = consentEvaluate && !success490;
       const resultDetail = {
           version: FC_INJECT_VERSION,
-          success: true,
+          success: success490,
+          proof490,
+          incomplete490,
+          serverVerified: proof490
+            ? proof490.serverVerified : undefined,
           correctionsApplied: landing.landed.length,
           correctionsLanded: landing.landed,
           correctionsPending: landing.pending,
@@ -20104,7 +21301,12 @@
             && earlyDraft465.applicationId) || ''),
           familyIdLookupError: String((earlyDraft465
             && earlyDraft465.familyIdLookupError) || ''),
-          message: (alreadyFilled
+          message: (incomplete490
+            ? 'Incomplete: ' + (consentMissing.length
+                ? consentMissing.join('; ')
+                : 'exact proof not complete') + '. '
+            : '')
+            + (alreadyFilled
             ? `Already filled — nothing needed. ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}].${memberRowNote}${halnagadNote}${photoNote}${consentNote}`
             : `Auto-filled ${counts.totalMembers} member(s) [Male: ${counts.maleCount}, Female: ${counts.femaleCount}, Child: ${counts.childrenUnder18}] + Islam & Post Code.${memberRowNote}${unfilledNote}${gridNote}${halnagadNote}${reorderNote}${cashNote}${photoNote}${pendingNote}${consentNote}`)
             + (earlyDraft465 ? ' ' + earlyDraft465.message : '')
@@ -51801,7 +53003,15 @@ candidates.sort((a, b) => a.rank - b.rank);
         for (const x of list) {
           if (!x) continue;
           const fid = allowanceFieldId(x);
-          if (Number.isFinite(fid) && fid > 0 && !allowanceById.has(fid)) allowanceById.set(fid, x);
+          if (!Number.isFinite(fid) || fid <= 0) continue;
+          // (v4.9.489) A skeleton entry (null value) must never
+          // shadow a filled entry for the same field (MFS blank).
+          const prevEntry = allowanceById.get(fid);
+          if (!prevEntry
+              || (fcAllowanceValId489(prevEntry) === undefined
+                && fcAllowanceValId489(x) !== undefined)) {
+            allowanceById.set(fid, x);
+          }
         }
       }
       const pullAllowance = [...allowanceById.values()];
@@ -51809,14 +53019,35 @@ candidates.sort((a, b) => a.rank - b.rank);
         .find((x) => x && allowanceFieldId(x) === Number(fid));
       const allowanceValId = (fid) => {
         const e = allowanceEntry(fid);
-        return e ? pullId(e.allowance_program_additional_field_values_id) : undefined;
+        return e ? fcAllowanceValId489(e) : undefined;
       };
+      // (v4.9.489) Merge every PMT array fieldwise: the longest
+      // array can be the null skeleton while a shorter alias array
+      // holds the saved manual answers.
+      const pullPmtMerged489 = (() => {
+        const byQid = new Map();
+        const arrays = [pullPmt.pmtArray,
+          ...((pullPmt.pmtArrays) || [])];
+        for (const arr of arrays) {
+          if (!Array.isArray(arr)) continue;
+          for (const e of arr) {
+            const qid = fcPmtEntryQid489(e);
+            if (!Number.isFinite(qid) || qid <= 0) continue;
+            const vals = fcPmtEntryVals489(e);
+            const prevEntry = byQid.get(qid);
+            if (!prevEntry || (!prevEntry.vals.length && vals.length)) {
+              byQid.set(qid, { variable_id: qid, vals });
+            }
+          }
+        }
+        return byQid;
+      })();
       let pullMfsId = allowanceValId(138);
-      const pullMfsEntry = findPmtEntryIn(pullPmt.pmtArray, 138);
       if (pullMfsId === undefined) {
-        const pullMfsRaw = pullMfsEntry ? pullMfsEntry.sub_variables : undefined;
-        const subList = Array.isArray(pullMfsRaw) ? pullMfsRaw : [pullMfsRaw];
-        for (const s of subList) { const v = pullId(s); if (v !== undefined) { pullMfsId = v; break; } }
+        const mfsMerged = pullPmtMerged489.get(138);
+        if (mfsMerged && mfsMerged.vals.length) {
+          pullMfsId = pullId(mfsMerged.vals[0]);
+        }
       }
       // (v37) Fallback — the payment section's data.mfs_name: it
       // holds an id from the server's mfss list, so resolve its name
@@ -51863,7 +53094,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         .filter((x) => x && allowanceFieldId(x) > 0)
         .map((x) => {
           const fid = allowanceFieldId(x);
-          const vid = pullId(x.allowance_program_additional_field_values_id);
+          const vid = fcAllowanceValId489(x);
           const names = resolveProgramFieldName(pullProg.fields, fid, vid);
           return { field_id: fid, value_id: vid, field_name: names.fieldName, value_name: names.valueName };
         });
@@ -51879,10 +53110,10 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
 
       // PMT answers (all 24): question + answer names.
-      const pullPmtAnswers = (Array.isArray(pullPmt.pmtArray) ? pullPmt.pmtArray : [])
-        .filter((e) => e && Number(e.variable_id) > 0)
+      const pullPmtAnswers = [...pullPmtMerged489.values()]
+        .filter((e) => e.vals.length)
         .map((e) => {
-          const r = resolvePmtAnswer(pullPmt.pmtVariables, pullControls, e.variable_id, e.sub_variables);
+          const r = resolvePmtAnswer(pullPmt.pmtVariables, pullControls, e.variable_id, e.vals);
           return { variable_id: Number(e.variable_id), question: r.question, answers: r.answers };
         });
 
@@ -52051,9 +53282,28 @@ candidates.sort((a, b) => a.rank - b.rank);
         house_size: strOrUndef(d.house_size),
         // no_of_room is the PMT Q500 answer id (503 = 3 rooms), not a
         // room count — resolve it to the answer name for the panel.
-        no_of_room: pullId(d.no_of_room),
+        no_of_room: (() => {
+          // (v4.9.489) Rooms pull exact: scalar may be a count
+          // (1-20) or option id (501-520); Q500 merged answer is
+          // the fallback. Count must become the option id or the
+          // panel select renders blank.
+          let rid = pullId(d.no_of_room ?? d.no_of_rooms
+            ?? d.number_of_rooms);
+          if (rid === undefined) {
+            const q500 = pullPmtMerged489.get(500);
+            if (q500 && q500.vals.length) rid = pullId(q500.vals[0]);
+          }
+          if (rid !== undefined && rid >= 1 && rid <= 20) rid += 500;
+          return rid;
+        })(),
         no_of_room_name: (() => {
-          const rid = pullId(d.no_of_room);
+          let rid = pullId(d.no_of_room ?? d.no_of_rooms
+            ?? d.number_of_rooms);
+          if (rid === undefined) {
+            const q500 = pullPmtMerged489.get(500);
+            if (q500 && q500.vals.length) rid = pullId(q500.vals[0]);
+          }
+          if (rid !== undefined && rid >= 1 && rid <= 20) rid += 500;
           if (rid === undefined) return undefined;
           const r = resolvePmtAnswer(pullPmt.pmtVariables, pullControls, 500, rid);
           return r.answers[0] ? r.answers[0].name : undefined;
