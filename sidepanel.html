@@ -2496,29 +2496,23 @@
       margin-left: auto; border: 0; background: transparent; color: inherit;
       font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px;
     }
-    #helperCheckResult .nirikkha-score-line {
-      font-size: 12.5px; margin: 7px 0 0; font-variant-numeric: tabular-nums;
+    #helperCheckResult .nirikkha-scores {
+      display: flex; flex-wrap: wrap; gap: 4px 18px;
+      font-size: 13px; font-weight: 650; margin: 7px 0 0;
+      font-variant-numeric: tabular-nums;
+    }
+    #helperCheckResult .nirikkha-score b { font-size: 15px; color: #1c3b68; }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-score b { color: #bfdbfe; }
+    #helperCheckResult .nirikkha-score-reason {
+      font-size: 11.5px; color: #64748b; margin: 4px 0 0;
     }
     #helperCheckResult .nirikkha-stale {
       font-size: 11.5px; color: #b45309; margin: 5px 0 0;
     }
-    #helperCheckResult .nirikkha-filters {
-      display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
-      margin: 8px 0 0; font-size: 12px;
-    }
-    #helperCheckResult .nirikkha-filters select {
-      padding: 3px 6px; font-size: 12px; border: 1px solid #cbd5e1;
-      border-radius: 5px; background: #ffffff; color: #1e293b;
-    }
-    html[data-theme="dark"] #helperCheckResult .nirikkha-filters select {
-      background: #1e293b; color: #e2e8f0; border-color: #475569;
-    }
-    #helperCheckResult .nirikkha-filter-line,
     #helperCheckResult .nirikkha-select-bar {
       font-size: 12px; color: #475569; margin: 7px 0 0;
       display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
     }
-    html[data-theme="dark"] #helperCheckResult .nirikkha-filter-line,
     html[data-theme="dark"] #helperCheckResult .nirikkha-select-bar { color: #94a3b8; }
     #helperCheckResult .nirikkha-group-title {
       font-size: 12.5px; font-weight: 700; margin: 10px 0 4px;
@@ -2634,29 +2628,13 @@
       color: #ffffff; font-size: 22px; padding: 2px 8px;
     }
     #helperCheckResult .nirikkha-body { padding: 18px; }
-    #helperCheckResult .nirikkha-score-line {
+    #helperCheckResult .nirikkha-scores {
       background: #f6f8fb; border: 1px solid #d7dfe9;
       border-radius: 10px; padding: 12px 14px; margin: 0;
       font-size: 13.5px; font-weight: 650; color: #1e293b;
     }
-    html[data-theme="dark"] #helperCheckResult .nirikkha-score-line {
+    html[data-theme="dark"] #helperCheckResult .nirikkha-scores {
       background: #101c33; border-color: #2c3d5c; color: #e2e8f0;
-    }
-    #helperCheckResult .nirikkha-filters {
-      background: #f6f8fb; border: 1px solid #d7dfe9;
-      border-left: 4px solid #1c3b68; border-radius: 10px;
-      padding: 12px 14px; margin-top: 14px; gap: 10px 14px;
-    }
-    html[data-theme="dark"] #helperCheckResult .nirikkha-filters {
-      background: #101c33; border-color: #2c3d5c;
-      border-left-color: #7aa5dd;
-    }
-    #helperCheckResult .nirikkha-filters label {
-      font-size: 12px; font-weight: 650; color: #64748b;
-    }
-    #helperCheckResult .nirikkha-filters select {
-      border: 1px solid #d7dfe9; border-radius: 9px; padding: 8px 10px;
-      font-size: 13px; box-shadow: inset 0 1px 2px rgba(16,42,80,.05);
     }
     #helperCheckResult .nirikkha-group-title {
       font-size: 15px; font-weight: 700; color: #1c3b68; margin: 16px 0 6px;
@@ -3115,7 +3093,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.494';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.496';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);

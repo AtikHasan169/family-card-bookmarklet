@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.494-live';
+const CURRENT_VERSION_TAG = 'v4.9.496-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.494-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v349';
+const EXPECTED_INJECTOR_VERSION = 'v351';
 
 
 let injectorVersionKnown = '';
@@ -13297,10 +13297,13 @@ function initApp() {
       },
     };
   }
-  // (v490 §6-§10, v491 correction) AI panel খানা নিরীক্ষা:
-  // professional wrong-only report, plain table/list, ত্রুটি
-  // then সতর্কতা, no correct/pass rows or counts, filter by
-  // type/severity/state, exclude with reason, ঠিক করুন edit.
+  // (v490 §6-§10, v491 correction, v496) AI panel খানা
+  // নিরীক্ষা: professional wrong-only report, plain table/list,
+  // ত্রুটি then সতর্কতা, no correct/pass rows or counts, no
+  // ধরন/গুরুত্ব/অবস্থা filter in one check (that filter is only
+  // on the All Helper List), exclude with reason, ঠিক করুন.
+  // Header shows PMT calculated, Server Score when present,
+  // and audit score clearly.
   // No copy/note/select here — Atik is the entrant on this
   // page; copy/select/note live only in Helper page audit.
   // View/report only: score, rules and consent/Auto-Fill
@@ -13308,7 +13311,6 @@ function initApp() {
   let helperLastDetail490 = null;
   const nirikkhaState490 = {
     headKey: '', excluded: new Map(), selected: new Set(),
-    filterType: 'all', filterSeverity: 'all', filterState: 'all',
     note: '',
   };
   function nirikkhaHeadKey490() {
@@ -13424,16 +13426,13 @@ function initApp() {
       (f) => f.severity === 'high').length;
     const warningCount = wrong.length - errorCount;
     // Session-only, bound to head NID+DOB: different head clears
-    // filter/exclude/selection/note; identical finding on rerun
+    // exclude/selection/note; identical finding on rerun
     // keeps its state, a changed value is a new finding.
     const headKey = nirikkhaHeadKey490();
     if (headKey !== nirikkhaState490.headKey) {
       nirikkhaState490.headKey = headKey;
       nirikkhaState490.excluded = new Map();
       nirikkhaState490.selected = new Set();
-      nirikkhaState490.filterType = 'all';
-      nirikkhaState490.filterSeverity = 'all';
-      nirikkhaState490.filterState = 'all';
       nirikkhaState490.note = '';
     }
     const liveFps = new Set(wrong.map(fcNirikkhaFingerprint490));
@@ -13452,90 +13451,52 @@ function initApp() {
     const excluded = wrong.filter(
       (f) => excludedFps.has(fcNirikkhaFingerprint490(f)));
 
-    const scoreLine = document.createElement('div');
-    scoreLine.className = 'nirikkha-score-line';
-    scoreLine.textContent = 'স্কোর: ' + audit.score + '/100'
-      + ' · ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
-      + (excluded.length
-        ? ' · বাদ দেওয়া ' + excluded.length : '');
-    body.appendChild(scoreLine);
-
     const repaint = () => renderHelperCheckResult(
       helperLastDetail490, { repaint: true, auto: o.auto });
-    const typeCounts = new Map();
-    active.forEach((f) => typeCounts.set(f.categoryBn,
-      (typeCounts.get(f.categoryBn) || 0) + 1));
-    const activeErrors = active.filter(
-      (f) => f.severity === 'high').length;
-    const filterRow = document.createElement('div');
-    filterRow.className = 'nirikkha-filters';
-    const mkSelect = (labelText, value, options, onChange) => {
-      const label = document.createElement('label');
-      label.textContent = labelText + ' ';
-      const sel = document.createElement('select');
-      sel.setAttribute('aria-label', labelText);
-      options.forEach(([v, t]) => {
-        const opt = document.createElement('option');
-        opt.value = v; opt.textContent = t;
-        if (v === value) opt.selected = true;
-        sel.appendChild(opt);
-      });
-      sel.value = value;
-      sel.addEventListener('change', () => onChange(sel.value));
-      label.appendChild(sel);
-      return label;
+    // (v496) Clear three-score header: PMT calculated, Server
+    // Score when present, audit score. No one-check filter.
+    const calc496 = audit.pmtCalculated || null;
+    const server496 = audit.serverScore != null
+      ? audit.serverScore
+      : (calc496 && calc496.serverScore != null
+        ? calc496.serverScore : null);
+    const scoreLine = document.createElement('div');
+    scoreLine.className = 'nirikkha-scores';
+    const scoreSpan = (label, value, suffix) => {
+      const span = document.createElement('span');
+      span.className = 'nirikkha-score';
+      span.append(document.createTextNode(label + ': '));
+      const b = document.createElement('b');
+      b.textContent = value;
+      span.append(b);
+      if (suffix) span.append(document.createTextNode(suffix));
+      return span;
     };
-    filterRow.append(
-      mkSelect('ধরন', nirikkhaState490.filterType,
-        [['all', 'সব ধরন (' + active.length + ')'],
-          ...[...typeCounts.entries()].map(
-            ([t, n]) => [t, t + ' (' + n + ')'])],
-        (v) => { nirikkhaState490.filterType = v; repaint(); }),
-      mkSelect('গুরুত্ব', nirikkhaState490.filterSeverity,
-        [['all', 'সব (' + active.length + ')'],
-          ['high', 'ত্রুটি (' + activeErrors + ')'],
-          ['medium', 'সতর্কতা (' + (active.length - activeErrors)
-            + ')']],
-        (v) => { nirikkhaState490.filterSeverity = v; repaint(); }),
-      mkSelect('অবস্থা', nirikkhaState490.filterState,
-        [['all', 'সব'], ['active', 'সক্রিয়'],
-          ['excluded', 'বাদ দেওয়া']],
-        (v) => { nirikkhaState490.filterState = v; repaint(); }));
-    const resetBtn = document.createElement('button');
-    resetBtn.type = 'button';
-    resetBtn.className = 'nirikkha-action';
-    resetBtn.textContent = 'সব';
-    resetBtn.addEventListener('click', () => {
-      nirikkhaState490.filterType = 'all';
-      nirikkhaState490.filterSeverity = 'all';
-      nirikkhaState490.filterState = 'all';
-      repaint();
-    });
-    filterRow.appendChild(resetBtn);
-    body.appendChild(filterRow);
-
-    const shown = active.filter((f) =>
-      (nirikkhaState490.filterType === 'all'
-        || f.categoryBn === nirikkhaState490.filterType)
-      && (nirikkhaState490.filterSeverity === 'all'
-        || (nirikkhaState490.filterSeverity === 'high'
-          ? f.severity === 'high' : f.severity !== 'high')));
-    const filterParts = [];
-    if (nirikkhaState490.filterType !== 'all') {
-      filterParts.push(nirikkhaState490.filterType);
+    scoreLine.append(scoreSpan('PMT স্কোর (হিসাব করা)',
+      calc496 && calc496.available ? String(calc496.score) : '—',
+      calc496 && calc496.available && calc496.match ? ' ✓' : ''));
+    if (server496 != null) {
+      scoreLine.append(scoreSpan('সার্ভার স্কোর', String(server496),
+        calc496 && calc496.available
+          ? (calc496.match ? ' · মিলেছে ✓'
+            : ' · মিলেনি (পার্থক্য '
+              + (calc496.difference > 0 ? '+' : '')
+              + calc496.difference + ')')
+          : ''));
     }
-    if (nirikkhaState490.filterSeverity !== 'all') {
-      filterParts.push(nirikkhaState490.filterSeverity === 'high'
-        ? 'ত্রুটি' : 'সতর্কতা');
+    scoreLine.append(scoreSpan('নিরীক্ষা স্কোর',
+      audit.score + '/100',
+      ' · ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
+        + (excluded.length
+          ? ' · বাদ দেওয়া ' + excluded.length : '')));
+    body.appendChild(scoreLine);
+    if (calc496 && !calc496.available && calc496.reason) {
+      const reason = document.createElement('div');
+      reason.className = 'nirikkha-score-reason';
+      reason.textContent = calc496.reason;
+      body.appendChild(reason);
     }
-    const filterLabel = filterParts.join(' · ');
-    if (filterLabel) {
-      const fl = document.createElement('div');
-      fl.className = 'nirikkha-filter-line';
-      fl.textContent = 'ফিল্টার: ' + filterLabel
-        + ' — দেখানো হচ্ছে ' + shown.length + 'টি';
-      body.appendChild(fl);
-    }
+    const shown = active.slice();
 
     const findingRow = (f, isExcluded) => {
       const fp = fcNirikkhaFingerprint490(f);
@@ -13628,17 +13589,12 @@ function initApp() {
       return li;
     };
 
-    if (nirikkhaState490.filterState !== 'excluded') {
+    {
       if (!wrong.length) {
         const ok = document.createElement('div');
         ok.className = 'nirikkha-empty';
         ok.textContent = 'কোনো সমস্যা পাওয়া যায়নি।';
         body.appendChild(ok);
-      } else if (!shown.length && active.length) {
-        const empty = document.createElement('div');
-        empty.className = 'nirikkha-empty';
-        empty.textContent = 'এই ফিল্টারে কোনো সমস্যা নেই।';
-        body.appendChild(empty);
       }
       [['high', 'ত্রুটি'], ['warning', 'সতর্কতা']].forEach(
         ([key, label]) => {
@@ -13654,8 +13610,7 @@ function initApp() {
           body.append(gt, list);
         });
     }
-    if (excluded.length
-        && nirikkhaState490.filterState !== 'active') {
+    if (excluded.length) {
       const wrap = document.createElement('div');
       wrap.className = 'nirikkha-excluded';
       const gt = document.createElement('div');
