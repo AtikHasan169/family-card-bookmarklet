@@ -50,11 +50,16 @@
  * box layout kept. One-check result always opens in a popup
  * (list row, JSON, PDF, current panel); full/list check and
  * multi-file check show summary only, tap one for its popup.
- * List ধরন filter, PMT scores, Add as note, ID copy kept. */
+ * List ধরন filter, PMT scores, Add as note, ID copy kept.
+ * helper-v69: Helper vibe matched to previous/AI glass
+ * (ambient, button colours, typography, spacing, boxes,
+ * popup); আবেদন আইডি display/copy uses exact family_id /
+ * application_id only — preview/record/draft IDs are never
+ * relabelled as the application ID. */
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v68';
+    var HELPER_VERSION = 'helper-v69';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -475,11 +480,53 @@
       }
       return null;
     }
+    // (helper-v69) Exact আবেদন আইডি source. Checked cause of
+    // the mismatch: normalizeRow picked preview_id first into
+    // row.id and the row/popup labelled any 10-digit row.id as
+    // আবেদন আইডি, so an internal preview/record ID was shown
+    // and copied instead of the real family/application ID
+    // (the website list's ফ্যামিলি কার্ড আইডি). Only exact
+    // family_id / application_id fields (10-digit, never the
+    // preview/record/draft ID) may stand as আবেদন আইডি;
+    // খসড়া আইডি only from exact draft_id (8-digit).
+    function exactId498(value, len, exclude) {
+      var d = digits(value == null ? '' : value);
+      if (d.length !== len) return '';
+      if (exclude && exclude.indexOf(d) >= 0) return '';
+      return d;
+    }
+    function exactIds498(sources, exclude) {
+      sources = (sources || []).filter(function (c) {
+        return c && typeof c === 'object';
+      });
+      var familyKeys = ['family_id', 'familyId', 'family_card_id',
+        'familyCardId'];
+      var appKeys = ['application_id', 'applicationId'];
+      var draftKeys = ['draft_id', 'draftId'];
+      function scan(keys, len) {
+        for (var i = 0; i < sources.length; i++) {
+          for (var j = 0; j < keys.length; j++) {
+            var hit = exactId498(sources[i][keys[j]], len, exclude);
+            if (hit) return hit;
+          }
+        }
+        return '';
+      }
+      var familyId = scan(familyKeys, 10);
+      var applicationId = familyId || scan(appKeys, 10);
+      return {
+        familyId: familyId,
+        applicationId: applicationId,
+        draftId: scan(draftKeys, 8)
+      };
+    }
     function normalizeRow(r, kind) {
       r = r || {};
       var id = pick(r, ['preview_id', 'application_id', 'draft_id', 'id']);
       var name = pick(r, ['applicant_name_bn', 'applicant_name', 'name_bn', 'name_en', 'name', 'head_name_bn', 'head_name']);
-      var containers = [r, r.application, r.head, r.applicant].filter(function (c) { return c && typeof c === 'object'; });
+      var containers = [r, r.application, r.data && r.data.application,
+        r.data, r.summary, r.beneficiary, r.head, r.applicant]
+        .filter(function (c) { return c && typeof c === 'object'; });
       var verified = '';
       var status = '';
       containers.forEach(function (c) {
@@ -505,6 +552,9 @@
       else if (verified === 0 || verified === '0' || verified === false
         || verifiedText === 'no' || verifiedText === 'unverified' || verifiedText === 'pending') status = status || 'unverified';
       var recordId = String(pick(r, ['id']) || '');
+      var previewId498 = String(pick(r, ['preview_id']) || '');
+      var exact498 = exactIds498(containers,
+        [digits(previewId498), digits(recordId)].filter(Boolean));
       var serverScore = serverScoreFrom(r);
       return {
         raw: r, kind: kind, id: String(id || ''),
@@ -513,10 +563,12 @@
         nid: String(pick(r, ['nid_or_brn', 'nid', 'brn', 'verification_number', 'national_id']) || ''),
         dob: auditDobInfo(r).iso || auditDobInfo(r).display || '',
         status: String(status || ''), verified: verified, rejectCount: rejectCount,
-        recordId: recordId, previewId: String(pick(r, ['preview_id']) || ''),
+        recordId: recordId, previewId: previewId498,
         serverScore: serverScore ? serverScore.value : null,
         serverScorePath: serverScore ? serverScore.path : '',
-        applicationId: String(pick(r, ['application_id']) || ''),
+        familyId: exact498.familyId,
+        applicationId: exact498.applicationId,
+        draftId: exact498.draftId,
         migrateSource: String(pick(r, ['migrate_source']) || ''),
         date: String(pick(r, ['created_at', 'submitted_at', 'updated_at', 'application_date', 'date']) || ''),
         updated: String(pick(r, ['updated_at', 'modified_at']) || ''),
@@ -2268,15 +2320,17 @@
       return helperState.nirikkha491[key];
     }
     function nirikkhaIds491(audit) {
-      var id = audit && audit.id ? String(audit.id) : '';
-      if (!id && audit && audit.key) {
-        var m = String(audit.key).match(/^(?:applied|drafts|halnagad-drafts|migration-drafts|not-listed):(\d+)$/);
-        if (m) id = m[1];
+      // (helper-v69) Exact fields only: audit.id / audit.key
+      // carry the preview/record ID and must never be shown
+      // or copied as আবেদন আইডি.
+      if (!audit || typeof audit !== 'object') {
+        return { applicationId: '', draftId: '' };
       }
-      var d = digits(id);
-      if (/^\d{10}$/.test(d)) return { applicationId: d, draftId: '' };
-      if (/^\d{8}$/.test(d)) return { applicationId: '', draftId: d };
-      return { applicationId: '', draftId: '' };
+      var exclude = [digits(audit.previewId || ''),
+        digits(audit.recordId || '')].filter(Boolean);
+      var exact = exactIds498([audit], exclude);
+      return { applicationId: exact.applicationId,
+        draftId: exact.draftId };
     }
     function auditFindingsHtml(audit, ctx) {
       ctx = ctx || {};
@@ -2297,10 +2351,17 @@
       var excluded = wrong.filter(function (f) {
         return !!st.excluded[nirikkhaFingerprint491(f)];
       });
-      var errorCount = wrong.filter(function (f) {
-        return f.severity === 'high';
-      }).length;
-      var warningCount = wrong.length - errorCount;
+      // Saved audit counts exact (topFindings is capped, so
+      // recounting shown findings can differ from main Helper).
+      var savedIdx498 = audit && audit.problemIndex;
+      var errorCount = savedIdx498 && savedIdx498.errors != null
+        ? Number(savedIdx498.errors)
+        : wrong.filter(function (f) {
+          return f.severity === 'high';
+        }).length;
+      var warningCount = savedIdx498 && savedIdx498.warnings != null
+        ? Number(savedIdx498.warnings)
+        : wrong.length - errorCount;
       var ids = nirikkhaIds491(audit);
       var headName = ctx.headName
         || (audit && audit.summary && audit.summary.headName) || '';
@@ -2374,13 +2435,13 @@
       if (ids.applicationId) {
         idHtml = ' <button type="button" class="fch-nir-id" '
           + 'data-nir-copy-id="' + esc(ids.applicationId) + '" '
-          + 'title="আবেদন আইডি কপি করুন">আবেদন আইডি: '
-          + esc(ids.applicationId) + ' ⧉</button>';
+          + 'title="আবেদন আইডি কপি করুন" aria-label="আবেদন আইডি কপি করুন"><span>আবেদন আইডি: '
+          + esc(ids.applicationId) + '</span>' + fchIcon('copy') + '</button>';
       } else if (ids.draftId) {
         idHtml = ' <button type="button" class="fch-nir-id is-draft" '
           + 'data-nir-copy-id="' + esc(ids.draftId) + '" '
-          + 'title="খসড়া আইডি কপি করুন">খসড়া আইডি: '
-          + esc(ids.draftId) + ' ⧉</button>';
+          + 'title="খসড়া আইডি কপি করুন" aria-label="খসড়া আইডি কপি করুন"><span>খসড়া আইডি: '
+          + esc(ids.draftId) + '</span>' + fchIcon('copy') + '</button>';
       }
       var notChecked = nirikkhaNotCheckedBn491(audit && audit.notChecked);
       // (helper-v67) Clear three-score header on every one-check
@@ -3605,6 +3666,20 @@
         source: String(meta.source || meta.listKind || ''),
         photos: normalized.photos,
         listKind: meta.listKind || '', id: String(meta.id || pick(head, ['id']) || ''),
+        familyId: exactIds498([meta, app, payload,
+          payload && payload.data,
+          payload && payload.data && payload.data.application,
+          head], [digits(meta.previewId || ''),
+          digits(meta.recordId || '')].filter(Boolean)).familyId,
+        applicationId: exactIds498([meta, app, payload,
+          payload && payload.data,
+          payload && payload.data && payload.data.application,
+          head], [digits(meta.previewId || ''),
+          digits(meta.recordId || '')].filter(Boolean)).applicationId,
+        draftId: exactIds498([meta, app, payload,
+          payload && payload.data,
+          payload && payload.data && payload.data.application,
+          head], []).draftId,
         auditVersion: AUDIT_SCHEMA_VERSION,
         score: score, findings: findings, advisories: advisories, notChecked: notChecked, batchSignals: batchSignals,
         counts: {
@@ -3783,7 +3858,7 @@
         + '<p style="text-align:center;margin:4px 0 12px">A4 field copy — sensitive identity/bank numbers are intentionally minimised.</p>'
         + '<table><tbody>'
         + '<tr><th>Head</th><td>' + esc(pick(head, ['name_bn', 'name_en', 'name']) || '') + '</td>'
-        + '<th>Application ID</th><td>' + esc((audit && audit.id) || pick(head, ['application_id', 'id']) || '') + '</td></tr>'
+        + '<th>Application ID</th><td>' + esc(nirikkhaIds491(audit || {}).applicationId || exactIds498([head, normalized && normalized.app], []).applicationId || '') + '</td></tr>'
         + '<tr><th>Village / address</th><td>' + esc(pick(head, ['village', 'village_name', 'address_text', 'address']) || '') + '</td>'
         + '<th>Ward</th><td>' + esc(pick(head, ['ward_no', 'ward']) || '') + '</td></tr>'
         + '<tr><th>Mobile (masked)</th><td>' + esc(maskedMobile) + '</td>'
@@ -5006,7 +5081,7 @@
     }
     async function checkRow(row) {
       var payload = await fetchApplication(row);
-      var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
+      var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id, familyId: row.familyId || '', applicationId: row.applicationId || '', draftId: row.draftId || '', previewId: row.previewId || '', recordId: row.recordId || '' });
       var detailScore = serverScoreFrom(payload);
       if (detailScore) { row.serverScore = detailScore.value; row.serverScorePath = detailScore.path; }
       audit.serverScore = row.serverScore == null ? null : row.serverScore;
@@ -5017,6 +5092,9 @@
         audit.pmtCalculated.difference = audit.serverScore - audit.pmtCalculated.score;
         audit.pmtCalculated.match = audit.pmtCalculated.score === audit.serverScore;
       }
+      if (audit.applicationId) row.applicationId = audit.applicationId;
+      if (audit.familyId) row.familyId = audit.familyId;
+      if (audit.draftId) row.draftId = audit.draftId;
       row.pmtCalculated = audit.pmtCalculated || null;
       if (payload && payload._pdfOnly) {
         audit.findings.unshift(makeAuditFinding('medium', 'JSON পাওয়া যায়নি; PDF আছে, কিন্তু বিস্তারিত যাচাই করা যায়নি', 'FC-PDF'));
@@ -5031,7 +5109,7 @@
       }
       audit.problemIndex = problemIndex492(audit);
       var stored = {
-        key: audit.key, listKind: audit.listKind, id: audit.id, recordId: row.recordId || '', auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
+        key: audit.key, listKind: audit.listKind, id: audit.id, recordId: row.recordId || '', familyId: audit.familyId || '', applicationId: audit.applicationId || '', draftId: audit.draftId || '', previewId: row.previewId || '', auditVersion: AUDIT_SCHEMA_VERSION, score: audit.score,
         problemIndex: audit.problemIndex,
         counts: audit.counts, topFindings: audit.findings.slice(0, 20), advisories: (audit.advisories || []).slice(0, 20), notChecked: (audit.notChecked || []).slice(0, 20), batchSignals: audit.batchSignals || {}, summary: audit.summary,
         serverScore: audit.serverScore, serverScorePath: audit.serverScorePath, pmtCalculated: audit.pmtCalculated || null,
@@ -5731,21 +5809,21 @@
       verified: '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.3 2.3 2.3 4.7-5"/>',
       pending: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
       edited: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/>',
-      search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
-      refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.8v4h-4"/>',
+      search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+      refresh: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
       print: '<path d="M7 8V3.5h10V8M7 17H4.5V8.5h15V17H17"/><path d="M7 14h10v6.5H7z"/>',
-      copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M5.5 15h-1v-10h10v1"/>',
-      download: '<path d="M12 3.5v11M7.5 10.5 12 15l4.5-4.5M4.5 20.5h15"/>',
+      copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+      download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
       stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
       desktop: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
-      trash: '<path d="M4.5 6.5h15M9.5 6V3.8h5V6M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"/>',
+      trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>',
       list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
-      file: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>',
+      file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
       sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5 5l1.6 1.6M17.4 17.4L19 19M19 5l-1.6 1.6M6.6 17.4L5 19"/>',
-      moon: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/>'
+      moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
     };
     function fchIcon(name) {
-      return '<svg class="fch-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+      return '<svg class="fch-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
         + (FCH_ICON_PATHS[name] || FCH_ICON_PATHS.file) + '</svg>';
     }
     function fchLabel(name, label) {
@@ -6346,6 +6424,63 @@
         '#fc-helper-root .fch-nir-id{font-size:12.5px;font-weight:750;padding:4px 10px;border-radius:999px}' +
         '#fc-helper-root .fch-footer{font-size:12px;line-height:1.5}' +
         '@media(max-width:760px){#fc-helper2-panel{font-size:13.5px}#fc-helper-root .fch-applicant-name{font-size:13.5px}#fc-helper-root .fch-applicant-meta,#fc-helper-root .fch-applicant-place,#fc-helper-root .fch-row-date{font-size:11.5px}#fc-helper-root .fch-card-head .fch-title,#fc-helper-root .fch-box-head .fch-title{font-size:16px}#fc-helper-root .fch-box-body{padding:14px}#fc-helper-root .fch-popup-body{padding:14px}#fc-helper-root .fch-action-grid .fch-btn{font-size:12px}}' +
+        /* (helper-v69) Vibe match: previous/AI glass exactly.
+           Ambient, button colours, typography, spacing, boxes
+           and popup use the AI panel tokens; button colours
+           restored to previous (accent blue, emerald green,
+           danger red, dark, copy dark-slate pill, Check
+           JSON/PDF blue, row check blue). This layer is last
+           so plain/subtle layers cannot wash it out. */
+        '#fc-helper2-panel{background:radial-gradient(520px 260px at 8% -80px,rgba(59,130,246,.58),rgba(59,130,246,0) 70%),radial-gradient(460px 240px at 96% 8%,rgba(16,185,129,.48),rgba(16,185,129,0) 72%),radial-gradient(520px 320px at 50% 108%,rgba(99,102,241,.28),rgba(99,102,241,0) 74%),linear-gradient(180deg,#dbeafe 0%,#eef2ff 190px,#f8fafc 460px,#ecfdf5 100%)!important}' +
+        '#fc-helper-root.fch-dark #fc-helper2-panel{background:radial-gradient(520px 260px at 8% -80px,rgba(59,130,246,.38),rgba(59,130,246,0) 70%),radial-gradient(460px 240px at 96% 8%,rgba(16,185,129,.3),rgba(16,185,129,0) 72%),linear-gradient(180deg,#172033 0%,#09090b 420px,#06251d 100%)!important}' +
+        '#fc-helper-root .fch-body{background:transparent!important;padding:14px;gap:12px}' +
+        '#fc-helper-root.fch-dark .fch-body{background:transparent!important}' +
+        '#fc-helper-root .fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger):not(.fch-copy-btn),#fc-helper-root .fch-icon-btn{background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(226,232,240,.56))!important;color:#1e293b!important;border:1px solid rgba(255,255,255,.72)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.72),inset 0 -1px 0 rgba(15,23,42,.16),0 8px 18px -12px rgba(15,23,42,.55)!important}' +
+        '#fc-helper-root .fch-btn-accent{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92))!important;color:#fff!important;border-color:rgba(255,255,255,.58)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.58),inset 0 -1px 0 rgba(30,64,175,.32),0 8px 20px -9px rgba(37,99,235,.85)!important}' +
+        '#fc-helper-root .fch-btn-emerald{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(52,211,153,.95),rgba(5,150,105,.92))!important;color:#fff!important;border-color:rgba(255,255,255,.58)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.58),inset 0 -1px 0 rgba(6,95,70,.32),0 8px 20px -9px rgba(5,150,105,.85)!important}' +
+        '#fc-helper-root .fch-btn-danger{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.5),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(248,113,113,.95),rgba(220,38,38,.92))!important;color:#fff!important;border-color:rgba(255,255,255,.58)!important}' +
+        '#fc-helper-root .fch-btn-dark{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.42),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.96),rgba(9,9,11,.94))!important;color:#fff!important}' +
+        '#fc-helper-root button[data-act="check-json"],#fc-helper-root button[data-act="check-pdf"]{background:radial-gradient(120px 42px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92))!important;color:#fff!important;border-color:rgba(255,255,255,.58)!important}' +
+        '#fc-helper-root .fch-copy-btn{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.32),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(71,85,105,.96),rgba(30,41,59,.94))!important;color:#f8fafc!important;border:1px solid rgba(148,163,184,.55)!important;border-radius:999px!important;font-weight:800!important;text-shadow:0 1px 2px rgba(15,23,42,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 10px 20px -14px rgba(15,23,42,.8)!important}' +
+        '#fc-helper-root .fch-copy-btn.is-copied{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.36),rgba(255,255,255,0) 72%),linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}' +
+        '#fc-helper-root .fch-row-action.is-primary{background:radial-gradient(90px 34px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.95),rgba(37,99,235,.92))!important;border:1px solid rgba(255,255,255,.58)!important;color:#fff!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.58),0 8px 18px -10px rgba(37,99,235,.85)!important}' +
+        '#fc-helper-root .fch-row-action:not(.is-primary){background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.72),rgba(226,232,240,.56))!important;border:1px solid rgba(255,255,255,.72)!important;color:#334155!important}' +
+        '#fc-helper-root.fch-dark .fch-btn:not(.fch-btn-dark):not(.fch-btn-accent):not(.fch-btn-emerald):not(.fch-btn-danger):not(.fch-copy-btn),#fc-helper-root.fch-dark .fch-icon-btn,#fc-helper-root.fch-dark .fch-row-action:not(.is-primary){background:radial-gradient(90px 34px at 50% 0%,rgba(255,255,255,.24),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(63,63,70,.7),rgba(39,39,42,.58))!important;border-color:rgba(255,255,255,.2)!important;color:#fafafa!important}' +
+        /* Popup readable frosted glass: opaque enough that
+           background text never shows through; stronger dim
+           + backdrop blur. Icons match AI Feather set: btn
+           13px, xs 12px, row/nav 15px, stroke 2, currentColor,
+           centred with 6px gap. ID copy button clear. */
+        '#fc-helper-root .fch-popup-backdrop{background:rgba(15,23,42,.62)!important;-webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%)}' +
+        '#fc-helper-root .fch-popup-box{background:radial-gradient(320px 130px at 4% -55px,rgba(59,130,246,.2),rgba(59,130,246,0) 72%),radial-gradient(300px 130px at 98% -60px,rgba(16,185,129,.18),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(255,255,255,.97),rgba(239,246,255,.95))!important;color:#172033;-webkit-backdrop-filter:blur(20px) saturate(165%);backdrop-filter:blur(20px) saturate(165%)}' +
+        '#fc-helper-root.fch-dark .fch-popup-box{background:radial-gradient(320px 130px at 4% -55px,rgba(59,130,246,.22),rgba(59,130,246,0) 72%),radial-gradient(300px 130px at 98% -60px,rgba(16,185,129,.16),rgba(16,185,129,0) 72%),linear-gradient(180deg,rgba(39,39,42,.97),rgba(24,24,27,.96))!important;color:#f8fafc}' +
+        '#fc-helper-root .fch-popup-score,#fc-helper-root .fch-nir-note-panel{background:linear-gradient(180deg,rgba(255,255,255,.94),rgba(239,246,255,.92))!important}' +
+        '#fc-helper-root.fch-dark .fch-popup-score,#fc-helper-root.fch-dark .fch-nir-note-panel{background:linear-gradient(180deg,rgba(39,39,42,.94),rgba(24,24,27,.92))!important}' +
+        '#fc-helper-root .fch-btn .fch-icon{width:13px;height:13px;flex:0 0 13px;display:block}' +
+        '#fc-helper-root .fch-btn-xs .fch-icon{width:12px;height:12px;flex-basis:12px}' +
+        '#fc-helper-root .fch-row-action .fch-icon,#fc-helper-root .fch-nav-icon .fch-icon{width:15px;height:15px;flex-basis:15px}' +
+        '#fc-helper-root .fch-btn,#fc-helper-root .fch-row-action{align-items:center;justify-content:center;gap:6px}' +
+        '#fc-helper-root .fch-btn-label{display:inline-flex;align-items:center;line-height:1.3}' +
+        '#fc-helper-root .fch-nir-id{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:6px 12px;border-radius:999px;font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.55),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(96,165,250,.97),rgba(37,99,235,.95))!important;color:#fff!important;border:1px solid rgba(255,255,255,.65)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 8px 18px -10px rgba(37,99,235,.85)!important;cursor:pointer}' +
+        '#fc-helper-root .fch-nir-id .fch-icon{width:13px;height:13px;flex:0 0 13px}' +
+        '#fc-helper-root .fch-nir-id.is-draft{background:radial-gradient(90px 30px at 35% 0%,rgba(255,255,255,.82),rgba(255,255,255,0) 72%),linear-gradient(180deg,rgba(255,255,255,.9),rgba(226,232,240,.85))!important;color:#1e293b!important}' +
+        '#fc-helper-root .fch-nir-id.is-copied{background:linear-gradient(180deg,#16a34a,#166534)!important;color:#fff!important;border-color:#14532d!important}' +
+        /* Compact list rows: scores two lines, no large gaps. */
+        '#fc-helper-root .fch-body{padding:10px;gap:8px}' +
+        '#fc-helper-root .fch-table{table-layout:fixed;width:100%;border-spacing:0 6px}' +
+        '#fc-helper-root .fch-col-select{width:28px}' +
+        '#fc-helper-root .fch-col-applicant{width:auto;min-width:0}' +
+        '#fc-helper-root .fch-col-status{width:92px}' +
+        '#fc-helper-root .fch-col-score{display:table-cell!important;width:188px}' +
+        '#fc-helper-root .fch-col-actions{width:150px}' +
+        '#fc-helper-root .fch-row-box td{padding:8px 8px;vertical-align:middle}' +
+        '#fc-helper-root .fch-applicant-name,#fc-helper-root .fch-applicant-meta,#fc-helper-root .fch-applicant-place,#fc-helper-root .fch-row-note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}' +
+        '#fc-helper-root .fch-plain-score{white-space:nowrap;line-height:1.4;font-size:12.5px}' +
+        '#fc-helper-root .fch-status-stack{display:flex;flex-direction:column;gap:2px;align-items:flex-start}' +
+        '#fc-helper-root .fch-row-actions{display:flex;gap:4px;justify-content:flex-end}' +
+        '#fc-helper-root .fch-row-action{width:27px;height:32px;min-height:32px;flex:0 0 27px;padding:0;border-radius:9px}' +
+        '#fc-helper-root .fch-nir-id{min-height:28px;padding:4px 9px;font-size:12px}' +
+        '@media(max-width:760px){#fc-helper-root .fch-col-status{width:78px}#fc-helper-root .fch-col-score{width:158px}#fc-helper-root .fch-col-actions{width:140px}#fc-helper-root .fch-plain-score{font-size:11.5px}}' +
         '</style>' +
         '<section id="fc-helper2-panel" aria-label="Family Card Helper"></section>';
       document.body.appendChild(root);
@@ -6445,11 +6580,7 @@
       return String((a && a.label) || 'Application');
     }
     function auditIdLabel(a) {
-      var id = a && a.id ? String(a.id) : '';
-      if (!id && a && a.key) {
-        var m = String(a.key).match(/^(?:applied|drafts|halnagad-drafts|migration-drafts|not-listed):(\d+)$/);
-        if (m) id = m[1];
-      }
+      var id = nirikkhaIds491(a || {}).applicationId;
       return id ? 'Application ID: ' + id : '';
     }
     function jsonCheckHtml() {
@@ -6529,15 +6660,21 @@
       var audit = helperState.lastAudit;
       if (!key || !audit || audit.key !== key) return '';
       var row = helperState.rows.find(function (r) { return r.key === key; });
-      var ids = nirikkhaIds491(audit);
+      var ids = nirikkhaIds491(row ? Object.assign({}, audit, {
+        familyId: audit.familyId || row.familyId || '',
+        applicationId: audit.applicationId || row.applicationId || '',
+        draftId: audit.draftId || row.draftId || '',
+        previewId: audit.previewId || row.previewId || '',
+        recordId: audit.recordId || row.recordId || ''
+      }) : audit);
       var idHtml = ids.applicationId
         ? '<button type="button" class="fch-nir-id" data-nir-copy-id="'
-          + esc(ids.applicationId) + '" title="আবেদন আইডি কপি করুন">আবেদন আইডি: '
-          + esc(ids.applicationId) + ' ⧉</button>'
+          + esc(ids.applicationId) + '" title="আবেদন আইডি কপি করুন" aria-label="আবেদন আইডি কপি করুন"><span>আবেদন আইডি: '
+          + esc(ids.applicationId) + '</span>' + fchIcon('copy') + '</button>'
         : (ids.draftId
           ? '<button type="button" class="fch-nir-id is-draft" data-nir-copy-id="'
-            + esc(ids.draftId) + '" title="খসড়া আইডি কপি করুন">খসড়া আইডি: '
-            + esc(ids.draftId) + ' ⧉</button>' : '');
+            + esc(ids.draftId) + '" title="খসড়া আইডি কপি করুন" aria-label="খসড়া আইডি কপি করুন"><span>খসড়া আইডি: '
+            + esc(ids.draftId) + '</span>' + fchIcon('copy') + '</button>' : '');
       return '<div class="fch-popup-backdrop" data-popup-backdrop="1">'
         + '<section class="fch-popup-box" role="dialog" aria-modal="true" '
         + 'aria-label="খানা নিরীক্ষা">'
@@ -6584,7 +6721,7 @@
       var stored = helperState.audits[row.key];
       if (stored && !forceRecheck) {
         helperState.lastAudit = {
-          key: stored.key, id: stored.id, score: stored.score,
+          key: stored.key, id: stored.id, familyId: stored.familyId || '', applicationId: stored.applicationId || '', draftId: stored.draftId || '', previewId: stored.previewId || '', recordId: stored.recordId || '', score: stored.score,
           serverScore: stored.serverScore == null ? null : stored.serverScore,
           serverScorePath: stored.serverScorePath || '',
           pmtCalculated: stored.pmtCalculated || null,
@@ -6601,6 +6738,7 @@
         return;
       }
       await batchCheck([row], 'Checking');
+      // Any score opens the popup, including below 100.
       if (helperState.audits[row.key]) {
         helperState.popupKey = row.key;
         renderHelper();
@@ -6711,26 +6849,35 @@
         '<div class="fch-table-wrap"><table class="fch-table"><thead><tr><th class="fch-col-select" aria-label="Select"></th><th class="fch-col-applicant">Applicant</th><th class="fch-col-status">Status</th><th class="fch-col-score">Audit</th><th class="fch-col-actions">Actions</th></tr></thead><tbody>' +
         displayRows.map(function (r) {
           var a = helperState.audits[r.key], n = helperState.notes[r.key] || {};
-          var wrong491 = a ? nirikkhaWrongFindings491(a) : [];
-          var err491 = wrong491.filter(function (f) { return f.severity === 'high'; }).length;
-          var calc496 = (a && a.pmtCalculated) || r.pmtCalculated || null;
-          var estBadge = (calc496 && calc496.available
-            ? '<span class="fch-plain-score" title="' + esc(pmtCalculatedText(calc496)) + '">PMT স্কোর (হিসাব করা): ' + esc(calc496.score) + (calc496.match ? ' ✓' : '') + '</span>'
-            : (a ? '<span class="fch-plain-score" title="' + esc(pmtCalculatedText(calc496)) + '">PMT স্কোর (হিসাব করা): —</span>' : ''));
-          var server496 = r.serverScore != null ? r.serverScore
-            : (a && a.serverScore != null ? a.serverScore
-              : (calc496 && calc496.serverScore != null ? calc496.serverScore : null));
-          var badge = estBadge +
-            (server496 == null ? '' : '<span class="fch-plain-score" title="' + esc(r.serverScorePath || 'application.score') + '">সার্ভার স্কোর: ' + esc(server496) + '</span>') +
-            (a ? '<span class="fch-plain-score">নিরীক্ষা স্কোর: ' + a.score + '/100 · ত্রুটি ' + err491 + ' · সতর্কতা ' + (wrong491.length - err491) + '</span>' : '<span class="fch-plain-score">যাচাই হয়নি</span>');
+          // Exact saved-audit values only: no row/recalculated
+          // score may differ from main Helper saved audit.
+          var idx498 = a ? problemIndex492(a) : null;
+          var err491 = idx498 ? Number(idx498.errors) || 0 : 0;
+          var warn491 = idx498 ? Number(idx498.warnings) || 0 : 0;
+          var calc496 = a ? (a.pmtCalculated || null) : null;
+          var server496 = a && a.serverScore != null ? a.serverScore
+            : (calc496 && calc496.serverScore != null
+              ? calc496.serverScore : null);
+          var badge = a
+            ? '<span class="fch-plain-score" title="'
+              + esc(pmtCalculatedText(calc496)) + '">PMT: '
+              + (calc496 && calc496.available
+                ? esc(calc496.score) + (calc496.match ? ' ✓' : '')
+                : '—')
+              + (server496 == null ? ''
+                : ' · সার্ভার: ' + esc(server496)) + '</span>'
+              + '<span class="fch-plain-score">নিরীক্ষা: '
+              + a.score + '/100 · ত্রুটি ' + err491
+              + ' · সতর্কতা ' + warn491 + '</span>'
+            : '<span class="fch-plain-score">যাচাই হয়নি</span>';
           var statusBadge = statusBadgeClass(r.status);
           var place = [r.village, r.ward].filter(Boolean).join(' · ');
           var noteText = [(n.mark || ''), (n.tags || []).join(',')].filter(Boolean).join(' ');
-          var rowIds492 = nirikkhaIds491({ id: r.id, key: r.key });
+          var rowIds492 = nirikkhaIds491(r);
           var rowIdHtml492 = rowIds492.applicationId
-            ? '<button type="button" class="fch-nir-id" data-row-copy-id="' + esc(rowIds492.applicationId) + '" title="আবেদন আইডি কপি করুন">আবেদন আইডি: ' + esc(rowIds492.applicationId) + ' ⧉</button>'
+            ? '<button type="button" class="fch-nir-id" data-row-copy-id="' + esc(rowIds492.applicationId) + '" title="আবেদন আইডি কপি করুন" aria-label="আবেদন আইডি কপি করুন"><span>আবেদন আইডি: ' + esc(rowIds492.applicationId) + '</span>' + fchIcon('copy') + '</button>'
             : (rowIds492.draftId
-              ? '<button type="button" class="fch-nir-id is-draft" data-row-copy-id="' + esc(rowIds492.draftId) + '" title="খসড়া আইডি কপি করুন">খসড়া আইডি: ' + esc(rowIds492.draftId) + ' ⧉</button>'
+              ? '<button type="button" class="fch-nir-id is-draft" data-row-copy-id="' + esc(rowIds492.draftId) + '" title="খসড়া আইডি কপি করুন" aria-label="খসড়া আইডি কপি করুন"><span>খসড়া আইডি: ' + esc(rowIds492.draftId) + '</span>' + fchIcon('copy') + '</button>'
               : '');
           var probIdx492 = a ? problemIndex492(a) : null;
           var matchedLine492 = '';
@@ -6745,8 +6892,7 @@
           }
           return '<tr class="fch-row-box' + (helperState.selected[r.key] ? ' is-selected' : '') + '"><td class="fch-col-select"><input type="checkbox" aria-label="Select application" data-sel="' + esc(r.key) + '" ' + (helperState.selected[r.key] ? 'checked' : '') + '></td>' +
             '<td class="fch-col-applicant"><span class="fch-applicant-name">' + esc(r.name) + '</span><span class="fch-applicant-meta">' + esc(r.mobile + ' ' + r.nid) + '</span>' +
-            (place ? '<span class="fch-applicant-place">' + esc(place) + '</span>' : '') +
-            (r.members ? '<span class="fch-applicant-place">সদস্য: ' + esc(r.members) + '</span>' : '') +
+            ((place || r.members) ? '<span class="fch-applicant-place">' + esc([place, r.members ? 'সদস্য: ' + r.members : ''].filter(Boolean).join(' · ')) + '</span>' : '') +
             (rowIdHtml492 ? '<span class="fch-row-id">' + rowIdHtml492 + '</span>' : '') +
             (n.note ? '<span class="fch-row-note">নোট: ' + esc(n.note) + '</span>' : '') +
             (noteText ? '<span class="fch-row-note">' + esc(noteText) + '</span>' : '') +
@@ -6754,7 +6900,7 @@
             '<td class="fch-col-status"><span class="fch-status-stack"><span class="fch-plain-status ' + statusBadge + '">' + esc(r.status || 'unknown') + '</span>' +
             '<span class="fch-row-date">' + esc(String(r.date).slice(0, 10)) + '</span><span class="fch-age-chip">' + ageChip(r) + '</span>' +
             (r.progress !== '' && r.progress != null ? '<span class="fch-plain-score">' + esc(r.progress) + '%</span>' : '') +
-            '<span class="fch-score-inline"><button type="button" class="fch-score-open" data-open-audit="' + esc(r.key) + '" title="খানা নিরীক্ষা দেখুন" aria-label="খানা নিরীক্ষা দেখুন">' + badge + '</button></span></span></td>' +
+            '</span></td>' +
             '<td class="fch-col-score"><button type="button" class="fch-score-open" data-open-audit="' + esc(r.key) + '" title="খানা নিরীক্ষা দেখুন" aria-label="খানা নিরীক্ষা দেখুন">' + badge + '</button></td>' +
             '<td class="fch-col-actions"><div class="fch-row-actions" role="group" aria-label="Application actions">' +
             '<button type="button" class="fch-btn fch-row-action is-primary" data-check="' + esc(r.key) + '" title="Check" aria-label="Check application">' + fchIcon('check') + '</button>' +
@@ -6914,13 +7060,13 @@
       panel.querySelectorAll('[data-row-copy-id]').forEach(function (el) {
         el.addEventListener('click', async function (e) {
           e.stopPropagation();
-          var original = el.textContent;
+          var original = el.innerHTML;
           var ok = await nirikkhaCopy491(
             el.getAttribute('data-row-copy-id'));
           el.textContent = ok ? '✓ Copied' : 'কপি হয়নি';
           if (ok) el.classList.add('is-copied');
           setTimeout(function () {
-            el.textContent = original;
+            el.innerHTML = original;
             el.classList.remove('is-copied');
           }, 1500);
         });
@@ -6975,13 +7121,13 @@
       });
       panel.querySelectorAll('[data-nir-copy-id]').forEach(function (el) {
         el.addEventListener('click', async function () {
-          var original = el.textContent;
+          var original = el.innerHTML;
           var ok = await nirikkhaCopy491(
             el.getAttribute('data-nir-copy-id'));
           el.textContent = ok ? '✓ কপি হয়েছে' : 'কপি হয়নি';
           if (ok) el.classList.add('is-copied');
           setTimeout(function () {
-            el.textContent = original;
+            el.innerHTML = original;
             el.classList.remove('is-copied');
           }, 1500);
         });
@@ -7090,7 +7236,7 @@
           if (!row) return;
           try {
             var payload = await fetchApplication(row);
-            var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id });
+            var audit = auditApplication(payload, { key: row.key, listKind: row.kind, id: row.id, familyId: row.familyId || '', applicationId: row.applicationId || '', draftId: row.draftId || '', previewId: row.previewId || '', recordId: row.recordId || '' });
             helperState.lastAudit = audit;
             helperState.lastPayload = payload;
             printHtml('Field verification form', fieldVerificationHtml(payload, audit));
