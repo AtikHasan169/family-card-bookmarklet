@@ -770,7 +770,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.505-live';
+const CURRENT_VERSION_TAG = 'v4.9.506-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +779,7 @@ const CURRENT_VERSION_TAG = 'v4.9.505-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v360';
+const EXPECTED_INJECTOR_VERSION = 'v361';
 
 
 let injectorVersionKnown = '';
@@ -15420,7 +15420,16 @@ function fcNirikkhaCategoryBn490(f) {
   return 'সাধারণ';
 }
 function fcNirikkhaIsWrong490(f) {
-  if (!f || f.advisory) return false;
+  if (!f) return false;
+  // (v4.9.506) Father/mother relation cross-check is an
+  // advisory (সতর্কতা, score never cut) and shows in the AI
+  // panel Check with the same Bangla as Helper; other
+  // advisories stay Helper-only as before.
+  if (f.code === 'FC-PARENT'
+    && (f.advisory || String(f.severity || '').toLowerCase() === 'advisory')) {
+    return !!String(f.message || '').trim();
+  }
+  if (f.advisory) return false;
   const sev = String(f.severity || '').toLowerCase();
   if (!['high', 'medium', 'low'].includes(sev)) return false;
   const msg = String(f.message || '').trim();
@@ -15432,8 +15441,11 @@ function fcNirikkhaIsWrong490(f) {
   return true;
 }
 function fcNirikkhaWrongFindings490(audit) {
-  const list = (audit && Array.isArray(audit.findings))
-    ? audit.findings : [];
+  const list = ((audit && Array.isArray(audit.findings))
+    ? audit.findings : [])
+    .concat(((audit && Array.isArray(audit.advisories))
+      ? audit.advisories : [])
+      .filter((f) => f && f.code === 'FC-PARENT'));
   return list.filter(fcNirikkhaIsWrong490).map((f) => ({
     code: String(f.code || 'FC-GENERAL'),
     category: String(f.category || ''),

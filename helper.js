@@ -73,6 +73,12 @@
  * boxes, aligned buttons/icons, score boxes grid
  * (PMT calculated / Server PMT মিলেছে / Audit score
  * ত্রুটি-সতর্কতা), findings ত্রুটি then সতর্কতা.
+ * helper-v75: father/mother relation cross-check is
+ * advisory only (সতর্কতা, score never cut): NID persons
+ * and Bangla names only; BRN/unknown type and English
+ * names excluded. Old parent-name mediums become this
+ * advisory on recheck. Design/filter/popup/print/PMT
+ * unchanged.
  * helper-v73: list row only — Application ID pill and
  * row font sizes readable, Verified/status box+icon
  * exact previous badge, PMT scores in English boxes
@@ -83,7 +89,7 @@
 (function () {
   'use strict';
   try {
-    var HELPER_VERSION = 'helper-v74';
+    var HELPER_VERSION = 'helper-v75';
     // Version-aware upgrade (v26): a boolean loaded-guard meant an
     // older helper already in the page blocked every newer helper
     // until a full page reload, so rerunning an updated bookmarklet
@@ -2219,6 +2225,7 @@
       'FC-NAME': { category: 'Name', severity: 'medium', fix: 'NID/BRN নথিতে নাম যেভাবে আছে, বাংলা ও ইংরেজি নাম ঠিক সেভাবেই বসান।' },
       'FC-DOB': { category: 'Date of birth', severity: 'high', fix: 'NID/BRN নথি দেখে পুরো জন্ম তারিখটি (দিন, মাস, সাল) ঠিক করে বসান।' },
       'FC-FAMILY': { category: 'Family', severity: 'medium', fix: 'সদস্য তালিকা, সম্পর্ক আর বৈবাহিক অবস্থা পাশাপাশি রেখে মিলিয়ে ঠিক করুন।' },
+      'FC-PARENT': { category: 'Family', severity: 'advisory', fix: 'NID দেখে বাবা/মায়ের নাম আর সম্পর্কিত সদস্যের নাম মিলিয়ে যেটি ভুল, সেটি ঠিক করুন। দুটিই ঠিক হলে এই সতর্কতা থেকে যাবে, স্কোর কমবে না।' },
       'FC-EDUCATION': { category: 'Education', severity: 'medium', fix: 'বয়স দেখে শিক্ষা, পড়তে/লিখতে পারা আর শিক্ষার্থী কিনা—এই তিনটি উত্তর মিলিয়ে ঠিক করুন।' },
       'FC-WORK': { category: 'Profession and income', severity: 'medium', fix: 'এই সদস্য আসলে কী কাজ করেন আর বছরে কত আয় করেন, তা জেনে পেশা ও আয় ঠিক করুন।' },
       'FC-INCOME-TOTAL': { category: 'Profession and income', severity: 'medium', fix: 'যাঁদের আয় বসানো হয়নি, তাঁদের বার্ষিক আয় বসান। সত্যিই মোট আয় ২০,০০০ টাকার কম হলে এই সতর্কতা থেকে যাবে।' },
@@ -3067,7 +3074,9 @@
           + esc(f.severityBn) + '</span> '
           + '<span class="fch-nir-field">' + esc(f.categoryBn)
           + ' — </span>' + esc(f.message)
-          + (f.advisory ? ' <span class="fch-nir-note-inline">'
+          + (f.advisory
+            && String(f.message || '').indexOf('স্কোরে ধরা হয়নি') < 0
+            ? ' <span class="fch-nir-note-inline">'
             + '(স্কোরে ধরা হয়নি)</span>' : '')
           + (f.fix ? '<div class="fch-nir-fix">করণীয়: '
             + esc(f.fix) + '</div>' : '')
@@ -3721,59 +3730,293 @@
       var headMarital = Number(pick(head, ['maritial_status_id', 'marital_status_id']) || (members[0] && pick(members[0], ['maritial_status_id', 'marital_status_id'])) || 0);
       if (headMarital === 101 && members.length > 1 && !hasSpouse) add('low', 'প্রধান বিবাহিত, কিন্তু সদস্যদের মধ্যে স্বামী/স্ত্রী পাওয়া যায়নি');
       if ((hasHusband || hasWife) && headMarital && headMarital !== 101) add('medium', 'স্বামী/স্ত্রী সদস্য আছে, কিন্তু প্রধানের বৈবাহিক অবস্থা বিবাহিত নয়');
-      // (helper-v51) Parent-name graph: Son/Daughter father =
-      // husband, mother = head. (helper-v57) No husband does
-      // NOT mean father blank: a dead/absent father's real
-      // name on the child's record is legitimate and kept.
-      // Daughter-in-law/Son-in-law parents are their own, not
-      // head/husband in-laws.
-      (function () {
-        var husband = members.find(function (m) {
-          return Number(pick(m, ['relation_id', 'relationship_id'])) === 159
-            || m.relation === 'Husband';
-        });
-        var wife = members.find(function (m) {
-          return Number(pick(m, ['relation_id', 'relationship_id'])) === 186
-            || m.relation === 'Wife';
-        });
-        var headRow = members.find(function (m) {
-          return Number(pick(m, ['relation_id', 'relationship_id'])) === 260
-            || m.relation === 'Self' || m.relation === 'Head/Self';
-        }) || members[0] || head;
+      // (helper-v75) Father/mother relation cross-check:
+      // advisory only (সতর্কতা), never scored, never blocks.
+      // Only an explicitly-NID person (doc_type NID /
+      // verification_type 1 / NID label; BRN, blank or
+      // unknown type excluded) and only Bangla father/mother
+      // name vs Bangla related-member name (English names
+      // never compared). This replaces the old parent-name
+      // mediums (son/daughter vs spouse/head, in-law names
+      // on daughter/son-in-law): on recheck they become this
+      // advisory, or nothing for BRN/English/unknown.
+      // Stored old audits keep their old result until
+      // rechecked; no new rule is added to them.
+      (function auditParentNames506() {
+        function relId506(m) {
+          var id = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
+          return id || AUDIT_RELATION_IDS[m && m.relation] || 0;
+        }
+        function bnOnly506(v) {
+          var t = String(v == null ? '' : v).normalize('NFC')
+            .replace(/\s+/g, ' ').trim();
+          // Bangla name only: Bangla script present, no Latin.
+          if (!/[\u0980-\u09FF]/.test(t) || /[A-Za-z]/.test(t)) return '';
+          return t;
+        }
+        function bnName506(m) {
+          return m ? bnOnly506(pick(m, ['name_bn'])) : '';
+        }
+        function parentBn506(m, which) {
+          if (!m) return '';
+          return bnOnly506(pick(m, which === 'father'
+            ? ['father_name_bn', 'father_name']
+            : ['mother_name_bn', 'mother_name']));
+        }
+        function identityKind506(m) {
+          if (!m || typeof m !== 'object') return '';
+          var texts = [m.doc_type, m.document_type, m.identity_type,
+            m.id_type, m.verification_type_label, m.verification_label]
+            .map(function (v) {
+              return String(v && typeof v === 'object'
+                ? (v.value || v.label || v.name_bn || v.name_en || v.name || '')
+                : (v == null ? '' : v)).normalize('NFC').trim();
+            }).filter(Boolean);
+          var vt = pick(m, ['verification_type', 'verificationType']);
+          var vtText = String(vt && typeof vt === 'object'
+            ? (vt.id != null ? vt.id : (vt.value != null ? vt.value
+              : (vt.label || vt.name_bn || vt.name_en || '')))
+            : (vt == null ? '' : vt)).trim();
+          if (vtText) texts.push(vtText);
+          var nid = false, brn = false;
+          texts.forEach(function (t) {
+            var u = t.toUpperCase();
+            if (u === 'BRN' || u === '2' || /জন্ম\s*নিবন্ধন|BIRTH/.test(t)) brn = true;
+            else if (u === 'NID' || u === '1'
+              || /এনআইডি|জাতীয়\s*পরিচয়|NATIONAL\s*ID/.test(t)) nid = true;
+          });
+          // A BRN carrier with no NID carrier is BRN evidence;
+          // a neutral nid_or_brn/verification_number alone is
+          // unknown type and stays excluded (MD acceptance 11).
+          if (!nid && !brn
+            && digits(pick(m, ['brn_id', 'brn']))
+            && !digits(pick(m, ['nid']))) brn = true;
+          if (brn) return 'BRN';
+          return nid ? 'NID' : '';
+        }
+        function bnNum506(n) {
+          return String(n).replace(/[0-9]/g, function (d) {
+            return '০১২৩৪৫৬৭৮৯'[+d];
+          });
+        }
+        var REL_BN506 = { 157: 'পিতা', 158: 'মাতা', 159: 'স্বামী',
+          160: 'পুত্র', 161: 'কন্যা', 173: 'দাদা', 174: 'দাদী',
+          175: 'ভাই', 176: 'বোন', 177: 'শ্বশুর', 178: 'শাশুড়ি',
+          179: 'দেবর', 180: 'ননদ', 182: 'পুত্রবধূ', 183: 'নাতি',
+          184: 'নাতনি', 186: 'স্ত্রী', 187: 'জামাতা', 260: 'নিজ',
+          265: 'শ্যালক/শ্যালিকা' };
+        function byRel506(ids) {
+          return members.filter(function (m) {
+            return ids.indexOf(relId506(m)) >= 0;
+          });
+        }
+        var headRow = byRel506([260])[0] || null;
+        var husband = byRel506([159])[0] || null;
+        var wife = byRel506([186])[0] || null;
+        var spouse = husband || wife;
         var headGender = Number(pick(head, ['gender_id', 'gender'])
-          || pick(headRow, ['gender_id', 'gender']) || 0);
-        var fatherPerson = headGender === 23 ? headRow : husband;
-        var motherPerson = headGender === 24 ? headRow : wife;
-        var fatherNames = fatherPerson
-          ? [pick(fatherPerson, ['name_bn']), pick(fatherPerson, ['name_en', 'name'])] : [];
-        var motherNames = motherPerson
-          ? [pick(motherPerson, ['name_bn']), pick(motherPerson, ['name_en', 'name'])] : [];
-        var inLawNames = [pick(head, ['name_bn']), pick(head, ['name_en', 'name']),
-            pick(headRow, ['name_bn']), pick(headRow, ['name_en', 'name'])]
-          .concat(husband ? [pick(husband, ['name_bn']), pick(husband, ['name_en', 'name'])] : [])
-          .concat(wife ? [pick(wife, ['name_bn']), pick(wife, ['name_en', 'name'])] : []);
+          || (headRow && pick(headRow, ['gender_id', 'gender'])) || 0);
+        if (headGender !== 23 && headGender !== 24) {
+          headGender = wife ? 23 : 24;
+        }
+        // Head values may live on the head object, the Self
+        // row, or both; merge non-empty (head object wins for
+        // names, either may carry the identity type).
+        var headPerson = Object.assign({}, headRow || {}, head || {});
+        ['name_bn', 'father_name_bn', 'mother_name_bn',
+          'doc_type', 'verification_type', 'verification_type_label']
+          .forEach(function (k) {
+            if (!headPerson[k] && headRow && headRow[k]) {
+              headPerson[k] = headRow[k];
+            }
+          });
+        function cand506(label, name) {
+          var bn = bnOnly506(name);
+          return bn ? { label: label, name: bn } : null;
+        }
+        function personCand506(label, m) {
+          return m ? cand506(label, bnName506(m)) : null;
+        }
+        function personCands506(label, list) {
+          return (list || []).map(function (m) {
+            return personCand506(label, m);
+          }).filter(Boolean);
+        }
+        function dedupeCands506(list) {
+          var seen = {}, out = [];
+          (list || []).filter(Boolean).forEach(function (c) {
+            var k = auditNameKey(c.name);
+            if (!k || seen[k]) return;
+            seen[k] = true; out.push(c);
+          });
+          return out;
+        }
+        function subjectLabel506(m, idx, rel) {
+          var name = bnName506(m);
+          if (rel === 260) {
+            return 'প্রধান' + (name ? ' (' + name + ')' : '');
+          }
+          if (rel === 159 || rel === 186) {
+            return REL_BN506[rel] + (name ? ' (' + name + ')' : '');
+          }
+          return 'সদস্য ' + bnNum506(idx + 1) + ' ('
+            + (name ? name + ', ' : '')
+            + (REL_BN506[rel] || 'সদস্য') + ', NID)';
+        }
+        function addParentAdvisory506(message, fix) {
+          var f = makeAuditFinding('advisory', message,
+            'FC-PARENT', true);
+          if (fix) f.fix = fix;
+          advisories.push(f);
+        }
+        // One warning per subject + father/mother side.
+        // candidates: [{label, name}] Bangla names; any
+        // near-match (existing 80% flexible match) passes.
+        function checkSide506(subject, idx, rel, which, candidates) {
+          var written = parentBn506(subject, which);
+          if (!written) return;
+          var cands = dedupeCands506(candidates);
+          if (!cands.length) return;
+          if (cands.some(function (c) {
+            return auditNameNear(written, c.name);
+          })) return;
+          var parentWord = which === 'father' ? 'বাবার' : 'মায়ের';
+          var targetText = cands.map(function (c) {
+            return c.label + ' "' + c.name + '"';
+          }).join(' / ');
+          var message = subjectLabel506(subject, idx, rel)
+            + '-এর ' + parentWord + ' বাংলা নাম লেখা আছে "'
+            + written + '", কিন্তু ' + targetText
+            + (cands.length > 1
+              ? ' — কোনোটির সঙ্গেই মিলছে না।'
+              : ' — দুটি নাম মিলছে না।')
+            + ' (স্কোরে ধরা হয়নি)';
+          var possessive506 = { 157: 'পিতার', 159: 'স্বামীর',
+            160: 'পুত্রের', 161: 'কন্যার', 175: 'ভাইয়ের',
+            176: 'বোনের', 179: 'দেবরের', 180: 'ননদের',
+            182: 'পুত্রবধূর', 183: 'নাতির', 184: 'নাতনির',
+            186: 'স্ত্রীর', 187: 'জামাতার', 265: 'শ্যালক/শ্যালিকার' };
+          var fix = 'NID দেখে '
+            + (rel === 260 ? 'প্রধানের'
+              : (possessive506[rel] || 'সদস্যের'))
+            + ' ' + parentWord + ' নাম আর '
+            + cands[0].label.replace(/ বাংলা নাম$/, ' নাম')
+            + ' মিলিয়ে যেটি ভুল, সেটি ঠিক করুন। '
+            + 'দুটিই ঠিক হলে এই সতর্কতা থেকে যাবে, স্কোর কমবে না।';
+          addParentAdvisory506(message, fix);
+        }
+        // Daughter/son-in-law: own parents, never in-laws.
+        function checkInLawSide506(subject, idx, rel, which) {
+          var written = parentBn506(subject, which);
+          if (!written) return;
+          var targets = dedupeCands506([
+            cand506('প্রধানের বাংলা নাম', bnName506(headPerson)),
+            spouse ? cand506((husband ? 'স্বামীর' : 'স্ত্রীর')
+              + ' বাংলা নাম', bnName506(spouse)) : null
+          ]);
+          var hit = targets.filter(function (c) {
+            return auditNameNear(written, c.name);
+          })[0];
+          if (!hit) return;
+          var parentWord = which === 'father' ? 'বাবার' : 'মায়ের';
+          var message = subjectLabel506(subject, idx, rel)
+            + '-এর ' + parentWord + ' বাংলা নাম লেখা আছে "'
+            + written + '", কিন্তু এটি ' + hit.label
+            + ' "' + hit.name + '"-এর সঙ্গে মিলে যাচ্ছে'
+            + ' — শ্বশুরবাড়ির নাম বসানো মনে হচ্ছে, নিজের '
+            + (which === 'father' ? 'বাবার' : 'মায়ের')
+            + ' নাম হবে। (স্কোরে ধরা হয়নি)';
+          var fix = 'NID দেখে নিজের ' + parentWord
+            + ' নাম বসান। শ্বশুরবাড়ির নাম '
+            + parentWord + ' জায়গায় হবে না। '
+            + 'নামটি ঠিক হলে এই সতর্কতা থেকে যাবে, স্কোর কমবে না।';
+          addParentAdvisory506(message, fix);
+        }
+        var fatherPerson = headGender === 23 ? headPerson : husband;
+        var motherPerson = headGender === 24 ? headPerson : wife;
+        var fatherLabel = headGender === 23
+          ? 'প্রধানের বাংলা নাম' : 'স্বামীর বাংলা নাম';
+        var motherLabel = headGender === 24
+          ? 'প্রধানের বাংলা নাম' : 'স্ত্রীর বাংলা নাম';
+        // Head (নিজ): father vs পিতা, mother vs মাতা.
+        if (identityKind506(headPerson) === 'NID'
+          || (headRow && identityKind506(headRow) === 'NID'
+            && identityKind506(headPerson) !== 'BRN')) {
+          var headIdx = headRow ? members.indexOf(headRow) : 0;
+          checkSide506(headPerson, headIdx, 260, 'father',
+            personCands506('পিতা সদস্যের বাংলা নাম', byRel506([157])));
+          checkSide506(headPerson, headIdx, 260, 'mother',
+            personCands506('মাতা সদস্যের বাংলা নাম', byRel506([158])));
+        }
         members.forEach(function (m, idx) {
-          var rel = Number(pick(m, ['relation_id', 'relationship_id']) || 0);
-          var label = 'সদস্য ' + (idx + 1)
-            + (pick(m, ['name_bn', 'name_en', 'name'])
-              ? ' (' + pick(m, ['name_bn', 'name_en', 'name']) + ')' : '');
-          var father = pick(m, ['father_name_bn', 'father_name', 'father_name_en']);
-          var mother = pick(m, ['mother_name_bn', 'mother_name', 'mother_name_en']);
-          if (rel === 160 || rel === 161 || m.relation === 'Son' || m.relation === 'Daughter') {
-            if (fatherPerson && father && !auditNameMatchesAny(father, fatherNames)) {
-              add('medium', label + ': বাবার নাম স্বামীর নামের সঙ্গে মিলছে না');
+          var rel = relId506(m);
+          if (!rel || rel === 260) return;
+          if (identityKind506(m) !== 'NID') return;
+          if (rel === 159 || rel === 186) {
+            checkSide506(m, idx, rel, 'father',
+              personCands506('শ্বশুর সদস্যের বাংলা নাম', byRel506([177])));
+            checkSide506(m, idx, rel, 'mother',
+              personCands506('শাশুড়ি সদস্যের বাংলা নাম', byRel506([178])));
+          } else if (rel === 160 || rel === 161) {
+            // No spouse: the absent father's real name is
+            // legitimate; only a present father person is
+            // compared (same for an absent mother person).
+            if (fatherPerson) {
+              checkSide506(m, idx, rel, 'father',
+                [cand506(fatherLabel, bnName506(fatherPerson))]);
             }
-            if (motherPerson && mother && !auditNameMatchesAny(mother, motherNames)) {
-              add('medium', label + ': মায়ের নাম প্রধানের নামের সঙ্গে মিলছে না');
+            if (motherPerson) {
+              checkSide506(m, idx, rel, 'mother',
+                [cand506(motherLabel, bnName506(motherPerson))]);
             }
+          } else if (rel === 175 || rel === 176) {
+            checkSide506(m, idx, rel, 'father', [
+              cand506('প্রধানের বাবার বাংলা নাম',
+                parentBn506(headPerson, 'father'))
+            ].concat(personCands506('পিতা সদস্যের বাংলা নাম',
+              byRel506([157]))));
+            checkSide506(m, idx, rel, 'mother', [
+              cand506('প্রধানের মায়ের বাংলা নাম',
+                parentBn506(headPerson, 'mother'))
+            ].concat(personCands506('মাতা সদস্যের বাংলা নাম',
+              byRel506([158]))));
+          } else if (rel === 179 || rel === 180) {
+            var spouseWord = husband ? 'স্বামীর' : 'স্ত্রীর';
+            checkSide506(m, idx, rel, 'father',
+              personCands506('শ্বশুর সদস্যের বাংলা নাম', byRel506([177]))
+                .concat(spouse ? [cand506(spouseWord + ' বাবার বাংলা নাম',
+                  parentBn506(spouse, 'father'))] : []));
+            checkSide506(m, idx, rel, 'mother',
+              personCands506('শাশুড়ি সদস্যের বাংলা নাম', byRel506([178]))
+                .concat(spouse ? [cand506(spouseWord + ' মায়ের বাংলা নাম',
+                  parentBn506(spouse, 'mother'))] : []));
+          } else if (rel === 265) {
+            checkSide506(m, idx, rel, 'father', [
+              cand506('প্রধানের বাবার বাংলা নাম',
+                parentBn506(headPerson, 'father'))]);
+            checkSide506(m, idx, rel, 'mother', [
+              cand506('প্রধানের মায়ের বাংলা নাম',
+                parentBn506(headPerson, 'mother'))]);
+          } else if (rel === 157) {
+            checkSide506(m, idx, rel, 'father',
+              personCands506('দাদা সদস্যের বাংলা নাম', byRel506([173])));
+            checkSide506(m, idx, rel, 'mother',
+              personCands506('দাদী সদস্যের বাংলা নাম', byRel506([174])));
+          } else if (rel === 183 || rel === 184) {
+            checkSide506(m, idx, rel, 'father',
+              personCands506('পুত্র সদস্যের বাংলা নাম', byRel506([160]))
+                .concat(personCands506('জামাতা সদস্যের বাংলা নাম',
+                  byRel506([187]))));
+            checkSide506(m, idx, rel, 'mother',
+              personCands506('পুত্রবধূ সদস্যের বাংলা নাম', byRel506([182]))
+                .concat(personCands506('কন্যা সদস্যের বাংলা নাম',
+                  byRel506([161]))));
+          } else if (rel === 182 || rel === 187) {
+            checkInLawSide506(m, idx, rel, 'father');
+            checkInLawSide506(m, idx, rel, 'mother');
           }
-          if (rel === 182 || rel === 187
-              || m.relation === 'Daughter-in-law' || m.relation === 'Son-in-law') {
-            if ((father && auditNameMatchesAny(father, inLawNames))
-                || (mother && auditNameMatchesAny(mother, inLawNames))) {
-              add('medium', label + ': বাবা/মায়ের নামে শ্বশুরবাড়ির নাম দেওয়া আছে; নিজের বাবা-মায়ের নাম হবে');
-            }
-          }
+          // শ্বশুর/শাশুড়ি/দাদা/দাদী/মাতা and other relatives:
+          // relation does not identify their parents here.
         });
       })();
       // (helper-v52) Relation age consistency: spouse band
@@ -5407,7 +5650,15 @@
         else if (/নাম \(বাংলা\)/.test(label)) member.name_bn = v;
         else if (/নাম \(ইংরেজি\)/.test(label)) member.name_en = v;
         else if (/যাচাইকরণের ধরন/.test(label)) member.verification_type_label = v;
-        else if (/এনআইডি নম্বর|জন্ম নিবন্ধন নম্বর/.test(label)) member.nid_or_brn = digits(v);
+        else if (/এনআইডি নম্বর|জন্ম নিবন্ধন নম্বর/.test(label)) {
+          member.nid_or_brn = digits(v);
+          // (helper-v75) The printed label is the explicit
+          // identity type; keep it for the parent cross-check.
+          if (!member.verification_type_label) {
+            member.verification_type_label = /জন্ম নিবন্ধন/.test(label)
+              ? 'জন্ম নিবন্ধন' : 'এনআইডি';
+          }
+        }
         else if (/জন্ম তারিখ/.test(label)) member.dob = pdfDobValue(v);
         else if (/^সম্পর্ক|^সম্পকর্/.test(label)) member.relation = v === 'নজি' ? 'নিজ' : v;
         else if (/পিতার নাম/.test(label)) member.father_name_bn = v;
@@ -5443,7 +5694,7 @@
         else if (/নাম \(ইংরেজি\)/.test(label)) head.name_en = v;
         else if (/নাম \(বাংলা\)/.test(label)) head.name_bn = v;
         else if (/^লিঙ্গ/.test(label)) head.gender = v;
-        else if (/এনআইডি নম্বর/.test(label)) head.nid = digits(v);
+        else if (/এনআইডি নম্বর/.test(label)) { head.nid = digits(v); head.doc_type = 'NID'; }
         else if (/জাতীয়তা/.test(label)) head.nationality = v;
         else if (/বৈবাহিক অবস্থা/.test(label)) head.marital_status = v;
         else if (/স্বামী\/স্ত্রীর নাম \(ইংরেজি\)/.test(label)) head.spouse_name_en = v;
@@ -6252,13 +6503,13 @@
       return visibleRows();
     }
     function rowsToCsv(rows) {
-      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members', 'serverScore', 'calculatedScore', 'scoreDifference', 'auditScore', 'auditFindingCodes', 'auditCategories', 'auditAdvisoryCodes', 'auditNotChecked'];
+      var cols = ['id', 'name', 'mobile', 'nid', 'dob', 'status', 'date', 'village', 'ward', 'members', 'serverScore', 'calculatedScore', 'scoreDifference', 'auditScore', 'auditFindingCodes', 'auditCategories', 'auditAdvisoryCodes', 'auditWarnings', 'auditNotChecked'];
       function cell(v) { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
-      var header = cols.map(function (c) { return c === 'serverScore' ? 'Server Score' : c === 'calculatedScore' ? 'PMT Score (calculated)' : c === 'scoreDifference' ? 'Difference (Server - calculated)' : c === 'auditScore' ? 'Audit Score' : c; }).join(',');
+      var header = cols.map(function (c) { return c === 'serverScore' ? 'Server Score' : c === 'calculatedScore' ? 'PMT Score (calculated)' : c === 'scoreDifference' ? 'Difference (Server - calculated)' : c === 'auditScore' ? 'Audit Score' : c === 'auditWarnings' ? 'Audit Warnings (Bangla)' : c; }).join(',');
       return [header].concat((rows || []).map(function (r) {
         var a = helperState.audits[r.key];
         var est = a && a.pmtCalculated && a.pmtCalculated.available ? a.pmtCalculated : null;
-        return cols.map(function (c) { var top = a && a.topFindings ? a.topFindings.map(normalizeAuditFinding) : []; return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'calculatedScore' ? (est ? est.score : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'auditFindingCodes' ? top.map(function (f) { return f.code; }).join(';') : c === 'auditCategories' ? top.map(function (f) { return nirikkhaCategoryBn491(f); }).join(';') : c === 'auditAdvisoryCodes' ? ((a && a.advisories) || []).map(function (f) { return normalizeAuditFinding(f).code; }).join(';') : c === 'auditNotChecked' ? nirikkhaNotCheckedBn491(a && a.notChecked).join('; ') : r[c]); }).join(',');
+        return cols.map(function (c) { var top = a && a.topFindings ? a.topFindings.map(normalizeAuditFinding) : []; var wrongCsv506 = a ? nirikkhaWrongFindings491({ findings: a.topFindings || a.findings || [], advisories: a.advisories || [] }) : []; return cell(c === 'auditScore' ? (a ? a.score : '') : c === 'calculatedScore' ? (est ? est.score : '') : c === 'scoreDifference' ? (est && est.difference != null ? est.difference : '') : c === 'auditFindingCodes' ? top.map(function (f) { return f.code; }).join(';') : c === 'auditCategories' ? wrongCsv506.map(function (f) { return f.categoryBn; }).join(';') : c === 'auditAdvisoryCodes' ? ((a && a.advisories) || []).map(function (f) { return normalizeAuditFinding(f).code; }).join(';') : c === 'auditWarnings' ? wrongCsv506.map(function (f) { return '[' + f.severityBn + '] ' + f.categoryBn + ' — ' + nirikkhaMask491(f.message) + (f.fix ? ' করণীয়: ' + nirikkhaMask491(f.fix) : ''); }).join('; ') : c === 'auditNotChecked' ? nirikkhaNotCheckedBn491(a && a.notChecked).join('; ') : r[c]); }).join(',');
       })).join('\n');
     }
     function downloadText(text, filename, type) {
