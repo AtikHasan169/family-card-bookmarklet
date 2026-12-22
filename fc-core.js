@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.477, core-v5)
+/* Family Card Pro — shared core (v4.9.509, core-v8)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v5';
+const FC_CORE_VERSION = 'core-v8';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -2081,6 +2081,207 @@ function fcSyncRecordAliases(rec, isHead) {
   }
   return true;
 }
+
+// (v4.9.509) Provenance: a panel hand edit is the newest
+// source and wins over every imported carrier of the same
+// field; a hand-clear is a value. Identity/DOB alias groups
+// sync together so no stale alias can resurrect the old
+// imported value on sync/session/export/Auto-Fill/Request.
+function fcDigits509(v) {
+  return String(v ?? '')
+    .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d))
+    .replace(/\D+/g, '');
+}
+function fcSyncDobAliases509(person) {
+  if (!person || typeof person !== 'object') return false;
+  const v = person.dob || person.date_of_birth
+    || person.birth_date || '';
+  let changed = false;
+  for (const k of ['dob', 'date_of_birth', 'birth_date']) {
+    if (k === 'birth_date'
+        && !Object.prototype.hasOwnProperty.call(person, k)
+        && !v) continue;
+    if (person[k] !== v) { person[k] = v; changed = true; }
+  }
+  return changed;
+}
+function fcApplyHandIdentity509(person, isHead, value, oldValue) {
+  if (!person || typeof person !== 'object') return false;
+  const v = fcDigits509(value);
+  const old = fcDigits509(oldValue);
+  if (isHead) {
+    person.doc_type = 'NID';
+    if ('document_type' in person) person.document_type = 'NID';
+    person.verification_type = 1;
+    if ('verificationType' in person) person.verificationType = 1;
+    person.nid = v;
+    person.verification_number = v;
+    // A separate head BRN carrier stands; nid_or_brn mirrors
+    // the NID unless it currently holds that separate BRN.
+    const brn = fcDigits509(person.brn_id || person.brn);
+    if (!brn || brn === old || brn === v) person.nid_or_brn = v;
+    return true;
+  }
+  if (fcRecordDocIsBrn(person, false)) {
+    person.doc_type = 'BRN';
+    if ('document_type' in person) person.document_type = 'BRN';
+    person.verification_type = 2;
+    if ('verificationType' in person) person.verificationType = 2;
+    person.brn_id = v;
+    if ('brn' in person) person.brn = v;
+    person.verification_number = v;
+    person.nid_or_brn = v;
+    // Separate NID carrier stands unless it was the old card
+    // value being corrected (same number, wrong carrier).
+    if (fcDigits509(person.nid) && fcDigits509(person.nid) === old
+        && old !== v) delete person.nid;
+    else if (fcDigits509(person.nid) === v && v) delete person.nid;
+  } else {
+    person.doc_type = 'NID';
+    if ('document_type' in person) person.document_type = 'NID';
+    person.verification_type = 1;
+    if ('verificationType' in person) person.verificationType = 1;
+    person.nid_or_brn = v;
+    person.verification_number = v;
+    if ('nid' in person || v) person.nid = v;
+    // Stale BRN alias that merely mirrored the old card value
+    // clears; a genuinely separate dual BRN stands.
+    if (fcDigits509(person.brn_id || person.brn)
+        && fcDigits509(person.brn_id || person.brn) === old) {
+      person.brn_id = '';
+      if ('brn' in person) person.brn = '';
+    }
+  }
+  return true;
+}
+function fcApplyHandDocType509(person, isHead, type) {
+  if (!person || typeof person !== 'object') return false;
+  const t = String(type || '').trim().toUpperCase() === 'BRN'
+    ? 'BRN' : 'NID';
+  if (isHead) {
+    person.doc_type = t;
+    if ('document_type' in person) person.document_type = t;
+    person.verification_type = t === 'BRN' ? 2 : 1;
+    return true;
+  }
+  const card = fcDigits509(person.nid_or_brn);
+  const nid = fcDigits509(person.nid);
+  const brn = fcDigits509(person.brn_id || person.brn);
+  person.doc_type = t;
+  if ('document_type' in person) person.document_type = t;
+  person.verification_type = t === 'BRN' ? 2 : 1;
+  if ('verificationType' in person) {
+    person.verificationType = person.verification_type;
+  }
+  if (t === 'BRN') {
+    const v = (brn && brn !== nid) ? brn : card;
+    const outB = fcApplyHandIdentity509(person, false, v, card);
+    // Separate dual NID stands.
+    if (nid && nid !== brn && nid !== v) person.nid = nid;
+    return outB;
+  }
+  const v = (nid && nid !== brn) ? nid : card;
+  const out = fcApplyHandIdentity509(person, false, v, card);
+  // Separate dual BRN stands (card mirrored it, NID distinct).
+  if (brn && nid && nid !== brn) person.brn_id = brn;
+  // Single-number relabel BRN->NID: the BRN alias was the
+  // same number, not a separate dual carrier.
+  if (brn && brn === card && (!nid || nid === brn)) {
+    person.brn_id = '';
+    if ('brn' in person) person.brn = '';
+  }
+  return out;
+}
+// Apply a corrections bag onto its person so the visible
+// record equals the Auto-Fill/Request payload (v509 P1).
+// Blank '' is an explicit hand-clear sentinel. Alias keys
+// sync together; §4 invariants run after this in
+// canonicalize and still override where they apply.
+function fcApplyCorrectionBag509(person, bag, isHead) {
+  if (!person || !bag || typeof bag !== 'object') return false;
+  let changed = false;
+  const aliasGroups = [
+    ['marital_status', 'maritial_status_id',
+      'marital_status_id', 'maritial_status'],
+    ['spouse_name_bn', 'husband_name_bn'],
+    ['spouse_name_en', 'husband_name_en'],
+    ['gender', 'gender_id'],
+    ['religion', 'religion_id'],
+    ['dob', 'date_of_birth', 'birth_date'],
+    ['is_disabled', 'is_member_disabled'],
+  ];
+  const groupOf = (k) => aliasGroups.find((g) => g.includes(k));
+  for (const k of Object.keys(bag)) {
+    if (/_at$/.test(k) || k === 'cash_usages'
+        || k === 'permanent_mobile') continue;
+    const v = bag[k];
+    if (v === undefined) continue;
+    if (['nid', 'nid_or_brn', 'brn_id', 'brn',
+        'verification_number'].includes(k)) {
+      if (fcApplyHandIdentity509(person, isHead, v,
+          person.nid_or_brn || person.nid)) changed = true;
+      continue;
+    }
+    if (k === 'doc_type' || k === 'document_type') {
+      if (fcApplyHandDocType509(person, isHead, v)) changed = true;
+      continue;
+    }
+    const group = groupOf(k);
+    if (group) {
+      for (const gk of group) {
+        let gv = v;
+        if (gk === 'gender_id' && typeof v === 'string') {
+          gv = (typeof GENDER_ID_MAP !== 'undefined'
+            && GENDER_ID_MAP[v]) || person.gender_id || '';
+        } else if (gk === 'gender' && typeof v === 'number') {
+          gv = v === 2 ? 'Female' : v === 1 ? 'Male' : person.gender;
+        } else if (gk === 'religion_id' && typeof v === 'string') {
+          gv = (typeof RELIGION_ID_MAP !== 'undefined'
+            && RELIGION_ID_MAP[v]) || person.religion_id || '';
+        } else if (gk === 'religion' && typeof v === 'number') {
+          const hit = (typeof RELIGION_ID_MAP !== 'undefined')
+            ? Object.keys(RELIGION_ID_MAP)
+              .find((n) => RELIGION_ID_MAP[n] === v) : '';
+          gv = hit || person.religion;
+        }
+        if (person[gk] !== gv) { person[gk] = gv; changed = true; }
+        if (gk in bag && bag[gk] !== gv) bag[gk] = gv;
+      }
+      if (group.includes('gender') && v !== '') {
+        person.gender_explicit = true;
+      }
+      if (group.includes('religion') && v !== '') {
+        person.religion_explicit = true;
+      }
+      continue;
+    }
+    if (person[k] !== v) { person[k] = v; changed = true; }
+  }
+  if (fcSyncDobAliases509(person)) changed = true;
+  return changed;
+}
+function fcApplyCorrectionsToRecord509(record) {
+  if (!record || !record.corrections) return false;
+  let changed = false;
+  if (record.head && record.corrections.head) {
+    if (fcApplyCorrectionBag509(record.head,
+        record.corrections.head, true)) changed = true;
+  }
+  const bags = record.corrections.members;
+  if (bags && typeof bags === 'object') {
+    for (const m of (Array.isArray(record.family_members)
+        ? record.family_members : [])) {
+      const key = (typeof fcPersonIdentityKey === 'function')
+        ? fcPersonIdentityKey(m, false) : '';
+      const idOnly = fcRecordCanonicalId(m, false);
+      const bag = (key && bags[key]) || (idOnly && bags[idOnly]);
+      if (bag && fcApplyCorrectionBag509(m, bag, false)) {
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
 function fcCanonicalIdValue(value, dob, docType) {
   return fcCanonicalIdentityId(value, dob, docType);
 }
@@ -2224,13 +2425,18 @@ function fcEnforceMobileMapping(record, opts) {
       }
     }
   }
-  const applicant = corrMobile
+  // (v4.9.509) Blank correction is a hand-clear sentinel:
+  // applicant stays blank, Self/dump never refills it.
+  const corrBlank509 = !!(corr && 'mobile_number' in corr
+    && String(corr.mobile_number ?? '').trim() === '');
+  const applicant = corrBlank509 ? ''
+    : corrMobile
     || fcMobileDigits(head.mobile_number || head.mobile || head.phone)
     || selfMobile418;
   if (corr && 'mobile_number' in corr) {
     if (corrMobile && corr.mobile_number !== corrMobile) {
       corr.mobile_number = corrMobile; changed = true;
-    } else if (!corrMobile) {
+    } else if (!corrMobile && !corrBlank509) {
       delete corr.mobile_number; changed = true;
     }
   }
@@ -2484,6 +2690,376 @@ function fcTimestampMs(v) {
   if (t > Date.now() + 60000) return 0;
   return t > 0 ? t : 0;
 }
+// (v4.9.508) Relation-pair marital decision — one shared
+// decision for panel graph/AI/select, canonicalize,
+// injector Auto-Fill/watcher and Request payload. A
+// recognised spouse pair present in the member list is
+// বিবাহিত 101 on both rows, never বিধবা/বিপত্নীক/অবিবাহিত,
+// regardless of age gap or missing DOB (age gap stays a
+// separate advisory). Explicit divorced/separated
+// (104/244/245) stands. Hand widow/unmarried on a paired
+// row is forced back. Multiple same-relation rows pair
+// only by spouse-name / parent-name-chain match; nobody
+// is auto-widowed while a counterpart exists. Unsupported
+// relations (ভাবী/দুলাভাই/দেবর-ননদ spouse/নাতি spouse)
+// get no pair inference. Benefit programme/SSNP/DSS/card/
+// status values are never touched here.
+function fcRelationKey508(m) {
+  if (!m || typeof m !== 'object') return '';
+  if (m.is_self === true) return 'Self';
+  const rawObj = m.relation || m.relationship || m.relation_name
+    || m.relationship_name || m.relation_bn || m.relation_en || '';
+  const raw = String(rawObj && typeof rawObj === 'object'
+    ? (rawObj.value || rawObj.name || rawObj.label
+      || rawObj.name_bn || rawObj.name_en || '') : rawObj)
+    .normalize('NFC').trim();
+  const bn508 = { 'পিতা': 'Father', 'মাতা': 'Mother',
+    'স্বামী': 'Husband', 'স্ত্রী': 'Wife', 'পুত্র': 'Son',
+    'কন্যা': 'Daughter', 'দাদা': 'Grandfather',
+    'দাদী': 'Grandmother', 'ভাই': 'Brother', 'বোন': 'Sister',
+    'শ্বশুর': 'Father-in-law', 'শাশুড়ি': 'Mother-in-law',
+    'শ্বাশুড়ি': 'Mother-in-law', 'দেবর': 'Brother-in-law',
+    'ননদ': 'Sister-in-law', 'জামাতা': 'Son-in-law',
+    'পুত্রবধূ': 'Daughter-in-law', 'পুত্রবধু': 'Daughter-in-law',
+    'ছেলের বউ': 'Daughter-in-law', 'নাতি': 'Grandson',
+    'নাতনি': 'Granddaughter', 'নাতিন': 'Granddaughter',
+    'শ্যালক/শ্যালিকা': 'Brother/Sister-in-law',
+    'শ্যালক': 'Brother/Sister-in-law',
+    'শ্যালিকা': 'Brother/Sister-in-law',
+    'অন্যান্য আত্মীয়': 'Other Relative',
+    'অন্যান্য': 'Other Relative', 'অনাত্মীয়': 'Non-Relative',
+    'বেতনভুক্ত গৃহকর্মী': 'Paid Domestic Worker' };
+  if (bn508[raw]) return bn508[raw];
+  const key508 = raw.toLowerCase().replace(/[_-]+/g, ' ')
+    .replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (key508.includes('পুত্রবধূ') || key508.includes('পুত্রবধু')
+      || key508.includes('ছেলের বউ')
+      || key508.includes('putro bondhu')
+      || key508.includes('putrobodhu')
+      || key508.includes('putro bodhu')) return 'Daughter-in-law';
+  const en508 = [['daughter in law', 'Daughter-in-law'],
+    ['son in law', 'Son-in-law'],
+    ['father in law', 'Father-in-law'],
+    ['mother in law', 'Mother-in-law'],
+    ['brother sister in law', 'Brother/Sister-in-law'],
+    ['brother in law', 'Brother-in-law'],
+    ['sister in law', 'Sister-in-law'],
+    ['grandfather', 'Grandfather'],
+    ['grandmother', 'Grandmother'],
+    ['granddaughter', 'Granddaughter'],
+    ['grandson', 'Grandson'],
+    ['paid domestic worker', 'Paid Domestic Worker'],
+    ['other relative', 'Other Relative'],
+    ['non relative', 'Non-Relative'],
+    ['head self', 'Self'], ['father', 'Father'],
+    ['mother', 'Mother'], ['husband', 'Husband'],
+    ['wife', 'Wife'], ['daughter', 'Daughter'],
+    ['son', 'Son'], ['brother', 'Brother'],
+    ['sister', 'Sister'], ['self', 'Self']];
+  for (const [k, v] of en508) {
+    if (key508 === k || key508.startsWith(k + ' ')) return v;
+  }
+  for (const bnKey of Object.keys(bn508)
+      .sort((a, b) => b.length - a.length)) {
+    if (raw.includes(bnKey)) return bn508[bnKey];
+  }
+  const id508 = Number(m.relationship_id || m.relation_id
+    || (rawObj && typeof rawObj === 'object'
+      ? (rawObj.id || rawObj.value) : 0)
+    || (/^\d+$/.test(raw) ? raw : 0) || 0);
+  const byId508 = { 157: 'Father', 158: 'Mother', 159: 'Husband',
+    160: 'Son', 161: 'Daughter', 173: 'Grandfather',
+    174: 'Grandmother', 175: 'Brother', 176: 'Sister',
+    177: 'Father-in-law', 178: 'Mother-in-law',
+    179: 'Brother-in-law', 180: 'Sister-in-law',
+    182: 'Daughter-in-law', 183: 'Grandson',
+    184: 'Granddaughter', 186: 'Wife', 187: 'Son-in-law',
+    260: 'Self', 262: 'Paid Domestic Worker',
+    263: 'Other Relative', 264: 'Non-Relative',
+    265: 'Brother/Sister-in-law' };
+  if (byId508[id508]) return byId508[id508];
+  return raw;
+}
+function fcPairNameKey508(v) {
+  return String(v || '').normalize('NFC').toLowerCase()
+    .replace(/মোঃ|মোছাঃ|মোছা|শ্রী|শ্রীমতী|হাজী|md\.?|mst\.?|mr\.?|mrs\.?|haji/g, '')
+    .replace(/(.+?)[\s.\-]*(খাতুনি|খাতুন|বেগম|বিবি|khatuni|khatun|begum|bibi)\s*$/, '$1')
+    .replace(/ী/g, 'ি').replace(/ূ/g, 'ু').replace(/ণ/g, 'ন')
+    .replace(/[শষ]/g, 'স').replace(/য/g, 'জ').replace(/ড়/g, 'র')
+    .replace(/ঢ়/g, 'র').replace(/ং/g, 'ঙ').replace(/ঃ/g, '')
+    .replace(/ph/g, 'f').replace(/v/g, 'b').replace(/z/g, 'j')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+}
+function fcPairNameMatch508(a, b) {
+  const x = fcPairNameKey508(a), y = fcPairNameKey508(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const dp = Array.from({ length: x.length + 1 },
+    (_, i) => [i, ...Array(y.length).fill(0)]);
+  for (let j = 1; j <= y.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= x.length; i++) {
+    for (let j = 1; j <= y.length; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+    }
+  }
+  return 1 - dp[x.length][y.length]
+    / Math.max(x.length, y.length) >= 0.80;
+}
+function fcMaritalPairPlan508(members, head) {
+  const list = Array.isArray(members) ? members : [];
+  const rels = list.map((m) => fcRelationKey508(m));
+  const idxOf = (rel) => rels.map((r, i) => (r === rel ? i : -1))
+    .filter((i) => i >= 0);
+  const pairs = [], ambiguous = [];
+  const paired = new Set(), counterpart = new Set();
+  const namesOf = (p) => [p && p.name_bn, p && p.name_en,
+    p && p.name].filter(Boolean);
+  const spouseNamesOf = (p) => [p && p.spouse_name_bn,
+    p && p.spouse_name_en, p && p.husband_name_bn,
+    p && p.husband_name_en].filter(Boolean);
+  const anyMatch = (vals, targets) => (vals || []).some((v) =>
+    (targets || []).some((t) => fcPairNameMatch508(v, t)));
+  const spouseRow = rels.findIndex((r) =>
+    r === 'Husband' || r === 'Wife');
+  const edge508 = (a, b, kind) => {
+    const A = list[a], B = list[b];
+    if (anyMatch(spouseNamesOf(A), namesOf(B))
+        || anyMatch(spouseNamesOf(B), namesOf(A))) return true;
+    if (kind === 'inlaw' && spouseRow >= 0) {
+      const s = list[spouseRow];
+      if (anyMatch(namesOf(A), [s.father_name_bn, s.father_name_en])
+          || anyMatch(namesOf(B),
+            [s.mother_name_bn, s.mother_name_en])) return true;
+    }
+    if (kind === 'parent' && head) {
+      if (anyMatch(namesOf(A),
+            [head.father_name_bn, head.father_name_en])
+          || anyMatch(namesOf(B),
+            [head.mother_name_bn, head.mother_name_en])) return true;
+    }
+    if (kind === 'grandparent') {
+      for (let i = 0; i < list.length; i++) {
+        if (!['Father', 'Mother', 'Father-in-law',
+            'Mother-in-law'].includes(rels[i])) continue;
+        const p = list[i];
+        if (anyMatch(namesOf(A), [p.father_name_bn, p.father_name_en])
+            || anyMatch(namesOf(B),
+              [p.mother_name_bn, p.mother_name_en])) return true;
+      }
+    }
+    return false;
+  };
+  const consider508 = (relA, relB, kind) => {
+    const as = idxOf(relA), bs = idxOf(relB);
+    if (!as.length || !bs.length) return;
+    as.concat(bs).forEach((i) => counterpart.add(i));
+    if (as.length === 1 && bs.length === 1) {
+      pairs.push({ a: as[0], b: bs[0], kind, relA, relB });
+      paired.add(as[0]); paired.add(bs[0]);
+      return;
+    }
+    const edges = [];
+    as.forEach((a) => bs.forEach((b) => {
+      if (edge508(a, b, kind)) edges.push([a, b]);
+    }));
+    let progress = true;
+    while (progress) {
+      progress = false;
+      for (const [a, b] of edges) {
+        if (paired.has(a) || paired.has(b)) continue;
+        const aEdges = edges.filter((e) =>
+          e[0] === a && !paired.has(e[1]));
+        const bEdges = edges.filter((e) =>
+          e[1] === b && !paired.has(e[0]));
+        if (aEdges.length === 1 && bEdges.length === 1) {
+          pairs.push({ a, b, kind, relA, relB });
+          paired.add(a); paired.add(b);
+          progress = true;
+        }
+      }
+    }
+    const unmatched = as.concat(bs).filter((i) => !paired.has(i));
+    if (unmatched.length) {
+      ambiguous.push({ kind, relA, relB,
+        indices: as.concat(bs), unmatched });
+    }
+  };
+  consider508('Father', 'Mother', 'parent');
+  consider508('Father-in-law', 'Mother-in-law', 'inlaw');
+  consider508('Grandfather', 'Grandmother', 'grandparent');
+  consider508('Son', 'Daughter-in-law', 'son');
+  consider508('Daughter', 'Son-in-law', 'daughter');
+  return { pairs, paired, ambiguous, counterpart, rels };
+}
+function fcAgeYears508(m) {
+  const iso = (typeof fcRecordDobKey === 'function')
+    ? fcRecordDobKey(m || {}) : '';
+  if (!iso) return null;
+  const t = Date.parse(iso + 'T00:00:00Z');
+  if (!Number.isFinite(t)) return null;
+  return (Date.now() - t) / 31557600000;
+}
+function fcEnforceMemberPairMarital508(record) {
+  if (!record || !Array.isArray(record.family_members)) return false;
+  const members = record.family_members;
+  const plan = fcMaritalPairPlan508(members, record.head);
+  const partner = new Map();
+  plan.pairs.forEach((p) => {
+    partner.set(p.a, p.b); partner.set(p.b, p.a);
+  });
+  const corrMembers = (record.corrections
+    && record.corrections.members) || {};
+  const bagFor508 = (m) => {
+    const ids = [m.nid_or_brn, m.nid, m.brn_id, m.brn,
+      m.verification_number]
+      .map((v) => String(v || '').replace(/\D+/g, ''))
+      .filter(Boolean);
+    if (!ids.length) return null;
+    for (const [k, v] of Object.entries(corrMembers)) {
+      if (!v || typeof v !== 'object') continue;
+      const idPart = String(k).split('|')[0].replace(/\D+/g, '');
+      if (ids.includes(idPart)) return v;
+    }
+    return null;
+  };
+  let changed = false;
+  const divorced508 = [104, 244, 245];
+  const spouseKeys508 = ['spouse_name_bn', 'spouse_name_en',
+    'husband_name_bn', 'husband_name_en'];
+  members.forEach((m, i) => {
+    if (!m || typeof m !== 'object') return;
+    const rel = plan.rels[i];
+    if (rel === 'Self') return;
+    const bag = bagFor508(m);
+    const cur = fcFirstValidMaritalId(
+      bag && bag.marital_status, bag && bag.maritial_status_id,
+      bag && bag.marital_status_id,
+      m.marital_status, m.maritial_status_id, m.marital_status_id,
+      m.marital_status_text, m.marital_status_name,
+      m.marital_status_label, m.maritial_status);
+    const age = fcAgeYears508(m);
+    const under18 = age !== null && age < 18;
+    // ছেলের বউ/পুত্রবধূ herself বিবাহিত, never বিধবা, when
+    // her son-husband is present (exactly one পুত্র, or the
+    // spouse-name-identified son among many; with several
+    // sons she is still one son's wife). Son absent: no
+    // son invented and an explicit/hand বিধবা is NOT
+    // flipped by the পুত্রবধূ label alone (husband may be
+    // dead/not a member); blank still derives বিবাহিত.
+    // Mirror কন্যা+জামাতা. স্বামী/স্ত্রী pair with the head,
+    // who is always present.
+    const marriedRel = rel === 'Husband' || rel === 'Wife'
+      || (rel === 'Daughter-in-law' && plan.rels.includes('Son'))
+      || (rel === 'Son-in-law' && plan.rels.includes('Daughter'));
+    const isPaired = partner.has(i);
+    if (!under18 && (isPaired || marriedRel)
+        && !divorced508.includes(cur)) {
+      if (cur !== 101 || m.marital_status !== 101
+          || m.maritial_status_id !== 101) changed = true;
+      m.marital_status = 101;
+      m.maritial_status_id = 101;
+      m.marital_status_id = 101;
+      for (const k of ['marital_status_text', 'marital_status_name',
+          'marital_status_label', 'maritial_status']) {
+        if (Object.prototype.hasOwnProperty.call(m, k)
+            && fcFirstValidMaritalId(m[k]) !== 101) {
+          m[k] = 'বিবাহিত'; changed = true;
+        }
+      }
+      if (cur !== 101) {
+        if (m.marital_hand_pick === true) {
+          delete m.marital_hand_pick; changed = true;
+        }
+        m.marital_source = 'relation_pair';
+      }
+      if (bag) {
+        for (const k of ['marital_status', 'maritial_status_id',
+            'marital_status_id']) {
+          if (Object.prototype.hasOwnProperty.call(bag, k)
+              && Number(bag[k]) !== 101) {
+            bag[k] = 101; changed = true;
+          }
+        }
+        for (const k of ['marital_status_text',
+            'marital_status_name', 'marital_status_label',
+            'maritial_status']) {
+          if (Object.prototype.hasOwnProperty.call(bag, k)
+              && fcFirstValidMaritalId(bag[k]) !== 101) {
+            bag[k] = 'বিবাহিত'; changed = true;
+          }
+        }
+      }
+      if (isPaired) {
+        const p = members[partner.get(i)] || {};
+        const fill508 = [['spouse_name_bn', p.name_bn],
+          ['spouse_name_en', p.name_en]];
+        for (const [k, v] of fill508) {
+          if (String(v || '').trim() && m[k] !== v) {
+            m[k] = v; changed = true;
+          }
+          const alias = 'husband_name_' + k.slice(-2);
+          if (Object.prototype.hasOwnProperty.call(m, alias)
+              && String(v || '').trim() && m[alias] !== v) {
+            m[alias] = v; changed = true;
+          }
+          if (bag && Object.prototype.hasOwnProperty.call(bag, k)
+              && String(v || '').trim() && bag[k] !== v) {
+            bag[k] = v; changed = true;
+          }
+        }
+      }
+    } else if (cur && cur !== 101 && cur !== 102) {
+      // Divorced/separated or single widow/widower: spouse
+      // names blank. Unmarried keeps any spouse-name
+      // evidence (graph spouse assignment reads it); a
+      // married row with no pair row keeps its hand name.
+      for (const k of spouseKeys508) {
+        if (m[k]) { m[k] = ''; changed = true; }
+        if (bag && bag[k]) { bag[k] = ''; changed = true; }
+      }
+      if (divorced508.includes(cur)) {
+        // Divorced/separated stands on every carrier.
+        for (const k of ['marital_status', 'maritial_status_id',
+            'marital_status_id']) {
+          if (Number(m[k]) !== cur) { m[k] = cur; changed = true; }
+          if (bag && Object.prototype.hasOwnProperty.call(bag, k)
+              && Number(bag[k]) !== cur) {
+            bag[k] = cur; changed = true;
+          }
+        }
+      }
+    }
+  });
+  const raw508 = record.full_form_dump
+    && record.full_form_dump.family_members_raw;
+  if (Array.isArray(raw508) && raw508.length) {
+    if (fcEnforceMemberPairMarital508(
+        { head: record.head, family_members: raw508 })) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+// Blank-marital fallback identical to the panel decision:
+// married relations + paired grandparents + identified/
+// only son/daughter => 101; under-18 => 102; else 0
+// (caller keeps its existing blank handling).
+function fcBlankMarital508(members, head, index) {
+  const list = Array.isArray(members) ? members : [];
+  const m = list[index];
+  if (!m) return 0;
+  const age = fcAgeYears508(m);
+  if (age !== null && age < 18) return 102;
+  const plan = fcMaritalPairPlan508(list, head);
+  const rel = plan.rels[index];
+  if (plan.paired.has(index)) return 101;
+  if (['Husband', 'Wife', 'Father', 'Mother',
+      'Father-in-law', 'Mother-in-law', 'Son-in-law',
+      'Daughter-in-law'].includes(rel)) return 101;
+  return 0;
+}
 function fcEnforceHeadSpouseInvariant(record) {
   if (!record || !record.head || typeof record.head !== 'object') return false;
   const head = record.head;
@@ -2511,11 +3087,38 @@ function fcEnforceHeadSpouseInvariant(record) {
   const spouseMember = spouseRows407.length > 0;
   const spouseConflicts407 = [];
   if (spouseRows407.length > 1) spouseConflicts407.push('Multiple spouse members — stopped exact');
-  // (v408 B7) Every explicit non-Married status conflicts.
-  const maritalLabel408 = { 102: 'Unmarried', 103: 'Widow',
-    104: 'Separated', 244: 'Divorced', 245: 'Maritally Separated',
-    276: 'Widower' }[marital];
-  if (maritalLabel408 && spouseRows407.length) spouseConflicts407.push('Marital status ' + maritalLabel408 + ' conflicts with Husband/Wife member — stopped exact');
+  // (v4.9.507) স্বামী/স্ত্রী relation exists => head marital is
+  // বিবাহিত 101, never বিধবা/বিপত্নীক or any non-Married value,
+  // whatever Pull/import/session/AI/correction/hand value said.
+  // Forced on every carrier below; no conflict stop for this.
+  let forcedMarried507 = false;
+  if (spouseMember && marital !== 101) {
+    forcedMarried507 = true;
+    const dumpHead507 = record.full_form_dump
+      && record.full_form_dump.head_data;
+    for (const obj of [head, corrHead, dumpHead507]) {
+      if (!obj || typeof obj !== 'object') continue;
+      const isHead507 = obj === head;
+      for (const k of ['marital_status', 'maritial_status_id',
+          'marital_status_id']) {
+        if (isHead507 || Object.prototype.hasOwnProperty.call(obj, k)) {
+          obj[k] = 101;
+        }
+      }
+      for (const k of ['marital_status_text', 'marital_status_name',
+          'marital_status_label', 'maritial_status']) {
+        if (Object.prototype.hasOwnProperty.call(obj, k)
+            && fcFirstValidMaritalId(obj[k]) !== 101) obj[k] = 'বিবাহিত';
+      }
+    }
+    if (head.marital_hand_pick === true) delete head.marital_hand_pick;
+    if (head.benefit_marital_auto === true) {
+      head.benefit_marital_auto = false;
+      delete head.benefit_marital_prev;
+    }
+    head.marital_inference = 'explicit';
+    head.marital_inference_reason = 'Husband/Wife member present — Married';
+  }
   // (v408 D H4) Canonicalise: stale spouse conflicts removed,
   // unrelated preserved, one current spouse conflict kept.
   {
@@ -2526,8 +3129,8 @@ function fcEnforceHeadSpouseInvariant(record) {
       ...kept408, ...spouseConflicts407]));
     if (!record.identity_conflicts.length) delete record.identity_conflicts;
   }
-  let changed = false;
-  const effectiveMarital = marital || (spouseMember ? 101 : 0);
+  let changed = forcedMarried507;
+  const effectiveMarital = spouseMember ? 101 : marital;
   if (!marital && spouseMember) {
     head.marital_status = 101; changed = true;
   }

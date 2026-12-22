@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v361';
+  const FC_INJECT_ACTUAL_VERSION = 'v365';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -293,9 +293,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v5', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v5';
-      coreScript.setAttribute('data-fc-core', 'core-v5');
+        ? new URL('fc-core.js?v=core-v8', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v8';
+      coreScript.setAttribute('data-fc-core', 'core-v8');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -6732,6 +6732,11 @@
     if (!fcRecordAliasConflict(head, true)) {
       fcSyncRecordAliases(head, true);
     }
+    if (typeof fcSyncDobAliases509 === 'function') {
+      fcSyncDobAliases509(head);
+      for (const m of (Array.isArray(payload.family_members)
+          ? payload.family_members : [])) fcSyncDobAliases509(m);
+    }
     fcEnforceMobileMapping(payload);
     const headId = fcRecordCanonicalId(head, true);
     const headDob = fcDobKeyValue(head.dob || head.date_of_birth);
@@ -6838,6 +6843,12 @@
       }
       if (Object.keys(nextCorr).length) payload.corrections.members = nextCorr;
       else delete payload.corrections.members;
+    }
+    // (v4.9.508) Relation-pair marital invariant: paired
+    // rows বিবাহিত on Auto-Fill/Tab Fill/watcher/Request
+    // payload alike; divorced stands, benefit untouched.
+    if (typeof fcEnforceMemberPairMarital508 === 'function') {
+      fcEnforceMemberPairMarital508(payload);
     }
     const prior = (Array.isArray(payload.identity_conflicts)
       ? payload.identity_conflicts : []).filter((x) =>
@@ -9006,6 +9017,11 @@
     } else if (spousePresence && spousePresence.daughter && relName === 'Daughter') {
       // A Son-in-law in the household proves the (only) Daughter is married.
       marriedIds();
+    } else if (spousePresence && spousePresence.grandparentPair
+        && (relName === 'Grandfather' || relName === 'Grandmother')) {
+      // (v4.9.508) Paired দাদা+দাদী blank derives বিবাহিত,
+      // never অবিবাহিত; single grandparent unchanged.
+      marriedIds();
     } else {
       marital = OPTION_PATTERNS.maritalUnmarried;
       maritalIds = [LOOKUP_IDS.marital.unmarried];
@@ -9269,7 +9285,8 @@
             // for this row. It counts (so it skips the fast path) but
             // maps to no option key; a blank one is stale instead.
             const v = corr[rawKey];
-            if (v === undefined || v === null || String(v).trim() === '') { staleKeys.push('member:' + idKey + ':' + key); continue; }
+            // (v4.9.509) Blank name correction is hand-clear.
+            if (v === undefined || v === null) { staleKeys.push('member:' + idKey + ':' + key); continue; }
             count++;
             let nm = nameByIdx.get(idx);
             if (!nm) { nm = new Map(); nameByIdx.set(idx, nm); }
@@ -9285,10 +9302,12 @@
           count++;
           mapped.forEach(k => keys.add(k));
           const val = corr[rawKey];
-          if (val === undefined || val === null || String(val).trim() === '') { staleKeys.push('member:' + idKey + ':' + key); continue; }
+          if (val === undefined || val === null) { staleKeys.push('member:' + idKey + ':' + key); continue; }
           const want = new Map();
           for (const k of mapped) {
-            if (k === 'literacy_id' && key === 'education_status_id') {
+            if (String(val).trim() === '') {
+              want.set(k, '');
+            } else if (k === 'literacy_id' && key === 'education_status_id') {
               const n = Number(val);
               want.set(k, n === 88 ? 243 : n === 188 ? 242 : 241);
             } else {
@@ -9394,7 +9413,24 @@
           continue;
         }
         if (!map && !HEAD_TEXT_CORRECTION_KEYS.includes(key)) { stale.push('head:' + key); continue; }
-        if (val === undefined || val === null || String(val).trim() === '') { stale.push('head:' + key); continue; }
+        if (val === undefined || val === null) { stale.push('head:' + key); continue; }
+        if (String(val).trim() === '') {
+          // (v4.9.509) Blank correction landed when blank.
+          let ok509 = true;
+          const blank509 = (v) => v === undefined || v === null
+            || String(v).trim() === '' || Number(v) === 0;
+          if (map) {
+            for (const hk of map.head) if (!blank509(headTarget && headTarget[hk])) ok509 = false;
+            for (const rk of map.row) if (!headRow || !blank509(headRow[rk])) ok509 = false;
+          } else if (key === 'mobile_number') {
+            ok509 = blank509(headTarget && headTarget.mobile);
+          } else {
+            ok509 = blank509(headTarget && headTarget[key])
+              && (!headRow || blank509(headRow[key]));
+          }
+          (ok509 ? landed : pending).push('head:' + key);
+          continue;
+        }
         if (!map) {
           if (key === 'mobile_number') {
             // Mobile correction: normal head form data.mobile
@@ -9485,8 +9521,12 @@
             // An education correction wins over a literacy correction
             // for the same row: the option sync derives the literacy
             // from the corrected education, so expect that value.
-            const w = (rk === 'literacy_id' && eduVal !== undefined) ? litForEdu(eduVal) : want;
-            if (!row || !numEq(row[rk], w)) ok = false;
+            const w = (rk === 'literacy_id' && eduVal !== undefined
+              && String(eduVal).trim() !== '') ? litForEdu(eduVal) : want;
+            if (String(w ?? '').trim() === '') {
+              if (!row || !(row[rk] === undefined || row[rk] === null
+                  || String(row[rk]).trim() === '' || Number(row[rk]) === 0)) ok = false;
+            } else if (!row || !numEq(row[rk], w)) ok = false;
           }
           (ok ? landed : pending).push('member:' + idKey + ':' + normKey);
         }
@@ -9502,7 +9542,8 @@
           || (m ? canonicalCorrectionIdKey(m.nid_or_brn || m.nid || m.brn_id || m.verification_number || '', m.dob, m.doc_type) : '');
         for (const [key, want] of nm) {
           const eq = key.endsWith('_en') ? textEqEn : textEq;
-          const ok = !!row && eq(row[key], want);
+          const ok = !!row && (String(want).trim() === ''
+            ? String(row[key] ?? '').trim() === '' : eq(row[key], want));
           (ok ? landed : pending).push('member:' + idKey + ':' + key);
         }
       }
@@ -10729,7 +10770,9 @@
     const countRel = (rel) => targetMemberList.filter((mm) => mm && canonicalRelationName(mm.relation) === rel).length;
     const spousePresence = {
       son: countRel('Daughter-in-law') > 0 && countRel('Son') === 1,
-      daughter: countRel('Son-in-law') > 0 && countRel('Daughter') === 1
+      daughter: countRel('Son-in-law') > 0 && countRel('Daughter') === 1,
+      grandparentPair: countRel('Grandfather') > 0
+        && countRel('Grandmother') > 0
     };
 
     // ---- Member selects: resolve the id once per field, write into each row.
@@ -14799,7 +14842,25 @@
             !== null;
         if (onlyEmpty && !isEmptyModelVal(currentVal) && !roomsPick && !homePick && !housePick && !occupationPick && !assetsPick && !explicitPmt464) continue;
         const choice = resolveChoice(c.vInst, ident.id, derivedPmt.get(ident.id), pmtOverrides, ident.id === 1 ? undefined : (pulledPmt ? pulledPmt.get(ident.id) : undefined));
-        if (!choice) { unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue; }
+        if (!choice) {
+          // (v4.9.509) Hand-cleared PMT (null override) clears
+          // the website value exact, same as Request; pulled/
+          // preset never refills. Still exact missing.
+          const ov509 = pmtOverrides[ident.id]
+            ?? pmtOverrides[String(ident.id)];
+          if (ov509 === null || ov509 === false) {
+            if (entry && !isEmptyModelVal(entry.sub_variables)
+                && setReactive(pmtOwnerVm, entry, 'sub_variables',
+                  isMulti ? [] : null)) {
+              changedPmtQids.add(Number(ident.id));
+            }
+            try {
+              if ('internalValue' in c.vInst) c.vInst.internalValue = isMulti ? [] : null;
+              if ('lazyValue' in c.vInst) c.vInst.lazyValue = isMulti ? [] : null;
+            } catch (_) {}
+          }
+          unfilled.push(`PMT Q${ident.id} (${shortLabel})`); continue;
+        }
         if (assetsPick && pmtIdSetEqual(currentVal, choice.ids)) continue;
         const ids = (isMulti && !homePick) ? choice.ids : [choice.ids[0]];
         const entryChanged = entry
@@ -14892,6 +14953,14 @@
         const question = pmtVariables ? pmtVariables.find(q => Number(q.id) === Number(qid)) : null;
         const fakeVInst = { items: (question && question.children) || [], itemValue: 'id', returnObject: false };
         let choice = resolveChoice(fakeVInst, qid, derivedPmt.get(qid), pmtOverrides, Number(qid) === 1 ? undefined : (pulledPmt ? pulledPmt.get(qid) : undefined));
+        if (!choice && (pmtOverrides[qid] === null
+            || pmtOverrides[String(qid)] === null)) {
+          if (!isEmptyModelVal(entry.sub_variables)
+              && setReactive(pmtOwnerVm, entry, 'sub_variables', null)) {
+            changedPmtQids.add(Number(qid));
+          }
+          continue;
+        }
         if (!choice) {
           // Numeric override/derivation needs no option list.
           const raw = (pmtOverrides[qid] ?? pmtOverrides[String(qid)]) ?? derivedPmt.get(qid);
@@ -16380,8 +16449,7 @@
       ? (head.address_post_code ?? d.post_code ?? '')
       : (head.address_post_code || d.post_code || ''))).replace(/\D+/g, '');
     const villageCustom416 = d.village_custom === true
-      && !!String(d.village || '').trim()
-      && String(d.village).trim() === village;
+      && String(d.village || '').trim() === village;
     if (same && (((head.permanent_address_text
           && String(head.permanent_address_text).trim() !== village)
           && !villageCustom416)
@@ -16415,7 +16483,7 @@
         .replace(/\D+/g, '').replace(/^0+(?=\d)/, ''),
       permWardNo: toEnDigits(String(head.permanent_address_ward_name || '')).replace(/\D+/g, ''),
       wardId: Number(head.address_ward_id) > 0 ? Number(head.address_ward_id) : null,
-      villageCustom: villageCustom416 || (d.village_custom === true && !!String(d.village || '').trim()),
+      villageCustom: villageCustom416 || d.village_custom === true,
       wardKey: head.address_ward_key || '',
       permWardId: Number(head.permanent_address_ward_id) > 0 ? Number(head.permanent_address_ward_id) : null,
       permWardKey: head.permanent_address_ward_key || ''
@@ -19841,6 +19909,34 @@
         const panelDiffers = (panelRec, k, v) => panelRec
           && panelRec[k] !== undefined && panelRec[k] !== null
           && String(panelRec[k]).trim() !== '' && String(panelRec[k]).trim() !== String(v).trim();
+        // (v4.9.509) Dump guard is field-level: alias keys
+        // share one guard, explicit blank correction blocks.
+        const dumpAlias509 = {
+          date_of_birth: ['dob', 'date_of_birth', 'birth_date'],
+          dob: ['dob', 'date_of_birth', 'birth_date'],
+          education_status: ['education_status_id', 'education_status'],
+          education_status_id: ['education_status_id', 'education_status'],
+          verification_number: ['nid', 'nid_or_brn', 'brn_id', 'verification_number'],
+          nid: ['nid', 'nid_or_brn', 'verification_number'],
+          brn_id: ['brn_id', 'brn', 'nid_or_brn', 'verification_number'],
+          marital_status: ['marital_status', 'maritial_status_id', 'marital_status_id'],
+          maritial_status_id: ['marital_status', 'maritial_status_id', 'marital_status_id'],
+          religion: ['religion', 'religion_id'],
+          religion_id: ['religion', 'religion_id'],
+          gender: ['gender', 'gender_id'],
+          gender_id: ['gender', 'gender_id'],
+          spouse_name_bn: ['spouse_name_bn', 'husband_name_bn'],
+          husband_name_bn: ['spouse_name_bn', 'husband_name_bn'],
+          spouse_name_en: ['spouse_name_en', 'husband_name_en'],
+          husband_name_en: ['spouse_name_en', 'husband_name_en'],
+          is_disabled: ['is_disabled', 'is_member_disabled'],
+          is_member_disabled: ['is_disabled', 'is_member_disabled'],
+        };
+        const dumpGuard509 = (panelRec, corrRec, k, v) => {
+          const keys = dumpAlias509[k] || [k];
+          if (corrRec && keys.some((gk) => corrRec[gk] !== undefined)) return true;
+          return keys.some((gk) => panelDiffers(panelRec, gk, v));
+        };
         const dumpBenefitKey = (k) => k === 'facilities_ids' || k === 'is_ssnp_covered'
           || k === 'is_dss_training_or_financial_benefit' || k === 'dss_benefit_details' || k==='is_declaration_consented' || k==='isDeclarationConsented'
           || k.indexOf('benefit_') === 0 || k.indexOf('facilities_card_') === 0
@@ -19876,7 +19972,7 @@
                 || fcAdminDobLockedFrom(headTarget, vmHead)
                 || (k !== 'age' && !fcUsableCalendarDate(v)))) return;
             // (v106) Stale dump never overwrites a changed panel value.
-            if (dumpCorrHead[k] !== undefined || panelDiffers(payload.head, k, v)) return;
+            if (dumpGuard509(payload.head, dumpCorrHead, k, v)) return;
             if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
               setReactive(vmHead, headTarget, k, v);
             }
@@ -19902,11 +19998,31 @@
               corrRec = dumpCorrHead;
             } else {
               const formIdxs = vmMembers.familyMembers.map((_, i) => i).filter((i) => i !== formSelfIdx);
-              targetRow = vmMembers.familyMembers[formIdxs[memberCursor]];
-              panelRec = Array.isArray(payload.family_members) ? payload.family_members[memberCursor] : null;
+              // (v4.9.509) Dump member row matches by ID+DOB,
+              // never positionally onto a different person.
+              const dumpId509 = fcRecordCanonicalId(rawRow, false);
+              const dumpDob509 = fcDobKeyValue(rawRow.dob || rawRow.date_of_birth);
+              const panelMembers509 = Array.isArray(payload.family_members)
+                ? payload.family_members : [];
+              let panelIdx509 = -1;
+              if (dumpId509) {
+                panelIdx509 = panelMembers509.findIndex((m) =>
+                  fcRecordCanonicalId(m, false) === dumpId509
+                  && (!dumpDob509
+                    || fcDobKeyValue(m.dob || m.date_of_birth) === dumpDob509));
+                if (panelIdx509 < 0) { memberCursor++; return; }
+              } else {
+                panelIdx509 = memberCursor;
+                const cand509 = panelMembers509[panelIdx509];
+                if (cand509 && fcRecordCanonicalId(cand509, false)) {
+                  memberCursor++; return;
+                }
+              }
+              targetRow = vmMembers.familyMembers[formIdxs[panelIdx509]];
+              panelRec = panelMembers509[panelIdx509] || null;
               const pid = panelRec && canonicalCorrectionIdKey(
                 panelRec.nid_or_brn || panelRec.nid || panelRec.brn_id || '', panelRec.dob, panelRec.doc_type);
-              corrRec = (pid && dumpCorrMembers[pid]) || dumpCorrMembers['idx:' + memberCursor] || null;
+              corrRec = (pid && dumpCorrMembers[pid]) || null;
               memberCursor++;
             }
             if (!targetRow) return;
@@ -19928,8 +20044,7 @@
                 if (isDigitsOnlyName(v)) return;
                 if (lockedFieldSet(targetRow).has(k) || panelDiffers(panelRec, k, v)) return;
               }
-              if (corrRec && corrRec[k] !== undefined) return;
-              if (panelDiffers(panelRec, k, v)) return;
+              if (dumpGuard509(panelRec, corrRec, k, v)) return;
               if (v !== undefined && typeof v !== 'function' && hasTextVal(v)) {
                 setReactive(vmMembers, targetRow, k, v);
               }
@@ -33697,7 +33812,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       const key = id + '|' + fcDobKeyValueLocal(r.dob || r.date_of_birth);
       if (id && !locked[key]) locked[key] = r;
     }
-    const mapRow = (m, isHead, corrObj) => {
+    const mapRow = (m, isHead, corrObj, memberIndex508) => {
       const id = fcRecordIdValueLocal(m, isHead);
       const old = locked[id + '|' + fcDobKeyValueLocal(m.dob || m.date_of_birth)] || {};
       const row = { ...old };
@@ -33763,7 +33878,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           && String(corrObj.estimate_annual_income).trim() !== '') {
         row.income_explicit = true;
       }
-      row.date_of_birth = fcNormalizeDobIso(row.date_of_birth || m.dob
+      row.date_of_birth = fcNormalizeDobIso(m.dob || row.date_of_birth
         || old.dob || old.date_of_birth) || row.date_of_birth || '';
       row.dob = row.date_of_birth;
       if (!row.relationship_id && m.relation_id) row.relationship_id = m.relation_id;
@@ -33876,14 +33991,14 @@ candidates.sort((a, b) => a.rank - b.rank);
             : 103);
       }
       if (blank(row.marital_status_id)) {
+        // (v4.9.508) Blank fallback identical to panel:
+        // married relations (পিতা/মাতা/শ্বশুর/শাশুড়ি/
+        // পুত্রবধূ/জামাতা/স্বামী/স্ত্রী), paired grandparents
+        // and identified/only son/daughter => বিবাহিত 101;
+        // under-18 => অবিবাহিত 102. Explicit value exact.
         const membersAll = (payload && payload.family_members) || [];
         const rels = membersAll.map((x) => String(x.relation
           || x.relationship || x.relation_name || '').toLowerCase());
-        const sons = rels.filter((r) => r === 'son' || r === 'পুত্র').length;
-        const daughters = rels.filter((r) =>
-          r === 'daughter' || r === 'কন্যা').length;
-        const hasDil = rels.some((r) => /daughter-in-law|পুত্রবধূ/.test(r));
-        const hasSil = rels.some((r) => /son-in-law|জামাতা/.test(r));
         const dobT = Date.parse(row.date_of_birth || '');
         const age = Number.isFinite(dobT)
           ? (Date.now() - dobT) / 31557600000 : null;
@@ -33891,11 +34006,15 @@ candidates.sort((a, b) => a.rank - b.rank);
         else if (isHead
             && rels.some((r) => /husband|spouse|স্বামী/.test(r))) {
           row.marital_status_id = 101;
-        } else if (age !== null && age < 18) row.marital_status_id = 102;
-        else if ((relText === 'son' || relText === 'পুত্র')
-            && hasDil && sons === 1) row.marital_status_id = 101;
-        else if ((relText === 'daughter' || relText === 'কন্যা')
-            && hasSil && daughters === 1) row.marital_status_id = 101;
+        } else if (age !== null && age < 18) {
+          row.marital_status_id = 102;
+        } else if (!isHead
+            && typeof fcBlankMarital508 === 'function'
+            && memberIndex508 >= 0) {
+          const blank508 = fcBlankMarital508(membersAll, head,
+            memberIndex508);
+          if (blank508) row.marital_status_id = blank508;
+        }
       }
       if (!blank(row.marital_status_id)) {
         const maritalId = legacyOptionId(row.marital_status_id, 'marital');
@@ -34173,7 +34292,8 @@ candidates.sort((a, b) => a.rank - b.rank);
         .filter((m) => m && m.relation !== 'Head/Self' && Number(m.relationship_id || 0) !== 260)
         .map((m, i) => {
           const mc = fcCorrectionForMember(corr.members, m, i) || {};
-          return mapRow({ ...m, ...mc }, false, mc);
+          return mapRow({ ...m, ...mc }, false, mc,
+            ((payload && payload.family_members) || []).indexOf(m));
         })];
   }
 

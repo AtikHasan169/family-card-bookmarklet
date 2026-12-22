@@ -528,6 +528,16 @@ function fcCanonicalizeFamilyRecord(record, opts) {
     fcStripNomineeRecursive408(record);
   }
   const head = record.head || {};
+  // (v4.9.509) Panel hand edit wins: sync identity/DOB
+  // aliases from the card carrier before any invariant or
+  // rescue can prefer a stale imported alias.
+  const panelEdit509 = !!(opts && opts.source === 'panel-edit');
+  if (panelEdit509 && head && typeof head === 'object'
+      && typeof fcApplyHandIdentity509 === 'function'
+      && String(head.doc_type || '').toUpperCase() !== 'BRN') {
+    fcApplyHandIdentity509(head, true, head.nid, '');
+    fcSyncDobAliases509(head);
+  }
   if (String(head.doc_type || '').toUpperCase() === 'BRN') {
     conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
   }
@@ -544,9 +554,18 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   const members = [];
   for (const m of (Array.isArray(record.family_members) ? record.family_members : [])) {
     if (!m || typeof m !== 'object') continue;
-    fcRescueMemberBrn487(m);
+    // (v4.9.509) Conflict detection BEFORE rescue: an imported
+    // alias disagreement stops exact, never silently picks
+    // brn_id/nid. On panel-edit the card carrier is the hand
+    // value and aliases sync from it instead.
+    if (panelEdit509 && typeof fcApplyHandIdentity509 === 'function') {
+      fcApplyHandIdentity509(m, false, m.nid_or_brn, '');
+      fcSyncDobAliases509(m);
+    }
     if (fcRecordAliasConflict(m, false)) {
       conflicts.push('Member identity aliases conflict — ID fields do not agree.');
+    } else {
+      fcRescueMemberBrn487(m);
     }
     const id = fcCanonicalIdValue(fcRecordRawId(m, false), m.dob, m.doc_type);
     const dob = fcRecordDobKey(m);
@@ -576,6 +595,9 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   record.family_members = members;
   const fixHealth409 = (person) => {
     if (!person || typeof fcDisabilityState !== 'function') return;
+    // (v4.9.509) Explicit hand health pick wins over the
+    // disability derivation (203/206 consistency included).
+    if (person.health_explicit === true) return;
     const h = Number(person.health_condition_id);
     if (h === 204 || h === 205) return;
     const dis = fcDisabilityState(person);
@@ -583,6 +605,10 @@ function fcCanonicalizeFamilyRecord(record, opts) {
       person.health_condition_id = dis.disabled ? 206 : 203;
     }
   };
+  if (typeof fcSyncDobAliases509 === 'function') {
+    fcSyncDobAliases509(head);
+    for (const m of members) fcSyncDobAliases509(m);
+  }
   fcSyncDisabilityKeys(head); fixHealth409(head);
   for (const m of members) {
     fcSyncDisabilityKeys(m); fixHealth409(m);
@@ -679,6 +705,13 @@ function fcCanonicalizeFamilyRecord(record, opts) {
     if (Object.keys(nextCorr).length) record.corrections.members = nextCorr;
     else delete record.corrections.members;
   }
+  // (v4.9.508) Relation-pair marital invariant on every
+  // canonicalize path (Pull/import/session/edit/payload):
+  // paired শ্বশুর+শাশুড়ি/পিতা+মাতা/দাদা+দাদী and identified
+  // পুত্র+পুত্রবধূ/কন্যা+জামাতা are বিবাহিত, never widow.
+  if (typeof fcEnforceMemberPairMarital508 === 'function') {
+    fcEnforceMemberPairMarital508(record);
+  }
   // (v409 B8) Merge post-invariant conflicts (spouse) once.
   const merged409 = Array.from(new Set([...conflicts,
     ...(Array.isArray(record.identity_conflicts)
@@ -770,7 +803,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.506-live';
+const CURRENT_VERSION_TAG = 'v4.9.510-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -779,7 +812,7 @@ const CURRENT_VERSION_TAG = 'v4.9.506-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v361';
+const EXPECTED_INJECTOR_VERSION = 'v365';
 
 
 let injectorVersionKnown = '';
@@ -1902,7 +1935,15 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
   // explicit raw head > explicit raw form_defaults.pmt > previous
   // head pick > previous form_defaults.pmt > pulled answer >
   // default. A blank at any level never erases the next level.
+  const cleared509 = (raw.pmt_cleared && typeof raw.pmt_cleared === 'object')
+    ? raw.pmt_cleared : {};
   const pick = (key, qid, defVal) => {
+    // (v4.9.509) Hand-cleared PMT stays blank: no pulled,
+    // imported or preset refill.
+    if (cleared509[key] || cleared509[qid] || cleared509[String(qid)]
+        || importedAll[qid] === null || importedAll[String(qid)] === null) {
+      return undefined;
+    }
     const v = num(raw[key]) ?? num(importedAll[qid] ?? importedAll[String(qid)])
       ?? num(prev[key]) ?? num(prevImportedAll[qid] ?? prevImportedAll[String(qid)])
       ?? pmtPulledAnswerId(pulled, qid) ?? defVal;
@@ -1958,9 +1999,12 @@ function resolveHeadPmtPicks(rawHead, prevHead, fuelId, importedAssets, imported
   const legacyComboIdx = [raw.home_combo, prev.home_combo]
     .find((v) => v !== undefined && v !== null && String(v).trim() !== '' && HOME_COMBOS[Number(v)]);
   const legacyCombo = legacyComboIdx === undefined ? null : HOME_COMBOS[Number(legacyComboIdx)];
-  out.pmt_floor = num(raw.pmt_floor) ?? num(importedAll[536] ?? importedAll['536']) ?? num(prev.pmt_floor) ?? num(prevImportedAll[536] ?? prevImportedAll['536']) ?? pulledFloor ?? (legacyCombo ? legacyCombo.floor : undefined);
-  out.pmt_wall = num(raw.pmt_wall) ?? num(importedAll[30] ?? importedAll['30']) ?? num(prev.pmt_wall) ?? num(prevImportedAll[30] ?? prevImportedAll['30']) ?? pulledWall ?? (legacyCombo ? legacyCombo.wall : undefined);
-  out.pmt_roof = num(raw.pmt_roof) ?? num(importedAll[393] ?? importedAll['393']) ?? num(prev.pmt_roof) ?? num(prevImportedAll[393] ?? prevImportedAll['393']) ?? pulledRoof ?? (legacyCombo ? legacyCombo.roof : undefined);
+  if (cleared509.pmt_floor || importedAll[536] === null) out.pmt_floor = undefined;
+  else out.pmt_floor = num(raw.pmt_floor) ?? num(importedAll[536] ?? importedAll['536']) ?? num(prev.pmt_floor) ?? num(prevImportedAll[536] ?? prevImportedAll['536']) ?? pulledFloor ?? (legacyCombo ? legacyCombo.floor : undefined);
+  if (cleared509.pmt_wall || importedAll[30] === null) out.pmt_wall = undefined;
+  else out.pmt_wall = num(raw.pmt_wall) ?? num(importedAll[30] ?? importedAll['30']) ?? num(prev.pmt_wall) ?? num(prevImportedAll[30] ?? prevImportedAll['30']) ?? pulledWall ?? (legacyCombo ? legacyCombo.wall : undefined);
+  if (cleared509.pmt_roof || importedAll[393] === null) out.pmt_roof = undefined;
+  else out.pmt_roof = num(raw.pmt_roof) ?? num(importedAll[393] ?? importedAll['393']) ?? num(prev.pmt_roof) ?? num(prevImportedAll[393] ?? prevImportedAll['393']) ?? pulledRoof ?? (legacyCombo ? legacyCombo.roof : undefined);
   return out;
 }
 // form_defaults.pmt entries for the head's picks (the injector's
@@ -1992,6 +2036,21 @@ function pmtOverridesFromHead(head) {
   set(30, h.pmt_wall);
   set(393, h.pmt_roof);
   setMulti(47, h.pmt_assets, h.pmt_assets_explicit === true);
+  // (v4.9.509) Cleared PMT emits null: injector/Request
+  // clear exact, never refill pulled/preset.
+  if (h.pmt_cleared && typeof h.pmt_cleared === 'object') {
+    const qidOf509 = { pmt_kitchen: 36, pmt_dining: 33,
+      pmt_land: 25, pmt_ownership: 571, pmt_water: 40,
+      pmt_latrine: 41, pmt_electricity: 567, pmt_fuel: 548,
+      pmt_occupation: 22, pmt_remittance: 29, no_of_room: 500,
+      pmt_lpg: 579, pmt_diesel: 595, pmt_floor: 536,
+      pmt_wall: 30, pmt_roof: 393 };
+    for (const k of Object.keys(h.pmt_cleared)) {
+      if (!h.pmt_cleared[k]) continue;
+      const qid = qidOf509[k] || Number(k);
+      if (qid) out[String(qid)] = null;
+    }
+  }
   return out;
 }
 // Warning text for the floor/wall/roof picks: the draft's own parts
@@ -2999,11 +3058,17 @@ function fcSeedAddressFromSetting(head, defs) {
     ? areaPresets : {};
   const account = (typeof deviceBhataUser !== 'undefined'
     && deviceBhataUser) ? deviceBhataUser : {};
-  const village = String(d.village || presets.village || '').trim();
-  const wardNo = String(d.ward_no || presets.ward_no || '')
+  // (v4.9.509) Custom hand-clear stays blank; preset only
+  // seeds a genuinely untouched blank.
+  const village = d.village_custom === true
+    ? String(d.village || '').trim()
+    : String(d.village || presets.village || '').trim();
+  const wardNo = (d.ward_custom === true
+    ? String(d.ward_no || '') : String(d.ward_no || presets.ward_no || ''))
     .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
     .replace(/\D+/g, '');
-  const post = String(d.post_code || presets.post_code || '')
+  const post = (d.post_custom === true
+    ? String(d.post_code || '') : String(d.post_code || presets.post_code || ''))
     .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
     .replace(/\D+/g, '');
   const setRow = (side, kind, row) => {
@@ -12589,6 +12654,9 @@ function fcApplyPresentPresetToRecord(record) {
   }) && !fcPresetBranchConflict408(head, areaPresets);
   if (!seeded.length || sameHierarchy) {
     for (const [presetKey, headKey] of pairs) {
+      // (v4.9.509) Ward hand-clear never preset-refills.
+      if (data.form_defaults && data.form_defaults.ward_custom
+          && presetKey.startsWith('ward_')) continue;
       const val = String(areaPresets[presetKey] || '').trim();
       if (val && blankV(head[headKey])) {
         head[headKey] = /_id$/.test(headKey) ? Number(val) : val;
@@ -12675,6 +12743,13 @@ function handleAreaPresetChange(event) {
     if (!['presetAreaTypeSelect', 'presetEthnicSelect']
         .includes(targetId)) {
       fcApplyPresentPresetToRecord();
+    } else {
+      // (v4.9.509) Settings ethnic/area hand edit wins over
+      // imported form_defaults for the current family.
+      const defs509 = state.lastExtracted.form_defaults
+        || (state.lastExtracted.form_defaults = {});
+      defs509.area_type_id = areaPresets.area_type_id;
+      defs509.is_ethnic = areaPresets.is_ethnic;
     }
     recalculateHouseholdSummary(state.lastExtracted);
     $('rawJsonOutput').textContent = JSON.stringify(state.lastExtracted, null, 2);
@@ -13546,10 +13621,8 @@ function initApp() {
         fix.textContent = 'করণীয়: ' + f.fix;
         main.appendChild(fix);
       }
-      const code = document.createElement('span');
-      code.className = 'nirikkha-code';
-      code.textContent = f.code;
-      main.appendChild(code);
+      // (v4.9.508) Internal FC-* rule codes are never shown;
+      // they stay internal for filter/exclude/fingerprint.
       if (isExcluded) {
         const reason = document.createElement('div');
         reason.className = 'nirikkha-fix';
@@ -13648,8 +13721,11 @@ function initApp() {
       wrap.append(gt, list);
       body.appendChild(wrap);
     }
-    const notChecked = Array.isArray(audit.notChecked)
-      ? audit.notChecked : [];
+    // (v4.9.508) Two যা যাচাই হয়নি lines are removed
+    // everywhere, including old stored audits at display.
+    const notChecked = (Array.isArray(audit.notChecked)
+      ? audit.notChecked : []).filter((x) =>
+      !/যিনি এন্ট্রি করেছেন:.*নাম, ইউজারনেম বা মোবাইল নেই|Entry user: no entry-user name|জমাকৃত\/স্থানান্তরিত তালিকার সংক্ষিপ্ত তথ্যে সদস্য, PMT ও নগদ|Slim applied\/migrated payload: absent member/.test(String(x)));
     if (notChecked.length) {
       const nc = document.createElement('div');
       nc.className = 'nirikkha-notchecked';
@@ -15421,11 +15497,12 @@ function fcNirikkhaCategoryBn490(f) {
 }
 function fcNirikkhaIsWrong490(f) {
   if (!f) return false;
-  // (v4.9.506) Father/mother relation cross-check is an
-  // advisory (সতর্কতা, score never cut) and shows in the AI
-  // panel Check with the same Bangla as Helper; other
+  // (v4.9.506) Father/mother relation cross-check and
+  // (v4.9.507) DOB relation age-gap are advisories
+  // (সতর্কতা, score never cut) and show in the AI panel
+  // Check with the same Bangla as Helper; other
   // advisories stay Helper-only as before.
-  if (f.code === 'FC-PARENT'
+  if ((f.code === 'FC-PARENT' || f.code === 'FC-DOB-AGE')
     && (f.advisory || String(f.severity || '').toLowerCase() === 'advisory')) {
     return !!String(f.message || '').trim();
   }
@@ -15445,7 +15522,8 @@ function fcNirikkhaWrongFindings490(audit) {
     ? audit.findings : [])
     .concat(((audit && Array.isArray(audit.advisories))
       ? audit.advisories : [])
-      .filter((f) => f && f.code === 'FC-PARENT'));
+      .filter((f) => f && (f.code === 'FC-PARENT'
+        || f.code === 'FC-DOB-AGE')));
   return list.filter(fcNirikkhaIsWrong490).map((f) => ({
     code: String(f.code || 'FC-GENERAL'),
     category: String(f.category || ''),
@@ -19681,7 +19759,9 @@ function inferGender(relation, explicitGender, nameEn, nameBn) {
   }
   const explicitCanon = typeof canonicalGenderName === 'function' ? canonicalGenderName(explicitGender) : '';
   const explicitRaw = String(explicitGender || '').trim();
-  if (explicitCanon && (explicitCanon === 'Other' || /[^\x00-\x7F()]/.test(explicitRaw) || explicitRaw.includes('('))) return explicitCanon;
+  // (v4.9.509) Explicit hand gender wins over name-marker
+  // inference for non-gendered relations.
+  if (explicitCanon) return explicitCanon;
   const combined = `${nameEn || ''} ${nameBn || ''}`;
   // 1. Female name markers (মোছাঃ, মোসাঃ, খাতুন, বেগম, আক্তার, রানি, দেবী, etc.)
   if (/\b(?:mst|mosammat|mosa|mosha|begum|khatun|akter|akhter|bibi|parvin|pervin|sultana|jahan|nahar|yasmin|sharmin|nasrin|fatema|ayesha|khadija|rani|bala|devi|kumari)\b|মোছা|মোসা|বেগম|খাতুন|আক্তার|বিবি|পারভীন|সুলতানা|জাহান|নাহার|ইয়াসমিন|শারমিন|নাসরিন|ফাতেমা|আয়েশা|খাদিজা|রানী|রাণী|বালা|দেবী|কুমারী/i.test(combined)) {
@@ -20076,7 +20156,11 @@ function spousePresenceFlags(members) {
   const count = (rel) => list.filter((m) => m && canonicalRelationName(m.relation) === rel).length;
   return {
     son: count('Daughter-in-law') > 0 && count('Son') === 1,
-    daughter: count('Son-in-law') > 0 && count('Daughter') === 1
+    daughter: count('Son-in-law') > 0 && count('Daughter') === 1,
+    // (v4.9.508) Paired grandparents blank-derive বিবাহিত;
+    // a single grandparent blank stays as before.
+    grandparentPair: count('Grandfather') > 0
+      && count('Grandmother') > 0
   };
 }
 
@@ -20259,8 +20343,9 @@ function applyHeadWidowProgrammeMarital(data) {
   const members = Array.isArray(data.family_members)
     ? data.family_members.filter(Boolean) : [];
   const husband = members.find((m) =>
-    canonicalRelationName(m.relation) === 'Husband'
-    || Number(m.relationship_id || m.relation_id || 0) === 159) || null;
+    ['Husband', 'Wife'].includes(canonicalRelationName(m.relation))
+    || [159, 186].includes(Number(m.relationship_id
+      || m.relation_id || 0))) || null;
   const corr = (data.corrections && data.corrections.head) || {};
   const valid = [101, 102, 103, 104, 244, 245, 276];
   const corrMarital = [corr.marital_status, corr.maritial_status_id,
@@ -20321,7 +20406,17 @@ function applyHeadWidowProgrammeMarital(data) {
 function applyMemberMaritalEvidence(data) {
   const changed = [];
   if (!data || !Array.isArray(data.family_members)) return changed;
+  // (v4.9.508) Pair decision first, shared core: paired
+  // rows are বিবাহিত regardless of age gap/DOB missing,
+  // hand widow forced back, divorced stands. The widow
+  // programme loop below must never re-widow a paired or
+  // counterpart-present row.
+  if (typeof fcEnforceMemberPairMarital508 === 'function') {
+    fcEnforceMemberPairMarital508(data);
+  }
   const members = data.family_members.filter(Boolean);
+  const plan508 = (typeof fcMaritalPairPlan508 === 'function')
+    ? fcMaritalPairPlan508(members, data.head) : null;
   const corrMembers = (data.corrections && data.corrections.members) || {};
   members.forEach((m, idx) => {
     const evidence = fcWidowBenefitEvidence(m);
@@ -20331,6 +20426,10 @@ function applyMemberMaritalEvidence(data) {
         || corr.maritial_status_id !== undefined)) return;
     const rel = canonicalRelationName(m.relation);
     if (['Husband', 'Wife', 'Daughter-in-law', 'Son-in-law'].includes(rel)) return;
+    // (v4.9.508) Counterpart present (paired or ambiguous
+    // multiple): programme evidence never makes widow —
+    // current spouse present wins (remarried principle).
+    if (plan508 && plan508.counterpart.has(idx)) return;
     const age = calculateAgeFractional(m.dob);
     if (age === null || age < 18) return;
     const female = evidence === 'widow' ? m.gender !== 'Male' : m.gender === 'Male';
@@ -20377,19 +20476,11 @@ function applyMemberMaritalEvidence(data) {
   [['Father', 'Mother'], ['Father-in-law', 'Mother-in-law'],
    ['Grandfather', 'Grandmother']].forEach(([fRel, mRel]) => {
     const father = byRel(fRel), mother = byRel(mRel);
-    const fAge = father ? calculateAgeFractional(father.dob) : null;
-    const mAge = mother ? calculateAgeFractional(mother.dob) : null;
-    if (father && mother && fAge !== null && mAge !== null) {
-      const band = fcSpouseAgeBand(true, fAge - mAge);
-      if (band === 'normal' || band === 'uncertain') {
-        // (v4.9.366) Current spouse pair wins over an old
-        // widow/widower programme (remarried): Married 101.
-        // Hand picks still win inside setMarital.
-        setMarital(mother, 101, 'parent_pair');
-        setMarital(father, 101, 'parent_pair');
-        return;
-      }
-    }
+    // (v4.9.508) Pair present: বিবাহিত already decided by
+    // the shared core above — no age-band/DOB gate, no
+    // first-row limit. Only the single-absence guess
+    // below remains (D3: kept as before).
+    if (father && mother) return;
     // Single parent, spouse absent: widow/widower when adult
     // and no unknown spouse-age candidate is present.
     [[mother, 'Female', 103], [father, 'Male', 276]].forEach(([p, gender, want]) => {
@@ -20765,6 +20856,13 @@ function fcValidateAiProposals(data) {
   // Marital proposals: accept unless hard conflict/manual.
   const relOf = (m) => canonicalRelationName(m && m.relation);
   const hasRel = (rel) => members.some((m) => relOf(m) === rel);
+  // (v4.9.508) Same shared pair decision as panel/core:
+  // identified/only son+daughter-in-law etc. Multiple sons
+  // with no spouse-name match: no force on any son.
+  const plan508 = (typeof fcMaritalPairPlan508 === 'function')
+    ? fcMaritalPairPlan508(members, head) : null;
+  const isPaired508 = (person) => !!(plan508
+    && plan508.paired.has(members.indexOf(person)));
   const spousePresent = hasRel('Husband') || hasRel('Wife');
   const validateMarital = (person, isHead) => {
     if (!person || person.marital_hand_pick) return;
@@ -20781,7 +20879,15 @@ function fcValidateAiProposals(data) {
     const age = calculateAgeFractional(person.dob);
     let hard = '';
     if (['Husband', 'Wife', 'Daughter-in-law',
-        'Son-in-law'].includes(rel) && proposal !== 101) {
+        'Son-in-law'].includes(rel) && proposal !== 101
+        && ![104, 244, 245].includes(proposal)
+        && (rel === 'Husband' || rel === 'Wife'
+          || (rel === 'Daughter-in-law' && hasRel('Son'))
+          || (rel === 'Son-in-law' && hasRel('Daughter')))) {
+      // (v4.9.508) ছেলের বউ with a son present is বিবাহিত;
+      // son absent, an AI বিধবা proposal stands (no son
+      // invented, label alone does not flip widow).
+      // Mirror জামাতা. Divorced proposal stands.
       hard = 'marital proposal conflicts with married relation '
         + rel;
     } else if (isHead && proposal === 101 && !spousePresent) {
@@ -20791,21 +20897,18 @@ function fcValidateAiProposals(data) {
       hard = 'head married proposal without husband/wife member';
     } else if (isHead && proposal !== 101 && spousePresent) {
       hard = 'head marital proposal conflicts with spouse present';
-    } else if (!isHead && [103, 276].includes(proposal)
-        && ((rel === 'Father' && hasRel('Mother'))
-          || (rel === 'Mother' && hasRel('Father'))
-          || (rel === 'Father-in-law' && hasRel('Mother-in-law'))
-          || (rel === 'Mother-in-law' && hasRel('Father-in-law'))
-          || (rel === 'Grandfather' && hasRel('Grandmother'))
-          || (rel === 'Grandmother' && hasRel('Grandfather'))
-          || (rel === 'Son' && hasRel('Daughter-in-law'))
-          || (rel === 'Daughter' && hasRel('Son-in-law')))) {
+    } else if (!isHead && [102, 103, 276].includes(proposal)
+        && isPaired508(person)) {
+      // (v4.9.508) Widow/widower/unmarried proposal on a
+      // paired row conflicts; divorced/separated proposal
+      // stands (explicit-divorced precedence).
       hard = 'widow/widower proposal conflicts with spouse pair present';
     } else if (proposal === 101 && age !== null && age < 12) {
       hard = 'married proposal under age 12';
     } else if (!isHead && proposal === 101
         && typeof fcWidowBenefitEvidence === 'function'
         && fcWidowBenefitEvidence(person)
+        && !isPaired508(person)
         && !((rel === 'Father-in-law' && hasRel('Mother-in-law'))
           || (rel === 'Mother-in-law' && hasRel('Father-in-law'))
           || (rel === 'Father' && hasRel('Mother'))
@@ -20872,9 +20975,17 @@ function inferHeadMaritalFromEvidence(data, explicitId) {
     ? Number(explicitId) : 0;
   const explicit = explicitRaw === 103 && head.gender === 'Male' ? 276
     : explicitRaw === 276 && head.gender !== 'Male' ? 103 : explicitRaw;
-  // Explicit non-Married wins outright; explicit Married
-  // still runs relation assignment below (husband/in-law
-  // may still be Other Relative).
+  // (v4.9.507) স্বামী/স্ত্রী relation exists => বিবাহিত 101,
+  // never বিধবা: an explicit spouse row beats an explicit
+  // non-Married head value. Other explicit non-Married wins
+  // outright; explicit Married still runs assignment below.
+  const spouseRow507 = members.some((m) => ['Husband', 'Wife']
+    .includes(canonicalRelationName(m.relation))
+    || [159, 186].includes(Number(m.relationship_id || m.relation_id)));
+  if (spouseRow507 && explicit !== 101) return { status: 'explicit',
+    marital: 101, candidateIndex: -1, evidenceScore: 100,
+    fatherInLawIndex: -1, motherInLawIndex: -1,
+    reason: 'Husband/Wife member present — Married, never Widow' };
   if (explicit && explicit !== 101) return { status: 'explicit',
     marital: explicit, candidateIndex: -1, evidenceScore: 100,
     fatherInLawIndex: -1, motherInLawIndex: -1,
@@ -21182,7 +21293,7 @@ function fcRunFamilyGraphPass(data, opts) {
     head.maritial_status_id, head.marital_status_id);
   const spouseMemberNow = data.family_members.some((m) => m
     && ['Husband', 'Wife'].includes(canonicalRelationName(m.relation)));
-  const explicit = o.explicitMarital
+  const explicit = (spouseMemberNow ? 101 : 0) || o.explicitMarital
     || (head.marital_hand_pick
       || head.marital_inference === 'explicit'
       || (head.marital_inference === 'ai_accepted'
@@ -21294,6 +21405,9 @@ function maritalIdForAgeGenderRel(age, gender, relation, isHead, hasSpouse, flag
   // Daughter is. Age alone never makes anyone married.
   if (flags && flags.son && relation === 'Son') return 101; // Married
   if (flags && flags.daughter && relation === 'Daughter') return 101; // Married
+  if (flags && flags.grandparentPair
+      && (relation === 'Grandfather'
+        || relation === 'Grandmother')) return 101; // Married pair
   return 102; // Unmarried
 }
 
@@ -22254,7 +22368,10 @@ function recalculateHouseholdSummary(data) {
   // next change.
   const prevOverrides = (prevDefaults.count_overrides && typeof prevDefaults.count_overrides === 'object') ? prevDefaults.count_overrides : {};
   // A hand/stale total of 0 is never a real household (v4.9.162).
-  const effTotal = (Number.isFinite(prevOverrides.total_members) && prevOverrides.total_members > 0) ? prevOverrides.total_members : totalMembers;
+  // (v4.9.509) Total members is the real row count in panel
+  // and payload alike; a stale override never diverges.
+  delete prevOverrides.total_members;
+  const effTotal = totalMembers;
   // (v4.9.288) Male/female counts derive from current members
   // only: a stale hand/summary override (female 10) must not
   // survive member edits into programme field 77 / PDF.
@@ -22366,11 +22483,13 @@ function recalculateHouseholdSummary(data) {
     post_custom: !!prevDefaults.post_custom,
     is_ethnic: Number((data && data.form_defaults
       && data.form_defaults.is_ethnic) ?? areaPresets.is_ethnic ?? 0),
-    khudro_nrigosthi_label: Number(areaPresets.is_ethnic) === 1 ? 'হ্যাঁ (Yes)' : 'না (No)',
+    khudro_nrigosthi_label: Number((data && data.form_defaults
+      && data.form_defaults.is_ethnic) ?? areaPresets.is_ethnic ?? 0) === 1 ? 'হ্যাঁ (Yes)' : 'না (No)',
     area_type_id: Number((data && data.form_defaults
       && data.form_defaults.area_type_id)
       ?? areaPresets.area_type_id ?? 1),
-    area_type_label: AREA_TYPE_OPTIONS.find(a => a.value === Number(areaPresets.area_type_id || 1))?.label || 'পল্লী / ইউনিয়ন (Polli / Union)',
+    area_type_label: AREA_TYPE_OPTIONS.find(a => a.value === Number((data && data.form_defaults
+      && data.form_defaults.area_type_id) ?? areaPresets.area_type_id ?? 1))?.label || 'পল্লী / ইউনিয়ন (Polli / Union)',
     ...(Object.keys(prevOverrides).length ? { count_overrides: prevOverrides } : {}),
     ...(prevDefaults.head_options ? { head_options: prevDefaults.head_options } : {}),
     ...(Object.keys(prevPmt).length ? { pmt: prevPmt } : {}),
@@ -22503,11 +22622,12 @@ function syncJsonOutput() {
     fcApplySameAsPresentToHead(state.lastExtracted.head);
     const addrMissing = fcAddressMissingList(state.lastExtracted);
     if (addrMissing.length) {
+      // (v4.9.509) Missing address (incl. hand-clear) still
+      // recalculates and session-saves; no undefined-opts
+      // throw, no lost clear. Fill gates name it exact later.
       const msg = 'Missing: ' + addrMissing.join('; ')
-        + ' — fill on the card first. Not filled, saved or submitted.';
-      if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg);
+        + ' — fill on the card first.';
       setStatus(msg, 'err');
-      return false;
     }
   }
   sanitizeBenefitCardsInData(state.lastExtracted);
@@ -23131,6 +23251,14 @@ function convertCardIdNumber(inputEl, targetObj, key, opts) {
     }
     changed = true;
   }
+  // (v4.9.509) Converted value + reconciled doc type sync
+  // every identity alias; no stale carrier survives blur.
+  if (typeof fcApplyHandIdentity509 === 'function') {
+    const isHead509 = !!(typeof state !== 'undefined' && state
+      && state.lastExtracted && state.lastExtracted.head === targetObj);
+    fcApplyHandIdentity509(targetObj, isHead509,
+      targetObj[key], rawDigits);
+  }
   return changed;
 }
 
@@ -23156,6 +23284,11 @@ function flipDocTypeLive(inputEl, targetObj, key) {
     : targetObj.doc_type;
   if (!nextType || nextType === targetObj.doc_type) return false;
   targetObj.doc_type = nextType;
+  if (typeof fcApplyHandDocType509 === 'function') {
+    const isHead509 = !!(typeof state !== 'undefined' && state
+      && state.lastExtracted && state.lastExtracted.head === targetObj);
+    fcApplyHandDocType509(targetObj, isHead509, nextType);
+  }
   const card = inputEl.closest ? inputEl.closest('.record-card') : null;
   const docSel = card ? card.querySelector('select[data-field="doc_type"]') : null;
   if (docSel) docSel.value = nextType;
@@ -23326,8 +23459,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         setGovHolderPick(targetObj, isHead, val);
         row._refresh();
         if (onUpdateMeta) onUpdateMeta();
-        syncJsonOutput();
         notifyChange('is_gov_job_holder', val);
+        syncJsonOutput();
         notifyChange('gov_job_holder_picks',
           { ...(targetObj.gov_job_holder_picks || {}) });
       });
@@ -23494,13 +23627,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           m.religion = targetObj.religion;
           m.religion_id = targetObj.religion_id;
         });
-        syncJsonOutput();
         notifyChange('religion', targetObj.religion);
+        syncJsonOutput();
         renderExtractedCards(state.lastExtracted);
         return;
       }
-      syncJsonOutput();
       notifyChange('religion', targetObj.religion);
+      syncJsonOutput();
     });
   } else if (f.type === 'doc_select') {
     inputEl = document.createElement('select');
@@ -23520,6 +23653,13 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.value = targetObj.doc_type || 'NID';
     inputEl.addEventListener('change', (e) => {
       targetObj.doc_type = e.target.value;
+      // (v4.9.509) Doc-type hand pick syncs verification_type
+      // and selected identity aliases before sync; a separate
+      // dual carrier stands.
+      if (typeof fcApplyHandDocType509 === 'function') {
+        fcApplyHandDocType509(targetObj, !!isHeadCard,
+          e.target.value);
+      }
       // A hand pick wins over the 17-digit rule (v4.9.49): if the user
       // says this 17-digit number is an NID, it stays an NID.
       // (v4.9.177) Persisted tied to the exact value, so it survives
@@ -23529,8 +23669,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj.doc_type_hand_value = toEnglishDigits(String(targetObj.nid_or_brn || targetObj.nid || '')).replace(/\s+/g, '');
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('doc_type', targetObj.doc_type);
+      syncJsonOutput();
     });
   } else if (f.type === 'card_multi') {
     // Government cards (multi-select, v4.9.36). Only meaningful when
@@ -23598,8 +23738,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number));
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('facilities_ids', Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.slice() : []);
+      syncJsonOutput();
       notifyChange('is_ssnp_covered', targetObj.is_ssnp_covered);
       notifyChange('is_dss_training_or_financial_benefit', targetObj.is_dss_training_or_financial_benefit);
     });
@@ -23627,8 +23767,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('abroad_country', targetObj.abroad_country);
+      syncJsonOutput();
     });
   } else if (f.type === 'yesno_select') {
     // Yes / No (v4.9.36): SSNP and DSS. Blank means "not set" — the
@@ -23770,8 +23910,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange(f.key, v === '' ? null : Number(v));
+      syncJsonOutput();
     });
   } else if (f.type === 'edu_select') {
     // Head education (v4.9.33): the field the user most often has to
@@ -23799,8 +23939,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj.education_status_id = v === '' ? undefined : Number(v);
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('education_status_id', v === '' ? null : Number(v));
+      syncJsonOutput();
     });
   } else if (f.type === 'disability_select') {
     // Disability type (type-11 list, v4.9.49). Only meaningful when
@@ -23827,8 +23967,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // it back to blank while Disabled is Yes brings the ask back.
       refreshDisabilityTypeAsk(cardContainer, targetObj);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('disability_type_id', v === '' ? null : Number(v));
+      syncJsonOutput();
     });
   } else if (f.type === 'mfs_select') {
     // MFS provider (PMT field 138, v4.9.49). Blank = leave the form
@@ -23852,11 +23992,28 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj.mfs_provider_id = v === '' ? undefined : Number(v);
+      targetObj.mfs_explicit = true;
+      if (v === '') {
+        // (v4.9.509) Clear every 138 carrier so normalize
+        // cannot resurrect the imported provider.
+        if (Array.isArray(targetObj.program_fields)) {
+          targetObj.program_fields = targetObj.program_fields
+            .filter((x) => !(x && Number(x.field_id
+              ?? x.allowance_program_additional_field_id
+              ?? x.allowance_program_additional_fields_id) === 138));
+        }
+        const defs509 = state.lastExtracted
+          && state.lastExtracted.form_defaults;
+        if (defs509 && defs509.program_fields) {
+          delete defs509.program_fields['138'];
+          delete defs509.program_fields[138];
+        }
+      }
       e.target.blur();
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('mfs_provider_id', v === '' ? null : Number(v));
+      syncJsonOutput();
     });
   } else if (f.type === 'pmt_option_select') {
     // PMT leftover pick (v4.9.69): a site-exact option list from
@@ -23900,6 +24057,10 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       targetObj[f.key] = v === '' ? undefined : Number(v);
+      // (v4.9.509) PMT hand-clear is a value.
+      targetObj.pmt_cleared = targetObj.pmt_cleared || {};
+      if (v === '') targetObj.pmt_cleared[f.key] = true;
+      else delete targetObj.pmt_cleared[f.key];
       // A hand-picked Q22 (even 404) is no longer the no-labour
       // default, so it is preserved if labour appears later.
       if (f.key === 'pmt_occupation') delete targetObj.pmt_occupation_defaulted_no_labour;
@@ -24028,8 +24189,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj.health_explicit = v !== '';
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('health_condition_id', v === '' ? null : Number(v));
+      syncJsonOutput();
     });
   } else if (f.type === 'profession_select') {
     // Head profession (type-34 list + panel-only গৃহকর্মী, v4.9.167).
@@ -24091,8 +24252,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('profession', targetObj.profession === undefined ? null : Number(targetObj.profession));
+      syncJsonOutput();
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : Number(targetObj.livelihood_profession_id));
       notifyChange('profession_alias', targetObj.profession_alias || '');
       notifyChange('is_gov_job_holder', targetObj.is_gov_job_holder === null || targetObj.is_gov_job_holder === undefined ? null : Number(targetObj.is_gov_job_holder));
@@ -24223,8 +24384,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       refreshGovHolderRow();
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('livelihood_profession_id', targetObj.livelihood_profession_id === undefined ? null : targetObj.livelihood_profession_id);
+      syncJsonOutput();
       notifyChange('profession_alias', targetObj.profession_alias || '');
       notifyChange('is_gov_job_holder', targetObj.is_gov_job_holder === null || targetObj.is_gov_job_holder === undefined ? null : Number(targetObj.is_gov_job_holder));
       if (String(targetObj.estimate_annual_income ?? '') !== String(oldIncome ?? '')) notifyChange('estimate_annual_income', targetObj.estimate_annual_income);
@@ -24276,7 +24437,43 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     inputEl.value = targetObj.marital_status !== undefined && targetObj.marital_status !== null && String(targetObj.marital_status).trim() !== '' ? String(targetObj.marital_status) : '';
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
-      const mv = v === '' ? undefined : maritalIdForGender(Number(v), cardGender);
+      let mv = v === '' ? undefined : maritalIdForGender(Number(v), cardGender);
+      // (v4.9.507) Head with স্বামী/স্ত্রী member: বিবাহিত only,
+      // never বিধবা — pick is forced back, spouse name kept.
+      const headSpouse507 = state.lastExtracted
+        && state.lastExtracted.head === targetObj
+        && Array.isArray(state.lastExtracted.family_members)
+        && state.lastExtracted.family_members.some((m) => m
+          && (['Husband', 'Wife'].includes(canonicalRelationName(m.relation))
+            || [159, 186].includes(Number(m.relationship_id
+              || m.relation_id))));
+      if (headSpouse507 && mv !== 101) {
+        mv = 101; e.target.value = '101';
+      }
+      // (v4.9.508) Paired member (শ্বশুর+শাশুড়ি, পিতা+মাতা,
+      // দাদা+দাদী, identified পুত্র+পুত্রবধূ/কন্যা+জামাতা) or
+      // married relation (স্বামী/স্ত্রী/পুত্রবধূ/জামাতা): a
+      // বিধবা/বিপত্নীক/অবিবাহিত/blank pick forces back to
+      // বিবাহিত; explicit divorced/separated stands.
+      const memberIdx508 = state.lastExtracted
+        && Array.isArray(state.lastExtracted.family_members)
+        ? state.lastExtracted.family_members.indexOf(targetObj) : -1;
+      if (memberIdx508 >= 0
+          && typeof fcMaritalPairPlan508 === 'function'
+          && ![101, 104, 244, 245].includes(mv)) {
+        const planSel508 = fcMaritalPairPlan508(
+          state.lastExtracted.family_members,
+          state.lastExtracted.head);
+        const relSel508 = planSel508.rels[memberIdx508];
+        if (planSel508.paired.has(memberIdx508)
+            || relSel508 === 'Husband' || relSel508 === 'Wife'
+            || (relSel508 === 'Daughter-in-law'
+              && planSel508.rels.includes('Son'))
+            || (relSel508 === 'Son-in-law'
+              && planSel508.rels.includes('Daughter'))) {
+          mv = 101; e.target.value = '101';
+        }
+      }
       targetObj.marital_status = mv;
       targetObj.marital_hand_pick = true;
       delete targetObj.marital_source;
@@ -24289,8 +24486,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       targetObj.maritial_status_id = mv;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
+      notifyChange('marital_status', mv === undefined ? null : mv);
       syncJsonOutput();
-      notifyChange('marital_status', v === '' ? null : maritalIdForGender(Number(v), cardGender));
     });
   } else if (f.type === 'location_select') {
     // (v4.9.376) Whole-BD offline hand-pick cascade. Options are
@@ -24387,8 +24584,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange(f.key, targetObj[f.key] || null);
+      syncJsonOutput();
       if (cardContainer && typeof renderExtractedCards === 'function'
           && state.lastExtracted) {
         renderExtractedCards(state.lastExtracted);
@@ -24512,8 +24709,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('bank_name_id', targetObj.bank_name_id || null);
+      syncJsonOutput();
       notifyChange('bank_district_id', targetObj.bank_district_id || null);
       notifyChange('branch_name_id', targetObj.branch_name_id || null);
       notifyChange('bank_name', targetObj.bank_name || null);
@@ -24566,8 +24763,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange(f.key, v === '' ? null : Number(v));
+      syncJsonOutput();
       if ((f.type === 'location_type_select'
             || f.type === 'sub_location_type_select')
           && cardContainer && typeof renderExtractedCards === 'function'
@@ -24607,8 +24804,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       delete targetObj.bank_defaulted;
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('account_owner_id', id);
+      syncJsonOutput();
     });
   } else if (f.type === 'same_present_toggle') {
     // (v4.9.381) Same as Present, default ON: present Saved
@@ -24631,8 +24828,8 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       }
       toggleWarning(inputEl);
       if (onUpdateMeta) onUpdateMeta();
-      syncJsonOutput();
       notifyChange('same_as_permanent', targetObj.same_as_permanent);
+      syncJsonOutput();
       if (cardContainer && typeof renderExtractedCards === 'function'
           && state.lastExtracted) {
         renderExtractedCards(state.lastExtracted);
@@ -24687,6 +24884,9 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
         const oldAge = stored ? stored.age : calculateAgeYears(targetObj.dob);
         const oldAgeFrac = stored ? stored.ageFrac : calculateAgeFractional(targetObj.dob);
         targetObj.dob = normalizeDob(inputEl.value);
+        if (typeof fcSyncDobAliases509 === 'function') {
+          fcSyncDobAliases509(targetObj);
+        }
         inputEl.value = targetObj.dob;
         targetObj.age = calculateAgeYears(targetObj.dob);
         if (onUpdateMeta) onUpdateMeta();
@@ -24907,6 +25107,32 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       // text records nothing new.
       if (f.key === 'estimate_annual_income' && incomeEditValid) {
         notifyChange(f.key, targetObj[f.key]);
+      }
+      // (v4.9.509) Hand edit provenance: identity/DOB aliases
+      // sync from the card value, and the correction records
+      // BEFORE sync so canonicalize cannot revert the edit
+      // with an older imported correction/alias.
+      {
+        const isHead509 = !!(state.lastExtracted
+          && state.lastExtracted.head === targetObj);
+        if ((f.key === 'nid' || f.key === 'nid_or_brn')
+            && typeof fcApplyHandIdentity509 === 'function') {
+          fcApplyHandIdentity509(targetObj, isHead509,
+            targetObj[f.key], oldVal);
+          notifyChange(f.key, targetObj[f.key]);
+          notifyChange('doc_type', targetObj.doc_type);
+        }
+        if (f.key === 'dob'
+            && typeof fcSyncDobAliases509 === 'function') {
+          fcSyncDobAliases509(targetObj);
+          notifyChange('dob', targetObj.dob);
+        }
+        if (['name_bn', 'name_en', 'father_name_bn',
+            'father_name_en', 'mother_name_bn', 'mother_name_en',
+            'mobile_number', 'spouse_name_bn', 'spouse_name_en',
+            'husband_name_bn', 'husband_name_en'].includes(f.key)) {
+          notifyChange(f.key, targetObj[f.key]);
+        }
       }
       syncJsonOutput();
       // (v4.9.420) ID+DOB complete on Add New: previous held
@@ -29342,6 +29568,16 @@ function fcHeldCapture420(record) {
     const key = fcHeldKey420(person);
     if (!key || counts[key] !== 1) continue; // duplicate: ambiguous
     const entry = fcHeldPeople420.entries[key] || {};
+    // (v4.9.509) Hand-clear correction deletes held value.
+    const corr509 = record.corrections
+      && (person === record.head ? record.corrections.head
+        : record.corrections.members
+          && record.corrections.members[key]);
+    if (corr509) {
+      for (const k of Object.keys(corr509)) {
+        if (String(corr509[k] ?? '').trim() === '') delete entry[k];
+      }
+    }
     for (const k of [...FC_PRESERVE_KEYS, ...FC_HELD_EXTRA_KEYS420]) {
       const v = person[k];
       if (fcHeldBlank420(v)) continue;
@@ -29420,8 +29656,14 @@ function fcHeldRestore420(person, isHead, cardEl) {
           if (k === 'is_abroad') return Number(v) === 0;
           return false;
         };
+        const corr509 = data.corrections
+          && (isHead ? data.corrections.head
+            : data.corrections.members
+              && data.corrections.members[key]);
         for (const k of [...FC_PRESERVE_KEYS,
             ...FC_HELD_EXTRA_KEYS420]) {
+          if (corr509 && Object.prototype.hasOwnProperty.call(corr509, k)
+              && String(corr509[k] ?? '').trim() === '') continue;
           if (k === 'estimate_annual_income'
               || k === 'income_explicit') continue;
           if (fcHeldBlank420(entry[k])) continue;
@@ -29520,22 +29762,24 @@ function fcRekeyPersonId(data, oldRawId, newRawId, dob, docType) {
   }
   const holders = people.filter((p) => fcPersonIdKey(p) === newKey);
   if (holders.length > 1) return false;
-  const moveBag = (bag) => {
+  const corrDest509 = (typeof canonicalCorrectionIdKey === 'function')
+    ? canonicalCorrectionIdKey(newRawId, dob, docType) : newKey;
+  const moveBag = (bag, destKey) => {
+    destKey = destKey || newKey;
     if (!bag || typeof bag !== 'object') return;
     const oldBagKey = Object.keys(bag).find((k) =>
       fcPersonIdKey({ nid_or_brn: k, dob, doc_type: docType })
         === oldKey);
     if (!oldBagKey) return;
-    if (bag[newKey] && typeof bag[newKey] === 'object'
+    if (bag[destKey] && typeof bag[destKey] === 'object'
         && bag[oldBagKey] && typeof bag[oldBagKey] === 'object') {
-      // Existing new-ID entries are explicit and win.
-      bag[newKey] = { ...bag[oldBagKey], ...bag[newKey] };
-    } else if (!bag[newKey]) {
-      bag[newKey] = bag[oldBagKey];
+      bag[destKey] = { ...bag[oldBagKey], ...bag[destKey] };
+    } else if (!bag[destKey]) {
+      bag[destKey] = bag[oldBagKey];
     }
-    if (oldBagKey !== newKey) delete bag[oldBagKey];
+    if (oldBagKey !== destKey) delete bag[oldBagKey];
   };
-  if (data.corrections) moveBag(data.corrections.members);
+  if (data.corrections) moveBag(data.corrections.members, corrDest509);
   if (data.nameCorrectionPicker) {
     moveBag(data.nameCorrectionPicker.members);
   }
@@ -29609,6 +29853,15 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     gender_id: GENDER_ID_MAP[headGender] || 2,
     religion: (typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion)) || 'Islam',
     religion_id: RELIGION_ID_MAP[(typeof canonicalReligionName === 'function' ? canonicalReligionName(h.religion || h.religion_id) : s(h.religion))] || 96,
+    // (v4.9.509) Head religion_explicit carried like members;
+    // imported programme carriers kept read-only, not dropped.
+    religion_explicit: h.religion_explicit === true
+      || (preserveOrder && !!(h.religion || h.religion_id)),
+    ...(h.program_id !== undefined && h.program_id !== null
+      && String(h.program_id).trim() !== ''
+      ? { program_id: h.program_id } : {}),
+    ...(Object.prototype.hasOwnProperty.call(h, 'sub_program_id')
+      ? { sub_program_id: h.sub_program_id } : {}),
     name_bn: isDigitsOnlyName(h.name_bn) ? '' : stripLatinLetters(s(h.name_bn)),
     name_en: stripNonEnglishName(formatEnglishName(h.name_en)),
     father_name_bn: isDigitsOnlyName(h.father_name_bn) ? '' : stripLatinLetters(s(h.father_name_bn)),
@@ -29982,7 +30235,17 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       || permState418(headHouseholdPrev);
     if (permNow418) head.permanent_mobile = permNow418.value;
   }
-  const rawMfsProvider = (hHouse.mfs_provider_id !== undefined && hHouse.mfs_provider_id !== null && String(hHouse.mfs_provider_id).trim() !== '')
+  const mfsCleared509 = hHouse.mfs_explicit === true
+    && (hHouse.mfs_provider_id === undefined
+      || hHouse.mfs_provider_id === null
+      || String(hHouse.mfs_provider_id).trim() === '')
+    || (raw?.corrections?.head
+      && Object.prototype.hasOwnProperty.call(
+        raw.corrections.head, 'mfs_provider_id')
+      && String(raw.corrections.head.mfs_provider_id ?? '').trim() === '');
+  if (mfsCleared509) head.mfs_explicit = true;
+  const rawMfsProvider = mfsCleared509 ? undefined
+    : (hHouse.mfs_provider_id !== undefined && hHouse.mfs_provider_id !== null && String(hHouse.mfs_provider_id).trim() !== '')
     ? hHouse.mfs_provider_id
     : (raw?.form_defaults?.program_fields
       ? (raw.form_defaults.program_fields['138'] ?? raw.form_defaults.program_fields[138])
@@ -30002,7 +30265,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
               && String(pfVal).trim() !== '') return pfVal;
           return pmtPulledAnswerId(hHouse.pmt_answers, 138);
         })());
-  const prevMfsProvider = (headHouseholdPrev && headHouseholdPrev.mfs_provider_id !== undefined && headHouseholdPrev.mfs_provider_id !== null && String(headHouseholdPrev.mfs_provider_id).trim() !== '')
+  const prevMfsProvider = mfsCleared509 ? undefined
+    : (headHouseholdPrev && headHouseholdPrev.mfs_provider_id !== undefined && headHouseholdPrev.mfs_provider_id !== null && String(headHouseholdPrev.mfs_provider_id).trim() !== '')
     ? headHouseholdPrev.mfs_provider_id
     : (householdCarry && prev?.form_defaults?.program_fields
       ? (prev.form_defaults.program_fields['138'] ?? prev.form_defaults.program_fields[138]) : undefined);
@@ -30044,6 +30308,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   else if (head.disability_type_id !== undefined && head.disability_type_id !== null && String(head.disability_type_id).trim() !== '' && head.is_disabled !== 1) {
     head.is_disabled = 1; head.is_member_disabled = 1;
   }
+  if (h.health_explicit === true) head.health_explicit = true;
   if (h.health_condition_id !== undefined && h.health_condition_id !== null && String(h.health_condition_id).trim() !== '') {
     head.health_condition_id = legacyId(h.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
   } else if (headPrev && headPrev.health_condition_id !== undefined && headPrev.health_condition_id !== null && String(headPrev.health_condition_id).trim() !== '') {
@@ -30183,6 +30448,9 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     ? raw.form_defaults.pmt['47'] : undefined;
   const importedOccupation = (raw?.form_defaults && raw.form_defaults.pmt) ? raw.form_defaults.pmt['22'] : undefined;
   Object.assign(head, resolveHeadPmtPicks(hHouse, headHouseholdPrev, fuelIdForPicks, importedAssets, importedOccupation, raw?.form_defaults?.pmt, householdCarry ? prev?.form_defaults?.pmt : null));
+  if (hHouse.pmt_cleared && typeof hHouse.pmt_cleared === 'object') {
+    head.pmt_cleared = { ...hHouse.pmt_cleared };
+  }
   // Abroad derivation marker (v4.9.156): rides the head record
   // through session/export/import. A previous record's marker only
   // carries on an AI extract (not preserveOrder) — a Pull's own
@@ -30315,6 +30583,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
           ? m.spouse_name_en : m?.husband_name_en)),
       nid_or_brn: cleanMemId,
       brn_id: fcMemberBrnValue487(m) || s(m?.brn_id) || s(m?.brn) || '',
+      // (v4.9.509) Selected identity aliases sync at build;
+      // a separate dual carrier stands exact.
+      verification_number: cleanMemId,
+      ...(s(m?.nid) && s(m.nid) !== cleanMemId
+        ? { nid: s(m.nid) } : {}),
+      ...(s(m?.brn) ? { brn: s(m.brn) } : {}),
+      verification_type: String(m?.doc_type || '').toUpperCase() === 'BRN'
+        || Number(m?.verification_type) === 2 ? 2 : 1,
       dob: memDob,
       date_of_birth: memDob,
       age: memAge,
@@ -30514,6 +30790,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // for a non-disabled member.
     if (m?.health_condition_id !== undefined && m?.health_condition_id !== null && String(m.health_condition_id).trim() !== '') {
       entry.health_condition_id = legacyId(m.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
+      if (m.health_explicit === true) entry.health_explicit = true;
     } else if (prevM2 && prevM2.health_condition_id !== undefined && prevM2.health_condition_id !== null && String(prevM2.health_condition_id).trim() !== '') {
       entry.health_condition_id = legacyId(prevM2.health_condition_id, typeof HEALTH_OPTIONS !== 'undefined' ? HEALTH_OPTIONS : null);
     }
@@ -30810,8 +31087,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   // non-custom form_defaults village; custom panel village is
   // the edit and syncs back onto head. Same ON permanent text
   // only when present text blank.
-  const customVillage427 = raw?.form_defaults?.village_custom === true
-    && s(raw?.form_defaults?.village);
+  const customVillage427 = raw?.form_defaults?.village_custom === true;
   const familyVillage = customVillage427
     ? s(raw.form_defaults.village)
     : (s(head.address_text)
@@ -30820,6 +31096,17 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       || s(raw?.form_defaults?.village)
       || s(mergedFormDefaults.village));
   if (customVillage427) head.address_text = familyVillage;
+  if (raw?.form_defaults?.ward_custom === true
+      && !s(raw.form_defaults.ward_no)) {
+    head.address_ward_id = ''; head.address_ward_name = '';
+    head.address_ward_key = ''; mergedFormDefaults.ward_no = '';
+    mergedFormDefaults.ward_custom = true;
+  }
+  if (raw?.form_defaults?.post_custom === true
+      && !s(raw.form_defaults.post_code)) {
+    head.address_post_code = ''; mergedFormDefaults.post_code = '';
+    mergedFormDefaults.post_custom = true;
+  }
   mergedFormDefaults.village = familyVillage || '';
   mergedFormDefaults.village_custom = !!customVillage427;
   // Ward/post defaults sync from head exact (ward8), never
@@ -30854,6 +31141,18 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
     }
     for (const m of deduped) if (m._identityConflict) conflicts.push(m._identityConflict);
+    // (v4.9.509) Imported alias disagreement stops exact;
+    // normalize must not silently pick brn_id/nid.
+    if (typeof fcRecordAliasConflict === 'function') {
+      if (fcRecordAliasConflict(h, true)) {
+        conflicts.push('Head identity aliases conflict — NID fields do not agree.');
+      }
+      for (const m of members) {
+        if (m && fcRecordAliasConflict(m, false)) {
+          conflicts.push('Member identity aliases conflict — ID fields do not agree.');
+        }
+      }
+    }
     for (const m of members) {
       const rawId = (typeof fcRecordRawId === 'function') ? fcRecordRawId(m, false)
       : (m && (m.nid_or_brn || m.nid || m.verification_number || m.brn_id || m.brn));
@@ -31092,6 +31391,38 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     const pickerSource = (raw && raw.nameCorrectionPicker) || (prev && householdCarry ? prev.nameCorrectionPicker : null);
     if (pickerSource) {
       try { result.nameCorrectionPicker = JSON.parse(JSON.stringify(pickerSource)); } catch (_) {}
+    }
+    // (v4.9.509) Imported correction applies to the record:
+    // visible value = Auto-Fill/Request payload value.
+    // Final graph/canonicalize below settles §4 invariants.
+    if (typeof fcApplyCorrectionsToRecord509 === 'function') {
+      fcApplyCorrectionsToRecord509(result);
+    }
+  }
+  // (v4.9.509) External carrier kept read-only through
+  // normalize instead of silently dropping to site default.
+  {
+    const ext509 = (raw && raw.external_user_info
+        && typeof raw.external_user_info === 'object')
+      ? raw.external_user_info
+      : (householdCarry && prev && prev.external_user_info
+        && typeof prev.external_user_info === 'object'
+        ? prev.external_user_info : null);
+    if (ext509) {
+      try {
+        result.external_user_info = JSON.parse(JSON.stringify(ext509));
+      } catch (_) { result.external_user_info = ext509; }
+    }
+    if (raw && raw.program_id !== undefined
+        && raw.program_id !== null
+        && String(raw.program_id).trim() !== ''
+        && !(result.head && result.head.program_id)) {
+      result.program_id = raw.program_id;
+    }
+    if (raw && Object.prototype.hasOwnProperty.call(raw, 'sub_program_id')
+        && !(result.head
+          && Object.prototype.hasOwnProperty.call(result.head, 'sub_program_id'))) {
+      result.sub_program_id = raw.sub_program_id;
     }
   }
   // (v4.9.240) Pull halnagad beneficiary programme/card merges
@@ -31530,7 +31861,9 @@ function renderHouseholdSummaryCard(data) {
     return inp;
   };
 
-  rows.appendChild(buildCopyRow('মোট সদস্য (Total)', makeNumberInput('fcSummaryTotalMembers', 'total_members', 'fcPillTotalMembers'), () => defs.total_members));
+  const totalInp509 = makeNumberInput('fcSummaryTotalMembers', 'total_members', 'fcPillTotalMembers');
+  totalInp509.readOnly = true; totalInp509.title = 'সদস্যদের থেকে অটো';
+  rows.appendChild(buildCopyRow('মোট সদস্য (Total)', totalInp509, () => defs.total_members));
   const maleInp = makeNumberInput('fcSummaryMaleCount', 'male_count', 'fcPillMaleCount');
   maleInp.readOnly = true; maleInp.title = 'সদস্যদের থেকে অটো';
   rows.appendChild(buildCopyRow('পুরুষ সংখ্যা (Male)', maleInp, () => defs.male_count));
@@ -31579,6 +31912,10 @@ function renderHouseholdSummaryCard(data) {
       });
       const badge = headEl.querySelector('.record-tag');
       if (badge) badge.textContent = label;
+      if (typeof recordHeadCorrection === 'function') {
+        recordHeadCorrection('religion', val);
+        recordHeadCorrection('religion_id', head.religion_id);
+      }
       syncSummary();
     });
     rows.appendChild(buildCopyRow('ধর্ম (All Religion)',
@@ -31745,7 +32082,7 @@ function livelihoodForHeadProfession(professionId) {
 // resolveHeadPmtPicks.
 const HEAD_ONLY_KEYS = [
   'mobile_number', 'mfs_provider_id',
-  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_occupation_defaulted_no_labour', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields',
+  'pmt_kitchen', 'pmt_dining', 'pmt_land', 'pmt_ownership', 'pmt_water', 'pmt_latrine', 'pmt_electricity', 'pmt_fuel', 'pmt_occupation', 'pmt_occupation_derived_from_agriculture', 'pmt_occupation_before_agriculture', 'pmt_occupation_defaulted_no_labour', 'pmt_lpg', 'pmt_diesel', 'pmt_remittance', 'pmt_assets', 'abroad_derived_from_members', 'pmt_floor', 'pmt_wall', 'pmt_roof', 'pmt_answers', 'program_fields', 'pmt_cleared', 'mfs_explicit',
   'identification_mark', 'nationality', 'email', 'address_text', 'address_post_code', 'mobile_operator', 'account_type_label', 'bank_name', 'branch_name', 'bank_division_name', 'bank_district_name', 'account_owner', 'address_division_name', 'address_district_name', 'address_thana_name', 'address_union_name', 'address_pouro_name', 'address_city_name', 'address_city_thana_name', 'address_district_pouro_name', 'address_ward_name', 'address_location_type_name', 'address_ward_key', 'house_size', 'no_of_room_name',
   'mobile_operator_id', 'disability_id', 'account_type', 'bank_name_id', 'branch_name_id', 'bank_division_id', 'bank_district_id', 'account_owner_id', 'bank_defaulted', 'address_division_id', 'address_district_id', 'address_thana_id', 'address_union_id', 'address_pouro_id', 'address_city_id', 'address_city_thana_id', 'address_district_pouro_id', 'address_ward_id', 'address_location_type_id', 'address_sub_location_type_id', 'same_as_permanent', 'no_of_room', 'program_male', 'program_female', 'program_hijra', 'program_abroad_male', 'program_abroad_female', 'program_abroad_hijra'
 ];
@@ -31846,6 +32183,24 @@ function recordHeadCorrection(key, value, fromPicker) {
   }
   if (!Object.keys(d.corrections.head).length) delete d.corrections.head;
   if (!Object.keys(d.corrections).length) delete d.corrections;
+  // (v4.9.509) Alias keys inside the correction update
+  // together so Request cannot resurrect a stale alias.
+  if (d.corrections.head) {
+    const bag509 = d.corrections.head;
+    const groups509 = [
+      ['marital_status', 'maritial_status_id', 'marital_status_id'],
+      ['spouse_name_bn', 'husband_name_bn'],
+      ['spouse_name_en', 'husband_name_en'],
+      ['gender', 'gender_id'], ['religion', 'religion_id'],
+      ['dob', 'date_of_birth'], ['is_disabled', 'is_member_disabled']];
+    for (const g of groups509) {
+      if (g.includes(key) && key in bag509) {
+        for (const gk of g) {
+          if (gk !== key && gk in bag509) bag509[gk] = bag509[key];
+        }
+      }
+    }
+  }
   // (v4.9.162) Picker-origin marker: a spelling-picker pick records
   // a correction for the next fill, but the portal stays absolute
   // on repaint (v4.9.129) — only a typed hand edit is protected
@@ -31907,20 +32262,15 @@ function recordMemberCorrection(memberRecord, key, value, fromPicker) {
     d.corrections.members[idKey][normKey] = value.slice();
   } else if (isName || typeof value === 'string') {
     const text = (value === null || value === undefined) ? '' : String(value).trim();
-    if (text === '' && !/^(father_name_|mother_name_)/.test(normKey)) {
-      if (d.corrections.members[idKey]) {
-        delete d.corrections.members[idKey][normKey];
-        if (!Object.keys(d.corrections.members[idKey]).length) delete d.corrections.members[idKey];
-      }
-    } else {
-      d.corrections.members[idKey] = d.corrections.members[idKey] || {};
-      d.corrections.members[idKey][normKey] = text;
-    }
+    // (v4.9.509) Member blank-clear stores the same ''
+    // sentinel head uses; deleting it removed the proof
+    // that blocks dump/website old value refilling.
+    d.corrections.members[idKey] = d.corrections.members[idKey] || {};
+    d.corrections.members[idKey][normKey] = text;
   } else if (value === null || value === undefined || value === '') {
-    if (d.corrections.members[idKey]) {
-      delete d.corrections.members[idKey][normKey];
-      if (!Object.keys(d.corrections.members[idKey]).length) delete d.corrections.members[idKey];
-    }
+    // (v4.9.509) Blank sentinel, not deletion (see above).
+    d.corrections.members[idKey] = d.corrections.members[idKey] || {};
+    d.corrections.members[idKey][normKey] = '';
     // Student flag (v4.9.78): clearing the pick un-marks it hand-set.
     if (normKey === 'is_currently_student') studentFlagHandSet.delete(idKey);
   } else {
@@ -31932,6 +32282,29 @@ function recordMemberCorrection(memberRecord, key, value, fromPicker) {
   }
   if (!Object.keys(d.corrections.members).length) delete d.corrections.members;
   if (!Object.keys(d.corrections).length) delete d.corrections;
+  // (v4.9.509) Alias keys together (member bag).
+  {
+    const bag509 = d.corrections.members
+      && d.corrections.members[idKey];
+    if (bag509) {
+      const groups509 = [
+        ['marital_status', 'maritial_status_id', 'marital_status_id'],
+        ['spouse_name_bn', 'husband_name_bn'],
+        ['spouse_name_en', 'husband_name_en'],
+        ['gender', 'gender_id'], ['religion', 'religion_id'],
+        ['dob', 'date_of_birth'],
+        ['is_disabled', 'is_member_disabled']];
+      for (const g of groups509) {
+        if (g.includes(normKey) && normKey in bag509) {
+          for (const gk of g) {
+            if (gk !== normKey && gk in bag509) {
+              bag509[gk] = bag509[normKey];
+            }
+          }
+        }
+      }
+    }
+  }
   if (isName) {
     d.nameCorrectionPicker = d.nameCorrectionPicker || {};
     d.nameCorrectionPicker.members = d.nameCorrectionPicker.members || {};
@@ -41055,12 +41428,17 @@ function importExtractedJson(e) {
       $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
       publishHalnagadGateIdentity(normalized);
       let restoredPhotos = 0;
-      if (incomingImages) restoredPhotos = restoreImportedImages(incomingImages);
+      // (v4.9.509) Same-head re-import keeps current hand
+      // photos; imported photos fill missing slots only.
+      if (incomingImages) restoredPhotos = restoreImportedImages(
+        incomingImages, { keepExisting: sameImportHead });
       reconcilePulledPhotoOwners('import');
       const strippedNote = (state._strippedPhotoSlots && state._strippedPhotoSlots.length)
         ? ` Photo Missing for ${state._strippedPhotoSlots.join(', ')} (owner ID/DOB/name not proven or bytes missing) — re-add in Form Photos.` : '';
       state._strippedPhotoSlots = [];
-      setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
+      const keepNote509 = sameImportHead
+        ? ' Current hand photos kept; imported photos filled missing slots only.' : '';
+      setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${keepNote509}${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
     } catch (err) {
       state.lastExtracted = importSnapshot.lastExtracted;
       state.head = importSnapshot.head; state.other = importSnapshot.other;
@@ -41118,10 +41496,14 @@ function importExtractedJson(e) {
 // Put the photos from an exported JSON back into the photo lists. Merges
 // with whatever is already there (never wipes current uploads) and skips
 // duplicates; old JSON files without an images section restore nothing.
-function restoreImportedImages(images) {
+function restoreImportedImages(images, opts509) {
   let restored = 0;
+  const keepExisting509 = !!(opts509 && opts509.keepExisting);
   const addBack = (category, list) => {
     if (!Array.isArray(list)) return;
+    // Same-head re-import: removed document photo never
+    // returns beside current hand document photos.
+    if (keepExisting509 && state[category].length) return;
     list.forEach((im) => {
       if (!im || typeof im.base64 !== 'string' || !im.base64) return;
       if (im.base64.length > 8 * 1024 * 1024 || !/^[A-Za-z0-9+/=\s]+$/.test(im.base64)) return;
@@ -41218,6 +41600,8 @@ function restoreImportedImages(images) {
       } else {
         stampPhotoEntry(entry, importHeadOwner);
       }
+      if (keepExisting509 && (state.pulledImages || [])
+          .some((it) => it.slot === entry.slot)) return;
       state.pulledImages = canonicalPulledImages((state.pulledImages || []).filter((it) => it.slot !== entry.slot).concat(entry));
       restored++;
     });
