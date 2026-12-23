@@ -556,13 +556,13 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   const panelEdit509 = !!(opts && opts.source === 'panel-edit');
   if (panelEdit509 && head && typeof head === 'object'
       && typeof fcApplyHandIdentity509 === 'function'
-      && String(head.doc_type || '').toUpperCase() !== 'BRN') {
-    fcApplyHandIdentity509(head, true, head.nid, '');
+      ) {
+    fcApplyHandIdentity509(head, true,
+      String(head.doc_type || '').toUpperCase() === 'BRN'
+        ? (head.brn_id || head.brn || head.nid_or_brn) : head.nid, '');
     fcSyncDobAliases509(head);
   }
-  if (String(head.doc_type || '').toUpperCase() === 'BRN') {
-    conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
-  }
+  // (v519) BRN head is programme-gated in inject, not a panel conflict.
   if (head && typeof head === 'object' && String(head.doc_type||'').toUpperCase() !== 'BRN') head.doc_type = 'NID';
   if (fcRecordAliasConflict(head, true)) {
     conflicts.push('Head identity aliases conflict — NID fields do not agree.');
@@ -737,7 +737,7 @@ function fcCanonicalizeFamilyRecord(record, opts) {
   // (v409 B8) Merge post-invariant conflicts (spouse) once.
   const merged409 = Array.from(new Set([...conflicts,
     ...(Array.isArray(record.identity_conflicts)
-      ? record.identity_conflicts.filter((x) => !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x))
+      ? record.identity_conflicts.filter((x) => !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict/i.test(String(x))
           || /spouse members|conflicts with Husband\/Wife member/i.test(String(x)))
       : [])]));
   if (merged409.length) record.identity_conflicts = merged409;
@@ -911,7 +911,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.518-live';
+const CURRENT_VERSION_TAG = 'v4.9.519-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -920,7 +920,7 @@ const CURRENT_VERSION_TAG = 'v4.9.518-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v373';
+const EXPECTED_INJECTOR_VERSION = 'v374';
 
 
 let injectorVersionKnown = '';
@@ -4630,6 +4630,10 @@ let rawImage = null;
 let extractionController = null;
 let familyGeneration = 0;
 let pendingPullGeneration = null;
+let fcPullTimer519 = null;
+let fcPullStarted519 = 0;
+let fcLastPullProof519 = null;
+let fcSupersededPullGen519 = null;
 let pendingAutofillBinding = null;
 let autofillRunSeq = 0;
 // (v4.9.474/482) Request segment captured at the Auto-Fill
@@ -13383,13 +13387,31 @@ function initApp() {
   $('clearAllBtn').addEventListener('click', clearAll);
 
   $('pullFromWebBtn').addEventListener('click', async () => {
+    if (fcOtherTabBlock519('Pull')) return;
     if (!(await ensureInjectorVersionOk())) {
       setStatus('Injector (' + injectorVersionKnown + ') is updating — Pull blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
       return;
     }
     pendingPullGeneration = ++familyGeneration;
+    fcPullStarted519 = Date.now();
+    const pullGen519 = pendingPullGeneration;
+    if (fcPullTimer519) clearInterval(fcPullTimer519);
+    fcPullTimer519 = setInterval(() => {
+      const el519 = Math.round((Date.now() - fcPullStarted519) / 1000);
+      if (pendingPullGeneration !== pullGen519) {
+        clearInterval(fcPullTimer519); fcPullTimer519 = null; return;
+      }
+      if (el519 >= 50) {
+        clearInterval(fcPullTimer519); fcPullTimer519 = null;
+        fcSupersededPullGen519 = pullGen519;
+        pendingPullGeneration = null;
+        setStatus('Pull not answered by injector after 50s — panel unchanged; tap bookmarklet, then Pull again. Keep one bhata tab open.', 'err');
+        return;
+      }
+      setStatus('Pulling website data — ' + el519 + 's (max 50s)…', 'loading');
+    }, 1000);
     postToParent({ action: 'FC_PULL_DRAFT', pullGen: pendingPullGeneration });
-    setStatus('Pulling all tabs & fields from web form...', 'loading');
+    setStatus('Pulling website data — injector acceptance… Keep one bhata tab open.', 'loading');
   });
 
   // Optional helper: AI | Helper switch stays hidden unless helper.js
@@ -14208,6 +14230,7 @@ function initApp() {
     runHelperCurrentCheck443(false);
   });
   window.__fcFinishHelperCheck = (detail) => {
+    try { fcRefreshAutoStart519('audit'); } catch (_) {}
     if (detail && detail.requestId && detail.requestId !== helperCheckPendingId) return;
     const wasAuto = helperCheckAuto443;
     const wasPress516 = helperCheckPress516;
@@ -14896,6 +14919,25 @@ function handleIncomingMessages(e) {
     }
   }
 
+  if (e.data.action === 'FC_HALNAGAD_AUTO_START_NO') {
+    const d519 = e.data.detail || {};
+    const tok519 = halnagadAutoStartToken;
+    if (tok519 && d519.askGen519 && d519.askGen519 === tok519.askGen519) {
+      fcAcceptedPush519(tok519, 'noDialogKeys519', d519.dialogKey);
+      tok519.terminalAck = { ok: false, reason: 'dialog changed after No',
+        retry: false, ackNonce: tok519.ackNonce || '' };
+    }
+    return;
+  }
+  if (e.data.action === 'FC_OTHER_TAB519') {
+    fcOtherTab519 = true;
+    fcCrossTabLogoutWarning519('another Family Card Pro tab detected');
+    return;
+  }
+  if (e.data.action === 'FC_CROSS_TAB_LOGOUT_RISK519') {
+    fcCrossTabLogoutWarning519((e.data.detail && e.data.detail.source) || 'session sync');
+    return;
+  }
   if (e.data.action === 'FC_HALNAGAD_AUTO_START') {
     const detail = e.data.detail || {};
     const tok = halnagadAutoStartToken;
@@ -14904,11 +14946,35 @@ function handleIncomingMessages(e) {
         postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
           detail: { ok: !!ok, reason: reason || '', retry: !!retry,
             retryable: !!retry, id: detail.id || '',
+            askGen519: detail.askGen519 || (tok && tok.askGen519) || '',
+            acceptedFingerprint519: (tok && tok.fingerprint) || detail.fingerprint || '',
             ackNonce: detail.ackNonce || '', dialogKey: detail.dialogKey || '',
             fingerprint: detail.fingerprint || '' } });
       } catch (_) {}
     };
-    if (!tok) { ack(false, 'no auto-start token', false); return; }
+    if (!tok) {
+      const prev519 = halnagadAutoStartPrev519;
+      if (prev519 && detail.askGen519 && detail.askGen519 === prev519.askGen519) {
+        if (prev519.used) ack(true, 'already dispatched', false);
+        else if (prev519.terminalAck) ack(prev519.terminalAck.ok, prev519.terminalAck.reason, prev519.terminalAck.retry);
+        else ack(false, 'auto-start ask ' + (prev519.stoppedReason519 || 'previous press'), false);
+      } else ack(false, 'no auto-start token', false);
+      return;
+    }
+    if (!detail.askGen519) {
+      ack(false, 'auto-start ask missing generation — tap bookmarklet/update injector', false); return;
+    }
+    if (tok.askGen519 && detail.askGen519 !== tok.askGen519) {
+      const prev519 = halnagadAutoStartPrev519;
+      if (prev519 && detail.askGen519 === prev519.askGen519) {
+        if (prev519.used) ack(true, 'already dispatched', false);
+        else if (prev519.terminalAck) ack(prev519.terminalAck.ok, prev519.terminalAck.reason, prev519.terminalAck.retry);
+        else ack(false, 'auto-start ask ' + (prev519.stoppedReason519 || 'previous press'), false);
+      } else if (detail.id && !halnagadIdsMatch(tok.id, detail.id, tok.headDob)) {
+        ack(false, 'auto-start ask wrong family', false);
+      } else ack(false, 'auto-start ask previous press', false);
+      return;
+    }
     if (tok.requestMode && typeof isExplicitRequestRun === 'function'
         && !isExplicitRequestRun(tok._progressRun)) {
       halnagadAutoStartToken = null;
@@ -14919,31 +14985,26 @@ function handleIncomingMessages(e) {
       halnagadAutoStartToken = null;
       ack(false, 'stopped by user', false); return;
     }
-    // Duplicate ask after a lost ACK: re-ACK, never redispatch.
-    if (tok.used) {
-      if (detail.ackNonce && tok.ackNonce && detail.ackNonce === tok.ackNonce
-          && detail.dialogKey && tok.dialogKey && detail.dialogKey === tok.dialogKey
-          && detail.fingerprint && detail.fingerprint === tok.fingerprint
-          && halnagadIdsMatch(tok.id, detail.id, tok.headDob)) {
-        ack(true, 'already dispatched', false);
-      } else ack(false, 'stale auto-start ask', false);
-      return;
+    // (v519) Duplicate/terminal/missing carriers: exact sub-reason,
+    // same-head dialog/fingerprint transition is idempotent.
+    if (!detail.ackNonce) { ack(false, 'auto-start ask missing nonce', false); return; }
+    if (!detail.dialogKey) { ack(false, 'auto-start ask missing dialog binding', false); return; }
+    if (!detail.fingerprint) { ack(false, 'auto-start ask missing fingerprint', false); return; }
+    if (!detail.id) { ack(false, 'auto-start ask missing head id', false); return; }
+    if (!halnagadIdsMatch(tok.id, detail.id, tok.headDob)) {
+      ack(false, 'auto-start ask head identity mismatch', false); return;
     }
+    if ((tok.noDialogKeys519 || []).includes(detail.dialogKey)) {
+      ack(false, 'dialog changed after No', false); return;
+    }
+    fcAcceptedPush519(tok, 'acceptedNonces519', detail.ackNonce);
+    fcAcceptedPush519(tok, 'acceptedDialogKeys519', detail.dialogKey);
+    fcAcceptedPush519(tok, 'acceptedFps519', detail.fingerprint);
+    if (tok.used) { ack(true, 'already dispatched', false); return; }
     if (tok.terminalAck) {
-      if (detail.ackNonce && detail.ackNonce === tok.terminalAck.ackNonce) {
-        ack(tok.terminalAck.ok, tok.terminalAck.reason, tok.terminalAck.retry);
-      } else ack(false, 'stale auto-start ask', false);
-      return;
+      ack(tok.terminalAck.ok, tok.terminalAck.reason, tok.terminalAck.retry); return;
     }
     if (tok.pendingClaim) { ack(false, 'auto-start dispatch pending', true); return; }
-    // Fail-closed: nonce/dialog/fingerprint/id all required exact.
-    if (!detail.ackNonce || !detail.dialogKey || !detail.fingerprint
-        || !detail.id || !halnagadIdsMatch(tok.id, detail.id, tok.headDob)
-        || (tok.ackNonce && detail.ackNonce !== tok.ackNonce)
-        || (tok.dialogKey && detail.dialogKey !== tok.dialogKey)
-        || detail.fingerprint !== tok.fingerprint) {
-      ack(false, 'stale auto-start ask', false); return;
-    }
     const deadline = halnagadAutoStartDeadline(tok, detail);
     if (Date.now() > deadline) {
       tok.terminalAck = { ok: false, reason: 'auto-start expired', retry: false,
@@ -14952,17 +15013,26 @@ function handleIncomingMessages(e) {
       setStatus('Halnagad: auto-start expired — press Auto-Fill.', 'err');
       return;
     }
-    const fpNow0 = halnagadPayloadFingerprint(state.lastExtracted);
-    if (!halnagadIdsMatch(tok.id, detail.id, tok.headDob)
-        || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)
-        || tok.fingerprint !== fpNow0
-        || detail.fingerprint !== fpNow0) {
+    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)
+        || (tok.generation !== undefined && tok.generation !== null
+          && Number(tok.generation) !== Number(familyGeneration))) {
       tok.terminalAck = { ok: false,
-        reason: 'panel data changed or identity mismatch', retry: false,
+        reason: 'auto-start ask head identity mismatch', retry: false,
         ackNonce: detail.ackNonce || '' };
-      ack(false, 'panel data changed or identity mismatch', false);
-      setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
+      ack(false, 'auto-start ask head identity mismatch', false);
+      setStatus('Halnagad auto-start cancelled (head identity mismatch) — press Auto-Fill for the correct family. Nothing started by auto-start; panel data was not pulled from website and website members were not changed.', 'err');
       return;
+    }
+    {
+      const fpNow0 = halnagadPayloadFingerprint(state.lastExtracted);
+      if (fpNow0 && fpNow0 !== tok.fingerprint) {
+        fcAcceptedPush519(tok, 'acceptedFps519', tok.fingerprint);
+        fcAcceptedPush519(tok, 'acceptedFps519', detail.fingerprint);
+        fcAcceptedPush519(tok, 'acceptedFps519', fpNow0);
+        tok.fingerprint = fpNow0;
+        detail.fingerprint = fpNow0;
+        setStatus('Halnagad auto-start: panel data updated during checks — using current data, dispatching…', 'loading');
+      }
     }
     // Synchronous pending claim before any await: duplicate asks
     // cannot dispatch twice while the injector-version check waits.
@@ -14994,17 +15064,22 @@ function handleIncomingMessages(e) {
           setStatus('Halnagad: auto-start expired — press Auto-Fill.', 'err');
           return;
         }
-        const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
-        if (!halnagadIdsMatch(tok.id, detail.id, tok.headDob)
-            || !halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)
-            || tok.fingerprint !== fpNow
-            || detail.fingerprint !== fpNow) {
+        if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)) {
           tok.terminalAck = { ok: false,
-            reason: 'panel data changed or identity mismatch', retry: false,
+            reason: 'auto-start ask head identity mismatch', retry: false,
             ackNonce: detail.ackNonce || '' };
-          ack(false, 'panel data changed or identity mismatch', false);
-          setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
+          ack(false, 'auto-start ask head identity mismatch', false);
+          setStatus('Halnagad auto-start cancelled (head identity mismatch) — press Auto-Fill for the correct family. Nothing started by auto-start.', 'err');
           return;
+        }
+        {
+          const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
+          if (fpNow && fpNow !== tok.fingerprint) {
+            fcAcceptedPush519(tok, 'acceptedFps519', tok.fingerprint);
+            fcAcceptedPush519(tok, 'acceptedFps519', fpNow);
+            tok.fingerprint = fpNow;
+            detail.fingerprint = fpNow;
+          }
         }
         setStatus('Halnagad auto-start: dispatching — waiting injector acceptance 0s (max 4s)…', 'loading');
         try {
@@ -15012,7 +15087,7 @@ function handleIncomingMessages(e) {
             _benefitSettled: true,
             _gate513: tok.gate513 || null,
             _progressRun: tok.requestMode ? tok._progressRun : 0, autoStartAck: {
-            id: detail.id, ackNonce: detail.ackNonce,
+            askGen519: detail.askGen519, id: detail.id, ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
           if (dispatched !== true) {
             ack(false, 'auto-start dispatch failed', true);
@@ -15554,11 +15629,28 @@ function handleIncomingMessages(e) {
     }
   }
 
+  if (e.data.action === 'FC_PULL_PROGRESS') {
+    const pd519 = e.data.detail || {};
+    if (pendingPullGeneration !== null
+        && Number(pd519.pullGen) === pendingPullGeneration) {
+      const el519 = Math.round((Date.now() - fcPullStarted519) / 1000);
+      setStatus('Pulling website data — ' + (pd519.stage || 'working')
+        + ' · ' + el519 + 's (max 50s)…', 'loading');
+    }
+    return;
+  }
   if (e.data.action === 'FC_PULL_RESPONSE') {
     const res = e.data.detail;
     if (!res || pendingPullGeneration === null
-        || Number(res.pullGen) !== pendingPullGeneration) return;
+        || Number(res.pullGen) !== pendingPullGeneration) {
+      if (res && fcSupersededPullGen519 !== null
+          && Number(res.pullGen) === fcSupersededPullGen519) {
+        setStatus('Pull response superseded — newer panel data kept, panel unchanged by late Pull.', 'err');
+      }
+      return;
+    }
     pendingPullGeneration = null;
+    if (fcPullTimer519) { clearInterval(fcPullTimer519); fcPullTimer519 = null; }
     if (res && res.version) noteInjectorVersion(res.version);
     if (injectorVersionBlocked()) {
       setStatus('Injector (' + injectorVersionKnown + ') is updating — Pull blocked for a moment. Tap the bookmarklet again if it stays.', 'err');
@@ -15644,7 +15736,25 @@ function handleIncomingMessages(e) {
       const imgNote = pulled.length
         ? ` + ${pulled.length} draft photo(s)`
         : (missing.length ? ` (photos not found: ${missing.join(', ')})` : '');
-      setStatus(`Pulled Head + ${state.lastExtracted.family_members.length} member(s) & all website tabs${imgNote}!`, 'ok');
+      fcLastPullProof519 = res.payload.pull_proof || null;
+      {
+        const proof519 = res.payload.pull_proof || {};
+        const src519 = res.payload.pull_source === 'halnagad-show'
+          ? 'halnagad /show' : 'website form';
+        let msg519 = 'Pulled ' + src519 + ' — head + '
+          + state.lastExtracted.family_members.length
+          + ' member(s) matched by ID+DOB' + imgNote + '.';
+        if (proof519.pmtMissing && proof519.pmtMissing.length) {
+          msg519 += ' PMT incomplete: ' + proof519.pmtMissing.join(', ') + '.';
+        } else if (proof519.pmtComplete) msg519 += ' PMT complete.';
+        if (proof519.dropped && proof519.dropped.length) {
+          msg519 += ' Dropped: ' + proof519.dropped.join(', ') + '.';
+        }
+        if (proof519.nomineePopulated) {
+          msg519 += ' Nominee present on website — not filled/sent.';
+        }
+        setStatus(msg519, 'ok');
+      }
       if (pendingRequestAfterPull) {
         pendingRequestAfterPull = false;
         startRequestProgressPopup();
@@ -15658,7 +15768,7 @@ function handleIncomingMessages(e) {
         setStatus('Panel empty and open draft could not be pulled: '
           + (res.message || 'no draft data on this page')
           + ' — open the draft form, or extract/import family data first. Not submitted.', 'err');
-      } else setStatus(res.message || 'Could not pull draft data.', 'err');
+      } else setStatus((res.message || 'Could not pull draft data.') + ' Panel unchanged.', 'err');
     }
   }
 }
@@ -31184,6 +31294,8 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       name_en: stripNonEnglishName(formatEnglishName(rawNameEn)),
       father_name_bn: isDigitsOnlyName(m?.father_name_bn) ? '' : stripLatinLetters(s(m?.father_name_bn)),
       mother_name_bn: isDigitsOnlyName(m?.mother_name_bn) ? '' : stripLatinLetters(s(m?.mother_name_bn)),
+      father_name_en: stripNonEnglishName(formatEnglishName(m?.father_name_en)),
+      mother_name_en: stripNonEnglishName(formatEnglishName(m?.mother_name_en)),
       marital_evidence: s(m?.marital_evidence),
       marital_evidence_text: s(m?.marital_evidence_text),
       marital_confidence: fcAiConfidence(m?.marital_confidence),
@@ -31250,6 +31362,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
       entry.livelihood_profession_id = (() => { const v = legacyId(m.livelihood_profession_id, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null); return Number.isNaN(v) ? legacyId(m.livelihood_profession_id, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null) : v; })();
     } else if (prevM2 && prevM2.livelihood_profession_id !== undefined && prevM2.livelihood_profession_id !== null && String(prevM2.livelihood_profession_id).trim() !== '') {
       entry.livelihood_profession_id = legacyId(prevM2.livelihood_profession_id, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null);
+    }
+    if (m?.profession_id !== undefined && m?.profession_id !== null && String(m.profession_id).trim() !== '') {
+      entry.profession_id = legacyId(m.profession_id, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null);
+      if (entry.profession === undefined) entry.profession = entry.profession_id;
+      if ((entry.livelihood_profession_id === undefined || entry.livelihood_profession_id === null)
+          && typeof validLivelihoodId === 'function' && validLivelihoodId(entry.profession_id)) {
+        entry.livelihood_profession_id = entry.profession_id;
+      }
     }
     if (m?.profession !== undefined && m?.profession !== null && String(m.profession).trim() !== '') {
       entry.profession = (() => { const v = legacyId(m.profession, typeof PROFESSION_OPTIONS !== 'undefined' ? PROFESSION_OPTIONS : null); return Number.isNaN(v) ? legacyId(m.profession, typeof LIVELIHOOD_OPTIONS !== 'undefined' ? LIVELIHOOD_OPTIONS : null) : v; })();
@@ -31756,9 +31876,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   };
   {
     const conflicts = [];
-    if (String(h.doc_type || '').toUpperCase() === 'BRN') {
-      conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
-    }
+    // (v519) BRN head programme-gated in inject.
     for (const m of deduped) if (m._identityConflict) conflicts.push(m._identityConflict);
     // (v4.9.509) Imported alias disagreement stops exact;
     // normalize must not silently pick brn_id/nid.
@@ -32192,7 +32310,7 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   {
     const priorConflicts = (Array.isArray(result.identity_conflicts)
       ? result.identity_conflicts.slice() : []).filter((x) =>
-      !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict|Head document type is BRN/i.test(String(x)));
+      !/spouse members|conflicts with Husband\/Wife member|Duplicate ID|identity aliases conflict/i.test(String(x)));
     const found = (typeof fcCanonicalizeFamilyRecord === 'function') ? fcCanonicalizeFamilyRecord(result, normOpts || {}) : [];
     const all = Array.from(new Set([...priorConflicts, ...found]));
     if (all.length) result.identity_conflicts = all;
@@ -35966,6 +36084,79 @@ async function runExtraction() {
 // halnagad hydration the injector asks once and the panel
 // dispatches the sequential Auto-Fill itself — no second press.
 let halnagadAutoStartToken = null; // {id, at, used, fingerprint, pendingClaim, ackNonce, dialogKey}
+let halnagadAutoStartPrev519 = null;
+let fcAskGenSeq519 = 0;
+function fcMintAskGen519() {
+  return 'ask519-' + Date.now().toString(36) + '-' + (++fcAskGenSeq519);
+}
+function fcAcceptedPush519(tok, key, value) {
+  if (!tok || !value) return;
+  if (!Array.isArray(tok[key])) tok[key] = [];
+  if (!tok[key].includes(value)) tok[key].push(value);
+  if (tok[key].length > 8) tok[key] = tok[key].slice(-8);
+}
+function fcArmPanelToken519(tok) {
+  if (!tok) return null;
+  if (!tok.askGen519) tok.askGen519 = fcMintAskGen519();
+  tok.acceptedFps519 = [tok.fingerprint].filter(Boolean);
+  tok.acceptedDialogKeys519 = [tok.dialogKey].filter(Boolean);
+  tok.acceptedNonces519 = [tok.ackNonce].filter(Boolean);
+  tok.noDialogKeys519 = tok.noDialogKeys519 || [];
+  if (halnagadAutoStartToken && halnagadAutoStartToken !== tok
+      && halnagadAutoStartToken.askGen519 !== tok.askGen519) {
+    halnagadAutoStartPrev519 = { ...halnagadAutoStartToken,
+      stoppedReason519: 'previous press' };
+  }
+  halnagadAutoStartToken = tok;
+  return tok;
+}
+function fcTombstoneAutoStart519(reason) {
+  if (halnagadAutoStartToken) {
+    halnagadAutoStartPrev519 = { ...halnagadAutoStartToken,
+      stoppedReason519: reason || 'previous press' };
+  }
+  halnagadAutoStartToken = null;
+}
+function fcRefreshAutoStart519(reason) {
+  try {
+    const tok = halnagadAutoStartToken;
+    if (!tok || !state.lastExtracted) return false;
+    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)) return false;
+    if (tok.generation !== undefined && tok.generation !== null
+        && Number(tok.generation) !== Number(familyGeneration)) return false;
+    const fpNow = halnagadPayloadFingerprint(state.lastExtracted);
+    if (!fpNow || fpNow === tok.fingerprint) return false;
+    const prev = tok.fingerprint;
+    fcAcceptedPush519(tok, 'acceptedFps519', prev);
+    fcAcceptedPush519(tok, 'acceptedFps519', fpNow);
+    if (!tok.used && !tok.terminalAck) tok.fingerprint = fpNow;
+    postToParent({ action: 'FC_HALNAGAD_AUTO_START_REFRESH',
+      detail: { askGen519: tok.askGen519 || '', id: tok.id,
+        headDob: tok.headDob || '', prevFingerprint: prev,
+        fingerprint: fpNow, reason: reason || 'panel data updated' } });
+    return true;
+  } catch (_) { return false; }
+}
+// (v519) Cross-tab bhata logout warning only: panel cannot see
+// other bhata tabs (separate documents, no shared event without
+// touching bhata storage/session, which we must not do). The
+// injector announces a session-sync/logout signal only when the
+// page itself exposes one; otherwise this help status is the
+// exact limitation. No auth/storage/cookie writes anywhere here.
+let fcOtherTab519 = false;
+let fcOtherTabOverride519 = false;
+function fcOtherTabBlock519(actionLabel) {
+  if (!fcOtherTab519 || fcOtherTabOverride519) return false;
+  setStatus('Another bhata tab open can logout this session; close other tab then press Auto-Fill. '
+    + actionLabel + ' blocked. Press again to override only if you choose multi-tab.', 'err');
+  fcOtherTabOverride519 = true;
+  setTimeout(() => { fcOtherTabOverride519 = false; }, 15000);
+  return true;
+}
+function fcCrossTabLogoutWarning519(source) {
+  setStatus('Possible bhata logout: opening bhata in another tab can log this tab out. Keep one bhata tab open'
+    + (source ? ' (' + source + ')' : '') + '.', 'err');
+}
 function halnagadHeadIdOf(record) {
   const h = (record && record.head) || {};
   const corr414 = (record && record.corrections
@@ -35988,7 +36179,7 @@ function verificationIdentityForHead(record) {
   const id = halnagadHeadIdOf(record);
   const docRaw = corr.doc_type || corr.verification_type || head.doc_type
     || head.verification_type || '';
-  const docType = 'NID'; // head has no BRN identity
+  const docType = (Number(docRaw) === 2 || String(docRaw).toUpperCase() === 'BRN') ? 'BRN' : 'NID'; // (v519) programme gate in inject
   const pick = (...vals) => {
     for (const v of vals) {
       if (v !== undefined && v !== null && String(v).trim() !== '') return v;
@@ -36002,7 +36193,7 @@ function verificationIdentityForHead(record) {
     // Verification-only subset: never send the full record on the
     // known-benefit path, so no personal/address/bank/PMT/member/
     // cash/photo/consent data can be pushed before Verify.
-    verification_type: 1,
+    verification_type: docType === 'BRN' ? 2 : 1,
     doc_type: docType,
     verification_number: id,
     name_bn: String(pick(corr.name_bn, head.name_bn) || '').trim(),
@@ -36021,7 +36212,7 @@ function verificationIdentityForHead(record) {
       ...(corr.name_en ? { name_en: corr.name_en } : {}),
       ...(isoDob ? { dob: isoDob } : {}),
       ...(corr.doc_type || corr.verification_type
-        ? { verification_type: 1 } : {}),
+        ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
     },
   };
 }
@@ -36186,14 +36377,9 @@ function halnagadPayloadFingerprint(record) {
   } catch (_) { return ''; }
 }
 function refreshHalnagadAutoStartFingerprint(beforeFp) {
-  try {
-    const tok = halnagadAutoStartToken;
-    if (!tok || tok.used || tok.pendingClaim || tok.terminalAck) return false;
-    if (!beforeFp || tok.fingerprint !== beforeFp) return false;
-    if (!halnagadIdsMatch(tok.id, halnagadHeadIdOf(state.lastExtracted), tok.headDob)) return false;
-    tok.fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-    return true;
-  } catch (_) { return false; }
+  const tok = halnagadAutoStartToken;
+  if (tok && beforeFp) fcAcceptedPush519(tok, 'acceptedFps519', beforeFp);
+  return fcRefreshAutoStart519('panel data updated');
 }
 // (v4.9.272) Request-mode captcha OCR like BRN check: manual box
 // shows immediately, OCR runs parallel through the SAME provider
@@ -41223,13 +41409,7 @@ function sendAutofillPayload(opts) {
       setStatus(msg, 'err');
       return false;
     }
-    if (state.lastExtracted.head
-        && String(state.lastExtracted.head.doc_type || '').toUpperCase() === 'BRN') {
-      const msg = 'Head document type is BRN — head identity must be NID + date of birth. Not filled, saved or submitted.';
-      if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg);
-      setStatus(msg, 'err');
-      return false;
-    }
+    // (v519) BRN head allowed; injector programme gate decides.
   }
   sanitizeBenefitCardsInData(state.lastExtracted);
   if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
@@ -41370,7 +41550,8 @@ function sendAutofillPayload(opts) {
       pendingAutofillBinding = { runId: ++autofillRunSeq,
         headKey: fcHeadIdentityKey(state.lastExtracted),
         generation: familyGeneration };
-      halnagadAutoStartToken = id ? { id, headKey: pendingAutofillBinding.headKey,
+      if (halnagadAutoStartToken) fcTombstoneAutoStart519('previous press');
+      halnagadAutoStartToken = id ? { askGen519: fcMintAskGen519(), acceptedFps519: [fingerprint].filter(Boolean), acceptedDialogKeys519: [], acceptedNonces519: [], noDialogKeys519: [], id, headKey: pendingAutofillBinding.headKey,
         headDob: fcRecordDobKey(state.lastExtracted.head || {}),
         generation: familyGeneration, runId: pendingAutofillBinding.runId,
         at: Date.now(), used: false,
@@ -41413,7 +41594,7 @@ function sendAutofillPayload(opts) {
           }
           return armPayload513;
         })(),
-        autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '', gate513: gateCarrier513 } }) === true;
+        autoStart: { askGen519: halnagadAutoStartToken && halnagadAutoStartToken.askGen519, id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '', gate513: gateCarrier513 } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -41499,9 +41680,10 @@ function sendAutofillPayload(opts) {
   if (opts && opts.armAutoStart) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-    halnagadAutoStartToken = id ? { id, headDob: fcRecordDobKey(state.lastExtracted.head || {}), at: Date.now(), used: false,
+    if (halnagadAutoStartToken) fcTombstoneAutoStart519('previous press');
+      halnagadAutoStartToken = id ? { askGen519: fcMintAskGen519(), acceptedFps519: [fingerprint].filter(Boolean), acceptedDialogKeys519: [], acceptedNonces519: [], noDialogKeys519: [], id, headDob: fcRecordDobKey(state.lastExtracted.head || {}), at: Date.now(), used: false,
       fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', gate513: (opts && opts._gate513) || null, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
-    if (id) payload._fcHalnagadAutoStart = { id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}), gate513: (opts && opts._gate513) ? { id: opts._gate513.id, headKey: pendingAutofillBinding.headKey, generation: familyGeneration, mode: (opts && opts.autofillMode428) || 'full' } : null };
+    if (id) payload._fcHalnagadAutoStart = { askGen519: halnagadAutoStartToken && halnagadAutoStartToken.askGen519, id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}), gate513: (opts && opts._gate513) ? { id: opts._gate513.id, headKey: pendingAutofillBinding.headKey, generation: familyGeneration, mode: (opts && opts.autofillMode428) || 'full' } : null };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
   if (opts && opts._gate513) {
@@ -41549,7 +41731,8 @@ function sendAutofillPayload(opts) {
     payload._fcKnownBenefit = true;
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
-    halnagadAutoStartToken = id ? { id, headDob: fcRecordDobKey(state.lastExtracted.head || {}), at: Date.now(), used: false,
+    if (halnagadAutoStartToken) fcTombstoneAutoStart519('previous press');
+      halnagadAutoStartToken = id ? { askGen519: fcMintAskGen519(), acceptedFps519: [fingerprint].filter(Boolean), acceptedDialogKeys519: [], acceptedNonces519: [], noDialogKeys519: [], id, headDob: fcRecordDobKey(state.lastExtracted.head || {}), at: Date.now(), used: false,
       fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
       knownBenefit: true, verdict: known.verdict, program: known.program,
       requestMode: true, requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, _progressRun: opts._progressRun } : null;
@@ -41562,7 +41745,7 @@ function sendAutofillPayload(opts) {
       headDob: fcRecordDobKey(state.lastExtracted.head || {}),
       armOnly: true, verification, requestMode: true,
       requestTest: !!opts.requestTest, tabVisual: !!opts.tabVisual, _progressRun: opts._progressRun, requestRun: opts._progressRun, payload,
-      autoStart: { id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}) } }) === true;
+      autoStart: { askGen519: halnagadAutoStartToken && halnagadAutoStartToken.askGen519, id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}) } }) === true;
     if (postedGate) {
       setStatus('Benefit known — Request mode starting…', 'idle');
       return true;
@@ -42458,6 +42641,7 @@ async function fcRunGate513(gate, opts) {
   }
 }
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
+  if (fcOtherTabBlock519(requestMode ? 'Request' : 'Auto-Fill')) return;
   if (typeof fcGate513 !== 'undefined' && fcGate513
       && fcGate513.state === 'pending') {
     setStatus('Auto-Fill already started — captcha/background '
@@ -42548,14 +42732,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
         'err');
       return;
     }
-    if (state.lastExtracted.head
-        && String(state.lastExtracted.head.doc_type || '')
-          .toUpperCase() === 'BRN') {
-      setStatus('Head document type is BRN — head identity must '
-        + 'be NID + date of birth. Not filled, saved or submitted.',
-        'err');
-      return;
-    }
+    // (v519) BRN head allowed; injector programme gate decides.
   }
   {
     // Known-ready injector: no wait before captcha. Old/missing/

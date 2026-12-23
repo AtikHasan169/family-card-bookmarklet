@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v373';
+  const FC_INJECT_ACTUAL_VERSION = 'v374';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -293,9 +293,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v8', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v8';
-      coreScript.setAttribute('data-fc-core', 'core-v8');
+        ? new URL('fc-core.js?v=core-v9', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v9';
+      coreScript.setAttribute('data-fc-core', 'core-v9');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -1481,7 +1481,7 @@
   }
   const FC_SITE_FORMDATA_KEYS = new Set([
     'draft_id','lang','module','program_id','sub_program_id',
-    'verification_type','verification_number',
+    'verification_type','verification_number','verification_token',
     'name_en','name_bn','father_name_en','father_name_bn',
     'mother_name_en','mother_name_bn','spouse_name_en',
     'spouse_name_bn','identification_mark','nationality',
@@ -3993,7 +3993,7 @@
       .filter((x) => [23,24,95].includes(x));
   }
   function fcProgrammeVerificationError(details, wantType) {
-    if (!details || typeof details !== 'object') return '';
+    if (!details || typeof details !== 'object') return 'Programme verification flags unavailable — details missing is_nid/is_birth flags';
     const hasNid = details.is_nid_id_registration_enabled !== undefined;
     const hasBirth = details.is_birth_id_registration_enabled !== undefined;
     if (!hasNid && !hasBirth) {
@@ -4015,7 +4015,7 @@
       return 'Programme does not allow NID verification';
     }
     if (t === 2 && hasBirth && !birthOn) {
-      return 'Programme does not allow BRN verification';
+      return 'Programme does not allow BRN verification (brn_not_enabled) — NID only for this programme; not filled, saved or submitted.';
     }
     return '';
   }
@@ -8065,12 +8065,15 @@
     const armOnly439 = !!(armOpts && armOpts.armOnly);
     const recomputedFp407 = (armOnly439 && flag && flag.fingerprint)
       ? String(flag.fingerprint) : fcPayloadFingerprint(payload);
-    if (!armOnly439 && flag && flag.fingerprint
-        && String(flag.fingerprint) !== recomputedFp407) {
-      return fcArmFail439();
-    }
-    fcHalnagadAutoStart = { id: headId, headDob: flagDob, at: Date.now(), used: false,
-      fingerprint: recomputedFp407,
+    // (v519) Panel fingerprint is authority when ID+DOB match;
+    // photo-shape divergence must not disarm same-head ask.
+    const acceptedFp519 = (flag && flag.fingerprint)
+      ? String(flag.fingerprint) : recomputedFp407;
+    fcHalnagadAutoStart = { askGen519: (flag && flag.askGen519) || '',
+      acceptedFps519: [acceptedFp519, recomputedFp407].filter(Boolean),
+      acceptedDialogKeys519: [], acceptedNonces519: [],
+      id: headId, headDob: flagDob, at: Date.now(), used: false,
+      fingerprint: acceptedFp519,
       dialogKey: '', dialogAt: 0, leaveRouteAt: 0, seenHalnagad: false,
       stable: 0, stableSig: '', ackTries: 0, lastAskAt: 0, ackNonce: '',
       armOnly: !!(armOpts && armOpts.armOnly),
@@ -17691,7 +17694,7 @@
 
   function parseMemberRow(m) {
     const canonicalRel = canonicalRelationName(m.relation || m.relationship || m.relation_name || m.relation_bn || m.relation_en);
-    const rawRelId = Number(m.relationship_id || m.relation_id || 0);
+    const rawRelId = Number(m.relationship_id || m.relation_id || (m.relationship && m.relationship.id) || 0);
     // (v106) Blank/unknown relation defaults by gender — a female
     // row is Daughter, never Son. Self/260 is excluded by Pull and
     // panel normalize; if it ever reaches here it is not emitted
@@ -17750,6 +17753,8 @@
       // them.)
       education_status_id: pullId(m.education_status_id),
       livelihood_profession_id: pullId(m.livelihood_profession_id),
+      profession_id: pullId(m.profession_id),
+      is_currently_student: (m.is_currently_student === 0 || m.is_currently_student === 1) ? Number(m.is_currently_student) : undefined,
       maritial_status_id: pullId(m.maritial_status_id),
       disability_type_id: pullId(m.disability_type_id),
       health_condition_id: pullId(m.health_condition_id),
@@ -25684,7 +25689,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         'input[name="cf-turnstile-response"]');
       websiteTurnstileToken = String((hidden && hidden.value) || '');
     } catch (_) {}
-    const captchaNeeded = panelType === 1
+    const captchaNeeded = (panelType === 1 || panelType === 2)
       && blank(vm.nidCaptchaValue) && blank(websiteTurnstileToken);
     return { ok: missing.length === 0, formFound: true, missing,
       programmeMissing, captchaNeeded, changed, identityMatch, identityMismatch };
@@ -26036,7 +26041,6 @@ candidates.sort((a, b) => a.rank - b.rank);
   function fcAutoTurnstileDecision473(fill, verification) {
     const type = Number((verification
       && verification.verification_type) || 1);
-    if (type === 2) return { start: false, reason: 'brn-no-captcha' };
     if (!fill || !fill.formFound) {
       return { start: false, reason: 'verification-form-missing' };
     }
@@ -27243,7 +27247,8 @@ candidates.sort((a, b) => a.rank - b.rank);
             + tok.ackTries + '/3…', true);
           try {
             window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_AUTO_START'), {
-              detail: { id: tok.id, fingerprint: tok.fingerprint,
+              detail: { askGen519: tok.askGen519 || '', headDob: tok.headDob || '',
+                id: tok.id, fingerprint: tok.fingerprint,
                 dialogKey: tok.dialogKey, ackNonce: tok.ackNonce,
                 dialogAt: tok.dialogAt || 0, leaveRouteAt: tok.leaveRouteAt || 0 } }));
           } catch (_) {}
@@ -27267,7 +27272,7 @@ candidates.sort((a, b) => a.rank - b.rank);
             else if (Date.now() - tokArm.verifiedSince > 3000 && !tokArm.fallbackSent) {
               tokArm.fallbackSent = true;
               window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_ARM_ONLY_FALLBACK'), {
-                detail: { id: tokArm.id, fingerprint: tokArm.fingerprint } }));
+                detail: { askGen519: tokArm.askGen519 || '', id: tokArm.id, fingerprint: tokArm.fingerprint } }));
             }
           }
         }
@@ -27444,15 +27449,44 @@ candidates.sort((a, b) => a.rank - b.rank);
     fcInjectorListeners.push(['__timeout__', timer, null]);
   }
   installHalnagadYesAutoClick();
+  fcOnWindow(fcEvent('HALNAGAD_AUTO_START_REFRESH'), (event) => {
+    const d = event && event.detail;
+    let tok = fcHalnagadAutoStart;
+    if (!tok) { try { tok = window.__FC_HALNAGAD_AUTOSTART__; } catch (_) {} }
+    if (!tok || !d || !d.askGen519 || d.askGen519 !== tok.askGen519) return;
+    if (!fcIdsMatch(tok.id, d.id, tok.headDob)) return;
+    tok.acceptedFps519 = tok.acceptedFps519 || [];
+    for (const fp519 of [d.prevFingerprint, d.fingerprint]) {
+      if (fp519 && !tok.acceptedFps519.includes(fp519)) tok.acceptedFps519.push(fp519);
+    }
+    if (d.fingerprint && !tok.used) tok.fingerprint = d.fingerprint;
+    try { window.__FC_HALNAGAD_AUTOSTART__ = tok; } catch (_) {}
+  });
+  // (v519) Cross-tab logout risk: listen only, never touch bhata
+  // session/storage/cookies. Storage event fires in other tabs
+  // when site itself changes storage; we only announce risk.
+  try {
+    window.addEventListener('storage', (ev519) => {
+      const k519 = String((ev519 && ev519.key) || '').toLowerCase();
+      if (/token|auth|session|login|user/.test(k519)) {
+        window.dispatchEvent(new CustomEvent(fcEvent('CROSS_TAB_LOGOUT_RISK519'), {
+          detail: { source: 'session sync' } }));
+      }
+    });
+  } catch (_) {}
   fcOnWindow(fcEvent('HALNAGAD_AUTO_START_ACK'), (event) => {
     const d = event && event.detail;
     const tok = fcAutoStartToken();
     if (!tok || !d) return;
     // ACK bound to ask nonce/dialog/fingerprint: stale ACK cannot
     // consume or clear the current token.
+    if (d.askGen519 && tok.askGen519 && d.askGen519 !== tok.askGen519) return;
     if (!d.ackNonce || !tok.ackNonce || d.ackNonce !== tok.ackNonce) return;
     if (!d.dialogKey || !tok.dialogKey || d.dialogKey !== tok.dialogKey) return;
-    if (!d.fingerprint || !tok.fingerprint || d.fingerprint !== tok.fingerprint) return;
+    if (d.acceptedFingerprint519) tok.fingerprint = d.acceptedFingerprint519;
+    if (!d.fingerprint || !tok.fingerprint
+        || (d.fingerprint !== tok.fingerprint
+          && !(tok.acceptedFps519 || []).includes(d.fingerprint))) return;
     if (!d.id || !fcIdsMatch(tok.id, d.id, tok.headDob)) return;
     if (d.ok) { tok.used = true; return; }
     if (d.retryable) {
@@ -31259,11 +31293,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcReqResultActionMessage('PDF unavailable — bhata site session/API context was not found on this page.');
       return false;
     }
+    // (v519) Official PDF downloads in same tab; never opens a
+    // new bhata tab that can trigger cross-tab logout.
     let tab = null;
-    try { tab = window.open('', '_blank'); } catch (_) {}
-    if (tab) {
-      try { tab.document.write('<title>PDF</title><p style="font-family:sans-serif">PDF loading…</p>'); } catch (_) {}
-    }
     try {
       const res = await vm.$axios.get(fcReqApiUrl(vm, endpoint.path), {
         params: endpoint.params, responseType: 'blob', timeout: 120000 });
@@ -31278,10 +31310,16 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       if (!blob || !blob.size || !isPdf) throw new Error('Server did not return a PDF.');
       const url = URL.createObjectURL(blob);
-      if (tab && !tab.closed) tab.location.href = url;
-      else window.open(url, '_blank');
+      {
+        const a519 = document.createElement('a');
+        a519.href = url;
+        a519.download = 'family-card-official.pdf';
+        document.body.appendChild(a519);
+        a519.click();
+        a519.remove();
+      }
       setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 60000);
-      fcReqResultActionMessage('Official PDF opened.');
+      fcReqResultActionMessage('Official PDF downloaded (same tab).');
       return true;
     } catch (e) {
       if (tab && !tab.closed) { try { tab.close(); } catch (_) {} }
@@ -31836,8 +31874,8 @@ candidates.sort((a, b) => a.rank - b.rank);
     const benefitDone = mode === 'halnagad' || verdict === 'none';
     const core = [
       ['preparing', 'running', 'checking panel data'],
-      ['captcha-image', isBrn ? 'skipped' : 'running', isBrn ? 'BRN — no captcha' : 'checking captcha type (Turnstile / image)'],
-      ['captcha-ocr', isBrn ? 'skipped' : 'pending', isBrn ? 'BRN — no captcha' : ''],
+      ['captcha-image', isBrn ? 'skipped' : 'running', isBrn ? 'BRN — captcha required' : 'checking captcha type (Turnstile / image)'],
+      ['captcha-ocr', isBrn ? 'skipped' : 'pending', isBrn ? 'BRN — captcha required' : ''],
       ['verification', 'pending', ''],
       ['benefit-decision', benefitDone ? 'done' : 'pending',
         mode === 'halnagad' ? 'halnagad' : verdict === 'none' ? 'normal · no benefit' : ''],
@@ -31875,7 +31913,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           return null;
         })())
         || (isBrn
-          ? { method: 'none', stage: 'brn-no-captcha', attempt: 0 }
+          ? { method: 'none', stage: 'brn-captcha-required', attempt: 0 }
           : { method: 'pending', stage: 'checking-captcha-driver', attempt: 0 }),
       verification: (prev && prev.verification) || 'pending',
       photos: (prev && prev.photos) || { done: 0, total: 3, slots: {} },
@@ -34448,6 +34486,19 @@ candidates.sort((a, b) => a.rank - b.rank);
     };
     if (owner.editingDraftId) fd.set('draft_id', String(owner.editingDraftId));
     fd.set('lang', 'bn');
+    // (v519) BRN verification_token on verification/all only.
+    if (['verification', 'all'].includes(moduleName)) {
+      const pl519 = owner._fcPayload || {};
+      const bv519 = pl519._fcBrnVerification;
+      const vt519 = Number(d.verification_type
+        || (pl519.head && pl519.head.verification_type) || 0);
+      if (vt519 === 2) {
+        if (!bv519 || !bv519.token) {
+          throw new Error('BRN verification required (brn_verification_required) — verify BRN with captcha again; not saved/submitted.');
+        }
+        fd.set('verification_token', String(bv519.token));
+      }
+    }
     // Exact website getDraftModuleFieldKeys (v271 builder shape).
     const scalar = {
       verification: ['program_id','sub_program_id','verification_type','verification_number'],
@@ -43812,6 +43863,23 @@ candidates.sort((a, b) => a.rank - b.rank);
             fcReqApplyVerifyCorrections425(payload, verification,
               outcome425.corrections);
           }
+          // (v519) BRN head: captcha verification_token is
+          // identity-bound in memory only, sent on save/finalize.
+          if (Number(verification.verification_type) === 2 && !alreadyOk) {
+            const brnTok519 = okBody.verification_token
+              || (okBody.data && okBody.data.verification_token) || '';
+            if (!brnTok519) {
+              return { verified: false,
+                error: fcReqError('verification', new Error(
+                  'BRN verification required (brn_verification_required) — verify BRN with captcha again; not saved/submitted.')),
+                body: okBody, source, vm };
+            }
+            payload._fcBrnVerification = { token: String(brnTok519),
+              headKey: (typeof fcHeadIdentityKey === 'function')
+                ? fcHeadIdentityKey(payload) : '',
+              programId: fcCaptchaProgramId(payload, vm), at: Date.now() };
+            try { vm.brnVerificationToken = String(brnTok519); } catch (_) {}
+          }
           return { verified: true,
             alreadyBeneficiary: alreadyOk,
             corrections425: outcome425
@@ -43832,6 +43900,24 @@ candidates.sort((a, b) => a.rank - b.rank);
               return hit ? hit.text : null;
             })();
           const msg = fcReqServerErrorText(e);
+          {
+            const code519 = String(body.error_code || body.code || '');
+            const brnMsg519 = {
+              brn_not_enabled: 'Programme does not allow BRN verification (brn_not_enabled) — NID only for this programme; not filled, saved or submitted.',
+              brn_verification_required: 'BRN verification required (brn_verification_required) — verify BRN with captcha again; not saved/submitted.',
+              brn_not_found: 'BRN not found (brn_not_found) — check BRN + date of birth.',
+              brn_verification_failed: 'BRN verification failed (brn_verification_failed) — try again later with fresh captcha.',
+            }[code519];
+            if (brnMsg519) {
+              if (code519 === 'brn_verification_required' && payload) {
+                delete payload._fcBrnVerification;
+              }
+              return { verified: false,
+                error: fcReqError('verification', new Error(brnMsg519
+                  + (msg ? ' Server: ' + msg : ''))),
+                body, source, vm };
+            }
+          }
           const alreadyBeneficiary = fcReqAlreadyBeneficiaryOutcome(body);
           const httpStatus = Number(e && e.response
             && e.response.status) || 0;
@@ -45901,9 +45987,9 @@ candidates.sort((a, b) => a.rank - b.rank);
           'already halnagad (identity match) — Verification skipped');
       } else if (verification.verification_type === 2 && payload._fcTabVisual
           && !alreadyVerified) {
-        fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — no captcha', { silent: true });
-        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — no captcha', { silent: true });
-        fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-no-captcha',
+        fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — captcha required', { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — captcha required', { silent: true });
+        fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-captcha-required',
           attempt: 0, source: 'website' }, verification: 'verifying' });
         fcReqStep('verification', 'Verification', 'running', 'website Verify');
         const brnOutcome = await fcTabViewWebsiteVerify(payload, '', 'manual');
@@ -45920,15 +46006,15 @@ candidates.sort((a, b) => a.rank - b.rank);
           ? 'already beneficiary/applied' : 'verified' });
         fcReqStep('verification', 'Verification', 'done',
           alreadyBeneficiary ? 'already beneficiary/applied' : 'website verified');
-      } else if (verification.verification_type === 2) {
-        fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — no captcha', { silent: true });
-        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — no captcha', { silent: true });
-        fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-no-captcha', attempt: 0 },
-          verification: 'verified (BRN local check)' });
+      } else if (false && verification.verification_type === 2) {
+        fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — captcha required', { silent: true });
+        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — captcha required', { silent: true });
+        fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-captcha-required', attempt: 0 },
+          verification: 'verifying' });
         fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
-          captchaAttempt: 0, captchaStage: 'brn-no-captcha',
-          captchaStatus: 'BRN — no captcha needed.' });
-        fcReqStep('verification', 'Verification', 'done', 'BRN — no captcha');
+          captchaAttempt: 0, captchaStage: 'brn-captcha-required',
+          captchaStatus: 'BRN — captcha required.' });
+        fcReqStep('verification', 'Verification', 'done', 'BRN — captcha required');
       } else if (alreadyVerified) {
         fcReqStep('captcha-image', 'Captcha image', 'skipped', 'already verified', { silent: true });
         fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'already verified', { silent: true });
@@ -49194,6 +49280,11 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcReqStatus('Request: submitting (finalize)…');
       const fd = new FormData();
       fd.append('lang', 'bn');
+      if (payload && payload._fcBrnVerification
+          && payload._fcBrnVerification.token) {
+        fd.append('verification_token',
+          String(payload._fcBrnVerification.token));
+      }
       // (v408 A M3) Website-loaded same-draft hashes send only
       // when draft+head identity prove ownership.
       fcSyncHashBindWebsiteLoaded(owner, draftId, payload);
@@ -54270,6 +54361,11 @@ candidates.sort((a, b) => a.rank - b.rank);
 
   fcOnWindow(fcEvent('PULL_REQUEST'), async (event) => {
     const pullGen = event && event.detail && event.detail.pullGen;
+    const pullProgress519 = (stage) => {
+      try { window.dispatchEvent(new CustomEvent(fcEvent('PULL_PROGRESS'),
+        { detail: { pullGen, stage } })); } catch (_) {}
+    };
+    pullProgress519('injector acceptance');
     if (!fcInjectorAlive()) return;
     let { vmHead, vmMembers, allVms } = getVueNodes();
     if (!vmHead && !vmMembers && (!allVms || !allVms.length)) {
@@ -54311,8 +54407,118 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (freshProg.vmMembers) vmMembers = freshProg.vmMembers;
       if (freshProg.allVms && freshProg.allVms.length) allVms = freshProg.allVms;
 
-      const d = getHeadTargetObj(vmHead) || {};
-      const rawMembers = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
+      let d = getHeadTargetObj(vmHead) || {};
+      let rawMembers = (vmMembers && Array.isArray(vmMembers.familyMembers)) ? vmMembers.familyMembers : [];
+      // (v519) Halnagad Pull source of truth: identity-proven
+      // /show. No silent fallback to unproven Vue model.
+      let pullShow519 = null;
+      let pullProof519 = null;
+      {
+        const bound519 = (allVms || []).find((v) => v
+          && typeof isHalnagadUpdateVm === 'function'
+          && isHalnagadUpdateVm(v)
+          && Array.isArray(v.visibleTabDefs) && v.visibleTabDefs.length)
+          || ((typeof isHalnagadUpdateVm === 'function'
+            && isHalnagadUpdateVm(vmMembers)) ? vmMembers : null)
+          || ((typeof isHalnagadUpdateVm === 'function'
+            && isHalnagadUpdateVm(vmHead)) ? vmHead : null);
+        if (bound519) {
+          pullProgress519('halnagad identity');
+          const liveBen519 = bound519.beneficiary || {};
+          const liveSelf519 = liveBen519.self_member_source || {};
+          const liveId519 = String(liveSelf519.verification_number
+            || liveSelf519.nid || liveSelf519.brn_id
+            || liveBen519.verification_number || liveBen519.nid
+            || liveBen519.brn_id || d.verification_number || d.nid || '')
+            .replace(/\D+/g, '');
+          const liveDob519 = fcNormalizeDobIso(liveSelf519.date_of_birth
+            || liveSelf519.dob || liveBen519.date_of_birth
+            || liveBen519.dob || d.date_of_birth || d.dob || '');
+          let token519 = '';
+          try {
+            const q519 = new URLSearchParams(location.search);
+            token519 = q519.get('token') || '';
+          } catch (_) {}
+          if (!token519) {
+            token519 = bound519.accessToken || bound519.token
+              || bound519.halnagadToken || '';
+          }
+          if (!token519) {
+            try { token519 = sessionStorage.getItem('fc_halnagad_access_token') || ''; } catch (_) {}
+          }
+          if (!token519 || !bound519.$axios) {
+            throw new Error('Pull stopped — halnagad /show access token unavailable; panel unchanged. Keep one bhata tab open.');
+          }
+          pullProgress519('halnagad /show');
+          const res519 = await bound519.$axios.get(fcReqApiUrl(bound519,
+            '/global/online-application/family-card-halnagad/show'),
+            { params: { token: token519 }, timeout: 30000 });
+          const body519 = (res519 && res519.data) || {};
+          const shown519 = body519.data || {};
+          const ben519 = shown519.beneficiary || {};
+          if (fcBodyFailed(body519) || !ben519
+              || !Array.isArray(ben519.family_members)) {
+            throw new Error('Pull stopped — halnagad /show failed; panel unchanged.');
+          }
+          const self519 = ben519.self_member_source || {};
+          const showId519 = String(self519.verification_number
+            || self519.nid || self519.brn_id
+            || ben519.verification_number || ben519.nid
+            || ben519.brn_id || '').replace(/\D+/g, '');
+          const showDob519 = fcNormalizeDobIso(self519.date_of_birth
+            || self519.dob || ben519.date_of_birth || ben519.dob || '');
+          if (!liveId519 || !liveDob519 || !showId519 || !showDob519
+              || !fcIdsMatch(liveId519, showId519, liveDob519)
+              || liveDob519 !== showDob519) {
+            throw new Error('Pull stopped — halnagad identity mismatch; panel unchanged.');
+          }
+          pullProgress519('member reconciliation');
+          // Duplicate ID/different DOB and relation/gender conflict
+          // stop exact; never merge or relabel silently.
+          {
+            const seen519 = new Map();
+            for (const row519 of ben519.family_members) {
+              if (!row519) continue;
+              const rid519 = String(row519.verification_number
+                || row519.nid || row519.brn_id || '').replace(/\D+/g, '');
+              const rdob519 = fcNormalizeDobIso(row519.date_of_birth
+                || row519.dob || '');
+              if (rid519 && seen519.has(rid519)
+                  && seen519.get(rid519) !== rdob519) {
+                throw new Error('Pull stopped — duplicate member ID with different date of birth; panel unchanged.');
+              }
+              if (rid519) seen519.set(rid519, rdob519);
+              const rel519 = Number(row519.relationship_id
+                || (row519.relationship && row519.relationship.id) || 0);
+              const gen519 = normalizeGenderId(row519.gender_id
+                || row519.gender || 0);
+              if (rel519 === 182 && gen519 === GENDER_MALE) {
+                throw new Error('Pull stopped — daughter-in-law relation/gender conflict; panel unchanged.');
+              }
+            }
+          }
+          pullShow519 = shown519;
+          vmHead = bound519;
+          vmMembers = bound519;
+          allVms = [bound519];
+          d = { ...d, ...ben519, ...self519,
+            verification_number: showId519,
+            date_of_birth: showDob519,
+            no_of_room: ben519.no_of_room ?? shown519.no_of_room
+              ?? bound519.no_of_room ?? d.no_of_room,
+            house_size: ben519.house_size ?? shown519.house_size
+              ?? bound519.house_size ?? d.house_size };
+          rawMembers = ben519.family_members;
+          pullProof519 = {
+            source: 'halnagad-show',
+            websiteRows: ben519.family_members.length,
+            nomineePopulated: !!(ben519.nominee_image
+              || ben519.nominee_signature || ben519.nominee_name_bn
+              || ben519.nominee_name_en),
+            pmtMissing: [], dropped: [],
+          };
+        }
+      }
 
       // (v106) Scan ALL rows for the self/head row: is_self,
       // relation 260/185, canonical Head/Self, or normalized ID
@@ -54815,8 +55021,49 @@ candidates.sort((a, b) => a.rank - b.rank);
         sanitizeBenefitCards(head);
       }
 
+      // (v519) /show PMT exact merge + proof; manual items named.
+      if (pullShow519) {
+        pullProgress519('PMT');
+        const pmt519 = pullShow519.pmt_values;
+        const entries519 = Array.isArray(pmt519) ? pmt519
+          : (pmt519 && typeof pmt519 === 'object'
+            ? Object.entries(pmt519).map(([k, v]) => ({
+                variable_id: Number(k),
+                sub_variable_ids: Array.isArray(v) ? v : [v] }))
+            : []);
+        head.pmt_answers = Array.isArray(head.pmt_answers)
+          ? head.pmt_answers : [];
+        const have519 = new Set(head.pmt_answers.map((a) =>
+          Number(a && (a.variable_id ?? a.id))));
+        for (const e519 of entries519) {
+          const q519 = Number(e519 && (e519.variable_id ?? e519.id));
+          if (q519 && !have519.has(q519)) head.pmt_answers.push(e519);
+        }
+        const q500519 = entries519.find((e519) =>
+          Number(e519 && (e519.variable_id ?? e519.id)) === 500);
+        if (q500519 && !head.no_of_room) {
+          head.no_of_room = Array.isArray(q500519.sub_variable_ids)
+            ? q500519.sub_variable_ids[0] : q500519.sub_variable_ids;
+        }
+        if (d.no_of_room && !head.no_of_room) head.no_of_room = d.no_of_room;
+        if (d.house_size && !head.house_size) head.house_size = d.house_size;
+        const answered519 = new Set(head.pmt_answers.map((a) =>
+          Number(a && (a.variable_id ?? a.id))));
+        const missing519 = [];
+        if (!head.no_of_room && !answered519.has(500)) missing519.push('rooms');
+        // floor/wall/roof/Q22 question ids are named only when
+        // the saved PMT set is present but those answers absent;
+        // panel PMT missing list remains authority in status.
+        if (pullProof519) {
+          pullProof519.pmtMissing = missing519;
+          pullProof519.pmtComplete = missing519.length === 0
+            && entries519.length > 0;
+          pullProof519.matchedMembers = family_members.length;
+        }
+        pullProgress519('photos');
+      }
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: true, pullGen, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap } }
+        detail: { version: FC_INJECT_VERSION, success: true, pullGen, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap, pull_source: pullShow519 ? 'halnagad-show' : 'website-form', pull_proof: pullProof519 } }
       }));
     } catch (err) {
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {

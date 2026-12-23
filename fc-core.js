@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.509, core-v8)
+/* Family Card Pro — shared core (v4.9.519, core-v9)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v8';
+const FC_CORE_VERSION = 'core-v9';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -1942,14 +1942,12 @@ function fcRecordIdValue(rec, isHead) {
   // dual NID+BRN same person is not a conflict; the
   // unselected carrier is separate. Without a type, a
   // head is NID and a member keeps legacy key order.
-  const keys = isHead
-    ? ['nid', 'verification_number', 'nid_or_brn']
-    : hasType
+  const keys = hasType
     ? (isBrn ? ['brn_id', 'brn', 'verification_number', 'nid_or_brn']
         : ['nid', 'verification_number', 'nid_or_brn'])
     : isBrn ? ['brn_id', 'brn', 'verification_number', 'nid_or_brn']
       : ['nid_or_brn', 'nid', 'verification_number', 'brn_id', 'brn'];
-  if (isHead) {
+  if (isHead && !hasType) {
     const brn407 = String(rec.brn_id || rec.brn || '').replace(/\D+/g, '');
     for (const k of keys) {
       const v = String(rec[k] || '').replace(/\D+/g, '');
@@ -1988,7 +1986,7 @@ function fcCanonicalIdentityId(id, dob, docType) {
 }
 function fcRecordDocIsBrn(rec, isHead) {
   if (!rec) return false;
-  if (isHead) return false; // head always NID; stale type2 ignored
+  // (v519) Explicit BRN head allowed; programme gate in inject decides.
   const vt = Number(rec.verification_type
     ?? rec.verificationType);
   if (vt === 1 || vt === 2) return vt === 2;
@@ -2004,9 +2002,7 @@ function fcRecordAliasValues(rec, isHead) {
       ?? rec.verificationType))
     || ['NID', 'BRN'].includes(String(rec.doc_type
       || rec.document_type || '').trim().toUpperCase());
-  const keys = isHead
-    ? ['nid', 'verification_number', 'nid_or_brn']
-    : hasType
+  const keys = hasType
     ? (isBrn ? ['brn_id', 'brn', 'verification_number', 'nid_or_brn']
         : ['nid', 'verification_number', 'nid_or_brn'])
     : isBrn ? ['brn_id', 'brn', 'verification_number', 'nid_or_brn']
@@ -2014,7 +2010,7 @@ function fcRecordAliasValues(rec, isHead) {
   const dob = rec.dob || rec.date_of_birth;
   let vals407 = keys.map((k) => [k, String(rec[k] || '').replace(/\D+/g, '')])
     .filter(([, v]) => v);
-  if (isHead) {
+  if (isHead && !isBrn) {
     const nid407 = String(rec.nid || '').replace(/\D+/g, '');
     const brn407 = String(rec.brn_id || rec.brn || '').replace(/\D+/g, '');
     if (nid407 && brn407) {
@@ -2026,7 +2022,7 @@ function fcRecordAliasValues(rec, isHead) {
         || k === 'nid');
     }
   }
-  if (!isHead && hasType) {
+  if (hasType) {
     const sel408 = isBrn
       ? String(rec.brn_id || rec.brn || '').replace(/\D+/g, '')
       : String(rec.nid || '').replace(/\D+/g, '');
@@ -2051,6 +2047,17 @@ function fcSyncRecordAliases(rec, isHead) {
       || fcRecordAliasConflict(rec, isHead)) return false;
   const id = fcRecordCanonicalId(rec, isHead);
   if (!id) return false;
+  if (isHead && fcRecordDocIsBrn(rec, true)) {
+    rec.verification_type = 2;
+    if ('doc_type' in rec) rec.doc_type = 'BRN';
+    if ('document_type' in rec) rec.document_type = 'BRN';
+    if ('verificationType' in rec) rec.verificationType = 2;
+    rec.brn_id = id;
+    if ('brn' in rec) rec.brn = id;
+    rec.nid_or_brn = id;
+    if ('verification_number' in rec) rec.verification_number = id;
+    return true;
+  }
   if (isHead) {
     rec.verification_type = 1;
     if ('doc_type' in rec) rec.doc_type = 'NID';
@@ -2109,6 +2116,17 @@ function fcApplyHandIdentity509(person, isHead, value, oldValue) {
   if (!person || typeof person !== 'object') return false;
   const v = fcDigits509(value);
   const old = fcDigits509(oldValue);
+  if (isHead && fcRecordDocIsBrn(person, true)) {
+    person.doc_type = 'BRN';
+    if ('document_type' in person) person.document_type = 'BRN';
+    person.verification_type = 2;
+    if ('verificationType' in person) person.verificationType = 2;
+    person.brn_id = v;
+    if ('brn' in person) person.brn = v;
+    person.verification_number = v;
+    person.nid_or_brn = v;
+    return true;
+  }
   if (isHead) {
     person.doc_type = 'NID';
     if ('document_type' in person) person.document_type = 'NID';
@@ -2306,7 +2324,7 @@ function fcHeadIdentityKey(record) {
   if (fcRecordAliasConflict(head, true)) return '';
   const id = fcRecordCanonicalId(head, true);
   const dob = fcRecordDobKey(head);
-  return id && dob ? 'NID|' + id + '|' + dob : '';
+  return id && dob ? (((Number(head.verification_type) === 2 || String(head.doc_type || '').toUpperCase() === 'BRN')) ? 'BRN|' : 'NID|') + id + '|' + dob : '';
 }
 function fcPersonIdentityKey(rec, isHead) {
   if (!rec) return '';

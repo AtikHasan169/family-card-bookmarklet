@@ -18,13 +18,13 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.518';
+  const FC_PANEL_VERSION = '4.9.519';
   const FC_HELPER_VERSION = 'helper-v78';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
   const injectUrl = new URL('inject.js?v=' + FC_PANEL_VERSION, baseUrl).href;
-  const FC_CORE_VERSION = 'core-v8';
+  const FC_CORE_VERSION = 'core-v9';
   const coreUrl = new URL('fc-core.js?v=' + FC_CORE_VERSION, baseUrl).href;
 
   // (v4.9.222) Singleton/teardown: rerunning the bookmarklet used
@@ -132,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v373';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v374';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -1439,6 +1439,9 @@
         window.dispatchEvent(new CustomEvent(fcEvent('LIVE_EDUCATION_REQUEST')));
       }
     }
+    if (data.action === 'FC_HALNAGAD_AUTO_START_REFRESH') {
+      try { window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_AUTO_START_REFRESH'), { detail: data.detail })); } catch (e) {}
+    }
     if (data.action === 'FC_HALNAGAD_AUTO_START_ACK') {
       try { window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_AUTO_START_ACK'), { detail: data.detail })); } catch (e) {}
     }
@@ -1505,6 +1508,58 @@
       detail: event.detail });
   });
 
+  fcOnWindow(fcEvent('PULL_PROGRESS'), (event) => {
+    sendToPanel({ action: 'FC_PULL_PROGRESS', detail: event.detail });
+  });
+  fcOnWindow(fcEvent('CROSS_TAB_LOGOUT_RISK519'), (event) => {
+    sendToPanel({ action: 'FC_CROSS_TAB_LOGOUT_RISK519', detail: event.detail });
+  });
+  fcOnWindow(fcEvent('HALNAGAD_AUTO_START_NO'), (event) => {
+    sendToPanel({ action: 'FC_HALNAGAD_AUTO_START_NO', detail: event.detail });
+  });
+  // (v519) Cross-tab heartbeat: own BroadcastChannel + own
+  // localStorage heartbeat key only. Never reads/writes bhata
+  // auth/session/token storage. Detects another Family Card Pro
+  // tab; a bhata tab without panel/injector cannot be detected.
+  try {
+    const fcTabId519 = 'tab-' + Date.now().toString(36) + '-'
+      + Math.random().toString(36).slice(2, 8);
+    const fcBeat519 = () => {
+      try {
+        localStorage.setItem('fc_pro_tab_heartbeat519',
+          JSON.stringify({ id: fcTabId519, at: Date.now() }));
+      } catch (e) {}
+    };
+    fcBeat519();
+    setInterval(fcBeat519, 3000);
+    if (typeof BroadcastChannel !== 'undefined') {
+      const fcBc519 = new BroadcastChannel('fc-pro-tab-519');
+      fcBc519.onmessage = (ev) => {
+        const d = ev && ev.data;
+        if (!d || d.id === fcTabId519) return;
+        if (d.type === 'ping') {
+          fcBc519.postMessage({ type: 'pong', id: fcTabId519 });
+          sendToPanel({ action: 'FC_OTHER_TAB519',
+            detail: { other: true } });
+        } else if (d.type === 'pong') {
+          sendToPanel({ action: 'FC_OTHER_TAB519',
+            detail: { other: true } });
+        }
+      };
+      fcBc519.postMessage({ type: 'ping', id: fcTabId519 });
+    }
+    window.addEventListener('storage', (ev) => {
+      if (!ev || ev.key !== 'fc_pro_tab_heartbeat519') return;
+      try {
+        const v = JSON.parse(ev.newValue || '{}');
+        if (v.id && v.id !== fcTabId519
+            && Date.now() - Number(v.at || 0) < 10000) {
+          sendToPanel({ action: 'FC_OTHER_TAB519',
+            detail: { other: true } });
+        }
+      } catch (e) {}
+    });
+  } catch (e) {}
   fcOnWindow(fcEvent('PULL_RESULT'), (event) => {
     sendToPanel({ action: 'FC_PULL_RESPONSE', detail: event.detail });
   });
