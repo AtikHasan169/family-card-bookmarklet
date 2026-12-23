@@ -803,7 +803,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.510-live';
+const CURRENT_VERSION_TAG = 'v4.9.511-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -812,7 +812,7 @@ const CURRENT_VERSION_TAG = 'v4.9.510-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v365';
+const EXPECTED_INJECTOR_VERSION = 'v366';
 
 
 let injectorVersionKnown = '';
@@ -18993,6 +18993,12 @@ function brnNameNoteText(mismatches) {
 }
 function setIdentityNameField(cardEl, record, field, value, opts) {
   if (field && field.endsWith('_en') && typeof value === 'string') value = value.toUpperCase();
+  // (v4.9.511) Remember the pre-write value: an automatic portal
+  // fill/change must record the same picker-origin correction a
+  // manual select change records, or the exported JSON carries no
+  // correction carrier and a locked head/self website name never
+  // lands the portal spelling.
+  const before511 = record ? record[field] : '';
   // Write one name onto the card through its own input handler
   // (Banglish / gender refresh run as on a hand edit); the direct
   // record write is the backstop for when there is no input
@@ -19027,6 +19033,26 @@ function setIdentityNameField(cardEl, record, field, value, opts) {
             delete mem[field];
             if (!Object.keys(mem).length) delete corrections.members[idKey];
           }
+        }
+      }
+    }
+  } catch (_) {}
+  // (v4.9.511) Portal fill/change -> picker-origin correction,
+  // exactly like manually selecting the portal spelling. Only
+  // when the value actually fills/changes under the existing
+  // match keys (case/full-stop-only English stays a match and
+  // records nothing); pending typed corrections, duplicates and
+  // stale/store-only results never reach this write, so their
+  // protections stand. The manual picker path does not pass
+  // this flag — it records its own pick as before.
+  try {
+    if (opts && opts.portalCorrection511 && String(value || '').trim()) {
+      const keyFn511 = (field && field.endsWith('_en')) ? brnNameKeyEn : brnNameKey;
+      if (keyFn511(before511) !== keyFn511(value)) {
+        if (identityNameIsHead(record, cardEl, opts)) {
+          if (typeof recordHeadCorrection === 'function') recordHeadCorrection(field, value, true);
+        } else if (typeof recordMemberCorrection === 'function') {
+          recordMemberCorrection(record, field, value, true);
         }
       }
     }
@@ -19088,7 +19114,7 @@ function applyIdentityPortalSpellings(kind, record, cardEl, id, portal, opts) {
     if (!f) continue;
     if (pendingNameCorrection(record, f, cardEl, opts)) continue;
     ai[m.who] = brnNameKey(record[f]);
-    setIdentityNameField(cardEl, record, f, m.portal, opts);
+    setIdentityNameField(cardEl, record, f, m.portal, { ...(opts || {}), portalCorrection511: true });
     if (!picked.includes(m.who)) picked = picked.concat([m.who]);
     changed = true;
   }
@@ -19139,7 +19165,7 @@ function fillIdentityBlankNames(kind, record, cardEl, portal, opts, phase) {
     const portalVal = portal[cfg.portalFields[who]];
     if (pendingNameCorrection(record, field, cardEl, opts)) continue;
     if (!String(record[field] || '').trim() && String(portalVal || '').trim()) {
-      setIdentityNameField(cardEl, record, field, brnNameKey(portalVal), opts);
+      setIdentityNameField(cardEl, record, field, brnNameKey(portalVal), { ...(opts || {}), portalCorrection511: true });
       filled = true;
     }
   }
@@ -19216,7 +19242,7 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
     fillIdentityBlankNames(kind, record, cardEl, portal, opts, 'bn');
     for (const item of enFinal) {
       if (pendingNameCorrection(record, item.field, cardEl, opts)) continue;
-      if (record[item.field] !== item.target) setIdentityNameField(cardEl, record, item.field, item.target, opts);
+      if (record[item.field] !== item.target) setIdentityNameField(cardEl, record, item.field, item.target, { ...(opts || {}), portalCorrection511: true });
     }
     // (v4.9.131) e-Passport returns no father/mother English, so the
     // head parent EN is regenerated from the final portal Bangla —
@@ -19236,7 +19262,7 @@ function applyIdentityNameCheck(kind, record, cardEl, id, out, opts) {
         if (brnNameKey(record[parent + '_name_bn']) !== brnNameKey(portalBn)) continue;
         const derived = transliterateBanglaToEnglish(brnNameKey(portalBn));
         if (derived && record[parent + '_name_en'] !== derived) {
-          setIdentityNameField(cardEl, record, parent + '_name_en', derived, opts);
+          setIdentityNameField(cardEl, record, parent + '_name_en', derived, { ...(opts || {}), portalCorrection511: true });
         }
       }
     }
