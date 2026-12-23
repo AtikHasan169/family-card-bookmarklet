@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v375';
+  const FC_INJECT_ACTUAL_VERSION = 'v377';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -293,9 +293,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v9', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v9';
-      coreScript.setAttribute('data-fc-core', 'core-v9');
+        ? new URL('fc-core.js?v=core-v10', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v10';
+      coreScript.setAttribute('data-fc-core', 'core-v10');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -1481,7 +1481,7 @@
   }
   const FC_SITE_FORMDATA_KEYS = new Set([
     'draft_id','lang','module','program_id','sub_program_id',
-    'verification_type','verification_number','verification_token',
+    'verification_type','verification_number',
     'name_en','name_bn','father_name_en','father_name_bn',
     'mother_name_en','mother_name_bn','spouse_name_en',
     'spouse_name_bn','identification_mark','nationality',
@@ -3992,6 +3992,52 @@
       x && typeof x === 'object' ? (x.id ?? x.value) : x))
       .filter((x) => [23,24,95].includes(x));
   }
+  // (v4.9.522) Disabled areas: per-programme in-flight dedupe +
+  // 5-minute memory cache. Failure keeps last proven IDs and
+  // names stale; never converts failure to an empty list.
+  const fcDisabledAreasCache522 = new Map();
+  function fcDisabledAreasFetch522(vm, pid) {
+    const hit = fcDisabledAreasCache522.get(pid);
+    if (hit && hit.inflight) return hit.inflight;
+    const entry = hit || { ids: null, at: 0, inflight: null, error: '' };
+    const attempt = async (n) => {
+      try {
+        const res = await vm.$axios.get(fcReqApiUrl(vm,
+          'global/online-application/disabled-areas/' + pid),
+          { params: { lang: 'bn' }, timeout: 8000 });
+        const rows = res && res.data && res.data.data;
+        if (!Array.isArray(rows)) {
+          throw new Error('disabled-areas response shape changed');
+        }
+        entry.ids = rows.map(Number).filter(Number.isFinite);
+        entry.at = Date.now(); entry.error = '';
+        return entry.ids;
+      } catch (e) {
+        const status = Number(e && e.response && e.response.status) || 0;
+        const retryable = status === 408 || status === 429
+          || status >= 500 || !status;
+        if (n < 1 && retryable && status !== 401 && status !== 403) {
+          const ra = Number(e && e.response && e.response.headers
+            && (e.response.headers['retry-after']
+              || e.response.headers['Retry-After'])) || 0;
+          await new Promise((r) => setTimeout(r,
+            Math.min(5000, Math.max(300, ra * 1000 || 500))));
+          return attempt(n + 1);
+        }
+        entry.error = 'Disabled areas stale for programme ' + pid
+          + ' — refresh failed'
+          + (status ? ' (HTTP ' + status + ')' : '')
+          + '; using last proven list.';
+        throw e;
+      }
+    };
+    entry.inflight = attempt(0).finally(() => {
+      entry.inflight = null;
+      fcDisabledAreasCache522.set(pid, entry);
+    });
+    fcDisabledAreasCache522.set(pid, entry);
+    return entry.inflight;
+  }
   function fcProgrammeVerificationError(details, wantType) {
     if (!details || typeof details !== 'object') return 'Programme verification flags unavailable — details missing is_nid/is_birth flags';
     const hasNid = details.is_nid_id_registration_enabled !== undefined;
@@ -4005,6 +4051,10 @@
       return 'Programme verification disabled — NID and BRN registration are both off';
     }
     const t = Number(wantType) || 0;
+    // (v4.9.522) Head is NID-only; member BRN is separate.
+    if (t === 2) {
+      return 'Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.';
+    }
     if (t === 1 && !hasNid) {
       return 'Programme verification flags unavailable — NID flag missing';
     }
@@ -4113,16 +4163,44 @@
             return selected407 === pid;
           };
           if (vm.$axios && typeof vm.$axios.get === 'function'
-              && typeof fcReqApiUrl === 'function') {
-            return vm.$axios.get(fcReqApiUrl(vm,
-              'global/online-application/disabled-areas/' + pid))
-              .then((res) => {
-                const rows = res && res.data && res.data.data;
-                if (current() && Array.isArray(rows)) {
-                  vm.disabledLocationIds = rows.map(Number);
-                  vm.disabled_location_ids = vm.disabledLocationIds;
-                }
-              }).catch(() => {});
+              && typeof fcReqApiUrl === 'function' && pid) {
+            const cached522 = fcDisabledAreasCache522.get(pid);
+            const assign522 = (ids) => {
+              if (current() && Array.isArray(ids)) {
+                vm.disabledLocationIds = ids.slice();
+                vm.disabled_location_ids = vm.disabledLocationIds;
+                vm._fcDisabledAreasPid522 = pid;
+                vm._fcDisabledAreasStale522 = '';
+              }
+            };
+            if (cached522 && Array.isArray(cached522.ids)
+                && Date.now() - cached522.at < 300000) {
+              assign522(cached522.ids);
+              return Promise.resolve(cached522.ids);
+            }
+            if (cached522 && Array.isArray(cached522.ids)) {
+              // Stale: provisional assign, background refresh,
+              // reassign only if generation/programme still match.
+              assign522(cached522.ids);
+              void fcDisabledAreasFetch522(vm, pid)
+                .then(assign522).catch(() => {
+                  const e522 = fcDisabledAreasCache522.get(pid);
+                  vm._fcDisabledAreasStale522 = (e522 && e522.error)
+                    || ('Disabled areas stale for programme ' + pid
+                      + ' — refresh failed; using last proven list.');
+                  try { seqStatusPill(vm._fcDisabledAreasStale522); } catch (_) {}
+                });
+              return Promise.resolve(cached522.ids);
+            }
+            return fcDisabledAreasFetch522(vm, pid)
+              .then(assign522).catch(() => {
+                const e522 = fcDisabledAreasCache522.get(pid);
+                vm._fcDisabledAreasStale522 = (e522 && e522.error)
+                  || ('Disabled areas stale for programme ' + pid
+                    + ' — refresh failed; using last proven list.');
+                try { seqStatusPill(vm._fcDisabledAreasStale522); } catch (_) {}
+                // Keep existing proven IDs untouched; never empty-guess.
+              });
           }
           const before = cloneVal(vm.disabledLocationIds);
           const beforeAlias407 = cloneVal(vm.disabled_location_ids);
@@ -4370,9 +4448,7 @@
         ? wantVerificationType
         : (inheritedOk ? inherited
           : (Number(vm.programDetails
-              .is_nid_id_registration_enabled) === 1 ? 1
-            : Number(vm.programDetails
-              .is_birth_id_registration_enabled) === 1 ? 2 : 0));
+              .is_nid_id_registration_enabled) === 1 ? 1 : 0));
       if (![1,2].includes(wantType)) {
         destroyStaleSub();
         throw new Error('Verification type unavailable for programme');
@@ -6724,7 +6800,7 @@
     if (!payload || typeof payload !== 'object') return conflicts;
     const head = payload.head || {};
     if (String(head.doc_type || '').toUpperCase() === 'BRN') {
-      conflicts.push('Head document type is BRN — head identity must be NID + date of birth.');
+      conflicts.push('Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.');
     }
     if (head && typeof head === 'object' && String(head.doc_type||'').toUpperCase() !== 'BRN') head.doc_type = 'NID';
     if (head && typeof head === 'object'
@@ -18430,7 +18506,7 @@
       let timer515 = null;
       let stopPoll515 = null;
       const loaded515 = await Promise.race([
-        Promise.resolve().then(() => fcLoadOffline459())
+        Promise.resolve().then(() => fcLoadOffline459(typeof fcOfflineGroupsNeeded522 === 'function' ? fcOfflineGroupsNeeded522(payload) : undefined))
           .catch(() => false),
         new Promise((resolve) => {
           timer515 = setTimeout(() => resolve('timeout515'),
@@ -26988,7 +27064,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       }
       if (d._fcGate513) {
         fcRegisterGate513(d.payload || null, d._fcGate513);
-        void fcLoadOffline459().catch(() => false);
+        void fcLoadOffline459(['core']).catch(() => false);
       }
       const armKey = halnagadGate.id + '|' + String(d.autoStart.fingerprint || '');
       if (fcArmOnlyInFlightKey === armKey) return;
@@ -27568,8 +27644,11 @@ candidates.sort((a, b) => a.rank - b.rank);
     // (v4.9.513) Gate payload: load in background so captcha
     // starts now; fcWaitGate513 enforces it before full fill.
     if (gate513 && !payload._fcRequestMode) {
-      void fcLoadOffline459().catch(() => false);
-    } else if (!(await fcLoadOffline459())) {
+      void fcLoadOffline459(typeof fcOfflineGroupsNeeded522 === 'function'
+        ? fcOfflineGroupsNeeded522(payload) : undefined).catch(() => false);
+    } else if (!(await fcLoadOffline459(
+        typeof fcOfflineGroupsNeeded522 === 'function'
+          ? fcOfflineGroupsNeeded522(payload) : undefined))) {
       fcDispatchAutofill(payload, { version: FC_INJECT_VERSION,
         success: false, consent: 'manual', consentMissing: [],
         requestMode: !!payload._fcRequestMode,
@@ -31868,14 +31947,14 @@ candidates.sort((a, b) => a.rank - b.rank);
       && Number(fcReqResult._progressRun || 0) === requestRun) ? fcReqResult : null;
     const verification = (typeof fcVerificationFromPayload === 'function')
       ? fcVerificationFromPayload(payload) : {};
-    const isBrn = Number(verification.verification_type) === 2;
+    const isBrn = false; // head NID-only (v522)
     const verdict = String((payload && payload._fcPreVerify
       && payload._fcPreVerify.verdict) || '');
     const benefitDone = mode === 'halnagad' || verdict === 'none';
     const core = [
       ['preparing', 'running', 'checking panel data'],
-      ['captcha-image', isBrn ? 'skipped' : 'running', isBrn ? 'BRN — captcha required' : 'checking captcha type (Turnstile / image)'],
-      ['captcha-ocr', isBrn ? 'skipped' : 'pending', isBrn ? 'BRN — captcha required' : ''],
+      ['captcha-image', isBrn ? 'skipped' : 'running', 'checking captcha type (Turnstile / image)'],
+      ['captcha-ocr', 'pending', ''],
       ['verification', 'pending', ''],
       ['benefit-decision', benefitDone ? 'done' : 'pending',
         mode === 'halnagad' ? 'halnagad' : verdict === 'none' ? 'normal · no benefit' : ''],
@@ -31912,9 +31991,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           } catch (_) {}
           return null;
         })())
-        || (isBrn
-          ? { method: 'none', stage: 'brn-captcha-required', attempt: 0 }
-          : { method: 'pending', stage: 'checking-captcha-driver', attempt: 0 }),
+        || { method: 'pending', stage: 'checking-captcha-driver', attempt: 0 },
       verification: (prev && prev.verification) || 'pending',
       photos: (prev && prev.photos) || { done: 0, total: 3, slots: {} },
       steps, readback: (prev && prev.readback) || { status: 'pending', detail: '' },
@@ -32353,6 +32430,47 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     return patched;
   }
+  // (v4.9.522) One counts call replaces five list-total calls.
+  // Cosmetic refresh: 8s timeout, one retry, never fails a save.
+  async function fcFetchCounts522(vm) {
+    const attempt = async (n) => {
+      try {
+        const res = await vm.$axios.get(fcReqApiUrl(vm,
+          'family-card/applications/counts'),
+          { params: { lang: 'bn' }, timeout: 8000,
+            headers: { 'Cache-Control': 'no-cache',
+              Pragma: 'no-cache' } });
+        const body = (res && res.data) || {};
+        const root = (body.data && typeof body.data === 'object')
+          ? body.data : body;
+        const out = {};
+        for (const [key] of FC_COUNT_LISTS) {
+          const v = Number(root[key]);
+          if (root[key] !== undefined && root[key] !== null
+              && Number.isFinite(v) && v >= 0) out[key] = v;
+        }
+        if (root.total_count !== undefined
+            && Number.isFinite(Number(root.total_count))) {
+          out.total_count = Number(root.total_count);
+        }
+        return out;
+      } catch (e) {
+        const status = Number(e && e.response && e.response.status) || 0;
+        const retryable = status === 408 || status === 429
+          || status >= 500 || !status;
+        if (n < 1 && retryable && status !== 401 && status !== 403) {
+          const ra = Number(e && e.response && e.response.headers
+            && (e.response.headers['retry-after']
+              || e.response.headers['Retry-After'])) || 0;
+          await new Promise((r) => setTimeout(r,
+            Math.min(5000, Math.max(300, ra * 1000 || 500))));
+          return attempt(n + 1);
+        }
+        throw e;
+      }
+    };
+    return attempt(0);
+  }
   async function fcRefreshWebsiteCountsNow(reason) {
     const summary = { reason: reason || '', counts: {}, actions: [],
       methods: [], patched: 0, lists: 0, listKinds: [],
@@ -32364,7 +32482,37 @@ candidates.sort((a, b) => a.rank - b.rank);
     const currentKind = fcCurrentListKind(vms);
     summary.currentListKind = currentKind;
     let actionOk = false;
-    if (store && typeof store.dispatch === 'function' && store._actions) {
+    const totals = {};
+    summary.source = '';
+    summary.statusText = '';
+    if (axiosVm) {
+      try {
+        Object.assign(totals, await fcFetchCounts522(axiosVm));
+        if (Object.keys(totals).length) {
+          summary.source = 'counts endpoint';
+          summary.statusText = 'Counts refreshed from counts endpoint.';
+        }
+      } catch (_) {
+        summary.statusText = 'Counts refresh failed — sidebar counts may be stale; save unaffected.';
+      }
+      const missing522 = FC_COUNT_LISTS.filter(
+        ([key]) => totals[key] === undefined);
+      if (missing522.length) {
+        await Promise.all(missing522.map(async ([key, path]) => {
+          try {
+            const parsed = await fcFetchListPage(axiosVm, path);
+            if (parsed && Number.isFinite(Number(parsed.total))) {
+              totals[key] = Number(parsed.total);
+              summary.source = summary.source
+                ? summary.source + ' + list fallback: ' + key
+                : 'list fallback: ' + key;
+            }
+          } catch (_) {}
+        }));
+      }
+    }
+    if (!Object.keys(totals).length && store
+        && typeof store.dispatch === 'function' && store._actions) {
       const names = Object.keys(store._actions).filter((n) =>
         /count/i.test(n)
         && /(fetch|load|get|refresh|update)/i.test(n)
@@ -32376,17 +32524,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           summary.actions.push(name); actionOk = true;
         } catch (_) {}
       }
-    }
-    const totals = {};
-    if (axiosVm) {
-      await Promise.all(FC_COUNT_LISTS.map(async ([key, path]) => {
-        try {
-          const parsed = await fcFetchListPage(axiosVm, path);
-          if (parsed && Number.isFinite(Number(parsed.total))) {
-            totals[key] = Number(parsed.total);
-          }
-        } catch (_) {}
-      }));
+      if (actionOk) summary.source = 'store count action';
     }
     summary.counts = { ...totals };
     const anyVm = vms[0] || null;
@@ -32396,7 +32534,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcPatchReactive(store.state, 'familyCardCounts', {}, anyVm);
       }
       const fc = store.state.familyCardCounts || {};
-      for (const [key] of FC_COUNT_LISTS) {
+      for (const [key] of [...FC_COUNT_LISTS, ['total_count']]) {
         if (totals[key] !== undefined
             && fcPatchReactive(fc, key, totals[key], anyVm)) {
           summary.patched++;
@@ -34486,19 +34624,6 @@ candidates.sort((a, b) => a.rank - b.rank);
     };
     if (owner.editingDraftId) fd.set('draft_id', String(owner.editingDraftId));
     fd.set('lang', 'bn');
-    // (v519) BRN verification_token on verification/all only.
-    if (['verification', 'all'].includes(moduleName)) {
-      const pl519 = owner._fcPayload || {};
-      const bv519 = pl519._fcBrnVerification;
-      const vt519 = Number(d.verification_type
-        || (pl519.head && pl519.head.verification_type) || 0);
-      if (vt519 === 2) {
-        if (!bv519 || !bv519.token) {
-          throw new Error('BRN verification required (brn_verification_required) — verify BRN with captcha again; not saved/submitted.');
-        }
-        fd.set('verification_token', String(bv519.token));
-      }
-    }
     // Exact website getDraftModuleFieldKeys (v271 builder shape).
     const scalar = {
       verification: ['program_id','sub_program_id','verification_type','verification_number'],
@@ -42798,6 +42923,117 @@ candidates.sort((a, b) => a.rank - b.rank);
     return { hard: fcReqUniqueList(hard),
       missing: fcReqUniqueList(missing) };
   }
+  // (v4.9.522) Page-data fast-and-steady: live VM first, one
+  // in-flight request, 10-minute sanitized memory cache, bounded
+  // retry. Programme flags stay live-authoritative; stale cache
+  // never enables a disabled feature (head BRN always blocked).
+  const fcPageDataCache522 = new Map();
+  const fcPageDataInflight522 = new Map();
+  function fcPageDataLiveVm522(vm, payload, ctx) {
+    const head = (payload && payload.head) || {};
+    const dump = (payload && payload.full_form_dump
+      && payload.full_form_dump.head_data) || {};
+    const mainId = Number(head.program_id || head.main_program_id
+      || dump.program_id || dump.main_program_id || 24);
+    const vms = [vm, ...((ctx && ctx.vms) || [])].filter(Boolean);
+    let programs = null, pmt = null, lookups = null, divisions = null;
+    for (const v of vms) {
+      if (!programs && Array.isArray(v.programs) && v.programs.length) {
+        programs = v.programs;
+      }
+      if (!pmt && Array.isArray(v.PMTVariables) && v.PMTVariables.length) {
+        pmt = v.PMTVariables;
+      }
+      if (!pmt && Array.isArray(v.pmtVariables) && v.pmtVariables.length) {
+        pmt = v.pmtVariables;
+      }
+      if (!lookups && v.lookups
+          && (Array.isArray(v.lookups)
+            ? v.lookups.length : Object.keys(v.lookups).length)) {
+        lookups = v.lookups;
+      }
+      if (!divisions && Array.isArray(v.divisions) && v.divisions.length) {
+        divisions = v.divisions;
+      }
+    }
+    if (!programs && vm && vm.programDetails
+        && Number(vm.programDetails.id) === mainId) {
+      programs = [vm.programDetails];
+    }
+    if (!programs || !programs.some((x) => Number(x && x.id) === mainId)
+        || !pmt || !lookups || !divisions) return null;
+    const clean = (typeof fcSanitizePageData522 === 'function')
+      ? fcSanitizePageData522({ programs, divisions, pmt, lookups })
+      : { programs, divisions, pmt, lookups };
+    return clean ? { data: clean, source: 'website page',
+      statusText: 'Programme data ready from website page — no extra download.' } : null;
+  }
+  async function fcPageDataFetch522(vm) {
+    const attempt = async (n) => {
+      try {
+        const res = await vm.$axios.get(fcReqApiUrl(vm,
+          'global/getApplicationPageData'),
+          { params: { lang: 'bn' }, timeout: 8000 });
+        const clean = (typeof fcSanitizePageData522 === 'function')
+          ? fcSanitizePageData522((res && res.data) || {}) : null;
+        if (!clean || !Array.isArray(clean.programs)
+            || !clean.programs.length) {
+          throw new Error('application page-data shape changed — no programme returned');
+        }
+        return clean;
+      } catch (e) {
+        const status = Number(e && e.response && e.response.status) || 0;
+        const retryable = status === 408 || status === 429
+          || status >= 500 || !status;
+        if (n < 1 && retryable && status !== 401 && status !== 403) {
+          const ra = Number(e && e.response && e.response.headers
+            && (e.response.headers['retry-after']
+              || e.response.headers['Retry-After'])) || 0;
+          await new Promise((r) => setTimeout(r,
+            Math.min(5000, Math.max(300, ra * 1000 || 500))));
+          return attempt(n + 1);
+        }
+        throw e;
+      }
+    };
+    return attempt(0);
+  }
+  async function fcPageData522(vm, payload, ctx) {
+    const live = fcPageDataLiveVm522(vm, payload, ctx);
+    if (live) return { ok: true, ...live };
+    const key = 'bn';
+    const cached = fcPageDataCache522.get(key);
+    if (cached && Date.now() - cached.at < 600000) {
+      const mins = Math.max(0, Math.round((Date.now() - cached.at) / 60000));
+      return { ok: true, data: cached.data, source: 'sanitized cache',
+        statusText: 'Programme data ready from sanitized cache ('
+          + mins + ' min ago); programme flags checked live at Verify/save.' };
+    }
+    if (fcPageDataInflight522.has(key)) {
+      return fcPageDataInflight522.get(key);
+    }
+    const p = (async () => {
+      try {
+        const data = await fcPageDataFetch522(vm);
+        fcPageDataCache522.set(key, { data, at: Date.now() });
+        return { ok: true, data, source: 'downloaded',
+          statusText: 'Programme data downloaded (sanitized cache 10 min).' };
+      } catch (error) {
+        if (cached && cached.data) {
+          const mins = Math.round((Date.now() - cached.at) / 60000);
+          return { ok: true, data: cached.data, source: 'stale cache',
+            stale: true,
+            statusText: 'Programme data stale (cached ' + mins
+              + ' min ago) — refresh failed; head BRN stays blocked until live flag proof.' };
+        }
+        return { ok: false, error };
+      } finally {
+        fcPageDataInflight522.delete(key);
+      }
+    })();
+    fcPageDataInflight522.set(key, p);
+    return p;
+  }
   function fcReqProgramPreflight(payload, vm, pageData) {
     const root = (pageData && (pageData.data || pageData)) || {};
     const programs = Array.isArray(root.programs) ? root.programs : null;
@@ -42811,9 +43047,27 @@ candidates.sort((a, b) => a.rank - b.rank);
         + programs.map(x=>x.id).join(', ')
         + '; captcha not fetched' };
     }
+    let drift522 = null;
+    if (typeof fcReferenceDrift522 === 'function') {
+      try { drift522 = fcReferenceDrift522(root, sel.mainId); } catch (_) {}
+    }
+    if (drift522 && drift522.changed
+        && drift522.changed.includes('cash categories')) {
+      return { ok: false, code: 'reference-drift',
+        error: drift522.statusText
+          + ' Cash category cannot be proven — stopped before Verify/save.' };
+    }
+    if (drift522 && drift522.changed
+        && drift522.changed.includes('PMT options/scores')) {
+      return { ok: false, code: 'reference-drift',
+        error: drift522.statusText
+          + ' PMT score will not change silently mid-run — stopped before Verify/save.' };
+    }
     return { ok:true, programId: sel.programId,
       mainProgramId: sel.mainId, subProgramId: sel.subId,
-      source: sel.source };
+      source: sel.source,
+      drift: drift522 ? drift522.changed : [],
+      driftStatus: drift522 ? drift522.statusText : '' };
   }
 
   // (v173) Bhata captcha driver change: GET global/captcha-config
@@ -43863,23 +44117,6 @@ candidates.sort((a, b) => a.rank - b.rank);
             fcReqApplyVerifyCorrections425(payload, verification,
               outcome425.corrections);
           }
-          // (v519) BRN head: captcha verification_token is
-          // identity-bound in memory only, sent on save/finalize.
-          if (Number(verification.verification_type) === 2 && !alreadyOk) {
-            const brnTok519 = okBody.verification_token
-              || (okBody.data && okBody.data.verification_token) || '';
-            if (!brnTok519) {
-              return { verified: false,
-                error: fcReqError('verification', new Error(
-                  'BRN verification required (brn_verification_required) — verify BRN with captcha again; not saved/submitted.')),
-                body: okBody, source, vm };
-            }
-            payload._fcBrnVerification = { token: String(brnTok519),
-              headKey: (typeof fcHeadIdentityKey === 'function')
-                ? fcHeadIdentityKey(payload) : '',
-              programId: fcCaptchaProgramId(payload, vm), at: Date.now() };
-            try { vm.brnVerificationToken = String(brnTok519); } catch (_) {}
-          }
           return { verified: true,
             alreadyBeneficiary: alreadyOk,
             corrections425: outcome425
@@ -43904,14 +44141,10 @@ candidates.sort((a, b) => a.rank - b.rank);
             const code519 = String(body.error_code || body.code || '');
             const brnMsg519 = {
               brn_not_enabled: 'Programme does not allow BRN verification (brn_not_enabled) — NID only for this programme; not filled, saved or submitted.',
-              brn_verification_required: 'BRN verification required (brn_verification_required) — verify BRN with captcha again; not saved/submitted.',
               brn_not_found: 'BRN not found (brn_not_found) — check BRN + date of birth.',
               brn_verification_failed: 'BRN verification failed (brn_verification_failed) — try again later with fresh captcha.',
             }[code519];
             if (brnMsg519) {
-              if (code519 === 'brn_verification_required' && payload) {
-                delete payload._fcBrnVerification;
-              }
               return { verified: false,
                 error: fcReqError('verification', new Error(brnMsg519
                   + (msg ? ' Server: ' + msg : ''))),
@@ -45692,7 +45925,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     payload._fcRequestMode = true;
     if (payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
     fcReqResultStart(payload, modeHint || 'normal');
-    try { await fcLoadOffline459(); } catch (e) {
+    try { await fcLoadOffline459(typeof fcOfflineGroupsNeeded522 === 'function' ? fcOfflineGroupsNeeded522(payload) : undefined); } catch (e) {
       // (v459) Exact offline data required before Request.
       const msg459 = (e && e.message || e)
         + ' Request stopped — not filled, saved or submitted.';
@@ -45897,18 +46130,13 @@ candidates.sort((a, b) => a.rank - b.rank);
       // Verification + displayed-captcha capture: a slow transferred
       // list page-data left Verification blank and popup waiting.
       // Programme failure gates only Verify/save, with exact stage.
-      const pageDataPromise = (async () => {
-        try {
-          // (v226) Page-data auto-resumes short rounds on
-          // server load; it still runs parallel to captcha.
-          const res = await fcReqNetRetry(() => vm.$axios.get(
-            fcReqApiUrl(vm, 'global/getApplicationPageData'),
-            { timeout: 15000 }), 'application page-data', 'preparing');
-          return { ok: true, data: (res && res.data) || {} };
-        } catch (error) {
-          return { ok: false, error };
-        }
-      })();
+      const pageDataPromise = fcPageData522(vm, payload, ctx)
+        .then((out522) => {
+          if (out522 && out522.statusText) {
+            try { fcReqStatus('Request: ' + out522.statusText); } catch (_) {}
+          }
+          return out522;
+        });
       let freshVerifySuccess = false;
       const inMatchingHalnagad = existing.kind === 'halnagad'
         && existing.identityMatch;
@@ -45985,36 +46213,11 @@ candidates.sort((a, b) => a.rank - b.rank);
           progressExpand: true });
         fcReqStep('verification', 'Verification', 'done',
           'already halnagad (identity match) — Verification skipped');
-      } else if (verification.verification_type === 2 && payload._fcTabVisual
-          && !alreadyVerified) {
-        fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — captcha required', { silent: true });
-        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — captcha required', { silent: true });
-        fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-captcha-required',
-          attempt: 0, source: 'website' }, verification: 'verifying' });
-        fcReqStep('verification', 'Verification', 'running', 'website Verify');
-        const brnOutcome = await fcTabViewWebsiteVerify(payload, '', 'manual');
-        if (!brnOutcome || !brnOutcome.verified) {
-          fcReqResultPatch({ verification: 'failed' });
-          return fcReqBlockedReturn('verification',
-            (brnOutcome && brnOutcome.error)
-              || new Error('website BRN verification failed — not submitted'),
-            'blocked — verification failed; server-dependent '
-              + 'save/finalize not attempted, missing/completed collected');
-        }
-        alreadyBeneficiary = !!brnOutcome.alreadyBeneficiary;
-        fcReqResultPatch({ verification: alreadyBeneficiary
-          ? 'already beneficiary/applied' : 'verified' });
-        fcReqStep('verification', 'Verification', 'done',
-          alreadyBeneficiary ? 'already beneficiary/applied' : 'website verified');
-      } else if (false && verification.verification_type === 2) {
-        fcReqStep('captcha-image', 'Captcha image', 'skipped', 'BRN — captcha required', { silent: true });
-        fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'BRN — captcha required', { silent: true });
-        fcReqResultPatch({ captcha: { method: 'none', stage: 'brn-captcha-required', attempt: 0 },
-          verification: 'verifying' });
-        fcCaptchaEmit({ captchaImageUpdate: true, captchaImage: '',
-          captchaAttempt: 0, captchaStage: 'brn-captcha-required',
-          captchaStatus: 'BRN — captcha required.' });
-        fcReqStep('verification', 'Verification', 'done', 'BRN — captcha required');
+      } else if (typeof fcHeadBrnAttempted522 === 'function'
+          && fcHeadBrnAttempted522(payload.head || {})) {
+        return fcReqBlockedReturn('verification',
+          new Error('Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.'),
+          'blocked — head BRN not enabled; member BRN remains allowed');
       } else if (alreadyVerified) {
         fcReqStep('captcha-image', 'Captcha image', 'skipped', 'already verified', { silent: true });
         fcReqStep('captcha-ocr', 'Captcha OCR / manual', 'skipped', 'already verified', { silent: true });
@@ -49280,11 +49483,6 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcReqStatus('Request: submitting (finalize)…');
       const fd = new FormData();
       fd.append('lang', 'bn');
-      if (payload && payload._fcBrnVerification
-          && payload._fcBrnVerification.token) {
-        fd.append('verification_token',
-          String(payload._fcBrnVerification.token));
-      }
       // (v408 A M3) Website-loaded same-draft hashes send only
       // when draft+head identity prove ownership.
       fcSyncHashBindWebsiteLoaded(owner, draftId, payload);

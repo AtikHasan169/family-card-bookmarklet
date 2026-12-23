@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.520, core-v9)
+/* Family Card Pro — shared core (v4.9.522, core-v10)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v9';
+const FC_CORE_VERSION = 'core-v10';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -1986,7 +1986,8 @@ function fcCanonicalIdentityId(id, dob, docType) {
 }
 function fcRecordDocIsBrn(rec, isHead) {
   if (!rec) return false;
-  // (v519) Explicit BRN head allowed; programme gate in inject decides.
+  // (v4.9.522) Head is NID-only; BRN remains for members only.
+  if (isHead) return false;
   const vt = Number(rec.verification_type
     ?? rec.verificationType);
   if (vt === 1 || vt === 2) return vt === 2;
@@ -2042,22 +2043,18 @@ function fcRecordAliasConflict(rec, isHead) {
   const vals = fcRecordAliasValues(rec, isHead);
   return vals.length > 1 && vals.some((v) => v !== vals[0]);
 }
+function fcHeadBrnAttempted522(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  return Number(rec.verification_type ?? rec.verificationType) === 2
+    || String(rec.doc_type || rec.document_type || '')
+      .trim().toUpperCase() === 'BRN';
+}
 function fcSyncRecordAliases(rec, isHead) {
   if (!rec || typeof rec !== 'object'
       || fcRecordAliasConflict(rec, isHead)) return false;
   const id = fcRecordCanonicalId(rec, isHead);
   if (!id) return false;
-  if (isHead && fcRecordDocIsBrn(rec, true)) {
-    rec.verification_type = 2;
-    if ('doc_type' in rec) rec.doc_type = 'BRN';
-    if ('document_type' in rec) rec.document_type = 'BRN';
-    if ('verificationType' in rec) rec.verificationType = 2;
-    rec.brn_id = id;
-    if ('brn' in rec) rec.brn = id;
-    rec.nid_or_brn = id;
-    if ('verification_number' in rec) rec.verification_number = id;
-    return true;
-  }
+  if (isHead && fcHeadBrnAttempted522(rec)) return false;
   if (isHead) {
     rec.verification_type = 1;
     if ('doc_type' in rec) rec.doc_type = 'NID';
@@ -2116,22 +2113,13 @@ function fcApplyHandIdentity509(person, isHead, value, oldValue) {
   if (!person || typeof person !== 'object') return false;
   const v = fcDigits509(value);
   const old = fcDigits509(oldValue);
-  if (isHead && fcRecordDocIsBrn(person, true)) {
-    person.doc_type = 'BRN';
-    if ('document_type' in person) person.document_type = 'BRN';
-    person.verification_type = 2;
-    if ('verificationType' in person) person.verificationType = 2;
-    person.brn_id = v;
-    if ('brn' in person) person.brn = v;
-    person.verification_number = v;
-    person.nid_or_brn = v;
-    return true;
-  }
   if (isHead) {
-    person.doc_type = 'NID';
-    if ('document_type' in person) person.document_type = 'NID';
-    person.verification_type = 1;
-    if ('verificationType' in person) person.verificationType = 1;
+    if (!fcHeadBrnAttempted522(person)) {
+      person.doc_type = 'NID';
+      if ('document_type' in person) person.document_type = 'NID';
+      person.verification_type = 1;
+      if ('verificationType' in person) person.verificationType = 1;
+    }
     person.nid = v;
     person.verification_number = v;
     // A separate head BRN carrier stands; nid_or_brn mirrors
@@ -2324,7 +2312,7 @@ function fcHeadIdentityKey(record) {
   if (fcRecordAliasConflict(head, true)) return '';
   const id = fcRecordCanonicalId(head, true);
   const dob = fcRecordDobKey(head);
-  return id && dob ? (((Number(head.verification_type) === 2 || String(head.doc_type || '').toUpperCase() === 'BRN')) ? 'BRN|' : 'NID|') + id + '|' + dob : '';
+  return id && dob ? 'NID|' + id + '|' + dob : '';
 }
 function fcPersonIdentityKey(rec, isHead) {
   if (!rec) return '';
@@ -3408,11 +3396,132 @@ let FC_REF_DATA = null;
 let FC_BANK_BRANCH_ROWS = null;
 let FC_CHAPRA_PAYMENT_PROCESSORS = null;
 let fcOfflinePromise459 = null;
-let fcOfflineState459 = { ready: false, error: '', source: '' };
+let fcOfflineState459 = { ready: false, error: '', source: '',
+  groups: {}, files: {}, statusText: '', stale: false,
+  manifestCheckedAt: 0, manifestError: '' };
 let fcBdLocCache = null;
 let fcRefCache = null;
 let fcBankBranchCache = null;
-async function fcOfflineFetch459(file) {
+// (v4.9.522) Fast-and-steady offline readiness: core reference
+// first; full locations / bank branches only when the run needs
+// them. Per-file state, manifest background refresh, exact stale
+// status. Citizen/auth data never enters this cache.
+const FC_OFFLINE_FILES522 = {
+  'fc-locations-v2.json': 'locations',
+  'fc-reference-v2.json': 'core',
+  'fc-bank-branches-v2.json': 'bankBranches',
+  'fc-chapra-payment-v1.json': 'core',
+  'fc-tables-v1.json': 'core',
+};
+const FC_OFFLINE_GROUPS522 = {
+  core: ['fc-reference-v2.json', 'fc-chapra-payment-v1.json',
+    'fc-tables-v1.json'],
+  locations: ['fc-locations-v2.json'],
+  bankBranches: ['fc-bank-branches-v2.json'],
+};
+const fcOfflineFilePromises522 = {};
+const fcOfflineGroupPromises522 = {};
+let fcOfflineManifestPromise522 = null;
+function fcOfflineGroupState522(group) {
+  if (!fcOfflineState459.groups[group]) {
+    fcOfflineState459.groups[group] = { ready: false, error: '',
+      source: '', stale: false, statusText: '' };
+  }
+  return fcOfflineState459.groups[group];
+}
+function fcOfflineFileState522(file) {
+  if (!fcOfflineState459.files[file]) {
+    fcOfflineState459.files[file] = { state: 'idle', source: '',
+      error: '', fetchedAt: 0, stale: false };
+  }
+  return fcOfflineState459.files[file];
+}
+function fcOfflineStatusText522() {
+  const parts = [];
+  for (const g of ['core', 'locations', 'bankBranches']) {
+    const s = fcOfflineGroupState522(g);
+    parts.push(g + (s.ready ? ' ready' : ' not ready')
+      + (s.source ? ' (' + s.source + ')' : '')
+      + (s.stale ? ' stale' : ''));
+  }
+  let text = 'Offline data: ' + parts.join(', ') + '.';
+  if (fcOfflineState459.manifestCheckedAt) {
+    const mins = Math.max(0, Math.round(
+      (Date.now() - fcOfflineState459.manifestCheckedAt) / 60000));
+    text += ' Manifest checked ' + mins + ' min ago.';
+  }
+  if (fcOfflineState459.manifestError) {
+    text += ' Offline reference stale — background refresh failed ('
+      + fcOfflineState459.manifestError
+      + '), using cached copy.';
+  }
+  fcOfflineState459.statusText = text;
+  return text;
+}
+function fcOfflineValidate522(file, data) {
+  const L = data, R = data, B = data, C = data, T = data;
+  if (file === 'fc-locations-v2.json') {
+    if (!L || L.version !== 2 || !L.counts
+        || L.counts.ward !== 45223 || L.counts.union !== 4635
+        || L.counts.total !== 50858
+        || !Array.isArray(L.rows) || L.rows.length !== 50858
+        || !Array.isArray(L.columns)
+        || L.columns.join(',') !== 'id,parent_id,type,location_type,name_bn,name_en,display_order') {
+      throw new Error('fc-locations-v2.json exact check failed');
+    }
+  } else if (file === 'fc-reference-v2.json') {
+    if (!R || R.version !== 2 || !R.data
+        || !Array.isArray(R.data.programmes)
+        || R.data.programmes.length !== 16
+        || !Array.isArray(R.data.pmt) || R.data.pmt.length !== 24
+        || !Array.isArray(R.data.banks) || R.data.banks.length !== 23) {
+      throw new Error('fc-reference-v2.json exact check failed');
+    }
+  } else if (file === 'fc-bank-branches-v2.json') {
+    if (!B || B.version !== 2 || !Array.isArray(B.rows)
+        || B.rows.length !== 6053
+        || !B.default || B.default.branch_id !== 7815
+        || !B.rows.some((r) => r[0] === 7815)) {
+      throw new Error('fc-bank-branches-v2.json exact check failed');
+    }
+  } else if (file === 'fc-chapra-payment-v1.json') {
+    if (!C || C.version !== 1 || !C.wards
+        || C.wards['7'] !== FC_CHAPRA_WARDS['7']
+        || C.wards['8'] !== FC_CHAPRA_WARDS['8']
+        || C.wards['9'] !== FC_CHAPRA_WARDS['9']
+        || !Array.isArray(C.bank) || C.bank.length !== 7) {
+      throw new Error('fc-chapra-payment-v1.json exact check failed');
+    }
+  } else if (file === 'fc-tables-v1.json') {
+    if (!T || T.version !== 1 || !T.tables || !T.constants
+        || !T.constants.bank_default
+        || T.constants.bank_default.branch_id !== 7815
+        || !Array.isArray(T.tables.RELATION_OPTIONS)
+        || T.tables.RELATION_OPTIONS.length !== 23
+        || !Array.isArray(T.tables.EDUCATION_OPTIONS)
+        || T.tables.EDUCATION_OPTIONS.length !== 19
+        || !Array.isArray(T.tables.LIVELIHOOD_OPTIONS)
+        || T.tables.LIVELIHOOD_OPTIONS.length !== 18) {
+      throw new Error('fc-tables-v1.json exact check failed');
+    }
+  }
+  return true;
+}
+function fcOfflineApply522(file, data) {
+  if (file === 'fc-locations-v2.json') {
+    FC_LOC_ROWS = data.rows; fcBdLocCache = null;
+  } else if (file === 'fc-reference-v2.json') {
+    FC_REF_DATA = data.data; fcRefCache = null;
+  } else if (file === 'fc-bank-branches-v2.json') {
+    FC_BANK_BRANCH_ROWS = data.rows; fcBankBranchCache = null;
+  } else if (file === 'fc-chapra-payment-v1.json') {
+    FC_CHAPRA_PAYMENT_PROCESSORS = data;
+  } else if (file === 'fc-tables-v1.json') {
+    fcApplyTables461(data);
+  }
+}
+async function fcOfflineFetch459(file, opts) {
+  const forceNetwork = !!(opts && opts.forceNetwork);
   const url = new URL('data/' + file, FC_OFFLINE_BASE459).href;
   let cache = null;
   try {
@@ -3420,27 +3529,25 @@ async function fcOfflineFetch459(file) {
       cache = await caches.open('fc-offline-data');
     }
   } catch (_) { cache = null; }
-  if (cache) {
+  if (cache && !forceNetwork) {
     try {
       const hit = await cache.match(url);
-      if (hit) return { data: JSON.parse(await hit.text()),
-        source: 'offline cache' };
+      if (hit) {
+        const data = JSON.parse(await hit.text());
+        fcOfflineValidate522(file, data);
+        return { data, source: 'offline cache' };
+      }
     } catch (_) {
       try { await cache.delete(url); } catch (_) {}
     }
   }
   let res;
-  // (v4.9.477) Bounded download: an unbounded fetch on slow
-  // network blocked Auto-Fill start indefinitely with no
-  // stage named. 30s per file, then exact failure; the
-  // sidepanel stage watchdog stops the press earlier (20s)
-  // while this download continues in the background.
   const ctrl477 = (typeof AbortController !== 'undefined')
     ? new AbortController() : null;
   const timer477 = ctrl477
     ? setTimeout(() => ctrl477.abort(), 30000) : null;
   try {
-    res = await fetch(url, { cache: 'default',
+    res = await fetch(url, { cache: forceNetwork ? 'no-cache' : 'default',
       signal: ctrl477 ? ctrl477.signal : undefined });
   } catch (e477) {
     throw new Error(file + (e477 && e477.name === 'AbortError'
@@ -3452,94 +3559,295 @@ async function fcOfflineFetch459(file) {
   if (!res.ok) {
     throw new Error(file + ' HTTP ' + res.status + ' — no cached copy');
   }
-  if (cache) {
-    try { await cache.put(url, res.clone()); } catch (_) {}
-  }
+  const text = await res.text();
   let data462;
-  try { data462 = JSON.parse(await res.text()); }
+  try { data462 = JSON.parse(text); }
   catch (_) { throw new Error(file + ' JSON.parse failed exact'); }
+  // Validate before caching/swapping: a corrupt download never
+  // replaces the ready copy.
+  fcOfflineValidate522(file, data462);
+  if (cache) {
+    try {
+      await cache.put(url, new Response(text,
+        { headers: { 'Content-Type': 'application/json' } }));
+    } catch (_) {}
+  }
   return { data: data462,
     source: cache ? 'downloaded + cached' : 'downloaded' };
 }
-function fcLoadOffline459() {
-  if (fcOfflineState459.ready) return Promise.resolve(true);
-  if (fcOfflinePromise459) return fcOfflinePromise459;
-  fcOfflinePromise459 = (async () => {
+function fcOfflineLoadFile522(file, opts) {
+  const force = !!(opts && opts.forceNetwork);
+  const st = fcOfflineFileState522(file);
+  if (st.state === 'ready' && !force) return Promise.resolve(true);
+  if (fcOfflineFilePromises522[file] && !force) {
+    return fcOfflineFilePromises522[file];
+  }
+  st.state = 'downloading'; st.error = '';
+  const p = (async () => {
     try {
-      const [loc, ref, bank, chapra, tables461] = await Promise.all([
-        fcOfflineFetch459('fc-locations-v2.json'),
-        fcOfflineFetch459('fc-reference-v2.json'),
-        fcOfflineFetch459('fc-bank-branches-v2.json'),
-        fcOfflineFetch459('fc-chapra-payment-v1.json'),
-        fcOfflineFetch459('fc-tables-v1.json'),
-      ]);
-      const L = loc.data, R = ref.data, B = bank.data,
-        C = chapra.data, T = tables461.data;
-      if (!L || L.version !== 2 || !L.counts
-          || L.counts.ward !== 45223 || L.counts.union !== 4635
-          || L.counts.total !== 50858
-          || !Array.isArray(L.rows) || L.rows.length !== 50858
-          || !Array.isArray(L.columns)
-          || L.columns.join(',') !== 'id,parent_id,type,location_type,name_bn,name_en,display_order') {
-        throw new Error('fc-locations-v2.json exact check failed');
-      }
-      if (!R || R.version !== 2 || !R.data
-          || !Array.isArray(R.data.programmes)
-          || R.data.programmes.length !== 16
-          || !Array.isArray(R.data.pmt) || R.data.pmt.length !== 24
-          || !Array.isArray(R.data.banks) || R.data.banks.length !== 23) {
-        throw new Error('fc-reference-v2.json exact check failed');
-      }
-      if (!B || B.version !== 2 || !Array.isArray(B.rows)
-          || B.rows.length !== 6053
-          || !B.default || B.default.branch_id !== 7815
-          || !B.rows.some((r) => r[0] === 7815)) {
-        throw new Error('fc-bank-branches-v2.json exact check failed');
-      }
-      if (!C || C.version !== 1 || !C.wards
-          || C.wards['7'] !== FC_CHAPRA_WARDS['7']
-          || C.wards['8'] !== FC_CHAPRA_WARDS['8']
-          || C.wards['9'] !== FC_CHAPRA_WARDS['9']
-          || !Array.isArray(C.bank) || C.bank.length !== 7) {
-        throw new Error('fc-chapra-payment-v1.json exact check failed');
-      }
-      if (!T || T.version !== 1 || !T.tables || !T.constants
-          || !T.constants.bank_default
-          || T.constants.bank_default.branch_id !== 7815
-          || !Array.isArray(T.tables.RELATION_OPTIONS)
-          || T.tables.RELATION_OPTIONS.length !== 23
-          || !Array.isArray(T.tables.EDUCATION_OPTIONS)
-          || T.tables.EDUCATION_OPTIONS.length !== 19
-          || !Array.isArray(T.tables.LIVELIHOOD_OPTIONS)
-          || T.tables.LIVELIHOOD_OPTIONS.length !== 18) {
-        throw new Error('fc-tables-v1.json exact check failed');
-      }
-      FC_LOC_ROWS = L.rows;
-      FC_REF_DATA = R.data;
-      FC_BANK_BRANCH_ROWS = B.rows;
-      FC_CHAPRA_PAYMENT_PROCESSORS = C;
-      fcApplyTables461(T);
-      fcBdLocCache = null;
-      fcRefCache = null;
-      fcBankBranchCache = null;
-      const sources = [loc.source, ref.source, bank.source,
-        chapra.source, tables461.source];
-      fcOfflineState459 = { ready: true, error: '',
-        source: sources.every((s) => s === 'offline cache')
-          ? 'offline cache' : 'downloaded + cached' };
+      const out = await fcOfflineFetch459(file, opts);
+      fcOfflineApply522(file, out.data);
+      st.state = 'ready'; st.source = out.source;
+      st.fetchedAt = Date.now(); st.stale = false; st.error = '';
       return true;
     } catch (err) {
-      fcOfflineState459 = { ready: false,
-        error: 'Offline data not ready — '
-          + String((err && err.message) || err)
-          + '. Connect once to download the versioned data files; '
-          + 'after that the exact cached copy works offline.',
-        source: '' };
-      fcOfflinePromise459 = null; // next press retries exact
+      // Old ready copy stays usable; only a never-ready file fails.
+      if (st.state === 'ready' || st.fetchedAt) {
+        st.state = 'ready'; st.stale = true;
+        st.error = String((err && err.message) || err);
+        return true;
+      }
+      st.state = 'failed';
+      st.error = String((err && err.message) || err);
       return false;
+    } finally {
+      if (fcOfflineFilePromises522[file] === p) {
+        delete fcOfflineFilePromises522[file];
+      }
+      fcOfflineStatusText522();
     }
   })();
-  return fcOfflinePromise459;
+  fcOfflineFilePromises522[file] = p;
+  return p;
+}
+function fcOfflineLoadGroup522(group) {
+  const files = FC_OFFLINE_GROUPS522[group] || [];
+  const gs = fcOfflineGroupState522(group);
+  if (gs.ready) return Promise.resolve(true);
+  if (fcOfflineGroupPromises522[group]) {
+    return fcOfflineGroupPromises522[group];
+  }
+  const p = (async () => {
+    const results = await Promise.all(files.map(
+      (f) => fcOfflineLoadFile522(f)));
+    const ok = results.every(Boolean);
+    gs.ready = ok;
+    gs.source = files.map((f) => fcOfflineFileState522(f).source)
+      .filter(Boolean)[0] || '';
+    gs.stale = files.some((f) => fcOfflineFileState522(f).stale);
+    gs.error = ok ? '' : files.map(
+      (f) => fcOfflineFileState522(f).error).filter(Boolean).join('; ');
+    gs.statusText = 'Offline ' + group + (ok ? ' ready' : ' not ready')
+      + (gs.source ? ' (' + gs.source + ')' : '')
+      + (gs.error ? ' — ' + gs.error : '');
+    delete fcOfflineGroupPromises522[group];
+    fcOfflineRefreshReady522();
+    return ok;
+  })();
+  fcOfflineGroupPromises522[group] = p;
+  return p;
+}
+function fcOfflineRefreshReady522() {
+  const all = ['core', 'locations', 'bankBranches'].every(
+    (g) => fcOfflineGroupState522(g).ready);
+  fcOfflineState459.ready = all;
+  fcOfflineState459.stale = ['core', 'locations', 'bankBranches']
+    .some((g) => fcOfflineGroupState522(g).stale);
+  const sources = Object.values(fcOfflineState459.files)
+    .map((f) => f.source).filter(Boolean);
+  fcOfflineState459.source = sources.length
+    && sources.every((s) => s === 'offline cache')
+    ? 'offline cache' : (sources[0] || '');
+  fcOfflineStatusText522();
+  return all;
+}
+async function fcOfflineManifestRefresh522() {
+  if (fcOfflineManifestPromise522) return fcOfflineManifestPromise522;
+  fcOfflineManifestPromise522 = (async () => {
+    try {
+      const url = new URL('data/fc-offline-manifest-v1.json',
+        FC_OFFLINE_BASE459).href;
+      const ctrl = (typeof AbortController !== 'undefined')
+        ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+      let res;
+      try {
+        res = await fetch(url, { cache: 'no-cache',
+          signal: ctrl ? ctrl.signal : undefined });
+      } finally { if (timer) clearTimeout(timer); }
+      if (!res.ok) throw new Error('manifest HTTP ' + res.status);
+      const manifest = await res.json();
+      if (!manifest || manifest.version !== 1
+          || !manifest.files || typeof manifest.files !== 'object') {
+        throw new Error('manifest exact check failed');
+      }
+      fcOfflineState459.manifestCheckedAt = Date.now();
+      fcOfflineState459.manifestError = '';
+      let known = {};
+      try {
+        known = JSON.parse((typeof localStorage !== 'undefined'
+          && localStorage.getItem('fc_offline_manifest522')) || '{}');
+      } catch (_) { known = {}; }
+      const changed = Object.keys(FC_OFFLINE_FILES522).filter((f) => {
+        const m = manifest.files[f];
+        return m && m.sha256 && known[f] && known[f] !== m.sha256;
+      });
+      // Download only changed files in background; old ready copy
+      // stays usable until the new copy validates.
+      for (const f of changed) {
+        await fcOfflineLoadFile522(f, { forceNetwork: true });
+      }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const next = {};
+          for (const f of Object.keys(FC_OFFLINE_FILES522)) {
+            if (manifest.files[f] && manifest.files[f].sha256) {
+              next[f] = manifest.files[f].sha256;
+            }
+          }
+          localStorage.setItem('fc_offline_manifest522',
+            JSON.stringify(next));
+        }
+      } catch (_) {}
+      fcOfflineRefreshReady522();
+      return true;
+    } catch (err) {
+      fcOfflineState459.manifestError =
+        String((err && err.message) || err);
+      fcOfflineState459.stale = true;
+      fcOfflineStatusText522();
+      return false;
+    } finally {
+      fcOfflineManifestPromise522 = null;
+    }
+  })();
+  return fcOfflineManifestPromise522;
+}
+function fcOfflineGroupsNeeded522(payload) {
+  const groups = ['core'];
+  const head = (payload && payload.head) || {};
+  const dump = (payload && payload.full_form_dump
+    && payload.full_form_dump.head_data) || {};
+  const h = { ...dump, ...head };
+  const unionIds = [h.address_union_id, h.permanent_address_union_id,
+    h.union_id, h.permanent_union_id].map(Number);
+  const chapra = unionIds.includes(4019)
+    || (!unionIds.some((n) => n > 0)
+      && !h.address_union_name && !h.permanent_address_union_name
+      && !h.address_district_name && !h.permanent_address_district_name);
+  if (!chapra) groups.push('locations');
+  const bankId = Number(h.bank_name_id || h.bank_id
+    || (typeof h.bank_name === 'number' ? h.bank_name : 0)) || 0;
+  const branchId = Number(h.branch_name_id
+    || (typeof h.branch_name === 'number' ? h.branch_name : 0)) || 0;
+  const defaultBank = (!bankId || bankId === 1)
+    && (!branchId || branchId === 7815);
+  if (!defaultBank) groups.push('bankBranches');
+  return groups;
+}
+function fcLoadOffline459(groups) {
+  const wanted = Array.isArray(groups) && groups.length
+    ? groups.filter((g) => FC_OFFLINE_GROUPS522[g])
+    : (typeof groups === 'string' && FC_OFFLINE_GROUPS522[groups]
+      ? [groups] : ['core', 'locations', 'bankBranches']);
+  const p = (async () => {
+    const results = await Promise.all(wanted.map(
+      (g) => fcOfflineLoadGroup522(g)));
+    const ok = results.every(Boolean);
+    if (!ok) {
+      const errs = wanted.map((g) => fcOfflineGroupState522(g).error)
+        .filter(Boolean).join('; ');
+      fcOfflineState459.error = 'Offline data not ready — ' + errs
+        + '. Connect once to download the versioned data files; '
+        + 'after that the exact cached copy works offline.';
+    } else if (fcOfflineRefreshReady522()) {
+      fcOfflineState459.error = '';
+    }
+    // Background manifest refresh never blocks the run.
+    void fcOfflineManifestRefresh522();
+    // Background-load remaining groups so later runs are ready.
+    for (const g of ['core', 'locations', 'bankBranches']) {
+      if (!wanted.includes(g)) void fcOfflineLoadGroup522(g);
+    }
+    return ok;
+  })();
+  fcOfflinePromise459 = p;
+  return p;
+}
+// (v4.9.522) Reference drift: live page-data wins; fingerprint
+// programme flags / PMT IDs+scores / cash type-46 IDs+keywords
+// against offline reference and name changed sections exact.
+function fcReferenceFingerprint522(root, programmeId) {
+  const r = (root && (root.data || root)) || {};
+  const programs = Array.isArray(r.programs) ? r.programs
+    : (Array.isArray(r.programmes) ? r.programmes : []);
+  const prog = programs.find((x) => Number(x && x.id)
+    === Number(programmeId || 24)) || null;
+  const flagKeys = ['is_nid_id_registration_enabled',
+    'is_birth_id_registration_enabled', 'is_nominee_enabled',
+    'is_family_member_enabled', 'is_cash_usage_enabled',
+    'is_bank_enabled', 'is_mfs_enabled', 'pmt_status',
+    'is_active', 'genders', 'marital_status'];
+  const flags = {};
+  if (prog) for (const k of flagKeys) {
+    if (prog[k] !== undefined) flags[k] = prog[k];
+  }
+  const pmtRows = Array.isArray(r.pmt) ? r.pmt
+    : (Array.isArray(r.PMTVariables) ? r.PMTVariables : []);
+  const pmt = pmtRows.filter((q) => Number(q.id) !== 500).map((q) => [Number(q.id),
+    (q.children || []).map((c) => [Number(c.id),
+      c.score === undefined ? null : Number(c.score)])])
+    .sort((a, b) => a[0] - b[0]);
+  const lookups = Array.isArray(r.lookups) ? r.lookups
+    : Object.entries(r.lookups || {}).flatMap(([t, rows]) =>
+      (rows || []).map((x) => ({ ...x, type: Number(t) })));
+  const cash = lookups.filter((x) => Number(x.type) === 46)
+    .map((x) => [Number(x.id), String(x.keyword || '')])
+    .sort((a, b) => a[0] - b[0]);
+  return { flags, pmt, cash,
+    text: JSON.stringify({ flags, pmt, cash }) };
+}
+function fcReferenceDrift522(root, programmeId) {
+  const live = fcReferenceFingerprint522(root, programmeId);
+  const ref = (typeof fcReference === 'function') ? fcReference() : null;
+  const changed = [];
+  if (!ref || !ref.programmes || !ref.programmes.length) {
+    return { changed, live, statusText:
+      'Reference drift not checked — offline core not ready.' };
+  }
+  const offProg = ref.programmes.find((x) => Number(x.id)
+    === Number(programmeId || 24)) || null;
+  if (offProg) {
+    for (const k of ['is_nominee_enabled', 'is_family_member_enabled',
+      'is_cash_usage_enabled', 'is_bank_enabled', 'is_mfs_enabled',
+      'pmt_status', 'is_active']) {
+      if (live.flags[k] !== undefined
+          && Number(live.flags[k]) !== Number(offProg[k])) {
+        changed.push('programme flags');
+        break;
+      }
+    }
+  }
+  const offPmt = (ref.pmt || []).filter((q) => Number(q.id) !== 500).map((q) => [Number(q.id),
+    (q.children || []).map((c) => [Number(c.id),
+      c.score === undefined ? null : Number(c.score)])])
+    .sort((a, b) => a[0] - b[0]);
+  if (live.pmt.length && JSON.stringify(live.pmt)
+      !== JSON.stringify(offPmt)) changed.push('PMT options/scores');
+  const offCash = ((ref.lookups && ref.lookups['46']) || [])
+    .map((x) => [Number(x.id), String(x.keyword || '')])
+    .sort((a, b) => a[0] - b[0]);
+  if (live.cash.length && JSON.stringify(live.cash)
+      !== JSON.stringify(offCash)) changed.push('cash categories');
+  const uniq = [...new Set(changed)];
+  return { changed: uniq, live,
+    statusText: uniq.length
+      ? 'Reference updated from website: ' + uniq.join(', ')
+        + ' changed — offline copy stale; live website data wins.'
+      : 'Reference matches offline copy (programme/PMT/cash).' };
+}
+function fcSanitizePageData522(root) {
+  const r = (root && (root.data || root)) || {};
+  const pick = {};
+  for (const k of ['programs', 'divisions', 'pmt', 'lookups']) {
+    if (r[k] !== undefined) pick[k] = r[k];
+  }
+  let text = '';
+  try { text = JSON.stringify(pick); } catch (_) { return null; }
+  // Strip any user/auth/citizen carrier that rode inside sections.
+  text = text.replace(/"(current_user|currentUser|user|authorization|cookie|token|access_token|refresh_token|password|secret|mobile|nid|brn|verification_number|date_of_birth)"\s*:\s*("(?:[^"\\]|\\.)*"|\{[^}]*\}|\[[^\]]*\]|[^,}\]]+)/gi,
+    '"$1":null');
+  try { return JSON.parse(text); } catch (_) { return null; }
 }
 // FC_BD_LOCATIONS_BEGIN
 function fcBdLocations() {
@@ -3907,4 +4215,4 @@ function fcCompareFields464(want, got) {
   }
   return out;
 }
-void fcLoadOffline459();
+void fcLoadOffline459(['core']);

@@ -1,0 +1,36 @@
+{
+ "version": 1,
+ "generated": "2026-12-23",
+ "files": {
+  "fc-locations-v2.json": {
+   "group": "locations",
+   "bytes": 3537930,
+   "gzipBytes": 346906,
+   "sha256": "bda5b9c818547b51a2600106b38bdfea4c3a3beed289e07cae7ea9a7a6512421"
+  },
+  "fc-reference-v2.json": {
+   "group": "core",
+   "bytes": 100298,
+   "gzipBytes": 15052,
+   "sha256": "843ac23dcb44a5805acd32ef3873fad8a6223e696969f3e1f2fcaa04675531a3"
+  },
+  "fc-bank-branches-v2.json": {
+   "group": "bankBranches",
+   "bytes": 505782,
+   "gzipBytes": 103129,
+   "sha256": "be786030217400740df016b47e233aa35138d6c42591fdb30ef4f499f0844166"
+  },
+  "fc-chapra-payment-v1.json": {
+   "group": "core",
+   "bytes": 4153,
+   "gzipBytes": 921,
+   "sha256": "96c4c9d3f794041f8bf5e61988f1d7ec5cb6f1e14eaecc8f12478b1c1136107b"
+  },
+  "fc-tables-v1.json": {
+   "group": "core",
+   "bytes": 39566,
+   "gzipBytes": 8157,
+   "sha256": "9be198b557a9b518df0125e1b5f9ebd33131ac4c2ca33c51213ea393131c8822"
+  }
+ }
+}

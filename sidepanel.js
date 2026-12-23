@@ -249,8 +249,12 @@ function photoOwnerFromRecord(record) {
     const v = verificationIdentityForHead(record);
     const id = String((v && v.verification_number) || '').replace(/\D+/g, '');
     if (!id) return null;
-    if (String(v.doc_type || 'NID').toUpperCase() !== 'NID' || !v.dob) return null;
-    return { docType: 'NID', id, dob: String(v.dob || ''),
+    // (v4.9.521) Photo owner proof is exact head document type
+    // + ID + DOB: a BRN head (programme-gated at fill/save)
+    // owns its Form Photos exactly like an NID head.
+    const docType521 = String(v.doc_type || 'NID').toUpperCase();
+    if (!['NID', 'BRN'].includes(docType521) || !v.dob) return null;
+    return { docType: docType521, id, dob: String(v.dob || ''),
       nameEn: String(v.name_en || '').trim(),
       nameBn: String(v.name_bn || '').trim() };
   } catch (_) { return null; }
@@ -320,12 +324,15 @@ function legacyHttpsPhotoProven(entry, owner) {
   if (!entry || !owner || !owner.id || !isHttpsPhotoEntry(entry)) return false;
   const o = entry.owner;
   if (!o || o.pending || !o.id || !photoIdsMatch(o.id, owner.id, owner.dob)) return false;
-  if (String(o.docType || '').toUpperCase() !== 'NID'
-      || String(owner.docType || '').toUpperCase() !== 'NID') return false;
+  // (v4.9.521) Document type must match exact; a legacy stamp
+  // without document-type proof stays exact Missing.
+  if (!['NID', 'BRN'].includes(String(o.docType || '').toUpperCase())
+      || String(o.docType || '').toUpperCase()
+        !== String(owner.docType || '').toUpperCase()) return false;
   const ownerDob = photoDobIso(o.dob);
   const currentDob = photoDobIso(owner.dob);
   if (!ownerDob || !currentDob || ownerDob !== currentDob) return false;
-  // (v4.9.375) Name is display only; head proof is NID + DOB.
+  // (v4.9.375) Name is display only; head proof is ID + DOB.
   if (!entry.hash || entry.hash !== photoDataHash(entry.dataUrl)) return false;
   return isTrustedPhotoDataUrl(entry.dataUrl)
     && !isPlaceholderPhotoUrl(entry.dataUrl);
@@ -338,8 +345,9 @@ function photoOwnerMatches(entry, owner) {
   const o = entry.owner;
   if (!o || o.pending || !o.id) return false;
   if (!photoIdsMatch(o.id, owner.id, owner.dob)) return false;
-  if (String(o.docType || '').toUpperCase() !== 'NID'
-      || String(owner.docType || '').toUpperCase() !== 'NID') return false;
+  if (!['NID', 'BRN'].includes(String(o.docType || '').toUpperCase())
+      || String(o.docType || '').toUpperCase()
+        !== String(owner.docType || '').toUpperCase()) return false;
   const ownerDob = photoDobIso(o.dob);
   const currentDob = photoDobIso(owner.dob);
   if (!ownerDob || !currentDob || ownerDob !== currentDob) return false;
@@ -400,10 +408,106 @@ function stampPhotoEntry(entry, owner) {
   entry.hash = photoDataHash(entry.dataUrl);
   return entry;
 }
+// (v4.9.521) Pending Form Photo lineage. A separately added
+// Applicant/Signature/House photo must never silently disappear
+// because extraction started/finished/failed/stopped/timed out,
+// the panel reloaded, or identity landed incomplete. It stays
+// owner-proven, stays visible pending/quarantined with upload
+// blocked exact, or is removed only by explicit operator action
+// or a proven different-head transition with an exact status.
+// Extraction images still never become Form Photos (v487).
+function fcPhotoOwnerKey521(owner) {
+  return owner ? String(owner.docType || 'NID').toUpperCase() + '|'
+    + String(owner.id || '').replace(/\D+/g, '') + '|'
+    + photoDobIso(owner.dob) : '';
+}
+function fcPhotoSlotLabel521(slot) {
+  return { image: 'Applicant photo', signature: 'Signature photo',
+    house_image: 'House photo' }[normalizePhotoSlot(slot)] || 'Photo';
+}
+function fcPendingFormPhoto521(im) {
+  return !!(im && im.owner && im.owner.pending
+    && !isHttpsPhotoEntry(im)
+    && im.hash && im.hash === photoDataHash(im.dataUrl));
+}
+// Rebind pending Form Photos to the new workflow generation
+// (extraction attempt, session restore, Pull/Import landing) so
+// landing reconciliation adopts them instead of deleting them
+// for a stale generation. Proven-owner entries never rebind.
+function fcRebindPendingFormPhotos521(gen) {
+  try {
+    if (typeof state === 'undefined' || !state
+        || !Array.isArray(state.pulledImages)) return 0;
+    let n = 0;
+    for (const im of state.pulledImages) {
+      if (im && im.owner && im.owner.pending) {
+        im.owner.generation = gen;
+        im.familyGeneration = gen;
+        n++;
+      }
+    }
+    // A pending-open slot crop rides the same lineage.
+    try {
+      if (typeof activePhotoSlot !== 'undefined' && activePhotoSlot
+          && typeof activePhotoOwnerKey521 !== 'undefined'
+          && !activePhotoOwnerKey521) {
+        activePhotoGeneration = gen;
+      }
+      if (typeof activeCropItem !== 'undefined' && activeCropItem
+          && activeCropItem.slot && activeCropItem.owner
+          && activeCropItem.owner.pending) {
+        activeCropItem.cropGeneration = gen;
+      }
+    } catch (_) {}
+    return n;
+  } catch (_) { return 0; }
+}
+// (v4.9.521) Session restore: pending Form Photos saved with
+// the snapshot belong to that snapshot's workflow. Rebind them
+// to the live generation and adopt to the snapshot head when it
+// is proven; with incomplete identity they restore pending.
+// Late cross-tab merge into a different started family never
+// calls this for the saved photos.
+function fcRestorePendingFormPhotos521(entries, owner) {
+  const out = [];
+  for (const im of (Array.isArray(entries) ? entries : [])) {
+    if (!im) continue;
+    if (fcPendingFormPhoto521(im)) {
+      im.owner.generation = (typeof familyGeneration !== 'undefined')
+        ? familyGeneration : 0;
+      im.familyGeneration = im.owner.generation;
+      if (owner) stampPhotoEntry(im, owner);
+      out.push(im);
+    } else if (owner && photoOwnerMatches(im, owner)) {
+      out.push(im);
+    }
+  }
+  return out;
+}
+function fcPhotoOutcomeNote521(outcomes) {
+  const notes = [];
+  for (const o of (Array.isArray(outcomes) ? outcomes : [])) {
+    const label = fcPhotoSlotLabel521(o && o.slot);
+    if (o.outcome === 'adopted' || o.outcome === 'kept-proven') {
+      notes.push(label + ' kept for this family.');
+    } else if (o.outcome === 'quarantined-identity-missing') {
+      notes.push(label + ' kept pending — head ID + date of birth '
+        + 'needed before photo upload.');
+    } else if (o.outcome === 'removed-different-head') {
+      notes.push(label + ' removed — it belongs to a different '
+        + 'head ID + date of birth. Re-add it in Form Photos.');
+    } else if (o.outcome === 'removed-unproven') {
+      notes.push(label + ' removed — photo owner proof failed. '
+        + 'Re-add it in Form Photos.');
+    }
+  }
+  return notes.length ? ' ' + [...new Set(notes)].join(' ') : '';
+}
 // Keep only photos proven to belong to the current head. Pending
-// captures (taken before any head existed) are adopted only when
-// the caller proves this is the first family landing
-// (opts.adoptPending); otherwise unbound/mismatched entries drop.
+// captures (taken before any head existed) adopt when their
+// lineage generation is the current workflow generation;
+// incomplete identity quarantines them visible instead of
+// deleting. Per-slot outcomes ride opts.outcomes521.
 function fcBlankIntermediateAllowed(opts, record) {
   const o = opts || {};
   if (typeof o.blankIntermediateAllowed === 'boolean') {
@@ -431,36 +535,67 @@ function reconcilePulledPhotoOwners(reason, opts) {
         || !state.pulledImages.length) return 0;
     const owner = currentPhotoOwner();
     const before = state.pulledImages.length;
+    const outcomes = (opts && Array.isArray(opts.outcomes521))
+      ? opts.outcomes521 : null;
+    const note = (im, outcome) => {
+      if (outcomes && im) outcomes.push({ slot: im.slot, outcome });
+    };
+    const genNow = Number(typeof familyGeneration !== 'undefined'
+      ? familyGeneration : -1);
     if (!owner) {
-      // (v403 D H1) Blank-head retention only panel-edit/
-      // session same generation. Extract/Pull/Import/head-
-      // change clear proven entries; pending same-generation
-      // capture-first entries may remain.
-      if (!fcBlankIntermediateAllowed(
-          { ...(opts || {}), source: reason },
-          state.lastExtracted)) {
-        state.pulledImages = canonicalPulledImages(state.pulledImages)
-          .filter((im) => im && im.owner && im.owner.pending
-            && Number(im.owner.generation)
-              === Number(typeof familyGeneration !== 'undefined'
-                ? familyGeneration : -1));
+      // (v4.9.521) Incomplete identity: current-workflow pending
+      // photos quarantine visible (upload/send stay blocked by
+      // the owner gate); a proven photo from this workflow's
+      // lineage also quarantines, never sends. Blank-intermediate
+      // panel-edit/session keeps its existing retention. Anything
+      // else is a proven different/unproven entry: removed exact.
+      const blankAllowed = fcBlankIntermediateAllowed(
+        { ...(opts || {}), source: reason }, state.lastExtracted);
+      state.pulledImages = canonicalPulledImages(state.pulledImages)
+        .filter((im) => {
+          if (!im) return false;
+          if (fcPendingFormPhoto521(im)
+              && Number(im.owner.generation) === genNow) {
+            note(im, 'quarantined-identity-missing');
+            return true;
+          }
+          if (im.owner && im.owner.pending) {
+            note(im, 'removed-unproven');
+            return false;
+          }
+          if (blankAllowed) return true;
+          if (Number(im.familyGeneration) === genNow
+              && im.hash && im.hash === photoDataHash(im.dataUrl)) {
+            note(im, 'quarantined-identity-missing');
+            return true;
+          }
+          note(im, im.hash && im.hash === photoDataHash(im.dataUrl)
+            ? 'removed-different-head' : 'removed-unproven');
+          return false;
+        });
+      const removedBlank = before - state.pulledImages.length;
+      if (removedBlank && typeof renderPulledImages === 'function') {
+        try { renderPulledImages(); } catch (_) {}
       }
-      return before - state.pulledImages.length;
+      return removedBlank;
     }
     state.pulledImages = dedupePhotoEntries(state.pulledImages)
       .filter((im) => {
         if (photoOwnerMatches(im, owner)) {
           // Https keeps its original stamp; data bytes may refresh.
           if (!isHttpsPhotoEntry(im)) im.owner = { ...owner };
+          note(im, 'kept-proven');
           return true;
         }
-        if (opts && opts.adoptPending && !isHttpsPhotoEntry(im)
-            && im.owner && im.owner.pending
-            && Number(im.owner.generation) === Number(familyGeneration)
-            && im.hash === photoDataHash(im.dataUrl)) {
+        if (fcPendingFormPhoto521(im)
+            && Number(im.owner.generation) === genNow) {
           stampPhotoEntry(im, owner);
+          note(im, 'adopted');
           return true;
         }
+        note(im, im && im.owner && !im.owner.pending
+          && im.hash && im.hash === photoDataHash(im.dataUrl)
+          ? 'removed-different-head' : 'removed-unproven');
         return false;
       });
     const removed = before - state.pulledImages.length;
@@ -562,8 +697,12 @@ function fcCanonicalizeFamilyRecord(record, opts) {
         ? (head.brn_id || head.brn || head.nid_or_brn) : head.nid, '');
     fcSyncDobAliases509(head);
   }
-  // (v519) BRN head is programme-gated in inject, not a panel conflict.
-  if (head && typeof head === 'object' && String(head.doc_type||'').toUpperCase() !== 'BRN') head.doc_type = 'NID';
+  // (v4.9.522) Head is NID-only; member BRN remains.
+  if (head && typeof head === 'object'
+      && typeof fcHeadBrnAttempted522 === 'function'
+      && fcHeadBrnAttempted522(head)) {
+    conflicts.push('Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.');
+  } else if (head && typeof head === 'object') head.doc_type = 'NID';
   if (fcRecordAliasConflict(head, true)) {
     conflicts.push('Head identity aliases conflict — NID fields do not agree.');
   }
@@ -911,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.520-live';
+const CURRENT_VERSION_TAG = 'v4.9.522-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -920,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.520-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v375';
+const EXPECTED_INJECTOR_VERSION = 'v377';
 
 
 let injectorVersionKnown = '';
@@ -4633,6 +4772,7 @@ let pendingPullGeneration = null;
 let fcPullTimer519 = null;
 let fcPullStarted519 = 0;
 let fcLastPullProof519 = null;
+let fcPullPhotoNote521 = '';
 let fcSupersededPullGen519 = null;
 let pendingAutofillBinding = null;
 let autofillRunSeq = 0;
@@ -14491,10 +14631,10 @@ function initApp() {
   // token, status check when one is stored; localhost bypass).
   // (v4.9.459) Offline JSON: cached copy = no download; exact
   // ready/fallback status, then re-render with exact data.
-  void fcLoadOffline459().then((ok459) => {
+  void fcLoadOffline459(['core']).then((ok459) => {
     if (ok459) {
-      setStatus('Offline data ready (' + fcOfflineState459.source
-        + ') — locations/reference/bank exact, no repeat download.', 'ok');
+      setStatus('Offline core ready (' + fcOfflineState459.source
+        + ') — locations/bank load in background, only when needed.', 'ok');
       if (state.lastExtracted
           && typeof renderExtractedCards === 'function') {
         try { renderExtractedCards(state.lastExtracted); } catch (_) {}
@@ -14702,14 +14842,13 @@ function handleIncomingMessages(e) {
           const owner418 = currentPhotoOwner();
           const haveSlots418 = new Set((state.pulledImages || [])
             .map((im) => normalizePhotoSlot(im && im.slot)));
-          const add418 = canonicalPulledImages(
-            s.pulledImages.map((im) => (im && (im.captured
-              || im.source === 'camera' || im.source === 'upload')
-              && !im.replace) ? { ...im, replace: true } : im),
-            { dropBlob: true })
-            .filter((im) => owner418
-              && photoOwnerMatches(im, owner418)
-              && !haveSlots418.has(normalizePhotoSlot(im.slot)));
+          const add418 = fcRestorePendingFormPhotos521(
+            canonicalPulledImages(
+              s.pulledImages.map((im) => (im && (im.captured
+                || im.source === 'camera' || im.source === 'upload')
+                && !im.replace) ? { ...im, replace: true } : im),
+              { dropBlob: true }), owner418)
+            .filter((im) => !haveSlots418.has(normalizePhotoSlot(im.slot)));
           if (add418.length) {
             state.pulledImages = canonicalPulledImages(
               [...(state.pulledImages || []), ...add418]);
@@ -14806,11 +14945,14 @@ function handleIncomingMessages(e) {
         const sessionOwner = photoOwnerFromRecord(s.lastExtracted);
         const liveOwner = currentPhotoOwner();
         const restoreOwner = liveOwner || sessionOwner;
-        state.pulledImages = canonicalPulledImages(
-          s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
-            ? { ...im, replace: true } : im),
-          { dropBlob: true })
-          .filter((im) => restoreOwner && photoOwnerMatches(im, restoreOwner));
+        // (v4.9.521) Pending snapshot photos restore pending or
+        // adopted to the snapshot head; proven entries still need
+        // exact owner match.
+        state.pulledImages = fcRestorePendingFormPhotos521(
+          canonicalPulledImages(
+            s.pulledImages.map((im) => (im && (im.captured || im.source === 'camera' || im.source === 'upload') && !im.replace)
+              ? { ...im, replace: true } : im),
+            { dropBlob: true }), restoreOwner);
         // Panel blob photos restored from session: convert bytes now.
         if (stateHasBlobPhotos()) convertBlobPhotosInState().catch(() => {});
       }
@@ -15783,9 +15925,37 @@ function handleIncomingMessages(e) {
         // (v4.9.343) A captured replacement survives Pull only when
         // it belongs to the pulled head; the previous family's
         // captured slots no longer win over this family's photos.
-        const kept = dedupePhotoEntries(state.pulledImages).filter((im) =>
-          (im.replace || im.captured || im.source === 'camera' || im.source === 'upload')
-          && pulledOwner && photoOwnerMatches(im, pulledOwner));
+        // (v4.9.521) A pending capture-first photo with no prior
+        // proven owner adopts to the pulled head and wins its
+        // slot; a proven different-head capture is removed exact
+        // and the pulled website photo stands.
+        const pullOutcomes521 = [];
+        const kept = dedupePhotoEntries(state.pulledImages).filter((im) => {
+          if (!(im.replace || im.captured || im.source === 'camera'
+              || im.source === 'upload')) return false;
+          if (pulledOwner && photoOwnerMatches(im, pulledOwner)) {
+            pullOutcomes521.push({ slot: im.slot, outcome: 'kept-proven' });
+            return true;
+          }
+          if (!prevPullOwner && fcPendingFormPhoto521(im)) {
+            // Adopted when the pulled head is proven; quarantined
+            // pending when Pull identity is incomplete.
+            im.owner.generation = familyGeneration;
+            im.familyGeneration = familyGeneration;
+            pullOutcomes521.push({ slot: im.slot,
+              outcome: pulledOwner ? 'adopted'
+                : 'quarantined-identity-missing' });
+            return true;
+          }
+          if (im.owner && !im.owner.pending) {
+            pullOutcomes521.push({ slot: im.slot,
+              outcome: 'removed-different-head' });
+          }
+          return false;
+        });
+        fcPullPhotoNote521 = fcPhotoOutcomeNote521(
+          pullOutcomes521.filter((o) =>
+            o.outcome === 'removed-different-head'));
         kept.forEach((im) => {
           const pulledSame = pulled.find((x) =>
             normalizePhotoSlot(x.slot) === im.slot);
@@ -15819,6 +15989,10 @@ function handleIncomingMessages(e) {
         }
         if (proof519.nomineePopulated) {
           msg519 += ' Nominee present on website — not filled/sent.';
+        }
+        if (fcPullPhotoNote521) {
+          msg519 += fcPullPhotoNote521;
+          fcPullPhotoNote521 = '';
         }
         setStatus(msg519, 'ok');
       }
@@ -26593,7 +26767,7 @@ async function uploadPanelPhotoToForm451(slot) {
   const def = photoSlotDef(slot);
   if (!def) return false;
   if (!state.lastExtracted || !currentPhotoOwner()) {
-    setStatus(def.name + ' not uploaded — head NID + date of birth needed first.', 'err');
+    setStatus(def.name + ' not uploaded — head ID + date of birth needed first.', 'err');
     return false;
   }
   // (v4.9.455) Checker before photo upload: ID conflict stops.
@@ -26620,7 +26794,7 @@ async function uploadAllPanelPhotosToForm467() {
     return false;
   }
   if (!state.lastExtracted || !currentPhotoOwner()) {
-    setStatus('⬆ Form All not uploaded — head NID + date of birth needed first.', 'err');
+    setStatus('⬆ Form All not uploaded — head ID + date of birth needed first.', 'err');
     return false;
   }
   if (!(await fcRegistryCheck455({ photoOnly: true }))) return false;
@@ -26724,6 +26898,9 @@ let photoSlotUploadTarget = null;
 let activePhotoSlot = null;
 let activePhotoSource = null;
 let activePhotoGeneration = 0;
+// (v4.9.521) Owner key at crop open: '' = pending/no owner, so
+// extraction landing during crop adopts instead of rejecting.
+let activePhotoOwnerKey521 = '';
 let activeCategoryGeneration = 0;
 
 // Open the in-panel camera for one form-photo slot. Falls back to
@@ -26764,6 +26941,7 @@ function openCropForPhotoSlot(slot, b64, name, source) {
   if (!photoSlotDef(slot) || !b64) return;
   activePhotoSlot = slot;
   activePhotoGeneration = familyGeneration;
+  activePhotoOwnerKey521 = fcPhotoOwnerKey521(currentPhotoOwner());
   activePhotoSource = source || 'camera';
   activeCategory = null;
   activeCropItem = null;
@@ -28278,6 +28456,9 @@ function openCropForImage(item) {
       && Number(item.cropGeneration) !== Number(familyGeneration)) return;
   if (item) item.cropGeneration = familyGeneration;
   activeCropItem = item;
+  activePhotoOwnerKey521 = (item && item.slot && item.owner
+      && item.owner.pending)
+    ? '' : fcPhotoOwnerKey521(currentPhotoOwner());
   activeCategory = null;
   setRetakeLabel(item.source === 'camera');
   setPanelWide(false); // crop editor uses the normal panel width
@@ -29596,9 +29777,19 @@ function setupNativeCropper() {
     setCropButtons414(true);
     fcCropSavePending412 = true;
     const cropGen413 = familyGeneration;
+    // (v4.9.521) Pending-open form-slot crop: extraction landing
+    // during compression (owner blank -> proven, generation
+    // rebound by the attempt) stores and adopts. A crop opened
+    // under a proven owner still rejects exact on head change.
+    const cropPendingOpen521 = !activePhotoOwnerKey521
+      && !!(activePhotoSlot
+        || (activeCropItem && activeCropItem.slot));
     const stillCurrent414 = () => cropToken414 === fcCropSaveToken412
-      && Number(cropGen413) === Number(familyGeneration)
-      && cropOwnerKey414(currentPhotoOwner()) === cropOwnerKey;
+      && (Number(cropGen413) === Number(familyGeneration)
+        || (cropPendingOpen521
+          && Number(activePhotoGeneration) === Number(familyGeneration)))
+      && (cropOwnerKey414(currentPhotoOwner()) === cropOwnerKey
+        || (cropPendingOpen521 && !cropOwnerKey));
     const staleCrop414 = () => setStatus(
       'Photo belongs to previous family — crop not applied.', 'err');
     try {
@@ -29650,7 +29841,12 @@ function setupNativeCropper() {
         if (croppedItem.captured || croppedItem.source === 'camera' || croppedItem.source === 'upload') croppedItem.replace = true;
         if (croppedItem.source === 'website-pull') { croppedItem.source = 'upload'; croppedItem.replace = true; delete croppedItem.sourceProof; delete croppedItem.sourceRecord; }
         // (v4.9.343) Re-crop restamps owner/hash for the new bytes.
-        stampPhotoEntry(croppedItem, cropOwner414);
+        // (v4.9.521) Pending-open crop adopts to a head that
+        // landed during compression; incomplete identity stays
+        // pending quarantined.
+        stampPhotoEntry(croppedItem,
+          cropOwner414 || (cropPendingOpen521
+            ? currentPhotoOwner() : null));
         state.pulledImages = canonicalPulledImages(state.pulledImages);
         renderPulledImages();
       } else {
@@ -29692,7 +29888,10 @@ function setupNativeCropper() {
       activePhotoSource = null;
       const fitted = await compressBase64ToLimit(b64, photoSlotMaxBytes(slot));
       if (!stillCurrent414()
-          || Number(slotGeneration) !== Number(familyGeneration)) {
+          || (Number(slotGeneration) !== Number(familyGeneration)
+            && !(cropPendingOpen521
+              && Number(activePhotoGeneration)
+                === Number(familyGeneration)))) {
         staleCrop414();
         return;
       }
@@ -31943,7 +32142,10 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
   };
   {
     const conflicts = [];
-    // (v519) BRN head programme-gated in inject.
+    if (typeof fcHeadBrnAttempted522 === 'function'
+        && fcHeadBrnAttempted522(h)) {
+      conflicts.push('Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.');
+    }
     for (const m of deduped) if (m._identityConflict) conflicts.push(m._identityConflict);
     // (v4.9.509) Imported alias disagreement stops exact;
     // normalize must not silently pick brn_id/nid.
@@ -35775,7 +35977,7 @@ function reapplyStoredBrnPortalSpellings() {
 // --- end mid-stream NID/BRN check (v4.9.125) ---
 
 async function runExtraction() {
-  if (!(await fcLoadOffline459())) {
+  if (!(await fcLoadOffline459(['core']))) {
     setStatus(fcOfflineState459.error, 'err');
     return;
   }
@@ -35790,6 +35992,12 @@ async function runExtraction() {
   [...state.head, ...state.other].forEach((item) => {
     if (item.documentOwner && item.documentOwner.pending) item.familyGeneration = extractGen;
   });
+  // (v4.9.521) Pending Form Photos rebind to this attempt before
+  // any early return, mirroring document photos: landing adopts
+  // them, failure/Stop/timeout keeps them pending, never stale.
+  fcRebindPendingFormPhotos521(extractGen);
+  renderPulledImages();
+  saveSessionState();
   fcPruneDocumentPhotos('extract', state.lastExtracted,
     { allowPendingGeneration: true });
   pendingPullGeneration = null; pendingRequestAfterPull = false;
@@ -36068,9 +36276,12 @@ async function runExtraction() {
       reconcileRequestResultWithPanel('extraction', { final: true });
     }
     // (v4.9.343) Extracting a new family drops the previous
-    // family's form photos; pending captures adopt only when no
-    // previous head existed (capture-first fresh family).
-    reconcilePulledPhotoOwners('extraction', { adoptPending: true });
+    // family's form photos. (v4.9.521) Pending captures adopt to
+    // the landed head, incomplete identity quarantines them, and
+    // every slot outcome is named in the Ready status.
+    var extractPhotoOutcomes521 = [];
+    reconcilePulledPhotoOwners('extraction',
+      { adoptPending: true, outcomes521: extractPhotoOutcomes521 });
     fcPruneDocumentPhotos('extraction', state.lastExtracted,
       { allowPendingGeneration: true });
     {
@@ -36118,7 +36329,8 @@ async function runExtraction() {
     }
     $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
     const defs = normalized.form_defaults;
-    setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`, 'ok');
+    setStatus(`Ready! Total: ${defs.total_members} (Male: ${defs.male_count}, Female: ${defs.female_count}, Child: ${defs.children_under_18}) • ${defs.religion}`
+      + fcPhotoOutcomeNote521(extractPhotoOutcomes521), 'ok');
     // (v4.9.136) One extract work event per successful landing.
     if (typeof deviceRecordEvent === 'function') void deviceRecordEvent('extract');
   } catch (err) {
@@ -36140,7 +36352,10 @@ async function runExtraction() {
     if (!landed && state.lastExtracted) renderExtractedCards(state.lastExtracted);
     // (v4.9.517) Success, failure, Stop and timeout all end with
     // Form Photos visible; only the header toggle minimizes it.
+    // (v4.9.521) Count stays truthful and session-saved on every
+    // ending, pending photos included.
     renderPulledImages();
+    saveSessionState();
   }
 }
 
@@ -36246,7 +36461,7 @@ function verificationIdentityForHead(record) {
   const id = halnagadHeadIdOf(record);
   const docRaw = corr.doc_type || corr.verification_type || head.doc_type
     || head.verification_type || '';
-  const docType = (Number(docRaw) === 2 || String(docRaw).toUpperCase() === 'BRN') ? 'BRN' : 'NID'; // (v519) programme gate in inject
+  const docType = 'NID'; // (v522) head NID-only; BRN attempt blocked at press
   const pick = (...vals) => {
     for (const v of vals) {
       if (v !== undefined && v !== null && String(v).trim() !== '') return v;
@@ -36260,7 +36475,7 @@ function verificationIdentityForHead(record) {
     // Verification-only subset: never send the full record on the
     // known-benefit path, so no personal/address/bank/PMT/member/
     // cash/photo/consent data can be pushed before Verify.
-    verification_type: docType === 'BRN' ? 2 : 1,
+    verification_type: 1,
     doc_type: docType,
     verification_number: id,
     name_bn: String(pick(corr.name_bn, head.name_bn) || '').trim(),
@@ -36279,7 +36494,7 @@ function verificationIdentityForHead(record) {
       ...(corr.name_en ? { name_en: corr.name_en } : {}),
       ...(isoDob ? { dob: isoDob } : {}),
       ...(corr.doc_type || corr.verification_type
-        ? { verification_type: docType === 'BRN' ? 2 : 1 } : {}),
+        ? { verification_type: 1 } : {}),
     },
   };
 }
@@ -38575,7 +38790,12 @@ function startRequestProgressPopup(resumeSeed) {
     for (const slot of ['image', 'signature', 'house_image']) {
       const im = bySlot.get(slot);
       if (!im) softMissing.push('photos: ' + slot + ' missing in panel');
-      else if (isHttpsPhotoEntry(im)
+      else if (im.owner && im.owner.pending) {
+        // (v4.9.521) Quarantined photo: kept, never sent.
+        softMissing.push('photos: ' + slot
+          + ' — head ID + date of birth needed before photo upload'
+          + ' (photo kept pending)');
+      } else if (isHttpsPhotoEntry(im)
           && !photoSourceProven(im, photoOwner)) {
         softMissing.push('photos: ' + slot
           + ' — legacy pulled photo owner ID/DOB/name not proven — re-add photo');
@@ -41476,7 +41696,13 @@ function sendAutofillPayload(opts) {
       setStatus(msg, 'err');
       return false;
     }
-    // (v519) BRN head allowed; injector programme gate decides.
+    if (typeof fcHeadBrnAttempted522 === 'function'
+        && fcHeadBrnAttempted522(state.lastExtracted.head || {})) {
+      const msg522 = 'Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.';
+      if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg522);
+      setStatus(msg522, 'err');
+      return false;
+    }
   }
   sanitizeBenefitCardsInData(state.lastExtracted);
   if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
@@ -42551,7 +42777,7 @@ async function fcRunGate513(gate, opts) {
     // blob photos; hard 30s overall (named checker dialog excepted).
     const offlinePromise = fcGateRace515(gate, 'offline',
       'offline reference data', 20000,
-      Promise.resolve().then(() => fcLoadOffline459()),
+      Promise.resolve().then(() => fcLoadOffline459(typeof fcOfflineGroupsNeeded522 === 'function' ? fcOfflineGroupsNeeded522(state.lastExtracted) : undefined)),
       { timedOut477: true, label: 'offline reference data' });
     const geminiPromise = fcGateRace515(gate, 'gemini',
       'device/family checker (one geminiweb request)', 12000,
@@ -42799,7 +43025,11 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
         'err');
       return;
     }
-    // (v519) BRN head allowed; injector programme gate decides.
+    if (typeof fcHeadBrnAttempted522 === 'function'
+        && fcHeadBrnAttempted522(state.lastExtracted.head || {})) {
+      setStatus('Programme does not allow BRN verification (brn_not_enabled) — head is NID only; not filled, saved or submitted.', 'err');
+      return;
+    }
   }
   {
     // Known-ready injector: no wait before captcha. Old/missing/
@@ -42865,7 +43095,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
   if (requestMode) {
     const offline477 = await fcAutofillStage477(
       'offline reference data', 20000,
-      () => fcLoadOffline459());
+      () => fcLoadOffline459(typeof fcOfflineGroupsNeeded522 === 'function' ? fcOfflineGroupsNeeded522(state.lastExtracted) : undefined));
     if (stopped() || (offline477 && offline477.stopped477)) return;
     if (offline477 && offline477.timedOut477) {
       // Download keeps running in the background; the next
@@ -43126,7 +43356,16 @@ function exportExtractedJson() {
     setStatus(`Export failed — panel could not reach the form page to download ${filename}. Tap the bookmarklet again, then export.`, 'err');
     return;
   }
-  setStatus(`Exported ${filename}${photoCount ? ` (${photoCount} photo${photoCount > 1 ? 's' : ''} included)` : ''}!`, 'ok');
+  // (v4.9.521) Pending/quarantined photos are never exported as
+  // proven; name the exact slot and identity reason.
+  const pendingExport521 = state.pulledImages
+    .filter((it) => it && it.owner && it.owner.pending)
+    .map((it) => fcPhotoSlotLabel521(it.slot)
+      + ' not exported — head ID + date of birth needed first');
+  setStatus(`Exported ${filename}${photoCount ? ` (${photoCount} photo${photoCount > 1 ? 's' : ''} included)` : ''}!`
+    + (pendingExport521.length
+      ? ' ' + pendingExport521.join('; ') + '.' : ''),
+    pendingExport521.length ? 'err' : 'ok');
 }
 
 // Import limits (v4.9.177): a legitimate export with photos is a
@@ -43315,6 +43554,13 @@ function importExtractedJson(e) {
       }
 
       const prevImportOwner = currentPhotoOwner();
+      // (v4.9.521) Pending capture-first photos with no prior
+      // proven owner adopt to the imported head; proven
+      // different-head photos clear exact.
+      const pendingImport521 = !prevImportOwner
+        ? canonicalPulledImages(state.pulledImages || [])
+          .filter((im) => fcPendingFormPhoto521(im)) : [];
+      let removedImport521 = [];
       // (v406 D M5) Stage valid import, clear/bind carriers
       // before render/batches; no live mutation until valid.
       familyGeneration = importGen;
@@ -43330,7 +43576,15 @@ function importExtractedJson(e) {
         const keepHg407 = normalized.halnagad
           ? fcCanonicalHalnagadCarrier(normalized.halnagad, normalized) : null;
         fcClearFamilyCarriers('import');
-        state.head = []; state.other = []; state.pulledImages = [];
+        removedImport521 = prevImportOwner
+          ? canonicalPulledImages(state.pulledImages || [])
+            .filter((im) => im.owner && !im.owner.pending)
+            .map((im) => ({ slot: im.slot,
+              outcome: 'removed-different-head' })) : [];
+        state.head = []; state.other = [];
+        // Pending capture-first photos ride the import landing.
+        state.pulledImages = pendingImport521;
+        fcRebindPendingFormPhotos521(importGen);
         state.halnagad = (keepHg407 && keepHg407.verdict !== 'none') ? keepHg407 : null;
         if (state.halnagad) normalized.halnagad = state.halnagad;
         else delete normalized.halnagad;
@@ -43395,14 +43649,19 @@ function importExtractedJson(e) {
       // (v4.9.509) Same-head re-import keeps current hand
       // photos; imported photos fill missing slots only.
       if (incomingImages) restoredPhotos = restoreImportedImages(
-        incomingImages, { keepExisting: sameImportHead });
-      reconcilePulledPhotoOwners('import');
+        incomingImages, { keepExisting: sameImportHead
+          || pendingImport521.length > 0 });
+      const importOutcomes521 = [...removedImport521];
+      reconcilePulledPhotoOwners('import',
+        { outcomes521: importOutcomes521 });
       const strippedNote = (state._strippedPhotoSlots && state._strippedPhotoSlots.length)
         ? ` Photo Missing for ${state._strippedPhotoSlots.join(', ')} (owner ID/DOB/name not proven or bytes missing) — re-add in Form Photos.` : '';
       state._strippedPhotoSlots = [];
       const keepNote509 = sameImportHead
         ? ' Current hand photos kept; imported photos filled missing slots only.' : '';
-      setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${keepNote509}${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
+      const importPhotoNote521 = fcPhotoOutcomeNote521(
+        importOutcomes521.filter((o) => o.outcome !== 'kept-proven'));
+      setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${keepNote509}${importPhotoNote521}${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
     } catch (err) {
       fcFirstSave513 = importSnapshot.firstSave513 || null;
       state.lastExtracted = importSnapshot.lastExtracted;
