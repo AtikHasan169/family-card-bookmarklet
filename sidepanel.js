@@ -59,7 +59,10 @@ function normalizePhotoDataUrl(value) {
 // dataURL bytes before payload/export/session so the photo
 // survives. Returns {converted, failed}.
 async function convertBlobPhotosInState() {
+  // (v4.9.515) Bounded: 10s per photo, 15s overall. A hung
+  // blob read is an exact failed/missing slot, never a gate hang.
   let converted = 0, failed = 0;
+  const deadline515 = Date.now() + 15000;
   if (typeof state !== 'undefined' && Array.isArray(state.pulledImages)) {
     state.pulledImages = canonicalPulledImages(state.pulledImages);
   }
@@ -69,10 +72,29 @@ async function convertBlobPhotosInState() {
     const v = im && String(im.dataUrl || im.url || '');
     if (!v.startsWith('blob:')) continue;
     try {
-      const res = await fetch(v);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const blob = await res.blob();
-      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const remain515 = deadline515 - Date.now();
+      if (remain515 <= 0) throw new Error('photo read timed out after 15s overall');
+      const ctrl515 = (typeof AbortController !== 'undefined')
+        ? new AbortController() : null;
+      const timer515 = ctrl515 ? setTimeout(() => {
+        try { ctrl515.abort(); } catch (_) {}
+      }, Math.min(10000, remain515)) : null;
+      let blob;
+      try {
+        const res = await fetch(v, ctrl515
+          ? { signal: ctrl515.signal } : undefined);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        blob = await res.blob();
+      } finally { if (timer515) clearTimeout(timer515); }
+      const bytes = new Uint8Array(await Promise.race([
+        blob.arrayBuffer(),
+        new Promise((_, reject) => {
+          const t515 = setTimeout(() => reject(new Error(
+            'photo read timed out after 10s')), Math.min(10000,
+            Math.max(1, deadline515 - Date.now())));
+          if (t515 && t515.unref) t515.unref();
+        }),
+      ]));
       let bin = '';
       for (let i = 0; i < bytes.length; i += 32768) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
@@ -824,7 +846,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.514-live';
+const CURRENT_VERSION_TAG = 'v4.9.515-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -833,7 +855,7 @@ const CURRENT_VERSION_TAG = 'v4.9.514-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v369';
+const EXPECTED_INJECTOR_VERSION = 'v370';
 
 
 let injectorVersionKnown = '';
@@ -5686,6 +5708,12 @@ let deviceSocketBackoffMs = 1000;
 let deviceSocketReconnectTimer = null;
 let deviceSocketStop = false;
 let deviceSocketAuthed = false;
+// (v4.9.515) Compact family gate over the existing shared WSS
+// only when the server advertises it in auth_ok. Current server
+// ignores unknown client messages, so no invented socket message
+// is sent until familyGateSocket:true is advertised.
+let deviceSocketFamilyGate515 = false;
+const fcSocketGatePending515 = new Map();
 function deviceSocketUrl() {
   const base = deviceBase();
   if (/^https:\/\//i.test(base)) return 'wss://' + base.slice(8) + '/api/device/socket';
@@ -5711,6 +5739,7 @@ function deviceSocketHandleMessage(socketToken, raw) {
   if (!message || typeof message !== 'object') return;
   if (message.type === 'auth_ok') {
     deviceSocketAuthed = true;
+    deviceSocketFamilyGate515 = message.familyGateSocket === true;
     // Public on/off rides the existing auth payload when the
     // server sends it (v4.9.335): apply before any missed-popup
     // / list sync so an off Public never flashes or pops. No
@@ -5755,6 +5784,15 @@ function deviceSocketHandleMessage(socketToken, raw) {
       }
       deviceMarkBlocked(code);
     }
+  }
+  if (message.type === 'family_gate_result'
+      && message.requestId
+      && fcSocketGatePending515.has(String(message.requestId))) {
+    const pending515 = fcSocketGatePending515.get(
+      String(message.requestId));
+    fcSocketGatePending515.delete(String(message.requestId));
+    pending515(message);
+    return;
   }
   if (typeof groupVoiceHandleSocketMessage === 'function') {
     groupVoiceHandleSocketMessage(message);
@@ -5802,6 +5840,7 @@ function deviceSocketConnect() {
       if (deviceSocket === socket) {
         deviceSocket = null;
         deviceSocketAuthed = false;
+        deviceSocketFamilyGate515 = false;
         // Transient drop: stop incoming ringing/banner and
         // keep the call pending for reconnect revalidation;
         // a joined call re-joins on auth (and ends there if
@@ -5833,6 +5872,7 @@ function deviceSocketDisconnect() {
     deviceSocket = null;
   }
   deviceSocketAuthed = false;
+  deviceSocketFamilyGate515 = false;
   deviceSocketToken = '';
   // Final disconnect (deactivation / another key): end any
   // call and clear all call/ringing/banner/active/suppression
@@ -15308,12 +15348,6 @@ let fcStatusLane490 = { kind: 'idle', at: 0, message: '' };
 function setStatus(message, mode = 'idle', opts) {
   const o = opts || {};
   const msg513 = String(message || '');
-  if (!o.force513 && typeof fcGate513 !== 'undefined'
-      && fcGate513 && fcGate513.state === 'pending'
-      && mode !== 'err'
-      && /waiting for (device activation|offline reference|family checker)|still waiting for (device activation|offline reference|family checker)|Family checker:|Family checker skipped|Rechecking .*benefit|Checking head benefit|Benefit still unverifiable/.test(msg513)) {
-    return false;
-  }
   if (!o.force513 && typeof fcFirstSave513 !== 'undefined'
       && fcFirstSave513
       && (mode === 'loading' || mode === 'idle')
@@ -15572,6 +15606,9 @@ function fcClearGate513(reason, opts) {
   const gate = (typeof fcGate513 !== 'undefined') ? fcGate513 : null;
   if (gate && gate.state !== 'cleared') {
     gate.state = 'cleared';
+    gate.saveState515 = 'cleared';
+    try { fcGateStopTicker515(gate); } catch (_) {}
+    try { fcRegistryCloseDialog515(); } catch (_) {}
     try {
       if (typeof postToParent === 'function') {
         postToParent({ action: 'FC_GATE513_RELEASE',
@@ -38771,6 +38808,135 @@ function fcRegistryConflictMsg472(payload, fallback) {
   }
   return msg;
 }
+
+// (v4.9.515) Family Checker choice is a named panel dialog, not
+// native confirm/alert: panel JS and Stop stay alive while it
+// waits. Returns 'load' | 'continue' | 'stop'.
+let fcRegistryDialog515 = null;
+function fcRegistryCloseDialog515() {
+  try {
+    if (fcRegistryDialog515 && fcRegistryDialog515.el
+        && fcRegistryDialog515.el.remove) {
+      fcRegistryDialog515.el.remove();
+    }
+  } catch (_) {}
+  fcRegistryDialog515 = null;
+  try {
+    if (typeof fcGate513 !== 'undefined' && fcGate513) {
+      fcGate513.dialogWaiting = false;
+    }
+  } catch (_) {}
+}
+function fcRegistryChoice515(msg, opts) {
+  const o = opts || {};
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearInterval(poll515);
+      fcRegistryCloseDialog515();
+      resolve(value);
+    };
+    const poll515 = setInterval(() => {
+      if (typeof fcAutofillStop494 !== 'undefined'
+          && fcAutofillStop494 && fcAutofillStop494.stopped) {
+        finish('stop');
+      }
+    }, 50);
+    if (poll515 && poll515.unref) poll515.unref();
+    try {
+      if (typeof fcGate513 !== 'undefined' && fcGate513
+          && fcGate513.state === 'pending') {
+        fcGate513.dialogWaiting = true;
+        fcGate513.dialogAt = Date.now();
+      }
+    } catch (_) {}
+    setStatus('Family checker: saved family found — waiting for '
+      + 'your choice (Load saved / Continue update). Save waits; '
+      + 'Stop cancels.', 'idle', { force513: true });
+    try {
+      if (typeof document === 'undefined' || !document.createElement
+          || !document.body) {
+        // Test/non-DOM fallback only; live panel always has DOM.
+        finish(typeof confirm === 'function' && confirm(msg)
+          ? 'load' : 'continue');
+        return;
+      }
+      fcRegistryCloseDialog515();
+      try {
+        if (typeof fcGate513 !== 'undefined' && fcGate513
+            && fcGate513.state === 'pending') {
+          fcGate513.dialogWaiting = true;
+        }
+      } catch (_) {}
+      const el = document.createElement('div');
+      el.id = 'fcRegistryChoice515';
+      el.style.cssText = 'position:fixed;inset:0;z-index:10000;'
+        + 'display:flex;align-items:center;justify-content:center;'
+        + 'background:rgba(9,9,11,.72);padding:16px;box-sizing:border-box';
+      const card = document.createElement('div');
+      card.style.cssText = 'width:min(440px,100%);background:var(--surface,#fff);'
+        + 'color:var(--text-main,#111);border:1px solid var(--border,#ddd);'
+        + 'border-radius:14px;padding:18px;box-sizing:border-box;'
+        + 'box-shadow:0 18px 50px rgba(0,0,0,.35);white-space:pre-line;'
+        + 'font-size:13px;line-height:1.45';
+      const text = document.createElement('div');
+      text.textContent = '⚠ Family checker\n\n' + msg;
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.textContent = 'Load saved family';
+      loadBtn.style.cssText = 'width:100%;padding:11px;margin-top:14px;'
+        + 'font-weight:800;background:var(--accent,#2563eb);color:#fff;'
+        + 'border:none;border-radius:8px;cursor:pointer';
+      const contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.textContent = 'Continue with current data';
+      contBtn.style.cssText = 'width:100%;padding:11px;margin-top:8px;'
+        + 'font-weight:800;background:transparent;color:inherit;'
+        + 'border:1px solid var(--border,#ccc);border-radius:8px;cursor:pointer';
+      loadBtn.addEventListener('click', () => finish('load'));
+      contBtn.addEventListener('click', () => finish('continue'));
+      card.appendChild(text); card.appendChild(loadBtn);
+      card.appendChild(contBtn); el.appendChild(card);
+      document.body.appendChild(el);
+      fcRegistryDialog515 = { el, finish };
+    } catch (_) {
+      finish('continue');
+    }
+  });
+}
+function fcRegistryNotice515(msg) {
+  // Conflict is a hard stop already; notice never blocks JS/Stop.
+  setStatus('⚠ ' + msg, 'err', { force513: true });
+  try {
+    if (typeof document === 'undefined' || !document.createElement
+        || !document.body) return;
+    fcRegistryCloseDialog515();
+    const el = document.createElement('div');
+    el.id = 'fcRegistryChoice515';
+    el.style.cssText = 'position:fixed;inset:0;z-index:10000;'
+      + 'display:flex;align-items:center;justify-content:center;'
+      + 'background:rgba(9,9,11,.72);padding:16px;box-sizing:border-box';
+    const card = document.createElement('div');
+    card.style.cssText = 'width:min(440px,100%);background:var(--surface,#fff);'
+      + 'color:var(--text-main,#111);border:1px solid var(--border,#ddd);'
+      + 'border-radius:14px;padding:18px;box-sizing:border-box;'
+      + 'white-space:pre-line;font-size:13px;line-height:1.45';
+    const text = document.createElement('div');
+    text.textContent = '⚠ Family checker\n\n' + msg;
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button'; okBtn.textContent = 'OK';
+    okBtn.style.cssText = 'width:100%;padding:11px;margin-top:14px;'
+      + 'font-weight:800;background:var(--accent,#2563eb);color:#fff;'
+      + 'border:none;border-radius:8px;cursor:pointer';
+    okBtn.addEventListener('click', () => fcRegistryCloseDialog515());
+    card.appendChild(text); card.appendChild(okBtn);
+    el.appendChild(card); document.body.appendChild(el);
+    fcRegistryDialog515 = { el, finish: () => fcRegistryCloseDialog515() };
+  } catch (_) {}
+}
+
 // Returns true to continue the press, false to stop it.
 let fcRegistryLastOutcome490 = '';
 async function fcRegistryCheck455Inner490(opts) {
@@ -38790,11 +38956,33 @@ async function fcRegistryCheck455Inner490(opts) {
     const ids = fcRegistryKnownIds455();
     let out;
     try {
-      out = await fcRegistryFetch455('/api/family-card/check',
-        { head_nid: head.head_nid, head_dob: head.head_dob, ...ids },
-        { timeoutMs: opts.fetchTimeoutMs477 || 20000,
-          attempts: opts.fetchAttempts477 || 2 });
+      // (v4.9.515) Minimum-data check: exact head identity plus
+      // known Draft/Family ID only when present. No family JSON,
+      // photos, base64, bhata user or sidebar counts.
+      const body515 = { head_nid: head.head_nid,
+        head_dob: head.head_dob };
+      if (ids.draft_id) body515.draft_id = ids.draft_id;
+      if (ids.family_id) body515.family_id = ids.family_id;
+      if (!opts.compact515 && ids.application_id) {
+        body515.application_id = ids.application_id;
+      }
+      out = opts._socketResult515
+        ? { status: 200,
+            payload: opts._socketResult515.checker || {} }
+        : await fcRegistryFetch455('/api/family-card/check',
+          body515,
+          { timeoutMs: opts.fetchTimeoutMs477 || 20000,
+            attempts: opts.fetchAttempts477 || 2 });
+      if (opts._detail515) {
+        opts._detail515.status = out.status;
+        opts._detail515.payload = out.payload || null;
+      }
     } catch (err463) {
+      if (opts._detail515) {
+        opts._detail515.status = 0;
+        opts._detail515.error = String((err463
+          && (err463.fcReason463 || err463.message)) || err463);
+      }
       fcRegistryLastOutcome490 = 'negative';
       setStatus('Family checker unavailable — MongoDB check could '
         + 'not run: ' + ((err463 && err463.fcReason463)
@@ -38835,7 +39023,7 @@ async function fcRegistryCheck455Inner490(opts) {
         failRequestProgressPopup('preparing', msg);
       }
       setStatus('⚠ ' + msg, 'err');
-      try { alert('⚠ Family checker\n\n' + msg); } catch (_) {}
+      fcRegistryNotice515(msg);
       return false;
     }
     if (payload.found && payload.saved) {
@@ -38890,9 +39078,15 @@ async function fcRegistryCheck455Inner490(opts) {
         + (when ? 'Saved: ' + when + '\n' : '')
         + '\nOK = load saved family + photos, do not enter again.\n'
         + 'Cancel = continue with current panel data (update).';
-      let load = false;
-      try { load = confirm('⚠ Family checker\n\n' + msg); }
-      catch (_) { load = false; }
+      const choice515 = await fcRegistryChoice515(msg, opts);
+      if (choice515 === 'stop') {
+        fcRegistryLastOutcome490 = 'stopped';
+        setStatus('Family checker choice stopped by user — '
+          + 'nothing saved or submitted.', 'err',
+          { force513: true });
+        return false;
+      }
+      const load = choice515 === 'load';
       if (load) {
         fcRegistryLastOutcome490 = 'found-other';
         if (fcRegistryLoadSaved455(saved)) {
@@ -38937,38 +39131,66 @@ async function fcRegistryCheck455Inner490(opts) {
 // stops every press; changed IDs are a new key and recheck.
 const fcRegistryCheckCache490 = new Map();
 const fcRegistryCheckInFlight490 = new Map();
-async function fcRegistryCheck455(opts) {
+function fcRegistryCheck455(opts) {
   opts = opts || {};
+  if (!opts._detail515) opts._detail515 = {};
   let head = null;
   try { head = fcRegistryHead455(); } catch (_) {}
-  if (!head) return fcRegistryCheck455Inner490(opts);
-  if (fcRegistryBypass455 === head.key) return true;
+  if (!head) {
+    const task0 = Promise.resolve(
+      fcRegistryCheck455Inner490(opts));
+    task0._detail515 = opts._detail515;
+    return task0;
+  }
+  if (fcRegistryBypass455 === head.key) {
+    opts._detail515.cached = true;
+    const taskB = Promise.resolve(true);
+    taskB._detail515 = opts._detail515;
+    return taskB;
+  }
   const ids = fcRegistryKnownIds455();
   const key = head.key + '|' + ids.draft_id + '|' + ids.family_id;
   const hit = fcRegistryCheckCache490.get(key);
   if (hit && (hit.kind === 'ok' || hit.kind === 'conflict'
       || hit.kind === 'found-continue'
       || Date.now() - hit.at < 480000)) {
-    return hit.result;
+    Object.assign(opts._detail515, hit.detail515 || {},
+      { cached: true });
+    const taskH = Promise.resolve(hit.result);
+    taskH._detail515 = opts._detail515;
+    return taskH;
   }
   const existing = fcRegistryCheckInFlight490.get(key);
-  if (existing) return existing;
+  if (existing) {
+    // Join the one in-flight geminiweb request; detail object is
+    // shared so the gate can read device/checker verdicts.
+    if (existing._detail515) opts._detail515 = existing._detail515;
+    return existing;
+  }
   const task = (async () => {
     const result = await fcRegistryCheck455Inner490(opts);
     const kind = fcRegistryLastOutcome490 || 'negative';
-    if (kind !== 'found-other') {
+    opts._detail515.kind = kind;
+    opts._detail515.result = result;
+    if (kind !== 'found-other' && kind !== 'stopped') {
       fcRegistryCheckCache490.set(key,
-        { kind, result, at: Date.now() });
+        { kind, result, at: Date.now(),
+          detail515: { ...opts._detail515 } });
     }
     return result;
   })();
+  task._detail515 = opts._detail515;
   fcRegistryCheckInFlight490.set(key, task);
-  try { return await task; }
-  finally {
+  task.then(() => {
     if (fcRegistryCheckInFlight490.get(key) === task) {
       fcRegistryCheckInFlight490.delete(key);
     }
-  }
+  }, () => {
+    if (fcRegistryCheckInFlight490.get(key) === task) {
+      fcRegistryCheckInFlight490.delete(key);
+    }
+  });
+  return task;
 }
 function fcRegistryPhotos455() {
   const record = state.lastExtracted;
@@ -40513,6 +40735,8 @@ async function fcRegistrySaveAfterVerify478(detail) {
 // family to MongoDB checker with exact saved status.
 async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
   try {
+    if (typeof fcGate513 !== 'undefined' && fcGate513
+        && fcGate513.state === 'failed') return false;
     const d = detail || {};
     const known469 = fcRegistryKnownIds455();
     const draftId = String(d.draftId || d.draft_id
@@ -40618,6 +40842,10 @@ function sendAutofillPayload(opts) {
   if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {
     if (opts && opts._gate513) {
       opts._gate513.blobAtClick = true;
+      opts._gate513.blobSlots515 = (state.pulledImages || [])
+        .filter((im) => im && String(im.dataUrl || im.url || '')
+          .startsWith('blob:'))
+        .map((im) => im.slot).filter(Boolean);
       if (!opts._gate513.imagesPromise) {
         opts._gate513.imagesPromise = convertBlobPhotosInState()
           .then((r) => {
@@ -41140,6 +41368,264 @@ function fcStopAutofill494() {
   setStatus(modeLabel + ' stopped by user — not submitted. '
     + 'Press ' + modeLabel + ' again to retry.', 'err');
 }
+
+// (v4.9.515) One minimum-data geminiweb request for device +
+// Family Checker. Existing POST /api/family-card/check already
+// validates the x-device-token server-side before the checker, so
+// its response proves device state and checker verdict together.
+// Request body: head_nid, head_dob, draft_id/family_id only when
+// known. No family JSON/photos/base64/bhata user/sidebar counts.
+// If the shared WSS advertises familyGateSocket, one compact
+// socket message is used instead; current server does not, and
+// unknown socket messages are ignored there, so none is sent.
+function fcDeviceFresh515() {
+  try {
+    if (typeof deviceIsLocalBypass === 'function'
+        && deviceIsLocalBypass()) return true;
+    const now = Date.now();
+    if (typeof deviceState !== 'undefined' && deviceState.allowed
+        && now - deviceState.checkedAt < DEVICE_STATUS_CACHE_MS
+        && !devicePayloadBlockCode(deviceState.device)) return true;
+    const cached = (typeof deviceCachedStatus === 'function')
+      ? deviceCachedStatus() : null;
+    return !!(cached && now - cached.verifiedAt
+      < DEVICE_STATUS_CACHE_MS
+      && !devicePayloadBlockCode(cached.device));
+  } catch (_) { return false; }
+}
+function fcDeviceOfflineGrace515() {
+  try {
+    const cached = (typeof deviceCachedStatus === 'function')
+      ? deviceCachedStatus() : null;
+    if (cached && Date.now() - cached.verifiedAt
+        <= DEVICE_OFFLINE_GRACE_MS
+        && !devicePayloadBlockCode(cached.device)) {
+      deviceState.allowed = true;
+      deviceState.checkedAt = Date.now();
+      deviceState.verifiedAt = cached.verifiedAt;
+      deviceState.device = cached.device;
+      deviceState.offlineGrace = true;
+      if (typeof hideDeviceActivation === 'function') {
+        hideDeviceActivation();
+      }
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+function fcDeviceFromCombined515(detail) {
+  const d = detail || {};
+  if (typeof deviceIsLocalBypass === 'function'
+      && deviceIsLocalBypass()) return { ok: true, code: '' };
+  if (typeof deviceToken === 'function' && !deviceToken()) {
+    if (typeof showDeviceActivation === 'function') {
+      showDeviceActivation(
+        'Enter your activation key to activate this device.');
+    }
+    return { ok: false, code: 'device_required',
+      message: 'Device activation required — filled only, '
+        + 'nothing saved/submitted. Activate this device, '
+        + 'then press Auto-Fill again.' };
+  }
+  const payload = d.payload || {};
+  const code = String(d.deviceCode || payload.code || '');
+  if (d.socketDevice) {
+    if (d.socketDevice.ok === true) {
+      if (d.socketDevice.device
+          && typeof deviceSaveVerified === 'function') {
+        deviceSaveVerified(d.socketDevice.device);
+      } else if (typeof deviceState !== 'undefined') {
+        deviceState.allowed = true;
+        deviceState.checkedAt = Date.now();
+        deviceState.offlineGrace = false;
+      }
+      return { ok: true, code: '' };
+    }
+    const scode = String(d.socketDevice.code || 'token_invalid');
+    if (typeof deviceMarkBlocked === 'function') {
+      deviceMarkBlocked(scode);
+    }
+    return { ok: false, code: scode,
+      message: 'Device activation did not allow Auto-Fill ('
+        + scode + ') — filled only, nothing saved/submitted.' };
+  }
+  if (d.status === 401 || d.status === 403) {
+    const bcode = ['device_off', 'device_expired',
+      'device_replaced', 'token_invalid'].includes(code)
+      ? code : 'token_invalid';
+    if (typeof deviceMarkBlocked === 'function') {
+      deviceMarkBlocked(bcode);
+    }
+    return { ok: false, code: bcode,
+      message: 'Device activation did not allow Auto-Fill ('
+        + bcode + ') — filled only, nothing saved/submitted. '
+        + 'Press Auto-Fill again after activation.' };
+  }
+  if (d.status && d.status !== 503) {
+    // Server validated the device token before checker routing
+    // (including 429/400/checker conflict): device is active.
+    try {
+      if (typeof deviceState !== 'undefined') {
+        deviceState.allowed = true;
+        deviceState.checkedAt = Date.now();
+        deviceState.offlineGrace = false;
+        deviceState.blockedCode = '';
+        if (!deviceState.device
+            && typeof deviceCachedStatus === 'function') {
+          const cached = deviceCachedStatus();
+          if (cached) deviceState.device = cached.device;
+        }
+      }
+      if (typeof hideDeviceActivation === 'function') {
+        hideDeviceActivation();
+      }
+    } catch (_) {}
+    return { ok: true, code: '' };
+  }
+  if (fcDeviceOfflineGrace515()) {
+    return { ok: true, code: '', offlineGrace: true,
+      message: 'Geminiweb unreachable — device working from '
+        + 'last verification (24h grace); Family Checker '
+        + 'unavailable, continuing with local identity proof.' };
+  }
+  return { ok: false, code: code || 'store_unavailable',
+    message: 'Device activation could not be verified '
+      + '(geminiweb unreachable/no recent verification) — '
+      + 'filled only, nothing saved/submitted. Press Auto-Fill '
+      + 'again to retry.' };
+}
+async function fcDeviceStatusCompact515() {
+  // One compact request, empty body: token header only. No
+  // bhataUser/sidebarCounts and no GET fallback second request.
+  if (typeof deviceIsLocalBypass === 'function'
+      && deviceIsLocalBypass()) return { ok: true, code: '' };
+  if (typeof deviceToken === 'function' && !deviceToken()) {
+    return fcDeviceFromCombined515({ status: 401 });
+  }
+  if (fcDeviceFresh515()) return { ok: true, code: '', cached: true };
+  const r = await deviceFetch('/api/device/status', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' },
+      deviceAuthHeaders()),
+    body: {},
+  });
+  if (!r.networkError && r.payload && r.payload.ok === true
+      && r.payload.device) {
+    const blockCode = devicePayloadBlockCode(r.payload.device);
+    if (blockCode) {
+      deviceMarkBlocked(blockCode);
+      return { ok: false, code: blockCode,
+        message: 'Device activation did not allow Auto-Fill ('
+          + blockCode + ') — filled only, nothing '
+          + 'saved/submitted.' };
+    }
+    deviceSaveVerified(r.payload.device);
+    hideDeviceActivation();
+    return { ok: true, code: '' };
+  }
+  const code = r.networkError ? '' : deviceErrorCode(r.payload);
+  if (['token_invalid', 'device_off', 'device_expired',
+      'device_replaced'].includes(code)) {
+    deviceMarkBlocked(code);
+    return { ok: false, code,
+      message: 'Device activation did not allow Auto-Fill ('
+        + code + ') — filled only, nothing saved/submitted.' };
+  }
+  return fcDeviceFromCombined515({
+    status: r.networkError ? 0 : r.status,
+    payload: r.payload || {}, deviceCode: code });
+}
+async function fcGeminiGateCheck515(gate) {
+  const head = (typeof fcRegistryHead455 === 'function')
+    ? fcRegistryHead455() : null;
+  const localGate = (typeof fcRegistryLocalGate469 === 'function')
+    ? fcRegistryLocalGate469() : { skip: false };
+  const checkerSkipped = !head || localGate.skip;
+  if (checkerSkipped) {
+    const device = await fcDeviceStatusCompact515();
+    return { device, checkerOk: true, checkerSkipped: true,
+      transport: device.cached ? 'cache' : 'http-device-status' };
+  }
+  const ids = fcRegistryKnownIds455();
+  const key = head.key + '|' + ids.draft_id + '|' + ids.family_id;
+  const cacheHit = fcRegistryCheckCache490.get(key);
+  const cacheUsable = cacheHit && (cacheHit.kind === 'ok'
+    || cacheHit.kind === 'conflict'
+    || cacheHit.kind === 'found-continue'
+    || Date.now() - cacheHit.at < 480000);
+  const inFlight = fcRegistryCheckInFlight490.get(key);
+  const bypass = fcRegistryBypass455 === head.key;
+  // Shared WSS first only when server advertises support and a
+  // fresh checker fetch is actually needed.
+  if (!cacheUsable && !inFlight && !bypass
+      && typeof deviceSocket !== 'undefined' && deviceSocket
+      && deviceSocket.readyState === 1 && deviceSocketAuthed
+      && deviceSocketFamilyGate515) {
+    const requestId = 'gate515-' + Date.now() + '-'
+      + Math.floor(Math.random() * 1e9);
+    const body = { type: 'family_gate_check', requestId,
+      head_nid: head.head_nid, head_dob: head.head_dob };
+    if (ids.draft_id) body.draft_id = ids.draft_id;
+    if (ids.family_id) body.family_id = ids.family_id;
+    const socketResult = await new Promise((resolve) => {
+      let done = false;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer); clearInterval(poll);
+        fcSocketGatePending515.delete(requestId);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(
+        { timeout515: true }), 12000);
+      if (timer && timer.unref) timer.unref();
+      const poll = setInterval(() => {
+        if (typeof fcAutofillStop494 !== 'undefined'
+            && fcAutofillStop494 && fcAutofillStop494.stopped) {
+          finish({ stopped515: true });
+        }
+      }, 50);
+      if (poll && poll.unref) poll.unref();
+      fcSocketGatePending515.set(requestId, finish);
+      try { deviceSocket.send(JSON.stringify(body)); }
+      catch (_) { finish({ timeout515: true }); }
+    });
+    if (socketResult.stopped515) {
+      return { device: { ok: false, code: 'stopped' },
+        checkerOk: false, stopped: true, transport: 'socket' };
+    }
+    if (socketResult.timeout515) {
+      const device = fcDeviceFromCombined515({ status: 0 });
+      return { device, checkerOk: true, checkerTimedOut: true,
+        transport: 'socket',
+        checkerMessage: 'Family Checker socket timed out after '
+          + '12s — continuing with local identity proof only.' };
+    }
+    const detail = {};
+    const checkerOk = await fcRegistryCheck455({
+      requestMode: false, compact515: true,
+      _detail515: detail, _socketResult515: socketResult });
+    const device = fcDeviceFromCombined515({
+      socketDevice: socketResult.device || { ok: true } });
+    return { device, checkerOk, transport: 'socket', detail };
+  }
+  const detail = {};
+  const checkerOk = await fcRegistryCheck455({
+    requestMode: false, compact515: true,
+    fetchTimeoutMs477: 10000, fetchAttempts477: 1,
+    resumeDraftId: '', _detail515: detail });
+  const sharedDetail = detail;
+  if (sharedDetail.cached || bypass) {
+    // Checker used zero requests; device may use the one request.
+    const device = await fcDeviceStatusCompact515();
+    return { device, checkerOk, transport: device.cached
+      ? 'cache' : 'http-device-status', detail: sharedDetail };
+  }
+  const device = fcDeviceFromCombined515(sharedDetail);
+  return { device, checkerOk, transport: 'http-family-check',
+    detail: sharedDetail };
+}
+
 // (v4.9.513) Background gates after captcha dispatch. The same
 // device/offline/checker/benefit checks as before, started in
 // parallel and enforced by injector gate release/failure
@@ -41169,7 +41655,7 @@ async function fcBenefitGate513(gate) {
       const entry = (bkey
         && typeof benefitCheckInFlight !== 'undefined'
         && benefitCheckInFlight)
-        ? benefitCheckInFlight.get(bkey) : null;
+        ? benefitCheckInFlight.get(bkey + '|head') : null;
       const stored = (bkey && typeof benefitVerdicts !== 'undefined'
         && benefitVerdicts) ? benefitVerdicts.get(bkey) : null;
       if (entry && entry.promise) {
@@ -41246,15 +41732,90 @@ function fcBenefitPatch513() {
       ? JSON.parse(JSON.stringify(rec.halnagad)) : null,
   };
 }
-function fcFailGate513(gate, message) {
+function fcGateStopTicker515(gate) {
+  if (gate && gate.ticker515) {
+    clearInterval(gate.ticker515);
+    gate.ticker515 = null;
+  }
+}
+function fcGateStatus515(gate) {
+  if (!gate || gate.state !== 'pending') return;
+  const now = Date.now();
+  const elapsed = Math.max(0, Math.round(
+    (now - (gate.at || now)) / 1000));
+  if (gate.dialogWaiting) {
+    setStatus('Family checker: saved family found — waiting for '
+      + 'your choice (Load saved / Continue update). Save waits; '
+      + 'Stop cancels.', 'idle', { force513: true });
+    return;
+  }
+  const pending = Object.values(gate.stages515 || {})
+    .filter((st) => st && !st.done)
+    .map((st) => st.label + ' ' + elapsed + 's (max '
+      + Math.round(st.maxMs / 1000) + 's)');
+  if (!pending.length) return;
+  const remain = Math.max(0, 30 - elapsed);
+  setStatus((gate.waiting ? 'Filled — waiting to save: '
+      : 'Filling… background: ')
+    + pending.join(', ')
+    + ' — save gate max 30s (' + remain + 's left).',
+    'loading', { force513: true });
+}
+function fcGateRace515(gate, key, label, maxMs, promise,
+    timeoutValue) {
+  gate.stages515 = gate.stages515 || {};
+  gate.stages515[key] = { label, maxMs, done: false };
+  const started = Date.now();
+  return new Promise((resolve) => {
+    let done = false;
+    let dialogMs = 0;
+    let dialogSince = 0;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      if (gate.stages515[key]) gate.stages515[key].done = true;
+      resolve(value);
+    };
+    const poll = setInterval(() => {
+      if (typeof fcAutofillStop494 !== 'undefined'
+          && fcAutofillStop494 && fcAutofillStop494.stopped) {
+        finish({ stopped477: true, label });
+        return;
+      }
+      if (gate.dialogWaiting) {
+        if (!dialogSince) dialogSince = Date.now();
+        return;
+      }
+      if (dialogSince) {
+        dialogMs += Date.now() - dialogSince;
+        dialogSince = 0;
+      }
+      if (Date.now() - started - dialogMs >= maxMs) {
+        finish(timeoutValue);
+      }
+    }, 50);
+    if (poll && poll.unref) poll.unref();
+    Promise.resolve(promise).then(finish, (err) => finish(
+      { error515: String((err && err.message) || err) }));
+  });
+}
+function fcFailGate513(gate, message, opts) {
   if (!gate || fcGate513 !== gate || gate.state !== 'pending') {
     return false;
   }
   gate.state = 'failed';
-  gate.message = String(message || 'Auto-Fill stopped before filling/saving.');
+  gate.saveState515 = 'failed';
+  gate.message = String(message
+    || 'Auto-Fill stopped before saving/submitting.');
+  fcGateStopTicker515(gate);
+  if (typeof fcRegistryCloseDialog515 === 'function') {
+    fcRegistryCloseDialog515();
+  }
   postToParent({ action: 'FC_GATE513_RELEASE',
     detail: { id: gate.id, headKey: gate.headKey,
       generation: gate.generation, ok: false,
+      fillFailed515: !!(opts && opts.fillFailed515),
       message: gate.message } });
   setStatus(gate.message, 'err', { force513: true });
   return true;
@@ -41262,71 +41823,128 @@ function fcFailGate513(gate, message) {
 async function fcRunGate513(gate, opts) {
   const o = opts || {};
   try {
+    gate.stages515 = {};
+    gate.ticker515 = setInterval(
+      () => fcGateStatus515(gate), 1000);
+    if (gate.ticker515 && gate.ticker515.unref) {
+      gate.ticker515.unref();
+    }
     if (typeof window !== 'undefined'
         && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
       window.__fcScheduleHelperAutoCheck443('before-autofill');
     }
-    const devicePromise = (typeof deviceEnsureAllowed === 'function')
-      ? fcAutofillStage477('device activation check', 22000,
-          () => deviceEnsureAllowed())
-      : Promise.resolve(true);
-    const offlinePromise = fcAutofillStage477(
+    // All checks start at once, in parallel with captcha/fill.
+    // Fill gate = local identity + captcha + offline only.
+    // Save gate = one geminiweb device+checker request, benefit,
+    // blob photos; hard 30s overall (named checker dialog excepted).
+    const offlinePromise = fcGateRace515(gate, 'offline',
       'offline reference data', 20000,
-      () => fcLoadOffline459());
-    const checkerPromise = fcAutofillStage477(
-      'family checker (MongoDB)', 0,
-      () => fcRegistryCheck455({ requestMode: false,
-        fetchTimeoutMs477: 10000, fetchAttempts477: 1,
-        resumeDraftId: '' }));
-    const benefitPromise = fcBenefitGate513(gate);
-    const imagesPromise = gate.imagesPromise
-      || Promise.resolve(null);
-    const [device, offline, checker, benefit] = await Promise.all([
-      devicePromise, offlinePromise, checkerPromise,
-      benefitPromise, imagesPromise]);
+      Promise.resolve().then(() => fcLoadOffline459()),
+      { timedOut477: true, label: 'offline reference data' });
+    const geminiPromise = fcGateRace515(gate, 'gemini',
+      'device/family checker (one geminiweb request)', 12000,
+      Promise.resolve().then(() => fcGeminiGateCheck515(gate)),
+      { timedOut515: true });
+    const benefitPromise = fcGateRace515(gate, 'benefit',
+      'benefit check', 25000,
+      Promise.resolve().then(() => fcBenefitGate513(gate)),
+      { timedOut515: true });
+    const imagesPromise = fcGateRace515(gate, 'photos',
+      'form photos', 15000,
+      gate.imagesPromise || Promise.resolve(null),
+      { timedOut515: true, failed: true });
+    const overallPromise = fcGateRace515(gate, 'overall',
+      'save gate', 30000,
+      Promise.all([offlinePromise, geminiPromise,
+        benefitPromise, imagesPromise]),
+      { timedOut515: true });
+    const overall = await overallPromise;
+    if (fcGate513 !== gate || gate.state !== 'pending') return;
+    let offline, gemini, benefit, images;
+    if (overall && overall.timedOut515) {
+      // Resolve every still-pending input by its bounded rule.
+      offline = await Promise.race([offlinePromise,
+        Promise.resolve({ timedOut477: true })]);
+      gemini = await Promise.race([geminiPromise,
+        Promise.resolve({ timedOut515: true })]);
+      benefit = await Promise.race([benefitPromise,
+        Promise.resolve({ timedOut515: true })]);
+      images = await Promise.race([imagesPromise,
+        Promise.resolve({ timedOut515: true, failed: true })]);
+    } else if (overall && overall.stopped477) {
+      return;
+    } else {
+      [offline, gemini, benefit, images] = overall;
+    }
     if (fcGate513 !== gate || gate.state !== 'pending') return;
     if ((fcAutofillStop494 && fcAutofillStop494.stopped)
-        || (device && device.stopped477)
         || (offline && offline.stopped477)
-        || (checker && checker.stopped477)) return;
-    if (!device || device.timedOut477) {
-      fcFailGate513(gate, device && device.timedOut477
-        ? 'Device activation check timed out after 22s — '
-          + 'stopped before filling/saving. Captcha/Verify may '
-          + 'be done; press Auto-Fill again to retry.'
-        : 'Device activation did not allow Auto-Fill — '
-          + 'stopped before filling/saving. Captcha/Verify may '
-          + 'be done; press Auto-Fill again after activation.');
-      return;
-    }
-    if (!offline || offline.timedOut477) {
+        || (gemini && gemini.stopped)
+        || (benefit && benefit.stopped477)) return;
+    if (!offline || offline.timedOut477 || offline.error515) {
       fcFailGate513(gate, offline && offline.timedOut477
         ? 'Offline reference data still downloading after 20s — '
           + 'stopped before filling/saving. It keeps downloading '
           + 'in the background; press Auto-Fill again in a moment.'
         : String((typeof fcOfflineState459 !== 'undefined'
             && fcOfflineState459.error)
+            || (offline && offline.error515)
             || 'Offline reference data unavailable')
-          + ' Stopped before filling/saving.');
+          + ' Stopped before filling/saving.',
+        { fillFailed515: true });
       return;
     }
-    if (!checker) {
-      fcFailGate513(gate,
-        'Family checker stopped Auto-Fill before filling/saving '
-        + '— see the checker message above. Nothing was saved '
-        + 'or submitted; press Auto-Fill again when ready.');
+    gate.fillState515 = 'released';
+    if (gemini && gemini.timedOut515) {
+      const device = fcDeviceFromCombined515({ status: 0 });
+      gemini = { device, checkerOk: true,
+        checkerTimedOut: true, transport: 'timeout',
+        checkerMessage: 'Family Checker timed out after 12s — '
+          + 'continuing with local identity proof only.' };
+    }
+    if (!gemini || gemini.error515 || !gemini.device
+        || !gemini.device.ok) {
+      fcFailGate513(gate, (gemini && gemini.device
+          && gemini.device.message)
+        || 'Device activation could not be verified — filled '
+          + 'only, nothing saved/submitted. Press Auto-Fill '
+          + 'again to retry.');
       return;
+    }
+    if (gemini.checkerOk === false) {
+      fcFailGate513(gate,
+        'Family checker stopped Auto-Fill before saving/'
+        + 'submitting — see the checker message above. Filled '
+        + 'fields were not saved or submitted; press Auto-Fill '
+        + 'again when ready.');
+      return;
+    }
+    if (benefit && benefit.timedOut515) {
+      const people515 = [state.lastExtracted
+          && state.lastExtracted.head,
+        ...((state.lastExtracted
+          && state.lastExtracted.family_members) || [])]
+        .filter(Boolean);
+      benefit = { known: null,
+        stillUnverified: Math.max(1, people515.filter(
+          (r) => r.benefit_unverified === true).length),
+        verdict: 'unverifiable', program: '', at: Date.now() };
     }
     if (familyGeneration !== gate.generation
         || fcHeadIdentityKey(state.lastExtracted) !== gate.headKey) {
       fcFailGate513(gate,
         'Family/head changed during background checks — '
-        + 'stopped before filling/saving. Press Auto-Fill again '
-        + 'for the current family.');
+        + 'filled only, nothing saved/submitted. Press '
+        + 'Auto-Fill again for the current family.');
       return;
+    }
+    if (images && (images.timedOut515 || images.failed)) {
+      gate.blobFailed = true;
     }
     gate.benefit = benefit;
     gate.state = 'released';
+    gate.saveState515 = 'released';
+    fcGateStopTicker515(gate);
     const detail = { id: gate.id, headKey: gate.headKey,
       generation: gate.generation, ok: true,
       verdict: benefit.verdict || '',
@@ -41335,37 +41953,45 @@ async function fcRunGate513(gate, opts) {
       knownBenefit: benefit.known || null,
       stillUnverified: benefit.stillUnverified || 0,
       benefitPatch: fcBenefitPatch513(),
+      photoMissing515: gate.blobFailed
+        ? (gate.blobSlots515 || []) : [],
       images: gate.blobAtClick
         ? fcCollectPayloadImages513() : null };
     postToParent({ action: 'FC_GATE513_RELEASE', detail });
     if (gate.blobFailed) {
-      setStatus('A photo could not be read — re-add it in Form '
-        + 'Photos, then Auto-Fill. Other filling continues.',
+      setStatus('Photo could not be read in time'
+        + (gate.blobSlots515 && gate.blobSlots515.length
+          ? ' (' + gate.blobSlots515.join(', ') + ')' : '')
+        + ' — exact missing photo slot; other filling/saving '
+        + 'continues. Re-add it in Form Photos.',
         'err', { force513: true });
     } else if (benefit.known && !gate.knownAtClick) {
       setStatus('Benefit known — halnagad will auto-start '
-        + 'after Verify. Normal full fill is paused.',
+        + 'after Verify. Normal save is paused.',
         'idle', { force513: true });
     } else if (benefit.stillUnverified) {
       setStatus('Benefit still unverifiable for '
         + benefit.stillUnverified
         + ' person(s) — website Verify popup decides.',
         'idle', { force513: true });
+    } else if (gemini.checkerMessage || gemini.device.message) {
+      setStatus(gemini.checkerMessage || gemini.device.message,
+        'err', { force513: true });
     } else if (gate.waiting) {
-      setStatus('Background checks done — full Auto-Fill '
-        + 'continuing.', 'idle', { force513: true });
+      setStatus('Background checks done — saving continuing.',
+        'idle', { force513: true });
     }
     if (gate.badIdWarning) {
       setStatus(gate.badIdWarning, 'err', { force513: true });
     }
   } catch (err) {
     fcFailGate513(gate,
-      'Background checks failed — stopped before filling/saving: '
+      'Background checks failed — filled only, nothing '
+      + 'saved/submitted: '
       + String((err && err.message) || err)
       + '. Press Auto-Fill again to retry.');
   }
 }
-
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
   if (typeof fcGate513 !== 'undefined' && fcGate513
       && fcGate513.state === 'pending') {
@@ -41491,16 +42117,19 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       headKey: fcHeadIdentityKey(state.lastExtracted),
       generation: familyGeneration,
       mode: autofillMode428 || 'full',
-      state: 'pending', at: Date.now(), waiting: false,
-      knownAtClick: false, blobAtClick: false,
+      state: 'pending', saveState515: 'pending',
+      fillState515: 'pending', stages515: {},
+      dialogWaiting: false, ticker515: null,
+      at: Date.now(), waiting: false,
+      knownAtClick: false, blobAtClick: false, blobSlots515: [],
       blobFailed: false, imagesPromise: null,
       badIdWarning: '', benefit: null, message: '',
     };
     fcGate513 = gate513;
   }
-  // (v4.9.513) Request keeps serial gates; Auto-Fill dispatch
-  // below starts captcha first and fcRunGate513 enforces these
-  // same checks in parallel before full fill/save/submit.
+  // (v4.9.515) Request keeps serial gates; Auto-Fill dispatch
+  // below starts captcha first, all checks run at once, fill
+  // waits only offline, save/submit wait the bounded save gate.
   if (requestMode && typeof deviceEnsureAllowed === 'function') {
     const device477 = await fcAutofillStage477(
       'device activation check', 22000,
@@ -41626,10 +42255,11 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       fcAutofillDispatched494 = false;
     } else {
       setStatus(gate513.knownAtClick
-        ? 'Benefit known — filling verification only; checking '
-          + 'device/family in background…'
-        : 'Captcha started — checking device/family in '
-          + 'background…', 'idle', { force513: true });
+        ? 'Benefit known — filling verification only; all '
+          + 'checks running at once in background…'
+        : 'Captcha started — filling after offline data; all '
+          + 'checks running at once in background…',
+        'idle', { force513: true });
       void fcRunGate513(gate513, { autofillMode428 });
     }
   }

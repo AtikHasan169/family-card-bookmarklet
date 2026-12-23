@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v369';
+  const FC_INJECT_ACTUAL_VERSION = 'v370';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -3657,6 +3657,11 @@
       fcSanitizeSiteFamilyMembers(owner);
     }
     const payload = o.payload || null;
+    if (payload && !payload._fcRequestMode
+        && typeof fcWaitSaveGate515 === 'function'
+        && !(await fcWaitSaveGate515(payload, 'draft save'))) {
+      throw new Error(fcGateFailMessage513(payload));
+    }
     try { fcArmLiveFamilyAliasSanitize(owner, {
       id: payload ? fcPayloadHeadId(payload) : o.headId,
       dob: payload ? ((payload.head || {}).dob
@@ -13598,20 +13603,24 @@
   if (typeof fcOnWindow === 'function') {
     fcOnWindow(fcEvent('AUTOFILL_WEBSITE_SUBMIT'), (event) => {
       if (!fcInjectorAlive()) return;
-      if (fcGate513 && fcGate513.state !== 'released') {
-        try {
-          fcWebsiteSubmitToast482('error',
-            fcGate513.state === 'pending'
-              ? 'Background checks still running — not submitted. '
-                + 'Wait for Auto-Fill to finish, then press Submit.'
-              : (fcGate513.message
+      void (async () => {
+        if (typeof fcGate513 !== 'undefined' && fcGate513
+            && fcGate513.payloads && fcGate513.payloads.length) {
+          const gatePayload515 = fcGate513.payloads[0];
+          if (!(await fcWaitSaveGate515(gatePayload515,
+              'website submit'))) {
+            try {
+              fcWebsiteSubmitToast482('error',
+                fcGate513.message
                 || 'Background checks stopped Auto-Fill — '
-                  + 'not submitted.'));
-        } catch (_) {}
-        return;
-      }
-      void fcAutofillWebsiteSubmit482(
-        (event && event.detail) || {});
+                  + 'not submitted.');
+            } catch (_) {}
+            return;
+          }
+        }
+        await fcAutofillWebsiteSubmit482(
+          (event && event.detail) || {});
+      })();
     });
   }
   // (v4.9.474) Halnagad consent auto-tick (Atik direction,
@@ -18253,6 +18262,10 @@
     if (Array.isArray(gate.images) && gate.images.length) {
       payload.images = gate.images;
     }
+    if (Array.isArray(gate.photoMissing515)
+        && gate.photoMissing515.length) {
+      payload._fcPhotoMissing515 = gate.photoMissing515.slice();
+    }
     payload._fcPreVerify = {
       ...(payload._fcPreVerify || {}),
       verdict: gate.verdict || '',
@@ -18271,6 +18284,7 @@
         mode: c.mode || '', state: 'pending', message: '',
         verdict: '', program: '', verdictAt: 0,
         knownBenefit: null, benefitPatch: null, images: null,
+        photoMissing515: [], fillFailed515: false,
         payloads: [], verifiedQueue: [], waiters: 0,
         waitingNotified: false, at: Date.now(),
       };
@@ -18287,12 +18301,70 @@
     if (carrier) return fcRegisterGate513(payload, carrier);
     return null;
   }
-  async function fcWaitGate513(payload, label) {
+  async function fcWaitFillGate515(payload, label) {
+    const gate = fcGateForPayload513(payload);
+    if (gate && gate.state === 'failed' && gate.fillFailed515) {
+      return false;
+    }
+    if (gate && gate.state === 'released') {
+      fcPatchGatePayload513(payload);
+      if (gate.knownBenefit && !fcOnHalnagadForm(getVueNodes().allVms)
+          && !(payload && payload._fcKnownBenefit513
+            && payload._fcHalnagadAutoStart)) {
+        gate.message = 'Benefit known — halnagad will auto-start '
+          + 'after Verify. Normal fill/save is paused.';
+        return false;
+      }
+    }
+    // Fill gate: offline reference data only, bounded 20s.
+    if (typeof fcLoadOffline459 === 'function') {
+      let timer515 = null;
+      let stopPoll515 = null;
+      const loaded515 = await Promise.race([
+        Promise.resolve().then(() => fcLoadOffline459())
+          .catch(() => false),
+        new Promise((resolve) => {
+          timer515 = setTimeout(() => resolve('timeout515'),
+            20000);
+          if (timer515 && timer515.unref) timer515.unref();
+          stopPoll515 = setInterval(() => {
+            if (fcAutofillStopped494()) resolve('stopped515');
+          }, 50);
+          if (stopPoll515 && stopPoll515.unref) {
+            stopPoll515.unref();
+          }
+        }),
+      ]);
+      if (timer515) clearTimeout(timer515);
+      if (stopPoll515) clearInterval(stopPoll515);
+      if (loaded515 === 'stopped515') return false;
+      if (loaded515 !== true) {
+        if (gate) {
+          gate.fillFailed515 = true;
+          gate.message = loaded515 === 'timeout515'
+            ? 'Offline reference data still downloading after '
+              + '20s — stopped before filling/saving. It keeps '
+              + 'downloading in the background; press Auto-Fill '
+              + 'again in a moment.'
+            : String((typeof fcOfflineState459 !== 'undefined'
+                && fcOfflineState459.error)
+                || 'Offline reference data unavailable')
+              + ' Not filled, saved or submitted.';
+        }
+        return false;
+      }
+    }
+    if (fcAutofillStopped494()) return false;
+    if (gate && gate.state === 'failed' && gate.fillFailed515) {
+      return false;
+    }
+    return true;
+  }
+  async function fcWaitSaveGate515(payload, label) {
     const gate = fcGateForPayload513(payload);
     if (!gate) return true;
-    if (gate.state === 'released') {
-      fcPatchGatePayload513(payload);
-    } else if (gate.state === 'pending') {
+    const deadline515 = (gate.at || Date.now()) + 40000;
+    if (gate.state === 'pending') {
       gate.waiters++;
       try {
         if (!gate.waitingNotified) {
@@ -18300,38 +18372,46 @@
           fcDispatchAutofill(payload, {
             version: FC_INJECT_VERSION, success: true,
             stage477: true, gateWaiting513: true,
-            message: 'Verification done — waiting for '
-              + 'device/family checks before filling/saving…',
+            message: 'Filled — waiting to save: background '
+              + 'checks running at once (max 30s)…',
           });
         }
-        try { seqStatusPill('Waiting for device/family checks…'); }
-        catch (_) {}
+        try {
+          seqStatusPill('Filled — waiting to save: background '
+            + 'checks (max 30s)…');
+        } catch (_) {}
         while (fcGate513 === gate && gate.state === 'pending') {
           if (fcAutofillStopped494()) return false;
+          if (Date.now() >= deadline515) {
+            gate.state = 'failed';
+            gate.message = 'Background checks did not answer '
+              + 'within 40s — filled only, nothing saved/'
+              + 'submitted. Press Auto-Fill again.';
+            break;
+          }
           await new Promise((r) => setTimeout(r, 100));
         }
       } finally {
         gate.waiters = Math.max(0, gate.waiters - 1);
       }
-      if (fcGate513 !== gate || gate.state !== 'released') {
-        return false;
-      }
-      fcPatchGatePayload513(payload);
-    } else {
+    }
+    if (fcGate513 !== gate || gate.state !== 'released') {
       return false;
     }
-    // Injector offline reference data is also a full-fill gate;
-    // captcha dispatch started its load in the background.
-    if (typeof fcLoadOffline459 === 'function'
-        && !(await fcLoadOffline459())) {
-      gate.state = 'failed';
-      gate.message = String((typeof fcOfflineState459 !== 'undefined'
-        && fcOfflineState459.error)
-        || 'Offline reference data unavailable')
-        + ' Not filled, saved or submitted.';
+    fcPatchGatePayload513(payload);
+    if (gate.knownBenefit
+        && !fcOnHalnagadForm(getVueNodes().allVms)) {
+      gate.message = 'Benefit known — halnagad will auto-start '
+        + 'after Verify. Normal save/submit is paused; filled '
+        + 'normal fields were not saved.';
       return false;
     }
     return true;
+  }
+  // Compatibility name: existing fill call sites now wait only
+  // the fill gate, never device/checker/benefit/photos.
+  async function fcWaitGate513(payload, label) {
+    return fcWaitFillGate515(payload, label);
   }
   function fcGateFailMessage513(payload) {
     const gate = fcGateForPayload513(payload);
@@ -18427,13 +18507,16 @@
     if (gate.state !== 'pending') return;
     if (!d.ok) {
       gate.state = 'failed';
+      gate.fillFailed515 = !!d.fillFailed515;
       gate.message = String(d.message
         || 'Background checks stopped Auto-Fill before '
-          + 'filling/saving.');
+          + 'saving/submitting.');
       gate.verifiedQueue = [];
-      try { fcResidentStop434('background gate failed'); }
-      catch (_) {}
-      if (!gate.waiters) {
+      if (gate.fillFailed515) {
+        try { fcResidentStop434('background gate failed'); }
+        catch (_) {}
+      }
+      if (gate.fillFailed515 && !gate.waiters) {
         let cancelled = false;
         try {
           cancelled = fcCancelPreVerify('background gate failed', {
@@ -18465,6 +18548,8 @@
     gate.knownBenefit = d.knownBenefit || null;
     gate.benefitPatch = d.benefitPatch || null;
     gate.images = Array.isArray(d.images) ? d.images : null;
+    gate.photoMissing515 = Array.isArray(d.photoMissing515)
+      ? d.photoMissing515 : [];
     gate.payloads.forEach((payload) => {
       fcPatchGatePayload513(payload);
     });
@@ -19135,8 +19220,8 @@
     }
     {
       const gate513 = fcGateForPayload513(w.payload);
-      if (gate513 && gate513.state === 'pending') return;
-      if (gate513 && gate513.state !== 'released') {
+      if (gate513 && gate513.state === 'failed'
+          && gate513.fillFailed515) {
         fcResidentStop434('background gate failed');
         fcDispatchAutofill(w.payload, {
           version: FC_INJECT_VERSION, success: false,
@@ -19373,6 +19458,16 @@
           && info.key !== 'external') break;
       const nextKey = info.keys.slice(info.idx + 1)
         .find((k) => k !== 'nominee') || 'consent';
+      // (v4.9.515) Next saves the draft: bounded save gate first.
+      if (!(await fcWaitSaveGate515(payload, 'tab auto next'))) {
+        const out = { ...(lastDetail || {}),
+          version: FC_INJECT_VERSION, success: false,
+          autofillMode428: 'tab-auto', tabKey428: info.key,
+          gathered458, earlyDraft465,
+          message: fcGateFailMessage513(payload) };
+        fcDispatchAutofill(payload, out);
+        return out;
+      }
       // Auto Next: website Next button first (saves draft),
       // then goNextTab/goToTab. Wait for tab to advance.
       const beforeId = Number(info.vm.activeTab);
@@ -23521,6 +23616,27 @@ candidates.sort((a, b) => a.rank - b.rank);
   // refill, no restart), exact stop Resume after cap.
   async function halnagadSaveAndSettle(opts) {
     const o445 = opts || {};
+    if (!o445.navigationOnly && typeof fcGate513 !== 'undefined'
+        && fcGate513 && fcGate513.payloads
+        && fcGate513.payloads.length
+        && !(fcGate513.payloads[0]
+          && fcGate513.payloads[0]._fcRequestMode)) {
+      const gatePayload515 = fcGate513.payloads[0];
+      const expected515 = String(o445.expectedId || '')
+        .replace(/\D+/g, '');
+      const gateHead515 = String(fcGate513.headKey || '')
+        .split('|')[0].replace(/\D+/g, '');
+      if (!expected515 || !gateHead515
+          || expected515 === gateHead515
+          || expected515.endsWith(gateHead515.slice(-10))) {
+        if (!(await fcWaitSaveGate515(gatePayload515,
+            'halnagad tab save'))) {
+          return { ok: false, info: o445.info || null,
+            reason: fcGateFailMessage513(gatePayload515),
+            gateFailed515: true };
+        }
+      }
+    }
     let result445 = await halnagadSaveAndSettleOnce445(o445);
     for (let attempt445 = 1; attempt445 <= 10; attempt445++) {
       if (result445.ok || result445.tabAdvanced
@@ -26231,13 +26347,8 @@ candidates.sort((a, b) => a.rank - b.rank);
   async function fcRunPreVerifyContinuation(rec) {
     if (!rec || rec.claimed) return false;
     const gate513 = fcGateForPayload513(rec.payload);
-    if (gate513 && gate513.state === 'pending') {
-      fcPreVerifyStall424(rec,
-        'Verification done — waiting for device/family checks '
-        + 'before filling/saving…');
-      return false;
-    }
-    if (gate513 && gate513.state !== 'released') {
+    if (gate513 && gate513.state === 'failed'
+        && gate513.fillFailed515) {
       fcCancelPreVerify('background gate failed', {
         dispatch: true, clearAutoStart: true,
         message: fcGateFailMessage513(rec.payload) });
@@ -51584,6 +51695,30 @@ candidates.sort((a, b) => a.rank - b.rank);
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
   function uploadPulledPhotos(payload, vmHead, allVms, opts) {
+    if (payload && !payload._fcRequestMode
+        && typeof fcGateCarrier513 === 'function'
+        && fcGateCarrier513(payload)) {
+      return (async () => {
+        if (!(await fcWaitSaveGate515(payload, 'photo upload'))) {
+          const msg515 = fcGateFailMessage513(payload);
+          const imgs515 = Array.isArray(payload.images)
+            ? payload.images : [];
+          return { attempted: 0, uploaded: 0, staged: 0,
+            linked: 0, skipped: 0, replaced: 0,
+            failed: imgs515.map((im) => ({
+              slot: (im && im.slot) || 'photo', message: msg515 })),
+            slots: imgs515.map((im) => ({
+              slot: (im && im.slot) || 'photo',
+              status: 'failed', message: msg515 })),
+            expected: {}, gateFailed515: true, message: msg515 };
+        }
+        return uploadPulledPhotosQueued515(
+          payload, vmHead, allVms, opts);
+      })();
+    }
+    return uploadPulledPhotosQueued515(payload, vmHead, allVms, opts);
+  }
+  function uploadPulledPhotosQueued515(payload, vmHead, allVms, opts) {
     // (v79) Serialize instead of deferring. (v97) Identical runs
     // coalesce. (v136) Queue owner/watchdog/priority: a hung or
     // stale-owner prior run can no longer block halnagad image
@@ -51984,7 +52119,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (st.pendingVerificationTimer === timer) st.pendingVerificationTimer = null;
       let summary = null;
       try {
-        const claimPromise = uploadPulledPhotos(
+        const claimPromise = uploadPulledPhotosQueued515(
           { ...rec.payload, _fcAllowDraftCreate: true }, head, vms);
         if (st.pendingClaim) st.pendingClaim.promise = claimPromise;
         summary = await claimPromise;
