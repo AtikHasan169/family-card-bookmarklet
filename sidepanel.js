@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.524-live';
+const CURRENT_VERSION_TAG = 'v4.9.525-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.524-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v379';
+const EXPECTED_INJECTOR_VERSION = 'v380';
 
 
 let injectorVersionKnown = '';
@@ -16053,11 +16053,19 @@ function handleIncomingMessages(e) {
       fcPruneDocumentPhotos('pull', state.lastExtracted);
       // (v4.9.343) Injector-stamped owner must match pulled head;
       // a mismatched pulled photo drops, never restamps.
+      const fcPullPanelDrops525 = [];
       for (let i = pulled.length - 1; i >= 0; i--) {
         const im = pulled[i];
         if (!im.owner || im.owner.pending || !im.hash
             || !photoOwnerMatches(im, pulledOwner)
             || !photoSourceProven(im, pulledOwner)) {
+          // (v4.9.525) Named drop, never silent.
+          fcPullPanelDrops525.push((im.name || im.slot) + ' ('
+            + (!im.owner || im.owner.pending ? 'owner not proven'
+              : !im.hash ? 'photo hash missing'
+              : !photoOwnerMatches(im, pulledOwner)
+                ? 'owner does not match pulled head'
+                : 'source not proven') + ')');
           pulled.splice(i, 1); continue;
         }
         stampPhotoEntry(im, pulledOwner);
@@ -16133,9 +16141,23 @@ function handleIncomingMessages(e) {
       renderPulledImages();
       saveSessionState();
       const missing = Array.isArray(res.payload.imagesMissing) ? res.payload.imagesMissing : [];
-      const imgNote = pulled.length
+      // (v4.9.525) Per-slot Pull photo outcome exact, plus the
+      // Form Photos count now in panel (pulled + kept hand
+      // Upload/Capture). No citizen ID/DOB in status.
+      const fcPhotoSlots525 = Array.isArray(res.payload.photoSlots525)
+        ? res.payload.photoSlots525 : [];
+      const fcSlotNote525 = fcPhotoSlots525.length
+        ? ' Photos: ' + fcPhotoSlots525.map((x) =>
+            x.name + ' ' + x.outcome).join(', ')
+          + '. Form Photos ' + state.pulledImages.length + '/3.'
+        : '';
+      const imgNote = (pulled.length
         ? ` + ${pulled.length} draft photo(s)`
-        : (missing.length ? ` (photos not found: ${missing.join(', ')})` : '');
+        : (missing.length ? ` (photos not found: ${missing.join(', ')})` : ''))
+        + fcSlotNote525
+        + (fcPullPanelDrops525.length
+          ? ' Panel dropped: ' + fcPullPanelDrops525.join(', ') + '.'
+          : '');
       fcLastPullProof519 = res.payload.pull_proof || null;
       {
         const proof519 = res.payload.pull_proof || {};
@@ -42047,18 +42069,46 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
       : await fcRegistrySave455(saveResult470);
   } catch (_) { return false; }
 }
+// (v4.9.525) Panel send gate drops are named, never silent:
+// slot + exact reason rides fcPayloadImageDrops525 and the
+// Auto-Fill status. Owner/source/hash/trust rules unchanged.
+let fcPayloadImageDrops525 = [];
+function fcPayloadImageDropNote525() {
+  if (!fcPayloadImageDrops525.length) return '';
+  return ' Photo not sent: ' + fcPayloadImageDrops525
+    .map((x) => x.name + ' (' + x.reason + ')').join(', ')
+    + ' — re-add it in Form Photos for this head.';
+}
 function fcCollectPayloadImages513() {
   reconcilePulledPhotoOwners('send', { adoptPending: true });
   state.pulledImages = canonicalPulledImages(state.pulledImages || []);
+  fcPayloadImageDrops525 = [];
   const bySlot = new Map();
   if (state.pulledImages.length) {
     const sendOwner = currentPhotoOwner();
     for (const im of state.pulledImages) {
       const slot = im.slot;
       const dataUrl = im.dataUrl;
-      if (!isTrustedPhotoDataUrl(dataUrl)) continue;
-      if (!sendOwner || !photoOwnerMatches(im, sendOwner)
-          || !photoSourceProven(im, sendOwner) || !im.hash) continue;
+      const drop525 = (reason) => fcPayloadImageDrops525.push({
+        slot, name: im.name || slot, reason });
+      if (!isTrustedPhotoDataUrl(dataUrl)) {
+        drop525('untrusted photo URL'); continue;
+      }
+      if (!sendOwner) {
+        drop525('head identity incomplete'); continue;
+      }
+      if (im.owner && im.owner.pending) {
+        drop525('pending owner not proven'); continue;
+      }
+      if (!im.hash || im.hash !== photoDataHash(dataUrl)) {
+        drop525('photo hash missing/mismatch'); continue;
+      }
+      if (!photoOwnerMatches(im, sendOwner)) {
+        drop525('owner does not match current head'); continue;
+      }
+      if (!photoSourceProven(im, sendOwner)) {
+        drop525('source not proven'); continue;
+      }
       const entry = { slot, name: im.name, dataUrl,
         owner: { ...im.owner }, hash: im.hash };
       if (im.sourceProof) entry.sourceProof = im.sourceProof;
@@ -42385,6 +42435,12 @@ function sendAutofillPayload(opts) {
   {
     const payloadImages513 = fcCollectPayloadImages513();
     if (payloadImages513.length) payload.images = payloadImages513;
+    if (fcPayloadImageDrops525.length
+        && !(opts && (opts.photoOnlySlots467 || opts.photoOnlySlot451))) {
+      setStatus('Auto-Fill continuing with '
+        + payloadImages513.length + ' photo(s).'
+        + fcPayloadImageDropNote525(), 'err');
+    }
   }
   if (opts && Array.isArray(opts.photoOnlySlots467)
       && opts.photoOnlySlots467.length) {
@@ -43352,6 +43408,10 @@ async function fcRunGate513(gate, opts) {
       images: gate.blobAtClick
         ? fcCollectPayloadImages513() : null };
     postToParent({ action: 'FC_GATE513_RELEASE', detail });
+    if (gate.blobAtClick && fcPayloadImageDrops525.length) {
+      setStatus('Background checks done.'
+        + fcPayloadImageDropNote525(), 'err', { force513: true });
+    }
     if (gate.blobFailed) {
       setStatus('Photo could not be read in time'
         + (gate.blobSlots515 && gate.blobSlots515.length
