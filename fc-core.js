@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.519, core-v9)
+/* Family Card Pro — shared core (v4.9.520, core-v9)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be

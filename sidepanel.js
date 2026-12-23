@@ -911,7 +911,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.519-live';
+const CURRENT_VERSION_TAG = 'v4.9.520-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -920,7 +920,7 @@ const CURRENT_VERSION_TAG = 'v4.9.519-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v374';
+const EXPECTED_INJECTOR_VERSION = 'v375';
 
 
 let injectorVersionKnown = '';
@@ -13435,6 +13435,23 @@ function initApp() {
   // finish = below-100 report opens, final status untouched.
   let helperCheckPress516 = false;
   let helperCheckVisible516 = false;
+  function fcAuditWrongFindings520(detail) {
+    const audit = detail && detail.audit;
+    if (!audit) return [];
+    try {
+      return (typeof fcNirikkhaWrongFindings490 === 'function')
+        ? fcNirikkhaWrongFindings490(audit) : [];
+    } catch (_) { return []; }
+  }
+  // (v4.9.520) Popup when wrong: below 100 OR any wrong
+  // finding. Advisory সতর্কতা can keep score 100 and still
+  // must popup; clean means 100 AND zero wrong findings.
+  function fcAuditNeedsPopup520(detail) {
+    const audit = detail && detail.audit;
+    if (!audit) return false;
+    return Number(audit.score) < 100
+      || fcAuditWrongFindings520(detail).length > 0;
+  }
   function fcHelperAuditSummary516(detail) {
     const audit = detail && detail.audit;
     if (!audit) {
@@ -13443,21 +13460,20 @@ function initApp() {
         + ' — ✓ Check চাপুন';
     }
     const score = Number(audit.score);
-    if (score >= 100) return 'নিরীক্ষা: 100/100 ✓';
-    let errors = 0, warnings = 0;
-    try {
-      const wrong = (typeof fcNirikkhaWrongFindings490 === 'function')
-        ? fcNirikkhaWrongFindings490(audit) : [];
-      errors = wrong.filter((f) => f.severity === 'high').length;
-      warnings = wrong.length - errors;
-    } catch (_) {}
+    const wrong = fcAuditWrongFindings520(detail);
+    if (score >= 100 && !wrong.length) {
+      return 'নিরীক্ষা: 100/100 ✓';
+    }
+    const errors = wrong.filter(
+      (f) => f.severity === 'high').length;
+    const warnings = wrong.length - errors;
     return 'নিরীক্ষা: ' + score + '/100 · ত্রুটি ' + errors
       + ' · সতর্কতা ' + warnings + ' — ✓ Check চাপুন';
   }
   function fcHelperAuditPressSummary516(detail) {
     const audit = detail && detail.audit;
-    const mode = !audit ? 'err'
-      : Number(audit.score) >= 100 ? 'ok' : 'err';
+    const mode = !audit || fcAuditNeedsPopup520(detail)
+      ? 'err' : 'ok';
     if (typeof fcPressSummary516 === 'function') {
       fcPressSummary516(fcHelperAuditSummary516(detail), mode);
     }
@@ -13667,6 +13683,28 @@ function initApp() {
       try { focusable.focus({ preventScroll: true }); } catch (_) {}
     }
   }
+  function fcCloseAuditPopup520(hideBox) {
+    const box = $('helperCheckResult');
+    if (!box) return;
+    box.classList.remove('nirikkha-popup520');
+    box.removeAttribute('aria-modal');
+    box.setAttribute('role', 'region');
+    if (hideBox !== false) box.hidden = true;
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const box = $('helperCheckResult');
+    if (box && !box.hidden
+        && box.classList.contains('nirikkha-popup520')) {
+      fcCloseAuditPopup520(true);
+    }
+  });
+  document.addEventListener('click', (event) => {
+    const box = $('helperCheckResult');
+    if (!box || box.hidden
+        || !box.classList.contains('nirikkha-popup520')) return;
+    if (event.target === box) fcCloseAuditPopup520(true);
+  });
   function renderHelperCheckResult(detail, opts) {
     const o = opts || {};
     const box = $('helperCheckResult');
@@ -13684,7 +13722,7 @@ function initApp() {
     close.type = 'button'; close.className = 'nirikkha-close';
     close.textContent = '×';
     close.setAttribute('aria-label', 'Close check result');
-    close.addEventListener('click', () => { box.hidden = true; });
+    close.addEventListener('click', () => fcCloseAuditPopup520(true));
     if (!detail || !detail.success || !audit) {
       title.textContent = 'খানা নিরীক্ষা';
       head.append(title, close);
@@ -13697,14 +13735,18 @@ function initApp() {
       failBody.appendChild(msg);
       box.append(head, failBody);
       delete box.dataset.fcNirikkha490;
-      // Auto failure stays silent except Auto-Fill press
-      // (v4.9.516): press failure opens the exact reason box.
-      box.hidden = (o.auto && !o.press516) ? wasHidden : false;
+      // (v4.9.520) Not-run/failure: exact status only on
+      // Auto-Fill/Request press/finish, never popup. Manual
+      // failure keeps the inline exact reason box.
+      box.classList.remove('nirikkha-popup520');
+      box.removeAttribute('aria-modal');
+      box.setAttribute('role', 'region');
+      box.hidden = o.auto ? true : false;
       return;
     }
     box.dataset.fcNirikkha490 = '1';
     const headName = (audit.summary && audit.summary.headName) || '';
-    title.textContent = 'খানা নিরীক্ষা'
+    title.textContent = '🔍 খানা নিরীক্ষা'
       + (headName ? ' — ' + headName : '');
     head.append(title, close);
     box.appendChild(head);
@@ -13744,7 +13786,8 @@ function initApp() {
 
     const repaint = () => renderHelperCheckResult(
       helperLastDetail490, { repaint: true, auto: o.auto,
-        press516: o.press516, visible516: o.visible516 });
+        press516: o.press516, visible516: o.visible516,
+        popup520: box.classList.contains('nirikkha-popup520') });
     // (v496) Clear three-score header: PMT calculated, Server
     // Score when present, audit score. No one-check filter.
     const calc496 = audit.pmtCalculated || null;
@@ -13754,10 +13797,16 @@ function initApp() {
         ? calc496.serverScore : null);
     const scoreLine = document.createElement('div');
     scoreLine.className = 'nirikkha-scores';
-    const scoreSpan = (label, value, suffix) => {
+    const scoreSpan = (label, value, suffix, icon, kind) => {
       const span = document.createElement('span');
-      span.className = 'nirikkha-score';
-      span.append(document.createTextNode(label + ': '));
+      span.className = 'nirikkha-score nirikkha-score-box520'
+        + (kind ? ' is-' + kind : '');
+      const iconEl = document.createElement('span');
+      iconEl.className = 'nirikkha-score-icon520';
+      iconEl.textContent = icon || '•';
+      iconEl.setAttribute('aria-hidden', 'true');
+      span.append(iconEl,
+        document.createTextNode(' ' + label + ': '));
       const b = document.createElement('b');
       b.textContent = value;
       span.append(b);
@@ -13766,7 +13815,7 @@ function initApp() {
     };
     scoreLine.append(scoreSpan('PMT স্কোর (হিসাব করা)',
       calc496 && calc496.available ? String(calc496.score) : '—',
-      calc496 && calc496.available && calc496.match ? ' ✓' : ''));
+      calc496 && calc496.available && calc496.match ? ' ✓' : '', '📊', 'pmt'));
     if (server496 != null) {
       scoreLine.append(scoreSpan('সার্ভার স্কোর', String(server496),
         calc496 && calc496.available
@@ -13774,13 +13823,13 @@ function initApp() {
             : ' · মিলেনি (পার্থক্য '
               + (calc496.difference > 0 ? '+' : '')
               + calc496.difference + ')')
-          : ''));
+          : '', '🖥️', 'server'));
     }
     scoreLine.append(scoreSpan('নিরীক্ষা স্কোর',
       audit.score + '/100',
       ' · ত্রুটি ' + errorCount + ' · সতর্কতা ' + warningCount
         + (excluded.length
-          ? ' · বাদ দেওয়া ' + excluded.length : '')));
+          ? ' · বাদ দেওয়া ' + excluded.length : ''), '🔍', 'audit'));
     body.appendChild(scoreLine);
     if (calc496 && !calc496.available && calc496.reason) {
       const reason = document.createElement('div');
@@ -13829,7 +13878,7 @@ function initApp() {
         fixBtn.type = 'button';
         fixBtn.className = 'nirikkha-action';
         fixBtn.textContent = 'ঠিক করুন';
-        fixBtn.addEventListener('click', () => nirikkhaFixTarget490(f));
+        fixBtn.addEventListener('click', () => { fcCloseAuditPopup520(true); nirikkhaFixTarget490(f); });
         const exBtn = document.createElement('button');
         exBtn.type = 'button';
         exBtn.className = 'nirikkha-action';
@@ -13932,14 +13981,30 @@ function initApp() {
       body.appendChild(nc);
     }
 
-    // Auto result silent on landing/complete: a closed box
-    // stays closed. (v4.9.516) Press/finish below 100 opens
-    // the report; clean 100 stays summary-only, never popup.
+    // (v4.9.520) Press/finish wrong opens the glass popup,
+    // including advisory wrong at score 100. Clean 100 is
+    // summary only. Manual tap always opens popup, even
+    // clean 100. Landing/complete stays silent/minimised.
+    const needsPopup520 = fcAuditNeedsPopup520(detail);
     const openBelow100516 = !!(o.auto && o.visible516
-      && Number(audit.score) < 100);
-    box.hidden = o.auto
-      ? (openBelow100516 ? false : wasHidden) : false;
-    if ((!o.auto || openBelow100516) && !o.repaint) {
+      && needsPopup520);
+    const popup520 = !!(!o.auto || o.popup520
+      || openBelow100516);
+    box.classList.toggle('nirikkha-popup520', popup520);
+    box.setAttribute('role', popup520 ? 'dialog' : 'region');
+    if (popup520) {
+      box.setAttribute('aria-modal', 'true');
+      box.setAttribute('aria-label', 'খানা নিরীক্ষা');
+      box.tabIndex = -1;
+    } else {
+      box.removeAttribute('aria-modal');
+    }
+    if (o.auto && o.visible516) box.hidden = !needsPopup520;
+    else if (o.auto) box.hidden = wasHidden && !popup520;
+    else box.hidden = false;
+    if (popup520 && !box.hidden && !o.repaint) {
+      try { box.focus({ preventScroll: true }); } catch (_) {}
+    } else if ((!o.auto || openBelow100516) && !o.repaint) {
       try {
         box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       } catch (_) {}
@@ -13964,7 +14029,7 @@ function initApp() {
       helperCheckCurrentBtn.textContent = '✓ Check';
     }
     const box = $('helperCheckResult');
-    if (box) { box.textContent = ''; box.hidden = true; }
+    if (box) { box.textContent = ''; box.hidden = true; box.classList.remove('nirikkha-popup520'); box.removeAttribute('aria-modal'); }
     postToParent({ action: 'FC_HELPER_CLEAR_CURRENT_CHECK' });
   };
   // (v4.9.443) Auto current-family Helper check: when the panel
@@ -14176,9 +14241,11 @@ function initApp() {
   function scheduleHelperAutoCheck443(reason, opts516) {
     if (!['landing', 'complete', 'before-autofill',
       'before-request', 'finish'].includes(reason)) return;
-    // (v4.9.516) Auto-Fill press + finish are visible;
-    // landing/complete/Request keep silent minimised rules.
+    // (v4.9.520) Auto-Fill/Request press + finish are
+    // visible: wrong opens popup, clean summary only,
+    // not-run exact status. Landing/complete stays silent.
     const press516 = reason === 'before-autofill'
+      || reason === 'before-request'
       || !!(opts516 && opts516.press516);
     const visible516 = press516 || reason === 'finish'
       || !!(opts516 && opts516.visible516);
@@ -14259,8 +14326,8 @@ function initApp() {
       }
     }
     // (v490 §1) Landing/complete auto result silent.
-    // (v4.9.516) Press: summary line, below-100 report opens,
-    // clean 100 summary only. Finish: below-100 report opens.
+    // (v4.9.520) Press/finish wrong opens popup; clean 100
+    // summary only; manual opens popup even clean.
     renderHelperCheckResult(detail || {}, { auto: wasAuto,
       press516: wasPress516, visible516: wasVisible516 });
     if (wasAuto && wasPress516) {
@@ -15470,17 +15537,17 @@ function handleIncomingMessages(e) {
             String(statusMessage || ''))) {
         statusMessage += ' ' + outcome516 + '.';
       }
-      for (const line516 of fcPressSummaries516) {
-        if (!String(statusMessage || '').includes(line516)) {
-          statusMessage += ' · ' + line516;
-        }
+    }
+    for (const line516 of fcPressSummaries516) {
+      if (!String(statusMessage || '').includes(line516)) {
+        statusMessage += ' · ' + line516;
       }
     }
     setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err', { force513: true });
     // (v490 §1) Helper auto-check at finish of a run.
-    // (v4.9.516) Incomplete finish schedules it too; below-100
-    // report opens, clean 100 stays summary-only.
-    if (!e.data.detail.requestMode
+    // (v4.9.520) Incomplete finish schedules it too; wrong
+    // opens popup, clean 100 stays summary-only.
+    if ((!e.data.detail.requestMode || activeRequestEvent)
         && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
       window.__fcScheduleHelperAutoCheck443('finish');
     }

@@ -2664,6 +2664,57 @@
       #helperCheckResult .nirikkha-row { flex-wrap: wrap; }
       #helperCheckResult .nirikkha-actions { flex-basis: 100%; padding-left: 24px; }
     }
+    /* (v4.9.520) AI panel audit popup: professional glass,
+       score boxes, wrong-only findings. Inline report keeps
+       the same content when not in popup mode. */
+    html body #helperCheckResult.helper-check-result.nirikkha-popup520 {
+      position: fixed !important; z-index: 2147483000 !important;
+      left: 50% !important; top: 50% !important;
+      transform: translate(-50%, -50%) !important;
+      width: min(680px, calc(100vw - 24px)) !important;
+      max-height: min(92dvh, 860px) !important;
+      overflow-y: auto !important; margin: 0 !important;
+      border-radius: 18px !important;
+      background: linear-gradient(180deg, rgba(255,255,255,.97), rgba(241,245,249,.94)) !important;
+      border: 1px solid rgba(148,163,184,.55) !important;
+      box-shadow: 0 0 0 100vmax rgba(15,23,42,.58),
+        0 24px 60px -24px rgba(15,23,42,.65),
+        inset 0 1px 0 rgba(255,255,255,.9) !important;
+      backdrop-filter: blur(18px) saturate(145%) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(145%) !important;
+    }
+    html[data-theme="dark"] body #helperCheckResult.nirikkha-popup520 {
+      background: linear-gradient(180deg, rgba(30,41,59,.97), rgba(15,23,42,.95)) !important;
+      border-color: rgba(148,163,184,.42) !important;
+    }
+    #helperCheckResult .nirikkha-scores {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px; background: transparent; border: 0; padding: 0;
+    }
+    #helperCheckResult .nirikkha-score-box520 {
+      display: block; padding: 10px 12px; border-radius: 12px;
+      background: linear-gradient(180deg, rgba(255,255,255,.88), rgba(226,232,240,.72));
+      border: 1px solid rgba(148,163,184,.45);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 8px 20px -16px rgba(15,23,42,.55);
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-score-box520 {
+      background: linear-gradient(180deg, rgba(51,65,85,.82), rgba(30,41,59,.78));
+      border-color: rgba(148,163,184,.38);
+    }
+    #helperCheckResult .nirikkha-score-box520.is-audit {
+      background: linear-gradient(180deg, rgba(254,243,199,.95), rgba(253,230,138,.78));
+      border-color: rgba(217,119,6,.45);
+    }
+    html[data-theme="dark"] #helperCheckResult .nirikkha-score-box520.is-audit {
+      background: linear-gradient(180deg, rgba(120,53,15,.82), rgba(69,26,3,.78));
+    }
+    @media (max-width: 560px) {
+      html body #helperCheckResult.helper-check-result.nirikkha-popup520 {
+        width: calc(100vw - 16px) !important; max-height: 96dvh !important;
+      }
+      #helperCheckResult .nirikkha-scores { grid-template-columns: 1fr 1fr; }
+      #helperCheckResult .nirikkha-score-box520.is-audit { grid-column: 1 / -1; }
+    }
 
   </style>
   <script>
@@ -3093,16 +3144,16 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.519';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.520';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
         document.body.appendChild(sc);
       };
-      if (window.FC_CORE_VERSION === 'core-v8') { loadPanel461(); return; }
+      if (window.FC_CORE_VERSION === 'core-v9') { loadPanel461(); return; }
       var core = document.createElement('script');
-      core.src = 'fc-core.js?v=core-v8';
-      core.setAttribute('data-fc-core', 'core-v8');
+      core.src = 'fc-core.js?v=core-v9';
+      core.setAttribute('data-fc-core', 'core-v9');
       core.onload = loadPanel461;
       core.onerror = function () {
         var d = document.createElement('div');
