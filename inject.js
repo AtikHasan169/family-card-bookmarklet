@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v379';
+  const FC_INJECT_ACTUAL_VERSION = 'v380';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -18624,9 +18624,15 @@
     for (const slot of ['image', 'signature', 'house_image']) {
       const im = ((payload && payload.images) || [])
         .find((x) => x && x.slot === slot);
+      // (v4.9.525) Panel Upload/Capture bytes (data:) and an
+      // adopted pulled https photo both stage: injector
+      // downloads actual bytes before upload, failure is exact
+      // Missing, a URL is never the upload value.
       const panelBytes = !!(im
         && !fcIsExtractionPayloadPhoto487(im)
         && (String(im.dataUrl || '').startsWith('data:')
+          || (/^https:\/\//i.test(String(im.dataUrl || ''))
+            && !isPlaceholderPhotoValue(im.dataUrl))
           || im.file || im.blob));
       const hk = (typeof HALNAGAD_PHOTO_KEYS !== 'undefined')
         ? HALNAGAD_PHOTO_KEYS[slot] : null;
@@ -20923,6 +20929,12 @@
         const failedRequired = requiredFields.filter((f) => requiredMissing.includes(f)
           || ((photoResults && photoResults.failed) || []).some((x) => x && x.slot === f));
         const success = failedRequired.length === 0;
+        // (v4.9.525) Named drop/failure reason per slot in the
+        // status itself — never only 'staging incomplete'.
+        const fcPhotoFailNote525 = ((photoResults
+          && photoResults.failed) || [])
+          .filter((x) => x && failedRequired.includes(x.slot))
+          .map((x) => labelOf(x.slot) + ': ' + x.message).join('; ');
         const imageTimedOut = !success && (!!(photoResults && photoResults.timedOut)
           || Date.now() >= deadline);
         return { version: FC_INJECT_VERSION, success,
@@ -20937,8 +20949,10 @@
                 + failedRequired.map(labelOf).join(', ')
                 + ') — nothing saved on this tab; press Auto-Fill to resume.'
               : 'Halnagad image: photo staging incomplete ('
-              + failedRequired.map(labelOf).join(', ')
-              + ') — fix the photo(s) and press Auto-Fill to resume.' };
+              + failedRequired.map(labelOf).join(', ') + ')'
+              + (fcPhotoFailNote525
+                ? ' — ' + fcPhotoFailNote525 : '')
+              + ' — fix the photo(s) and press Auto-Fill to resume.' };
       }
 
       // (v53) Refill detection, hoisted before the head fill: the head
@@ -30967,6 +30981,29 @@ candidates.sort((a, b) => a.rank - b.rank);
     // (v44 mechanism, linkPulledPhoto); the raw https URL itself
     // is never sent as an upload value.
     const dataUrl = String(im.dataUrl || '');
+    // (v4.9.525) Pulled photo visible in panel but not uploading:
+    // a website-pull photo whose bytes were downloaded (data:)
+    // was forced into the https-URL branch and rejected as
+    // 'pulled photo URL not trusted', so staging never ran.
+    // data: bytes verify owner/hash above plus exact sourceProof
+    // when present; only an https value takes the URL branch.
+    if (im.source === 'website-pull' && dataUrl.startsWith('data:')) {
+      if (im.sourceProof) {
+        const slot525 = String(im.slot || '').toLowerCase();
+        const normSlot525 = slot525 === 'applicant' || slot525 === 'photo'
+          ? 'image' : slot525 === 'sign' ? 'signature'
+          : slot525 === 'house' ? 'house_image' : slot525;
+        const proofText525 = ['website-pull', o.docType || 'NID',
+          String(o.id || '').replace(/\D+/g, ''), o.dob || '',
+          normSlot525, dataUrl,
+          String(im.sourceRecord || '')].join('|');
+        if (im.sourceProof
+            !== photoFingerprint({ dataUrl: proofText525 })) {
+          return { ok: false, reason: 'pulled photo source identity not proven — Pull again from this head record or re-add photo' };
+        }
+      }
+      return { ok: true, reason: '', sourceProvenBytes525: true };
+    }
     if (/^https:\/\//i.test(dataUrl) || im.source === 'website-pull') {
       if (!/^https:\/\//i.test(dataUrl)
           || !isTrustedPhotoUrl(dataUrl)
@@ -50288,53 +50325,124 @@ candidates.sort((a, b) => a.rank - b.rank);
   // (file, data URL, preview URL or stored path) — even if loading it
   // fails. Lets the panel tell "no photo on the form" apart from
   // "photo exists but could not be loaded" (v27).
-  function hasPhotoReference(slot, mediaVm, d) {
-    const any = (obj, names) => names.some((n) => {
-      const v = obj && obj[n];
-      return v !== undefined && v !== null && v !== '';
-    });
-    return any(d, slot.files) || any(mediaVm, slot.files)
-      || any(d, slot.dataUrls) || any(mediaVm, slot.dataUrls)
-      || any(d, slot.urls) || any(mediaVm, slot.urls)
-      || any(d, slot.paths) || any(mediaVm, slot.paths);
+  // (v4.9.525) Halnagad Pull photo carriers. /show stores the
+  // three photos as stored-path strings on beneficiary
+  // (image/signature/house_image, plus *_url aliases); the live
+  // VM previews (imageUrl/signUrl/houseImageUrl) can be empty or
+  // placeholder while the server record holds the photo. Read
+  // every carrier in order — File/Blob, dataUrl, preview URL,
+  // draft-stored path, then /show stored-path strings from
+  // beneficiary/self and the live VM beneficiary. Empty or
+  // placeholder values never shadow a populated carrier (same
+  // lesson as v524 Govt Card). Placeholder rejected at every
+  // step; extraction images are never form photos.
+  function pulledPhotoRoots525(mediaVm, d) {
+    const roots = [];
+    const add = (v) => {
+      if (v && typeof v === 'object' && !roots.includes(v)) roots.push(v);
+    };
+    add(d); add(d && d.beneficiary); add(d && d.self_member_source);
+    add(mediaVm); add(mediaVm && mediaVm.beneficiary);
+    add(mediaVm && mediaVm.data);
+    return roots;
+  }
+  function pulledPhotoCandidates525(slot, mediaVm, d) {
+    const roots = pulledPhotoRoots525(mediaVm, d);
+    const out = [];
+    const seen = new Set();
+    const push = (kind, value) => {
+      if (value === undefined || value === null || value === '') return;
+      const key = kind + '|' + (typeof value === 'string'
+        ? value : 'blob:' + (value.size || 0) + ':' + (value.type || ''));
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ kind, value });
+    };
+    for (const root of roots) {
+      for (const n of slot.files) {
+        const v = root[n];
+        if (typeof Blob !== 'undefined' && v instanceof Blob) push('file', v);
+      }
+    }
+    for (const root of roots) {
+      for (const n of slot.dataUrls) {
+        const v = root[n];
+        if (typeof v === 'string' && v.startsWith('data:image')
+            && !isPlaceholderPhotoValue(v)) push('dataUrl', v);
+      }
+    }
+    for (const root of roots) {
+      for (const n of slot.urls) {
+        const v = root[n];
+        if (typeof v !== 'string' || !v.trim()) continue;
+        if (v.startsWith('data:image')) {
+          if (!isPlaceholderPhotoValue(v)) push('dataUrl', v);
+        } else if (!isPlaceholderPhotoValue(v)) push('url', v);
+      }
+    }
+    for (const root of roots) {
+      for (const n of slot.paths) {
+        const v = root[n];
+        if (typeof v === 'string' && v.trim()
+            && !isPlaceholderPhotoValue(v)) push('path', v);
+      }
+    }
+    for (const root of roots) {
+      for (const n of (slot.stored || [])) {
+        const v = root[n];
+        if (typeof v === 'string' && v.trim()
+            && !v.startsWith('data:')
+            && !isPlaceholderPhotoValue(v)) push('stored', v);
+      }
+    }
+    return out;
   }
 
-  async function resolvePulledImage(slot, mediaVm, d) {
-    // 1. Fresh File/Blob on the form (uploaded, not saved yet).
-    const file = pickFirst(d, slot.files) || pickFirst(mediaVm, slot.files);
-    if (typeof Blob !== 'undefined' && file instanceof Blob) {
-      return downscaleDataUrl(await blobToDataUrl(file));
-    }
-    // 2. In-memory data URL (fresh capture / processed image).
-    const dataUrl = pickFirst(mediaVm, slot.dataUrls) || pickFirst(d, slot.dataUrls);
-    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image') && !isPlaceholderPhotoValue(dataUrl)) {
-      return downscaleDataUrl(dataUrl);
-    }
-    // 3. Preview URL — a data: URL, an http(s) URL, or a stored path
-    // (relative). The site renders imageUrl/signUrl/houseImageUrl
-    // straight into <img> src, so a relative value is a real photo
-    // that the preview helper (or a plain fetch) can resolve (v27).
-    const url = pickFirst(mediaVm, slot.urls) || pickFirst(d, slot.urls);
-    if (typeof url === 'string' && url.startsWith('data:image')) {
-      return downscaleDataUrl(url);
-    }
-    if (typeof url === 'string' && url && !isPlaceholderPhotoValue(url)) {
-      const got = await previewPathToDataUrl(url, mediaVm);
-      if (got) return got;
-    }
-    // 4. Server path only — ask the site's own helper for a preview URL.
-    const path = pickFirst(mediaVm, slot.paths) || pickFirst(d, slot.paths);
-    if (typeof path === 'string' && path && !isPlaceholderPhotoValue(path)) {
-      const got = await previewPathToDataUrl(path, mediaVm);
-      if (got) return got;
+  // True when the form/server record holds any real reference to
+  // this slot's photo (file, data URL, preview URL, draft-stored
+  // path or /show stored-path string) — even if loading it
+  // fails. Placeholder-only is no reference. Lets the panel tell
+  // "no photo on server" apart from "photo exists but could not
+  // be loaded" (v27, v525 stored carriers included).
+  function hasPhotoReference(slot, mediaVm, d) {
+    return pulledPhotoCandidates525(slot, mediaVm, d).length > 0;
+  }
+
+  async function resolvePulledImage525(slot, mediaVm, d) {
+    for (const cand of pulledPhotoCandidates525(slot, mediaVm, d)) {
+      try {
+        if (cand.kind === 'file') {
+          const got = await downscaleDataUrl(
+            await blobToDataUrl(cand.value));
+          if (got) return { value: got, carrier: 'file' };
+        } else if (cand.kind === 'dataUrl') {
+          const got = await downscaleDataUrl(cand.value);
+          if (got) return { value: got, carrier: 'dataUrl' };
+        } else {
+          // Preview URL / draft-stored path / /show stored path:
+          // site preview helper, then gateway /cloud/<key> byte
+          // fetch bounded 8s; https gateway URL fallback only
+          // when bytes unreachable (named by the caller).
+          const got = await previewPathToDataUrl(cand.value, mediaVm);
+          if (got) return { value: got, carrier: cand.kind,
+            httpsFallback: /^https:\/\//i.test(String(got)) };
+        }
+      } catch (e) {
+        if (e && (e.timedOut || e.stopped)) throw e;
+        // This carrier failed; try the next populated carrier.
+      }
     }
     return null;
   }
+  async function resolvePulledImage(slot, mediaVm, d) {
+    const got = await resolvePulledImage525(slot, mediaVm, d);
+    return got ? got.value : null;
+  }
 
   const PULLED_IMAGE_SLOTS = [
-    { key: 'image', name: 'Applicant Photo', dataUrls: ['imageDataUrl'], urls: ['imageUrl'], files: ['image'], paths: ['draftStoredImagePath', 'storedImagePath'] },
-    { key: 'signature', name: 'Signature', dataUrls: ['signatureDataUrl'], urls: ['signUrl'], files: ['signature'], paths: ['draftStoredSignaturePath', 'storedSignaturePath'] },
-    { key: 'house_image', name: 'House Photo', dataUrls: ['houseDataUrl'], urls: ['houseImageUrl'], files: ['house_image'], paths: ['draftStoredHouseImagePath', 'storedHouseImagePath'] }
+    { key: 'image', name: 'Applicant Photo', dataUrls: ['imageDataUrl'], urls: ['imageUrl'], files: ['image'], paths: ['draftStoredImagePath', 'storedImagePath'], stored: ['image', 'image_url'] },
+    { key: 'signature', name: 'Signature', dataUrls: ['signatureDataUrl'], urls: ['signUrl'], files: ['signature'], paths: ['draftStoredSignaturePath', 'storedSignaturePath'], stored: ['signature', 'signature_url', 'sign_url'] },
+    { key: 'house_image', name: 'House Photo', dataUrls: ['houseDataUrl'], urls: ['houseImageUrl'], files: ['house_image'], paths: ['draftStoredHouseImagePath', 'storedHouseImagePath'], stored: ['house_image', 'house_image_url'] }
   ];
 
   async function collectPulledImages(vmHead, allVms, d, pulledHead) {
@@ -50344,15 +50452,22 @@ candidates.sort((a, b) => a.rank - b.rank);
     // all slots together against a single 8s timer, v27).
     const results = await Promise.all(PULLED_IMAGE_SLOTS.map(async (slot) => {
       try {
-        const dataUrl = await Promise.race([
-          resolvePulledImage(slot, mediaVm, d),
+        const got525 = await Promise.race([
+          resolvePulledImage525(slot, mediaVm, d),
           new Promise((resolve) => setTimeout(() => resolve(null), 10000))
         ]);
-        if (dataUrl) return { ok: true, slot: slot.key, name: slot.name, dataUrl };
+        if (got525 && got525.value) return { ok: true, slot: slot.key,
+          name: slot.name, dataUrl: got525.value,
+          carrier525: got525.carrier || '',
+          httpsFallback525: !!got525.httpsFallback };
         const ref = hasPhotoReference(slot, mediaVm, d);
-        return { ok: false, name: slot.name, reason: ref ? 'photo exists but could not be loaded' : 'no photo on the form' };
+        return { ok: false, slot: slot.key, name: slot.name,
+          outcome525: ref ? 'exists-but-unloaded' : 'no-photo-on-server',
+          reason: ref ? 'photo exists but could not be loaded' : 'no photo on the form' };
       } catch (_) {
-        return { ok: false, name: slot.name, reason: 'could not be loaded' };
+        return { ok: false, slot: slot.key, name: slot.name,
+          outcome525: 'exists-but-unloaded',
+          reason: 'could not be loaded' };
       }
     }));
     // (v200) Stamp pulled photos with the pulled head owner+hash
@@ -50387,20 +50502,36 @@ candidates.sort((a, b) => a.rank - b.rank);
       ? photoFingerprint({ dataUrl: 'record|' + sourceRecordRaw }) : '';
     const images = [];
     const sourceMissing = [];
+    // (v4.9.525) Per-slot Pull outcome, named in panel status
+    // without citizen ID/DOB: adopted / adopted-https-fallback /
+    // exists-but-unloaded / no-photo-on-server /
+    // identity-not-proven / mismatch-not-stamped.
+    const photoSlots525 = results.map((r) => ({ slot: r.slot,
+      name: r.name, outcome: r.ok ? 'adopted'
+        : (r.outcome525 || 'exists-but-unloaded'),
+      carrier: r.carrier525 || '' }));
+    const setOutcome525 = (slotKey, outcome) => {
+      const row = photoSlots525.find((x) => x.slot === slotKey);
+      if (row) row.outcome = outcome;
+    };
     for (const r of results.filter((x) => x.ok)) {
       if (!sourceProven) {
+        setOutcome525(r.slot, 'identity-not-proven');
         sourceMissing.push(r.name
           + ' (source identity not proven — Pull again from this head record)');
         continue;
       }
       const slotDef = PULLED_IMAGE_SLOTS.find((s) => s.key === r.slot);
       const dRef = slotDef ? (pickFirst(d, slotDef.paths)
+        || pickFirst(d, slotDef.stored || [])
+        || pickFirst(d && d.beneficiary, slotDef.stored || [])
         || pickFirst(d, slotDef.urls)) : null;
       if (dRef && typeof dRef === 'string' && !dRef.startsWith('data:')
           && /^https:\/\//i.test(String(r.dataUrl || ''))
           && !fcPhotoUrlPathMatches(r.dataUrl, dRef)
           && storageKeyFromPhotoUrl(r.dataUrl)
             !== String(dRef).replace(/^\/+/, '').replace(/[?#].*$/, '')) {
+        setOutcome525(r.slot, 'mismatch-not-stamped');
         sourceMissing.push(r.name
           + ' (pulled photo does not match this record — not stamped)');
         continue;
@@ -50411,6 +50542,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       entry.sourceProof = photoFingerprint({ dataUrl: [
         'website-pull', pullOwner.docType, pullOwner.id, pullOwner.dob,
         r.slot, r.dataUrl, sourceRecord].join('|') });
+      if (r.httpsFallback525) {
+        setOutcome525(r.slot, 'adopted-https-fallback');
+      }
       images.push(entry);
     }
     // A slot with no photo on the form is listed by name alone (the
@@ -50419,7 +50553,7 @@ candidates.sort((a, b) => a.rank - b.rank);
     // is the case the user needs to act on.
     const missing = [...sourceMissing,
       ...results.filter((r) => !r.ok).map((r) => (r.reason === 'no photo on the form' ? r.name : `${r.name} (${r.reason})`))];
-    return { images, missing };
+    return { images, missing, photoSlots525 };
   }
 
 
@@ -55716,7 +55850,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         };
       }
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
-        detail: { version: FC_INJECT_VERSION, success: true, pullGen, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap, pull_source: pullShow519 ? 'halnagad-show' : 'website-form', pull_proof: pullProof519 } }
+        detail: { version: FC_INJECT_VERSION, success: true, pullGen, payload: { head, family_members, full_form_dump, images: pulled.images, imagesMissing: pulled.missing, photoSlots525: pulled.photoSlots525 || [], halnagad: pullHalnagad, cash_usages: pullCash.usages, cash_usage_cap: pullCash.cap, pull_source: pullShow519 ? 'halnagad-show' : 'website-form', pull_proof: pullProof519 } }
       }));
     } catch (err) {
       window.dispatchEvent(new CustomEvent(fcEvent('PULL_RESULT'), {
